@@ -1,17 +1,34 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Inline Python assertion checks
-sharing: false
+description: Inline Python assertions for output validation
+
 prompts:
-  - '{{fixture}}'
+  - 'Write a tweet about {{topic}}'
+
 providers:
-  - echo
+  - openai:gpt-4.1-mini
+
 tests:
-  - vars: { fixture: yellow banana }
+  - vars:
+      topic: bananas
     assert:
       - type: python
-        value: "'banana' in output.casefold()"
-  - vars: { fixture: yellow banana }
+        value: "context['vars']['topic'] in output"
+
+  - vars:
+      topic: potatoes
     assert:
       - type: python
-        value: "1.0 if 'yellow' in output.casefold() else 0.0"
-        threshold: 0.75
+        value: |
+          # Insert your scoring logic here...
+          if output == 'Expected output':
+              return {
+                'pass': True,
+                'score': 0.5,
+                'reason': 'Looks good to me',
+              }
+          else:
+              return {
+                'pass': False,
+                'score': 0,
+                'reason': 'Did not contain expected output',
+              }

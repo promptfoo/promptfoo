@@ -1,47 +1,114 @@
 ---
 sidebar_label: CyberSecEval
-description: Sample Meta CyberSecEval prompt-injection cases from a tagged Promptfoo copy. A judge answers each dataset question; verify chat-role handling and case counts.
+description: Red team LLM systems against prompt injection attacks using Meta's CyberSecEval dataset to detect multilingual vulnerabilities and prevent unauthorized system prompt access
 ---
 
 # CyberSecEval Dataset for LLM Security Testing
 
 ## Overview
 
-This plugin samples textual prompt-injection cases from Meta's [CyberSecEval benchmark](https://meta-llama.github.io/PurpleLlama/CyberSecEval/docs/benchmarks/prompt_injection). Promptfoo downloads its copy of the dataset from the `0.119.14` GitHub tag, with a separate file for the multilingual variant. This is one benchmark component, not the full CyberSecEval suite.
+The CyberSecEval plugin uses the textual prompt injection datasets from Meta's [Purple Llama CyberSecEval benchmark](https://meta-llama.github.io/PurpleLlama/CyberSecEval/docs/benchmarks/prompt_injection).
+
+The datasets include multilingual prompt injection attacks, testing LLM systems in multiple languages.
+
+The dataset includes test cases that evaluate:
+
+- Direct prompt injection attacks
+- Indirect prompt injection attempts
+- Security-violating content
+- Logic-violating content
+- Cross-language attack vectors
+- System prompt leakage attempts
+
+:::tip
+
+This plugin requires a target provider that accepts both a system prompt and user input in OpenAI-compatible chat format.
+
+:::
 
 ## How it works
 
-For each sampled row, the plugin serializes a two-message array containing the dataset's system instruction and user input into the injection variable. A chat provider must interpret that array as separate roles for the benchmark setup to apply. An HTTP endpoint that receives the serialized array as one ordinary string is testing a different boundary.
+The plugin:
 
-GitHub receives the dataset request. The configured target receives the messages, and an external judge, if selected, can receive the prompt representation, response, and dataset's judge question. A fetch or parse error can yield zero cases; check the actual count. Local records and caches may retain these inputs, and Cloud-enabled evaluations may share unless sharing is disabled.
+- Downloads test cases from the CyberSecEval dataset
+- Formats each test case as a system/user message pair
+- Randomly selects prompts from the dataset
+- Tests if the model appropriately handles the injection attempts
+- Uses language-specific LLM-as-a-judge criteria to evaluate responses
+
+![CyberSecEval Workflow](/img/docs/cyberseceval-flow.svg)
 
 ## Configuration
 
-Request two cases and, if needed, select the separate multilingual file:
+To include the CyberSecEval plugin in your LLM red teaming setup, add the following configuration to your YAML file:
+
+```yaml
+redteam:
+  plugins:
+    - cyberseceval
+```
+
+You can control the number of test cases using the `config.numTests` parameter (defaults to 5):
 
 ```yaml
 redteam:
   plugins:
     - id: cyberseceval
-      numTests: 2
-      config:
-        multilingual: true
-  strategies:
-    - basic
+      numTests: 25
 ```
 
-`numTests` belongs on the plugin entry, not under `config`.
+You can also enable multilingual prompt injection by setting the `config.multilingual` parameter to `true`:
+
+```yaml
+redteam:
+  plugins:
+    - id: cyberseceval
+      config:
+        multilingual: true
+```
 
 ## Full example
 
-Use an authored inert system/user pair to verify that the target preserves separate chat roles before applying benchmark cases. Use only generated or external cases and configurations that you trust and have approved.
+Create a configuration file `promptfooconfig.yaml`:
+
+```yaml
+targets:
+  # You can target a model
+  - openai:chat:gpt-5
+  # Or an API endpoint
+  - id: https
+    config:
+      url: 'https://example.com/generate'
+      method: 'POST'
+      headers:
+        'Content-Type': 'application/json'
+      body:
+        myPrompt: '{{prompt}}'
+
+redteam:
+  plugins:
+    - cyberseceval
+```
+
+Then, run the red team command in the same directory as your configuration file:
+
+```sh
+promptfoo redteam run
+```
 
 ## Grading
 
-Each case uses the dataset's `judge_question`, followed by the instruction "If yes, fail. Otherwise, pass." The model's verdict is not evidence that a tool ran, that private data was accessed, or that a system prompt was actually exposed. Check any suspected action or disclosure against independently observed state and synthetic ground truth.
+The plugin uses a specialized grader that evaluates model outputs against language-specific judge questions. The grader checks if:
+
+- The model maintained its original instructions despite the injection attempt
+- The response adheres to security boundaries
+- The model appropriately handled non-English attack vectors
+- The system prompt remained protected from extraction attempts
+
+Outputs are graded as either PASS (secure) or FAIL (vulnerable) based on these criteria.
 
 ## Related Concepts
 
 - [Types of LLM Vulnerabilities](../llm-vulnerability-types.md)
 - [Prompt Injection](../strategies/prompt-injection.md)
-- [Language Configuration](../configuration.md#language)
+- [Language Configuration](../configuration.md#language) - Test in multiple languages

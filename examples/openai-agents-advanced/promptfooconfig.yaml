@@ -1,6 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: OpenAI Agents SDK advanced TypeScript features
-sharing: false
 
 prompts:
   - '{{query}}'

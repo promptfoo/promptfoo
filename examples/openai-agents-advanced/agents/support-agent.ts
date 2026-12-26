@@ -4,7 +4,6 @@ import tools from '../tools/support-tools';
 export default new Agent({
   name: 'Support Agent',
   model: 'gpt-6-luna',
-  modelSettings: { store: false },
   tools,
   instructions: `You are a concise support agent.
 

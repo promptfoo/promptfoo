@@ -1,21 +1,34 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Apply a Gemini system instruction to two authored Vertex AI cases
+description: Route support messages with Gemini on Vertex AI
+
 prompts:
-  - '{{question}}'
+  - '{{message}}'
+
 providers:
   - id: vertex:gemini-3.8-flash
     config:
       expressMode: false
       region: global
-      systemInstruction:
-        parts:
-          - text: 'Begin each answer with DEMO: and answer the fictional question briefly.'
+      systemInstruction: Classify each message as billing or shipping. Reply with just the lowercase label.
+
+# Use project credentials and independent instructions if you add a model-graded assertion.
+defaultTest:
+  options:
+    provider:
+      text:
+        id: vertex:gemini-3.8-flash
+        config:
+          region: global
+          expressMode: false
+
 tests:
-  - vars: { question: 'What is 2 + 2?' }
+  - vars:
+      message: I was charged twice for my order.
     assert:
-      - type: regex
-        value: '^DEMO:'
-  - vars: { question: 'Name the fictional ticket DEMO-001.' }
+      - type: equals
+        value: billing
+  - vars:
+      message: Where is my package?
     assert:
-      - type: regex
-        value: '^DEMO:'
+      - type: equals
+        value: shipping

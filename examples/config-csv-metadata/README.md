@@ -29,7 +29,7 @@ The CSV/Excel file includes two types of metadata columns:
 Basic evaluation:
 
 ```bash
-npx promptfoo@latest eval --no-share
+promptfoo eval
 ```
 
 To use Excel file instead of CSV:
@@ -39,23 +39,23 @@ To use Excel file instead of CSV:
 npm install read-excel-file
 
 # Then run with Excel file
-npx promptfoo@latest eval --no-share -c promptfooconfig.yaml -t file://tests.xlsx
+promptfoo eval -c promptfooconfig.yaml -t file://tests.xlsx
 ```
 
 Filter by category:
 
 ```bash
-npx promptfoo@latest eval --no-share --filter-metadata category=technology
+promptfoo eval --filter-metadata category=technology
 ```
 
 Filter by tags:
 
 ```bash
-npx promptfoo@latest eval --no-share --filter-metadata tags=ai
+promptfoo eval --filter-metadata tags=ai
 ```
 
 Note that array metadata values (tags) support escaped commas. For example, "global\,warming" is treated as a single tag.
 
 ### Expected Output
 
-The CSV includes keyword checks and model-rubric assertions. The configured OpenAI target receives each selected row; a selected grader can receive its response and rubric in a separate call. Use only trusted authored CSV or Excel content, and review external imports before evaluation. Local results can retain row values and outputs.
+The example includes basic assertions using the `__expected` column to verify outputs contain relevant keywords.

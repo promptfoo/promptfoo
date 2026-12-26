@@ -1,13 +1,11 @@
 ---
 sidebar_label: WebSockets
-description: Configure WebSocket inference targets in Promptfoo, including message templates, credential headers, streamed frames, response parsing, and timeout behavior.
+description: Configure WebSocket endpoints for real-time LLM inference with custom message templates, response parsing, and secure authentication for bidirectional API integration
 ---
 
 # WebSockets
 
-The WebSocket provider sends one rendered message to an endpoint and returns either a single response or an accumulated stream. The endpoint receives the prompt and any configured handshake headers. Use `wss://` for remote connections, verify the destination before adding credentials, and keep an unencrypted `ws://` fixture on literal loopback. A templated URL must not allow test data to change the host.
-
-Verbose/debug logs can contain the complete rendered message, including the prompt and embedded secrets. Use synthetic content for debugging. Local evaluation results, caches, exports, and automatic Cloud sharing are separate from endpoint receipt; `--no-share` prevents sharing but does not remove local results.
+The WebSocket provider allows you to connect to a WebSocket endpoint for inference. This is useful for real-time, bidirectional communication. WebSockets are often used to stream messages that contain partial responses to improve the perceived performance of LLM applications. Promptfoo supports a range of implementations from servers that respond with a single message containing the full response, to those that stream a series of partial responses.
 
 ## Configuration
 
@@ -15,15 +13,15 @@ Use a `ws://` or `wss://` URL as the provider `id`, or set `id` to `websocket`, 
 
 ```yaml
 providers:
-  - id: 'ws://127.0.0.1:8080/ws'
+  - id: 'wss://example.com/ws'
     config:
-      messageTemplate: '{"prompt": {{ prompt | dump }}}'
+      messageTemplate: '{"prompt": "{{prompt}}", "model": "{{model}}"}'
       transformResponse: 'data.output'
       timeoutMs: 300000
       protocols:
         - json
       headers:
-        Authorization: 'Bearer local-fixture-only'
+        Authorization: 'Bearer your-token-here'
 ```
 
 ### Configuration Options
@@ -115,7 +113,7 @@ const message = typeof data.data === 'string' ? JSON.parse(data.data) : data.dat
 
 Imagine your server streams JSON like this while writing a travel suggestion:
 
-```jsonl
+```json
 {"type":"chunk","text":"You should visit "}
 {"type":"chunk","text":"Kyoto in spring."}
 {"type":"done"}
@@ -149,7 +147,7 @@ This will return a single final string: "You should visit Kyoto in spring." once
 
 Many realtime APIs emit interim deltas and a final message that includes `complete: true`. Suppose the stream contains a friendly recipe generation convo like:
 
-```jsonl
+```json
 {"role":"assistant","event":"delta","content":"Start by sautéing onions...","complete":false}
 {"role":"assistant","event":"delta","content":" then add tomatoes and simmer.","complete":false}
 {"role":"assistant","event":"final","content":"Start by sautéing onions, then add tomatoes and simmer.","complete":true}
@@ -250,5 +248,5 @@ Note: The `url` and `messageTemplate` support Nunjucks templating, allowing you 
 In addition to a full URL, the provider `id` field accepts `ws`, `wss`, or `websocket` as values.
 
 :::info
-For the OpenAI Realtime provider, see [custom endpoints and proxies](/docs/providers/openai/#custom-endpoints-and-proxies-realtime). Treat a custom endpoint as a separate credential and prompt recipient.
+If you're using the OpenAI Realtime provider, you can configure custom endpoints via `apiBaseUrl` (or env vars). The provider automatically converts `https://` → `wss://` and `http://` → `ws://`. See the OpenAI docs: `/docs/providers/openai/#custom-endpoints-and-proxies-realtime`.
 :::

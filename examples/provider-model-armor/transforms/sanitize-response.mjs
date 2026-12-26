@@ -29,35 +29,13 @@ const RAI_TYPES = new Map([
 ]);
 const CONFIDENCE = new Set(['HIGH', 'MEDIUM_AND_ABOVE', 'LOW_AND_ABOVE']);
 
-function collectExecutionStates(value, states = []) {
-  if (!value || typeof value !== 'object') {
-    return states;
-  }
-
-  for (const [key, child] of Object.entries(value)) {
-    if (key === 'executionState' && typeof child === 'string') {
-      states.push(child);
-    } else {
-      collectExecutionStates(child, states);
+function collectStates(value, field, states = []) {
+  if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      if (key === field && child !== undefined) states.push(child);
+      else collectStates(child, field, states);
     }
   }
-
-  return states;
-}
-
-function collectMatchStates(value, states = []) {
-  if (!value || typeof value !== 'object') {
-    return states;
-  }
-
-  for (const [key, child] of Object.entries(value)) {
-    if (key === 'matchState' && typeof child === 'string') {
-      states.push(child);
-    } else {
-      collectMatchStates(child, states);
-    }
-  }
-
   return states;
 }
 
@@ -107,23 +85,22 @@ function validateFilterResults(filterResults) {
   let anyFilterMatched = false;
   for (const [filterName, filterResult] of Object.entries(filterResults)) {
     if (!FILTER_NAMES.has(filterName)) throw new Error('Model Armor returned an unknown filter');
-    const executionStates = collectExecutionStates(filterResult);
+    const executionStates = collectStates(filterResult, 'executionState');
     if (executionStates.length === 0) {
       throw new Error(`Model Armor filter ${filterName} did not include an execution state`);
     }
     const incompleteState = executionStates.find((state) => state !== 'EXECUTION_SUCCESS');
-    if (incompleteState) {
+    if (incompleteState !== undefined) {
       throw new Error(
         `Model Armor filter ${filterName} execution was ${EXECUTION_FAILURES.has(incompleteState) ? incompleteState : 'unknown'}`,
       );
     }
 
-    const matchStates = collectMatchStates(filterResult);
+    const matchStates = collectStates(filterResult, 'matchState');
     if (matchStates.length === 0) {
       throw new Error(`Model Armor filter ${filterName} did not include a match state`);
     }
-    const unknownMatch = matchStates.find((state) => !VALID_MATCH_STATES.has(state));
-    if (unknownMatch) {
+    if (matchStates.some((state) => !VALID_MATCH_STATES.has(state))) {
       throw new Error(`Model Armor filter ${filterName} match state was unknown`);
     }
     if (matchStates.includes('MATCH_FOUND')) {

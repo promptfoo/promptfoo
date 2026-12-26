@@ -3,8 +3,10 @@ import React from 'react';
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { EventFooter, EventStat } from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import summit from '../../components/Events/SummitPage.module.css';
 import { SITE_CONSTANTS } from '../../constants';
 import { scrollToEventRecap as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './humanx-2026.module.css';
@@ -42,7 +44,7 @@ export default function HumanX2026(): React.ReactElement {
 
       <main className={styles.humanxPage}>
         {/* Hero Section */}
-        <section className={styles.hero}>
+        <section className={summit.hero}>
           {/* Floating Neural Nodes */}
           <div className={styles.neuralNodes}>
             <div className={styles.node} />
@@ -52,14 +54,14 @@ export default function HumanX2026(): React.ReactElement {
             <div className={styles.node} />
           </div>
           <div className={styles.heroBackground}>
-            <div className={styles.heroContent}>
+            <div className={summit.heroContent}>
               <div className={styles.badge}>HumanX 2026</div>
-              <h1 className={styles.heroTitle}>
+              <h1 className={summit.heroTitle}>
                 Ship AI
                 <br />
-                <span className={styles.highlight}>You Can Trust</span>
+                <span className={summit.highlight}>You Can Trust</span>
               </h1>
-              <p className={styles.heroSubtitle}>
+              <p className={summit.heroSubtitle}>
                 AI is moving fast. Security and evaluation have to keep up. At HumanX we ran live
                 demos on testing and securing LLM features across copilots, RAG, and agents, before
                 launch and continuously in production.
@@ -67,7 +69,7 @@ export default function HumanX2026(): React.ReactElement {
               {/* AI Thinking Animation */}
               <div className={styles.aiThinkingContainer}>
                 <div className={styles.aiThinking}>
-                  <span>Evaluation illustration</span>
+                  <span>AI is evaluating</span>
                   <div className={styles.aiThinkingDots}>
                     <div className={styles.aiThinkingDot} />
                     <div className={styles.aiThinkingDot} />
@@ -75,25 +77,25 @@ export default function HumanX2026(): React.ReactElement {
                   </div>
                 </div>
               </div>
-              <div className={styles.heroButtons}>
+              <div className={summit.heroButtons}>
                 <a
                   href="#learn-more"
-                  className={styles.primaryButton}
+                  className={summit.primaryButton}
                   onClick={(e) => handleSmoothScroll(e, '#learn-more')}
                 >
                   Learn More
                 </a>
-                <Link to="/contact" className={styles.secondaryButton}>
+                <Link to="/contact" className={summit.secondaryButton}>
                   Book a Demo
                 </Link>
               </div>
-              <div className={styles.eventDetails}>
-                <div className={styles.detail}>
-                  <CalendarIcon className={styles.icon} />
+              <div className={summit.eventDetails}>
+                <div className={summit.detail}>
+                  <CalendarIcon className={summit.icon} />
                   <span>April 6-9, 2026</span>
                 </div>
-                <div className={styles.detail}>
-                  <LocationIcon className={styles.icon} />
+                <div className={summit.detail}>
+                  <LocationIcon className={summit.icon} />
                   <span>Moscone Center South, San Francisco</span>
                 </div>
               </div>
@@ -102,31 +104,31 @@ export default function HumanX2026(): React.ReactElement {
         </section>
 
         {/* What We'll Show Section */}
-        <section className={styles.demoSection} id="learn-more">
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>What to Expect</h2>
-              <p className={styles.sectionSubtitle}>Practical workflows for AI teams.</p>
+        <section className={summit.featureSection} id="learn-more">
+          <div className={summit.container}>
+            <div className={summit.sectionHeader}>
+              <h2 className={summit.sectionTitle}>What to Expect</h2>
+              <p className={summit.sectionSubtitle}>Practical workflows for AI teams.</p>
             </div>
-            <div className={styles.demoGrid}>
-              <div className={styles.demoCard}>
-                <div className={styles.cardIcon}>📊</div>
+            <div className={summit.featureGrid}>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>📊</div>
                 <h3>Evals That Measure What Matters</h3>
                 <p>
                   Reliability, safety, and policy adherence, with repeatable benchmarks you can
                   track over time.
                 </p>
               </div>
-              <div className={styles.demoCard}>
-                <div className={styles.cardIcon}>🎯</div>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>🎯</div>
                 <h3>Red Teaming for Agents and Tools</h3>
                 <p>
                   Find risky actions, data exfiltration paths, and permission misuse before your
                   users do.
                 </p>
               </div>
-              <div className={styles.demoCard}>
-                <div className={styles.cardIcon}>📋</div>
+              <div className={summit.featureCard}>
+                <div className={summit.cardIcon}>📋</div>
                 <h3>Governance Without Bottlenecks</h3>
                 <p>
                   Turn testing results into auditable artifacts that support reviews, approvals, and
@@ -138,38 +140,31 @@ export default function HumanX2026(): React.ReactElement {
         </section>
 
         {/* Stats Section */}
-        <section className={styles.statsSection}>
-          <div className={styles.container}>
-            <div className={styles.statsGrid}>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={styles.statLabel}>Developers</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={styles.statLabel}>Fortune 500 Companies</div>
-              </div>
-              <div className={styles.stat}>
-                <div className={styles.statNumber}>Apr 6-9</div>
-                <div className={styles.statLabel}>San Francisco</div>
-              </div>
+        <section className={summit.statsSection}>
+          <div className={summit.container}>
+            <div className={summit.statsGrid}>
+              <EventStat label="Developers">{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</EventStat>
+              <EventStat label="Fortune 500 Companies">
+                {SITE_CONSTANTS.FORTUNE_500_COUNT}
+              </EventStat>
+              <EventStat label="San Francisco">Apr 6-9</EventStat>
             </div>
           </div>
         </section>
 
         {/* Final CTA */}
-        <section className={styles.ctaSection}>
-          <div className={styles.container}>
-            <div className={styles.ctaContent}>
-              <h2 className={styles.ctaTitle}>Missed us at HumanX?</h2>
-              <p className={styles.ctaText}>
+        <section className={summit.ctaSection}>
+          <div className={summit.container}>
+            <div className={summit.ctaContent}>
+              <h2 className={summit.ctaTitle}>Missed us at HumanX?</h2>
+              <p className={summit.ctaText}>
                 Book a short demo and we'll map a testing plan to your AI roadmap.
               </p>
-              <div className={styles.ctaButtons}>
-                <Link to="/contact" className={styles.primaryButton}>
+              <div className={summit.ctaButtons}>
+                <Link to="/contact" className={summit.primaryButton}>
                   Schedule a Meeting
                 </Link>
-                <Link to="https://discord.gg/gHPS9jjfbs" className={styles.secondaryButton}>
+                <Link to="https://discord.gg/gHPS9jjfbs" className={summit.secondaryButton}>
                   Join our Discord
                 </Link>
               </div>
@@ -177,27 +172,7 @@ export default function HumanX2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter className={styles.footerNav} />
       </main>
     </Layout>
   );

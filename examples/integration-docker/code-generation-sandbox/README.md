@@ -1,6 +1,8 @@
 # integration-docker/code-generation-sandbox (Docker Code Generation Sandbox)
 
-This example sends three programming tasks to Anthropic, then runs extracted model-generated Python inside Epicbox-managed Docker containers. The trusted local Python assertion has access to the Docker daemon. Treat model code as untrusted and review the daemon, image, networking, filesystem, and resource limits; container controls do not guarantee that host compromise is impossible.
+On Windows, run all commands in WSL 2 with Docker Desktop’s WSL integration enabled. Install Node.js and Python inside WSL; native Windows Python is not supported by Epicbox.
+
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example integration-docker/code-generation-sandbox
@@ -9,22 +11,33 @@ cd integration-docker/code-generation-sandbox
 
 ## Usage
 
-Use a restricted, disposable Linux environment with a Docker daemon. On Windows, Epicbox requires WSL 2 with Docker Desktop integration. Install the reviewed Python dependencies in a virtual environment:
+Use Python 3.10 or later and a Docker daemon for Linux containers with cgroup
+memory and process limits enabled. Run the integration tests below before
+evaluating any untrusted code.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+docker pull "$(cut -d' ' -f2 Dockerfile)"
 ```
 
-The historical assertion currently selects `python:3.9-alpine`, an end-of-life Python runtime. Keep generated-code execution on hold until the image is replaced with a supported, reviewed image pinned to an immutable digest and the real-container controls are rerun. Do not give the runner production credentials or mount sensitive host paths.
+If your local Docker daemon uses a non-default Unix socket (for example, Colima),
+set `DOCKER_HOST` to that socket before running the example or tests. Epicbox does
+not automatically read Docker CLI contexts.
 
-`validate_and_run_code.py` applies CPU and memory limits, extracts a fenced function, and compares its stdout with an authored expected value. A passing sample does not prove general correctness or containment. Assertion reasons can include captured output; protect local results, logs, and exports. If `DOCKER_HOST` points at a different daemon, that daemon receives the container requests.
+The requirements use the official Epicbox 1.1.1 GitHub release with a SHA-256 hash.
+This release fixes compatibility with urllib3 2; PyPI still serves Epicbox 1.1.0.
+The transport dependencies retain security minimums for existing environments.
 
-After an authorized image update, run the local integration tests with Docker available:
+See https://promptfoo.dev/docs/guides/sandboxed-code-evals for configuration and usage.
+
+Run the sandbox integration tests with Docker available:
 
 ```bash
 python -m unittest discover -p 'test_*.py' -v
 ```
 
-See the [sandboxed code evaluation guide](https://www.promptfoo.dev/docs/guides/sandboxed-code-evals/) and the [example CI runner](../../../.github/EXAMPLES.md).
+Repository contributors can run these tests plus the three original CLI cases,
+using deterministic model fixtures and real containers, through the shared
+[example CI runner](../../../.github/EXAMPLES.md).

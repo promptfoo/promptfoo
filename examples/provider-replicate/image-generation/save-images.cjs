@@ -23,8 +23,8 @@ const TYPES = new Map([
       ext: '.webp',
       valid: (b) =>
         b.length >= 12 &&
-        b.toString('ascii', 0, 4) === 'RIFF' &&
-        b.toString('ascii', 8, 12) === 'WEBP',
+        b.toString('latin1', 0, 4) === 'RIFF' &&
+        b.toString('latin1', 8, 12) === 'WEBP',
     },
   ],
 ]);
@@ -47,22 +47,12 @@ async function downloadImage(
     (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BYTES)
   )
     throw new Error('image larger than limit');
-  const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BYTES) {
-        await reader.cancel();
-        throw new Error('image larger than limit');
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MAX_BYTES) throw new Error('image larger than limit');
+    chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, size);
   if (!type.valid(bytes)) throw new Error('image signature mismatch');

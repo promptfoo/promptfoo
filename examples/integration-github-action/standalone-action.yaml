@@ -1,12 +1,6 @@
-name: Authored Echo fixture
+name: Promptfoo smoke test
 
-# pull_request_target runs the reviewed workflow from the base branch. Never
-# checkout the PR head or evaluate configuration, prompts, extensions, or code
-# supplied by the pull request in this job.
-on:
-  pull_request_target:
-    paths:
-      - 'prompts/**'
+on: workflow_dispatch
 
 permissions: {}
 
@@ -39,4 +33,4 @@ jobs:
                 - type: equals
                   value: CI_DEMO_MARKER
           CONFIG
-          npx --yes promptfoo@0.126.0 eval -c "$RUNNER_TEMP/authored-echo.yaml" --no-share --no-cache --no-write
+          npx --yes promptfoo@0.128.0 eval -c "$RUNNER_TEMP/authored-echo.yaml" --no-share --no-cache --no-write

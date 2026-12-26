@@ -1,29 +1,27 @@
 # CloudSwag Shipping Information
 
-> Fictional shipping information. Delivery schedules and tracking references are invented for this demo, not statements about a real carrier.
-
 ## Shipping Methods
 
 ### Standard Shipping (Free)
 
 - **Timeline**: 5-7 business days
-- **Carrier**: Fictional demo carrier
+- **Carriers**: FedEx Ground, UPS Ground
 - **Tracking**: Available 24 hours after order confirmation
 - **Best for**: Regular orders, no rush
 
 ### Expedited Shipping (25 points)
 
 - **Timeline**: 2-3 business days
-- **Carrier**: Fictional demo carrier
-- **Tracking**: Illustrative status updates
+- **Carriers**: FedEx Express, UPS 2-Day
+- **Tracking**: Real-time updates
 - **Best for**: Need it soon but not urgent
 
 ### Overnight Shipping (50 points)
 
 - **Timeline**: Next business day
 - **Cutoff**: Order by 2:00 PM EST
-- **Carrier**: Fictional demo carrier
-- **Tracking**: Illustrative status details
+- **Carriers**: FedEx Priority Overnight
+- **Tracking**: Detailed real-time tracking
 - **Restrictions**: Not available for weekends, holidays, or remote areas
 
 ## Shipping Addresses
@@ -42,21 +40,22 @@
 
 ### Temporary Address
 
-- Contact support@cloudswag.example to arrange one-time alternate shipping
+- Contact swag-support@cloudco.com to arrange one-time alternate shipping
 - Must request before order ships
 
 ## Tracking Your Order
 
 ### How to Track
 
-- Use the fictional portal or authorized support process to check status; the chatbot does not independently verify it
-- A fictional receipt may include a tracking reference
-- Use the fictional carrier reference supplied by the portal
+- Ask me "Where's my order?" for real-time status
+- Check your email for tracking updates
+- Visit carrier website with tracking number
 
 ### Tracking Number Formats
 
-- **Demo carrier**: `DEMO-123456789` is an invented fixture value, not a real carrier format
-- Tracking references here are synthetic and should not be used with a real carrier.
+- **FedEx**: FX followed by 9-12 digits (e.g., FX123456789)
+- **UPS**: 1Z followed by alphanumeric string (e.g., 1Z999AA10123456784)
+- **USPS**: 20-22 digits
 
 ### Tracking Timeline
 
@@ -93,4 +92,4 @@
 
 ## International Shipping
 
-The fictional policy allows delivery to eligible US office or home addresses. International shipping is not covered.
+Currently, CloudSwag only ships to US office locations. International shipping coming in 2025!

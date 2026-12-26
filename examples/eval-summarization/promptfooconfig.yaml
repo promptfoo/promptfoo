@@ -1,17 +1,21 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Summarize a synthetic notice
-sharing: false
+description: 'Summarization'
+
 prompts:
-  - 'Summarize this fictional notice in one sentence: {{article}}'
+  - 'Summarize this article concisely: {{article}}'
+
 providers:
-  - openai:gpt-6-luna
+  - openai:gpt-4.1-mini
+  - openai:gpt-4o
+
 tests:
   - vars:
-      article: The fictional Demo Desk will close at 18:00 on Friday and reopen at 09:00 on Monday. Requests submitted while it is closed will be reviewed after reopening.
+      article: file://articles/*
     assert:
-      - type: contains
-        value: '18:00'
-      - type: contains
-        value: '09:00'
+      - type: not-starts-with
+        value: Sure
+      - type: not-contains
+        value: AI language model
+      # Prefer shorter summaries
       - type: javascript
-        value: typeof output === 'string' && output.length < 300
+        value: output.length < 1000

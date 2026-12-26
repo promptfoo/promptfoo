@@ -198,7 +198,7 @@ tests:
 
 Here is the corresponding prompt:
 
-```text title="prompt.json"
+```json title="prompt.json"
 [
   // highlight-start
   {% for completion in _conversation %}
@@ -261,7 +261,7 @@ In some cases, you may want to send JSON _within_ the OpenAI `content` field. In
 
 Here's an example that prompts OpenAI with a JSON object of the structure `{query: string, history: {reply: string}[]}`. It first constructs this JSON object as the `input` variable. Then, it includes `input` in the prompt with proper JSON escaping:
 
-```text title="prompt.json"
+```json title="prompt.json"
 {% set input %}
 {
     "query": "{{ query }}",
@@ -306,7 +306,7 @@ This has the effect of including the conversation history _within_ the prompt co
 
 ## Using `storeOutputAs`
 
-The `storeOutputAs` option makes it possible to reference previous outputs in multi-turn conversations. When set, it records the LLM output as a variable that can be used in subsequent chats.
+Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
 Here's an example:
 
@@ -342,11 +342,11 @@ tests:
       message: "What's your favorite fruit? You must pick one. Output the name of a fruit only"
     options:
       storeOutputAs: favoriteFruit
-      # highlight-start
+      // highlight-start
       transform: output.split(' ')[0]
-      # highlight-end
+      // highlight-end
   - vars:
-      message: 'Why do you like {{favoriteFruit}} so much?'
+      message: "Why do you like {{favoriteFruit}} so much?"
     options:
       storeOutputAs: reason
   - vars:

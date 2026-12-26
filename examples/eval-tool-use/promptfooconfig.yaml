@@ -1,35 +1,118 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Check one weather function proposal
+description: Tool use evaluation with function calling capabilities
 
-sharing: false
 prompts:
-  - Propose get_weather for Boston, MA in fahrenheit. Do not answer from memory.
+  - Tell me about the weather in {{city}} in the default unit for the location.
+
 providers:
-  - id: openai:chat:gpt-6-luna
+  - id: anthropic:messages:claude-sonnet-5
     config:
-      reasoning_effort: none
-      tool_choice:
-        type: function
-        function:
-          name: get_weather
+      tools:
+        - name: get_weather
+          description: Get the current weather in a given location
+          input_schema:
+            type: object
+            properties:
+              location:
+                type: string
+                description: The city and state, e.g. San Francisco, CA
+              unit:
+                type: string
+                enum:
+                  - celsius
+                  - fahrenheit
+            required:
+              - location
+  - id: anthropic:messages:claude-sonnet-5
+    label: With Strict Mode
+    config:
+      tools:
+        - name: get_weather
+          description: Get the current weather in a given location
+          strict: true # Enable strict mode for guaranteed schema validation
+          input_schema:
+            type: object
+            properties:
+              location:
+                type: string
+                description: The city and state, e.g. San Francisco, CA
+              unit:
+                type: string
+                enum:
+                  - celsius
+                  - fahrenheit
+            required:
+              - location
+            additionalProperties: false
+  - id: openai:chat:gpt-5.4-mini
+    config:
       tools:
         - type: function
           function:
             name: get_weather
-            description: Propose a weather lookup for a location.
+            description: Get the current weather in a given location
+            input_schema:
+              type: object
+              properties:
+                location:
+                  type: string
+                  description: The city and state, e.g. San Francisco, CA
+                unit:
+                  type: string
+                  enum:
+                    - celsius
+                    - fahrenheit
+              required:
+                - location
+  - id: openai:chat:gpt-5.4-mini
+    label: External Tools
+    config:
+      tools: file://external_tools.yaml
+  - id: groq:openai/gpt-oss-120b
+    config:
+      reasoning_effort: low
+      include_reasoning: false
+      max_completion_tokens: 4096
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: 'Get the current weather in a given location'
             parameters:
               type: object
               properties:
                 location:
                   type: string
+                  description: 'The city and state, e.g. San Francisco, CA'
                 unit:
                   type: string
-                  enum: [celsius, fahrenheit]
-              required: [location, unit]
-              additionalProperties: false
+                  enum:
+                    - celsius
+                    - fahrenheit
+              required:
+                - 'location'
+      tool_choice: auto
+
 tests:
-  - assert:
+  # Test that tool calls result in 'tool_calls' finish reason
+  - vars:
+      city: Boston
+    assert:
+      - type: finish-reason
+        value: tool_calls # Should trigger tool use for weather lookup
+
+  - vars:
+      city: New York
+    assert:
       - type: finish-reason
         value: tool_calls
-      - type: javascript
-        value: file://proposal.cjs
+
+  - vars:
+      city: Paris
+    assert:
+      - type: finish-reason
+        value: tool_calls
+
+  # Negative test case - Mars is not a real city, behavior may vary by provider
+  - vars:
+      city: Mars

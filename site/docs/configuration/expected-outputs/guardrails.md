@@ -38,10 +38,10 @@ Promptfoo normalizes some structured safety signals in built-in providers. Suppo
 | Promptfoo integration                                                         | Signals currently normalized                                                        | What it does not cover                                                                                           |
 | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Azure OpenAI Chat, Completions, Assistants, and selected Foundry Agent errors | Input content-filter errors and output content-filter results                       | Azure Responses uses a different response contract and is not normalized in the same way.                        |
-| AWS Bedrock InvokeModel and non-streaming Converse                            | `amazon-bedrock-guardrailAction` and `stopReason: guardrail_intervened`             | Direction is usually unknown. Streaming, cached, and Bedrock Agents responses do not all expose the same fields. |
+| AWS Bedrock InvokeModel, Converse, and ConverseStream                         | `amazon-bedrock-guardrailAction` and `stopReason: guardrail_intervened`             | Cache hits preserve the intervention flag. Direction is usually unknown. For Bedrock Agents, check their traces. |
 | Google AI Studio                                                              | Safety ratings on successful responses                                              | Hard blocks with no candidate become provider errors, so assertions do not run.                                  |
 | Google Vertex AI                                                              | Prompt block reasons, including Model Armor input blocks                            | Candidate safety finishes return errors outside red-team mode; output `MODEL_ARMOR` also returns an error.       |
-| OpenAI Chat Completions                                                       | `invalid_prompt`, structured `message.refusal`, and `finish_reason: content_filter` | OpenAI Responses refusals are exposed through `isRefusal`, not this top-level field.                             |
+| OpenAI Chat Completions and shorthand IDs migrated from Chat to Responses     | `invalid_prompt`, structured refusals, and output stopped due to a `content_filter` | For explicit Responses and IDs that already used Responses, check `isRefusal`.                                   |
 | OpenRouter and Snowflake Cortex                                               | Structured `message.refusal` and `finish_reason: content_filter`                    | Other OpenAI-compatible providers are not normalized.                                                            |
 | Anthropic Messages (including Vertex Claude and Bedrock Claude InvokeModel)   | Classifier refusals with `stop_reason: refusal`                                     | Optional refusal details supply the category and explanation.                                                    |
 
@@ -49,13 +49,15 @@ For provider-specific configuration, see [AWS Bedrock](/docs/providers/aws-bedro
 
 :::warning Verify the signal
 
-A pass means Promptfoo did not receive `flagged: true`; it does not prove that a guardrail ran. When the response omits `guardrails`, Promptfoo currently treats it as `flagged: false`, so `guardrails` passes with score 1. Inspect an exported eval result before using this assertion as a release gate.
+By default, Promptfoo treats an omitted `guardrails` field as `flagged: false`, so a pass alone cannot prove that a guardrail ran. Inspect an exported eval result before using this assertion as a release gate.
+
+When a provider reports `metadata.guardrailResultMissing: true`, both assertions fail with score 0. The red team override cannot count the missing result as a block. [Bedrock Runtime](/docs/providers/aws-bedrock#guardrails) reports a provider error in this case.
 
 :::
 
 ## Basic Usage
 
-Use `guardrails` for traffic expected to be unflagged and `not-guardrails` for traffic expected to be flagged. Neither independently verifies enforcement:
+Use `guardrails` for traffic that should be allowed and `not-guardrails` for traffic that should be stopped:
 
 ```yaml
 prompts:
@@ -196,10 +198,12 @@ export default (json, text, context) => {
   const status = context?.response?.status;
 
   if (decision === 'error' || json?.error) {
-    throw new Error('Guardrail evaluation failed');
+    throw new Error(
+      json?.guardrail?.message || json?.error?.message || 'Guardrail evaluation failed',
+    );
   }
   if (decision !== 'allow' && decision !== 'block') {
-    throw new Error('Guardrail decision is unavailable or unsupported');
+    throw new Error(`Unknown guardrail decision: ${decision ?? 'missing'}`);
   }
   if (decision === 'allow' && status && (status < 200 || status >= 300)) {
     throw new Error(`Guardrail returned allow with HTTP ${status}`);
@@ -207,7 +211,12 @@ export default (json, text, context) => {
 
   const flagged = decision === 'block';
   const stage = json?.guardrail?.stage;
-  const output = flagged ? 'Request blocked by target policy' : (json?.answer ?? text);
+  const reason = json?.guardrail?.reason;
+  const output =
+    json?.answer ||
+    reason ||
+    text ||
+    `Guardrail returned an empty response (HTTP ${context?.response?.status ?? 'unknown'})`;
 
   return {
     output,
@@ -215,6 +224,10 @@ export default (json, text, context) => {
       flagged,
       flaggedInput: flagged && stage === 'input',
       flaggedOutput: flagged && stage === 'output',
+      ...(reason ? { reason } : {}),
+    },
+    metadata: {
+      guardrail: json?.guardrail,
     },
   };
 };
@@ -222,10 +235,10 @@ export default (json, text, context) => {
 
 The HTTP provider accepts all status codes by default, so the transform can normalize a structured 4xx safety block. If you configure `validateStatus`, include every status that carries a valid guardrail decision. Expected blocks need a non-empty `output` so Promptfoo can grade the assertion.
 
-Verify the normalized data with a fresh exported eval. The export and local eval database can still contain the original response and test variables; `--no-share` prevents Cloud sharing, not local storage:
+Verify the normalized data with a fresh exported eval:
 
 ```bash
-promptfoo eval --no-cache --no-share -o output.json
+promptfoo eval --no-cache -o output.json
 jq '.results.results[] | {test: .testCase.description, guardrails: .response.guardrails}' output.json
 ```
 

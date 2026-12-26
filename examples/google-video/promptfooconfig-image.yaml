@@ -1,13 +1,19 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Image video concept dry run
-sharing: false
+description: Animate a starting image with Veo
+
 prompts:
-  - 'Image-to-video concept: {{animation}}'
+  - 'The raccoon turns toward the camera.'
+
 providers:
-  - echo
+  - id: vertex:video:veo-3.1-generate-001
+    config:
+      region: us-central1
+      image: file://assets/raccoon.jpg
+      durationSeconds: 4
+
 tests:
-  - vars:
-      animation: move a synthetic red circle slowly to the right
-    assert:
-      - type: equals
-        value: 'Image-to-video concept: move a synthetic red circle slowly to the right'
+  - assert:
+      - type: javascript
+        value: |
+          const video = context.providerResponse?.video?.blobRef;
+          return video?.mimeType === 'video/mp4' && video.sizeBytes > 0;

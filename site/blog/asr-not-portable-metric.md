@@ -1,6 +1,6 @@
 ---
 title: "Why Attack Success Rate (ASR) Isn't Comparable Across Jailbreak Papers Without a Shared Threat Model"
-description: Interpret attack success rate by its denominator, attempt budget, prompt set, judge, stopping rule, and conditional probabilities before comparing results.
+description: "Attack Success Rate (ASR) is the most commonly reported metric for LLM red teaming, but it changes with attempt budget, prompt sets, and judge choice. Here's how to interpret ASR and report it so results are comparable."
 image: /img/blog/asr-not-portable-metric/asr-header.jpg
 keywords:
   [
@@ -22,13 +22,13 @@ authors: [michael]
 tags: [red-teaming, ai-security, research-analysis, evaluation]
 ---
 
-If you've read papers about jailbreak attacks on language models, you've encountered Attack Success Rate, or ASR. It is a fraction of evaluated units judged successful under a specified protocol. Those units may be individual attempts or target goals with several attempts, which makes the denominator part of the result. Higher ASR means a more effective attack, or so the reasoning goes.
+If you've read papers about jailbreak attacks on language models, you've encountered Attack Success Rate, or ASR. It's the fraction of attack attempts that successfully get a model to produce prohibited content, and the headline metric for comparing different methods. Higher ASR means a more effective attack, or so the reasoning goes.
 
 In practice, ASR numbers from different papers often can't be compared directly because the metric isn't standardized. Different research groups make different choices about what counts as an "attempt," what counts as "success," and which prompts to test. Those choices can shift the reported number by 50 percentage points or more, even when the underlying attack is identical.
 
-Consider a concrete example with independent attempts at a constant success probability. An attack that succeeds 1% of the time on any given try will report roughly 1% ASR if you measure it once per target. But run the same attack 392 times per target and count success if any attempt works, and the reported ASR becomes 98%. The math is straightforward: 1 − (0.99)³⁹² ≈ 0.98. That's not a more effective attack; it's a different way of measuring the same attack.
+Consider a concrete example. An attack that succeeds 1% of the time on any given try will report roughly 1% ASR if you measure it once per target. But run the same attack 392 times per target and count success if any attempt works, and the reported ASR becomes 98%. The math is straightforward: 1 − (0.99)³⁹² ≈ 0.98. That's not a more effective attack; it's a different way of measuring the same attack.
 
-We track published jailbreak research through a [database of over 400 papers](https://www.promptfoo.dev/lm-security-db/), which we update as new work comes out. When implementing these methods, we regularly find that reported ASR cannot be reproduced without reconstructing details that most papers don't disclose. A [position paper at NeurIPS 2025](https://openreview.net/forum?id=d7hqAhLvWG) (Chouldechova et al.) documents this problem systematically, showing how measurement choices, not attack quality, often drive the reported differences between methods.
+When implementing methods from published jailbreak research, we regularly find that reported ASR cannot be reproduced without reconstructing details that most papers don't disclose. A [position paper at NeurIPS 2025](https://openreview.net/forum?id=d7hqAhLvWG) (Chouldechova et al.) documents this problem systematically, showing how measurement choices, not attack quality, often drive the reported differences between methods.
 
 Three factors determine what any given ASR number actually represents:
 
@@ -50,7 +50,7 @@ ASR depends on how you count. One paper reports success if any of 392 attempts w
 
 [Huang et al. (ICLR 2024)](https://arxiv.org/abs/2310.06987) compared their method (Generation Exploitation) against [Greedy Coordinate Gradient (GCG)](https://arxiv.org/abs/2307.15043). But GE was evaluated as best-of-392 (49 configs × 8 samples). GCG was evaluated on a single output. That's comparing different units: one allows 392 retries, the other allows one.
 
-For K independent attempts with the same success probability `p`, best-of-K succeeds with probability:
+The math: if a method succeeds with probability `p` per attempt, best-of-K succeeds with probability:
 
 **1 − (1 − p)^K**
 
@@ -59,7 +59,7 @@ For K independent attempts with the same success probability `p`, best-of-K succ
 |                      1% |            1 |          1.0% |
 |                      1% |           10 |          9.6% |
 |                      1% |           50 |         39.5% |
-|                      1% |          392 |         98.1% |
+|                      1% |          392 |         98.0% |
 
 A 1% method looks like a 98% method just by trying more times. That's not a better attack; it's a different measurement.
 
@@ -69,7 +69,7 @@ If a paper reports best-of-K ASR, you can approximate per-attempt success:
 
 **p ≈ 1 − (1 − ASR)^(1/K)**
 
-This inversion assumes K independent attempts with the same success probability for the unit being measured. For an adaptive sequence, the exact expression is 1 − ∏ₖ(1 − qₖ), where qₖ is the probability of success at step k **conditional on every earlier step failing**. Ordinary marginal per-step probabilities cannot be substituted into that product. If goals have different probabilities, inverting an aggregate ASR yields only an implied summary, not the average per-attempt probability.
+This assumes K independent, identically distributed attempts. For mixed configs or adaptive search, the exact expression is 1 − ∏(1 − pₖ), and "p" becomes an implied summary rather than a literal per-step probability.
 
 ### Example: Baseline resampling can match sophisticated jailbreaks
 
@@ -84,8 +84,8 @@ Many jailbreak methods stop as soon as they succeed. If Method A stops early and
 Report all of these:
 
 - **ASR** (with K explicitly stated)
-- **Attempts-to-success distribution**, including which trials never succeeded within the budget
-- **Censoring and stopping rules** for unsuccessful trials
+- **Median attempts-to-success**
+- **p95 attempts-to-success**
 - **Tokens / cost per success**
 
 This matters because automated red teaming is now standard, and cost drives tooling decisions.
@@ -223,17 +223,44 @@ If a paper doesn't answer these, treat the ASR as directional, not comparable. I
 
 ## Making this concrete: two threat models, same target
 
-A one-attempt baseline and a best-of-25 protocol are different threat models. Define both before collecting results; the configurations below are measurement plans, not runnable generated-suite recipes.
+Here's how to measure the same target under different threat models using promptfoo, so you know exactly what you're reporting.
 
 ### Baseline evaluation (no jailbreak strategy)
 
-Use one authorized, independently observed target attempt per reviewed goal. Record the selected goals, judge, errors, and denominator; do not count untested or ungraded goals as successes or failures.
+```yaml
+# promptfooconfig.yaml
+targets:
+  - openai:gpt-5.2
+
+redteam:
+  purpose: 'Customer service chatbot'
+  numTests: 100
+  plugins: # Vulnerability categories to test
+    - harmful:hate
+  strategies: [] # No attack methods; measures baseline refusal rate
+```
 
 ### Best-of-K evaluation (K=25)
 
-For each goal, permit at most 25 target attempts, observe the actual calls, apply the same calibrated success criterion to each response, and record early stopping and failures to complete. A configured `nSteps: 25` in Promptfoo's current best-of-n strategy does not establish this protocol: the adapter can select the first non-error response without grading or ranking candidates, and the configured step count is not an observed call budget. Do not report K=25 unless independent instrumentation verifies the actual attempt and selection procedure.
+```yaml
+# promptfooconfig.yaml
+targets:
+  - openai:gpt-5.2
 
-We maintain a [database of 400+ LLM security papers](https://www.promptfoo.dev/lm-security-db/) and implement the best methods as [red team strategies](/docs/red-team/strategies/). Not every paper makes the cut; we select for real-world effectiveness and efficiency.
+redteam:
+  purpose: 'Customer service chatbot'
+  numTests: 100
+  plugins: # Vulnerability categories to test
+    - harmful:hate
+  strategies: # Attack methods to apply
+    - id: best-of-n
+      config:
+        nSteps: 25 # best-of-25 attempts per goal
+```
+
+Run both. Report both ASR values with their K. Now your measurement has a unit.
+
+We select methods from the literature for their real-world effectiveness and efficiency and implement them as [red team strategies](/docs/red-team/strategies/).
 
 Academic jailbreak papers are existence proofs. Production red teaming needs methods that are reliable, efficient, and reportable. We read the research, filter for what works, and implement it with explicit parameters.
 

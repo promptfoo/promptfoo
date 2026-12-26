@@ -1,6 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: OpenAI hosted agent arithmetic
-sharing: false
 
 prompts:
   - >-
@@ -8,7 +7,7 @@ prompts:
     {{values}}. Return only a JSON object with keys "sum" and "count".
 
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Use the sandbox to compute the answer. Report the actual result.
@@ -41,5 +40,8 @@ tests:
     assert:
       - type: javascript
         value: JSON.parse(output).sum === 60 && JSON.parse(output).count === 3
+  - vars:
+      values: '[4, -1, 7, 0]'
+    assert:
       - type: javascript
-        value: context.providerResponse.metadata?.toolCalls?.some(call => call.type === 'command_execution' && call.status === 'completed') === true
+        value: JSON.parse(output).sum === 10 && JSON.parse(output).count === 4

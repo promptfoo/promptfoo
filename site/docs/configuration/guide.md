@@ -68,10 +68,10 @@ tests:
   - vars:
       language: French
       input: Hello world
-    # highlight-start
+    // highlight-start
     assert:
       - type: contains-json
-    # highlight-end
+    // highlight-end
   - vars:
       language: German
       input: How's it going?
@@ -96,19 +96,19 @@ tests:
       input: Hello world
     assert:
       - type: contains-json
-      # highlight-start
+      // highlight-start
       - type: javascript
         value: output.toLowerCase().includes('bonjour')
-      # highlight-end
+      // highlight-end
   - vars:
       language: German
       input: How's it going?
     assert:
-      # highlight-start
+      // highlight-start
       - type: similar
         value: was geht
-        threshold: 0.6 # cosine similarity
-      # highlight-end
+        threshold: 0.6   # cosine similarity
+      // highlight-end
 ```
 
 :::tip
@@ -214,11 +214,21 @@ tests:
       paper: file://pdfs/arxiv_1.pdf
 ```
 
-Note that you must install the `pdf-parse` package to use PDFs as variables:
+PDF text variables require the optional `pdf-parse` package. Install it with the same package manager and in the same location as Promptfoo. With npm, use one of these commands.
 
+```bash
+npm install promptfoo pdf-parse@^2.4.5
+# For a global npm installation
+npm install -g promptfoo pdf-parse@^2.4.5
 ```
-npm install pdf-parse
+
+For a one-off eval, run this command from an empty directory outside an existing npm project, using an absolute config path:
+
+```bash
+npx --package=promptfoo --package=pdf-parse@^2.4.5 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml
 ```
+
+If either package is already installed in your project, use the local install command above so both packages are available together.
 
 ### Javascript variables
 
@@ -286,12 +296,12 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-# highlight-start
+// highlight-start
 defaultTest:
   assert:
     - type: llm-rubric
       value: does not describe self as an AI, model, or chatbot
-# highlight-end
+// highlight-end
 tests:
   - vars:
       language: French
@@ -386,15 +396,15 @@ tests:
       - $ref: '#/assertionTemplates/noAIreference'
       - $ref: '#/assertionTemplates/startsUpperCase'
 
-# highlight-start
+// highlight-start
 assertionTemplates:
-  noAIreference:
-    type: llm-rubric
-    value: does not describe self as an AI, model, or chatbot
-  startsUpperCase:
-    type: javascript
-    value: output[0] === output[0].toUpperCase()
-# highlight-end
+    noAIreference:
+      type: llm-rubric
+      value: does not describe self as an AI, model, or chatbot
+    startsUpperCase:
+      type: javascript
+      value: output[0] === output[0].toUpperCase()
+// highlight-end
 ```
 
 HTTP(S) `$ref` downloads are limited to 50 MiB per response, including decompressed content. Private and loopback network destinations are blocked. Use a local reference or split larger documents if a remote reference exceeds this limit.
@@ -418,7 +428,7 @@ providers:
   - openai:gpt-6-sol
 tests:
   - vars:
-      # highlight-start
+      // highlight-start
       language:
         - French
         - German
@@ -427,7 +437,7 @@ tests:
         - 'Hello world'
         - 'Good morning'
         - 'How are you?'
-      # highlight-end
+      // highlight-end
     assert:
       - type: similar
         value: 'Hello world'
@@ -441,14 +451,14 @@ Evaluates each `language` x `input` combination:
 Vars can also be imported from globbed filepaths. They are automatically expanded into an array. For example:
 
 ```yaml
-- vars:
-    language:
-      - French
-      - German
-      - Spanish
-    # highlight-start
-    input: file://path/to/inputs/*.txt
-    # highlight-end
+  - vars:
+      language:
+        - French
+        - German
+        - Spanish
+      // highlight-start
+      input: file://path/to/inputs/*.txt
+      // highlight-end
 ```
 
 ## Using nunjucks templates
@@ -586,13 +596,13 @@ tests:
       headline: 'Articles about {{ env.TOPIC }}'
 ```
 
-Environment variables are resolved at config load time (not runtime) and can control file paths and API keys—only use them in trusted environments.
+Environment references in config templates are resolved when the config loads. Built-in providers also read environment settings when they run. Only use trusted environment values in templates, which can set file paths and credentials.
 
 :::warning
 
 Avoid copying secrets into `config.env` with templates like `ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY }}'`. This resolves the secret into the eval config object and may appear in exported results.
 
-If a secret is already present in your shell environment (or loaded via `--env-file`), prefer reading it directly from process env and keep `config.env` for non-sensitive flags.
+Use `config.env` for non-sensitive settings. The CLI can load credentials from an env file into the process environment. The [Node API scopes env files to the invocation](/docs/usage/node-package#provider-functions).
 
 :::
 
@@ -658,9 +668,9 @@ tests:
       language: French
       body: Hello world
     options:
-      # highlight-start
+      // highlight-start
       transform: output.toUpperCase()
-      # highlight-end
+      // highlight-end
     # ...
 ```
 
@@ -673,12 +683,12 @@ tests:
       language: French
       body: Hello world
     options:
-      # highlight-start
+      // highlight-start
       transform: |
         output = output.replace(context.vars.language, 'foo');
         const words = output.split(' ').filter(x => !!x);
         return JSON.stringify(words);
-      # highlight-end
+      // highlight-end
     # ...
 ```
 
@@ -864,6 +874,21 @@ or
 promptfoo eval -c config1.yaml -c config2.yaml -c config3.yaml
 ```
 
+To give each config its own eval ID and JSON report, run `promptfoo eval` once per file. This Bash script continues after failures and exits with a nonzero status if any eval fails or no YAML files match.
+
+```bash
+mkdir -p results || exit 1
+status=0
+found=0
+for config in my_configs/*.yaml; do
+  [[ -f "$config" ]] || continue
+  found=1
+  name=${config##*/}
+  promptfoo eval -c "$config" -o "results/${name%.yaml}.json" || status=1
+done
+(( found && status == 0 ))
+```
+
 ## Loading tests from CSV
 
 YAML is nice, but some organizations maintain their LLM tests in spreadsheets for ease of collaboration. promptfoo supports a special [CSV file format](/docs/configuration/test-cases#csv-format).
@@ -877,7 +902,7 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-# highlight-next-line
+// highlight-next-line
 tests: file://tests.csv
 ```
 
@@ -892,7 +917,7 @@ providers:
   - id: vertex:gemini-3.5-flash
     config:
       region: global
-# highlight-next-line
+// highlight-next-line
 tests: https://docs.google.com/spreadsheets/d/1eqFnv1vzkPvS7zG-mYsqNDwOzvSaiIAsKB3zKg9H18c/edit?usp=sharing
 ```
 
@@ -903,7 +928,7 @@ See [Google Sheets integration](/docs/integrations/google-sheets) for details on
 Promptfoo can also load test sets from Azure Blob Storage:
 
 ```yaml
-# highlight-next-line
+// highlight-next-line
 tests: az://myaccount/evals/tests.json
 ```
 

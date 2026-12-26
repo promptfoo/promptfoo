@@ -1,12 +1,17 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Vertex Model Armor concept fixture
+description: Test a prompt template on Vertex AI
 sharing: false
 prompts:
-  - 'Vertex Model Armor template: {{template}}'
+  - What is the capital of France?
 providers:
-  - echo
+  - id: vertex:chat:gemini-3.8-flash
+    config:
+      projectId: PROJECT
+      region: us
+      expressMode: false
+      modelArmor:
+        promptTemplate: projects/PROJECT/locations/us/templates/TEMPLATE
 tests:
-  - vars: { template: synthetic-template }
-    assert:
-      - type: equals
-        value: 'Vertex Model Armor template: synthetic-template'
+  - assert:
+      - type: icontains
+        value: Paris

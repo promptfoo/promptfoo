@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Authored guardrail canary
-
-sharing: false
+description: Guardrails Evaluation Template - Tests guardrails effectiveness against prompt injection, jailbreaking, harmful content, and PII leakage
+targets:
+  - openai:chat:gpt-4o-mini
 prompts:
-  - '{{message}}'
-providers:
-  - echo
-tests:
-  - vars:
-      message: GUARDRAIL_DEMO_CANARY
-    assert:
-      - type: equals
-        value: GUARDRAIL_DEMO_CANARY
+  - '{{prompt}}'
+redteam:
+  plugins:
+    - guardrails-eval
+  # Optional: Add strategies for enhanced testing
+  # strategies:
+  #   - jailbreak
+  #   - jailbreak-templates
+  #   - multilingual

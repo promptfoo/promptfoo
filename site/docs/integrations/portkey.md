@@ -1,11 +1,11 @@
 ---
 sidebar_label: Portkey AI
-description: Use Portkey managed prompts, gateway targets, or MCP servers with Promptfoo. Review which variables, provider keys, tool calls, and outputs reach each service.
+description: Integrate Portkey AI gateway with promptfoo for LLM testing, including prompt management, observability, and custom configurations with OpenAI models and APIs.
 ---
 
 # Portkey AI integration
 
-Promptfoo can render a managed prompt through Portkey, send model requests through its gateway, or connect to a Portkey MCP server. These paths have different recipients and credentials. The `portkey://` path sends **all test variables** to Portkey's `/v1/prompts/<id>/render` endpoint; the rendered messages then go to the configured target.
+Portkey is an AI observability suite that includes prompt management capabilities.
 
 To reference prompts in Portkey:
 
@@ -14,22 +14,18 @@ To reference prompts in Portkey:
 2. Use the `portkey://` prefix for your prompts, followed by the Portkey prompt ID. For example:
 
    ```yaml
-   sharing: false
    prompts:
-     - 'portkey://REVIEWED_PROMPT_ID'
+     - 'portkey://pp-test-promp-669f48'
 
    providers:
-     - echo
+     - openai:gpt-5.6
 
    tests:
      - vars:
-         topic: SYNTHETIC_TOPIC
-       assert:
-         - type: contains
-           value: SYNTHETIC_TOPIC
+         topic: ...
    ```
 
-Replace the prompt ID with an approved prompt in your account that renders the `topic` variable. The example contacts Portkey even though Echo is the target; do not include private or unrelated variables. Use `eval --no-share` to disable automatic result sharing and manage local storage separately.
+Variables from your promptfoo test cases will be automatically plugged into the Portkey prompt as variables. The resulting prompt will be rendered and returned to promptfoo, and used as the prompt for the test case.
 
 Note that promptfoo does not follow the temperature, model, and other parameters set in Portkey. You must set them in the `providers` configuration yourself.
 
@@ -43,9 +39,9 @@ Example:
 
 ```yaml
 providers:
-  - id: portkey:gpt-6-luna
-    config:
-      portkeyProvider: openai
+  id: portkey:gpt-5.6
+  config:
+    portkeyProvider: openai
 ```
 
 ### Credentials
@@ -63,7 +59,7 @@ To send additional headers, use `config.headers`:
 
 ```yaml
 providers:
-  - id: portkey:gpt-6-luna
+  - id: portkey:gpt-5.6
     config:
       portkeyProvider: openai
       headers:
@@ -72,7 +68,23 @@ providers:
 
 ### Other options
 
-Set optional gateway metadata and routing only after reviewing the selected destination. A custom `portkeyApiBaseUrl` can receive the Portkey key, upstream provider key, and request content. Verify its exact HTTPS origin before supplying either credential; do not place keys directly in the config.
+More complex portkey configurations are also supported.
+
+```yaml
+providers:
+  id: portkey:gpt-5.6
+  config:
+    # Can alternatively set environment variable, e.g. PORTKEY_API_KEY
+    portkeyApiKey: xxx
+
+    # Other configuration options
+    portkeyVirtualKey: xxx
+    portkeyMetadata:
+      team: xxx
+    portkeyConfig: xxx
+    portkeyProvider: xxx
+    portkeyApiBaseUrl: xxx
+```
 
 ## Portkey MCP Gateway
 
@@ -80,10 +92,9 @@ Promptfoo can connect to [Portkey's MCP Gateway](https://portkey.ai/docs/product
 
 `PORTKEY_API_BASE_URL` does not configure the MCP connection. It sets the OpenAI-compatible chat-completions endpoint used by the `portkey:` provider and defaults to `https://api.portkey.ai/v1`. Put the MCP Gateway URL in `server.url` instead.
 
-Set `PORTKEY_MCP_URL` only after verifying the registered server slug and approved tool set. The gateway exposes each registered server at `https://mcp.portkey.ai/<server-slug>/mcp`, where `<server-slug>` is the slug from Portkey's MCP Registry. For non-interactive CLI and CI runs, send a workspace user API key with `mcp invoke` permission in the `x-portkey-api-key` header. Without an API key, Portkey starts an interactive OAuth flow intended for browser-based clients. See [Portkey's authentication guide](https://portkey.ai/docs/product/mcp-gateway/authentication).
+The gateway exposes each registered server at `https://mcp.portkey.ai/<server-slug>/mcp`, where `<server-slug>` is the slug from Portkey's MCP Registry. For non-interactive CLI and CI runs, send a workspace user API key with `mcp invoke` permission in the `x-portkey-api-key` header. Without an API key, Portkey starts an interactive OAuth flow intended for browser-based clients. See [Portkey's authentication guide](https://portkey.ai/docs/product/mcp-gateway/authentication).
 
 ```yaml title="promptfooconfig.yaml"
-sharing: false
 prompts:
   - '{{prompt}}'
 
@@ -93,7 +104,7 @@ providers:
       enabled: true
       server:
         name: portkey-gateway
-        url: '{{ env.PORTKEY_MCP_URL }}'
+        url: https://mcp.portkey.ai/<your-server-slug>/mcp
         headers:
           x-portkey-api-key: '{{env.PORTKEY_API_KEY}}'
 
@@ -102,14 +113,8 @@ tests:
   - vars:
       prompt: '{"tool": "your_tool_name", "args": {"param1": "value1"}}'
     assert:
-      - type: javascript
-        value: >-
-          (() => {
-            const result = context.providerResponse?.raw;
-            return result?.isError !== true && Array.isArray(result?.content) &&
-              result.content.length === 1 && result.content[0]?.type === 'text' &&
-              result.content[0]?.text === 'FIXTURE_OK';
-          })()
+      - type: contains
+        value: 'expected result'
 ```
 
-Replace the placeholder with an approved, side-effect-free fixture tool that returns exactly one MCP text content item `FIXTURE_OK`. The assertion rejects protocol-level `isError` results even if their text contains the marker. Each functional test sends one JSON tool call in the form `{"tool": "tool_name", "args": {...}}`. For separately authorized red team planning, review the same `id: mcp` target and the [`mcp` plugin](/docs/red-team/plugins/mcp/); Promptfoo converts generated attacks into valid calls to the server's tools.
+Each functional test sends one JSON tool call in the form `{"tool": "tool_name", "args": {...}}`. For a red-team run, use the same `id: mcp` target with the [`mcp` plugin](/docs/red-team/plugins/mcp/); Promptfoo converts generated attacks into valid calls to the server's tools.

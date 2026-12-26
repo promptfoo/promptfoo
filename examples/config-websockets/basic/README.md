@@ -2,7 +2,7 @@
 
 Send one authored marker to a loopback WebSocket echo server and check the returned text. No LLM key or model service is needed.
 
-The `0.126.0` copy retrieved by `npx promptfoo@latest init --example config-websockets/basic` predates the checked-in loopback and authentication changes. Do not run that released server as this example. Use the [source checkout](../../README.md#run-the-checked-in-version).
+You can retrieve the published example with `npx promptfoo@latest init --example config-websockets/basic`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
 
 ## Run the checked-in fixture
 

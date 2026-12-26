@@ -1,52 +1,56 @@
 ---
 sidebar_label: Generic Webhook
-description: 'Send a rendered Promptfoo prompt and optional configuration to a trusted webhook over HTTP POST, then use its JSON output field as the target response.'
+description: Configure a webhook provider to test LLM flows and prompt chains through HTTP POST requests. Send prompts to your endpoint and compare responses in evals.
 ---
 
 # Generic Webhook
 
-The webhook provider sends the rendered prompt to the configured URL. If you include provider `config`, the entire object is sent in the JSON body; it is not local-only configuration. Use a trusted endpoint and synthetic inputs when testing. The provider does not add authentication headers, reject redirects, or validate an HTTP success status before accepting a string `output`. Its error diagnostics can include the response body or raw transport error.
+The webhook provider can be useful for triggering more complex flows or prompt chains end to end in your app.
 
-For a local fixture listening on loopback:
-
-```yaml title="promptfooconfig.yaml"
-prompts:
-  - hello
-providers:
-  - webhook:http://127.0.0.1:8080/webhook
-tests:
-  - assert:
-      - type: equals
-        value: hello
-```
-
-The fixture receives:
-
-```json
-{ "prompt": "hello" }
-```
-
-It must return JSON with a string `output`:
-
-```json
-{ "output": "hello" }
-```
-
-Run `npx promptfoo@latest eval --no-share` after starting the fixture. Cache hits may suppress another webhook invocation; use `--no-cache` if you need a fresh request. Eval results may still be stored locally.
-
-## Passing custom properties
+It is specified like so:
 
 ```yaml
 providers:
-  - id: webhook:http://127.0.0.1:8080/webhook
-    config:
-      mode: synthetic
+  - webhook:http://example.com/webhook
 ```
 
-The webhook receives both fields:
+promptfoo will send an HTTP POST request with the following JSON payload:
 
 ```json
-{ "prompt": "hello", "config": { "mode": "synthetic" } }
+{
+  "prompt": "..."
+}
 ```
 
-Do not put credentials or private local settings in this object unless the webhook is explicitly authorized to receive them. For authenticated requests and explicit status validation, use the [HTTP provider](/docs/providers/http) and verify its transport settings.
+It expects a successful (2xx) HTTP response with JSON in this format. Non-2xx
+responses are provider errors, even if their body contains an `output` field:
+
+```json
+{
+  "output": "..."
+}
+```
+
+## Passing custom properties
+
+It is possible to set webhook provider properties under the `config` key by using a more verbose format:
+
+```yaml
+providers:
+  - id: webhook:http://example.com/webhook
+    config:
+      foo: bar
+      test: 123
+```
+
+These config properties will be passed through in the JSON request payload:
+
+```json
+{
+  "prompt": "...",
+  "config": {
+    "foo": "bar",
+    "test": 123
+  }
+}
+```

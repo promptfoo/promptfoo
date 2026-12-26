@@ -8,21 +8,21 @@ import styles from '../styles.module.css';
 const reasons = [
   {
     icon: <SecurityIcon className={styles.statIcon} />,
-    stat: 'Select',
+    stat: '30+',
     title: 'Security Plugins',
-    description: 'Choose plugins and strategies for the risks you intend to test',
+    description: 'Comprehensive coverage for all aspects of LLM security',
   },
   {
     icon: <SpeedIcon className={styles.statIcon} />,
-    stat: 'Review',
+    stat: '100%',
     title: 'On-Premises',
-    description: 'Check configured remote targets, generators, graders, and hosted services',
+    description: 'Full control with local deployment options',
   },
   {
     icon: <GroupIcon className={styles.statIcon} />,
-    stat: 'Code',
-    title: 'Project source',
-    description: 'Review the open-source CLI and its configured integrations',
+    stat: '200+',
+    title: 'Companies',
+    description: 'Trust Promptfoo for LLM security & testing',
   },
 ];
 

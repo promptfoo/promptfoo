@@ -1,20 +1,77 @@
-# integration-browser/existing-session (Browser Session Connection)
+# integration-browser/existing-session (Browser Existing Session)
 
-This example contrasts connecting to Chrome through a DevTools debugging port with launching a new browser. The bundled page is a synthetic local demo; it does not establish that OAuth, SSO, or authorization controls work in another application.
+Test OAuth-authenticated applications by connecting to existing Chrome browser sessions.
 
-## Review the browser session controls
-
-Copy the files for inspection:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example integration-browser/existing-session
 cd integration-browser/existing-session
 ```
 
-The command above retrieves the installed CLI version's example (falling back to `main`), not this checkout. Inspect the downloaded files before evaluation. For the checkout, see [Run the checked-in version](../../README.md#run-the-checked-in-version).
+## Overview
 
-`promptfooconfig.yaml` contains two browser targets, both pointed at the demo on port 8080. The `existing-session` target connects to debugging port 9222; the `new-browser` target launches a headless browser. With the single test row, an unfiltered evaluation attempts both.
+This example demonstrates two browser provider modes:
 
-A DevTools connection can control the entire attached browser profile, including its authenticated pages, cookies, and sessions. Use a dedicated disposable profile containing only fictional data, bind debugging and the demo server to literal loopback, and confirm neither port is reachable from another machine. Do not attach your ordinary logged-in profile or sign in to a real account for this demo. The current demo server's bind settings and the browser provider's redirect behavior must be checked before running it; this README does not certify either control.
+1. **Connecting to existing Chrome sessions** - For OAuth/SSO authenticated testing
+2. **Launching new browsers** - Normal browser automation
 
-The browser actions and extracted text may be retained in local evaluation results. Disable sharing for a reviewed run with `--no-share`; that flag does not erase local results or Chrome profile state.
+## Quick Start
+
+### 1. Start the test server
+
+```bash
+cd examples/integration-browser/existing-session
+node server.js
+```
+
+### 2. For OAuth testing (existing session)
+
+```bash
+# Start Chrome with debugging
+chrome --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-test
+
+# Manually log into your application in that Chrome instance
+
+# Run tests using the existing session
+npx promptfoo eval --filter-providers existing-session
+```
+
+### 3. For normal browser testing
+
+```bash
+# Just run the tests (launches new browser)
+npx promptfoo eval --filter-providers new-browser
+```
+
+## Configuration
+
+The `promptfooconfig.yaml` includes both modes:
+
+```yaml
+providers:
+  # Connect to existing session
+  - id: browser
+    label: existing-session
+    config:
+      connectOptions:
+        debuggingPort: 9222
+      # ... test steps
+
+  # Launch new browser
+  - id: browser
+    label: new-browser
+    config:
+      headless: true
+      # ... test steps
+```
+
+## Prerequisites
+
+Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, copy its cleanup package into this project's `vendor/`, and configure the scoped overrides for npm or pnpm before installing browser packages and Chromium. Keep the copied files, project `.npmrc`, manifest and lockfile together, including the pnpm workspace configuration you create during setup. Existing pnpm projects can retain their 2.3.3 rule while copying the files, then apply both pnpm overrides and regenerate the lock. Connecting to your existing browser does not grant Promptfoo ownership of its profile.
+
+## Files
+
+- `promptfooconfig.yaml` - Example configuration showing both modes
+- `server.js` - Test web server
+- `test-page.html` - Mock authenticated chat interface

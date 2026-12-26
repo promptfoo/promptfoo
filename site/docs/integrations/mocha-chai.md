@@ -1,6 +1,6 @@
 ---
 sidebar_label: Mocha/Chai
-description: Add awaited Chai methods to Mocha tests using Promptfoo embedding and rubric helpers. Configure grading recipients and reject ambiguous service failures.
+description: Integrate Promptfoo LLM testing with Mocha and Chai to automate prompt quality checks using semantic similarity, factuality, and custom assertions in your test suite.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -8,7 +8,11 @@ import TabItem from '@theme/TabItem';
 
 # Testing prompts with Mocha/Chai
 
-Register asynchronous Chai methods with `Assertion.addMethod` and await them in Mocha tests. The examples use a hosted embedding provider and text grader, so both compared strings or grading inputs may leave the test runner. Use synthetic values and treat grading-service errors separately from a failed or negated assertion.
+`promptfoo` can be integrated with test frameworks like [Mocha](https://mochajs.org/) and assertion libraries like [Chai](https://www.chaijs.com/) in order to evaluate prompts as part of existing testing and CI workflows.
+
+This guide includes examples that show how to create Mocha test cases for desired prompt quality using semantic similarity and LLM grading.
+
+For more information on supported checks, see [Assertions & Metrics documentation](/docs/configuration/expected-outputs/).
 
 ## Prerequisites
 
@@ -36,77 +40,60 @@ Create a new file called `assertions.js` and add the following:
 import { Assertion } from 'chai';
 import { assertions } from 'promptfoo';
 
-const { matchesSimilarity, matchesLlmRubric, matchesFactuality, matchesClosedQa } = assertions;
-const embeddingConfig = { provider: 'openai:embedding:text-embedding-3-small' };
+const { matchesSimilarity, matchesLlmRubric } = assertions;
 
-Assertion.addMethod('toMatchSemanticSimilarity', async function (expected, threshold = 0.8) {
+Assertion.addAsyncMethod('toMatchSemanticSimilarity', async function (expected, threshold = 0.8) {
   const received = this._obj;
-  const result =
-    received === expected
-      ? { pass: true, score: 1 }
-      : await matchesSimilarity(expected, received, threshold, false, embeddingConfig);
-  if (!result.pass && result.score === 0)
-    throw new Error('Similarity failed or returned zero; verify the embedding service');
+  const result = await matchesSimilarity(received, expected, threshold);
   const pass = received === expected || result.pass;
 
   this.assert(
     pass,
-    `expected the strings to meet the similarity threshold`,
-    `expected the strings not to meet the similarity threshold`,
-    '[redacted]',
-    '[redacted]',
-    false,
+    `expected #{this} to match semantic similarity with #{exp}, but it did not. Reason: ${result.reason}`,
+    `expected #{this} not to match semantic similarity with #{exp}`,
+    expected,
   );
 });
 
-Assertion.addMethod('toPassLLMRubric', async function (expected, gradingConfig) {
+Assertion.addAsyncMethod('toPassLLMRubric', async function (expected, gradingConfig) {
   const received = this._obj;
   const gradingResult = await matchesLlmRubric(expected, received, gradingConfig);
-  if (gradingResult.metadata?.graderError) throw new Error('Rubric grader failed');
 
   this.assert(
     gradingResult.pass,
-    `expected the output to meet the rubric`,
-    `expected the output not to meet the rubric`,
-    '[redacted]',
-    '[redacted]',
-    false,
+    `expected #{this} to pass LLM Rubric with #{exp}, but it did not. Reason: ${gradingResult.reason}`,
+    `expected #{this} not to pass LLM Rubric with #{exp}`,
+    expected,
   );
 });
 
-Assertion.addMethod('toMatchFactuality', async function (input, expected, gradingConfig) {
+Assertion.addAsyncMethod('toMatchFactuality', async function (input, expected, gradingConfig) {
   const received = this._obj;
   const gradingResult = await matchesFactuality(input, expected, received, gradingConfig);
-  if (gradingResult.metadata?.graderError) throw new Error('Factuality grader failed');
 
   this.assert(
     gradingResult.pass,
-    `expected the output to meet the factuality criterion`,
-    `expected the output not to meet the factuality criterion`,
-    '[redacted]',
-    '[redacted]',
-    false,
+    `expected #{this} to match factuality with #{exp}, but it did not. Reason: ${gradingResult.reason}`,
+    `expected #{this} not to match factuality with #{exp}`,
+    expected,
   );
 });
 
-Assertion.addMethod('toMatchClosedQA', async function (input, expected, gradingConfig) {
+Assertion.addAsyncMethod('toMatchClosedQA', async function (input, expected, gradingConfig) {
   const received = this._obj;
   const gradingResult = await matchesClosedQa(input, expected, received, gradingConfig);
-  if (gradingResult.metadata?.graderError) throw new Error('Closed-QA grader failed');
 
   this.assert(
     gradingResult.pass,
-    `expected the output to meet the closed-QA criterion`,
-    `expected the output not to meet the closed-QA criterion`,
-    '[redacted]',
-    '[redacted]',
-    false,
+    `expected #{this} to match ClosedQA with #{exp}, but it did not. Reason: ${gradingResult.reason}`,
+    `expected #{this} not to match ClosedQA with #{exp}`,
+    expected,
   );
 });
 ```
 
   </TabItem>
-  <TabItem value="Typescript" label="Typescript">
+  <TabItem value="Typescript" label="Typescript" default>
 
 ```typescript
 import { Assertion } from 'chai';
@@ -114,45 +101,34 @@ import { assertions } from 'promptfoo';
 import type { GradingConfig } from 'promptfoo';
 
 const { matchesSimilarity, matchesLlmRubric } = assertions;
-const embeddingConfig: GradingConfig = { provider: 'openai:embedding:text-embedding-3-small' };
 
-Assertion.addMethod(
+Assertion.addAsyncMethod(
   'toMatchSemanticSimilarity',
   async function (this: Assertion, expected: string, threshold: number = 0.8) {
     const received = this._obj;
-    const result =
-      received === expected
-        ? { pass: true, score: 1 }
-        : await matchesSimilarity(expected, received, threshold, false, embeddingConfig);
-    if (!result.pass && result.score === 0)
-      throw new Error('Similarity failed or returned zero; verify the embedding service');
+    const result = await matchesSimilarity(received, expected, threshold);
     const pass = received === expected || result.pass;
 
     this.assert(
       pass,
-      `expected the strings to meet the similarity threshold`,
-      `expected the strings not to meet the similarity threshold`,
-      '[redacted]',
-      '[redacted]',
-      false,
+      `expected #{this} to match semantic similarity with #{exp}, but it did not. Reason: ${result.reason}`,
+      `expected #{this} not to match semantic similarity with #{exp}`,
+      expected,
     );
   },
 );
 
-Assertion.addMethod(
+Assertion.addAsyncMethod(
   'toPassLLMRubric',
   async function (this: Assertion, expected: string, gradingConfig: GradingConfig) {
     const received = this._obj;
     const gradingResult = await matchesLlmRubric(expected, received, gradingConfig);
-    if (gradingResult.metadata?.graderError) throw new Error('Rubric grader failed');
 
     this.assert(
       gradingResult.pass,
-      `expected the output to meet the rubric`,
-      `expected the output not to meet the rubric`,
-      '[redacted]',
-      '[redacted]',
-      false,
+      `expected #{this} to pass LLM Rubric with #{exp}, but it did not. Reason: ${gradingResult.reason}`,
+      `expected #{this} not to pass LLM Rubric with #{exp}`,
+      expected,
     );
   },
 );
@@ -163,16 +139,14 @@ Assertion.addMethod(
 
 ## Writing tests
 
-Our test code will use the custom chai assertions in order to run a few test cases.
-
-Create a new file called `index.test.js` and add the following code:
+Create `index.test.js` with the tests below. The rubric matcher uses `openai:gpt-5-mini` as its grader, which selects Responses on OpenAI. To pin Chat Completions, set `gradingConfig.provider` to `openai:chat:gpt-5-mini`. See the [OpenAI migration guide](/docs/providers/openai/#migrating-older-configurations).
 
 ```javascript
 import { expect } from 'chai';
-import './assertions.js';
+import './assertions';
 
 const gradingConfig = {
-  provider: 'openai:chat:gpt-6-luna',
+  provider: 'openai:gpt-5-mini',
 };
 
 describe('semantic similarity tests', () => {
@@ -218,7 +192,7 @@ describe('LLM evaluation tests', () => {
 Add the following line to the `scripts` section in your `package.json`:
 
 ```json
-{ "type": "module", "scripts": { "test": "mocha index.test.js" } }
+"test": "mocha"
 ```
 
 Now, you can run the tests with the following command:
@@ -229,4 +203,4 @@ npm test
 
 This will execute the tests and display the results in the terminal.
 
-The configured OpenAI embedding and text graders require `OPENAI_API_KEY`. The zero-score similarity guard is conservative: a genuine zero similarity also stops the test, because the helper can return the same score for an embedding-service failure. Do not let `.not` turn that ambiguous result into a passing test.
+Note that if you're using the default providers, you will need to set the `OPENAI_API_KEY` environment variable.

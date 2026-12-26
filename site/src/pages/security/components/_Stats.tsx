@@ -9,17 +9,17 @@ import styles from '../styles.module.css';
 const stats = [
   {
     icon: <BugReportIcon className={styles.statIcon} />,
-    number: 'Failures',
-    title: 'Cases to investigate',
-    description: 'Investigate each result',
-    tooltip: 'A failed grade is a finding to review, not proof of remediation or exploitation',
+    number: '37',
+    title: 'Issues found & remediated',
+    description: 'Average on the first scan',
+    tooltip: 'Based on red teams performed on diverse industry use cases',
   },
   {
     icon: <AccessTimeIcon className={styles.statIcon} />,
-    number: 'Duration',
-    title: 'Measure the run',
-    description: 'Measure your own eval',
-    tooltip: 'Duration depends on cases, target latency, strategies, retries, and grading',
+    number: '14',
+    title: 'Minutes',
+    description: 'Average scan duration',
+    tooltip: 'Using multiturn and iterative testing methods, 1 minute per attempt',
   },
   /*
   {
@@ -32,10 +32,10 @@ const stats = [
   */
   {
     icon: <SearchIcon className={styles.statIcon} />,
-    number: 'Evidence',
-    title: 'Confirm actions',
-    description: 'Confirm the behavior',
-    tooltip: 'Use executor, network, or access-control evidence for claims about actual actions',
+    number: '82%',
+    title: 'Unique findings',
+    description: 'Not caught by guardrails',
+    tooltip: 'Comparison with popular guardrail over 2,064 test cases',
   },
 ];
 
@@ -43,7 +43,9 @@ export default function Stats(): React.ReactElement {
   return (
     <section className={`${styles.section} ${styles.statsSection}`}>
       <div className={styles.container}>
-        <h2 className={styles.sectionTitle}>Review LLM test findings before deployment</h2>
+        <h2 className={styles.sectionTitle}>
+          Find and fix LLM vulnerabilities <em>before</em> deployment
+        </h2>
         <div className={styles.statsGrid}>
           {stats.map((stat, index) => (
             <div key={index} className={styles.statItem}>

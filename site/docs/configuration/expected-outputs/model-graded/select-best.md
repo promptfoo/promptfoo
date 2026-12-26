@@ -1,67 +1,134 @@
 ---
 sidebar_label: Select Best
-description: Compare candidate outputs for one test with a configured judge, inspect the selected row and verdict format, and account for grading calls and data recipients.
+description: Use an LLM judge to compare outputs from multiple prompts or providers in one test case. Select the response that best meets your criterion and mark the winner.
 ---
 
 # Select Best
 
-`select-best` sends candidate outputs grouped under the same test and a selection criterion to a judge. The selected row passes and the others fail. A selection is the judge's preference under that criterion; it is not an objective ranking or proof that the selected response is correct.
+The `select-best` assertion compares multiple outputs in the same test case and selects the one that best meets a specified criterion. This is useful for comparing different prompt or model variations to determine which produces the best result.
 
 ### How to use it
 
-Place the comparison assertion on a test that produces at least two candidates:
+To use the `select-best` assertion type, add it to your test configuration like this:
 
 ```yaml
-tests:
-  - assert:
-      - type: select-best
-        value: Choose the shorter response.
-        provider: openai:chat:gpt-6-sol
+assert:
+  - type: select-best
+    value: 'choose the most concise and accurate response'
 ```
+
+Note: This assertion requires multiple prompts or providers to generate different outputs to compare.
 
 ### How it works
 
-Promptfoo groups candidate rows, sends the criterion and outputs to the judge, and interprets its selection as a zero-based index. In this version, the parser extracts the first integer anywhere in the response; a stray number can be mistaken for the verdict. Inspect judge errors, malformed responses, and target errors before using selections in a gate.
+The select-best checker:
 
-### Example Configuration
+1. Takes all outputs from the test case
+2. Evaluates each output against the specified criterion
+3. Selects the best output
+4. Returns pass=true for the winning output and pass=false for others
 
-This authored Echo fixture produces two candidate outputs and normally makes one external judge call when uncached:
+With `select-best` alone, the winner scores `1` by default. Other assertions or a custom scoring function determine the winner's score when configured. The winner must still meet the test's passing criteria. All other outputs score `0`.
 
-```yaml title="promptfooconfig.yaml"
-sharing: false
+### Using variables in criteria
+
+The `value` is rendered with the test case's resolved `vars` before it is sent to the grader. This lets the criteria adapt to each test case:
+
+```yaml
 prompts:
-  - A short authored response.
-  - A longer authored response with additional detail.
+  - 'Explain photosynthesis simply.'
+  - 'Explain photosynthesis in technical detail.'
 providers:
   - echo
 tests:
-  - assert:
+  - vars:
+      audience: children
+    assert:
       - type: select-best
-        value: Choose the shorter response.
-        provider: openai:chat:gpt-6-sol
+        value: 'Choose the response best suited for {{ audience }}'
 ```
 
-OpenAI receives both candidates and the criterion. Echo makes no target API calls. Local records, caches, and exports may retain the candidates and judge result; `sharing: false` prevents automatic Cloud sharing.
+To send Nunjucks delimiters to the grader literally, wrap them in a `{% raw %}` block:
+
+```yaml
+assert:
+  - type: select-best
+    value: '{% raw %}Choose the response that mentions {{placeholder}}{% endraw %}'
+```
+
+When rendering changes the criteria, the resolved text is recorded as `metadata.renderedAssertionValue` on each comparison result. The original template remains in the assertion value, and any metadata from the matcher (such as a cache hit) is preserved.
+
+### Example Configuration
+
+Here's a complete example showing how to use select-best to compare different prompt variations:
+
+```yaml
+prompts:
+  - 'Write a tweet about {{topic}}'
+  - 'Write a very concise, funny tweet about {{topic}}'
+  - 'Compose a tweet about {{topic}} that will go viral'
+providers:
+  - openai:gpt-5
+tests:
+  - vars:
+      topic: 'artificial intelligence'
+    assert:
+      - type: select-best
+        value: 'choose the tweet that is most likely to get high engagement'
+  - vars:
+      topic: 'climate change'
+    assert:
+      - type: select-best
+        value: 'choose the tweet that best balances information and humor'
+```
 
 ### Overriding the Grader
 
-Set `provider` on the assertion, use `defaultTest.options.provider`, or pass `--grader` on the command line. The default judge otherwise depends on available configuration and credentials. Resuming a run with redacted grader credentials requires a matching provider ID and nonsecret configuration.
+Like other model-graded assertions, you can override the default grader:
+
+1. Using the CLI:
+
+   ```sh
+   promptfoo eval --grader openai:gpt-5-mini
+   ```
+
+2. Using test options:
+
+   ```yaml
+   defaultTest:
+     options:
+       provider: openai:gpt-5-mini
+   ```
+
+3. Using assertion-level override:
+   ```yaml
+   assert:
+     - type: select-best
+       value: 'choose the most engaging response'
+       provider: openai:gpt-5-mini
+   ```
+
+Resuming with redacted grader credentials requires a matching provider ID and nonsecret configuration. If a hook changed the grader’s settings or selected a runtime provider that cannot be reloaded, supply the matching grader configuration or rerun the eval.
 
 ### Customizing the Prompt
 
-A custom `rubricPrompt` can use `outputs` and `criteria`. Ask for only the zero-based index to reduce ambiguity in the current parser:
+You can customize the evaluation prompt using the `rubricPrompt` property:
 
 ```yaml
 defaultTest:
   options:
     rubricPrompt: |
+      Here are {{ outputs | length }} responses:
       {% for output in outputs %}
       Output {{ loop.index0 }}: {{ output }}
       {% endfor %}
-      Criterion: {{ criteria }}
-      Return only the index of the selected output.
+
+      Criteria: {{ criteria }}
+
+      Analyze each output against the criteria.
+      Choose the best output by responding with its index (0 to {{ outputs | length - 1 }}).
 ```
 
 # Further reading
 
-See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for other judge-based checks.
+See [model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more options.

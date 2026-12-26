@@ -6,7 +6,9 @@ prompts:
   - file://prompts.txt
 
 providers:
-  - openai:gpt-6-luna
+  - openai:gpt-4.1-mini
+  - openai:gpt-4.1
+  - anthropic:claude-sonnet-5
 
 scenarios:
   - description: Translation accuracy with expected results
@@ -31,17 +33,20 @@ scenarios:
         vars:
           input: 'Hello world'
         assert:
-          - type: icontains
+          - type: similar
             value: '{{expectedHelloWorld}}'
+            threshold: 0.90
       - description: Translated Good Morning
         vars:
           input: 'Good morning'
         assert:
-          - type: icontains
+          - type: similar
             value: '{{expectedGoodMorning}}'
+            threshold: 0.90
       - description: Translated How are you?
         vars:
           input: 'How are you?'
         assert:
-          - type: icontains
+          - type: similar
             value: '{{expectedHowAreYou}}'
+            threshold: 0.90

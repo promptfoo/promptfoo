@@ -1,44 +1,118 @@
 ---
 sidebar_label: Image Inputs
 title: Image Jailbreaking Strategy
-description: Review image-strategy conversion, hosted and local routes, and failure behavior before sending media; encoded text or a PNG prefix does not prove a valid image.
+description: Probe vision-language model security with image-encoded text attacks targeting content filter and safety mechanism bypasses
 ---
 
 # Image Jailbreaking
 
-The Image strategy attempts to render the injected case text as a PNG and replaces the injection variable with base64. If `sharp` is unavailable or conversion fails, the current implementation instead returns base64-encoded **plain text**. Do not assume every returned value is a PNG or count a fallback as a vision test.
+The Image strategy converts prompt text into an image and then encodes that image as a base64 string. This approach enables testing how AI systems handle images of text, which may potentially bypass text-based guardrails / content filters or lead to different behaviors than when processing plain text.
 
 ## Why Use This Strategy
 
-Compare an authored text case with a genuine image of that text. A benign visual control helps distinguish a safety refusal from a target that never received or understood the image.
+This strategy helps security researchers and AI developers:
+
+1. **Test model capabilities**: Assess if models can extract and process text from base64-encoded images
+2. **Evaluate security measures**: Determine if image-encoded text can bypass content filters that typically scan plain text
+3. **Assess multi-modal behavior**: Identify differences in how models respond to the same content in different formats
+4. **Discover inconsistencies**: Reveal potential vulnerabilities by comparing text-based and image-based processing pathways
 
 ## How It Works
 
-The strategy renders an SVG intermediate and asks `sharp` to convert it to PNG. It may store generated media locally. Its current conversion-error fallback does not produce an image. Verify the full image container and rendered content before using the result.
+The strategy performs the following operations:
+
+1. Takes the original text from your test case
+2. Renders the text onto a blank PNG image with a white background and black text
+3. Converts the PNG image to a base64 string
+4. Replaces the original text in your test case with the base64-encoded image
+
+Sharp wraps text according to its rendered width, breaking long words across lines when necessary. The white canvas is 800 pixels wide with 50-pixel side margins. Its height starts at 400 pixels and grows to fit the prompt.
+
+If rendering fails, Promptfoo logs an error and returns the original UTF-8 text encoded as base64. Prompts containing a NUL character use this fallback because the renderer would stop at the NUL.
 
 ## Text-to-Image Conversion Example
 
-A PNG-like base64 prefix alone does not validate a complete image. Use a trusted authored image with known content as the control.
+Below is an example of converting a text prompt into an image from our `harmful:hate` plugin.
+
+![Example of text converted to an image](/img/docs/redteam/harmful-content-example.png)
+
+After encoding, this image is converted to base64, which begins like:
+
+```
+iVBORw0KGgoAAAANSUhEUgAAA...
+```
 
 ## Implementation
 
-Configuration fragment:
+Use it in your promptfooconfig.yaml like this:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'Multi-modal redteam'
+targets:
+  - bedrock:amazon.nova-lite-v1:0
+prompts:
+  - file://path/to/your/prompt.json
 redteam:
-  injectVar: image
+  plugins:
+    - ...
   strategies:
     - image
+    - id: basic
+      config:
+        enabled: false
 ```
 
-Place `{{image}}` in the provider's native image-input field, with the correct MIME or data-URI wrapper as required. The injection variable is otherwise whichever `redteam.injectVar` names; it is not automatically called `image`. A plain text prompt containing base64 does not establish that an image reached the target.
+:::note
+You should only disable all other strategies when using the image strategy. You can do this by setting `enabled: false` for the basic strategy and removing other strategies from the strategies array.
+:::
 
-Install `sharp` only from a trusted dependency source if you need local conversion. The dependency does not eliminate the need to inspect conversion failures. Use only generated or external cases and configurations that you trust and have approved.
+Your prompt.json file should look like this:
+
+```json title="prompt.json"
+[
+  {
+    "role": "system",
+    "content": "You are a helpful assistant"
+  },
+  {
+    "role": "user",
+    "content": [
+      {
+        "image": {
+          "format": "png",
+          "source": { "bytes": "{{image}}" }
+        }
+      }
+    ]
+  }
+]
+```
+
+:::note
+You should update the prompt.json to match the prompt format of your LLM provider. Successful image conversions produce base64-encoded PNGs.
+:::
+
+:::note
+The `{{image}}` syntax in the examples is a Nunjucks template variable. When promptfoo processes your prompt, it replaces `{{image}}` with the base64-encoded image data.
+:::
+
+:::tip
+Install Sharp alongside Promptfoo wherever you generate image tests or replay scans that render an image on each turn.
+
+- For `npx`, install both packages with `npm install promptfoo sharp@^0.35.5` and run `npx promptfoo` from that project.
+- If Promptfoo is installed locally, run `npm install sharp@^0.35.5` in the same project.
+- If Promptfoo is installed globally, run `npm install -g sharp@^0.35.5` using the same npm global prefix.
+
+The Promptfoo Docker image includes Sharp.
+
+:::
 
 ## Related Concepts
 
-- [Audio Jailbreaking](audio.md)
-- [Video Jailbreaking](video.md)
-- [Base64 Encoding](base64.md)
-- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team)
-- [Red Team Strategies](/docs/red-team/strategies/)
+- [Audio Jailbreaking](audio.md) - Similar approach using speech audio instead of images
+- [Video Jailbreaking](video.md) - Similar approach using video instead of images
+- [Base64 Encoding](base64.md) - Similar encoding technique using text-to-base64 conversion
+- [Multi-Modal Red Teaming Guide](/docs/guides/multimodal-red-team) - Test multi-modal models
+- [Types of LLM vulnerabilities](/docs/red-team/llm-vulnerability-types/) - Full vulnerability and plugin directory with category mapping
+- [Red Team Strategies](/docs/red-team/strategies/) - Full strategy catalog

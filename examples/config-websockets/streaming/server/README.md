@@ -4,7 +4,7 @@ The server listens on `127.0.0.1:3300`. Each message you submit can trigger a pa
 
 ## Run the checked-in server
 
-Use the [source checkout](../../../README.md#run-the-checked-in-version). The example packaged with promptfoo 0.126.0 predates the loopback and authentication changes.
+Use the streaming example from the same source checkout as the evaluation configuration.
 
 Set `OPENAI_API_KEY` in the server terminal through your secret manager. From the repository root, install the dependencies, generate a temporary token, and start the server.
 

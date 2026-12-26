@@ -1,27 +1,104 @@
-# google-vertex-tools (Compare a function proposal with a local callback)
+# google-vertex-tools (Google Vertex Tools)
 
-Ask Vertex Gemini to propose a weather lookup, then optionally run a separate addition example that executes trusted local code. The weather config checks the function name and location; it does not retrieve weather or invoke a callback.
+Test function calling and tool callbacks on Vertex AI. The weather example uses `vertex:gemini-3.8-flash` with function declarations, so promptfoo calls GenerateContent and checks the returned function name and arguments. [Vertex Gemini API selection](https://www.promptfoo.dev/docs/providers/vertex/#gemini-models)
 
-## Configure the Vertex tool eval
-
-The release retrieved by `init` may lack the revised configuration or helper described here. Retrieve it only for separate inspection; do not evaluate that copy as this checkout:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example google-vertex-tools
+cd google-vertex-tools
 ```
 
-Configure a Google Cloud project, Vertex model access, Application Default Credentials, and `GOOGLE_CLOUD_PROJECT` or `VERTEX_PROJECT_ID`. Ensure the optional `google-auth-library` dependency is installed with Promptfoo.
+## Purpose
 
-After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
+This example demonstrates how to use [Vertex AI models](https://www.promptfoo.dev/docs/providers/vertex/) with:
 
-```bash
-npm run local -- eval -c examples/google-vertex-tools/promptfooconfig.yaml --no-cache --no-share
-```
+- Function calling and tool declarations with Gemini 3.8 Flash
+- Streamed function-call arguments and callback execution with local implementations
+- Different configuration approaches (YAML vs JavaScript)
 
-The default sends one target request to Google Cloud and uses a local assertion. To run the pure addition callback:
+## Prerequisites
 
-```bash
-npm run local -- eval -c examples/google-vertex-tools/promptfooconfig-callback.mjs --no-cache --no-share
-```
+1. Install the Google Auth Library:
 
-That case makes one Vertex target request, then executes `addNumbers` on your machine and checks the returned `11`. The model controls proposed arguments; the callback validates them before use. Callbacks are unsandboxed and may run again on retries or cached-response replay, so use read-only or idempotent code and review side effects before substituting a real tool. Debug logs, traces, local results, and exports may contain arguments or output. No embedding or separate model judge is configured.
+   ```sh
+   npm install google-auth-library
+   ```
+
+2. Enable the Vertex AI API in your Google Cloud project
+
+3. Configure your Google Cloud project:
+
+   ```sh
+   gcloud config set project PROJECT_ID
+   ```
+
+4. Set up authentication using one of these methods:
+   - Authenticate with your Google account:
+
+     ```sh
+     gcloud auth application-default login
+     ```
+
+   - Use a machine with an authorized service account
+   - Use service account credentials file:
+     1. Download your service account JSON
+     2. Set the credentials path:
+
+        ```sh
+        export GOOGLE_APPLICATION_CREDENTIALS=/path/to/credentials.json
+        ```
+
+## Configurations
+
+This example includes two different approaches:
+
+### Basic Tool Declaration (`promptfooconfig.yaml`)
+
+Uses external tool definitions and validates function calls without execution:
+
+- `promptfooconfig.yaml` - YAML configuration with external tools
+- `tools.json` - Function definitions for weather lookup
+
+The basic config selects `gemini-3.8-flash` on the `global` endpoint for the target and text grader. Its semantic assertion uses Vertex `text-embedding-005`; this cloud model is separate from the native Gemini embedding namespace.
+
+### Function Callbacks (`promptfooconfig-callback.mjs`)
+
+Demonstrates streamed function-call arguments and actual function execution with local callbacks:
+
+- `promptfooconfig-callback.mjs` - Portable ESM configuration with inline tools and callbacks
+- Includes local function implementation for adding numbers
+
+Callbacks execute as trusted, unsandboxed local code. Isolate runs that use untrusted models or eval content.
+
+## Running the Examples
+
+1. **Basic tool declaration example:**
+
+   ```sh
+   promptfoo eval -c promptfooconfig.yaml
+   ```
+
+2. **Function callback example:**
+
+   ```sh
+   promptfoo eval -c promptfooconfig-callback.mjs
+   ```
+
+3. **View results:**
+
+   ```sh
+   promptfoo view
+   ```
+
+## Expected Results
+
+- **Basic example**: Validates that the model correctly calls the weather function with proper parameters
+- **Callback example**: Assembles streamed arguments, executes the addition function, and validates the computed results
+
+## Learn More
+
+- [Vertex AI Provider Documentation](https://www.promptfoo.dev/docs/providers/vertex/)
+- [Google Cloud Vertex AI Documentation](https://cloud.google.com/vertex-ai/docs)
+- [Function Calling Documentation](https://www.promptfoo.dev/docs/providers/vertex/#function-calling)
+- [promptfoo Documentation](https://www.promptfoo.dev/docs/)

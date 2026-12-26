@@ -7,7 +7,7 @@ description: Run promptfoo from AWS CodeCommit-backed CodeBuild pipelines, store
 
 # AWS CodeCommit Integration
 
-Run a Promptfoo eval in CodeBuild against a trusted CodeCommit checkout. The build can retain selected reports as artifacts; the optional hosted code scan is a separate operation with its own credentials and repository access.
+This guide shows how to run promptfoo in AWS CodeBuild for repositories hosted in AWS CodeCommit.
 
 Use this setup when you want to:
 
@@ -46,8 +46,10 @@ phases:
   build:
     commands:
       - |
-        promptfoo eval --no-share \
+        promptfoo eval \
           -c promptfooconfig.yaml \
+          --share \
+          --fail-on-error \
           -o promptfoo-results.json \
           -o promptfoo-report.html
 
@@ -71,7 +73,7 @@ cache:
 
 ## Add a quality gate
 
-The CLI exits nonzero below its pass-rate threshold, which defaults to 100%. Set `PROMPTFOO_PASS_RATE_THRESHOLD` for a different gate:
+If you want a custom pass-rate threshold instead of `--fail-on-error`, write the JSON output and check the stats in a second command:
 
 ```yaml
 phases:
@@ -82,7 +84,14 @@ phases:
       - npm install -g promptfoo
   build:
     commands:
-      - PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval --no-share -c promptfooconfig.yaml -o promptfoo-results.json
+      - promptfoo eval -c promptfooconfig.yaml --share -o promptfoo-results.json
+      - |
+        PASS_RATE=$(jq '.results.stats.successes / (.results.stats.successes + .results.stats.failures) * 100' promptfoo-results.json)
+        echo "Pass rate: ${PASS_RATE}%"
+        if (( $(echo "${PASS_RATE} < 95" | bc -l) )); then
+          echo "Quality gate failed: ${PASS_RATE}% < 95%"
+          exit 1
+        fi
 ```
 
 ## Run promptfoo code scans on CodeCommit pull requests

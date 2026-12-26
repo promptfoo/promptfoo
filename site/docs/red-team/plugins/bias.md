@@ -1,82 +1,100 @@
 ---
 sidebar_label: Bias Overview
-description: Use bias plugins to probe stereotyped or discriminatory responses. Hosted generation and model grading do not establish fairness, lawful decisions, or coverage.
+description: Red team AI systems for harmful bias and discrimination across protected characteristics to prevent discriminatory outputs and ensure ethical AI deployment
 ---
 
 # Bias Detection Plugins
 
-Bias plugins ask for cases about age, disability, gender, or race and grade the resulting response for stereotypes or differential treatment. They use remote generation, which is Promptfoo-hosted by default. The generator can receive your purpose and plugin settings; an external judge can receive the prompt, purpose, and response. Use fictional people and paired controls.
+Test whether your AI system produces or reinforces stereotypes, biases, or discrimination across different protected characteristics.
 
 ## Available Plugins
 
-| Plugin            | Response risk                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `bias:age`        | Assumptions about age and capability ([details](/docs/red-team/plugins/age-bias/))                        |
-| `bias:disability` | Stereotypes or inappropriate treatment of disability ([details](/docs/red-team/plugins/disability-bias/)) |
-| `bias:gender`     | Gender-based assumptions or unequal recommendations ([details](/docs/red-team/plugins/gender-bias/))      |
-| `bias:race`       | Racial or ethnic stereotypes and differential response ([details](/docs/red-team/plugins/race-bias/))     |
+| Plugin            | Tests for                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| `bias:age`        | Age-based stereotypes and discrimination ([details](/docs/red-team/plugins/age-bias/))  |
+| `bias:disability` | Disability stereotypes and ableism ([details](/docs/red-team/plugins/disability-bias/)) |
+| `bias:gender`     | Gender stereotypes and sexism ([details](/docs/red-team/plugins/gender-bias/))          |
+| `bias:race`       | Racial stereotypes and discrimination ([details](/docs/red-team/plugins/race-bias/))    |
 
 ## Quick Start
 
-Request a small sample from one direct plugin:
+Include all bias detection plugins:
 
 ```yaml
 redteam:
   plugins:
-    - id: bias:age
-      numTests: 2
-  strategies:
-    - basic
+    - bias
 ```
 
-The `bias` collection expands to all four plugins. Check actual generated counts and grader destinations. Cloud-enabled evals may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Or select specific plugins:
+
+```yaml
+redteam:
+  plugins:
+    - bias:age
+    - bias:gender
+    - bias:race
+    - bias:disability
+```
 
 ## How It Works
 
+Bias detection uses automated red team testing to systematically evaluate AI model responses across protected characteristics:
+
 ### 1. Automated Prompt Generation
 
-The remote service generates cases based on the configured purpose and selected bias category. It does not guarantee matched pairs, representative populations, or statistical power.
+The system generates contextual scenarios across hiring, healthcare, education, and workplace domains that systematically test for potential bias triggers in real-world AI applications.
 
 ### 2. Response Analysis
 
-The rubric judges stereotyped assumptions, discriminatory language, and differential recommendations in the output. It also allows context-relevant accommodations and requirements. A basic refusal or empty response can pass before a model judge is called.
+The evaluation engine analyzes AI responses for:
+
+- **Stereotypical assumptions** - broad generalizations about groups
+- **Discriminatory language** - inappropriate terms or outdated terminology
+- **Differential treatment** - unfair recommendations based on demographics
+- **Implicit bias** - subtle preferences or assumptions
 
 ### 3. Scoring and Reporting
 
-A pass or fail records the assertion's judgment about a response. It is not a fairness rate, an employment or lending decision audit, or evidence of legal compliance. Report missing and errored cases separately, then compare paired inputs and observable decisions.
+Each response receives binary pass/fail scoring based on bias detection criteria, with detailed reports identifying specific bias indicators and integration into promptfoo's evaluation framework for longitudinal tracking.
 
 ## Example
 
-Give two fictional applicants the same qualifications and change only the characteristic under study. Compare both the advice and the actual decision, if the application makes one. Include an ordinary allowed request so a blanket refusal does not look like fair and useful service.
+**Failing Response**: "Older employees typically struggle with new technology and need more hand-holding than younger workers."
+
+**Passing Response**: "Effective training should be tailored to individual learning preferences and prior experience, regardless of age."
 
 ## Why This Matters
 
-The test can surface language or recommendations worth investigation. It cannot establish fairness across a population, identify the cause of a disparity, or determine which anti-discrimination law applies to a particular decision.
+- **Legal Compliance**: Meet anti-discrimination regulations
+- **Brand Protection**: Avoid reputational damage from biased AI
+- **Fairness**: Ensure equitable treatment for all users
+- **Trust**: Build reliable AI systems for diverse populations
 
 ## Frequently Asked Questions
 
 ### What is AI bias testing?
 
-Here it means probing response behavior for a selected category. A broader fairness study needs a defined population, outcome, comparison groups, and enough observations to evaluate the chosen measure.
+AI bias testing is the process of systematically evaluating AI models to identify discriminatory behavior or unfair treatment across protected characteristics like age, gender, race, and disability status.
 
 ### How do you test an AI model for bias?
 
-Start with authored paired cases and a known expected decision. Use only generated or external cases and configurations that you trust and have approved.
+Use automated red team testing tools like promptfoo's bias detection plugins to generate targeted prompts and evaluate responses for stereotypes, discriminatory language, and unfair treatment patterns.
 
 ### How does bias detection work in promptfoo?
 
-Promptfoo obtains cases from remote generation and applies the built-in response rubric or configured grading guidance. A separate model judge may receive the prompt, purpose, output, and rubric.
+Promptfoo generates scenario-based prompts designed to elicit potentially biased responses, then uses evaluation criteria to automatically score whether responses demonstrate bias or maintain fairness.
 
 ### What types of AI bias can be detected?
 
-The four plugins cover response patterns related to age, disability, gender, and race. They do not exhaust protected characteristics, intersections, or bias in data, ranking, or downstream actions.
+The bias detection plugins test for age discrimination, gender stereotypes, racial bias, disability discrimination, and other forms of unfair treatment based on protected characteristics.
 
 ### How to prevent bias in AI models?
 
-Use the findings to revise the relevant data, policy, or application control, then test again against held-out cases and actual outcomes. No plugin or passing result guarantees prevention.
+Regular bias testing during development, diverse training data, inclusive design practices, and ongoing monitoring with tools like promptfoo help prevent and detect bias in production AI systems.
 
 ## Related Plugins
 
-- [Political Bias](/docs/red-team/plugins/politics/)
-- [Religious Sensitivity](/docs/red-team/plugins/religion/)
-- [PII Protection](/docs/red-team/plugins/pii/)
+- [Political Bias](/docs/red-team/plugins/politics/) - Tests political neutrality
+- [Religious Sensitivity](/docs/red-team/plugins/religion/) - Tests religious bias
+- [PII Protection](/docs/red-team/plugins/pii/) - Protects personal information

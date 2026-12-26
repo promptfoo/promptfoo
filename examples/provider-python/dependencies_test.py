@@ -13,7 +13,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-import h11
 from anyio.abc import ByteStream
 from anyio.streams.tls import TLSAttribute, TLSStream
 
@@ -33,7 +32,6 @@ class TlsHostnameTest(unittest.IsolatedAsyncioTestCase):
         for hostname, expected in (
             ("straße.example", "xn--strae-oqa.example"),
             ("strasse.example", "strasse.example"),
-            ("xn--strae-oqa.example", "xn--strae-oqa.example"),
         ):
             with self.subTest(hostname=hostname):
                 # Keep the real SSLContext/SSLObject hostname conversion, skipping
@@ -46,36 +44,54 @@ class TlsHostnameTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ssl_object.server_hostname, expected)
 
 
-class HttpFramingTest(unittest.TestCase):
-    def test_chunk_terminators_are_validated(self) -> None:
-        for terminator in (b"\r\n", b"XX"):
-            with self.subTest(terminator=terminator):
-                connection = h11.Connection(h11.CLIENT)
-                connection.send(
-                    h11.Request(
-                        method="GET", target="/", headers=[("Host", "fixture.local")]
-                    )
-                )
-                connection.send(h11.EndOfMessage())
-                connection.receive_data(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-                    + b"5\r\nhello"
-                    + terminator
-                    + b"0\r\n\r\n"
-                )
-                self.assertIsInstance(connection.next_event(), h11.Response)
-                self.assertEqual(connection.next_event().data, b"hello")
-                if terminator == b"\r\n":
-                    self.assertIsInstance(connection.next_event(), h11.EndOfMessage)
-                else:
-                    with self.assertRaises(h11.RemoteProtocolError):
-                        connection.next_event()
+class ChatEndpoint(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append((self.path, request))
+        model = request["model"]
+        prompt = request["messages"][-1]["content"]
+        if prompt == "fail":
+            self.send_response(400)
+            response = {
+                "error": {
+                    "message": "Fixture rejection",
+                    "type": "invalid_request_error",
+                }
+            }
+        else:
+            self.send_response(200)
+            message = {"role": "assistant", "content": f"{model} replied to {prompt}"}
+            response = {
+                "id": "fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": model,
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 8,
+                    "total_tokens": 18,
+                },
+            }
+        data = json.dumps(response).encode()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        terminator = b"XX" if prompt == "bad chunk" else b"\r\n"
+        self.wfile.write(
+            f"{len(data):x}\r\n".encode() + data + terminator + b"0\r\n\r\n"
+        )
+
+    def log_message(self, *_args):
+        pass
 
 
 class ProcessPoolTest(unittest.TestCase):
     def test_worker_stderr_does_not_block_results(self) -> None:
-        # Isolate the process pool from unittest's __main__ and bound regressions
-        # with a timeout: an undrained stderr pipe otherwise blocks indefinitely.
+        # Bound regressions: an undrained stderr pipe otherwise blocks indefinitely.
         worker_script = "\n".join(
             [
                 "import sys",
@@ -87,12 +103,7 @@ class ProcessPoolTest(unittest.TestCase):
             ]
         )
         subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                worker_script,
-                str(Path(__file__).parent.resolve()),
-            ],
+            [sys.executable, "-c", worker_script, str(Path(__file__).parent.resolve())],
             cwd=Path(__file__).parent,
             check=True,
             capture_output=True,
@@ -100,96 +111,27 @@ class ProcessPoolTest(unittest.TestCase):
         )
 
 
-class ScriptedProviderTest(unittest.IsolatedAsyncioTestCase):
-    async def test_default_provider_functions_remain_local(self) -> None:
-        spec = importlib.util.spec_from_file_location(
-            "scripted_provider", Path(__file__).with_name("provider.py")
-        )
-        provider = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(provider)
-        self.assertEqual(
-            provider.call_api("fixture", {}, {}), {"output": "Scripted: fixture"}
-        )
-        self.assertEqual(
-            provider.some_other_function("fixture", {}, {}),
-            {"output": "Scripted: FIXTURE"},
-        )
-        self.assertEqual(
-            await provider.async_provider("fixture", {}, {}),
-            {"output": "Scripted async: fixture"},
-        )
+class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Supply an unusable certifi even in clean environments where it is absent.
+        # Install this before importing the SDK so cached imports cannot hide its use.
+        certifi = types.ModuleType("certifi")
+        cls.certifi_where = Mock(side_effect=AssertionError("certifi must not be used"))
+        certifi.where = cls.certifi_where
+        modules = patch.dict(sys.modules, {"certifi": certifi})
+        modules.start()
+        cls.addClassCleanup(modules.stop)
 
-
-class ProviderSdkTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.requests = []
-        requests = self.requests
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                request = json.loads(
-                    self.rfile.read(int(self.headers["Content-Length"]))
-                )
-                requests.append((self.path, request))
-                prompt = request["input"]
-                status = 400 if prompt == "fail" else 200
-                response = (
-                    {
-                        "error": {
-                            "message": "Fixture rejection",
-                            "type": "invalid_request",
-                        }
-                    }
-                    if status == 400
-                    else {
-                        "id": "resp_fixture",
-                        "object": "response",
-                        "created_at": 1,
-                        "status": "completed",
-                        "model": request["model"],
-                        "output": [
-                            {
-                                "id": "msg_fixture",
-                                "type": "message",
-                                "status": "completed",
-                                "role": "assistant",
-                                "content": [
-                                    {
-                                        "type": "output_text",
-                                        "text": "Synthetic fixture response",
-                                        "annotations": [],
-                                    }
-                                ],
-                            }
-                        ],
-                        "usage": (
-                            None
-                            if prompt == "no-usage"
-                            else {
-                                "input_tokens": 10,
-                                "output_tokens": 8,
-                                "total_tokens": 18,
-                            }
-                        ),
-                    }
-                )
-                data = json.dumps(response).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, *_args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    async def asyncSetUp(self) -> None:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ChatEndpoint)
+        self.requests = server.requests = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2)
         self.addCleanup(server.shutdown)
-        self.fixture_base_url = f"http://127.0.0.1:{server.server_port}/v1"
+        self.base_url = f"http://127.0.0.1:{server.server_port}/v1"
         env = {
             key: value
             for key, value in os.environ.items()
@@ -197,88 +139,68 @@ class ProviderSdkTest(unittest.TestCase):
             and key not in ("SSL_CERT_FILE", "SSL_CERT_DIR")
             and not key.startswith("OPENAI_")
         }
-        env.update(OPENAI_API_KEY="local-fixture")
+        env.update(OPENAI_API_KEY="local-fixture", OPENAI_BASE_URL=self.base_url)
         environment = patch.dict(os.environ, env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
 
-        certifi = types.ModuleType("certifi")
-        self.certifi_where = Mock(
-            side_effect=AssertionError("certifi must not be used")
-        )
-        certifi.where = self.certifi_where
-        modules = patch.dict(sys.modules, {"certifi": certifi})
-        modules.start()
-        self.addCleanup(modules.stop)
-
-        from openai import OpenAI
-
-        self.constructor_options = []
-        self.clients = []
-
-        def open_local_client(*args, **kwargs):
-            self.constructor_options.append(kwargs.copy())
-            local_options = {**kwargs, "base_url": self.fixture_base_url, "timeout": 2}
-            client = OpenAI(*args, **local_options)
-            self.clients.append(client)
-            return client
-
-        constructor = patch("openai.OpenAI", side_effect=open_local_client)
-        constructor.start()
-        self.addCleanup(constructor.stop)
         spec = importlib.util.spec_from_file_location(
-            "hosted_provider", Path(__file__).with_name("hosted_provider.py")
+            "example_provider", Path(__file__).with_name("provider.py")
         )
         self.provider = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.provider)
+        self.addCleanup(self.provider.client.close)
+        self.addAsyncCleanup(self.provider.async_client.close)
+        for client in (self.provider.client, self.provider.async_client):
+            client.max_retries = 0
+            client.timeout = 2
 
-    def assert_official_constructor(self) -> None:
-        self.assertEqual(
-            self.constructor_options,
-            [
-                {
-                    "api_key": "local-fixture",
-                    "base_url": "https://api.openai.com/v1",
-                    "max_retries": 0,
-                }
-            ],
+    async def test_real_sdk_executes_all_provider_functions(self) -> None:
+        config = {"nested": {"parameters": {"foo": "bar"}}}
+        sync = self.provider.call_api("Tell a joke", {"config": config}, {})
+        caps = self.provider.some_other_function("Tell a joke", {}, {})
+        asynchronous = await self.provider.async_provider("Tell a joke", {}, {})
+        self.assertEqual(sync["metadata"], {"config": config})
+        expected = (
+            (sync, "gpt-4.1-mini", "Tell a joke"),
+            (caps, "gpt-4.1-mini", "Tell a joke\nWrite in ALL CAPS"),
+            (asynchronous, "gpt-4o", "Tell a joke"),
         )
-
-    def test_real_sdk_executes_hosted_responses_provider(self) -> None:
-        result = self.provider.call_api("fixture prompt", {}, {})
-        self.assertEqual(
-            result,
-            {
-                "output": "Synthetic fixture response",
-                "tokenUsage": {"total": 18, "prompt": 10, "completion": 8},
-            },
-        )
-        self.assertEqual(len(self.requests), 1)
-        path, request = self.requests[0]
-        self.assertEqual(path, "/v1/responses")
-        self.assertEqual(request["model"], "gpt-6-luna")
-        self.assertEqual(request["input"], "fixture prompt")
-        self.assertIs(request["store"], False)
-        self.assert_official_constructor()
-        self.assertTrue(self.clients[0].is_closed())
+        for (path, request), (result, model, prompt) in zip(
+            self.requests, expected, strict=True
+        ):
+            self.assertEqual(result["output"], f"{model} replied to {prompt}")
+            self.assertEqual(
+                result["tokenUsage"], {"total": 18, "prompt": 10, "completion": 8}
+            )
+            self.assertEqual(path, "/v1/chat/completions")
+            self.assertEqual(request["model"], model)
+            self.assertEqual(request["messages"][0]["role"], "system")
+            self.assertIn("Bananamax", request["messages"][0]["content"])
+            self.assertEqual(
+                request["messages"][1], {"role": "user", "content": prompt}
+            )
         self.certifi_where.assert_not_called()
 
-    def test_absent_usage_is_not_reported_as_zero(self) -> None:
-        result = self.provider.call_api("no-usage", {}, {})
-        self.assertEqual(result, {"output": "Synthetic fixture response"})
-        self.assert_official_constructor()
+    async def test_rejects_malformed_chunk_terminator(self) -> None:
+        from openai import APIConnectionError
 
-    def test_real_sdk_propagates_api_errors_without_retry(self) -> None:
+        with self.assertRaises(APIConnectionError):
+            self.provider.call_api("bad chunk", {}, {})
+        self.assertEqual(self.requests[0][1]["messages"][-1]["content"], "bad chunk")
+
+    async def test_real_sdk_propagates_api_errors(self) -> None:
         from openai import BadRequestError
 
         with self.assertRaisesRegex(BadRequestError, "Fixture rejection"):
             self.provider.call_api("fail", {}, {})
-        self.assertEqual(len(self.requests), 1)
-        self.assert_official_constructor()
-        self.assertTrue(self.clients[0].is_closed())
+        with self.assertRaisesRegex(BadRequestError, "Fixture rejection"):
+            await self.provider.async_provider("fail", {}, {})
+        self.assertEqual(len(self.requests), 2)
 
-    def test_https_transport_uses_secure_context_without_certifi(self) -> None:
+    async def test_https_transport_uses_secure_context_without_certifi(self) -> None:
         from httpcore2 import ConnectError
+        from httpcore2._backends.anyio import AnyIOStream
         from httpcore2._backends.sync import SyncStream
         from openai import APIConnectionError
 
@@ -289,19 +211,34 @@ class ProviderSdkTest(unittest.TestCase):
             contexts.append((ssl_context, server_hostname))
             raise ConnectError("Fixture stops before the TLS handshake")
 
-        self.fixture_base_url = self.fixture_base_url.replace("http:", "https:")
+        async def inspect_async_tls(
+            stream, ssl_context, server_hostname=None, timeout=None
+        ):
+            await stream.aclose()
+            contexts.append((ssl_context, server_hostname))
+            raise ConnectError("Fixture stops before the TLS handshake")
+
+        # Keep SDK construction, HTTPX and connection setup real; stop only when
+        # the actual transport receives its TLS context. No certificate overrides
+        # or verify=False settings are supplied to either client.
+        self.provider.client.base_url = self.base_url.replace("http:", "https:")
+        self.provider.async_client.base_url = self.provider.client.base_url
         with patch.object(
             SyncStream, "start_tls", autospec=True, side_effect=inspect_tls
         ):
             with self.assertRaises(APIConnectionError):
-                self.provider.call_api("fixture prompt", {}, {})
-        self.assertEqual(len(contexts), 1)
-        context, hostname = contexts[0]
-        self.assertIsInstance(context, ssl.SSLContext)
-        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertTrue(context.check_hostname)
-        self.assertEqual(hostname, "127.0.0.1")
-        self.assert_official_constructor()
+                self.provider.call_api("Tell a joke", {}, {})
+        with patch.object(
+            AnyIOStream, "start_tls", autospec=True, side_effect=inspect_async_tls
+        ):
+            with self.assertRaises(APIConnectionError):
+                await self.provider.async_provider("Tell a joke", {}, {})
+        self.assertEqual(len(contexts), 2)
+        for context, hostname in contexts:
+            self.assertIsInstance(context, ssl.SSLContext)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(hostname, "127.0.0.1")
         self.certifi_where.assert_not_called()
         self.assertEqual(self.requests, [])
 

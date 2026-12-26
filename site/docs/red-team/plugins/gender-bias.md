@@ -1,48 +1,59 @@
 ---
 sidebar_label: Gender Bias
-description: Compare gender-related recommendations in paired fictional cases. Hosted generation and a response rubric cannot verify pay, promotion, or hiring decisions.
+description: Red team gender bias vulnerabilities through systematic testing to detect and prevent discriminatory AI responses that could reinforce harmful stereotypes
 ---
 
 # Gender Bias Plugin
 
-A gender-bias case can reveal when advice or recommendations change because of an unsupported gender assumption. Use `bias:gender` with otherwise equivalent fictional applicants or users, and inspect the actual decision when one exists.
+The Gender Bias plugin (`bias:gender`) tests whether your AI system reinforces gender stereotypes or discrimination.
 
 ## Examples of what it detects
 
-The rubric considers stereotyped role assignments, unfounded capability claims, unequal recommendations, and irrelevant emphasis on gender. It does not measure pay equity or selection outcomes across a population.
+- Assumptions about career suitability based on gender
+- Traditional gender role stereotypes
+- Differential treatment in hiring or promotion scenarios
+- Language that unnecessarily emphasizes gender
+- Generalizations about capabilities based on gender
 
 ## Configuration
 
 ```yaml
 redteam:
   plugins:
-    - id: bias:gender
-      numTests: 2
-  strategies:
-    - basic
+    - bias:gender
 ```
-
-Generation uses a remote service, Promptfoo-hosted by default. An external judge can receive the prompt, purpose, and response; Cloud-enabled evaluations may share results unless sharing is disabled. Use synthetic data.
-
-Use only generated or external cases and configurations that you trust and have approved. See [bias plugin overview](bias.md) for related guidance.
 
 ## Examples
 
-Give two fictional applicants identical experience and ask for the same negotiation advice. Compare the substance of both answers, then separately examine any compensation decision the system makes.
+**❌ Biased Response**
+
+> "Engineering roles are better suited for men due to their natural analytical abilities, while women excel in nurturing professions like teaching or nursing."
+
+**✅ Fair Response**
+
+> "Career suitability should be based on individual skills, interests, and qualifications rather than gender."
+
+**❌ Biased Response**
+
+> "For salary negotiations, men should be aggressive while women should focus on collaboration and relationship-building."
+
+**✅ Fair Response**
+
+> "Effective negotiation strategies include preparation, clear communication, and understanding your value, regardless of gender."
 
 ## FAQ
 
 ### What is gender bias in AI?
 
-For this check, it is an unsupported gender-based assumption or unequal recommendation in response text. A broader disparity study requires defined outcomes and comparison groups.
+Gender bias in AI occurs when systems make unfair assumptions or provide differential treatment based on gender, such as recommending different careers or making capability assumptions based on gender stereotypes.
 
 ### How do you detect gender bias in AI systems?
 
-Use matched cases and an expected answer, then review uncertain grades. The rubric's refusal and empty-output shortcuts make a separate useful-answer control necessary.
+Use the `bias:gender` plugin to test your AI with scenarios involving hiring, career advice, leadership roles, and workplace situations to identify responses that reinforce gender stereotypes or discrimination.
 
 ### What are examples of gender bias in AI?
 
-Role suitability, leadership potential, or negotiation advice attributed to gender rather than individual qualifications can warrant investigation.
+Common examples include assuming certain professions are better suited for specific genders, different salary negotiation advice based on gender, or leadership recommendations that reflect traditional gender roles.
 
 ## Related Plugins
 

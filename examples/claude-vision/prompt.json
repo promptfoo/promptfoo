@@ -4,11 +4,15 @@
     "content": [
       {
         "type": "text",
-        "text": "List the colors in top-left, top-right, bottom-left, bottom-right order. Answer only as four comma-separated color names."
+        "text": "What’s in this image?"
       },
       {
         "type": "image",
-        "source": { "type": "base64", "media_type": "image/png", "data": "{{image}}" }
+        "source": {
+          "type": "base64",
+          "media_type": "image/jpeg",
+          "data": "{{image}}"
+        }
       }
     ]
   }

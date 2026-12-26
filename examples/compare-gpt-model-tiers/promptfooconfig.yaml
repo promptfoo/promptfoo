@@ -5,18 +5,16 @@ prompts:
   - 'Solve this riddle: {{riddle}}'
 
 providers:
-  - openai:chat:gpt-5.4
-  - openai:chat:gpt-5.4-mini
-  - openai:chat:gpt-5.4-nano
+  - openai:gpt-5.4
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.4-nano
 
 defaultTest:
-  options:
-    provider: openai:gpt-6-luna
   assert:
-    # Example maximum estimated cost (USD)
+    # Inference should always cost less than this (USD)
     - type: cost
       threshold: 0.002
-    # Example maximum measured latency (milliseconds)
+    # Inference should always be faster than this (milliseconds)
     - type: latency
       threshold: 3000
 

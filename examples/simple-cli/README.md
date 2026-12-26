@@ -1,25 +1,22 @@
 # simple-cli (Simple Cli)
 
-Run two translation prompt formats against four test cases with OpenAI's configured chat model. The config has eight target rows and no assertions.
-
-## Run the hosted evaluation
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example simple-cli
 cd simple-cli
 ```
 
-Set `OPENAI_API_KEY`, then run:
+## Usage
+
+This example is pre-configured in `promptfooconfig.yaml`. That means you can just run:
 
 ```bash
-npx promptfoo@latest eval --no-share
+promptfoo eval
 ```
 
-To override the prompt and provider and write a separate JSON result file:
+Pass a model ID and an output file to override the provider and export results.
 
 ```bash
-printf '%s\n' 'Translate {{body}} into {{language}}.' > prompt.local.txt
-npx promptfoo@latest eval --prompts prompt.local.txt --providers openai:chat:gpt-5.4-mini --output results.local.json --no-share
+promptfoo eval --providers openai:gpt-5.4 --output output.json
 ```
-
-OpenAI receives the rendered prompts. The output flag creates a local file; `--no-share` does not disable local result or cache persistence.

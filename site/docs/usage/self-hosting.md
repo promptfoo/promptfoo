@@ -1,7 +1,7 @@
 ---
 sidebar_position: 50
 title: Self-hosting
-description: Run the Promptfoo web UI and API with Docker or Helm, persist local evaluation data, restrict access, and check the destination before sharing results.
+description: Self-host a Promptfoo server with Docker, Docker Compose, or Helm. Configure persistent storage, share eval results, and troubleshoot common deployment issues.
 keywords:
   - AI testing
   - configuration
@@ -19,10 +19,16 @@ keywords:
 
 # Self-hosting Promptfoo
 
-The open-source Promptfoo image serves the web UI and API and stores evaluation records in SQLite. It has no built-in authentication: anyone who can reach the server may access stored results or invoke its API. Start with a loopback-only port, then add authentication, TLS, and network restrictions before allowing other users to connect. Target, judge, and other configured services can still receive evaluation data.
+Use the Promptfoo Docker image to host a server that stores and shares eval results.
+
+Self-hosting enables you to:
+
+- Share evals to a private instance
+- Run evals in your CI/CD pipeline and aggregate results
+- Keep sensitive data off your local machine
 
 :::caution Enterprise Customers
-Contact Promptfoo for the enterprise image and deployment instructions before installing the open-source image.
+If you are an enterprise customer, please do not install this version. Contact us instead for credentials for the enterprise image.
 :::
 
 The self-hosted app is an Express server serving the web UI and API.
@@ -41,18 +47,18 @@ For production deployments requiring horizontal scaling, shared databases, or mu
 
 ## Method 1: Using Pre-built Docker Images (Recommended Start)
 
-Run the image locally with persistent storage and no provider credentials by default.
+Get started quickly using a pre-built image.
 
 ### 1. Pull the Image
 
-Pull the image, or select an image tag whose provenance and version you have verified:
+Pull the latest image or pin to a specific version (e.g., `0.109.1`):
 
 ```bash
 # Pull latest
 docker pull ghcr.io/promptfoo/promptfoo:latest
 
-# Replace TAG with a verified release tag
-# docker pull ghcr.io/promptfoo/promptfoo:TAG
+# Or pull a specific version
+# docker pull ghcr.io/promptfoo/promptfoo:0.109.1
 
 # You can verify image authenticity with:
 # gh attestation verify oci://ghcr.io/promptfoo/promptfoo:latest --owner promptfoo
@@ -63,11 +69,11 @@ docker pull ghcr.io/promptfoo/promptfoo:latest
 Run the container, mapping a local directory for data persistence:
 
 ```bash
-mkdir -p ./promptfoo_data
 docker run -d \
   --name promptfoo_container \
-  -p 127.0.0.1:3000:3000 \
-  -v "$PWD/promptfoo_data":/home/promptfoo/.promptfoo \
+  -p 3000:3000 \
+  -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
+  -e OPENAI_API_KEY=sk-abc123 \
   ghcr.io/promptfoo/promptfoo:latest
 ```
 
@@ -79,9 +85,9 @@ docker run -d \
 
 - **`-d`**: Run in detached mode (background).
 - **`--name promptfoo_container`**: Assign a name to the container.
-- **`-p 127.0.0.1:3000:3000`**: Publish the unauthenticated API only on the host loopback interface.
-- **`-v "$PWD/promptfoo_data":/home/promptfoo/.promptfoo`**: Persist the database and media under a host directory. Protect this directory with appropriate access, backup, and retention controls.
-- Pass provider credentials only if the server must run trusted evaluations. Container environment variables can be inspected by privileged users; use your deployment's secret mechanism and avoid putting values in command arguments.
+- **`-p 3000:3000`**: Map host port 3000 to container port 3000.
+- **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
+- **`-e OPENAI_API_KEY=sk-abc123`**: Example of setting an environment variable. Add necessary API keys here so users can run evals directly from the web UI. Replace `sk-abc123` with your actual key.
 
 Access the UI at `http://localhost:3000`.
 
@@ -100,7 +106,7 @@ services:
   promptfoo_container: # Consistent service and container name
     image: ghcr.io/promptfoo/promptfoo:latest # Or pin to a specific version tag
     ports:
-      - '127.0.0.1:3000:3000' # Local access to the unauthenticated server
+      - '3000:3000' # Map host port 3000 to container port 3000
     volumes:
       # Map host directory to container data directory for persistence
       # Create ./promptfoo_data on your host first!
@@ -108,6 +114,10 @@ services:
     environment:
       # Optional: Adjust chunk size for large evals (See Troubleshooting)
       - PROMPTFOO_SHARE_CHUNK_SIZE=10
+      # Add other necessary environment variables (e.g., API keys)
+      - OPENAI_API_KEY=your_key_here
+      # Example: Google API Key
+      # - GOOGLE_API_KEY=your_google_key_here
 # Optional: Define a named volume managed by Docker (alternative to host path mapping)
 # volumes:
 #   promptfoo_data:
@@ -181,33 +191,28 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 2. **Install the Chart:**
    From the root of the cloned repository, install the chart using its local path. Provide a release name (e.g., `my-promptfoo`):
    ```bash
-   helm install my-promptfoo ./helm/chart/promptfoo \
-     --set image.tag=latest \
-     --set imagePullSecrets=null
+   # Install using the default values
+   helm install my-promptfoo ./helm/chart/promptfoo
    ```
 
 ### Configuration
 
-The chart creates a PVC named `promptfoo` requesting 1Gi with the explicitly named `default` StorageClass. Verify that class exists in your cluster. The checked-in values also contain a placeholder image-pull secret and image tag; override them for the image you intend to run. Keep the service internal and restrict cluster access with network policy or an authenticated proxy.
+The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
+The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
-image:
-  tag: latest # Prefer a verified immutable release tag or digest
-imagePullSecrets: []
-
-persistentVolumesClaims:
+persistentVolumeClaims:
   - name: promptfoo
-    size: 10Gi
-    accessModes:
-      - ReadWriteOnce
-    storageClassName: default # Replace with a class that exists in your cluster
+    size: 10Gi # Increase storage size
+    # Optional: Specify a StorageClass if the default is not suitable
+    # storageClassName: my-ssd-storage
 
 service:
-  type: ClusterIP # Do not expose the unauthenticated API publicly
+  type: LoadBalancer # Expose via LoadBalancer (adjust based on your cluster/needs)
 
 # Optional: Configure ingress if you have an ingress controller
 # ingress:
@@ -236,16 +241,14 @@ Or use `--set` for quick changes:
 ```bash
 # Ensure you are in the root of the cloned promptfoo repository
 helm install my-promptfoo ./helm/chart/promptfoo \
-  --set image.tag=latest \
-  --set imagePullSecrets=null \
-  --set service.type=ClusterIP
+  --set service.type=NodePort
 ```
 
 Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob/main/helm/chart/promptfoo/values.yaml) for all available options.
 
 ### Persistence Considerations
 
-Set `persistentVolumesClaims[*].storageClassName` to an existing class that supports the requested access mode. The spelling `persistentVolumesClaims` matches the checked-in chart.
+Ensure your Kubernetes cluster has a default StorageClass configured, or explicitly specify a `storageClassName` in your values that supports `ReadWriteOnce` access mode for the PVC.
 
 ## Alternative: Building from Source
 
@@ -266,6 +269,14 @@ docker build -t promptfoo:custom .
 
 # Or build for a specific platform like linux/amd64
 # docker build --platform linux/amd64 -t promptfoo:custom .
+```
+
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
@@ -308,8 +319,8 @@ Use the same `docker run` command as in Method 1, but replace the image name:
 ```bash
 docker run -d \
   --name promptfoo_custom_container \
-  -p 127.0.0.1:3000:3000 \
-  -v "$PWD/promptfoo_data":/home/promptfoo/.promptfoo \
+  -p 3000:3000 \
+  -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
   promptfoo:custom
 ```
 
@@ -317,50 +328,56 @@ Remember to include the volume mount (`-v`) for data persistence.
 
 ## Configuring the CLI
 
-Sharing uploads evaluation records, which can include prompts, responses, variables, and grading details. Run the evaluation without sharing first, then check the upload destination deliberately. If a saved Cloud credential or process-level `PROMPTFOO_API_KEY` is active, Cloud takes priority over self-hosted sharing URLs. Do not assume setting those URLs redirects an enabled Cloud account.
+When self-hosting, configure the `promptfoo` CLI to communicate with your instance instead of the default cloud service. This is necessary for commands like `promptfoo share`.
 
-For a loopback-only instance, after confirming Cloud is disabled for this CLI process and no `PROMPTFOO_API_KEY` is present:
+Set these environment variables before running `promptfoo` commands:
 
 ```sh
-export PROMPTFOO_REMOTE_API_BASE_URL=http://127.0.0.1:3000
-export PROMPTFOO_REMOTE_APP_BASE_URL=http://127.0.0.1:3000
-promptfoo eval -c promptfooconfig.yaml --no-share
-# Review the locally stored results and intended recipient before this upload.
-promptfoo share
+export PROMPTFOO_REMOTE_API_BASE_URL=http://your-server-address:3000
+export PROMPTFOO_REMOTE_APP_BASE_URL=http://your-server-address:3000
 ```
 
-`promptfoo auth logout` clears saved Cloud credentials; it does not remove a `PROMPTFOO_API_KEY` supplied by the shell or deployment. Use HTTPS and an authenticated, access-controlled endpoint for a remote instance. `PROMPTFOO_DISABLE_SHARING=true` prevents sharing, including an intentional `promptfoo share`.
+Replace `http://your-server-address:3000` with the actual URL of your self-hosted instance (e.g., `http://localhost:3000` if running locally).
 
-Alternatively, a trusted configuration can set the self-hosted URLs. The `sharing` object itself enables sharing unless `--no-share` overrides it:
+After configuring the CLI, you need to explicitly upload eval results to your self-hosted instance:
+
+1. Run `promptfoo eval` to execute your eval
+2. Run `promptfoo share` to upload the results
+3. Or use `promptfoo eval --share` to do both in one command
+
+Alternatively, configure these URLs permanently in your `promptfooconfig.yaml`:
 
 ```yaml title="promptfooconfig.yaml"
+# Configure sharing to your self-hosted instance
 sharing:
-  apiBaseUrl: http://127.0.0.1:3000
-  appBaseUrl: http://127.0.0.1:3000
+  apiBaseUrl: http://your-server-address:3000
+  appBaseUrl: http://your-server-address:3000
+
 prompts:
-  - 'Synthetic fixture'
+  - 'Tell me about {{topic}}'
+
 providers:
-  - echo
-tests:
-  - assert:
-      - type: equals
-        value: 'Synthetic fixture'
+  - openai:o4-mini
+# ... rest of config ...
 ```
 
 ### Configuration Priority
 
-The upload API destination uses this order:
+promptfoo resolves the sharing target URL in this order (highest priority first):
 
-1. The enabled Cloud API host, if a Cloud credential is active.
-2. `sharing.apiBaseUrl` from the evaluation configuration.
-3. `PROMPTFOO_REMOTE_API_BASE_URL`.
-4. The default Promptfoo API URL.
-
-The displayed link can also be affected by `PROMPTFOO_REMOTE_APP_BASE_URL`, so it does not by itself prove where the upload went. Check the API destination before sharing.
+1. Config file (`sharing.apiBaseUrl` and `sharing.appBaseUrl`)
+2. Environment variables (`PROMPTFOO_REMOTE_API_BASE_URL`, `PROMPTFOO_REMOTE_APP_BASE_URL`)
+3. Cloud configuration (set via `promptfoo auth login`)
+4. Default promptfoo cloud URLs
 
 ### Expected URL Format
 
-A self-hosted upload uses `/api/eval`, and its share link uses `/eval/?evalId={evalId}` when a custom self-hosted view URL is configured. For the loopback example, the API endpoint is `http://127.0.0.1:3000/api/eval`.
+When configured correctly, your self-hosted server handles requests like:
+
+- **API Endpoint**: `http://your-server:3000/api/eval`
+- **Web UI Link**: `http://your-server:3000/eval/{evalId}`
+
+For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config`, `results: []`, and `prompts` containing complete metrics for each prompt. Then append scored rows with `POST /api/eval/{id}/results`. Send complete rows, such as the `results.results` entries of a JSON export: the endpoint accepts rows without `prompt`, `testCase`, and `provider`, but the eval then fails to load. Appending rows preserves the stored prompt metrics. Summaries of legacy v3 evals omit appended rows.
 
 ## Advanced Configuration
 
@@ -383,35 +400,36 @@ You can override the default internal configuration directory (`/home/promptfoo/
 mkdir -p ./my_custom_data
 
 # Run container
-docker run -d --name promptfoo_container -p 127.0.0.1:3000:3000 \
-  -v "$PWD/my_custom_data":/app/data \
+docker run -d --name promptfoo_container -p 3000:3000 \
+  -v ./my_custom_data:/app/data \
   -e PROMPTFOO_CONFIG_DIR=/app/data \
   ghcr.io/promptfoo/promptfoo:latest
 ```
 
 ### Provider Customization
 
-Customize the provider choices displayed in the eval creator UI. This is a UI preference, not a server-side provider allowlist or authorization control: API clients can still submit other provider configurations.
+Customize which LLM providers appear in the eval creator UI for cost control, compliance, or routing through internal gateways.
 
-Place a `ui-providers.yaml` file in your `.promptfoo` directory (same location as `promptfoo.db`). When a valid nonempty provider list is loaded, the UI uses those choices. A malformed or empty configuration can fall back to defaults.
+Place a `ui-providers.yaml` file in your `.promptfoo` directory (same location as `promptfoo.db`). When this file exists, only listed providers appear in the UI.
 
 **Example configuration:**
 
 ```yaml title="ui-providers.yaml"
 providers:
   # Simple provider IDs
-  - openai:gpt-6-luna
+  - openai:gpt-5.4-mini
   - anthropic:messages:claude-sonnet-5
 
   # With labels and defaults
-  - id: openai:gpt-6-luna
-    label: Approved model
+  - id: openai:gpt-5.1
+    label: GPT-5.1 (Company Approved)
     config:
-      max_completion_tokens: 4096
+      temperature: 0.7
+      max_tokens: 4096
 
   # Custom HTTP provider with env var credentials
-  - id: 'https://gateway.example.invalid/v1'
-    label: Verified internal gateway
+  - id: 'http://llm-gateway.company.com/v1'
+    label: Internal Gateway
     config:
       method: POST
       headers:
@@ -423,9 +441,9 @@ providers:
 ```bash
 docker run -d \
   --name promptfoo_container \
-  -p 127.0.0.1:3000:3000 \
-  -v "$PWD/promptfoo_data":/home/promptfoo/.promptfoo \
-  -e INTERNAL_API_KEY \
+  -p 3000:3000 \
+  -v ./promptfoo_data:/home/promptfoo/.promptfoo \
+  -e INTERNAL_API_KEY=your-key \
   ghcr.io/promptfoo/promptfoo:latest
 
 # Place ui-providers.yaml in ./promptfoo_data/
@@ -442,7 +460,7 @@ metadata:
 data:
   ui-providers.yaml: |
     providers:
-      - openai:gpt-6-luna
+      - openai:gpt-5.1
       - anthropic:messages:claude-sonnet-5
 ---
 apiVersion: apps/v1
@@ -469,7 +487,7 @@ spec:
 
 When `ui-providers.yaml` exists:
 
-- The UI shows the configured provider choices; this does not restrict API requests.
+- Only configured providers shown (replaces default ~600 providers)
 - "Reference Local Provider" button hidden in eval creator
 - Configuration is cached - restart required after changes: `docker restart promptfoo_container`
 
@@ -477,12 +495,12 @@ When `ui-providers.yaml` exists:
 
 :::caution Security - Credentials
 
-Do not put credential values in `ui-providers.yaml`. A template keeps the value out of that source file but does not guarantee that resolved configuration, results, logs, or container inspection cannot expose it. Use only a verified destination and protect the server before supplying credentials:
+**DO NOT store API keys in ui-providers.yaml**. Use environment variables with Nunjucks syntax:
 
 ```yaml
 # ui-providers.yaml
 providers:
-  - id: 'https://gateway.example.invalid/v1'
+  - id: 'http://internal-api.com/v1'
     config:
       headers:
         Authorization: 'Bearer {{ env.INTERNAL_API_KEY }}'
@@ -490,7 +508,7 @@ providers:
 
 ```bash
 # Pass via environment
-docker run -e INTERNAL_API_KEY ...
+docker run -e INTERNAL_API_KEY=your-key ...
 ```
 
 For Kubernetes, use Secrets (not ConfigMaps) for sensitive data.
@@ -515,11 +533,11 @@ providers:
 
 **Provider ID formats:**
 
-- **OpenAI:** `openai:gpt-6-luna`
+- **OpenAI:** `openai:gpt-5.1`, `openai:gpt-5.4-mini`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
-- **Custom HTTP:** `https://gateway.example.invalid/v1` (replace with a verified endpoint)
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
+- **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
 
@@ -533,7 +551,7 @@ docker restart promptfoo_container
 # or: kubectl rollout restart deployment/promptfoo
 ```
 
-**Providers missing:** Check logs for validation errors. Invalid provider configurations may be included in those logs, so restrict access and avoid copying raw logs into tickets:
+**Providers missing:** Check logs for validation errors:
 
 ```bash
 docker logs promptfoo_container | grep "Invalid provider"
@@ -545,14 +563,14 @@ Common issues: missing `id` field, invalid provider ID format, YAML syntax error
 
 ```bash
 docker exec promptfoo_container ls -la /home/promptfoo/.promptfoo/
-docker exec promptfoo_container test -r /home/promptfoo/.promptfoo/ui-providers.yaml
+docker exec promptfoo_container cat /home/promptfoo/.promptfoo/ui-providers.yaml
 ```
 
 File must be named `ui-providers.yaml` or `ui-providers.yml` (case-sensitive on Linux).
 
 ## Deploying Behind a Reverse Proxy with Base Path
 
-To serve Promptfoo at a URL prefix, add authentication and TLS at the proxy, keep the upstream inaccessible directly, rebuild the image with `VITE_PUBLIC_BASENAME`, and strip the prefix. The routing examples below do not configure authentication.
+To serve promptfoo at a URL prefix (e.g., `https://example.com/promptfoo/`), rebuild the Docker image with `VITE_PUBLIC_BASENAME` and configure your reverse proxy to strip the prefix.
 
 ### Build the Image
 
@@ -629,9 +647,42 @@ The server component is optional; you can run evals locally or in CI/CD without 
 
 ### Results Not Appearing in Self-Hosted UI
 
-An evaluation can exist in the local CLI database without being uploaded to the server. Confirm that the evaluation was written locally, that sharing is permitted, and that the intended API host is selected. An active Cloud credential takes priority over self-hosted sharing settings; `--no-share` prevents the evaluation command from uploading anywhere.
+**Problem**: Running `promptfoo eval` stores results locally instead of showing them in the self-hosted UI.
 
-Only after reviewing the stored result and verifying the self-hosted recipient, use the explicit `promptfoo share` step in [Configuring the CLI](#configuring-the-cli). Protect the server and its database before uploading private results.
+**Solution**:
+
+1. By default, `promptfoo eval` stores results locally (run `promptfoo view` to view them)
+2. To upload results to your self-hosted instance, run `promptfoo share` after eval
+3. Configure your self-hosted instance using ONE of these methods:
+
+   **Option A: Environment Variables (temporary)**
+
+   ```bash
+   export PROMPTFOO_REMOTE_API_BASE_URL=http://your-server:3000
+   export PROMPTFOO_REMOTE_APP_BASE_URL=http://your-server:3000
+   ```
+
+   **Option B: Config File (permanent - recommended)**
+
+   ```yaml title="promptfooconfig.yaml"
+   sharing:
+     apiBaseUrl: http://your-server:3000
+     appBaseUrl: http://your-server:3000
+   ```
+
+   Replace `your-server` with your actual server address (e.g., `192.168.1.100`, `promptfoo.internal.company.com`, etc.)
+
+4. Then run: `promptfoo eval` followed by `promptfoo share`
+
+:::tip What to Expect
+After running `promptfoo share`, you should see output like:
+
+```
+View results: http://192.168.1.100:3000/eval/abc-123-def
+```
+
+This URL points to your self-hosted instance, not the local viewer.
+:::
 
 ## See Also
 

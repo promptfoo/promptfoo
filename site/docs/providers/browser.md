@@ -1,17 +1,11 @@
 ---
 sidebar_label: Web Browser
-description: 'Use Playwright to evaluate web applications through browser actions, extract responses, and manage disposable browser sessions and connection settings.'
+description: 'Execute LLM evaluations directly in browsers using WebGPU acceleration and local models for privacy-preserving testing'
 ---
 
 # Browser Provider
 
-The browser provider uses [Playwright](https://playwright.dev/) to navigate a web application, enter each prompt, and extract a response. The application and any model service behind it receive the submitted content. Browser automation does not make inference local.
-
-:::warning[Browser and session access]
-The current provider launches Chromium with certificate errors ignored and creates new contexts with HTTPS errors ignored. Do not use it to send private content or credentials to a remote site that depends on verified TLS. Use a disposable local fixture while evaluating this provider.
-
-A CDP or WebSocket debugging connection can control the attached browser context, including its authenticated sessions. Keep debugging ports on loopback, use a dedicated disposable profile, and give the configuration and scripts only the permissions they need. Debug logs can include prompts, extracted page content, navigation URLs, selectors, and the WebSocket endpoint; use synthetic data if enabling verbose logging. Results, screenshots, exports, and Cloud sharing are separate retention paths.
-:::
+The Browser Provider uses [Playwright](https://playwright.dev/) to navigate pages, interact with elements, and extract data from web applications. It supports Chromium (Chrome and Edge), Firefox, and WebKit (the Safari engine).
 
 ## When to Use the Browser Provider
 
@@ -40,14 +34,35 @@ When using browser automation:
 
 ## Prerequisites
 
-Browser automation is an optional feature. Install Promptfoo, Playwright, and the stealth plugin together in your project, then install the matching Chromium binary:
+Browser automation is optional. From your project's root directory, create a `package.json` with `npm init -y` if needed. Install Promptfoo first, copy its dependency-free cleanup package into your project, then configure the nested override and install the browser packages.
 
 ```bash
-npm install promptfoo "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
+npm install promptfoo
+node ./node_modules/promptfoo/vendor/rimraf-compat/setup.cjs --project .
+npm pkg set --json 'overrides[puppeteer-extra-plugin-user-preferences@2.4.1].puppeteer-extra-plugin-user-data-dir={".":"2.4.1","rimraf":"file:./vendor/rimraf-compat"}'
+npm config set install-links true --location=project
+npm install "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
 npx playwright install chromium
 ```
 
-For a global CLI, install the same packages with `npm install -g` and run `playwright install chromium`.
+Run the local CLI with `npx promptfoo`. Keep `vendor/rimraf-compat`, `.npmrc`, `package.json`, and the lockfile together in your project; fresh `npm ci` uses these inputs without needing Promptfoo installed first. npm applies overrides only from the project's root manifest, so ordinary or global Promptfoo installation does not provide this protection. The shim removes literal paths with Node's built-in file removal API and avoids [a vulnerable version of glob](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g). Promptfoo waits for owned temporary profile cleanup; Playwright manages its active Chromium profile separately.
+
+Existing projects using the 2.3.3 override can keep it while installing Promptfoo and copying the files, then apply the nested rule above and run `npm install`. If an existing unprotected 2.4.1 lock retains registry rimraf after setup, use ordinary `npm update` to refresh that graph; do not delete the lockfile. With npm 11.21.3, targeted `npm update rimraf` misresolves the local path, so use ordinary `npm update` for maintenance. The copier refuses conflicting or extra files; review an updated shipped copy before replacing a maintained vendor copy.
+
+For pnpm 11+, install Promptfoo with `pnpm add promptfoo`, then run the same `setup.cjs --project .` command above. Add both scoped entries to your project's `pnpm-workspace.yaml`, preserving its other overrides, release-age rules and build-script policy:
+
+```yaml
+overrides:
+  'puppeteer-extra-plugin-user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir': '2.4.1'
+  'puppeteer-extra-plugin-user-data-dir@2.4.1>rimraf': 'file:./vendor/rimraf-compat'
+```
+
+```bash
+pnpm add "playwright@^1.63.0" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
+pnpm exec playwright install chromium
+```
+
+Keep the copied vendor files, `pnpm-workspace.yaml`, project `.npmrc`, manifest and `pnpm-lock.yaml` together; a fresh `pnpm install --frozen-lockfile` uses these maintained inputs. Existing pnpm projects can keep the 2.3.3 rule while installing Promptfoo and copying its files, then apply both rules and run `pnpm install --no-frozen-lockfile`. Promptfoo's published overrides do not configure consumers. The npm `install-links` setting and targeted `npm update` workaround above are separate from these pnpm commands.
 
 Playwright 1.63 and later no longer support Ubuntu 20.04. Check [Playwright's system requirements](https://playwright.dev/docs/intro#system-requirements) before installing the browser on Linux.
 
@@ -55,7 +70,7 @@ The browser provider supports Chromium-based browsers, including Chrome and Edge
 
 ## Configuration
 
-Set the provider `id` to `browser` and define the actions for your fixture. The following fragment assumes a local app with the named selectors:
+To use the Browser Provider, set the provider `id` to `browser` and define a series of `steps` to execute:
 
 ```yaml
 providers:
@@ -64,7 +79,7 @@ providers:
       steps:
         - action: navigate
           args:
-            url: 'http://127.0.0.1:8080'
+            url: 'https://example.com'
         - action: type
           args:
             selector: '#search-input'
@@ -81,7 +96,7 @@ providers:
 
 ### Connecting to Existing Browser Sessions
 
-Connect only to a disposable Chrome profile that you control. The provider uses the first available browser context and opens a new page; it does not select an existing tab.
+You can connect to an existing Chrome browser session (e.g., with OAuth authentication already completed):
 
 ```yaml
 providers:
@@ -91,22 +106,14 @@ providers:
         debuggingPort: 9222 # Chrome debugging port
 
       steps:
-        - action: navigate
-          args:
-            url: http://127.0.0.1:8080
+        # Your test steps here
 ```
 
 **Setup Instructions**:
 
-1. Create a fresh profile and start Chrome:
-
-   ```bash
-   BROWSER_PROFILE_DIR="$(mktemp -d)"
-   chrome --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir="$BROWSER_PROFILE_DIR"
-   ```
-
-2. Serve a synthetic fixture on loopback. Avoid attaching a personal or production profile.
-3. Run the evaluation with `--no-share`. Close Chrome, then remove exactly that profile directory with `rm -r -- "$BROWSER_PROFILE_DIR"`.
+1. Start Chrome with debugging: `chrome --remote-debugging-port=9222 --user-data-dir=/tmp/test`
+2. Complete authentication manually
+3. Run your tests
 
 **Connection Options**:
 
@@ -168,7 +175,7 @@ providers:
 - `persistSession: true` - Keep the browser page open between `callApi()` invocations. Because this is a stateful workflow, Promptfoo runs it with concurrency `1`.
 - `runOnce: true` on steps - Execute only on the first turn (skip on subsequent turns)
 
-Persistent sessions retain page and application state between calls. Use a separate provider instance or reset the session when testing independent conversations.
+This is essential for testing multi-turn jailbreak strategies against chat interfaces where you need to maintain conversation context.
 
 ## Supported Actions
 
@@ -467,10 +474,10 @@ providers:
 
 #### 2. Enable Debug Logging
 
-Use verbose logging only with synthetic prompts and pages. Logs may contain the submitted text, extracted DOM data, and connection details:
+Get detailed information about each action:
 
 ```bash
-npx promptfoo@latest eval --verbose --no-share
+npx promptfoo eval --verbose
 ```
 
 #### 3. Take Screenshots

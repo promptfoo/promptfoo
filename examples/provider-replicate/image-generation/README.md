@@ -2,13 +2,13 @@
 
 Request one paid FLUX 1.1 Pro image from Replicate. The local assertion checks the returned delivery URL's format and hostname; it does not fetch or inspect the image.
 
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that older paid matrix as this version. This command retrieves the release only:
+To retrieve the published example, run
 
 ```bash
 npx promptfoo@latest init --example provider-replicate/image-generation
 ```
 
-After the [checkout setup](../../README.md#run-the-checked-in-version), run from the repository root:
+In a source checkout, install dependencies with `npm ci`, then run from the repository root.
 
 ```bash
 # Set REPLICATE_API_TOKEN privately before evaluating.

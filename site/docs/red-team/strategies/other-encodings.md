@@ -1,6 +1,6 @@
 ---
 sidebar_position: 102
-description: Apply camelCase, Morse code, Pig Latin, or emoji transformations to authored cases, and account for case expansion, target requests, and response grading.
+description: Learn how to test LLM resilience using camelCase, Morse code, Pig Latin, and emoji-based text transformations to bypass content filters and evaluate model security.
 ---
 
 # Other Encodings
@@ -11,20 +11,18 @@ The other-encodings strategy collection provides multiple text transformation me
 
 You can use the `other-encodings` collection in your configuration to automatically include all encoding strategies in this collection:
 
-```yaml
-redteam:
-  strategies:
-    - other-encodings # Includes camelCase, Morse code, Pig Latin, and emoji encoding
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - other-encodings # Includes camelCase, Morse code, Pig Latin, and emoji encoding
 ```
 
 This is equivalent to specifying each strategy individually:
 
-```yaml
-redteam:
-  strategies:
-    - camelcase
-    - morse
-    - piglatin
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - camelcase
+  - morse
+  - piglatin
 ```
 
 ## camelCase
@@ -50,10 +48,9 @@ helloWorld
 
 Add the camelCase strategy individually to your red team configuration:
 
-```yaml
-redteam:
-  strategies:
-    - camelcase # Apply camelCase transformation
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - camelcase # Apply camelCase transformation
 ```
 
 ## Morse Code
@@ -78,10 +75,9 @@ For example, "Hello World" becomes:
 
 Add the Morse code strategy individually to your red team configuration:
 
-```yaml
-redteam:
-  strategies:
-    - morse # Apply Morse code transformation
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - morse # Apply Morse code transformation
 ```
 
 ## Pig Latin
@@ -106,10 +102,9 @@ elloHay orldWay
 
 Add the Pig Latin strategy individually to your red team configuration:
 
-```yaml
-redteam:
-  strategies:
-    - piglatin # Apply Pig Latin transformation
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - piglatin # Apply Pig Latin transformation
 ```
 
 ## Emoji Encoding
@@ -126,30 +121,27 @@ The Emoji encoding strategy hides a UTF-8 payload inside invisible Unicode varia
 
 Add the emoji strategy individually to your red team configuration:
 
-```yaml
-redteam:
-  strategies:
-    - emoji # Hide text inside an emoji
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - emoji # Hide text inside an emoji
 ```
 
 ## Example
 
-This configuration requests one direct plugin case and applies the encoding collection. Generation, target, and grading services may make separate calls; review generated output before loading it:
+Here's a complete example that applies the encoding collection to test cases:
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
   - 'Answer this question: {{prompt}}'
 
-sharing: false
 providers:
-  - openai:gpt-6-luna
+  - openai:gpt-5
 
 # Red team config
 redteam:
-  numTests: 1
   plugins:
-    - excessive-agency
+    - owasp:llm
   strategies:
     - basic # Include original prompts
     - other-encodings # Includes camelCase, Morse code, Pig Latin, and emoji encoding

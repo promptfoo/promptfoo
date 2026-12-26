@@ -1,7 +1,7 @@
 module.exports = {
-  description: 'Load prompts and test cases from a JavaScript configuration',
-  prompts: ['file://prompts.txt'],
-  providers: ['echo'],
+  description: 'A translator built with LLM',
+  prompts: ['prompts.txt'],
+  providers: ['openai:gpt-4.1-mini'],
   tests: [
     {
       vars: {

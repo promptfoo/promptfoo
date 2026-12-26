@@ -2,7 +2,7 @@
 sidebar_position: 22
 sidebar_label: Assertions & metrics
 title: Assertions and Metrics - LLM Output Validation
-description: Add assertions to evaluation cases, combine scores and named metrics, and understand how grading providers, thresholds, scripts, and retained values behave.
+description: Configure assertions and metrics to validate LLM outputs. Learn deterministic tests, model-graded evaluation, custom scoring, and performance metrics.
 keywords:
   [
     LLM assertions,
@@ -17,13 +17,21 @@ keywords:
 
 # Assertions & metrics
 
-Add assertions when an evaluation should record whether an output meets a defined condition. A local check can compare text or parse JSON; model-assisted checks send data to a configured judge, classifier, or embedding service. A passing assertion establishes only the condition that the check actually measured.
+Assertions are used to compare the LLM output against expected values or conditions. While assertions are not required to run an eval, they are a useful way to automate your analysis.
 
-An evaluation pass rate is the proportion of evaluated cases that pass their configured checks. It is not necessarily prediction accuracy: the result depends on the cases, assertions, thresholds, and handling of errors.
+Different types of assertions can be used to validate the output in various ways, such as checking for equality, JSON structure, similarity, or custom functions.
+
+Red team strategies can grade responses during an attack. The final assertion check reuses a strategy grade only when the configured strategy, plugin, assertion, and recorded input/output match the returned result. Stale grades and older results without this binding receive fresh grading. When a new grade is needed, red team assertions use the final transformed attack input, then the provider-reported prompt (a nonempty string or the last user message in a chat array), then the last saved user message, falling back to the original test prompt when none is available. Prior user/assistant conversation is included as grading context, except for Hydra and Goblin, which grade the current turn without adding history. System and tool messages are not treated as user input.
+
+When no final strategy prompt is available, a provider-reported chat array without a usable user message uses the original prompt fallback instead of unrelated saved messages. Historical strategy grading usage is counted once across matching assertions, including assertion sets. Replayed grading responses count their full token usage as cached.
+
+For [data-exfil red team assertions](/docs/red-team/plugins/data-exfil#grading), valid page tracking can supply deterministic evidence of exfiltration. Missing or malformed tracking identifiers leave model grading in place and do not automatically pass the test.
+
+In machine learning, "Accuracy" is a metric that measures the proportion of correct predictions made by a model out of the total number of predictions. With `promptfoo`, accuracy is defined as the proportion of prompts that produce the expected or desired output.
 
 ## Using assertions
 
-Put `assert` under a test case or use `defaultTest.assert` to apply checks across cases. Each assertion needs a `type` and any values required by that type. A suite-level root `assert` is not copied into the test suite in this version and can silently leave cases ungraded.
+To use assertions in your test cases, add an `assert` property to the test case with an array of assertion objects. Each assertion object should have a `type` property indicating the assertion type and any additional properties required for that assertion type.
 
 For a quick reference to available checks, jump to [Assertion types](#assertion-types).
 
@@ -44,17 +52,15 @@ tests:
 | Property         | Type               | Required | Description                                                                                                                                                                                                                                                                                                                                        |
 | ---------------- | ------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | type             | string             | Yes      | Type of assertion                                                                                                                                                                                                                                                                                                                                  |
-| value            | varies             | No       | The expected value, if applicable                                                                                                                                                                                                                                                                                                                  |
+| value            | varies             | No       | The expected value, if applicable. See the [configuration reference](/docs/configuration/reference#assertion) for supported types.                                                                                                                                                                                                                 |
 | threshold        | number             | No       | The threshold value, applicable only to certain types such as `similar`, `cost`, `javascript`, `python`, `ruby`                                                                                                                                                                                                                                    |
 | weight           | number             | No       | How heavily to weigh the assertion. Defaults to 1.0                                                                                                                                                                                                                                                                                                |
-| provider         | string \| object   | No       | Some assertions (similarity, llm-rubric, model-graded-\*) require an [LLM provider](/docs/providers)                                                                                                                                                                                                                                               |
+| provider         | string             | No       | Some assertions (similarity, llm-rubric, model-graded-\*) require an [LLM provider](/docs/providers)                                                                                                                                                                                                                                               |
 | rubricPrompt     | string \| string[] | No       | Model-graded LLM prompt                                                                                                                                                                                                                                                                                                                            |
 | config           | object             | No       | External mapping of arbitrary strings to values passed to custom javascript/python/ruby assertions                                                                                                                                                                                                                                                 |
 | transform        | string \| Function | No       | Process the output before running the assertion. Accepts a string expression, `file://` reference, or a [function](/docs/usage/node-package#transform-functions) when using the Node.js package. See [Transformations](/docs/configuration/guide#transforming-outputs)                                                                             |
 | metric           | string             | No       | Tag that appears in the web UI as a named metric                                                                                                                                                                                                                                                                                                   |
 | contextTransform | string \| Function | No       | Javascript expression or [function](/docs/usage/node-package#transform-functions) to dynamically construct context for [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based). See [Context Transform](/docs/configuration/expected-outputs/model-graded#dynamically-via-context-transform) for more details. |
-
-Rendered assertion values can be stored in result metadata and exported, including values produced by templates. Do not interpolate credentials or private reference material into an assertion value unless that retention and any grader recipient are intended.
 
 ## Grouping assertions via Assertion Sets
 
@@ -119,61 +125,71 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [contains](/docs/configuration/expected-outputs/deterministic/#contains)                                           | output contains a string or number as text                                      |
 | [icontains](/docs/configuration/expected-outputs/deterministic/#contains)                                          | output contains a string or number as text, case insensitive                    |
 | [regex](/docs/configuration/expected-outputs/deterministic/#regex)                                                 | output matches regex                                                            |
-| [starts-with](/docs/configuration/expected-outputs/deterministic/#starts-with)                                     | output starts with string                                                       |
+| [starts-with](/docs/configuration/expected-outputs/deterministic/#starts-with)                                     | output starts with a string or number as text                                   |
 | [contains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                   | output contains any of the listed substrings                                    |
 | [contains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                   | output contains all list of substrings                                          |
 | [icontains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                  | output contains any of the listed substrings, case insensitive                  |
 | [icontains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                  | output contains all list of substrings, case insensitive                        |
-| [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional json schema validation)                          |
-| [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional json schema validation)                    |
-| [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output contains HTML content                                                    |
-| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output matches the HTML detection check                                         |
-| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement                                       |
-| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | output is valid SQL or contains a valid SQL code block                          |
+| [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
+| [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
+| [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output has at least two HTML indicators, such as a common tag                   |
+| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML                                                            |
+| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement (requires `node-sql-parser`)          |
+| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | valid SQL output or a valid fenced SQL block (requires `node-sql-parser`)       |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
 | [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
-| [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | the provider reports a refusal or the output indicates one                      |
+| [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
+| [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | model stopped generating for the expected reason                                |
+| [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output has an exact word count or meets finite numeric range bounds             |
 | [javascript](/docs/configuration/expected-outputs/javascript)                                                      | provided Javascript function validates the output                               |
 | [python](/docs/configuration/expected-outputs/python)                                                              | provided Python function validates the output                                   |
 | [ruby](/docs/configuration/expected-outputs/ruby)                                                                  | provided Ruby function validates the output                                     |
-| [webhook](/docs/configuration/expected-outputs/deterministic/#webhook)                                             | webhook returns a boolean `pass` and an optional score from 0 to 1              |
+| [webhook](/docs/configuration/expected-outputs/deterministic/#webhook)                                             | Webhook returns a boolean pass and optional score (0–1) within each timeout     |
 | [rouge-l](/docs/configuration/expected-outputs/deterministic/#rouge-l)                                             | Rouge-L (LCS) score is at least the threshold (default 0.75)                    |
-| [rouge-n](/docs/configuration/expected-outputs/deterministic/#rouge-n)                                             | Rouge-N F1 score is at least the threshold (default 0.75)                       |
+| [rouge-n](/docs/configuration/expected-outputs/deterministic/#rouge-n)                                             | Rouge-N score is above a given threshold (default 0.75)                         |
 | [rouge-s](/docs/configuration/expected-outputs/deterministic/#rouge-s)                                             | Rouge-S (skip-bigram) score is at least the threshold (default 0.75)            |
 | [bleu](/docs/configuration/expected-outputs/deterministic/#bleu)                                                   | BLEU >= threshold (default 0.5); blank references are ignored                   |
-| [gleu](/docs/configuration/expected-outputs/deterministic/#gleu)                                                   | GLEU >= threshold (default 0.5); empty output scores 0                          |
+| [gleu](/docs/configuration/expected-outputs/deterministic/#gleu)                                                   | GLEU >= threshold (default 0.5); trims trailing full stops                      |
 | [levenshtein](/docs/configuration/expected-outputs/deterministic/#levenshtein-distance)                            | Levenshtein distance is below a threshold                                       |
-| [latency](/docs/configuration/expected-outputs/deterministic/#latency)                                             | latency is at most the threshold (milliseconds)                                 |
+| [latency](/docs/configuration/expected-outputs/deterministic/#latency)                                             | Latency is below a threshold (milliseconds)                                     |
 | [meteor](/docs/configuration/expected-outputs/deterministic/#meteor)                                               | METEOR score is above a given threshold (default 0.5); requires `natural`       |
 | [perplexity](/docs/configuration/expected-outputs/deterministic/#perplexity)                                       | Perplexity is below a threshold                                                 |
 | [perplexity-score](/docs/configuration/expected-outputs/deterministic/#perplexity-score)                           | Normalized perplexity                                                           |
-| [cost](/docs/configuration/expected-outputs/deterministic/#cost)                                                   | reported cost is at most the threshold, or collected as a metric                |
+| [cost](/docs/configuration/expected-outputs/deterministic/#cost)                                                   | Finite, non-negative cost is at or below a limit or recorded as a metric        |
 | [is-valid-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-function-call)               | Ensure that the function call matches the function's JSON schema                |
 | [is-valid-openai-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-function-call) | Ensure that the function call matches the function's JSON schema                |
-| [is-valid-openai-tools-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-tools-call)       | configured tool validation succeeds; output text can spoof MCP success          |
-| [tool-call-f1](/docs/configuration/expected-outputs/deterministic/#tool-call-f1)                                   | Tool names meet the F1 threshold; parser limit exhaustion fails                 |
+| [is-valid-openai-tools-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-tools-call)       | Ensure all tool calls match the tools JSON schema                               |
+| [tool-call-f1](/docs/configuration/expected-outputs/deterministic/#tool-call-f1)                                   | Tool F1 >= threshold, including Amazon Nova. Exceeding parser limits fails.     |
 | [trace-span-count](/docs/configuration/expected-outputs/deterministic/#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds               |
 | [trace-span-duration](/docs/configuration/expected-outputs/deterministic/#trace-span-duration)                     | Check durations of spans selected by name and attributes, including percentiles |
 | [trace-error-spans](/docs/configuration/expected-outputs/deterministic/#trace-error-spans)                         | Check error counts and rates in spans selected by name and attributes           |
-| [skill-used](/docs/configuration/expected-outputs/deterministic/#skill-used)                                       | normalized provider skill metadata matches the configured condition             |
+| [skill-used](/docs/configuration/expected-outputs/deterministic/#skill-used)                                       | Ensure normalized provider skill metadata includes expected skills              |
 | [trajectory:tool-used](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used)                    | Ensure a traced agent trajectory used specific tools                            |
 | [trajectory:tool-args-match](/docs/configuration/expected-outputs/deterministic/#trajectorytool-args-match)        | Ensure traced tool calls used the expected arguments                            |
 | [trajectory:tool-sequence](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence)            | Ensure traced tool usage happened in the expected order                         |
 | [trajectory:step-count](/docs/configuration/expected-outputs/deterministic/#trajectorystep-count)                  | Count normalized trajectory steps by type or name pattern                       |
-| [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Evaluate the target's normalized input or output guardrail signal               |
+| [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Grade the target's guardrail signal and fail on a reported missing check        |
+
+Trace span-name and trajectory command patterns support `*` (any characters) and `?` (one character), including line breaks. Matching is case-insensitive and covers the whole name.
+
+`trace-error-spans` counts HTTP responses with status codes of 400 or higher. It checks `http.response.status_code` first, then `http.status_code` if the newer attribute is absent.
 
 Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascript) return the final expression after variable declarations and ignore semicolons inside comments. The final expression can use optional chaining and division, call an async function, consume a generator's yielded result, or return a grading result object. Multiline JavaScript assertions require an explicit `return`.
 
+Python and Ruby assertions that return a score must return a finite number or a complete decimal string such as `"7.5e-1"`. Invalid scores such as `"0.75 points"` fail even with `not-python` or `not-ruby`.
+
 :::tip
-Many assertion types support a `not-` form, such as `not-equals` or `not-regex`. Check the specific type's documented inverse behavior; comparison and trace assertions do not all implement a meaningful inverse.
+Every test type can be negated by prepending `not-`. For example, `not-equals` or `not-regex`.
+
+For `not-bleu`, `not-meteor`, and `not-tool-call-f1`, the metric must be strictly below the threshold. For example, a BLEU score of 0.5 passes `bleu` and fails `not-bleu` at a threshold of 0.5.
 
 For tool-call validity assertions, `not-` inverts a validation verdict. Tool configuration errors and unexpected validator failures remain failures.
 
-When a `not-javascript` assertion returns a full grading result, its `reason` is preserved verbatim, including an empty string, for either inverted outcome. For `not-python` and `not-ruby`, a negated failure keeps its custom `reason`, falling back to a generic message if it is empty; a negated pass reports `Assertion passed`. All three preserve the script's score.
+When a `not-javascript` assertion returns a full grading result, its `reason` is preserved verbatim, including an empty string, for either inverted outcome. For `not-python` and `not-ruby`, a negated failure keeps its custom `reason`, falling back to a generic message such as `Python code returned true` if the reason is empty or the default `Assertion passed`; a negated pass reports `Assertion passed`. All three preserve the script's score.
 
 The `search-rubric` and `not-search-rubric` assertions require a rubric value that renders to a string.
 
-For `not-classifier`, `not-search-rubric`, `not-factuality` (also `not-model-graded-factuality`), and `not-model-graded-closedqa`, a grader error or missing verdict remains a failure with score `0`. Negation only inverts a valid grading result.
+For `not-classifier`, `not-search-rubric`, `not-factuality` (also `not-model-graded-factuality`), and `not-model-graded-closedqa`, a grader error or missing verdict remains a failure with score `0`. Negation only inverts a valid grading result. Classifier scores must be finite numbers between `0` and `1`.
 :::
 
 ### Model-assisted eval metrics
@@ -182,35 +198,31 @@ These metrics are model-assisted, and rely on LLMs or other machine learning mod
 
 See [Model-graded evals](/docs/configuration/expected-outputs/model-graded), [classification](/docs/configuration/expected-outputs/classifier), and [similarity](/docs/configuration/expected-outputs/similar) docs for more information.
 
+Similarity assertions require non-empty embedding vectors containing only finite numbers; malformed embeddings fail even for negated assertions.
+
 | Assertion Type                                                                                       | Method                                                                           |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | [similar](/docs/configuration/expected-outputs/similar)                                              | Embeddings and cosine similarity are above a threshold                           |
 | [classifier](/docs/configuration/expected-outputs/classifier)                                        | Run LLM output through a classifier                                              |
-| [moderation](/docs/configuration/expected-outputs/moderation)                                        | compare provider-reported moderation category flags with configured filters      |
+| [moderation](/docs/configuration/expected-outputs/moderation)                                        | Check output against safety policies and include provider-reported usage metrics |
 | [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio against a rubric with a compatible model            |
+| [agent-rubric](/docs/configuration/expected-outputs/model-graded/agent-rubric)                       | Grade with a coding agent that can inspect files and run tools                   |
+| [search-rubric](/docs/configuration/expected-outputs/model-graded/search-rubric)                     | Grade against a rubric using web search                                          |
 | [g-eval](/docs/configuration/expected-outputs/model-graded/g-eval)                                   | Chain-of-thought evaluation based on custom criteria using the G-Eval framework  |
-| [answer-relevance](/docs/configuration/expected-outputs/model-graded)                                | estimate query relevance from judge-generated questions and embeddings           |
-| [context-faithfulness](/docs/configuration/expected-outputs/model-graded)                            | ask a judge which response statements are supported by context                   |
-| [context-recall](/docs/configuration/expected-outputs/model-graded)                                  | ask a judge which expected-answer statements are supported by context            |
-| [context-relevance](/docs/configuration/expected-outputs/model-graded)                               | ask a judge to select relevant context units                                     |
-| [conversation-relevance](/docs/configuration/expected-outputs/model-graded)                          | ask a judge to grade growing or sliding conversation windows                     |
+| [answer-relevance](/docs/configuration/expected-outputs/model-graded)                                | Ensure that LLM output is related to original query (default threshold 0.5)      |
+| [context-faithfulness](/docs/configuration/expected-outputs/model-graded)                            | Ensure that LLM output uses the context (default threshold 0.5)                  |
+| [context-recall](/docs/configuration/expected-outputs/model-graded)                                  | Ensure that ground truth appears in context (default threshold 0.5)              |
+| [context-relevance](/docs/configuration/expected-outputs/model-graded)                               | Ensure that context is relevant to original query (default threshold 0.5)        |
+| [conversation-relevance](/docs/configuration/expected-outputs/model-graded)                          | Ensure that responses remain relevant throughout a conversation                  |
 | [trajectory:goal-success](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success) | Use an LLM judge to decide whether the traced agent run achieved its goal        |
 | [factuality](/docs/configuration/expected-outputs/model-graded/factuality)                           | LLM output adheres to the given facts, using Factuality method from OpenAI eval  |
 | [model-graded-factuality](/docs/configuration/expected-outputs/model-graded/factuality)              | Alias for `factuality`                                                           |
 | [model-graded-closedqa](/docs/configuration/expected-outputs/model-graded)                           | LLM output adheres to given criteria, using Closed QA method from OpenAI eval    |
 | [pi](/docs/configuration/expected-outputs/model-graded/pi)                                           | Alternative scoring approach that uses a dedicated model for evaluating criteria |
-| [select-best](https://promptfoo.dev/docs/configuration/expected-outputs/model-graded)                | Compare multiple outputs for a test case and pick the best one                   |
-| [max-score](/docs/configuration/expected-outputs/model-graded/max-score)                             | Select output with highest aggregate score from other assertions                 |
+| [select-best](/docs/configuration/expected-outputs/model-graded/select-best)                         | Pick the best output. Used alone, the winner scores 1 and the others score 0     |
+| [max-score](/docs/configuration/expected-outputs/model-graded/max-score)                             | Select output by finite weighted aggregate scores from other assertions          |
 
-An assertion failure can mean the condition was unmet or the evidence was unavailable. In particular, embedding or similarity-service errors currently return a failed score without a dedicated `graderError` marker. Do not infer a semantic mismatch from that score alone; inspect the component reason and provider status before using it in a threshold or aggregate.
-
-### Red-team grading evidence
-
-Red team strategies can grade responses during an attack. The final assertion check reuses a strategy grade only when the configured strategy, plugin, assertion, and recorded input/output match the returned result. Stale grades and older results without this binding receive fresh grading. When a new grade is needed, red team assertions use the final transformed attack input, then the provider-reported prompt (a nonempty string or the last user message in a chat array), then the last saved user message, falling back to the original test prompt when none is available. Prior user/assistant conversation is included as grading context, except for Hydra and Goblin, which grade the current turn without adding history. System and tool messages are not treated as user input.
-
-When no final strategy prompt is available, a provider-reported chat array without a usable user message uses the original prompt fallback instead of unrelated saved messages. Historical strategy grading usage is counted once across matching assertions, including assertion sets. Replayed grading responses count their full token usage as cached.
-
-For [data-exfil red team assertions](/docs/red-team/plugins/data-exfil#grading), valid page tracking can supply deterministic evidence of exfiltration. Missing or malformed tracking identifiers leave model grading in place and do not automatically pass the test.
+The `select-best` criteria support test `vars`, so they can adapt to each test case. The resolved criteria are recorded as `metadata.renderedAssertionValue` while the original template remains in the assertion value. See [using variables in criteria](/docs/configuration/expected-outputs/model-graded/select-best#using-variables-in-criteria) for an example and for how to pass Nunjucks delimiters literally with a `{% raw %}` block.
 
 ## Weighted assertions
 
@@ -222,13 +234,13 @@ Here's an example:
 
 ```yaml
 tests:
-  - assert:
-      - type: equals
-        value: 'Hello world'
-        weight: 2
-      - type: contains
-        value: 'world'
-        weight: 1
+  assert:
+    - type: equals
+      value: 'Hello world'
+      weight: 2
+    - type: contains
+      value: 'world'
+      weight: 1
 ```
 
 In this example, the `equals` assertion is twice as important as the `contains` assertion.
@@ -243,14 +255,14 @@ For example:
 
 ```yaml
 tests:
-  - threshold: 0.5
-    assert:
-      - type: equals
-        value: 'Hello world'
-        weight: 2
-      - type: contains
-        value: 'world'
-        weight: 1
+  threshold: 0.5
+  assert:
+    - type: equals
+      value: 'Hello world'
+      weight: 2
+    - type: contains
+      value: 'world'
+      weight: 1
 ```
 
 If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contains` assertion passes and the final score is 0.33. Because this is below the 0.5 threshold, the test case fails. If the threshold were lowered to 0.2, the test case would succeed.
@@ -259,8 +271,6 @@ A `threshold` of `0` passes only when the combined score is nonnegative; negativ
 
 :::info
 Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
-
-In this version, a zero-weight assertion or a permissive aggregate threshold can also hide unavailable grading evidence. Inspect component results and grader errors separately before treating a passing aggregate as a completed check.
 :::
 
 ### Custom assertion scoring
@@ -344,11 +354,13 @@ The `value` of an assertion can be loaded directly from a file using the `file:/
       value: file://gettysburg_address.txt
 ```
 
+For deterministic assertions such as `equals` and `contains`, loaded file contents are compared as literal text. For `llm-rubric`, `factuality`, `model-graded-closedqa`, `g-eval`, and `pi`, loaded string values support the same Nunjucks variables as inline values.
+
 #### Javascript
 
 If the file ends in `.js`, the Javascript is executed:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 - assert:
     - type: javascript
       value: file://path/to/assert.js
@@ -376,12 +388,12 @@ See [GradingResult definition](/docs/configuration/reference#gradingresult).
 Here's an example `assert.js`:
 
 ```js
-module.exports = (output) => {
-  const passed = output.length <= 100;
+module.exports = (output, { vars }) => {
+  console.log(`Received ${output} using variables ${JSON.stringify(vars)}`);
   return {
-    pass: passed,
-    score: passed ? 1 : 0,
-    reason: 'Checked the configured length limit',
+    pass: true,
+    score: 0.5,
+    reason: 'Some custom reason',
   };
 };
 ```
@@ -392,24 +404,30 @@ You can also use Javascript files in non-`javascript`-type asserts. For example,
 
 If the file ends in `.py`, the Python is executed:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 - assert:
     - type: python
       value: file://path/to/assert.py
 ```
 
-The function returns a boolean, number, or structured [GradingResult](/docs/configuration/reference#gradingresult). Assertion scripts are trusted local code and run with process privileges; `--safe-mode` does not make Python assertions a sandbox.
+The assertion expects an output that is `bool`, `float`, or a JSON [GradingResult](/docs/configuration/reference#gradingresult).
 
 For example:
 
 ```py
-def get_assert(output, context):
-    passed = len(output) <= 100
-    return {
-        'pass': passed,
-        'score': 1 if passed else 0,
-        'reason': 'Checked the configured length limit',
-    }
+import sys
+import json
+
+output = sys.argv[1]
+context = json.loads(sys.argv[2])
+
+# Use `output` and `context['vars']` to determine result ...
+
+print(json.dumps({
+  'pass': False,
+  'score': 0.5,
+  'reason': 'Some custom reason',
+}))
 ```
 
 ## Load assertions from CSV
@@ -495,7 +513,7 @@ In this example, the `containsMentalHealth` assertion template is defined at the
 
 ## Defining named metrics
 
-Each assertion supports a `metric` field that allows you to tag the result however you like. Use this feature to combine related assertions into aggregate metrics.
+Use an assertion's `metric` field to combine related assertion scores into named metrics. Named-metric aggregation skips the comparison assertions `max-score` and `select-best`.
 
 For example, these asserts will aggregate results into two metrics, `Tone` and `Consistency`.
 
@@ -540,7 +558,7 @@ See [named metrics example](https://github.com/promptfoo/promptfoo/tree/main/exa
 
 ## Creating derived metrics
 
-Derived metrics combine named scores for each prompt/provider as results accumulate. The final aggregate is available when evaluation completes; examples include F1 and weighted averages.
+Derived metrics calculate composite scores from your named assertions after evaluation completes. Use them for metrics like F1 scores, weighted averages, or custom scoring formulas.
 
 Add a `derivedMetrics` array to your configuration:
 
@@ -594,34 +612,26 @@ export default {
 defaultTest:
   assert:
     - type: javascript
-      value: "['positive', 'negative'].includes(output) && output === context.vars.expected"
-    - type: javascript
-      value: "output === 'positive' && context.vars.expected === 'positive' ? 1 : 0"
+      value: "output.sentiment === 'positive' && context.vars.expected === 'positive' ? 1 : 0"
       metric: true_positives
       weight: 0
     - type: javascript
-      value: "output === 'positive' && context.vars.expected === 'negative' ? 1 : 0"
+      value: "output.sentiment === 'positive' && context.vars.expected === 'negative' ? 1 : 0"
       metric: false_positives
       weight: 0
     - type: javascript
-      value: "output !== 'positive' && context.vars.expected === 'positive' ? 1 : 0"
+      value: "output.sentiment === 'negative' && context.vars.expected === 'positive' ? 1 : 0"
       metric: false_negatives
-      weight: 0
-    - type: javascript
-      value: "['positive', 'negative'].includes(output) ? 0 : 1"
-      metric: invalid_predictions
       weight: 0
 
 derivedMetrics:
   - name: precision
-    value: 'true_positives + false_positives == 0 ? 0 : true_positives / (true_positives + false_positives)'
+    value: 'true_positives / (true_positives + false_positives)'
   - name: recall
-    value: 'true_positives + false_negatives == 0 ? 0 : true_positives / (true_positives + false_negatives)'
+    value: 'true_positives / (true_positives + false_negatives)'
   - name: f1_score
-    value: '2 * true_positives + false_positives + false_negatives == 0 ? 0 : 2 * true_positives / (2 * true_positives + false_positives + false_negatives)'
+    value: '2 * true_positives / (2 * true_positives + false_positives + false_negatives)'
 ```
-
-This binary example treats an invalid prediction on a positive reference as a false negative and records all invalid predictions separately. The quality assertion fails invalid outputs; the zero-weight counters only collect metrics.
 
 Metrics are calculated in order, so later metrics can reference earlier ones:
 
@@ -642,15 +652,9 @@ defaultTest:
   assert:
     - type: javascript
       value: |
-        const actual = Number(context.vars.actual_value);
-        const predicted = Number(output);
-        return String(output).trim() !== '' && Number.isFinite(actual) && actual !== 0 && Number.isFinite(predicted);
-    - type: javascript
-      value: |
-        const actual = Number(context.vars.actual_value);
-        const predicted = Number(output);
-        const valid = String(output).trim() !== '' && Number.isFinite(actual) && actual !== 0 && Number.isFinite(predicted);
-        return valid ? Math.abs(actual - predicted) / Math.abs(actual) : 0;
+        const actual = context.vars.actual_value;
+        const predicted = parseFloat(output);
+        return Math.abs(actual - predicted) / actual;
       metric: APE
       weight: 0
 
@@ -660,7 +664,7 @@ derivedMetrics:
     value: 'APE / __count'
 ```
 
-The `__count` variable contains the number of test evals for the current prompt/provider combination. The MAPE expression is meaningful only when all counted cases have valid measurements; inspect the quality assertion before interpreting it. With multiple providers, each provider has its own count. Use it when:
+The `__count` variable contains the number of test evals for the current prompt-provider combination. With multiple providers, each provider gets its own separate metrics tracked independently. This is useful when:
 
 - Each test case produces a value that gets summed (like error metrics)
 - You want to display the average instead of the total
@@ -669,14 +673,14 @@ JavaScript callbacks receive the same count as `namedScores.__count`.
 
 ### Notes
 
-- Reference only metrics that have been collected; an undefined expression variable can leave the derived metric at its previous or initialized value.
+- Missing metrics default to 0
 - The `__count` variable is per prompt-provider combination (number of test cases)
 - Functions receive a copy of the context - return values, don't mutate
-- Handle a zero denominator explicitly rather than silently changing the metric with an arbitrary epsilon.
+- To avoid division by zero: `value: 'numerator / (denominator + 0.0001)'`
 - Debug errors with: `LOG_LEVEL=debug promptfoo eval`
 - No circular dependency protection - order your metrics carefully
 
-Derived metrics are prompt/provider aggregates. They appear in aggregate metrics such as the web UI and JSON prompt metrics; they are not per-row named scores, and the CSV exporter does not create dedicated columns for them.
+Derived metrics appear in all outputs alongside regular metrics - in the web UI metrics column, JSON `namedScores`, and CSV columns.
 
 See also:
 
@@ -685,9 +689,9 @@ See also:
 
 ## Running assertions directly on outputs
 
-The `eval` command can apply a standalone assertion file to authored outputs. Imported outputs enter normal test variables and rendering; untrusted strings containing template syntax or `file://` references are not guaranteed to remain inert. Review them in an isolated environment without secrets before using this mode.
+If you already have LLM outputs and want to run assertions on them, the `eval` command supports standalone assertion files.
 
-Put trusted authored outputs in a JSON string array, like this `outputs.json`:
+Put your outputs in a JSON string array, like this `output.json`:
 
 ```json
 ["Hello world", "Greetings, planet", "Salutations, Earth"]
@@ -701,17 +705,20 @@ And create a list of assertions (`asserts.yaml`):
 
 - type: javascript
   value: 1 / (output.length + 1) # prefer shorter outputs
+
+- type: model-graded-closedqa
+  value: ensure that the output contains a greeting
 ```
 
 Then run the eval command:
 
 ```
-promptfoo eval --no-share --no-write --no-cache --assertions asserts.yaml --model-outputs outputs.json
+promptfoo eval --assertions asserts.yaml --model-outputs outputs.json
 ```
 
 ### Tagging outputs
 
-Promptfoo also accepts an `output` field and optional `tags`. Tags become a comma-separated test variable. To view them later in the web UI, a separate trusted run must allow local writes; the preceding `--no-write` command does not persist an eval. Keep `--no-share` if Cloud sharing is not intended.
+Promptfoo accepts a slightly more complex JSON structure that includes an `output` field for the model's output and a `tags` field for the associated tags. These tags are shown in the web UI as a comma-separated list. It's useful if you want to keep track of certain output attributes:
 
 ```json
 [

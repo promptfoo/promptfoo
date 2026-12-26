@@ -5,7 +5,7 @@ prompts:
   - 'Write a {{sentence}}'
 
 providers:
-  - echo
+  - openai:gpt-4.1-mini
 
 tests:
   - vars:

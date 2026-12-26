@@ -1,11 +1,11 @@
 ---
 sidebar_label: GitLab CI
-description: Evaluate trusted Promptfoo suites in GitLab CI, publish approved JUnit reports to merge requests, and restrict credentials, caches, and artifact access.
+description: Automate LLM testing in GitLab CI pipelines with Promptfoo. Configure caching, API keys, and evaluation workflows to validate prompts and models in your CI/CD process.
 ---
 
 # Setting up Promptfoo with GitLab CI
 
-Add a GitLab CI job that runs an eval and publishes selected JSON and JUnit reports. Keep provider keys in protected variables, and restrict access to reports and response caches.
+This guide shows how to integrate Promptfoo's LLM evaluation into your GitLab CI pipeline. This allows you to automatically test your prompts and models whenever changes are made to your repository.
 
 ## Prerequisites
 
@@ -25,11 +25,14 @@ image: node:24
 evaluate_prompts:
   script:
     - npm install -g promptfoo
-    - promptfoo eval --no-share -c promptfooconfig.yaml --prompts 'prompts/**/*.json' -o output.json -o output.junit.xml
+    - promptfoo eval -c promptfooconfig.yaml --prompts prompts/**/*.json --share -o output.json -o output.junit.xml
   variables:
+    OPENAI_API_KEY: ${OPENAI_API_KEY}
     PROMPTFOO_CACHE_PATH: .promptfoo/cache
   cache:
-    key: '$CI_COMMIT_REF_SLUG'
+    key:
+      files:
+        - prompts/**/*
     paths:
       - .promptfoo/cache
   artifacts:
@@ -65,7 +68,7 @@ The configuration stores the evaluation results as artifacts:
 
 - Results are saved to `output.json`
 - GitLab makes these available in the job artifacts
-- Reports can include prompts, variables, outputs, and metadata; set artifact access and expiry accordingly.
+- The `--share` flag creates a shareable web URL for results
 
 ## Advanced Configuration
 
@@ -77,7 +80,7 @@ You can add custom steps to process the evaluation results:
 evaluate_prompts:
   script:
     - npm install -g promptfoo
-    - promptfoo eval --no-share -c promptfooconfig.yaml --prompts 'prompts/**/*.json' -o output.json -o output.junit.xml
+    - promptfoo eval -c promptfooconfig.yaml --prompts prompts/**/*.json --share -o output.json -o output.junit.xml
     - |
       if jq -e '.results.stats.failures > 0' output.json; then
         echo "Evaluation had failures"
@@ -95,12 +98,35 @@ evaluate_prompts:
   script:
     - |
       prompts=$(find prompts -name "*.json" | awk "NR % $CI_NODE_TOTAL == $CI_NODE_INDEX")
-      promptfoo eval --no-share -c promptfooconfig.yaml --prompts $prompts
+      promptfoo eval -c promptfooconfig.yaml --prompts $prompts
 ```
 
 ### Integration with GitLab Merge Requests
 
-GitLab can display the JUnit report in the merge request without uploading the eval to a separate sharing service. If you add a comment bot, run it in a trusted job with a narrowly scoped token and link to the pipeline rather than copying prompts or outputs into the comment.
+You can configure the job to post results as merge request comments:
+
+```yaml
+evaluate_prompts:
+  script:
+    - npm install -g promptfoo
+    - |
+      OUTPUT=$(promptfoo eval -c promptfooconfig.yaml --prompts prompts/**/*.json --share -o output.junit.xml)
+      SHARE_URL=$(echo "$OUTPUT" | grep "View results:" | cut -d' ' -f3)
+      echo "Evaluation Results: $SHARE_URL" | tee merge_request_comment.txt
+  artifacts:
+    reports:
+      junit: output.junit.xml
+    paths:
+      - merge_request_comment.txt
+  after_script:
+    - |
+      if [ -n "$CI_MERGE_REQUEST_IID" ]; then
+        curl --request POST \
+          --header "PRIVATE-TOKEN: ${GITLAB_API_TOKEN}" \
+          --data-urlencode "body=$(cat merge_request_comment.txt)" \
+          "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/merge_requests/${CI_MERGE_REQUEST_IID}/notes"
+      fi
+```
 
 ## Example Output
 
@@ -108,6 +134,7 @@ After the evaluation runs, you'll see:
 
 - Test results in the GitLab CI/CD pipeline interface
 - Artifacts containing the full evaluation data
+- A shareable link to view results in the promptfoo web viewer
 - Any test failures will cause the GitLab job to fail
 
 ## Troubleshooting

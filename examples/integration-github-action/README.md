@@ -1,7 +1,7 @@
-# integration-github-action (GitHub Actions Fixture)
+# integration-github-action (GitHub Actions smoke test)
 
-`standalone-action.yaml` runs one authored Echo marker check when a pull request changes `prompts/**`. It uses the reviewed `pull_request_target` workflow from the base branch, creates a literal fixture in the runner's temporary directory, and evaluates it with no model, judge, credential, checkout, result export, cache, or PR comment. It does not evaluate the pull request’s prompt content. Installing the pinned Promptfoo package can still contact the npm registry.
+Retrieve the published example with `npx promptfoo@latest init --example integration-github-action`. Review `standalone-action.yaml`, copy it into `.github/workflows/` on your default branch and select **Run workflow** in GitHub Actions.
 
-Hold the released GitHub Actions example until its workflow and permissions have been independently reviewed. The revised workflow exists only in this checkout until released. Copy the checked-in workflow into `.github/workflows/` only after reviewing it for your repository. Keep `permissions: {}` and never add a checkout of the pull request head, execute code from it, or evaluate its configuration in this job. A path filter only decides when the workflow starts; it does not make pull request content trusted. Review untrusted prompt changes as text or a diff artifact in a separate process.
+The job installs a pinned CLI version from npm and evaluates a literal Echo config. It checks the runner setup without a repository checkout, API keys, or a model call. It does not grade changes to prompts. Update the CLI pin when you test a new release.
 
-The command uses `--no-share --no-cache --no-write`, and the workflow disables update checks and requests telemetry opt-out. Check the installed version’s startup and telemetry behavior rather than assuming npm is the only possible outbound recipient. See the [GitHub Actions integration guide](https://www.promptfoo.dev/docs/integrations/github-action/) for other integration options.
+Promptfoo configurations can execute code. Only run trusted configs in jobs with access to credentials. See the [GitHub Actions integration guide](https://www.promptfoo.dev/docs/integrations/github-action/) for other workflows.

@@ -1,19 +1,22 @@
-# config-vars-referencing-vars (Resolve a variable inside another variable)
+# config-vars-referencing-vars (Vars Referencing Vars)
 
-Render `sentence` into a prompt; the first authored case also resolves `topic` inside `sentence`. Echo records the three resulting prompts locally. No assertions are configured.
-
-## Check the variable references
-
-The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example config-vars-referencing-vars
+cd config-vars-referencing-vars
 ```
 
-After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
+## Usage
+
+To get started, set your OPENAI_API_KEY environment variable.
+
+Next, edit promptfooconfig.yaml.
+
+Then run:
 
 ```bash
-npm run local -- eval -c examples/config-vars-referencing-vars/promptfooconfig.yaml --no-share
+promptfoo eval
 ```
 
-Nested rendering is intentional here. Do not supply unreviewed external variable values or secrets as templates.
+Afterwards, you can view the results by running `promptfoo view`

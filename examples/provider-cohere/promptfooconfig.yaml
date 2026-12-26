@@ -1,15 +1,23 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Cohere answer similarity
+description: Cohere Command with similarity embeddings
+
 prompts:
-  - 'In the fictional demo, which color is assigned to ticket DEMO-001? Answer with the color only. The assigned color is violet.'
+  - 'Write a tweet about {{topic}}'
+
 providers:
-  - cohere:command-a-03-2025
+  - id: cohere:command-a-03-2025
+    config:
+      temperature: 0.5
+      prompt_truncation: AUTO
+
 defaultTest:
   options:
     provider:
       embedding: cohere:embedding:embed-english-v3.0
+
 tests:
-  - assert:
+  - vars:
+      topic: the person who discovered gravity
+    assert:
       - type: similar
-        value: violet
-        threshold: 0.8
+        value: isaac newton

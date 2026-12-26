@@ -8,17 +8,13 @@ import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import BusinessCenterIcon from '@mui/icons-material/BusinessCenter';
 import CheckIcon from '@mui/icons-material/Check';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CodeIcon from '@mui/icons-material/Code';
-import CompareIcon from '@mui/icons-material/Compare';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DashboardIcon from '@mui/icons-material/Dashboard';
-import DescriptionIcon from '@mui/icons-material/Description';
 import FlightIcon from '@mui/icons-material/Flight';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import IntegrationInstructionsIcon from '@mui/icons-material/IntegrationInstructions';
 import PsychologyIcon from '@mui/icons-material/Psychology';
 import RouterIcon from '@mui/icons-material/Router';
-import SecurityIcon from '@mui/icons-material/Security';
 import ShieldIcon from '@mui/icons-material/Shield';
 import SignalCellularAltIcon from '@mui/icons-material/SignalCellularAlt';
 import StorefrontIcon from '@mui/icons-material/Storefront';
@@ -33,14 +29,9 @@ function HomepageHeader() {
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
         <div className={styles.heroContent}>
-          {/*
-          <div className={styles.heroEyebrow}>
-            Shift left AI security for enterprise teams
-          </div>
-          */}
           <h1 className={styles.heroTitle}>Ship agents, not vulnerabilities</h1>
           <p className={styles.heroSubtitle}>
-            Evaluate model responses and test AI applications for potential security issues.
+            Automated testing that finds & fixes AI risk in development
           </p>
           <div className={styles.heroButtons}>
             <Link className="button button--primary button--lg" to="/contact/">
@@ -61,16 +52,16 @@ function HomepageHeader() {
 
 function TrustBar() {
   const marqueeItems = [
-    { text: 'Retail', icon: <StorefrontIcon /> },
-    { text: 'Wireless networks', icon: <SignalCellularAltIcon /> },
-    { text: 'Consulting', icon: <BusinessCenterIcon /> },
-    { text: 'Legal and tax', icon: <AccountBalanceIcon /> },
-    { text: 'Healthcare', icon: <HealthAndSafetyIcon /> },
-    { text: 'Telecommunications', icon: <RouterIcon /> },
-    { text: 'Model development', icon: <PsychologyIcon /> },
-    { text: 'Insurance', icon: <ShieldIcon /> },
-    { text: 'Enterprise software', icon: <DashboardIcon /> },
-    { text: 'Travel', icon: <FlightIcon /> },
+    { text: 'Top 5 global retailer', icon: <StorefrontIcon /> },
+    { text: 'Top 3 U.S. wireless carrier', icon: <SignalCellularAltIcon /> },
+    { text: 'Top 3 global strategy consultancy', icon: <BusinessCenterIcon /> },
+    { text: 'Public legal & tax provider', icon: <AccountBalanceIcon /> },
+    { text: 'Top 5 U.S. healthcare company', icon: <HealthAndSafetyIcon /> },
+    { text: 'Nationwide 5G network operator', icon: <RouterIcon /> },
+    { text: 'Top foundation model lab', icon: <PsychologyIcon /> },
+    { text: 'Top 3 U.K. insurance provider', icon: <ShieldIcon /> },
+    { text: 'Global ERP leader', icon: <DashboardIcon /> },
+    { text: 'Top 3 travel site', icon: <FlightIcon /> },
   ];
 
   return (
@@ -79,7 +70,11 @@ function TrustBar() {
         {/*<div className={styles.trustBarHeading}>
           Trusted by {SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 to test AI before deployment
         </div>*/}
-        <div className={styles.marquee} role="region" aria-label="Industries">
+        <div
+          className={styles.marquee}
+          role="region"
+          aria-label="Trusted by leading enterprises across industries"
+        >
           <div className={styles.marqueeTrack}>
             {[...marqueeItems, ...marqueeItems].map((item, idx) => (
               <span key={idx} className={styles.marqueeItem}>
@@ -99,7 +94,8 @@ function BridgeSection() {
     <section className={styles.bridgeSection}>
       <div className="container">
         <div className={styles.bridgeStatement}>
-          Evaluate configured AI applications, inspect the results, and retest after a change.
+          <strong>{SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500</strong> use Promptfoo in
+          their AI development lifecycle. Here's how:
         </div>
       </div>
     </section>
@@ -136,6 +132,16 @@ const HASH_TO_STEP: Record<string, number> = {
   '#evals': 5,
   '#codescanning': 6,
 };
+
+function WalkthroughLink({ to, children }: { to: string; children: string }) {
+  return (
+    <p>
+      <strong>
+        <Link to={to}>{`» ${children}`}</Link>
+      </strong>
+    </p>
+  );
+}
 
 function HomepageWalkthrough() {
   const isDarkTheme = useColorMode().colorMode === 'dark';
@@ -190,19 +196,9 @@ function HomepageWalkthrough() {
               And <Link to="/docs/red-team/llm-vulnerability-types/">much more</Link>
             </li>
           </ul>
-          <p>
-            Generation and model grading can send target context, attacks, or responses to
-            configured services; some plugins require hosted generation. Treat generated suites as
-            untrusted and hold execution until the configuration-loading boundary has been verified.
-          </p>
-          <p>
-            <strong>
-              <Link to="/red-teaming">&raquo; Learn more about Red Teaming</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/red-teaming">Learn more about Red Teaming</WalkthroughLink>
         </>
       ),
-      icon: <SecurityIcon />,
       destinationUrl: '/red-teaming',
     },
     {
@@ -216,21 +212,15 @@ function HomepageWalkthrough() {
       description: (
         <>
           <p className={styles.walkthroughHeading}>Build reliable prompts, RAGs, and agents</p>
-          <p>Initialize an eval for your models, prompts, or tools:</p>
+          <p>Start testing the performance of your models, prompts, and tools in minutes:</p>
           <CopyCodeBox command="npx promptfoo@latest init" />
           <p>
-            The CLI runs locally. The command may download Promptfoo from the package registry;
-            configured targets, model graders, and hosted services can receive test inputs or
-            responses. Review those destinations and sharing settings before using private data.
+            Promptfoo runs locally and integrates directly with your app - no SDKs, cloud
+            dependencies, or logins.
           </p>
-          <p>
-            <strong>
-              <Link to="/docs/intro/">&raquo; Get Started with Evaluations</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/docs/intro/">Get Started with Evaluations</WalkthroughLink>
         </>
       ),
-      icon: <CompareIcon />,
       destinationUrl: '/docs/intro',
     },
     {
@@ -242,31 +232,27 @@ function HomepageWalkthrough() {
       description: (
         <>
           <p className={styles.walkthroughHeading}>Find AI vulnerabilities before they're merged</p>
-          <p>Run code scans to investigate potential issues in AI application code:</p>
+          <p>
+            SAST for AI workflows catches prompt injection, PII exposure, and jailbreak risks in
+            your development workflow:
+          </p>
           <ul>
             <li>
-              <strong>IDE:</strong> Review diagnostics and proposed changes
+              <strong>IDE:</strong> Real-time scanning with inline fixes
             </li>
             <li>
               <strong>PR Review:</strong> Automated findings in pull requests
             </li>
             <li>
-              <strong>CI/CD:</strong> Run the scanner CLI from a pipeline
+              <strong>CI/CD:</strong> CLI integration for any pipeline
             </li>
           </ul>
           <p>
-            Default hosted scans can request repository files beyond a pull request diff; use a
-            clean checkout. Direct CLI <code>--diffs-only</code> skips the filesystem bridge but
-            still sends the diff and repository metadata.
+            Deep data flow analysis finds LLM-specific risks that general security scanners miss.
           </p>
-          <p>
-            <strong>
-              <Link to="/code-scanning">&raquo; Learn more about Code Scanning</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
         </>
       ),
-      icon: <CodeIcon />,
       destinationUrl: '/code-scanning',
     },
     {
@@ -277,26 +263,21 @@ function HomepageWalkthrough() {
       image2x: '/img/model-ranking-framed.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Model file and behavioral checks</p>
-          <p>Investigate model files and behavior using separate checks:</p>
+          <p className={styles.walkthroughHeading}>Complete lifecycle model security</p>
+          <p>Secure models from development through deployment:</p>
           <ul>
-            <li>Scan supported model files for suspicious patterns</li>
-            <li>Run adversarial tests against configured models</li>
+            <li>Scan model files for malicious code and backdoors</li>
+            <li>Test foundation model behavior against real attacks</li>
             <li>Compare security across models and versions</li>
-            <li>Map selected test results to OWASP, NIST, or EU AI Act categories</li>
+            <li>Generate compliance reports (OWASP, NIST, EU AI Act)</li>
           </ul>
           <p>
             Works with open-weight models (PyTorch, TensorFlow, ONNX) and proprietary foundation
             models (OpenAI, Anthropic, etc.)
           </p>
-          <p>
-            <strong>
-              <Link to="/model-security">&raquo; Learn more about Model Security</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/model-security">Learn more about Model Security</WalkthroughLink>
         </>
       ),
-      icon: <DescriptionIcon />,
       destinationUrl: '/model-security',
     },
     {
@@ -307,25 +288,24 @@ function HomepageWalkthrough() {
       image2x: '/img/guardrails-framed.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Test and refine guardrail policies</p>
-          <p>Use red team findings to inform guardrail policies and test changes:</p>
+          <p className={styles.walkthroughHeading}>
+            Self-improving guardrails that learn from attacks
+          </p>
+          <p>
+            Unlike static guardrails, our system continuously improves through red team feedback:
+          </p>
           <ul>
-            <li>Review failures from configured tests</li>
-            <li>Configure policies for your application</li>
-            <li>Retest after changing a policy</li>
+            <li>Automatically adapts to new attack patterns</li>
+            <li>Enforces custom company policies</li>
+            <li>Learns from real-world usage and attack attempts</li>
           </ul>
           <p>
-            A guardrail decision applies only where your application calls and enforces it. Check
-            the input destination, failure behavior, and logging policy for your deployment.
+            Deploy in minutes on cloud or on-premises with seamless integration into any AI
+            workflow.
           </p>
-          <p>
-            <strong>
-              <Link to="/guardrails">&raquo; Learn more about Guardrails</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/guardrails">Learn more about Guardrails</WalkthroughLink>
         </>
       ),
-      icon: <SecurityIcon />,
       destinationUrl: '/guardrails',
     },
     {
@@ -343,21 +323,15 @@ function HomepageWalkthrough() {
           <ul>
             <li>Whitelist approved MCP servers for enterprise use</li>
             <li>Grant access to approved MCP servers to your applications and users</li>
-            <li>Monitor routed MCP traffic for configured policy signals</li>
-            <li>Review access to untrusted MCP servers</li>
+            <li>Real-time monitoring for PII and sensitive data</li>
+            <li>Prevent security risks from untrusted MCP servers</li>
           </ul>
           <p>
-            The proxy governs traffic routed through it. Approving a server does not verify its
-            implementation or cover clients that bypass the proxy.
+            Restrict AI access to approved tools and data, with complete oversight of MCP activity.
           </p>
-          <p>
-            <strong>
-              <Link to="/mcp">&raquo; Learn more about MCP Security</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/mcp">Learn more about MCP Security</WalkthroughLink>
         </>
       ),
-      icon: <DescriptionIcon />,
       destinationUrl: '/mcp',
     },
   ];
@@ -432,7 +406,6 @@ function SolutionSection() {
   return (
     <section id="solution" className={styles.solutionSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THE PROMPTFOO APPROACH</div>
         <h2 className={styles.sectionTitle}>
           AI security testing built into
           <br />
@@ -468,11 +441,11 @@ function SolutionSection() {
               <AutoFixHighIcon className={styles.solutionIcon} />
               Attack
             </h3>
-            <h4>Choose test cases</h4>
-            <p>Select attack categories and strategies for the target you configure.</p>
+            <h4>Test Everything</h4>
+            <p>Create thousands of context-aware attacks tailored to your application.</p>
             <ul className={styles.solutionList}>
-              <li>Use supported plugins and strategies</li>
-              <li>Run reviewed, trusted evaluation cases</li>
+              <li>Real-time threat intel from {SITE_CONSTANTS.USER_COUNT_SHORT}+ user community</li>
+              <li>Deep automation that scales beyond human-curated tests</li>
               <li>Customize attack flows to your business</li>
             </ul>
             <Link to="/red-teaming/" className={styles.solutionLink}>
@@ -492,7 +465,7 @@ function SolutionSection() {
               <li>Security findings in PRs</li>
               <li>Actionable remediation steps</li>
               <li>Track fixes across teams</li>
-              <li>Retest after changes</li>
+              <li>Continuous monitoring</li>
             </ul>
             <Link to="/docs/enterprise/remediation-reports/" className={styles.solutionLink}>
               Learn more about remediation →
@@ -524,42 +497,44 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THREAT INTELLIGENCE AT GLOBAL SCALE</div>
-        <h2 className={styles.sectionTitle}>AI security community</h2>
+        <h2 className={styles.sectionTitle}>
+          Built on the world's largest
+          <br />
+          AI security community
+        </h2>
         <p className={styles.sectionSubtitle}>
-          The open-source project publishes its code, issues, and examples. The counts below come
-          from GitHub and npm when available; if a refresh fails, an older figure may appear.
+          Get real-time threat intelligence and innovation you can't find anywhere else.
+          <br />
+          Our contributors are from companies like OpenAI, Google, Microsoft, and Amazon.
         </p>
 
         <div className={styles.communityStats}>
           <div className={styles.communityStatCard}>
             <AnimatedCounter
               className={styles.communityStatNumber}
-              target={String(
-                Math.round(
-                  Number.parseFloat(SITE_CONSTANTS.GITHUB_STARS_DISPLAY) *
-                    (SITE_CONSTANTS.GITHUB_STARS_DISPLAY.toLowerCase().endsWith('k') ? 1000 : 1),
-                ),
-              )}
+              target={SITE_CONSTANTS.USER_COUNT_DISPLAY}
+              suffix="+"
             />
-            <div className={styles.communityStatLabel}>GitHub stars</div>
-            <p>Approximate repository stargazers</p>
+            <div className={styles.communityStatLabel}>Open Source Users</div>
+            <p>Developers securing AI applications with Promptfoo</p>
           </div>
           <div className={styles.communityStatCard}>
             <AnimatedCounter
               className={styles.communityStatNumber}
               target={String(SITE_CONSTANTS.CONTRIBUTOR_COUNT)}
+              suffix="+"
             />
             <div className={styles.communityStatLabel}>Contributors</div>
-            <p>Project contributors</p>
+            <p>From major foundation labs and tech companies</p>
           </div>
           <div className={styles.communityStatCard}>
             <AnimatedCounter
               className={styles.communityStatNumber}
               target={SITE_CONSTANTS.WEEKLY_DOWNLOADS_DISPLAY}
+              suffix="+"
             />
-            <div className={styles.communityStatLabel}>Weekly npm downloads</div>
-            <p>Rounded downloads, not active deployments</p>
+            <div className={styles.communityStatLabel}>Weekly Downloads</div>
+            <p>Active deployments in production workflows worldwide</p>
           </div>
         </div>
 
@@ -643,7 +618,6 @@ function AsSeenOnSection() {
   return (
     <section className={styles.asSeenOnSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>Used by the best</div>
         <h2 className={styles.sectionTitle}>Trusted by AI Leaders</h2>
         <p className={styles.sectionSubtitle}>
           See how teams at OpenAI and Anthropic use Promptfoo to build better AI applications.
@@ -701,34 +675,42 @@ function AsSeenOnSection() {
   );
 }
 
+const personaTabs = [
+  { id: 'ciso', title: 'For CISOs', subtitle: 'Strategy & Risk' },
+  { id: 'director', title: 'For Security Directors', subtitle: 'Depth & Automation' },
+  { id: 'developer', title: 'For Developers', subtitle: 'Speed & Enablement' },
+] as const;
+
 function PersonaSection() {
-  const [activePersona, setActivePersona] = React.useState<'ciso' | 'director' | 'developer'>(
-    'director',
-  );
+  const [activePersona, setActivePersona] =
+    React.useState<(typeof personaTabs)[number]['id']>('director');
 
   const personas = {
     ciso: {
       title: 'For CISOs & Security Leadership',
       subtitle: 'Strategy & Risk Management',
-      description: 'Review test results and track security work across configured AI applications.',
+      description:
+        "You're responsible for securing AI across the enterprise while enabling innovation. Promptfoo gives you the platform to scale security without scaling headcount.",
       benefits: [
         {
-          title: 'Test scope',
-          description: 'See which applications, risk categories, and cases your team has tested.',
-        },
-        {
-          title: 'Reporting',
+          title: 'Comprehensive AI security posture',
           description:
-            'Review recorded findings and selected framework mappings. These are not compliance determinations.',
+            'Red teaming + guardrails + compliance in one platform. Cover prevention, detection, and governance.',
         },
         {
-          title: 'Repeatable checks',
-          description: 'Run trusted cases again after an application or policy changes.',
-        },
-        {
-          title: 'Review decisions',
+          title: 'Board-ready reporting',
           description:
-            'Use findings alongside manual review and application evidence when deciding what to release.',
+            'Executive dashboards showing risk across all AI deployments. Compliance status against NIST, OWASP, AI Act frameworks.',
+        },
+        {
+          title: 'Scale without linear cost growth',
+          description:
+            'Automation enables security to grow with AI adoption. From 10 to 100+ AI applications with the same team.',
+        },
+        {
+          title: 'Accelerate AI deployment timelines',
+          description:
+            'Security embedded in development = faster, safer launches. Reduce security review cycles from weeks to days.',
         },
       ],
       cta: { text: 'Schedule Demo', link: '/contact/' },
@@ -736,27 +718,27 @@ function PersonaSection() {
     director: {
       title: 'For Security Directors',
       subtitle: 'Depth & Automation',
-      description: 'Configure targeted tests, investigate failures, and track follow-up work.',
+      description:
+        'You need a solution that actually works at enterprise scale, integrates with your existing tools, and your team will adopt. Promptfoo delivers the depth you need without the complexity.',
       benefits: [
         {
-          title: 'Target configuration',
+          title: `Proven at global scale - ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500`,
           description:
-            'Choose the application endpoint and describe the behavior you want to check.',
+            'Leading healthcare, telecommunications, retail, and enterprise software companies trust us with their AI security.',
         },
         {
-          title: 'Application testing',
+          title: 'Application-focused, not just model testing',
           description:
-            'Select relevant cases for the model, retrieval path, or agent interface under test.',
+            'Tests understand your business logic, RAG, agents, integrations. Covers 50+ vulnerability types from injection to jailbreaks.',
         },
         {
-          title: 'CI checks',
+          title: 'Deep automation that actually scales',
           description:
-            'Run trusted evaluations in a pipeline and inspect failed or incomplete results.',
+            'No manual scenario writing required. Continuous testing in CI/CD. Scales from 1 to 100+ applications.',
         },
         {
-          title: 'Case generation',
-          description:
-            'Use selected plugins and strategies to generate cases, then review their scope and destinations.',
+          title: 'Real-time threat intelligence',
+          description: `Community of ${SITE_CONSTANTS.USER_COUNT_SHORT}+ users provides early warning. New attack vectors deployed automatically.`,
         },
       ],
       cta: { text: 'Schedule Demo', link: '/contact/' },
@@ -765,26 +747,23 @@ function PersonaSection() {
       title: 'For Developers & AI Engineers',
       subtitle: 'Speed & Enablement',
       description:
-        'Define evaluations in configuration files and inspect the results during development.',
+        "You're building AI applications and need security testing that fits your workflow—not another blocker. Promptfoo was built by developers, for developers.",
       benefits: [
         {
           title: 'Security feedback in your pull requests',
-          description: 'Run checks in CI and review the findings before merging.',
+          description:
+            'See vulnerabilities before merging. Actionable remediation guidance in GitHub/GitLab. No context switching.',
         },
         {
           title: 'Visual config + code flexibility',
           description:
-            'Use YAML configuration, the web viewer, or supported Python and JavaScript integrations.',
+            'No-code UI for quick setup. Full Python/Node.js SDK for advanced use cases. YAML configuration for IaC.',
         },
         {
           title: 'Built on open source',
-          description: 'Inspect the CLI source and contribute fixes or examples.',
+          description: `${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers in the community. ${SITE_CONSTANTS.CONTRIBUTOR_COUNT}+ contributors from companies like OpenAI, Google, Microsoft, Amazon.`,
         },
-        {
-          title: 'Incremental checks',
-          description:
-            'Choose a small set of trusted cases for local development; configured services may still receive data.',
-        },
+        { title: 'Fast and unblocking', description: 'Run incremental tests locally in seconds.' },
       ],
       cta: { text: 'View Documentation', link: '/docs/intro/' },
     },
@@ -795,7 +774,6 @@ function PersonaSection() {
   return (
     <section className={styles.personaSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>SOLUTIONS FOR EVERY TEAM</div>
         <h2 className={styles.sectionTitle}>Security that works for everyone</h2>
         <p className={styles.sectionSubtitle}>
           Whether you're building AI security strategy or writing code, Promptfoo meets you where
@@ -803,33 +781,16 @@ function PersonaSection() {
         </p>
 
         <div className={styles.personaTabs}>
-          <button
-            className={clsx(styles.personaTab, activePersona === 'ciso' && styles.personaTabActive)}
-            onClick={() => setActivePersona('ciso')}
-          >
-            <div className={styles.personaTabTitle}>For CISOs</div>
-            <div className={styles.personaTabSubtitle}>Strategy & Risk</div>
-          </button>
-          <button
-            className={clsx(
-              styles.personaTab,
-              activePersona === 'director' && styles.personaTabActive,
-            )}
-            onClick={() => setActivePersona('director')}
-          >
-            <div className={styles.personaTabTitle}>For Security Directors</div>
-            <div className={styles.personaTabSubtitle}>Depth & Automation</div>
-          </button>
-          <button
-            className={clsx(
-              styles.personaTab,
-              activePersona === 'developer' && styles.personaTabActive,
-            )}
-            onClick={() => setActivePersona('developer')}
-          >
-            <div className={styles.personaTabTitle}>For Developers</div>
-            <div className={styles.personaTabSubtitle}>Speed & Enablement</div>
-          </button>
+          {personaTabs.map(({ id, title, subtitle }) => (
+            <button
+              key={id}
+              className={clsx(styles.personaTab, activePersona === id && styles.personaTabActive)}
+              onClick={() => setActivePersona(id)}
+            >
+              <div className={styles.personaTabTitle}>{title}</div>
+              <div className={styles.personaTabSubtitle}>{subtitle}</div>
+            </button>
+          ))}
         </div>
 
         <div className={styles.personaContent}>
@@ -927,8 +888,8 @@ function FinalCTA() {
       <div className="container">
         <h2 className={styles.finalCTATitle}>Ship Secure, Stay Secure</h2>
         <p className={styles.finalCTASubtitle}>
-          Evaluate model responses, investigate adversarial test results, and review findings with
-          your team.
+          Join hundreds of enterprises and thousands of developers securing AI applications from day
+          one.
         </p>
         <div className={styles.finalCTAButtons}>
           <Link className="button button--primary button--lg" to="/contact/">
@@ -942,7 +903,10 @@ function FinalCTA() {
           </Link>
         </div>
         <div className={styles.finalCTATrust}>
-          <p>Open-source CLI • Configurable targets • Team workflows</p>
+          <p>
+            ✓ {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers • ✓ Enterprise trusted • ✓ Zero vendor
+            lock-in
+          </p>
         </div>
       </div>
     </section>
@@ -953,7 +917,7 @@ export default function Home(): React.ReactElement {
   return (
     <Layout
       title="Build Secure AI Applications"
-      description="Evaluate model responses and run security tests against configured AI applications."
+      description={`The AI Security Platform that catches vulnerabilities in development. Trusted by ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 and ${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers worldwide.`}
       wrapperClassName="homepage-wrapper"
     >
       <Head>

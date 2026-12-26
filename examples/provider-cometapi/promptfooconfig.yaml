@@ -1,13 +1,17 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: CometAPI capital check
+
+description: Quick demo of the CometAPI provider answering geography questions
+
 prompts:
-  - 'What is the capital of {{country}}? Answer with only the city name.'
+  - What is the capital of {{country}}?
+
 providers:
-  - cometapi:chat:gpt-6.1-terra
+  - cometapi:chat:gpt-5-mini
+
 tests:
-  - vars: { country: France }
-    assert: [{ type: equals, value: Paris }]
-  - vars: { country: Germany }
-    assert: [{ type: equals, value: Berlin }]
-  - vars: { country: Italy }
-    assert: [{ type: equals, value: Rome }]
+  - vars:
+      country: France
+  - vars:
+      country: Germany
+  - vars:
+      country: Italy

@@ -1,1 +1,3 @@
-The synthetic icon is a red circle. Which size do you need?
+Talk about {{topic}}.
+---
+Talk about {{topic}}. Include a brief primer on macroeconomics. Be sure to ask the user for clarification if they have inquired about a broad topic.

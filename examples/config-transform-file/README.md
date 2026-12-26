@@ -1,19 +1,22 @@
-# config-transform-file (Transform output with a file)
+# config-transform-file (Transform File)
 
-Load `transform.js` as a test-level output transform. Echo returns the rendered prompt, the transform uppercases it, and a local equality assertion checks the result. The transform runs trusted JavaScript on your machine.
-
-## Run the transform fixture
-
-The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example config-transform-file
+cd config-transform-file
 ```
 
-After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
+## Usage
+
+To get started, set your OPENAI_API_KEY environment variable.
+
+Next, edit promptfooconfig.yaml.
+
+Then run:
 
 ```bash
-npm run local -- eval -c examples/config-transform-file/promptfooconfig.yaml --no-share
+promptfoo eval
 ```
 
-The config also shows the commented Python function reference `file://transform.py:custom_func_name`; selecting it runs local Python instead.
+Afterwards, you can view the results by running `promptfoo view`

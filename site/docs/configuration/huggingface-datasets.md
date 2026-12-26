@@ -2,7 +2,7 @@
 displayed_sidebar: promptfoo
 sidebar_label: HuggingFace Datasets
 title: Loading Test Cases from HuggingFace Datasets
-description: Import bounded Hugging Face dataset rows as test variables, choose a split and configuration, and review authentication and untrusted-data boundaries.
+description: Load HuggingFace datasets directly for LLM evaluation with automatic splits, filtering, and format conversion capabilities
 keywords:
   [
     huggingface datasets,
@@ -21,24 +21,18 @@ pagination_next: configuration/scenarios
 
 Promptfoo can import test cases directly from [HuggingFace datasets](https://huggingface.co/docs/datasets) using the `huggingface://datasets/` prefix.
 
-:::warning Dataset rows are untrusted
-
-The loader disables combinatorial variable expansion, but that does not make row values inert. Later evaluation stages can interpret templates or special values such as `file://` references. Do not run an external dataset with real credentials, sensitive files, or privileged network access unless the content and execution environment have been independently contained and reviewed. A local Echo target does not remove this risk.
-
-:::
-
 ## Basic usage
 
-Limit the number of rows and name a split that the dataset actually provides:
+To load an entire dataset:
 
 ```yaml
-tests: huggingface://datasets/fka/prompts.chat?split=train&limit=5
+tests: huggingface://datasets/fka/awesome-chatgpt-prompts
 ```
 
-After reviewing the rows and containing the execution environment, run the eval without Cloud sharing:
+Run the evaluation:
 
 ```bash
-npx promptfoo eval --no-share
+npx promptfoo eval
 ```
 
 Each dataset row becomes a test case with all dataset fields available as variables.
@@ -49,19 +43,21 @@ Load specific portions of datasets using query parameters:
 
 ```yaml
 # Load from training split
-tests: huggingface://datasets/fka/prompts.chat?split=train&limit=5
+tests: huggingface://datasets/fka/awesome-chatgpt-prompts?split=train
+
+# Load from validation split with custom configuration
+tests: huggingface://datasets/fka/awesome-chatgpt-prompts?split=validation&config=custom
 ```
 
 ## Use dataset fields in prompts
 
-Dataset fields become prompt variables. This configuration uses a bounded SQuAD validation split and a local Echo target; the dataset is still fetched remotely and must be treated as untrusted:
+Dataset fields automatically become prompt variables. Here's how:
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
   - "Question: {{question}}\nAnswer:"
-providers:
-  - echo
-tests: huggingface://datasets/rajpurkar/squad?config=plain_text&split=validation&limit=5
+
+tests: huggingface://datasets/rajpurkar/squad
 ```
 
 ## Query parameters
@@ -79,7 +75,7 @@ The loader uses the Hugging Face [dataset viewer `/rows` API](https://huggingfac
 To limit the number of test cases:
 
 ```yaml
-tests: huggingface://datasets/fka/prompts.chat?split=train&limit=50
+tests: huggingface://datasets/fka/awesome-chatgpt-prompts?split=train&limit=50
 ```
 
 To load a specific subset (common with MMLU datasets), set `config`:
@@ -90,7 +86,7 @@ tests: huggingface://datasets/cais/mmlu?split=test&config=college_physics&limit=
 
 ## Authentication
 
-For private or gated datasets, set a destination-specific token in the shell. The loader sends the first available token to `https://datasets-server.huggingface.co/rows`, including for public datasets when a token is present. Dataset responses can be cached locally.
+For private datasets or increased rate limits, authenticate using your HuggingFace token. Set one of these environment variables:
 
 ```bash
 # Any of these environment variables will work:
@@ -108,7 +104,7 @@ Authentication is required for private datasets and gated models. For public dat
 - Each dataset row becomes a test case
 - All dataset fields are available as prompt variables
 - Large datasets are automatically paginated (100 rows per request)
-- Combinatorial variable expansion is disabled; later template and file handling still requires trusted or contained inputs.
+- Variable expansion is disabled to preserve original data
 
 ## Example configurations
 
@@ -121,23 +117,26 @@ prompts:
   - 'Act as {{act}}. {{prompt}}'
 
 providers:
-  - echo
+  - openai:gpt-5-mini
 
-tests: huggingface://datasets/fka/prompts.chat?split=train&limit=5
+tests: huggingface://datasets/fka/awesome-chatgpt-prompts?split=train
 ```
 
 ### Question answering with limits
 
 ```yaml title="promptfooconfig.yaml"
-description: Bounded SQuAD validation rows
+description: SQUAD evaluation with authentication
 
 prompts:
   - 'Question: {{question}}\nContext: {{context}}\nAnswer:'
 
 providers:
-  - echo
+  - openai:gpt-5-mini
 
-tests: huggingface://datasets/rajpurkar/squad?config=plain_text&split=validation&limit=5
+tests: huggingface://datasets/rajpurkar/squad?split=validation&limit=100
+
+env:
+  HF_TOKEN: your_token_here
 ```
 
 ## Example projects

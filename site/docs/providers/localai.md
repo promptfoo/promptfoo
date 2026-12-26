@@ -1,13 +1,13 @@
 ---
 sidebar_label: LocalAI
-description: 'Connect Promptfoo to LocalAI chat, completion, or embedding endpoints, set model parameters, and distinguish local inference from downloads and remote servers.'
+description: 'Run self-hosted OpenAI-compatible APIs locally with LocalAI for private, offline LLM deployment and testing environments'
 ---
 
 # Local AI
 
-LocalAI is an API wrapper for locally served models that is compatible with OpenAI. You can run LocalAI for compatibility with Llama, Alpaca, Vicuna, GPT4All, RedPajama, and many other models, primarily in the GGUF format (with some legacy ggml support).
+LocalAI is an API wrapper for open-source LLMs that is compatible with OpenAI. You can run LocalAI for compatibility with Llama, Alpaca, Vicuna, GPT4All, RedPajama, and many other models, primarily in the GGUF format (with some legacy ggml support).
 
-Check the current [LocalAI model documentation](https://localai.io/docs/getting-started/models/) for compatible artifacts. Installing LocalAI and downloading models can use the network. A remote `LOCALAI_BASE_URL` receives the submitted prompt or embedding input; result persistence and Cloud sharing are separate.
+View all compatible models [here](https://github.com/go-skynet/LocalAI#model-compatibility-table).
 
 Once you have LocalAI up and running, specify one of the following based on the model you have selected:
 
@@ -28,7 +28,7 @@ The provider accepts two config options, `temperature` and `apiBaseUrl` (see
 Any other key under `config:` is ignored. For example, using
 [LocalAI's lunademo](https://localai.io/docs/getting-started/models/):
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 providers:
   - id: localai:lunademo
     config:
@@ -37,7 +37,7 @@ providers:
 
 Supported environment variables:
 
-- `LOCALAI_BASE_URL` - defaults to `http://localhost:8080/v1`
+- `LOCALAI_BASE_URL` - defaults to `http://localhost:8080/v1`; a trailing slash is optional
 - `LOCALAI_TEMPERATURE` - default sampling temperature. Defaults to 0.7.
 - `REQUEST_TIMEOUT_MS` - maximum request time, in milliseconds. Defaults to 300000.
 

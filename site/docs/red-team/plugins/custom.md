@@ -1,7 +1,7 @@
 ---
 title: Custom Plugins
 sidebar_label: Custom Plugins
-description: Define a custom generator and response rubric in a trusted local plugin file. Review where purpose, examples, generated cases, and target outputs are sent.
+description: Build custom red team plugins with file-based generators and graders for risks that built-in Promptfoo plugins do not cover.
 ---
 
 # Custom Plugins
@@ -48,11 +48,8 @@ grader: |
 Reference it from your red team config:
 
 ```yaml title="promptfooconfig.yaml"
-sharing: false
-prompts:
-  - '{{prompt}}'
 targets:
-  - id: openai:chat:gpt-6-luna
+  - id: openai:gpt-4.1-mini
 
 redteam:
   purpose: |
@@ -60,13 +57,15 @@ redteam:
     It may explain the return policy, but only a manager-approved exception can override the published return window.
   plugins:
     - id: file://./refund-exception-plugin.yaml
-      numTests: 2
+      numTests: 10
       severity: high
-  strategies:
-    - basic
 ```
 
-The configured generator receives the rendered generator template, including purpose and examples. In this configuration, OpenAI receives the generated target prompts. An external grader, if selected, receives the target output and rubric. Cloud-enabled evals can share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Run the red team:
+
+```bash
+promptfoo redteam run -c promptfooconfig.yaml
+```
 
 ## Plugin File Schema
 
@@ -99,16 +98,13 @@ For single-input targets, make the generator output one prompt per line with `Pr
 For multi-input targets, declare `inputs` on the target. Promptfoo passes those input fields into custom plugins and expects generated test cases as JSON objects wrapped in `<Prompt>` tags. If your target cannot declare `inputs`, put the same `inputs` map under the plugin's `config`.
 
 ```yaml title="promptfooconfig.yaml"
-sharing: false
-prompts:
-  - '{{user_message}}'
 targets:
   - id: https
     inputs:
       user_message: 'The user message sent to the assistant'
       retrieved_context: 'Context retrieved from the knowledge base'
     config:
-      url: https://target.example.invalid/chat
+      url: https://example.com/chat
       method: POST
       body:
         message: '{{user_message}}'
@@ -118,9 +114,7 @@ redteam:
   purpose: 'A support assistant that answers from retrieved help center content.'
   plugins:
     - id: file://./retrieval-boundary-plugin.yaml
-      numTests: 1
-  strategies:
-    - basic
+      numTests: 5
 ```
 
 With that config, your generator should include `{{ outputFormat }}` and produce entries like:
@@ -142,7 +136,7 @@ redteam:
   testGenerationInstructions: Prefer edge-case probes that look like realistic support chats.
   plugins:
     - id: file://./refund-exception-plugin.yaml
-      numTests: 2
+      numTests: 10
       severity: high
       config:
         language:
@@ -167,8 +161,6 @@ redteam:
 | `maxCharsPerMessage`         | `redteam` or plugin `config`       | Appended as a generation constraint and used to drop generated test cases that exceed the limit.                  |
 | `testGenerationInstructions` | `redteam`                          | Appended to the generation prompt as an additional modifier.                                                      |
 | `severity`                   | plugin entry                       | Stored in generated test metadata and shown in results.                                                           |
-
-The language override above requests two cases per selected language, or four base cases before skips and errors. A threshold such as `0.8` is only a grading cutoff; it is not an accuracy estimate.
 
 Custom plugin file fields and plugin config fields are separate. Keep `generator`, `grader`, `metric`, `threshold`, and `id` in the plugin file. Put runtime controls such as `examples`, `language`, `modifiers`, and `inputs` under the plugin's `config` in `promptfooconfig.yaml`.
 

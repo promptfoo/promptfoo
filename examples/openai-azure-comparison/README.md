@@ -1,15 +1,35 @@
-# openai-azure-comparison (OpenAI and Azure Comparison)
+# openai-azure-comparison (OpenAI vs Azure OpenAI Comparison)
 
-Send three prompts to OpenAI's configured `gpt-5.4` chat route and to an Azure OpenAI deployment. An uncached run normally makes six target requests and no judge requests; the config has no assertions. The weather and news questions do not configure browsing, so their answers are not checks of current information.
-
-## Configure both destinations
-
-`npx promptfoo@latest init --example openai-azure-comparison` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. With the [source-checkout prerequisites](../README.md) installed, run the checked-in configuration from the repository root instead.
-
-Set `OPENAI_API_KEY` and `AZURE_API_KEY` in your environment. Replace the reserved `.invalid` Azure host and deployment ID in `promptfooconfig.yaml` with an endpoint and deployment you control. Verify the Azure deployment's actual model and version before treating the outputs as a same-model comparison.
+You can run this example with:
 
 ```bash
-npm run local -- eval -c examples/openai-azure-comparison/promptfooconfig.yaml --no-cache --no-share
+npx promptfoo@latest init --example openai-azure-comparison
+cd openai-azure-comparison
 ```
 
-OpenAI and Azure each receive their assigned prompts. Promptfoo can save the responses and configuration locally; review them before export or sharing. See the [Azure comparison guide](https://www.promptfoo.dev/docs/guides/azure-vs-openai/) for setup details.
+This example compares the speed, cost, and output of GPT-5.4 on OpenAI and Azure OpenAI. Both providers use the Responses API.
+
+See the [guide](https://www.promptfoo.dev/docs/guides/azure-vs-openai/) for more details.
+
+## Setup
+
+Set the required environment variables:
+
+```sh
+export OPENAI_API_KEY=your-openai-key
+export AZURE_API_KEY=your-azure-key
+```
+
+In `promptfooconfig.yaml`, set `apiHost` to your Azure resource host and replace `gpt-5.4` after `azure:responses:` with the name of your GPT-5.4 deployment.
+
+## Run
+
+```sh
+npx promptfoo@latest eval --no-cache
+```
+
+## View
+
+```sh
+npx promptfoo@latest view
+```

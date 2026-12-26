@@ -1,13 +1,18 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Video extension concept dry run
-sharing: false
+description: Extend a generated Veo clip
+
 prompts:
-  - 'Extension concept: {{continuation}}'
+  - 'Continue the camera movement toward the horizon.'
+
 providers:
-  - echo
+  - id: vertex:video:veo-3.1-generate-001
+    config:
+      region: us-central1
+      sourceVideo: file://source.mp4
+
 tests:
-  - vars:
-      continuation: fade the synthetic circle to black
-    assert:
-      - type: equals
-        value: 'Extension concept: fade the synthetic circle to black'
+  - assert:
+      - type: javascript
+        value: |
+          const video = context.providerResponse?.video?.blobRef;
+          return video?.mimeType === 'video/mp4' && video.sizeBytes > 0;

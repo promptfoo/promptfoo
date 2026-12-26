@@ -10,7 +10,7 @@ providers:
     label: 'Error-prone provider'
 
 tests:
-  # Every case has the same independent 50% simulated error probability.
+  # Success cases (20% success rate)
   - vars:
       topic: 'success case 1'
     assert:
@@ -23,7 +23,7 @@ tests:
       - type: not-equals
         value: 'SHOULD_NEVER_MATCH'
 
-  # Topic names do not change the probability.
+  # Error cases (80% error rate)
   - vars:
       topic: 'ERROR_NETWORK_FAILURE'
 

@@ -1,18 +1,18 @@
 # openai-tools-call (OpenAI Tools Call Example)
 
-Ask OpenAI GPT-6 Luna for weather tool-call requests across four authored locations. No weather service or callback is configured. The local assertions inspect serialized call shape, function name, and arguments; the Paris similarity assertion can also send a location string and reference to an embedding provider, adding up to two embedding requests. Choose and approve that recipient before running.
+This example validates function names and arguments returned by the Chat Completions `tools` API. It does not call a weather service.
 
-## Inspect proposed weather calls
+## Usage
 
 ```bash
 npx promptfoo@latest init --example openai-tools-call
 cd openai-tools-call
+export OPENAI_API_KEY=your-key-here
+npx promptfoo@latest eval --no-cache
 ```
 
-Before evaluating, provide an approved destination-specific `OPENAI_API_KEY` and verify access to the configured model:
+To load the key from a `.env` file instead, add `--env-file .env` to the evaluation command.
 
-```bash
-npx promptfoo@latest eval --no-share --no-write
-```
+The configuration defines a `get_current_weather` tool and tests several locations. Assertions validate the Chat tool-call structure, check arguments, and transform outputs to compare individual fields.
 
-Four rows can make four paid target requests before retries or caching; the Mars row has no explicit assertion. A valid function-call proposal is not proof of tool dispatch or a real weather result. Local caches, logs, and provider retention are separate from sharing and evaluation-database writes.
+For new workflows, use the [Responses API function-calling example](../openai-responses/README.md#function-calling-promptfooconfigfunction-callyaml). See the [OpenAI provider documentation](https://www.promptfoo.dev/docs/providers/openai/#using-tools) for configuration details.

@@ -1,19 +1,26 @@
-# config-prompt-labels (Route labeled prompt groups)
+# config-prompt-labels (Prompt Labels)
 
-Assign the `content_generation` prompt group to one Echo instance and `knowledge_base_query` to another. Each text file contains two prompt variants; two topics yield eight routed local cases. The query wording does not connect a knowledge base.
-
-## Check the labeled prompts
-
-The published `0.126.0` copy does not contain this checked-in Echo starter. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example config-prompt-labels
+cd config-prompt-labels
 ```
 
-After the [checkout setup](../README.md#run-the-checked-in-version), run from the repository root:
+## Usage
+
+This example shows how to use prompt labels to organize your prompts and providers.
+In a single eval, we can run one set of multiple prompts against a provider, another set
+of prompts against another provider, and get back a single result.
+
+To get started, set your OPENAI_API_KEY environment variable.
+
+Next, edit promptfooconfig.yaml.
+
+Then run:
 
 ```bash
-npm run local -- eval -c examples/config-prompt-labels/promptfooconfig.yaml --no-share
+promptfoo eval
 ```
 
-The local assertion checks that each rendered prompt includes its topic. Replace the Echo instances only after choosing the intended recipients and credentials.
+Afterwards, you can view the results by running `promptfoo view`

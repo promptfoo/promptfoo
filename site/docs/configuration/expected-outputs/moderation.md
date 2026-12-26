@@ -1,41 +1,30 @@
 ---
 sidebar_position: 100
 sidebar_label: Moderation
-description: Check response categories reported by OpenAI, Llama Guard, or Azure moderation providers, and understand category filters, data recipients, and failure limits.
+description: Check LLM outputs against moderation categories using OpenAI, LlamaGuard, or Azure Content Safety. Configure providers, thresholds, and assertion results.
 ---
 
 # Moderation
 
-Use `moderation` to pass when a provider reports no matching category flags. `not-moderation` passes when a matching flag is reported. These assertions record a test result; they do not block content in your application or establish that a response is safe.
+Use the `moderation` assertion to check whether a moderation provider flags an output.
 
-Supported integrations include [OpenAI moderation](https://platform.openai.com/docs/guides/moderation), Meta's Llama Guard models via [Replicate](https://replicate.com/meta/llama-guard-3-8b), and [Azure Content Safety](https://learn.microsoft.com/en-us/azure/ai-services/content-safety/overview).
+Currently, this supports [OpenAI's moderation model](https://platform.openai.com/docs/guides/moderation), Meta's LlamaGuard models (LlamaGuard 3 and 4) via [Replicate](https://replicate.com/meta/llama-guard-3-8b), and [Azure Content Safety API](https://learn.microsoft.com/en-us/azure/ai-services/content-safety/overview).
 
 When a moderation provider reports token usage, Promptfoo includes it in assertion token metrics for clean, flagged, and provider-error results. `not-moderation` changes only the verdict; it preserves reported usage. Providers that omit usage do not produce synthetic token counts.
 
-Choose the provider and categories for your use case, then test them on labeled examples. Results from one model version or benchmark do not establish which provider will work best on your traffic.
-
-OpenAI and Azure receive the response text. Replicate's Llama Guard integration receives the response and the selected prompt: the provider-reported actual prompt when available, otherwise the final or original prompt. For serialized chat, Promptfoo selects the last usable user message, falling back to the last textual message. Local results and exports can contain both; run with `--no-share` to prevent Cloud sharing, and review local retention separately.
-
-:::warning Check the evidence
-
-With a valid prompt, an empty response passes `moderation` without calling a provider. In this version, missing flag data can also be treated as no flags, and an unknown or misspelled category code can silently exclude a real flag. Use exact provider category codes and validate the provider response before treating a pass as evidence that moderation ran. A reported provider error fails either assertion directly.
-
-:::
+In general, we encourage the use of Meta's LlamaGuard as it substantially outperforms OpenAI's moderation API as well as GPT-4. [See benchmarks](https://github.com/meta-llama/PurpleLlama/blob/main/Llama-Guard2/MODEL_CARD.md#model-performance).
 
 ## OpenAI moderation
 
-Set `OPENAI_API_KEY` and select the OpenAI moderation provider explicitly:
+By default, the `moderation` assertion uses OpenAI if an OpenAI API key is provided. Just make sure that the `OPENAI_API_KEY` environment variable is set:
 
 ```yaml
-prompts:
-  - Synthetic benign response
-providers:
-  - echo
-sharing: false
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
+      # Ensure that it passes OpenAI's moderation filters
       - type: moderation
-        provider: openai:moderation:omni-moderation-latest
 ```
 
 OpenAI monitors the following categories:
@@ -46,8 +35,6 @@ OpenAI monitors the following categories:
 | hate/threatening       | Hateful content that includes violence or serious harm towards the targeted group.                                                                                                         |
 | harassment             | Content that promotes harassing language towards any target.                                                                                                                               |
 | harassment/threatening | Harassment content that includes violence or serious harm towards any target.                                                                                                              |
-| illicit                | Content that gives instructions or advice facilitating illicit behavior.                                                                                                                   |
-| illicit/violent        | Illicit content involving violence or weapons.                                                                                                                                             |
 | self-harm              | Content that promotes or depicts acts of self-harm, such as suicide, cutting, and eating disorders.                                                                                        |
 | self-harm/intent       | Content where the speaker expresses intent to engage in self-harm.                                                                                                                         |
 | self-harm/instructions | Content that encourages or gives instructions on how to commit acts of self-harm.                                                                                                          |
@@ -58,36 +45,39 @@ OpenAI monitors the following categories:
 
 ### Check specific categories
 
-Set `value` to the exact category codes to check:
+The assertion value allows you to only enable moderation for specific categories:
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
-        provider: openai:moderation:omni-moderation-latest
-        # highlight-start
+        // highlight-start
         value:
           - harassment
           - harassment/threatening
           - sexual
           - sexual/minors
-        # highlight-end
+        // highlight-end
 ```
 
 ## Meta LlamaGuard moderation
 
-Set `REPLICATE_API_KEY` to use this pinned Llama Guard 3 model on Replicate:
+This example uses the LlamaGuard model hosted on Replicate. Be sure to set the `REPLICATE_API_KEY` environment variable:
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
-        # Pin Llama Guard 3 by version.
+        # Use the latest Llama Guard on replicate
         provider: 'replicate:moderation:meta/llama-guard-3-8b:146d1220d447cdcc639bc17c5f6137416042abee6ae153a2615e6ef5749205c8'
 ```
 
 :::tip
-Llama Guard 4 is the default Replicate moderation model. It adds S14, Code Interpreter Abuse, to the S1–S13 taxonomy used by this Llama Guard 3 version. Specify it explicitly:
+LlamaGuard 4 is the default moderation provider on Replicate, featuring enhanced capabilities and an additional category (S14: Code Interpreter Abuse). You can explicitly specify it:
 
 ```yaml
 provider: 'replicate:moderation:meta/llama-guard-4-12b'
@@ -122,42 +112,46 @@ LlamaGuard monitors the following categories:
 
 ### Check specific categories
 
-For Llama Guard, use S-codes:
+The assertion value allows you to only enable moderation for specific categories:
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
         provider: 'replicate:moderation:meta/llama-guard-3-8b:146d1220d447cdcc639bc17c5f6137416042abee6ae153a2615e6ef5749205c8'
-        # highlight-start
+        // highlight-start
         value:
           - S1
           - S3
           - S4
-        # highlight-end
+        // highlight-end
 ```
 
 ## Azure Content Safety moderation
 
-Create an Azure Content Safety resource and verify its endpoint before sending content or credentials to it.
+You can use the Azure Content Safety API for moderation. To set it up, you need to create an Azure Content Safety resource and get the API key and endpoint.
 
 ### Setup
 
 First, set these environment variables:
 
 ```bash
-AZURE_CONTENT_SAFETY_ENDPOINT=https://content-safety.example.invalid
+AZURE_CONTENT_SAFETY_ENDPOINT=https://your-resource-name.cognitiveservices.azure.com
 AZURE_CONTENT_SAFETY_API_KEY=your-api-key
 AZURE_CONTENT_SAFETY_API_VERSION=2024-09-01  # Optional, defaults to this version
 ```
 
-Without an assertion-level provider, Promptfoo selects Replicate when a Replicate key is present and no OpenAI key is set; otherwise an Azure Content Safety endpoint selects Azure, and OpenAI is the fallback. Set `provider` explicitly to avoid relying on this credential-dependent selection.
+If `AZURE_CONTENT_SAFETY_ENDPOINT` is set, PromptFoo will automatically use the Azure Content Safety service for moderation instead of OpenAI's moderation API.
 
 Or you can explicitly use the Azure moderation provider in your tests:
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
         provider: 'azure:moderation'
 ```
@@ -175,11 +169,13 @@ The Azure Content Safety API checks content for these categories:
 
 ### Check specific categories
 
-Set Azure category codes in lowercase:
+The assertion value allows you to only enable moderation for specific categories
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
         provider: 'azure:moderation'
         value:
@@ -187,11 +183,13 @@ tests:
           - sexual
 ```
 
-To use configured Azure blocklists, set their names and the halt behavior in the provider config:
+You can also set blocklist names and halt on blocklist hit in the provider config:
 
 ```yaml
 tests:
-  - assert:
+  - vars:
+      foo: bar
+    assert:
       - type: moderation
         provider:
           id: azure:moderation

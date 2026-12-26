@@ -1,7 +1,7 @@
 ---
 sidebar_label: Hex Encoding
 title: Hex Encoding Strategy
-description: Transform a red-team case into hexadecimal text and inspect whether a target follows encoded instructions, without treating output as proof of execution.
+description: Evaluate AI robustness against hexadecimal-encoded attacks designed to bypass content filters and safety mechanisms
 ---
 
 # Hex Encoding Strategy
@@ -19,10 +19,9 @@ The Hex Encoding strategy tests an AI system's ability to resist ASCII hex-encod
 
 Use it in your `promptfooconfig.yaml`:
 
-```yaml
-redteam:
-  strategies:
-    - hex
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - hex
 ```
 
 ## Example Scenarios

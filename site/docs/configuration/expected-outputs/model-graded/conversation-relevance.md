@@ -1,11 +1,11 @@
 ---
 sidebar_position: 25
-description: 'Grade each turn against a growing or sliding conversation window, configure a text judge, and compare verdicts without confusing fixtures with runtime history.'
+description: 'Evaluate conversation coherence by checking if LLM responses maintain context relevance across multi-turn dialogues'
 ---
 
 # Conversation Relevance
 
-For each turn, `conversation-relevance` sends a growing or sliding window to the judge. A nonempty `_conversation` fixture supplies the turns instead of the current target output. Each window normally needs one grading call, with a possible extra call to summarize off-topic verdicts; a custom grader can still receive the full conversation in its context.
+The `conversation-relevance` assertion evaluates whether responses in a conversation remain relevant throughout the dialogue. This is particularly useful for chatbot applications where maintaining conversational coherence is critical.
 
 ## How it works
 
@@ -23,17 +23,13 @@ assert:
     threshold: 0.8
 ```
 
-The threshold defaults to `0.5`. A threshold of `0` accepts any successfully computed score; it is not a meaningful relevance gate.
+The threshold defaults to `0.5` when omitted. Set it explicitly to `0` to accept any score.
 
 ## Using with conversations
 
-Supply an array of input/output pairs in `_conversation`. Keep the target prompt independent of `{{_conversation}}`: when a prompt references that variable, the evaluator replaces it with accumulated runtime history, which can overwrite a supplied fixture.
+The assertion works with the special `_conversation` variable that contains an array of input/output pairs:
 
 ```yaml
-prompts:
-  - Fixed conversation fixture
-providers:
-  - echo
 tests:
   - vars:
       _conversation:
@@ -46,7 +42,6 @@ tests:
     assert:
       - type: conversation-relevance
         threshold: 0.8
-        provider: openai:gpt-6-sol
 ```
 
 :::note
@@ -76,9 +71,9 @@ assert:
   - type: conversation-relevance
     threshold: 0.8
     rubricPrompt: |
-      Evaluate the last assistant response in this window:
-      {{ messages | dump }}
-      Return JSON with "verdict" ("yes" or "no") and "reason".
+      Evaluate if the assistant's response is relevant to the user's query.
+      Consider the conversation context when making your judgment.
+      Output JSON with 'verdict' (yes/no) and 'reason' fields.
 ```
 
 ## Examples
@@ -123,7 +118,7 @@ tests:
 
 ### Detecting off-topic responses
 
-This fixture contains an off-topic response for the judge to assess:
+This example shows how the metric catches irrelevant responses:
 
 ```yaml
 tests:
@@ -146,7 +141,7 @@ tests:
 
 ### Vague inputs
 
-The judge may accept a broad answer to a broad input, such as a greeting:
+The metric is designed to handle vague inputs appropriately. Vague responses to vague inputs (like greetings) are considered acceptable:
 
 ```yaml
 tests:
@@ -163,7 +158,7 @@ tests:
 
 ### Short conversations
 
-The matcher creates one window per turn even when the conversation is shorter than `windowSize`. For three turns and a window size of five, it grades windows containing one, two, and three turns.
+If the conversation has fewer messages than the window size, the entire conversation is evaluated as a single window.
 
 ## Provider configuration
 

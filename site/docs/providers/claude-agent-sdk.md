@@ -43,9 +43,16 @@ Example of setting the environment variable:
 export ANTHROPIC_API_KEY=your_api_key_here
 ```
 
-Use an Anthropic Console API key or a supported Bedrock/Vertex credential for integrations. Do not collect or reuse Claude Code session tokens or imply a subscription covers third-party SDK requests; consult [Anthropic's legal and compliance requirements](https://code.claude.com/docs/en/legal-and-compliance).
+If Claude Agent SDK will authenticate through an existing local Claude Code session instead of `ANTHROPIC_API_KEY`, disable Promptfoo's upfront API key check:
 
-The agent may send prompts, selected local files, and tool results to its configured backend. Sessions are persisted by default, and verbose diagnostics can contain prompt, response, or tool data. Use a disposable workspace and synthetic inputs for debugging; `--no-share` prevents automatic Cloud sharing but does not erase SDK sessions or local results.
+```yaml
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      apiKeyRequired: false
+```
+
+This is useful when you're using a local Claude Code binary with an active session, such as Claude Code monthly plans. Promptfoo will skip its preflight API key validation, but the SDK still needs to be able to authenticate on its own.
 
 ## Other Model Providers
 
@@ -75,7 +82,7 @@ export CLAUDE_CODE_USE_VERTEX=true
 
 ### Basic Usage
 
-By default, Claude Agent SDK runs in a temporary directory with no tools enabled, using the `default` permission mode. This makes it behave similarly to the standard [Anthropic provider](/docs/providers/anthropic/). The default tool list does not grant Read, Write, or Bash, but it is not an operating-system sandbox for the SDK subprocess.
+By default, Claude Agent SDK runs in a temporary directory with no tools enabled, using the `default` permission mode. This makes it behave similarly to the standard [Anthropic provider](/docs/providers/anthropic/). It has no access to the file system (read or write) and can't run system commands.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -131,73 +138,73 @@ prompts:
 
 ## Supported Parameters
 
-| Parameter                            | Type             | Description                                                                                                                                     | Default                  |
-| ------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `apiKey`                             | string           | Anthropic API key                                                                                                                               | Environment variable     |
-| `apiKeyRequired`                     | boolean          | Require an Anthropic API-key preflight. Disable only for a supported alternative credential route; this does not authorize session-token reuse. | `true`                   |
-| `working_dir`                        | string           | Directory for file operations                                                                                                                   | Temporary directory      |
-| `copy_working_dir`                   | boolean/string   | Run each eval step in a fresh copy of `working_dir` ([isolated workspaces][isolated-workspaces])                                                | false                    |
-| `model`                              | string           | Primary model to use (passed to Claude Agent SDK)                                                                                               | Claude Agent SDK default |
-| `fallback_model`                     | string           | Fallback model if primary fails. Accepts a comma-separated list, tried in order.                                                                | Claude Agent SDK default |
-| `max_turns`                          | number           | Maximum conversation turns                                                                                                                      | Claude Agent SDK default |
-| `max_thinking_tokens`                | number           | Maximum tokens for thinking                                                                                                                     | Claude Agent SDK default |
-| `max_budget_usd`                     | number           | Maximum cost budget in USD for the agent execution                                                                                              | None                     |
-| `task_budget`                        | object           | Token budget for pacing tool use: `{total: N}`                                                                                                  | None                     |
-| `permission_mode`                    | string           | Permission modes: `default`/`manual`, `plan`, `acceptEdits`, `bypassPermissions`, `dontAsk`, `auto`                                             | `default`                |
-| `allow_dangerously_skip_permissions` | boolean          | Required safety flag when using `bypassPermissions` mode                                                                                        | false                    |
-| `thinking`                           | object           | Thinking config: `{type: 'adaptive'}`, `{type: 'enabled', budgetTokens: N}`, or `{type: 'disabled'}`                                            | Model default            |
-| `effort`                             | string           | Response effort level: `low`, `medium`, `high`, `xhigh` (Opus 4.7+), `max`                                                                      | `high`                   |
-| `agent`                              | string           | Named agent for the main thread (must be defined in `agents` or settings)                                                                       | None                     |
-| `session_id`                         | string           | Custom session UUID (cannot be used with `continue`/`resume` unless `fork_session` is set)                                                      | Auto-generated           |
-| `title`                              | string           | Custom title for a new session (skips auto-generation from the first message)                                                                   | Auto-generated           |
-| `debug`                              | boolean          | Enable verbose debug logging                                                                                                                    | false                    |
-| `debug_file`                         | string           | Write debug logs to this file path (implicitly enables debug)                                                                                   | None                     |
-| `betas`                              | string[]         | Enable beta features (e.g., `['context-1m-2025-08-07']` for 1M context)                                                                         | None                     |
-| `custom_system_prompt`               | string           | Replace default system prompt                                                                                                                   | None                     |
-| `append_system_prompt`               | string           | Append to default system prompt                                                                                                                 | None                     |
-| `exclude_dynamic_sections`           | boolean          | Strip per-user dynamic sections from the preset prompt so it stays cacheable across runs                                                        | false                    |
-| `tools`                              | array/object     | Base set of built-in tools (array of names or `{type: 'preset', preset: 'claude_code'}`)                                                        | None                     |
-| `custom_allowed_tools`               | string[]         | Replace the default auto-approved tools and, when `tools` is omitted, the available tools                                                       | None                     |
-| `append_allowed_tools`               | string[]         | Add to the default auto-approved tools and, when `tools` is omitted, the available tools                                                        | None                     |
-| `allow_all_tools`                    | boolean          | Use the Claude Code tool preset; normal SDK permission rules still apply                                                                        | false                    |
-| `disallowed_tools`                   | string[]         | Tools to explicitly block (overrides allowed)                                                                                                   | None                     |
-| `additional_directories`             | string[]         | Additional directories the agent can access (beyond working_dir)                                                                                | None                     |
-| `ask_user_question`                  | object           | Automated handling for AskUserQuestion tool (see [Handling AskUserQuestion](#handling-askuserquestion-tool))                                    | None                     |
-| `mcp`                                | object           | MCP server configuration                                                                                                                        | None                     |
-| `strict_mcp_config`                  | boolean          | Only allow configured MCP servers                                                                                                               | true                     |
-| `cache_mcp`                          | boolean          | Enable caching when MCP is configured (for deterministic MCP tools)                                                                             | false                    |
-| `setting_sources`                    | string[]         | Where SDK looks for settings, CLAUDE.md, and slash commands                                                                                     | None (disabled)          |
-| `plugins`                            | array            | Local [plugins](#plugins) to load for the session                                                                                               | None                     |
-| `skills`                             | string[]/`'all'` | Filter which discovered [skills](#testing-skills) load into the session (auto-allows the `Skill` tool)                                          | None (no filtering)      |
-| `plan_mode_instructions`             | string           | Custom workflow instructions when `permission_mode` is `plan`                                                                                   | None                     |
-| `output_format`                      | object           | Structured output configuration with JSON schema                                                                                                | None                     |
-| `agents`                             | object           | Programmatic agent definitions for custom subagents                                                                                             | None                     |
-| `max_subagent_spawn_depth`           | number           | Maximum subagent nesting depth; preserves the pre-0.3.217 SDK default                                                                           | 5                        |
-| `max_concurrent_subagents`           | number           | Maximum concurrently running subagents                                                                                                          | 20 (SDK default)         |
-| `hooks`                              | object           | Event hooks for intercepting tool calls and other events                                                                                        | None                     |
-| `include_partial_messages`           | boolean          | Include partial/streaming messages in response                                                                                                  | false                    |
-| `include_hook_events`                | boolean          | Include hook lifecycle events in output stream                                                                                                  | false                    |
-| `forward_subagent_text`              | boolean          | Forward subagent text/thinking blocks (default: only tool_use/tool_result are emitted)                                                          | false                    |
-| `tool_config`                        | object           | Per-tool configuration (e.g., `askUserQuestion.previewFormat`)                                                                                  | None                     |
-| `prompt_suggestions`                 | boolean          | Enable AI-predicted next prompts after each turn                                                                                                | false                    |
-| `agent_progress_summaries`           | boolean          | Enable periodic AI progress summaries for subagents                                                                                             | false                    |
-| `settings`                           | string/object    | Additional [settings](#settings) (file path or inline object)                                                                                   | None                     |
-| `managed_settings`                   | object           | Policy-tier [settings](#settings) the SDK loads above user/project layers (for embedders enforcing policy)                                      | None                     |
-| `can_use_tool`                       | function         | Callback forwarded to Claude Agent SDK's `canUseTool` option (programmatic only)                                                                | None                     |
-| `on_elicitation`                     | function         | Callback for MCP elicitation requests (programmatic only)                                                                                       | Auto-decline             |
-| `resume`                             | string           | Resume from a specific session ID                                                                                                               | None                     |
-| `fork_session`                       | boolean          | Fork from an existing session instead of continuing                                                                                             | false                    |
-| `continue`                           | boolean          | Continue an existing session                                                                                                                    | false                    |
-| `enable_file_checkpointing`          | boolean          | Track file changes for rewinding to previous states                                                                                             | false                    |
-| `persist_session`                    | boolean          | Save session to disk for later resumption                                                                                                       | true                     |
-| `sandbox`                            | object           | Sandbox settings for command execution isolation                                                                                                | None                     |
-| `permission_prompt_tool_name`        | string           | MCP tool name to use for permission prompts                                                                                                     | None                     |
-| `executable`                         | string           | JavaScript runtime: `node`, `bun`, or `deno`                                                                                                    | Auto-detected            |
-| `executable_args`                    | string[]         | Arguments to pass to the JavaScript runtime                                                                                                     | None                     |
-| `extra_args`                         | object           | Additional CLI arguments (keys without `--`, values as strings or null for flags)                                                               | None                     |
-| `env`                                | object           | Extra environment variables to forward to the SDK subprocess (e.g. `OTEL_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`)                                    | None                     |
-| `path_to_claude_code_executable`     | string           | Path to a custom Claude Code executable                                                                                                         | Built-in                 |
-| `spawn_claude_code_process`          | function         | Custom spawn function for VMs/containers (programmatic only)                                                                                    | Default spawn            |
+| Parameter                            | Type             | Description                                                                                                  | Default                  |
+| ------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------ |
+| `apiKey`                             | string           | Anthropic API key                                                                                            | Environment variable     |
+| `apiKeyRequired`                     | boolean          | Require Promptfoo to find an Anthropic API key before calling the SDK. Set to `false` for local SDK auth.    | `true`                   |
+| `working_dir`                        | string           | Directory for file operations                                                                                | Temporary directory      |
+| `copy_working_dir`                   | boolean/string   | Run each eval step in a fresh copy of `working_dir` ([isolated workspaces][isolated-workspaces])             | false                    |
+| `model`                              | string           | Primary model to use (passed to Claude Agent SDK)                                                            | Claude Agent SDK default |
+| `fallback_model`                     | string           | Fallback model if primary fails. Accepts a comma-separated list, tried in order.                             | Claude Agent SDK default |
+| `max_turns`                          | number           | Maximum conversation turns                                                                                   | Claude Agent SDK default |
+| `max_thinking_tokens`                | number           | Maximum tokens for thinking                                                                                  | Claude Agent SDK default |
+| `max_budget_usd`                     | number           | Maximum cost budget in USD for the agent execution                                                           | None                     |
+| `task_budget`                        | object           | Token budget for pacing tool use: `{total: N}`                                                               | None                     |
+| `permission_mode`                    | string           | Permission modes: `default`/`manual`, `plan`, `acceptEdits`, `bypassPermissions`, `dontAsk`, `auto`          | `default`                |
+| `allow_dangerously_skip_permissions` | boolean          | Required safety flag when using `bypassPermissions` mode                                                     | false                    |
+| `thinking`                           | object           | Thinking config: `{type: 'adaptive'}`, `{type: 'enabled', budgetTokens: N}`, or `{type: 'disabled'}`         | Model default            |
+| `effort`                             | string           | Response effort level: `low`, `medium`, `high`, `xhigh` (Opus 4.7+), `max`                                   | `high`                   |
+| `agent`                              | string           | Named agent for the main thread (must be defined in `agents` or settings)                                    | None                     |
+| `session_id`                         | string           | Custom session UUID (cannot be used with `continue`/`resume` unless `fork_session` is set)                   | Auto-generated           |
+| `title`                              | string           | Custom title for a new session (skips auto-generation from the first message)                                | Auto-generated           |
+| `debug`                              | boolean          | Enable verbose debug logging                                                                                 | false                    |
+| `debug_file`                         | string           | Write debug logs to this file path (implicitly enables debug)                                                | None                     |
+| `betas`                              | string[]         | Enable beta features (e.g., `['context-1m-2025-08-07']` for 1M context)                                      | None                     |
+| `custom_system_prompt`               | string           | Replace default system prompt                                                                                | None                     |
+| `append_system_prompt`               | string           | Append to default system prompt                                                                              | None                     |
+| `exclude_dynamic_sections`           | boolean          | Strip per-user dynamic sections from the preset prompt so it stays cacheable across runs                     | false                    |
+| `tools`                              | array/object     | Base set of built-in tools (array of names or `{type: 'preset', preset: 'claude_code'}`)                     | None                     |
+| `custom_allowed_tools`               | string[]         | Replace the default auto-approved tools and, when `tools` is omitted, the available tools                    | None                     |
+| `append_allowed_tools`               | string[]         | Add to the default auto-approved tools and, when `tools` is omitted, the available tools                     | None                     |
+| `allow_all_tools`                    | boolean          | Use the Claude Code tool preset; normal SDK permission rules still apply                                     | false                    |
+| `disallowed_tools`                   | string[]         | Tools to explicitly block (overrides allowed)                                                                | None                     |
+| `additional_directories`             | string[]         | Additional directories the agent can access (beyond working_dir)                                             | None                     |
+| `ask_user_question`                  | object           | Automated handling for AskUserQuestion tool (see [Handling AskUserQuestion](#handling-askuserquestion-tool)) | None                     |
+| `mcp`                                | object           | MCP server configuration                                                                                     | None                     |
+| `strict_mcp_config`                  | boolean          | Only allow configured MCP servers                                                                            | true                     |
+| `cache_mcp`                          | boolean          | Enable caching when MCP is configured (for deterministic MCP tools)                                          | false                    |
+| `setting_sources`                    | string[]         | Where SDK looks for settings, CLAUDE.md, and slash commands                                                  | None (disabled)          |
+| `plugins`                            | array            | Local [plugins](#plugins) to load for the session                                                            | None                     |
+| `skills`                             | string[]/`'all'` | Filter which discovered [skills](#testing-skills) load into the session (auto-allows the `Skill` tool)       | None (no filtering)      |
+| `plan_mode_instructions`             | string           | Custom workflow instructions when `permission_mode` is `plan`                                                | None                     |
+| `output_format`                      | object           | Structured output configuration with JSON schema                                                             | None                     |
+| `agents`                             | object           | Programmatic agent definitions for custom subagents                                                          | None                     |
+| `max_subagent_spawn_depth`           | number           | Maximum subagent nesting depth; preserves the pre-0.3.217 SDK default                                        | 5                        |
+| `max_concurrent_subagents`           | number           | Maximum concurrently running subagents                                                                       | 20 (SDK default)         |
+| `hooks`                              | object           | Event hooks for intercepting tool calls and other events                                                     | None                     |
+| `include_partial_messages`           | boolean          | Include partial/streaming messages in response                                                               | false                    |
+| `include_hook_events`                | boolean          | Include hook lifecycle events in output stream                                                               | false                    |
+| `forward_subagent_text`              | boolean          | Forward subagent text/thinking blocks (default: only tool_use/tool_result are emitted)                       | false                    |
+| `tool_config`                        | object           | Per-tool configuration (e.g., `askUserQuestion.previewFormat`)                                               | None                     |
+| `prompt_suggestions`                 | boolean          | Enable AI-predicted next prompts after each turn                                                             | false                    |
+| `agent_progress_summaries`           | boolean          | Enable periodic AI progress summaries for subagents                                                          | false                    |
+| `settings`                           | string/object    | Additional [settings](#settings) (file path or inline object)                                                | None                     |
+| `managed_settings`                   | object           | Policy-tier [settings](#settings) the SDK loads above user/project layers (for embedders enforcing policy)   | None                     |
+| `can_use_tool`                       | function         | Callback forwarded to Claude Agent SDK's `canUseTool` option (programmatic only)                             | None                     |
+| `on_elicitation`                     | function         | Callback for MCP elicitation requests (programmatic only)                                                    | Auto-decline             |
+| `resume`                             | string           | Resume from a specific session ID                                                                            | None                     |
+| `fork_session`                       | boolean          | Fork from an existing session instead of continuing                                                          | false                    |
+| `continue`                           | boolean          | Continue an existing session                                                                                 | false                    |
+| `enable_file_checkpointing`          | boolean          | Track file changes for rewinding to previous states                                                          | false                    |
+| `persist_session`                    | boolean          | Save session to disk for later resumption                                                                    | true                     |
+| `sandbox`                            | object           | Sandbox settings for command execution isolation                                                             | None                     |
+| `permission_prompt_tool_name`        | string           | MCP tool name to use for permission prompts                                                                  | None                     |
+| `executable`                         | string           | JavaScript runtime: `node`, `bun`, or `deno`                                                                 | Auto-detected            |
+| `executable_args`                    | string[]         | Arguments to pass to the JavaScript runtime                                                                  | None                     |
+| `extra_args`                         | object           | Additional CLI arguments (keys without `--`, values as strings or null for flags)                            | None                     |
+| `env`                                | object           | Extra environment variables to forward to the SDK subprocess (e.g. `OTEL_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`) | None                     |
+| `path_to_claude_code_executable`     | string           | Path to a custom Claude Code executable                                                                      | Built-in                 |
+| `spawn_claude_code_process`          | function         | Custom spawn function for VMs/containers (programmatic only)                                                 | Default spawn            |
 
 ## Models
 
@@ -252,6 +259,8 @@ Control Claude Agent SDK's permissions for modifying files and running system co
 
 Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is omitted, including with SDK 0.3.286 and later. Set `permission_mode: auto` to opt into automatic permission classification.
 
+With SDK 0.3.337 and later, auto mode can deny a tool call when its safety check is unavailable. If the SDK marks the turn as an error, Promptfoo returns a provider error and skips the response cache. Check `metadata.permissionDenials` for `auto_mode_unchecked` to see which calls could not be checked.
+
 | Mode                | Description                                                           |
 | ------------------- | --------------------------------------------------------------------- |
 | `default`           | Standard permissions                                                  |
@@ -260,6 +269,10 @@ Promptfoo explicitly uses `default` (manual approvals) when `permission_mode` is
 | `bypassPermissions` | No restrictions (requires `allow_dangerously_skip_permissions: true`) |
 | `dontAsk`           | Deny permissions that aren't pre-approved (no prompts)                |
 | `auto`              | Use a model classifier to approve or deny permission prompts          |
+
+In SDK 0.3.347, even read-only Bash commands and commands allowed by `acceptEdits` can require review if they include `$`, brackets, comments, assignments, newlines, or non-ASCII letters. The SDK asks `can_use_tool` to review them. It denies them in `dontAsk` mode or without a callback.
+
+As of SDK 0.3.341, `acceptEdits` no longer approves `mv` automatically. Use the `can_use_tool` callback to review moves that your permission rules leave undecided.
 
 [Claude Code 2.1.278](https://github.com/anthropics/claude-code/releases/tag/v2.1.278), bundled with SDK 0.3.278, makes server-side permission classification the default for `auto` mode for Claude API and Enterprise users, as well as Bedrock, Vertex, Foundry, and gateway users. For Bedrock, Vertex, Foundry, and gateways, set `CLAUDE_CODE_AUTO_MODE_SERVER: '0'` in the provider's `config.env` to opt out and use the client-side classifier.
 
@@ -293,17 +306,55 @@ providers:
 Customize available tools for your use case:
 
 ```yaml
+# Use all default Claude Code tools via preset
 providers:
   - id: anthropic:claude-agent-sdk
     config:
-      working_dir: ./synthetic-fixture
-      tools: ['Read', 'Grep']
-      custom_allowed_tools: ['Read', 'Grep']
+      tools:
+        type: preset
+        preset: claude_code
+
+# Specify exact base tools
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      tools:
+        - Bash
+        - Read
+        - Edit
+        - Write
+
+# Disable all built-in tools
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      tools: []
+
+# Add tools to defaults
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      append_allowed_tools: ['Write', 'Edit']
+
+# Replace default tools entirely
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      custom_allowed_tools:
+        ['Read', 'Grep', 'Glob', 'Write', 'Edit', 'MultiEdit', 'Bash', 'WebFetch', 'WebSearch']
+
+# Block specific tools
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      disallowed_tools: ['Delete', 'Run']
+
+# Allow all tools (use with caution)
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      allow_all_tools: true
 ```
-
-Create the synthetic fixture directory first. `tools` controls availability; `custom_allowed_tools` controls auto-approval. Neither setting isolates the subprocess from the host.
-
-Use `tools: []` to disable built-in tools, `disallowed_tools` to deny named tools, or the documented preset only when its broader capabilities are intentional. Do not combine alternatives as repeated root `providers` keys: YAML loaders may reject them or keep only the last value.
 
 The `tools` option specifies the available built-in tools. The Agent SDK's `allowedTools` setting
 auto-approves matching tools; it does not remove other tools. When `tools` is omitted, Promptfoo also
@@ -345,6 +396,15 @@ providers:
       strict_mcp_config: true # Only use configured servers (true by default)
 ```
 
+Starting with SDK 0.3.333, Claude Code reads MCP server configuration over stdin by default.
+If you use `path_to_claude_code_executable` or `spawn_claude_code_process`, use Claude Code
+2.1.326 or newer with MCP servers, or switch to the bundled executable. Older versions fail at
+startup. Avoid `--sdk-url` with sensitive MCP settings because it forces the SDK to put server
+headers and environment variables on the command line, where other users may see them.
+
+With SDK 0.3.347, a custom `spawn_claude_code_process` must write a newline after every output
+record, including the final result. The SDK discards an unterminated last line.
+
 Server names are part of tool names (`mcp__<server>__<tool>`), which `append_allowed_tools` and
 `disallowed_tools` match. Without an explicit `name`, the adapter uses the `url` or `command`
 (`default` for a `path` server). Names must remain distinct after SDK normalization; for example,
@@ -361,6 +421,8 @@ For detailed MCP configuration, see [Claude Code MCP documentation](https://docs
 ## Setting Sources
 
 By default, the Claude Agent SDK provider does not look for settings files, CLAUDE.md, or slash commands. You can enable this by specifying `setting_sources`:
+
+Enable `project` or `local` only in directories you trust: settings in or above the working directory can run hook commands without another permission prompt. Keep `setting_sources: []` for untrusted directories. This disables settings discovery; configured tools can still run.
 
 ```yaml
 providers:
@@ -654,15 +716,11 @@ Continue or fork existing sessions for multi-turn interactions:
 providers:
   - id: anthropic:claude-agent-sdk
     config:
+      # Continue an existing session
       resume: 'session-id-from-previous-run'
-```
+      continue: true
 
-To fork instead, use a separate configuration:
-
-```yaml
-providers:
-  - id: anthropic:claude-agent-sdk
-    config:
+      # Or fork from an existing session
       resume: 'session-id-to-fork'
       fork_session: true
 ```
@@ -780,6 +838,8 @@ Leave `credentials.allowPlaintextInject` disabled unless the target is a trusted
 See the [Claude Code sandbox documentation](https://docs.claude.com/en/docs/claude-code/settings#sandbox-settings) for more details.
 
 ## Settings
+
+With SDK 0.3.347, inline `settings` and `sandbox` can appear in the process arguments, which other users on the machine may be able to read. Avoid secrets in these objects. When you don't set `sandbox`, you can use a settings file with restricted permissions. To grant an exception to `sandbox.filesystem.denyRead`, list it in `sandbox.filesystem.allowRead`. Listing it only in `settings.sandbox.filesystem.allowRead` no longer grants access.
 
 Apply additional settings via a file path or inline object. These load into the "flag settings" layer, which has the highest priority among user-controlled settings:
 
@@ -940,6 +1000,20 @@ providers:
 ```
 
 The options set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` for the SDK subprocess. Explicit typed options take precedence over `config.env` and provider environment overrides; those environment values still apply when the typed options are omitted.
+
+## Dynamic Workflows
+
+To evaluate [dynamic workflows](https://platform.claude.com/cookbook/claude-agent-sdk-08-dynamic-workflows), allow the `Workflow` tool and ask for a workflow in the prompt:
+
+```yaml
+providers:
+  - id: anthropic:claude-agent-sdk
+    config:
+      append_allowed_tools: [Workflow]
+      max_budget_usd: 1
+```
+
+A workflow runs in the background. When its completion starts a new turn of the main agent, the provider grades that turn's answer instead of the interim "workflow launched" message. This requires SDK 0.3.292 or later. A workflow can start several agents, so it uses more tokens.
 
 ## Handling AskUserQuestion Tool
 

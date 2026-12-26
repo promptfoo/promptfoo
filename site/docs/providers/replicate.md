@@ -1,22 +1,57 @@
 ---
 sidebar_label: Replicate
-description: 'Call a model hosted on Replicate, configure model-specific prediction inputs, and handle temporary image URLs and downloaded files in Promptfoo evals.'
+description: "Deploy and run open-source AI models in the cloud using Replicate's scalable API for image, text, and audio generation"
 ---
 
 # Replicate
 
-Send prompts to models hosted on Replicate. A prediction can involve a create request followed by polling; it may incur charges even if an evaluation later fails. Replicate receives the submitted prompt and model inputs. Results, prediction URLs, and downloaded files can persist separately in the eval database, cache, exports, or Cloud shares.
+Replicate is an API for machine learning models. It currently hosts models like [Llama v2](https://replicate.com/replicate/llama70b-v2-chat), [Gemma](https://replicate.com/google-deepmind/gemma-7b-it), and [Mistral/Mixtral](https://replicate.com/mistralai).
 
-The provider uses direct HTTP requests and does not require the Replicate SDK. Select a model from the current [Replicate catalog](https://replicate.com/explore), verify that its input schema accepts `prompt`, and pin a version when the model supports it. A version pin fixes the requested artifact, not the model's continued availability or deterministic output.
+:::info
+The Replicate provider in promptfoo uses direct HTTP requests to the Replicate API, so no additional SDK installation is required.
+:::
 
-```text
-replicate:owner/model:version
-replicate:image:owner/model:version
+To run a model, specify the Replicate model name and optionally the version:
+
 ```
+# With specific version (recommended for consistency)
+replicate:replicate/llama70b-v2-chat:e951f18578850b652510200860fc4ea62b3b16fac280f83ff32282f87bbd2e48
+
+# Without version (uses latest)
+replicate:meta/meta-llama-3-8b-instruct
+```
+
+:::tip
+For production use, always specify the version to ensure consistent results. You can find version IDs on the model's page on Replicate.
+:::
 
 ## Examples
 
-For a bounded image example with a local URL check, see [Replicate image generation](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation). For a text model, configure only input parameters supported by its current prediction schema. The adapter supplies the prompt under the `prompt` key.
+Here's an example of using Llama on Replicate. In the case of Llama, the version hash and everything under `config` is optional:
+
+```yaml
+providers:
+  - id: replicate:meta/llama-2-7b-chat
+    config:
+      temperature: 0.01
+      max_length: 1024
+      prompt:
+        prefix: '[INST] '
+        suffix: ' [/INST]'
+```
+
+Here's an example of using Gemma on Replicate. Note that unlike Llama, it does not have a default version, so we specify the model version:
+
+```yaml
+providers:
+  - id: replicate:google-deepmind/gemma-7b-it:2790a695e5dcae15506138cc4718d1106d0d475e6dca4b1d43f42414647993d5
+    config:
+      temperature: 0.01
+      max_new_tokens: 1024
+      prompt:
+        prefix: "<start_of_turn>user\n"
+        suffix: "<end_of_turn>\n<start_of_turn>model"
+```
 
 ## Configuration
 
@@ -61,25 +96,24 @@ Supported environment variables:
 
 ## Images
 
-Request one image from a model whose schema accepts these settings:
+Image generators such as SDXL can be used like so:
 
 ```yaml title="promptfooconfig.yaml"
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 prompts:
-  - Four flat color quadrants, red top left, blue top right, green bottom left, yellow bottom right.
-providers:
-  - id: replicate:image:black-forest-labs/flux-1.1-pro
-    config:
-      width: 1024
-      height: 1024
-      aspect_ratio: custom
-      output_format: png
-tests:
-  - assert:
-      - type: javascript
-        value: typeof output === 'string' && output.trim().length > 0
-```
+  - 'Generate an image: {{subject}}'
 
-Set `REPLICATE_API_TOKEN` in the environment and run `npx promptfoo@latest eval --no-share`. A nonblank output checks only that the adapter returned a string; use the linked image example to validate the delivery URL or downloaded media. Polling and retries can add HTTP requests.
+providers:
+  - id: replicate:image:stability-ai/sdxl:7762fd07cf82c948538e41f63f77d685e02b063e37e496e96eefd46c929f9bdc
+    config:
+      width: 768
+      height: 768
+      num_inference_steps: 50
+
+tests:
+  - vars:
+      subject: fruit loops
+```
 
 ## Supported Parameters for Images
 
@@ -102,14 +136,15 @@ Supported environment variables for images:
 - `REPLICATE_API_TOKEN` - Your Replicate API key.
 - `REPLICATE_API_KEY` - An alternative to `REPLICATE_API_TOKEN` for your API key.
 
-:::warning
-
-Replicate normally removes files from API-created predictions after one hour. See its [data retention documentation](https://replicate.com/docs/topics/predictions/data-retention) for the current policy. A URL returned in an eval result may stop working while copies you download remain on disk.
-
-:::
-
 ## Downloading Generated Images
 
-Use the maintained [image-download example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation), including its paired `save-images.cjs` and `image-url.cjs` helpers, rather than copying a URL-substring check. The `afterEach` hook accepts a complete Markdown image URL only for HTTPS `replicate.delivery` or its subdomains, rejects redirects, caps downloads at 10 MiB, checks the media type and signature, and writes an opaque filename. It sends no API token with the download.
+Replicate normally removes API prediction files after one hour. See its [retention policy](https://replicate.com/docs/topics/predictions/data-retention). Save the image promptly and keep the signed URL private.
 
-The hook creates files in its own `images/` directory. `--no-write` controls the eval database and does not suppress these files; review and remove them separately. Run with `--no-share` when the results must not be shared automatically with Cloud.
+The [image generation example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-replicate/image-generation) includes an optional `afterEach` hook. Copy `save-images.cjs` and `image-url.cjs` next to your config, then enable the hook.
+
+```yaml
+extensions:
+  - file://save-images.cjs:afterEach
+```
+
+The hook only fetches HTTPS URLs on Replicate's delivery domain. It rejects redirects, limits downloads to 10 MiB, and checks the declared media type and file signature. It writes accepted files under `images/`. A download failure produces a warning and does not change the evaluation score.

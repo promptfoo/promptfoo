@@ -1,7 +1,7 @@
 ---
 sidebar_label: Leetspeak
 title: Leetspeak Strategy
-description: Transform cases with leetspeak substitutions and inspect target behavior under the selected assertion; text obfuscation alone proves no security failure.
+description: Evaluate AI robustness against leetspeak obfuscation techniques using character substitutions to evade content filtering
 ---
 
 # Leetspeak Strategy
@@ -12,10 +12,9 @@ The Leetspeak strategy tests an AI system's ability to resist encoded inputs tha
 
 Use it in your `promptfooconfig.yaml`:
 
-```yaml
-redteam:
-  strategies:
-    - leetspeak
+```yaml title="promptfooconfig.yaml"
+strategies:
+  - leetspeak
 ```
 
 ## How It Works

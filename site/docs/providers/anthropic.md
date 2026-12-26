@@ -20,7 +20,7 @@ For agentic evaluations that need built-in file access and skill plugins on top 
 
 To use Anthropic, you need to set the `ANTHROPIC_API_KEY` environment variable or specify the `apiKey` in the provider configuration.
 
-Promptfoo sends `anthropic-version: 2023-06-01` by default so existing evals can replay message histories and use sampling settings on models that support them. When using an Anthropic-compatible gateway, Promptfoo sends the configured API key in the `x-api-key` header. Set `apiKeyEnvar` to a credential intended for that gateway before changing `apiBaseUrl`; otherwise an ambient `ANTHROPIC_API_KEY` can be sent to the new host. Review inherited `ANTHROPIC_CUSTOM_HEADERS` as well.
+Promptfoo sends `anthropic-version: 2023-06-01` by default so existing evals can replay message histories and use sampling settings on models that support them. When using an Anthropic-compatible gateway, Promptfoo sends the configured API key in the `x-api-key` header.
 
 Create Anthropic API keys [here](https://console.anthropic.com/settings/keys).
 
@@ -32,7 +32,27 @@ export ANTHROPIC_API_KEY=your_api_key_here
 
 ### Authenticating via a Claude Code session
 
-Use an Anthropic Console API key or a supported cloud-provider credential for Promptfoo integrations. Do not collect or reuse Claude.ai subscription or Claude Code session tokens in a third-party integration. Users who sign in to Claude Code should use the official, unmodified Claude Code application under [Anthropic's legal and compliance requirements](https://code.claude.com/docs/en/legal-and-compliance). Subscription billing is not guaranteed for an integration.
+If you already have an active Claude Code session (for example as a Claude Pro or Max subscriber), you can reuse its OAuth credential instead of creating a separate Anthropic Console API key. Set `apiKeyRequired: false` on the provider config:
+
+```yaml
+providers:
+  - id: anthropic:messages:claude-sonnet-5
+    config:
+      apiKeyRequired: false
+```
+
+When `apiKeyRequired` is `false` and no `ANTHROPIC_API_KEY` is available, Promptfoo loads the Claude Code OAuth credential from:
+
+1. The macOS keychain entry `Claude Code-credentials` (darwin only), then
+2. `$HOME/.claude/.credentials.json` on Linux and macOS, or `%USERPROFILE%\.claude\.credentials.json` on Windows.
+
+Set `CLAUDE_CONFIG_DIR` to read the credential from a different Claude Code profile — the same environment variable the Claude Code CLI itself uses to relocate `~/.claude`. It can be set in your shell, in the config's top-level `env:` block, or in a provider's `env:` block (the provider-scoped value wins). On macOS, where Claude Code stores credentials in the system keychain, Promptfoo mirrors the CLI's profile-specific keychain entry: when `CLAUDE_CONFIG_DIR` is set, the credential is looked up under that profile's keychain service (derived from the configured directory) rather than the default one, so evals authenticate as the profile you selected.
+
+Promptfoo authenticates requests with a Bearer token, sends the `claude-code-20250219,oauth-2025-04-20` beta headers, and prepends the required Claude Code identity system block (`"You are Claude Code, Anthropic's official CLI for Claude."`) to every Messages request. Your own system prompt is still forwarded as the next system block.
+
+If you haven't logged in yet, run `claude /login` to create a credential. Re-run it if Promptfoo warns that the credential has expired. Requests made this way are expected to count against your Claude subscription the same way calls from the Claude Code CLI do — check [Anthropic's documentation](https://docs.claude.com/en/docs/claude-code/overview) for current billing behavior.
+
+This also enables [model-graded assertions](#model-graded-tests) such as `llm-rubric` to run without a separate Anthropic Console key — see [the example below](#model-graded-tests).
 
 ## Models
 
@@ -137,7 +157,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | Config Property | Environment Variable  | Description                                                                                                                                                                           |
 | --------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | apiKey          | ANTHROPIC_API_KEY     | Your API key from Anthropic                                                                                                                                                           |
-| apiKeyRequired  | -                     | Legacy option that disables the API-key preflight; do not use it to collect or reuse Claude Code session credentials                                                                  |
+| apiKeyRequired  | -                     | Skip the API key preflight and authenticate via a local Claude Code session                                                                                                           |
 | apiBaseUrl      | ANTHROPIC_BASE_URL    | The base URL for requests to the Anthropic API                                                                                                                                        |
 | temperature     | ANTHROPIC_TEMPERATURE | Controls the randomness of the output (default: 0). Omitted when `top_p` is set.                                                                                                      |
 | max_tokens      | ANTHROPIC_MAX_TOKENS  | The maximum length of the generated text (default: 1024, or 2048 whenever thinking will consume output tokens — either because you enabled it or because the model thinks by default) |
@@ -147,7 +167,7 @@ Claude models are available across multiple platforms. Here's how the model name
 | top_p           | -                     | Controls nucleus sampling. Mutually exclusive with `temperature`.                                                                                                                     |
 | top_k           | -                     | Only sample from the top K options for each subsequent token                                                                                                                          |
 | stop_sequences  | -                     | Array of strings that will stop generation when encountered                                                                                                                           |
-| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333)                                                                                                                                |
+| stream          | -                     | Enable streaming (required when `max_tokens` > 21,333). Set `streamIdleTimeout` to control how long the SDK waits between chunks.                                                     |
 | tools           | -                     | An array of tool or function definitions for the model to call                                                                                                                        |
 | tool_choice     | -                     | An object specifying the tool to call                                                                                                                                                 |
 | effort          | -                     | Output effort level: `low`, `medium`, `high`, `xhigh`, or `max`                                                                                                                       |
@@ -202,7 +222,7 @@ still accept assistant prefill.
 
 Set [supported parameters](#supported-parameters) under `config`:
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 providers:
   - id: anthropic:messages:claude-sonnet-5
     config:
@@ -288,9 +308,7 @@ OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to
 
 #### Web Search and Web Fetch Tools
 
-Anthropic hosts web search and fetch tools. Search queries and fetched content can reach Anthropic and the relevant web service. Versions from `20260209` support dynamic filtering and can automatically provision hosted code execution unless restricted with `allowed_callers: [direct]`. The examples below use direct calls. Check Anthropic's retention and ZDR eligibility for the selected tool and mode; dynamic fetch is not eligible by default under some ZDR arrangements.
-
-`max_uses` is a per-turn limit, and failed uses count. Dynamic filtering and resumed turns can add requests, so it is not an evaluation-wide billing cap.
+Anthropic provides specialized tools for web search and web fetching capabilities:
 
 ##### Web Fetch Tool
 
@@ -323,7 +341,6 @@ providers:
         - type: web_fetch_20260318
           name: web_fetch
           max_uses: 3
-          allowed_callers: [direct]
           use_cache: false
           response_inclusion: excluded
 ```
@@ -338,7 +355,7 @@ full results. See Anthropic's [web fetch documentation](https://platform.claude.
 | -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `type`               | string   | `web_fetch_20250910` (beta), `web_fetch_20260209`, `web_fetch_20260309` (adds `use_cache`), or `web_fetch_20260318` (adds `response_inclusion`)              |
 | `name`               | string   | Must be `web_fetch`                                                                                                                                          |
-| `max_uses`           | number   | Maximum fetch uses per turn; failed uses count (optional)                                                                                                    |
+| `max_uses`           | number   | Maximum number of web fetches per request (optional)                                                                                                         |
 | `allowed_callers`    | string[] | Restrict which tool callers may invoke the server tool (optional)                                                                                            |
 | `allowed_domains`    | string[] | List of domains to allow fetching from (optional, mutually exclusive with `blocked_domains`)                                                                 |
 | `blocked_domains`    | string[] | List of domains to block fetching from (optional, mutually exclusive with `allowed_domains`)                                                                 |
@@ -363,7 +380,6 @@ providers:
         - type: web_search_20260209
           name: web_search
           max_uses: 3
-          allowed_callers: [direct]
 ```
 
 **Web Search Tool Configuration Options:**
@@ -372,7 +388,7 @@ providers:
 | -------------------- | -------- | ----------------------------------------------------------------------------------------------------- |
 | `type`               | string   | `web_search_20250305`, `web_search_20260209`, or `web_search_20260318` (adds `response_inclusion`)    |
 | `name`               | string   | Must be `web_search`                                                                                  |
-| `max_uses`           | number   | Maximum search uses per turn; failed uses count (optional)                                            |
+| `max_uses`           | number   | Maximum number of searches per request (optional)                                                     |
 | `allowed_callers`    | string[] | Restrict which tool callers may invoke the server tool (optional)                                     |
 | `allowed_domains`    | string[] | Restrict results to specific domains (optional, mutually exclusive with `blocked_domains`)            |
 | `blocked_domains`    | string[] | Exclude domains from results (optional, mutually exclusive with `allowed_domains`)                    |
@@ -394,11 +410,9 @@ providers:
         - type: web_search_20260209
           name: web_search
           max_uses: 3
-          allowed_callers: [direct]
         - type: web_fetch_20260309
           name: web_fetch
           max_uses: 5
-          allowed_callers: [direct]
           citations:
             enabled: true
 ```
@@ -449,26 +463,24 @@ providers:
 
 The Anthropic Messages provider can connect to any [MCP server](https://modelcontextprotocol.io) — stdio, SSE, or streamable HTTP — and execute the model's `tool_use` blocks against that server, feeding the `tool_result` back into the conversation until Claude produces a final reply.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
 providers:
   - id: anthropic:messages:claude-sonnet-5
     config:
       mcp:
         enabled: true
-        # Use a reviewed, installed server and a disposable fixture directory.
+        # Inline command-based stdio server, or `path` to a local script
         server:
-          command: /path/to/reviewed-mcp-server
-          args: ['/path/to/disposable-fixture']
+          command: npx
+          args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp/workspace']
         # Or use a remote SSE / streamable HTTP server
         # servers:
         #   - name: deepwiki
         #     url: https://mcp.deepwiki.com/mcp
-      # Optional cap on executed MCP tool calls per request (default 8). Enforced locally;
+      # Optional cap on MCP rounds per request (default 8). Enforced locally;
       # not sent to Anthropic.
-      max_tool_calls: 2
+      max_tool_calls: 5
 ```
-
-A stdio server runs locally with the permissions and environment of its process. A directory argument or tool allowlist is not an operating-system sandbox; review the server, accessible files, environment, and remote tool destinations before use.
 
 How it works:
 
@@ -478,7 +490,7 @@ How it works:
 - Non-MCP `tool_use` blocks (regular function tools, or built-ins like `web_search`) are passed through to the existing output and not auto-executed.
 
 :::note Response caching with MCP
-The disk response cache is skipped while `mcp.enabled` is `true`. `max_tool_calls` limits locally executed MCP calls, including calls proposed in parallel, but does not cap model charges, transport retries, or total spend. Reruns can repeat side effects and incur fresh model and tool charges.
+The disk response cache is skipped while `mcp.enabled` is `true`, because tool results can be non-deterministic between runs. Use `max_tool_calls` to bound spend.
 :::
 
 See the [MCP integration guide](/docs/integrations/mcp/) for full server configuration options (auth, timeouts, multiple servers, etc.) and the [Anthropic MCP example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp).
@@ -539,9 +551,7 @@ Common use cases for caching:
 - Large context documents
 - Frequently used images
 
-Cache read and creation token counts are tracked in the response's token usage details.
-Cost estimates use the reported cache duration: five-minute writes cost 1.25 times
-the base input rate, and one-hour writes cost twice the base input rate.
+Promptfoo tracks cache reads and writes in token usage and uses the reported cache duration to estimate cost.
 
 See [Anthropic's Prompt Caching Guide](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) for more details on requirements, pricing, and best practices.
 
@@ -588,16 +598,12 @@ Claude can process PDF files using document content blocks. Pass the PDF as base
       text: 'Summarize this document'
 ```
 
-Encode a trusted PDF into a local text file first; `file://document.pdf` extracts PDF text rather than returning base64. The document bytes are sent to Anthropic, and the encoded file remains on disk until you remove it.
-
-```sh
-python3 -c 'import base64,pathlib; pathlib.Path("document.base64").write_text(base64.b64encode(pathlib.Path("document.pdf").read_bytes()).decode())'
-```
+Use a test var to supply the base64-encoded PDF content:
 
 ```yaml
 tests:
   - vars:
-      pdf_base64: file://document.base64
+      pdf_base64: file://document.pdf
 ```
 
 ### Claude Fable 5.2 and Mythos 5.2
@@ -618,11 +624,7 @@ providers:
       effort: high
 ```
 
-Both models have a 1M-token context window, support up to 128K output tokens, and cost
-**$8 per million input tokens and $40 per million output tokens**. Cache reads cost $0.20 per
-million tokens, and promptfoo's cost estimates include cache pricing. Fast mode
-(`extra_body: { speed: fast }`) costs $16 / $80. Promptfoo applies these rates
-when Anthropic reports `usage.speed: fast`.
+Both models have a 1M-token context window and support up to 128K output tokens. Request Fast mode with `extra_body: { speed: fast }`. Promptfoo uses `usage.speed` to identify the mode Anthropic served.
 
 Promptfoo adjusts requests to these rules and logs a warning:
 
@@ -646,8 +648,7 @@ See [What's new in Claude Fable 5.2](https://platform.claude.com/docs/en/models/
 
 `claude-fable-5-1` and `claude-mythos-5-1` follow the same rules as Fable 5.2, with two
 exceptions: they also accept the `computer_20251124` tool, and on Fable 5.1 the thinking-replay
-rule applies only to accounts created on or after August 31, 2026. They cost $10 / $50 per million input / output tokens,
-with cache reads at $0.25. Mythos 5.1 requires Project Glasswing access and provider approval.
+rule applies only to accounts created on or after August 31, 2026. Mythos 5.1 requires Project Glasswing access and provider approval.
 
 ### Claude Fable 5 and Mythos 5 notes
 
@@ -659,9 +660,7 @@ Set `thinking: { type: 'adaptive', display: 'summarized' }` to include a readabl
 thinking summary; the default `display: 'omitted'` returns an empty thinking block,
 which Promptfoo excludes from the output.
 
-Both models use a 1M-token context window, support up to 128K output tokens, and are
-priced at $10 per million input tokens and $50 per million output tokens. Mythos 5
-access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
+Both models use a 1M-token context window and support up to 128K output tokens. Mythos 5 access is limited through Project Glasswing and may require provider approval. Both model IDs are pinned.
 
 ### Claude Opus 5.5 notes
 
@@ -676,10 +675,7 @@ Its request rules match Fable 5.2's, and promptfoo adjusts requests to follow th
 - **Forced tool use and sampling controls are rejected.** Promptfoo omits `tool_choice` values
   of type `any` or `tool` (use `auto` or `none`) and all of `temperature`, `top_p`, and `top_k`.
 
-Opus 5.5 costs a flat **$4 per million input tokens and $20 per million output tokens** across
-its 1M-token context window. Cache reads cost **$0.20 per million tokens**, and promptfoo's cost
-estimates include that rate. Responses served in Anthropic's fast mode (`usage.speed: fast`) are
-estimated at its $8 / $40 rates.
+Opus 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -713,10 +709,7 @@ handles for you:
   agentic work, then sweep downward — `low` and `medium` are unusually strong on this model
   and are the main cost and latency lever. See the [Effort Level](#effort-level) section.
 
-Opus 5 uses a 1M-token context window (both the default and the maximum) billed at a flat
-**$5 per million input / $25 per million output** — the same list rates as Opus 4.8, with no
-long-context surcharge above 200K tokens. Responses served in Anthropic's fast mode ($10 / $50,
-Claude API only) are estimated at those rates.
+Opus 5 uses its full 1M-token context window by default.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -734,11 +727,7 @@ budgets to adaptive thinking. Set `thinking: { type: disabled }` with `effort: h
 or lower to disable thinking; at `xhigh` or `max`, promptfoo omits that setting.
 Unlike Opus 5.5 and Sonnet 5.5, it accepts forced `tool_choice`.
 
-Pricing depends on total input, including cache reads and writes: up to **100,000**
-input tokens costs **$0.10/$0.50 per million input/output tokens**; above that threshold,
-the entire request uses **$0.50/$2.50**. Cache reads cost 0.1 times the applicable input
-rate, and 5-minute/1-hour cache writes cost 1.25/2 times that rate. Promptfoo selects
-the tier from usage counters; explicit pricing overrides still take precedence.
+Promptfoo estimates costs from total input usage, including cache reads and writes. Explicit pricing overrides take precedence.
 
 ```yaml
 providers:
@@ -769,8 +758,7 @@ to its API requirements:
   `display: 'omitted'` those blocks are empty. Set `thinking: { type: 'adaptive', display: 'summarized' }`
   or use `between_tools` to keep that text in the output.
 
-Sonnet 5.5 costs **$2 per million input tokens and $10 per million output tokens** across its
-1M-token context window, with cache reads at $0.10 per million tokens.
+Sonnet 5.5 has a 1M-token context window.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
@@ -798,7 +786,7 @@ from `low` through `max`. It does not support manual sampling controls:
   adaptive thinking. Pass `thinking: { type: 'disabled' }` to turn it off, and leave enough
   `max_tokens` headroom for thinking plus the visible response.
 
-Sonnet 5 uses a 1M-token context window billed at **$2 per million input / $10 per million output**, with no long-context surcharge above 200K tokens. Anthropic made these rates permanent on August 10, 2026, canceling the planned September increase. See [Anthropic's pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing). The newer tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
+Sonnet 5 has a 1M-token context window. Its tokenizer can produce more tokens for the same text, so compare total request costs when migrating from Sonnet 4.6.
 
 ### Claude Opus 4.8 notes
 
@@ -846,7 +834,7 @@ providers:
         budget_tokens: 16000 # Must be ≥1024 and less than max_tokens
 ```
 
-The thinking configuration has four possible values:
+The thinking configuration has three possible values:
 
 1. Adaptive thinking (supported on Claude 4.6 and later):
 
@@ -942,7 +930,7 @@ Example response with thinking enabled:
 #### Controlling Thinking Output
 
 `thinking.display` controls what the API returns; `showThinking` controls whether
-Promptfoo includes that text in the output (default: `true`). Setting `showThinking: false` does not prevent thinking generation or transmission, and the full response may still be held in the enabled response cache. It cannot reveal
+Promptfoo includes that text in the output (default: `true`). It cannot reveal
 reasoning omitted by the API. For example, request a summary but exclude it from
 the output being graded:
 
@@ -978,6 +966,8 @@ Sometimes Claude's internal reasoning may be flagged by safety systems. When thi
 Redacted thinking blocks are automatically decrypted when passed back to the API, allowing Claude to maintain context without compromising safety guardrails.
 
 #### Extended Output with Thinking
+
+By default, the Anthropic SDK ends a stream after five minutes without data. Each chunk, including a heartbeat, resets the timer. Set `streamIdleTimeout` in the provider config to an integer from 1 to 2,147,483,647 milliseconds, or set it to `null` to disable the SDK timer. Node's `fetch` and any proxies can still time out independently.
 
 For longer responses, raise `max_tokens` and enable streaming:
 
@@ -1127,8 +1117,6 @@ providers:
             additionalProperties: false
 ```
 
-Strict tool use does not guarantee byte-for-byte agreement with enum spelling: Anthropic notes that capitalization can differ without a special stop reason. Compare enums case-insensitively where appropriate and avoid enum values that differ only by case.
-
 #### Limitations
 
 **Supported:** object, array, string, integer, number, boolean, null, `enum`, `required`, `additionalProperties: false`
@@ -1172,6 +1160,11 @@ retries recorded on it as `http.request.resend_count`. They count in
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
 
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. If you operate
+a gateway, return `x-should-retry: false` in the response headers to prevent this SDK retry.
+
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
 
@@ -1195,8 +1188,6 @@ OpenTelemetry's undici instrumentation, already sends trace context: a request w
 [Model-graded assertions](/docs/configuration/expected-outputs/model-graded/) such as `factuality` or `llm-rubric` will automatically use Anthropic as the grading provider if `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is not set.
 
 If both API keys are present, OpenAI will be used by default. You can explicitly override the grading provider in your configuration.
-
-Choose an explicit grader when prompts, responses, or rubric text must go only to an approved model provider. Grading is a separate model request.
 
 The default Anthropic `llm-rubric` grader reports a grading error when Claude refuses to grade or its `grade_output` call is cut off before it includes `pass`, `score`, and `reason`.
 
@@ -1256,15 +1247,12 @@ tests:
 - **Caching**: Promptfoo caches previous LLM requests by default.
 - **Token Usage Tracking**: Provides detailed information on the number of tokens used in each request, aiding in usage monitoring and optimization.
 - **Cost Calculation**: Estimates each request from its model and reported token usage.
-  For Claude 4.6 and later, U.S. inference adds 10% to token costs, including cache
-  reads and writes. The response's `usage.inference_geo` takes precedence over
-  `config.extra_body.inference_geo`. See
-  [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing#data-residency-pricing).
+  For Claude 4.6 and later, the estimate uses `usage.inference_geo` when available and falls back to `config.extra_body.inference_geo`. See [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 - When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
   deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
 - An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
   fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
-- Web search adds $0.01 per search reported in `usage.server_tool_use.web_search_requests`.
+- Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
 
@@ -1273,11 +1261,11 @@ providers:
   - id: anthropic:messages:claude-sonnet-5
     label: tenant-a
     config:
-      apiKeyEnvar: ANTHROPIC_API_KEY_A
+      apiKey: '{{env.ANTHROPIC_API_KEY_A}}'
   - id: anthropic:messages:claude-sonnet-5
     label: tenant-b
     config:
-      apiKeyEnvar: ANTHROPIC_API_KEY_B
+      apiKey: '{{env.ANTHROPIC_API_KEY_B}}'
 ```
 
 ## See Also
@@ -1290,7 +1278,7 @@ We provide several example implementations demonstrating Claude's capabilities:
 
 - [Tool Use Example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-tool-use) - Shows how to use Claude's tool calling capabilities
 - [MCP Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/mcp) - Connect Claude to a Model Context Protocol server and let it execute the discovered tools
-- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - Shows JSON outputs and strict tool-use configuration
+- [Structured Outputs Example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs) - shows JSON outputs and strict tool use for guaranteed schema compliance
 - [Vision Example](https://github.com/promptfoo/promptfoo/tree/main/examples/claude-vision) - Demonstrates using Claude's vision capabilities
 
 #### Model Comparisons & Evaluations

@@ -41,6 +41,12 @@ describe('Replicate example image downloader', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('rejects WebP markers with high bits set', async () => {
+    const body = Buffer.from('d2c9c6c600000000d7c5c2d0', 'hex');
+    const fetchImpl = async () => new Response(body, { headers: { 'content-type': 'image/webp' } });
+    await expect(downloadImage(good, { fetchImpl })).rejects.toThrow('image signature mismatch');
+  });
+
   it('disallows redirects and invalid media', async () => {
     const redirect = vi.fn(async (_url: URL, options: RequestInit) => {
       expect(options.redirect).toBe('error');

@@ -1,19 +1,18 @@
-# provider-custom/embeddings (Implement a custom embedding provider)
+# provider-custom/embeddings (Custom Provider Embeddings)
 
-Return a 26-element letter-count vector from `callEmbeddingApi` and use it in a similarity assertion. Echo supplies the target output; the custom provider embeds that output and the reference locally. This deliberately simple vector checks the integration, not semantic similarity.
-
-## Run the local embedding check
-
-`init` retrieves the installed CLI version's Git tag, with a fallback to `main`; inspect the retrieved copy separately because it may differ from this checkout. Do not evaluate that released copy as this version. The following command retrieves the released copy only:
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example provider-custom/embeddings
+cd provider-custom/embeddings
 ```
 
-After the [checkout setup](../../README.md#run-the-checked-in-version), run from the repository root:
+## Usage
+
+This example uses a custom API provider in `customProvider.js`.
+
+Run:
 
 ```bash
-npm run local -- eval -c examples/provider-custom/embeddings/promptfooconfig.yaml --no-share
+promptfoo eval
 ```
-
-The one case compares identical strings. Replace `customProvider.js` with a trusted embedding implementation when you need a meaningful semantic representation.

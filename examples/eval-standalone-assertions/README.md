@@ -1,11 +1,22 @@
 # eval-standalone-assertions (Standalone Assertions)
 
-Apply two local assertions to three recorded greeting strings without calling a target model. The regex checks the opening greeting; the JavaScript check limits length.
+You can run this example with:
 
 ```bash
 npx promptfoo@latest init --example eval-standalone-assertions
 cd eval-standalone-assertions
-npx promptfoo@latest eval --assertions asserts.yaml --model-outputs outputs.json --no-share --no-write
 ```
 
-`outputs-with-tags.json` shows the alternative recorded-output format with UI tags. The assertions use no hosted grader. Treat recorded outputs from an external source as untrusted data, and do not substitute a generated suite into this command until literal handling is verified.
+To get started, have a look at `asserts.yaml`
+
+If you use a model-graded eval, you must set your OPENAI_API_KEY environment variable or override the provider (see https://promptfoo.dev/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
+
+Then run:
+
+```bash
+promptfoo eval --assertions asserts.yaml --model-outputs outputs.json
+```
+
+`outputs-with-tags.json` shows a different JSON format that allows you to show basic string metadata in the web UI view.
+
+Afterwards, you can view the results by running `promptfoo view`

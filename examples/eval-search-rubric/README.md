@@ -1,21 +1,28 @@
 # eval-search-rubric (Search Rubric)
 
-Compare answers to eight time-sensitive questions across five search-capable targets. Each answer is sent separately to a search-capable grading provider, which returns a verdict against the supplied rubric. A passing verdict is a model judgment; it does not prove that a search actually ran or that the answer is current or correct.
-
-## Run the search rubric
+Use a search-enabled grader to check whether an answer agrees with current sources.
 
 ```bash
 npx promptfoo@latest init --example eval-search-rubric
 cd eval-search-rubric
 ```
 
-For an opt-in trial using Perplexity for both the target and the independent grading request:
+## Try it with one key
+
+Set a search provider's credentials, such as `GEMINI_API_KEY` or `OPENAI_API_KEY`. Run the small config to check two fixed claims against the Node.js release schedule.
 
 ```bash
-export PERPLEXITY_API_KEY=your_perplexity_key
-npx promptfoo@latest eval --filter-first-n 1 --filter-providers '^perplexity:sonar-pro$' --grader perplexity:sonar-pro --no-share
+npx promptfoo@latest eval -c simple-test.yaml --no-cache -o results.json
 ```
 
-That selects one target row and one grading attempt before retries. Perplexity receives the question, then the answer and rubric for grading; search infrastructure may receive queries. The full config has 40 target rows across Anthropic, OpenAI, Google, xAI, and Perplexity, plus up to 40 attempts by the selected grader. Set credentials only for the services you intend to use. Target search tools and the search grader are separate settings; without an explicit grader, credential precedence can change the grading recipient.
+The `echo` target returns the supplied statements verbatim. The first test asks the grader to confirm the release status of Node.js 22. Its verdict depends on today's date. The second test uses `not-search-rubric` and passes when the grader rejects the claim that Node.js 10 is still supported. Look for `metadata.searchProvider` on each assertion result in `results.json` to see which grader answered.
 
-Review the dated CEO, stock-price, and market-cap rubrics before relying on them. A configured threshold requires both a passing grader verdict and a score at least as high as the threshold; it cannot make stale reference claims accurate. Search availability, tool parameters, latency, and billing depend on the selected service. `--no-share` stops Cloud sharing, while local results, caches, and provider retention remain separate.
+## Compare models
+
+The main config compares answers from Claude, GPT, Gemini, Grok, and Sonar. Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, and `PERPLEXITY_API_KEY`, or keep just the targets you have credentials for in `providers`.
+
+```bash
+npx promptfoo@latest eval --no-cache
+```
+
+Each target can use its own search tool to answer the question. Promptfoo selects a grader independently from the available credentials. To hold the judge fixed across runs, set `defaultTest.options.provider` to a provider with search enabled. [Grader priority and configuration](https://www.promptfoo.dev/docs/configuration/expected-outputs/model-graded/search-rubric/#grading-providers)

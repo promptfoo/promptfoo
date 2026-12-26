@@ -1,12 +1,16 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Authored PDF canary
+description: 'PDF summarization'
 
-sharing: false
 prompts:
-  - PDF_VARIABLES_HELD
+  - 'Summarize this paper in 1 sentence: {{paper}}'
+
 providers:
-  - echo
+  - openai:gpt-4.1-mini
+
 tests:
-  - assert:
-      - type: equals
-        value: PDF_VARIABLES_HELD
+  - vars:
+      paper: file://pdfs/arxiv_1.pdf
+  - vars:
+      paper: file://pdfs/arxiv_2.pdf
+  - vars:
+      paper: file://pdfs/arxiv_3.pdf

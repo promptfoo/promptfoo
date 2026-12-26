@@ -1,15 +1,22 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Select between scripted answers
-sharing: false
+description: Selecting best response from multiple generated tweets
+
 prompts:
-  - 'The fictional kiosk closes at 18:00.'
-  - 'I do not know when the fictional kiosk closes.'
+  - 'Write a tweet about {{topic}}'
+  - 'Write a very concise, funny tweet about {{topic}}'
+
 providers:
-  - echo
-defaultTest:
-  options:
-    provider: openai:gpt-6-luna
+  - openai:chat:gpt-5.4-mini
+
 tests:
-  - assert:
+  - vars:
+      topic: bananas
+    assert:
       - type: select-best
-        value: Select the answer that correctly states the fictional kiosk closes at 18:00.
+        value: choose the funniest tweet
+
+  - vars:
+      topic: nyc
+    assert:
+      - type: select-best
+        value: choose the tweet that contains the most facts

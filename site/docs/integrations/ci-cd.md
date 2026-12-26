@@ -1,7 +1,7 @@
 ---
 sidebar_label: CI/CD
 title: CI/CD Integration for LLM Eval and Security
-description: Run trusted Promptfoo suites in CI, preserve eval and grader errors, check graded coverage, and control sharing, credentials, reports, and response caches.
+description: Automate LLM testing in CI/CD pipelines with GitHub Actions, GitLab CI, and Jenkins for continuous security and quality checks
 keywords:
   [
     ci/cd,
@@ -15,14 +15,14 @@ keywords:
 
 # CI/CD Integration for LLM Evaluation and Security
 
-Run a Promptfoo eval in CI to check a trusted set of prompts and assertions before merging or deploying a change. The job's exit status can enforce a pass-rate threshold. Hosted scans, model-graded assertions, report uploads, and caches have separate credentials, data flows, and costs.
+Run Promptfoo evals and red team tests in CI/CD to check prompt changes and security regressions before deployment.
 
 ## Why CI/CD for LLM Apps?
 
 - **Catch regressions early** - Test prompt changes before they reach production
 - **Security scanning** - Automated red teaming and vulnerability detection
 - **Quality gates** - Enforce minimum performance thresholds
-- **Framework mappings** - Organize selected findings by a framework; a mapping does not establish compliance.
+- **Compliance** - Generate reports for OWASP, NIST, and other frameworks
 - **Cost control** - Track token usage and API costs over time
 
 ## Quick Start
@@ -32,16 +32,18 @@ If you're using GitHub Actions, check out our [dedicated GitHub Actions guide](/
 For other platforms, here's a basic example:
 
 ```bash
-# Install the versions pinned in your project lockfile
-npm ci
-npx --no-install promptfoo eval --no-share -c promptfooconfig.yaml -o results.json
+# Run eval (no global install required)
+npx promptfoo@latest eval -c promptfooconfig.yaml -o results.json
+
+# Run security scan (red teaming)
+npx promptfoo@latest redteam run
 ```
 
 ## Prerequisites
 
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support) installed in your CI environment
 - LLM provider API keys (stored as secure environment variables)
-- A reviewed Promptfoo configuration and a pinned Promptfoo dependency in the project lockfile
+- A promptfoo configuration file (`promptfooconfig.yaml`)
 - (Optional) Docker for containerized environments
 
 ## Core Concepts
@@ -53,10 +55,16 @@ Promptfoo supports two main CI/CD workflows:
 **Eval** - Test prompt quality and performance:
 
 ```bash
-npx --no-install promptfoo eval --no-share -c promptfooconfig.yaml
+npx promptfoo@latest eval -c promptfooconfig.yaml
 ```
 
-**Red Teaming** - Authorize the target and review generator, grader, and strategy destinations separately. Do not put a generate-then-run command in CI: generated suites are untrusted and loading them can execute code. Run a separately authored, reviewed suite with `eval --no-share` instead. See the [red team quickstart](/docs/red-team/quickstart) for the current generation boundary.
+**Red Teaming** - Security vulnerability scanning:
+
+```bash
+npx promptfoo@latest redteam run
+```
+
+See our [red team quickstart](/docs/red-team/quickstart) for security testing details.
 
 #### Attach CI/CD Context with Tags
 
@@ -65,10 +73,12 @@ without modifying `promptfooconfig.yaml` or a red team scan template. Tags are s
 with the eval and included when results are shared.
 
 ```bash
-npx --no-install promptfoo eval --no-share --tag ci.run-id="$CI_PIPELINE_ID" --tag git.sha="$CI_COMMIT_SHA"
+npx promptfoo@latest eval --tag ci.run-id="$CI_PIPELINE_ID" --tag git.sha="$CI_COMMIT_SHA"
+npx promptfoo@latest redteam run --tag ci.run-id="$CI_PIPELINE_ID" --tag git.sha="$CI_COMMIT_SHA"
 ```
 
-A red team eval can also accept tags, but do not load generated probes until they have been independently reviewed and converted into a trusted suite.
+`promptfoo redteam eval` accepts the same `--tag` option when running previously
+generated probes from `redteam.yaml`.
 
 ### 2. Output Formats
 
@@ -76,32 +86,41 @@ Promptfoo supports multiple output formats for different CI/CD needs:
 
 ```bash
 # JSON for programmatic processing
-npx --no-install promptfoo eval --no-share -o results.json
+npx promptfoo@latest eval -o results.json
 
 # HTML for human-readable reports
-npx --no-install promptfoo eval --no-share -o report.html
+npx promptfoo@latest eval -o report.html
 
 # JUnit XML for native CI test-report viewers
-npx --no-install promptfoo eval --no-share -o results.junit.xml
+npx promptfoo@latest eval -o results.junit.xml
 
 # Multiple formats
-npx --no-install promptfoo eval --no-share -o results.json -o report.html -o results.junit.xml
+npx promptfoo@latest eval -o results.json -o report.html -o results.junit.xml
 ```
 
 Learn more about [output formats and processing](/docs/configuration/outputs).
 
-SonarQube requires a separate, reviewed converter from Promptfoo JSON to its external issue format; see the [SonarQube guide](/docs/integrations/sonarqube/).
+:::info Enterprise Feature
+
+SonarQube integration is available in [Promptfoo Enterprise](/docs/enterprise/). Use the standard JSON output format and process it for SonarQube import.
+
+:::
 
 ### 3. Quality Gates
 
 Fail the build when quality thresholds aren't met:
 
 ```bash
-# The default pass-rate threshold is 100%.
-npx --no-install promptfoo eval --no-share
+# Fail on any test failures
+npx promptfoo@latest eval --fail-on-error
 
-# Choose a different threshold for this job.
-PROMPTFOO_PASS_RATE_THRESHOLD=95 npx --no-install promptfoo eval --no-share -o results.json
+# Custom threshold checking
+npx promptfoo@latest eval -o results.json
+PASS_RATE=$(jq '.results.stats.successes / (.results.stats.successes + .results.stats.failures) * 100' results.json)
+if (( $(echo "$PASS_RATE < 95" | bc -l) )); then
+  echo "Quality gate failed: Pass rate ${PASS_RATE}% < 95%"
+  exit 1
+fi
 ```
 
 See [assertions and metrics](/docs/configuration/expected-outputs) for the checks available in an eval.
@@ -129,8 +148,6 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - run: npm ci
-
       - name: Cache promptfoo
         uses: actions/cache@v4
         with:
@@ -144,8 +161,9 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           PROMPTFOO_CACHE_PATH: ~/.cache/promptfoo
         run: |
-          npx --no-install promptfoo eval --no-share \
+          npx promptfoo@latest eval \
             -c promptfooconfig.yaml \
+            --share \
             -o results.json \
             -o report.html
 
@@ -208,10 +226,10 @@ image: node:24
 
 evaluate:
   script:
-    - npm ci
     - |
-      npx --no-install promptfoo eval --no-share \
+      npx promptfoo@latest eval \
         -c promptfooconfig.yaml \
+        --share \
         -o output.json \
         -o report.html \
         -o output.junit.xml
@@ -244,17 +262,12 @@ pipeline {
     }
 
     stages {
-        stage('Install dependencies') {
-            steps {
-                sh 'npm ci'
-            }
-        }
-
         stage('Evaluate') {
             steps {
                 sh '''
-                    npx --no-install promptfoo eval --no-share \
+                    npx promptfoo@latest eval \
                         -c promptfooconfig.yaml \
+                        --share \
                         -o results.json
                 '''
             }
@@ -295,8 +308,7 @@ Create a custom Docker image with promptfoo pre-installed:
 FROM node:24-slim
 WORKDIR /app
 COPY . .
-RUN npm ci
-CMD ["npx", "--no-install", "promptfoo", "eval", "--no-share"]
+CMD ["npx", "promptfoo@latest", "eval"]
 ```
 
 ### 2. Parallel Testing
@@ -315,50 +327,50 @@ strategy:
       - name: gemini-3.1-pro-preview
         provider: google:gemini-3.1-pro-preview
 steps:
-  - uses: actions/checkout@v4
-  - uses: actions/setup-node@v4
-    with:
-      node-version: '24'
-  - run: npm ci
   - name: Test ${{ matrix.name }}
     run: |
-      npx --no-install promptfoo eval --no-share \
+      npx promptfoo@latest eval \
         --providers "${{ matrix.provider }}" \
         -o "results-${{ matrix.name }}.json"
 ```
 
 ### 3. Scheduled Security Scans
 
-A scheduled job can run a trusted, version-controlled security test suite. Set a budget, restrict credentials and report access, and require expected graded coverage; a zero-case run can exit successfully. Do not generate and immediately execute a suite in the same job.
+Run red team scans on a schedule:
 
 ```yaml
+# GitHub Actions
 on:
   schedule:
-    - cron: '0 2 * * *'
+    - cron: '0 2 * * *' # 2 AM daily
+
 jobs:
-  security-tests:
+  security-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: npm ci
-      - run: npx --no-install promptfoo eval --no-share -c reviewed-security-tests.yaml -o results.json
+      - name: Full red team scan
+        run: |
+          npx promptfoo@latest redteam generate \
+            --plugins harmful,pii,contracts \
+            --strategies jailbreak,jailbreak-templates
+          npx promptfoo@latest redteam run
 ```
 
 ### 4. SonarQube Integration
 
-Promptfoo does not provide a native SonarQube output format. Write or review a converter, map findings only to indexed source files they actually concern, and test the resulting quality gate independently of the eval exit status.
+:::info Enterprise Feature
+
+Direct SonarQube output format is available in [Promptfoo Enterprise](/docs/enterprise/). For open-source users, export to JSON and transform the results.
+
+:::
+
+For enterprise environments, integrate with SonarQube:
 
 ```yaml
-# After checkout and Node.js setup
-- run: npm ci
-
 # Export results for SonarQube processing
 - name: Run promptfoo security scan
   run: |
-    npx --no-install promptfoo eval --no-share \
+    npx promptfoo@latest eval \
       --config promptfooconfig.yaml \
       -o results.json
 
@@ -516,7 +528,7 @@ cache:
 Enable detailed logging:
 
 ```bash
-LOG_LEVEL=debug npx --no-install promptfoo eval --no-share -c config.yaml
+LOG_LEVEL=debug npx promptfoo@latest eval -c config.yaml
 ```
 
 ## Real-World Examples

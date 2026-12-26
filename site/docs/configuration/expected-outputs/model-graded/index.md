@@ -1,11 +1,11 @@
 ---
 sidebar_position: 7
-description: 'Choose a judge, classifier, embedding metric, or comparison assertion, configure its recipient, and interpret what each result can and cannot establish.'
+description: Choose model-graded assertions to score LLM outputs against rubrics, references, retrieved context, conversations, and agent traces. See configuration examples.
 ---
 
 # Model-graded metrics
 
-Model-graded assertions send selected prompts, outputs, references, or context to a configured judge or other scoring provider. A grader's verdict is evidence about the supplied case, not proof of application safety or correctness.
+promptfoo supports several types of model-graded assertions:
 
 Output-based:
 
@@ -19,19 +19,19 @@ Output-based:
 - [`similar`](/docs/configuration/expected-outputs/similar) - Checks semantic similarity between output and expected value using embedding models.
 - [`pi`](/docs/configuration/expected-outputs/model-graded/pi) - Alternative scoring approach using a dedicated evaluation model to score inputs/outputs against criteria.
 - [`classifier`](/docs/configuration/expected-outputs/classifier) - Runs LLM output through HuggingFace text classifiers for detection of tone, bias, toxicity, and other properties. See [classifier grading docs](/docs/configuration/expected-outputs/classifier).
-- [`moderation`](/docs/configuration/expected-outputs/moderation) - Checks categories reported by a moderation provider. A clean result does not establish safety or policy compliance.
+- [`moderation`](/docs/configuration/expected-outputs/moderation) - Checks outputs against configured moderation categories. See [moderation grading docs](/docs/configuration/expected-outputs/moderation).
 - [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best) - Compares multiple outputs from different prompts/providers and selects the best one based on custom criteria.
 - [`max-score`](/docs/configuration/expected-outputs/model-graded/max-score) - Selects the output with the highest aggregate score based on other assertion results.
 
 Context-based:
 
-- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) - asks a judge which expected-answer statements the context supports. Defaults to threshold `0.5`.
-- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) - scores the context units selected by a judge as necessary for the query. Defaults to threshold `0.5`.
-- [`context-faithfulness`](/docs/configuration/expected-outputs/model-graded/context-faithfulness) - asks a judge whether answer statements are supported by context. Defaults to threshold `0.5`.
+- [`context-recall`](/docs/configuration/expected-outputs/model-graded/context-recall) - ensure that ground truth appears in context. Defaults to threshold `0.5`.
+- [`context-relevance`](/docs/configuration/expected-outputs/model-graded/context-relevance) - ensure that context is relevant to original query. Defaults to threshold `0.5`.
+- [`context-faithfulness`](/docs/configuration/expected-outputs/model-graded/context-faithfulness) - ensure that LLM output is supported by context. Defaults to threshold `0.5`.
 
 Conversational:
 
-- [`conversation-relevance`](/docs/configuration/expected-outputs/model-graded/conversation-relevance) - grades a sequence of conversation windows.
+- [`conversation-relevance`](/docs/configuration/expected-outputs/model-graded/conversation-relevance) - ensure that responses remain relevant throughout a conversation
 
 Trajectory-based:
 
@@ -195,7 +195,20 @@ tests:
         value: choose the tweet that contains the most facts
 ```
 
-`max-score` selects the highest aggregate score from the other assertions. The scoring assertions can themselves use model judges:
+The `select-best` criteria are rendered with test `vars` before grading, so they can change per test case:
+
+```yaml
+tests:
+  - vars:
+      audience: children
+    assert:
+      - type: select-best
+        value: 'choose the response best suited for {{ audience }}'
+```
+
+To pass Nunjucks delimiters to the grader literally, wrap them in a `{% raw %}` block. The resolved criteria are stored as `metadata.renderedAssertionValue` while the original template stays in the assertion value.
+
+The `max-score` assertion type is used to objectively select the output with the highest score from other assertions:
 
 ```yaml
 prompts:
@@ -224,11 +237,22 @@ tests:
 
 ## Overriding the LLM grader
 
-By default, model-graded asserts use promptfoo's built-in grading provider. Promptfoo chooses that
-provider from the credentials available in the environment; for example, OpenAI, Anthropic, Gemini,
-Mistral, Azure OpenAI, and Codex login credentials can each activate a different
-default. If you do not have access to the selected default or prefer a different judge, you can
-override the grader. There are several ways to do this, depending on your preferred workflow:
+For local model-graded assertions such as `llm-rubric`, Promptfoo selects the first text grader whose credentials are configured. This order applies when multiple services are available.
+
+| Priority | Service          | Credentials for automatic selection                                                                   | Grader                 |
+| -------- | ---------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
+| 1        | OpenAI           | `OPENAI_API_KEY`                                                                                      | `gpt-6-sol`            |
+| 2        | Azure OpenAI     | API key or service principal and both [deployment settings](/docs/providers/azure#default-deployment) | Your deployment        |
+| 3        | Anthropic        | `ANTHROPIC_API_KEY`                                                                                   | `claude-sonnet-5`      |
+| 4        | Google AI Studio | `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `PALM_API_KEY`                                                 | `gemini-3.8-flash`     |
+| 5        | Google Vertex AI | `VERTEX_API_KEY` or Google Cloud Application Default Credentials                                      | `gemini-3.8-flash`     |
+| 6        | Mistral          | `MISTRAL_API_KEY`                                                                                     | `mistral-large-latest` |
+| 7        | xAI              | `XAI_API_KEY`                                                                                         | `grok-4.3`             |
+| 8        | Codex SDK        | Installed SDK with `CODEX_API_KEY` or a Codex login                                                   | `openai:codex-sdk`     |
+
+If none of these credentials is configured, the local text grader falls back to OpenAI and requires its API key. For assertions that also compare vectors, Promptfoo selects an embedding provider separately. [Embedding selection](../similar.md)
+
+Pin the grader to use the same model across environments.
 
 1. Using the `--grader` CLI option:
 
@@ -293,18 +317,28 @@ defaultTest:
 
 - This fallback applies to the output-based assertions listed above. `agent-rubric` and
   `search-rubric` use capability-specific provider selection and are not affected.
-  **Red-team runs (`promptfoo redteam run`):** `RedteamProviderManager` selects `defaultTest.provider`
-  _before_ `defaultTest.options.provider`, so setting `defaultTest.options.provider` alone does not
-  override the judge. The reliable pattern is to move the target to the top-level `providers` list
-  and reserve `defaultTest.options.provider` for the judge:
+
+**Red-team runs (`promptfoo redteam run`)** use `defaultTest.provider` before
+`defaultTest.options.provider` for grading. Move the target to `providers` and remove
+`defaultTest.provider` to use a separate judge. For local generation, run this example with
+`PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`.
 
 ```yaml
 providers:
-  - openai:gpt-4.1 # target — no longer in defaultTest.provider
+  - openai:gpt-4.1 # target
 defaultTest:
   options:
-    provider: openai:gpt-6-sol # judge — now effective in both standard and red-team grading
+    provider: openai:gpt-6-astra # judge
+redteam:
+  provider: openai:gpt-6-sol # local attack generator
+  plugins: [contracts]
+  strategies: [basic]
 ```
+
+If you omit `redteam.provider` here, local generation falls back to the judge. With remote
+generation enabled, supported plugins can use the remote service, which selects its own model.
+When disabling remote generation, choose plugins and strategies that run locally. Strategies such
+as `jailbreak:meta` and `jailbreak:composite` require remote generation.
 
 :::
 
@@ -328,13 +362,13 @@ tests:
 This works at every level where a grader can be set — per-assertion (`assertion.provider`), per-test (`test.options.provider`), and globally (`defaultTest.options.provider`).
 
 If you configure a full provider object globally, do not also add a shorthand
-`provider: openai:chat:...` to the assertion. Assertion-level providers take precedence, so the
+`provider: openai:gpt-6-sol` to the assertion. Assertion-level providers take precedence, so the
 global provider object's `config` values such as `apiBaseUrl`, `apiKey`, `temperature`, or
 `showThinking` will not be inherited. Either remove the assertion-level provider or repeat the full
 provider object there.
 
 :::note
-The built-in OpenAI grader uses GPT-6 Sol with reasoning enabled, so it does not send `temperature`. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above.
+On OpenAI, the built-in grader uses GPT-6 Sol through the Responses API with reasoning enabled. To control sampling, configure a custom grader with `reasoning.effort: none` and `temperature`, as above. To use Chat Completions for grading, specify `provider: openai:chat:<model>`.
 
 The built-in OpenAI grader may spend hidden reasoning tokens internally, but promptfoo receives the
 final grader output without private reasoning text prepended to the output string. The
@@ -386,13 +420,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 If you are implementing a custom provider, `text` providers require a `callApi` function that returns a [`ProviderResponse`](/docs/configuration/reference/#providerresponse), whereas embedding providers require a `callEmbeddingApi` function that returns a [`ProviderEmbeddingResponse`](/docs/configuration/reference/#providerembeddingresponse).
@@ -441,7 +478,9 @@ See the [full example](https://github.com/promptfoo/promptfoo/blob/main/examples
 
 ### Image-based rubric prompts
 
-`llm-rubric` can also grade responses that reference images. Provide a `rubricPrompt` in OpenAI chat format that includes an image and use a vision-capable provider such as `openai:gpt-6-sol`.
+When the target generates an image, `llm-rubric` attaches it to the grading request automatically. [Grading image output](./llm-rubric.md#image-output)
+
+To check a response against a separate reference image, provide a `rubricPrompt` in OpenAI chat format and use a vision-capable provider such as `openai:gpt-6-sol`.
 
 ```yaml
 defaultTest:
@@ -588,7 +627,7 @@ What each metric needs:
 - `context-recall`: context, plus the fact to look for in `value`. Falls back to the prompt as context.
 - `answer-relevance`: no context. Uses the `query` variable if set, otherwise the prompt.
 
-When `threshold` is omitted, `answer-relevance`, `context-recall`, `context-relevance`, and `context-faithfulness` default to `0.5`. Answer relevance uses cosine similarity and can be negative; inspect each metric's score definition before comparing them.
+Scores are normalized between 0 and 1; when `threshold` is omitted, `answer-relevance`, `context-recall`, `context-relevance`, and `context-faithfulness` default to `0.5`.
 
 Here's an example config using statically-defined (`test.vars.context`) context:
 
@@ -602,33 +641,33 @@ providers:
   - openai:gpt-6-sol
 tests:
   - vars:
-      query: What is the largest non-travel expense that does not require manager pre-approval?
+      query: What is the max purchase that doesn't require approval?
       context: file://docs/reimbursement.md
     assert:
       - type: contains
         value: '$500'
       - type: factuality
-        value: Non-travel expenses of $500 or less do not require manager pre-approval. Travel expenses require pre-approval regardless of amount.
+        value: the employee's manager is responsible for approvals
       - type: answer-relevance
         threshold: 0.9
       - type: context-recall
         threshold: 0.9
-        value: Non-travel expenses of $500 or less do not require manager pre-approval. All travel expenses require pre-approval.
+        value: max purchase price without approval is $500. Talk to Fred before submitting anything.
       - type: context-relevance
         threshold: 0.9
       - type: context-faithfulness
         threshold: 0.9
   - vars:
-      query: How many weeks of maternity leave does the fictional Acme policy allow?
+      query: How many weeks is maternity leave?
       context: file://docs/maternity.md
     assert:
       - type: factuality
-        value: Eligible employees may take up to 16 weeks of maternity leave.
+        value: maternity leave is 4 months
       - type: answer-relevance
         threshold: 0.9
       - type: context-recall
         threshold: 0.9
-        value: Eligible employees may take up to 16 weeks of maternity leave.
+        value: The company offers 4 months of maternity leave, unless you are an elephant, in which case you get 22 months of maternity leave.
       - type: context-relevance
         threshold: 0.9
       - type: context-faithfulness
@@ -646,12 +685,12 @@ providers:
   - openai:gpt-6-sol
 tests:
   - vars:
-      query: What is the largest non-travel expense that does not require manager pre-approval?
+      query: What is the max purchase that doesn't require approval?
     assert:
       - type: context-recall
         contextTransform: 'output.context'
         threshold: 0.9
-        value: Non-travel expenses of $500 or less do not require manager pre-approval.
+        value: max purchase price without approval is $500
       - type: context-relevance
         contextTransform: 'output.context'
         threshold: 0.9

@@ -1,13 +1,18 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Google video prompt dry run
-sharing: false
+description: Text to video with Veo
+
 prompts:
-  - 'Video concept: {{scene}}'
+  - 'A paper airplane glides over a field of sunflowers.'
+
 providers:
-  - echo
+  - id: vertex:video:veo-3.1-generate-001
+    config:
+      region: us-central1
+      durationSeconds: 4
+
 tests:
-  - vars:
-      scene: a red circle moving across a plain background
-    assert:
-      - type: equals
-        value: 'Video concept: a red circle moving across a plain background'
+  - assert:
+      - type: javascript
+        value: |
+          const video = context.providerResponse?.video?.blobRef;
+          return video?.mimeType === 'video/mp4' && video.sizeBytes > 0;

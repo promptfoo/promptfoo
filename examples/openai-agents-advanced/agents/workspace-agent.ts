@@ -8,7 +8,6 @@ export default new SandboxAgent({
   name: 'Workspace Reviewer',
   model: 'gpt-6-luna',
   modelSettings: {
-    store: false,
     toolChoice: 'required',
   },
   instructions: `You are reviewing a small sandbox workspace.

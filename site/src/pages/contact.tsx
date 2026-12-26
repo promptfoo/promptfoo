@@ -1,9 +1,7 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -20,6 +18,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import Layout from '@theme/Layout';
 import { Turnstile } from 'react-turnstile';
+import PageMetadata from '../components/PageMetadata';
 import styles from './contact.module.css';
 
 const testimonials = [
@@ -28,7 +27,7 @@ const testimonials = [
     logo: '/img/brands/openai-logo.svg',
     logoAlt: 'OpenAI',
     logoClassName: styles.openaiTestimonialLogo,
-    description: 'Build Hours video featuring Promptfoo.',
+    quote: 'Promptfoo is really powerful. It is faster and more straightforward.',
     source: 'Build Hours',
     cta: 'Watch video',
   },
@@ -37,7 +36,7 @@ const testimonials = [
     logo: '/img/brands/anthropic-logo.svg',
     logoAlt: 'Anthropic',
     logoClassName: styles.anthropicTestimonialLogo,
-    description: 'Course materials that mention Promptfoo.',
+    quote: 'A streamlined solution that significantly reduces testing effort.',
     source: 'Courses',
     cta: 'See course',
   },
@@ -46,7 +45,7 @@ const testimonials = [
     logo: '/img/brands/aws-logo.svg',
     logoAlt: 'AWS',
     logoClassName: styles.awsTestimonialLogo,
-    description: 'Amazon Bedrock workshop material using Promptfoo.',
+    quote: 'Promptfoo works particularly well with Amazon Bedrock.',
     source: 'Workshops',
     cta: 'View workshop',
   },
@@ -87,8 +86,8 @@ function Contact(): React.ReactElement {
               Talk to our AI security team
             </Typography>
             <Typography variant="h6" className={styles.heroSubtitle}>
-              Talk with us about evaluating model behavior and testing the AI applications your team
-              operates.
+              We help security, platform, and ML teams evaluate risk, enforce policy, and ship
+              reliable AI applications.
             </Typography>
           </Box>
 
@@ -99,9 +98,8 @@ function Contact(): React.ReactElement {
                   Request a demo
                 </Typography>
                 <Typography variant="body1" color="text.secondary">
-                  Tell us what you want to evaluate. Formspark receives the details and message you
-                  submit; Cloudflare Turnstile handles verification. Do not include API keys,
-                  private prompts or outputs, or other sensitive data. See our{' '}
+                  Formspark receives the details you submit. Cloudflare Turnstile handles
+                  verification. Leave out secrets and sensitive data. See our{' '}
                   <Link to="/privacy/">privacy policy</Link>.
                 </Typography>
               </Box>
@@ -180,7 +178,7 @@ function Contact(): React.ReactElement {
                     <MenuItem value="Enterprise Security">
                       Enterprise Security & Red Teaming
                     </MenuItem>
-                    <MenuItem value="AI Guardrails">AI Guardrails</MenuItem>
+                    <MenuItem value="AI Guardrails">AI Guardrails & Compliance</MenuItem>
                     <MenuItem value="Model Evaluation">Model Evaluation & Testing</MenuItem>
                     <MenuItem value="Custom Solution">Custom Enterprise Solution</MenuItem>
                     <MenuItem value="Other">Other</MenuItem>
@@ -235,12 +233,7 @@ function Contact(): React.ReactElement {
                     variant="contained"
                     size="large"
                     endIcon={<ArrowForwardIcon />}
-                    sx={{
-                      px: 4,
-                      py: 1.5,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                    }}
+                    sx={{ px: 4, py: 1.5, textTransform: 'none', fontWeight: 600 }}
                   >
                     Contact sales
                   </Button>
@@ -261,7 +254,57 @@ function Contact(): React.ReactElement {
             <Box className={styles.sidebarColumn}>
               <Paper className={styles.sidebarCard} elevation={0}>
                 <Typography variant="h6" sx={{ fontWeight: 600, marginBottom: '1rem' }}>
-                  Related resources
+                  Trusted by leading teams
+                </Typography>
+                <Box className={styles.logoGrid}>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/shopify-logo.svg"
+                      alt="Shopify"
+                      className={`${styles.brandLogo} ${styles.shopifyLogo}`}
+                    />
+                  </Box>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/anthropic-logo.svg"
+                      alt="Anthropic"
+                      className={`${styles.brandLogo} ${styles.anthropicLogo}`}
+                    />
+                  </Box>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/microsoft-logo.svg"
+                      alt="Microsoft"
+                      className={`${styles.brandLogo} ${styles.microsoftLogo}`}
+                    />
+                  </Box>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/discord-logo-blue.svg"
+                      alt="Discord"
+                      className={`${styles.brandLogo} ${styles.discordLogo}`}
+                    />
+                  </Box>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/doordash-logo.svg"
+                      alt="DoorDash"
+                      className={`${styles.brandLogo} ${styles.doordashLogo}`}
+                    />
+                  </Box>
+                  <Box className={styles.logoItem}>
+                    <img
+                      src="/img/brands/carvana-logo.svg"
+                      alt="Carvana"
+                      className={`${styles.brandLogo} ${styles.carvanaLogo}`}
+                    />
+                  </Box>
+                </Box>
+              </Paper>
+
+              <Paper className={styles.sidebarCard} elevation={0}>
+                <Typography variant="h6" sx={{ fontWeight: 600, marginBottom: '1rem' }}>
+                  What users say
                 </Typography>
                 <Box className={styles.testimonialList}>
                   {testimonials.map((testimonial) => (
@@ -277,7 +320,7 @@ function Contact(): React.ReactElement {
                         </Typography>
                       </Box>
                       <Typography variant="body2" className={styles.testimonialQuote}>
-                        {testimonial.description}
+                        "{testimonial.quote}"
                       </Typography>
                       <MuiLink
                         href={testimonial.href}
@@ -334,34 +377,12 @@ function Contact(): React.ReactElement {
 }
 
 export default function Page(): React.ReactElement {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    'Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance.';
 
   return (
-    <Layout
-      title="Contact Enterprise Sales"
-      description="Contact Promptfoo about evaluations, red teaming, and guardrails."
-    >
-      <Head>
-        <meta property="og:title" content="Contact Promptfoo" />
-        <meta
-          property="og:description"
-          content="Contact Promptfoo about evaluations, red teaming, and guardrails."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/contact`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Contact Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Contact Promptfoo about evaluations, red teaming, and guardrails."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/contact`} />
-      </Head>
+    <Layout title="Contact Enterprise Sales" description={description}>
+      <PageMetadata slug="contact" title="Contact Promptfoo" description={description} />
       <Contact />
     </Layout>
   );

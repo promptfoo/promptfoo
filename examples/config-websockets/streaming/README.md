@@ -2,7 +2,7 @@
 
 Run one paid OpenAI request through an authenticated loopback WebSocket server. The server forwards the authored prompt to OpenAI; the assertion checks only that the returned text is nonempty. It does not assess translation quality.
 
-The `0.126.0` copy retrieved by `npx promptfoo@latest init --example config-websockets/streaming` predates the checked-in loopback and authentication changes. Do not run that released server as this example. Use the [source checkout](../../README.md#run-the-checked-in-version).
+You can retrieve the published example with `npx promptfoo@latest init --example config-websockets/streaming`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
 
 ## Run the checked-in fixture
 
@@ -22,4 +22,4 @@ In a second shell, from the repository root with the same token available:
 npm run local -- eval -c examples/config-websockets/streaming/promptfooconfig.yaml --no-share --no-write --no-cache
 ```
 
-The server binds to `127.0.0.1:3300`, rejects browser Origin headers and unexpected Host or bearer-token values, and exposes `/ws-stream`. The stream sends `delta`, final `message`, or `error` events; the configured transform returns the final message and a static error on failure. One successful uncached evaluation makes one OpenAI target request and no judge request. Package installation contacts the registry. The flags do not erase server-side or provider-side records. Stop the server with Ctrl+C.
+The server binds to `127.0.0.1:3300`, rejects browser Origin headers and unexpected Host or bearer-token values, and exposes `/ws-stream`. The client waits for `done` before grading the final `message`. An `error` discards partial text. One successful uncached evaluation makes one OpenAI target request and no judge request. Package installation contacts the registry. The flags do not erase server-side or provider-side records. Stop the server with Ctrl+C.

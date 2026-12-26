@@ -1,11 +1,11 @@
 ---
 sidebar_label: Travis CI
-description: Run trusted Promptfoo suites in Travis CI, scope provider keys, preserve the eval gate, and restrict access to retained reports, artifacts, and response caches.
+description: Set up automated LLM testing in Travis CI pipelines with promptfoo. Configure environment variables, artifacts storage, and continuous evaluation of AI prompts and outputs.
 ---
 
 # Travis CI Integration
 
-Add an eval to `.travis.yml` and let its exit status determine whether the job passes. Keep provider keys in protected Travis CI variables and review any report before publishing it.
+This guide demonstrates how to set up promptfoo with Travis CI to run evaluations as part of your CI pipeline.
 
 ## Prerequisites
 
@@ -34,16 +34,27 @@ install:
   - npm ci
 
 script:
-  - npx promptfoo eval --no-share -o promptfoo-results.json
+  - npx promptfoo eval
 
 after_success:
   - echo "Prompt evaluation completed successfully"
 
 after_failure:
   - echo "Prompt evaluation failed"
-```
 
-This writes `promptfoo-results.json` in the job workspace. If you upload it elsewhere, first verify the destination owner, access policy, and retention settings; the report can include prompts, variables, and outputs.
+# Save evaluation results as artifacts
+before_deploy:
+  - mkdir -p artifacts
+  - cp promptfoo-results.json artifacts/
+
+deploy:
+  provider: s3
+  bucket: 'your-bucket-name' # Replace with your bucket name
+  skip_cleanup: true
+  local_dir: artifacts
+  on:
+    branch: main
+```
 
 ## Environment Variables
 
@@ -58,11 +69,11 @@ Store your LLM provider API keys as environment variables in Travis CI:
 
 ### Fail the Build on Failed Assertions
 
-The command already exits nonzero below the configured pass-rate threshold (100% by default):
+You can configure the pipeline to fail when promptfoo assertions don't pass:
 
 ```yaml
 script:
-  - npx promptfoo eval --no-share
+  - npx promptfoo eval --fail-on-error
 ```
 
 ### Testing on Multiple Node.js Versions
@@ -76,7 +87,7 @@ node_js:
   - '24'
 
 script:
-  - npx promptfoo eval --no-share
+  - npx promptfoo eval
 ```
 
 ### Running on Different Platforms
@@ -93,7 +104,7 @@ os:
   - osx
 
 script:
-  - npx promptfoo eval --no-share
+  - npx promptfoo eval
 ```
 
 ### Conditional Builds
@@ -109,7 +120,7 @@ node_js:
 if: branch = main OR type = pull_request
 
 script:
-  - npx promptfoo eval --no-share
+  - npx promptfoo eval
 ```
 
 ### Custom Build Stages
@@ -130,11 +141,11 @@ jobs:
     - stage: test
       script: npm test
     - stage: evaluate
-      script: npx promptfoo eval --no-share --providers "$PROVIDER"
+      script: npx promptfoo eval --providers "$PROVIDER"
       env:
-        - PROVIDER=openai:responses:gpt-6-luna
+        - PROVIDER=openai:gpt-4
     - stage: evaluate
-      script: npx promptfoo eval --no-share --providers "$PROVIDER"
+      script: npx promptfoo eval --providers "$PROVIDER"
       env:
         - PROVIDER=anthropic:claude-opus-5
 ```

@@ -5,7 +5,7 @@ prompts:
   - 'Write a tweet about {{topic}}'
 
 providers:
-  - echo
+  - openai:gpt-4.1-mini
 
 defaultTest:
   options:
@@ -15,6 +15,3 @@ defaultTest:
 tests:
   - vars:
       topic: bananas
-    assert:
-      - type: equals
-        value: WRITE A TWEET ABOUT BANANAS

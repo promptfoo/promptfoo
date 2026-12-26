@@ -1,17 +1,57 @@
 # azure/comparison (Azure Model Comparison)
 
-Inspect four Azure deployment placeholders against four authored questions. Once configured, this can make 16 target attempts and up to 16 model-rubric judge calls before retries or caching. The grader is not explicitly selected in the checked-in config, so choose one and approve its recipient before running.
+This eval compares a GPT-5.1 deployment using the Responses API with Claude, Llama, and Mistral deployments that expose Chat Completions on Azure AI Foundry.
 
-## Check the Azure deployment placeholders
-
-The `0.126.0` copy retrieved by `npx promptfoo@latest init --example azure/comparison` contains Azure-domain host placeholders rather than the reserved `.invalid` hosts in this checkout. Keep that released copy on hold; do not provide credentials to it or evaluate it as this plan.
-
-After the [checkout setup](../../README.md#run-the-checked-in-version), inspect the checked-in config. All target hosts there are reserved `.invalid` placeholders. Replace each only with an authorized Azure endpoint and available deployment, then provide a destination-specific credential. Model names in the sample are deployment identifiers, not a guarantee that the corresponding model remains available in your region or subscription. Azure receives each target question; a separate judge can receive the answer and rubric.
-
-After configuring a bounded trial, run from the repository root:
+You can run this example with:
 
 ```bash
-npm run local -- eval -c examples/azure/comparison/promptfooconfig.yaml --no-share --no-write
+npx promptfoo@latest init --example azure/comparison
+cd azure/comparison
 ```
 
-Decide separately whether caching and exports are appropriate. Four questions can expose differences on those cases; they do not identify a universally best or most cost-effective model.
+## Setup
+
+1. Deploy models from different providers in Azure AI Foundry
+2. Set your environment variables:
+
+```bash
+export AZURE_API_KEY=your-api-key
+# Set apiHost in promptfooconfig.yaml for each provider's deployment
+```
+
+## Models Compared
+
+| Provider  | Model                                    | Label         |
+| --------- | ---------------------------------------- | ------------- |
+| OpenAI    | `gpt-5.1`                                | gpt-5.1       |
+| Anthropic | `claude-sonnet-5`                        | claude-sonnet |
+| Meta      | `Llama-4-Maverick-17B-128E-Instruct-FP8` | llama-4       |
+| Mistral   | `Mistral-Large-2411`                     | mistral-large |
+
+## Running the Example
+
+```bash
+npx promptfoo@latest eval
+npx promptfoo@latest view
+```
+
+## Customization
+
+Modify `promptfooconfig.yaml` to:
+
+- Add or remove models
+- Change test questions
+- Adjust evaluation criteria
+- Compare cost vs performance
+
+## Use Cases
+
+- Benchmark different models on your specific tasks
+- Evaluate cost-effectiveness across providers
+- Find the best model for your use case
+- A/B test model updates
+
+## Documentation
+
+- [Azure Provider Documentation](https://promptfoo.dev/docs/providers/azure/)
+- [Azure AI Foundry](https://azure.microsoft.com/en-us/products/ai-services/ai-foundry/)

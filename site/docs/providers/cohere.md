@@ -1,11 +1,11 @@
 ---
 sidebar_label: Cohere
-description: Configure Cohere chat models for RAG-optimized inference, including Command A+, Command A, Aya, Command R, and flexible prompt truncation controls for evals
+description: Configure Cohere chat, embedding, and transcription models in promptfoo. Grade chat responses, compare speech recognition, and inspect word timestamps.
 ---
 
 # Cohere
 
-The `cohere` provider is an interface to Cohere AI's [chat inference API](https://docs.cohere.com/reference/chat), with models such as Command R that are optimized for RAG and tool usage.
+The `cohere` provider supports Cohere's [chat API](https://docs.cohere.com/reference/chat), embeddings, and [audio transcription](#audio-transcription).
 
 ## Setup
 
@@ -13,9 +13,10 @@ First, set the `COHERE_API_KEY` environment variable with your Cohere API key.
 
 Next, edit the promptfoo configuration file to point to the Cohere provider.
 
-- `cohere:<model name>` - uses the specified Cohere model (for example, `command-a-03-2025`).
+- `cohere:<model name>` - uses the specified Cohere chat model (for example, `command-a-03-2025`).
+- `cohere:transcription:<model name>` - uploads a local recording to Cohere for transcription.
 
-The adapter recognizes the IDs below; this list alone does not prove that each deployment is currently served or enabled for your account. Check [Cohere Models](https://docs.cohere.com/docs/models).
+The following chat models are confirmed supported. For the complete list of supported models, see [Cohere Models](https://docs.cohere.com/docs/models).
 
 - `command-a-plus-05-2026`
 - `north-mini-code-1-0`
@@ -47,31 +48,62 @@ account's rate limit, with production deployment available through Model Vault.
 
 ### Model Vault
 
-For a [Cohere Model Vault](https://docs.cohere.com/v2/docs/model-vault) deployment, verify the exact endpoint and model in your authorized Cohere dashboard. The endpoint receives the prompt and bearer key. The chat adapter reads `config.apiKey` or ambient `COHERE_API_KEY`; it does not implement an exclusive `apiKeyEnvar` selector. A custom `COHERE_API_BASE_URL` can therefore receive the ambient key. Use a clean process with a dedicated destination credential, verify the final HTTPS host, and enforce redirects/egress independently before making a real request. Prompt config cannot override the provider-level key or base.
+For a [Cohere Model Vault](https://docs.cohere.com/v2/docs/model-vault) deployment, copy the Vault
+endpoint and model name from the model card in the Cohere dashboard. Use that model name in the
+provider ID and set the endpoint as the provider-level `apiBaseUrl`:
 
-For the first-party v2 API, a bounded illustrative config is:
-
-```yaml title="promptfooconfig.yaml"
-prompts:
-  - 'Name one primary color.'
+```yaml
 providers:
   - id: cohere:command-a-plus-05-2026
     config:
-      max_tokens: 64
-tests:
-  - assert:
-      - type: javascript
-        value: typeof output === 'string' && output.trim().length > 0
+      apiBaseUrl: '{{env.COHERE_API_BASE_URL}}'
 ```
 
-```sh
-promptfoo eval --no-share
+Set `COHERE_API_BASE_URL` to the Vault endpoint shown in the dashboard. Promptfoo selects the v1 or
+v2 Chat API path for the configured model, including when the supplied base URL ends in `/v1` or
+`/v2`. Configure the applicable Cohere credential through `COHERE_API_KEY` or the provider-level
+`apiKey`. Prompt config cannot override either `apiBaseUrl` or `apiKey`.
+
+Here's an example configuration:
+
+```yaml
+providers:
+  - id: cohere:command-a-03-2025
+    config:
+      temperature: 0.5
+      max_tokens: 256
+      prompt_truncation: 'AUTO'
+      connectors:
+        - id: web-search
 ```
 
-This normally makes one hosted target request and no judge request. `--no-share` prevents automatic Cloud sharing, but local results and provider-side retention remain separate.
-
-The v1 adapter still emits legacy empty connector/search fields by default; current service acceptance must be checked separately. Cohere chat requests bypass Promptfoo’s local response cache. Repeated evals call the API again,
+Cohere chat requests bypass Promptfoo’s local response cache. Repeated evals call the API again,
 even when caching is enabled, and may incur additional charges.
+
+## Audio transcription
+
+Set `COHERE_API_KEY` and choose a recording you can share with [Cohere Transcribe](https://docs.cohere.com/v2/docs/transcribe).
+The short ID `cohere:transcription` uses `cohere-transcribe-2.0`. To compare it with Nano, run this config with a recording that contains the phrase “good morning”.
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - '{{audio_file}}'
+providers:
+  - cohere:transcription
+  - id: cohere:transcription:cohere-transcribe-2.0-nano
+    config:
+      timestamp_granularities: [word]
+tests:
+  - vars:
+      audio_file: ./recording.wav
+    assert:
+      - type: icontains
+        value: good morning
+```
+
+The prompt is a local path relative to the working directory or an absolute path. Each request uploads a FLAC, MP3, MPEG, MPGA, OGG, or WAV file up to 25 MB and bypasses the cache. Promptfoo rejects paths from remote test data.
+
+Both models detect the language automatically. Use `language: en` to specify a language or `transcript_mode: clean` to omit filler words and repetitions. Promptfoo returns the transcript as text. Setting `timestamp_granularities: [word]` requests `verbose_json`. Each entry in `context.providerResponse.metadata.words` includes the word and its start and end times in seconds.
 
 ## Control over prompting
 
@@ -79,7 +111,7 @@ By default, a regular string prompt is wrapped in the appropriate chat format. C
 Mini Code use Cohere's v2 Chat API, so Promptfoo sends them in a `messages` array; existing models
 continue to use the v1 `message` field. For those v2 models, Promptfoo also converts `chatHistory` and
 `preamble_override` to v2 messages. The v1-only `connectors`, `search_queries_only`, and
-`prompt_truncation` fields are not available with them; use v2 tools instead of connectors.
+`prompt_truncation` features are not available with them; use v2 tools instead of connectors.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -120,9 +152,9 @@ chat_history:
   - role: CHATBOT
     message: 'Isaac Newton'
 message: '{{question}}'
+connectors:
+  - id: web-search
 ```
-
-The embedding adapter also falls back to ambient `COHERE_API_KEY` if a selected `apiKeyEnvar` is missing. Do not treat the selector as a fail-closed custom-endpoint guard.
 
 ## Embedding Configuration
 
@@ -188,7 +220,7 @@ Cohere parameters
 | `apiKey`              | Provider-level Cohere API key if not using the `COHERE_API_KEY` environment variable.                |
 | `apiBaseUrl`          | Provider-level Cohere API base URL. For Model Vault, use the endpoint shown in the Cohere dashboard. |
 | `chatHistory`         | An array of chat history objects with role, message, and optionally user_name and conversation_id.   |
-| `connectors`          | Legacy v1 field; retired/deprecated by Cohere. Use supported v2 tools instead.                       |
+| `connectors`          | An array of connector objects for integrating with external systems.                                 |
 | `documents`           | An array of document objects for providing reference material to the model.                          |
 | `frequency_penalty`   | Penalizes new tokens based on their frequency in the text so far.                                    |
 | `k`                   | Controls the diversity of the output via top-k sampling.                                             |
@@ -198,7 +230,7 @@ Cohere parameters
 | `preamble_override`   | A string to override the default preamble used by the model.                                         |
 | `presence_penalty`    | Penalizes new tokens based on their presence in the text so far.                                     |
 | `prompt_truncation`   | Controls how prompts are truncated ('AUTO' or 'OFF').                                                |
-| `search_queries_only` | Legacy v1 field; retired/deprecated by Cohere.                                                       |
+| `search_queries_only` | If true, only search queries are processed.                                                          |
 | `temperature`         | Controls the randomness of the output.                                                               |
 
 Special parameters

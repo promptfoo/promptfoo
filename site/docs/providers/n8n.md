@@ -17,7 +17,7 @@ Looking to run Promptfoo _from_ n8n? See [Using Promptfoo in n8n Workflows](/doc
 
 ```yaml
 providers:
-  - n8n:https://n8n.example.invalid/webhook/your-workflow-id
+  - n8n:https://your-n8n-instance.com/webhook/your-workflow-id
 ```
 
 Promptfoo sends a POST request with:
@@ -66,13 +66,11 @@ YAML method values are case-insensitive. TypeScript configurations using `N8nPro
 
 The provider handles these n8n response patterns:
 
-Each line below is a separate possible JSON response:
-
-```jsonl
-{"output":"Response text"}
-{"response":"Agent response"}
-{"message":{"content":"Hello"}}
-[{"json":{"output":"Result"}}]
+```javascript
+{ "output": "Response text" }
+{ "response": "Agent response" }
+{ "message": { "content": "Hello" } }
+[{ "json": { "output": "Result" } }]
 ```
 
 Successful HTTP responses containing a non-empty `error` value, including n8n item responses
@@ -82,7 +80,7 @@ response into an error.
 
 ## Tool Calls
 
-The provider extracts tool-call declarations from the workflow response. This is self-reported response data, not independent evidence that a tool actually executed:
+The provider extracts tool calls from agent responses:
 
 ```yaml
 tests:
@@ -97,9 +95,9 @@ tests:
 
 Supported formats:
 
-```jsonl
-{"tool_calls":[{"name":"search","arguments":{"query":"synthetic"}}]}
-{"actions":[{"tool":"search","input":{"query":"synthetic"}}]}
+```javascript
+{ "tool_calls": [{ "name": "search", "arguments": {...} }] }
+{ "actions": [{ "tool": "search", "input": {...} }] }
 ```
 
 ## Session Management

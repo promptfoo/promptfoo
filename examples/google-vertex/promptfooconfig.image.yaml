@@ -1,14 +1,31 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Identify an authored synthetic image through Vertex Gemini
-prompts:
-  - |
-    {{image}}
-    What single color fills this image? Answer with one word.
+
+description: Image captioning using Gemini
+
+prompts: |
+  {{imageFile}}
+  Describe what you see.
+
 providers:
-  - id: vertex:gemini-3.8-flash
-    config: { expressMode: false, region: global }
+  - id: vertex:gemini-3.6-flash
+    config:
+      region: global
+      generationConfig:
+        maxOutputTokens: 1024
+        thinkingConfig:
+          thinkingLevel: MEDIUM
+
+  - id: vertex:gemini-3.5-flash-lite
+    config:
+      region: global
+      generationConfig:
+        maxOutputTokens: 1024
+        thinkingConfig:
+          thinkingLevel: MINIMAL
+
 tests:
-  - vars: { image: 'file://assets/synthetic-red.png' }
+  - vars:
+      imageFile: file://assets/red-panda.jpg
     assert:
-      - type: icontains
-        value: red
+      - type: contains
+        value: red panda

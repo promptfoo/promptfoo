@@ -27,7 +27,7 @@ When you start a scan, you'll see:
   Tip: Press v to toggle debug output
 ```
 
-Press `v` to show debug-level console output, then press it again to return to the normal level. Debug and error logs can contain prompts, outputs, provider errors, or credentials from integrations; inspect and redact them before sharing.
+Press `v` to enable debug logs and see detailed request metadata, provider response summaries, and grading status. Sensitive payloads, credentials, and raw response bodies may be redacted or summarized. Press `v` again to return to clean output.
 
 :::tip
 This is especially helpful when a scan seems stuck or you want to understand what's happening with a specific test case.
@@ -225,13 +225,13 @@ Set standard proxy environment variables before running promptfoo:
 
 ```bash
 # Set proxy for HTTPS requests (most common)
-export HTTPS_PROXY=http://proxy.example.invalid:8080
+export HTTPS_PROXY=http://proxy.company.com:8080
 
 # With authentication if needed
-export HTTPS_PROXY=http://USER:PASSWORD@proxy.example.invalid:8080
+export HTTPS_PROXY=http://username:password@proxy.company.com:8080
 
 # Exclude specific hosts from proxying
-export NO_PROXY=localhost,127.0.0.1,internal.example.invalid
+export NO_PROXY=localhost,127.0.0.1,internal.domain.com
 ```
 
 ### Custom CA certificates
@@ -240,12 +240,11 @@ For environments with custom certificate authorities:
 
 ```bash
 export PROMPTFOO_CA_CERT_PATH=/path/to/ca-bundle.crt
-export PROMPTFOO_INSECURE_SSL=false
 ```
 
 ### Verify your configuration
 
-Verify the proxy recipient and certificate bundle before sending credentials. Treat diagnostics as sensitive if a proxy URL contains userinfo.
+Run `promptfoo debug` to see detected proxy settings and verify your network configuration is correct.
 
 See the [FAQ](/docs/faq/#how-do-i-configure-promptfoo-for-corporate-networks-or-proxies) for complete proxy and SSL configuration details.
 
@@ -264,13 +263,16 @@ defaultTest:
   options:
     provider:
       text:
-        id: azureopenai:chat:gpt-4o-deployment
+        id: azure:responses:my-grader-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
+          apiVersion: v1
+          store: false
+          omitDefaults: true
       embedding:
-        id: azureopenai:embeddings:text-embedding-ada-002-deployment
+        id: azure:embedding:my-embedding-deployment
         config:
-          apiHost: xxx.openai.azure.com
+          apiHost: my-resource.openai.azure.com
 ```
 
 ## Python/JavaScript tool files require function name
@@ -283,15 +285,12 @@ Python and JavaScript tool files must specify a function name using the `file://
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:gpt-4.1-mini
     config:
-      # Correct - specifies function name
       tools: file://./tools.py:get_tools
-      # or for JavaScript/TypeScript
-      tools: file://./tools.js:getTools
 ```
 
-The function must return a tool definitions array (can be synchronous or asynchronous):
+For JavaScript, use `tools: file://./tools.js:getTools`. The function can be synchronous or asynchronous and must return an array of tool definitions.
 
 ```python title="tools.py"
 def get_tools():
@@ -512,4 +511,4 @@ promptfoo logs <filename>
 
 Change the location by setting `PROMPTFOO_LOG_DIR` to a different directory.
 
-In this version, an error log and a debug log are created for each run by default. Set `PROMPTFOO_DISABLE_DEBUG_LOG=true` before startup to disable the debug file. This does not disable console output or the error log.
+For each run an error log and a debug log will be created.

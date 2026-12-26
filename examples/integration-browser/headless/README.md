@@ -2,7 +2,7 @@
 
 Use Playwright to drive a scripted Gradio chatbot and calculator on loopback. The chatbot config has three browser rows; the calculator config checks two results, `15` and `80`. These checks exercise page interaction and extracted text, not an AI model or hosted judge.
 
-`npx promptfoo@latest init --example integration-browser/headless` retrieves the released example, not this checkout's loopback repair. Do not run the 0.126.0 server as this fixture: it binds to all interfaces. Use the source checkout instead.
+You can retrieve the published example with `npx promptfoo@latest init --example integration-browser/headless`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
 
 ## Prerequisites
 
@@ -26,7 +26,7 @@ GRADIO_ANALYTICS_ENABLED=False examples/integration-browser/headless/.venv/bin/p
 
 In PowerShell, set `$env:GRADIO_ANALYTICS_ENABLED='False'` before starting the script. Gradio versions can also perform package-version checks or other startup requests; review the installed version's behavior if outbound traffic matters. Installing packages and Chromium contacts their distribution services.
 
-The revised server binds to `127.0.0.1:7860` without creating a share link. In another terminal at the repository root, run either configuration:
+The server binds to `127.0.0.1:7860` without creating a share link. In another terminal at the repository root, run either configuration:
 
 ```bash
 npm run local -- eval -c examples/integration-browser/headless/promptfooconfig.yaml --no-cache --no-share --no-write

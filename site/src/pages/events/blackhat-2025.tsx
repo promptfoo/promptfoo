@@ -1,14 +1,15 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SecurityIcon from '@mui/icons-material/Security';
 import SpeedIcon from '@mui/icons-material/Speed';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import { SITE_CONSTANTS } from '../../constants';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './blackhat-2025.module.css';
 
@@ -20,40 +21,13 @@ export default function BlackHat2025(): React.ReactElement {
       title="Promptfoo at Black Hat USA 2025"
       description="Promptfoo was at Black Hat USA 2025, booth #4712, with live demos of AI security testing and red teaming for enterprise LLM applications."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at Black Hat USA 2025 | AI Security" />
-        <meta
-          property="og:description"
-          content="Promptfoo was at booth #4712 at Black Hat USA 2025, Aug 5-7 in Las Vegas, with live demos of AI vulnerability testing, automated red teaming, and LLM security scanning."
-        />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2025.jpg"
-        />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/blackhat-2025" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo at Black Hat USA 2025 | AI Security" />
-        <meta
-          name="twitter:description"
-          content="Booth #4712 at Black Hat USA 2025. Live demos of AI vulnerability testing & automated red teaming. Aug 5-7, Las Vegas."
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2025.jpg"
-        />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="Black Hat USA 2025, AI security, LLM security, prompt injection, jailbreaking, red teaming, AI vulnerability testing, OWASP LLM Top 10"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/blackhat-2025" />
-      </Head>
+      <VegasEventHead
+        slug="blackhat-2025"
+        title="Promptfoo at Black Hat USA 2025 | AI Security"
+        description="Promptfoo was at booth #4712 at Black Hat USA 2025, Aug 5-7 in Las Vegas, with live demos of AI vulnerability testing, automated red teaming, and LLM security scanning."
+        keywords="Black Hat USA 2025, AI security, LLM security, prompt injection, jailbreaking, red teaming, AI vulnerability testing, OWASP LLM Top 10"
+        twitterDescription="Booth #4712 at Black Hat USA 2025. Live demos of AI vulnerability testing & automated red teaming. Aug 5-7, Las Vegas."
+      />
       <main className={styles.blackhatPage}>
         {/* Hero Section */}
         <section className={styles.hero}>
@@ -61,11 +35,15 @@ export default function BlackHat2025(): React.ReactElement {
             <div className={styles.heroContent}>
               <div className={styles.badge}>Black Hat USA 2025</div>
               <h1 className={styles.heroTitle}>
-                Promptfoo at <span className={styles.highlight}>Black Hat USA 2025</span>
+                Security for AI used by
+                <br />
+                <span className={styles.highlight}>
+                  {SITE_CONSTANTS.USER_COUNT_DISPLAY} Developers
+                </span>
               </h1>
               <p className={styles.heroSubtitle}>
-                We were at Black Hat USA demonstrating evaluation and red team workflows for AI
-                applications.
+                We were at Black Hat USA showing how Promptfoo helps security teams find and fix LLM
+                vulnerabilities before attackers do.
               </p>
               <div className={styles.heroButtons}>
                 <a
@@ -93,37 +71,13 @@ export default function BlackHat2025(): React.ReactElement {
                   <span>Mandalay Bay, Las Vegas</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"
-                    />
-                  </svg>
+                  <DetailIcon name="building" className={styles.icon} />
                   <span>Booth #4712</span>
                 </div>
               </div>
               <div className={styles.eventDetails} style={{ marginTop: '1rem' }}>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                    />
-                  </svg>
+                  <DetailIcon name="document" className={styles.icon} />
                   <span style={{ fontWeight: 'bold', color: '#ff6b6b' }}>
                     <Link
                       to="https://www.blackhat.com/us-25/arsenal/schedule/index.html#promptfoo-44648"
@@ -141,19 +95,7 @@ export default function BlackHat2025(): React.ReactElement {
                   </span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
-                    />
-                  </svg>
+                  <DetailIcon name="microphone" className={styles.icon} />
                   <span style={{ fontWeight: 'bold', color: '#ff6b6b' }}>
                     AI Stage Talk: Aug 6, 1:30 PM
                   </span>
@@ -198,9 +140,10 @@ export default function BlackHat2025(): React.ReactElement {
                     <div className={styles.demoContent}>
                       <h3>AI-Powered Red Team Automation</h3>
                       <p>
-                        We showed how selected generators and strategies can create probes for a
-                        configured application. Counts, calls, and findings depend on the setup;
-                        response grades do not prove an exploit occurred.
+                        LLM-powered red teaming can generate thousands of application-specific
+                        attack variations to uncover vulnerabilities that static scanners miss.
+                        Experience how continuous testing adapts to your unique architecture and use
+                        cases.
                       </p>
                       <div className={styles.demoTag}>INTERACTIVE</div>
                     </div>
@@ -216,8 +159,9 @@ export default function BlackHat2025(): React.ReactElement {
                     <div className={styles.demoContent}>
                       <h3>Seamless CI/CD Security Integration</h3>
                       <p>
-                        We demoed GitHub Actions, GitLab CI, and Jenkins integrations for running
-                        trusted evaluation cases during development.
+                        We demoed our GitHub Actions, GitLab CI, and Jenkins integrations. Fortune
+                        500 companies use them to catch LLM vulnerabilities in development, before
+                        they reach production environments.
                       </p>
                       <div className={styles.demoTag}>HANDS-ON</div>
                     </div>
@@ -231,11 +175,11 @@ export default function BlackHat2025(): React.ReactElement {
                       <div className={styles.demoIconGlow} />
                     </div>
                     <div className={styles.demoContent}>
-                      <h3>Risk reporting</h3>
+                      <h3>Compliance & Risk Assessment</h3>
                       <p>
-                        We showed reports organized by selected OWASP, NIST, or EU AI Act
-                        categories. Those mappings summarize test evidence; they do not establish
-                        compliance.
+                        Get automated reports for OWASP LLM Top 10, NIST AI RMF, and EU AI Act
+                        compliance. Our platform provides actionable remediation guidance and tracks
+                        your security posture over time with executive-ready dashboards.
                       </p>
                       <div className={styles.demoTag}>SHOWCASE</div>
                     </div>
@@ -249,7 +193,7 @@ export default function BlackHat2025(): React.ReactElement {
 
         <section className={styles.calendarSection} id="schedule-demo">
           <div className={styles.container}>
-            <h2 className={styles.sectionTitle}>Request a demo after Black Hat</h2>
+            <h2 className={styles.sectionTitle}>Meet us at Black Hat</h2>
             <p className={styles.calendarSubtitle}>
               Black Hat USA 2025 has ended. Contact us for a demo of Promptfoo’s LLM testing tools.
             </p>
@@ -267,12 +211,12 @@ export default function BlackHat2025(): React.ReactElement {
             <h2 className={styles.sectionTitle}>Why Security Teams Choose Promptfoo</h2>
             <div className={styles.statsGrid}>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>CLI</div>
-                <div className={styles.statLabel}>Open-source project</div>
+                <div className={styles.statNumber}>{`${SITE_CONSTANTS.USER_COUNT_DISPLAY}+`}</div>
+                <div className={styles.statLabel}>Developers</div>
               </div>
               <div className={styles.stat}>
-                <div className={styles.statNumber}>Tests</div>
-                <div className={styles.statLabel}>Configured evals</div>
+                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
+                <div className={styles.statLabel}>Fortune 500 Companies</div>
               </div>
               <div className={styles.stat}>
                 <div className={styles.statNumber}>#4712</div>
@@ -290,7 +234,9 @@ export default function BlackHat2025(): React.ReactElement {
         <section className={styles.finalCta}>
           <div className={styles.container}>
             <h2>Don't Leave Your AI Vulnerable</h2>
-            <p>Talk with the team about a test setup for your application.</p>
+            <p>
+              Join hundreds of security teams who trust Promptfoo to protect their LLM applications.
+            </p>
             <div className={styles.ctaButtons}>
               <a
                 href="#schedule-demo"

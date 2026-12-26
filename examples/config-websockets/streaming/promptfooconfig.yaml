@@ -7,13 +7,15 @@ prompts:
 providers:
   - id: ws://127.0.0.1:3300/ws-stream
     config:
+      maxRetries: 0
       headers:
         Authorization: 'Bearer {{env.WS_DEMO_TOKEN}}'
       messageTemplate: '{"input": {{prompt | dump}}}'
       streamResponse: |-
         (accumulator, event) => {
           const { message, type } = JSON.parse(event.data);
-          if (type === 'message') return [{ output: message }, true];
+          if (type === 'message') return [{ output: message }, false];
+          if (type === 'done') return [accumulator, true];
           if (type === 'error') return [{ error: 'Streaming request failed' }, true];
           return [accumulator, false];
         }

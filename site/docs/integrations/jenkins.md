@@ -5,7 +5,7 @@ description: Integrate Promptfoo's LLM testing into Jenkins pipelines with autom
 
 # Setting up Promptfoo with Jenkins
 
-Use a Jenkinsfile stage to run `promptfoo eval` and propagate its exit status. Bind provider keys through Jenkins credentials, and decide which reports and cached responses the build should retain.
+This guide demonstrates how to integrate Promptfoo's LLM evaluation into your Jenkins pipeline. This setup enables automatic testing of your prompts and models whenever changes are made to your repository.
 
 ## Prerequisites
 
@@ -40,7 +40,7 @@ pipeline {
             steps {
                 script {
                     try {
-                        sh 'promptfoo eval --no-share -c promptfooconfig.yaml -o output.json'
+                        sh 'promptfoo eval -c promptfooconfig.yaml --prompts prompts/**/*.json --share -o output.json'
                     } catch (Exception e) {
                         currentBuild.result = 'FAILURE'
                         error("Prompt evaluation failed: ${e.message}")
@@ -56,6 +56,10 @@ pipeline {
                     echo "Evaluation Results:"
                     echo "Successes: ${output.results.stats.successes}"
                     echo "Failures: ${output.results.stats.failures}"
+
+                    if (output.shareableUrl) {
+                        echo "View detailed results at: ${output.shareableUrl}"
+                    }
 
                     if (output.results.stats.failures > 0) {
                         currentBuild.result = 'UNSTABLE'
@@ -87,7 +91,7 @@ You'll need to add the API keys for any LLM providers you're using. For example,
 
 ### 3. Set Up Caching
 
-Promptfoo's response cache can save repeated provider calls. It can also contain prompts and model outputs, so give it a restricted location and retention policy:
+To implement caching for better performance and reduced API costs:
 
 1. Create a cache directory on your Jenkins agent:
 
@@ -103,7 +107,7 @@ chown -R jenkins:jenkins ~/.promptfoo/cache
 
 ### 4. Advanced Pipeline Configuration
 
-The following pipeline adds a timeout, change filtering, notifications, and report publishing. It uses the Jenkins Pipeline Utility Steps, HTML Publisher, Workspace Cleanup, and Email Extension plugins:
+This pipeline adds:
 
 - **Build timeouts**: The `timeout` option ensures builds don't run indefinitely (1 hour limit)
 - **Timestamps**: Adds timestamps to console output for better debugging
@@ -112,6 +116,7 @@ The following pipeline adds a timeout, change filtering, notifications, and repo
 - **Email notifications**: Sends emails to developers on pipeline failures
 - **Workspace cleanup**: Automatically cleans up workspace after each run
 - **Artifact management**: Archives both JSON and HTML reports with fingerprinting
+- **Error handling**: Catches errors and updates the build status
 
 ```groovy:Jenkinsfile
 pipeline {
@@ -146,9 +151,10 @@ pipeline {
                 script {
                     try {
                         sh '''
-                            promptfoo eval --no-share \
+                            promptfoo eval \
                                 -c promptfooconfig.yaml \
-                                --prompts 'prompts/**/*.json' \
+                                --prompts prompts/**/*.json \
+                                --share \
                                 -o output.json
                         '''
                     } catch (Exception e) {
@@ -171,6 +177,7 @@ pipeline {
                                 <h1>Prompt Evaluation Results</h1>
                                 <p>Successes: ${output.results.stats.successes}</p>
                                 <p>Failures: ${output.results.stats.failures}</p>
+                                <p>View detailed results: <a href="${output.shareableUrl}">${output.shareableUrl}</a></p>
                             </body>
                         </html>
                     """
@@ -226,7 +233,7 @@ Common issues and solutions:
 3. **Cache problems:**
    - Verify cache path exists and is writable
    - Check disk space availability
-   - Clear cached responses with `promptfoo cache clear` if appropriate for the build agent.
+   - Clear cache if needed: `rm -rf ~/.promptfoo/cache/*`
 
 4. **Node.js issues:**
    - Ensure Node.js is installed on the Jenkins agent

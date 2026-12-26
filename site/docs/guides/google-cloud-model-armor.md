@@ -280,7 +280,7 @@ Access tokens expire after 1 hour. For CI/CD, use service account keys or Worklo
 
 ### Configuration
 
-See the complete example in [`examples/provider-model-armor/promptfooconfig.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-model-armor/promptfooconfig.yaml). The key configuration is:
+See the direct API template in [`examples/provider-model-armor/promptfooconfig.direct.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-model-armor/promptfooconfig.direct.yaml). The key configuration is:
 
 ```yaml
 providers:
@@ -346,7 +346,7 @@ Treat `filterMatchState: MATCH_FOUND` as the policy signal only when the relevan
 
 ## Examples
 
-Get started with the complete example:
+The default example grades two synthetic responses locally. See its README for live API setup.
 
 ```bash
 promptfoo init --example provider-model-armor
@@ -360,4 +360,4 @@ promptfoo eval
 - [Testing Guardrails Guide](/docs/guides/testing-guardrails/) - General guardrails testing patterns
 - [Vertex AI Provider](/docs/providers/vertex/) - Using Gemini with Model Armor
 - [Model Armor Documentation](https://cloud.google.com/security-command-center/docs/model-armor-overview) - Official Google Cloud docs
-- [Model Armor Floor Settings](https://cloud.google.com/security-command-center/docs/set-up-model-armor-floor-settings) - Configure organization-wide policies
+- [Model Armor Floor Settings](https://docs.cloud.google.com/model-armor/configure-floor-settings) - Configure organization-wide policies

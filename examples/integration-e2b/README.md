@@ -4,7 +4,7 @@ The checked-in starter passes a recorded Python string to Echo. A trusted local 
 
 ## Run the checked-in control
 
-Hold `npx promptfoo@latest init --example integration-e2b` for release 0.126.0: that copy contains a live generated-code sandbox workflow, not this checkout's control. From the repository root, with the reviewed dependencies and Python installed, run:
+You can retrieve the published example with `npx promptfoo@latest init --example integration-e2b`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
 
 ```bash
 npm run local -- eval -c examples/integration-e2b/promptfooconfig.yaml --no-share --no-cache --no-write
@@ -12,4 +12,4 @@ npm run local -- eval -c examples/integration-e2b/promptfooconfig.yaml --no-shar
 
 The precheck is a pattern example, not a Python security filter. Matching one listed pattern does not establish that other file, process, or network operations would be blocked.
 
-`promptfooconfig.live.yaml` is also an Echo hold marker; it no longer starts a live sandbox run. Do not run the retained historical validator on model-generated code as though its grading were independent: the candidate and grading logic share a mutable Python interpreter. Any future live design needs a separately verified execution and grading boundary, resource and egress limits, authorized synthetic inputs, and explicit OpenAI/E2B data and cost controls.
+The optional validator runs code in E2B. Use it only with trusted fixtures. Candidate code can change the interpreter that computes the answer. The validator therefore rejects expected-exception tests before creating a sandbox.

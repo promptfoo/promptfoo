@@ -13,12 +13,7 @@ const FeedbackPageContent = () => {
   const theme = React.useMemo(
     () =>
       createTheme({
-        palette: {
-          mode: colorMode === 'dark' ? 'dark' : 'light',
-          primary: {
-            main: '#0066cc',
-          },
-        },
+        palette: { mode: colorMode === 'dark' ? 'dark' : 'light', primary: { main: '#0066cc' } },
       }),
     [colorMode],
   );
@@ -43,10 +38,7 @@ const FeedbackPageContent = () => {
             color="text.secondary"
             sx={{ maxWidth: '600px', mx: 'auto', lineHeight: 1.6 }}
           >
-            Share your thoughts and suggestions. The embedded form loads from Google and submits
-            your answers to Google. Do not include credentials, private prompts or outputs, or
-            identifying data you do not want to share. See our{' '}
-            <a href="/privacy/">privacy policy</a>.
+            Help us improve Promptfoo by sharing your thoughts and suggestions
           </Typography>
         </Box>
 
@@ -77,12 +69,10 @@ const FeedbackPageContent = () => {
   );
 };
 
-const Feedback = () => {
-  return (
-    <Layout title="Feedback" description="Share your feedback and help us improve Promptfoo">
-      <FeedbackPageContent />
-    </Layout>
-  );
-};
+const Feedback = () => (
+  <Layout title="Feedback" description="Share your feedback and help us improve Promptfoo">
+    <FeedbackPageContent />
+  </Layout>
+);
 
 export default Feedback;

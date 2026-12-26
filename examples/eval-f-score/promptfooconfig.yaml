@@ -1,22 +1,57 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Synthetic confusion-matrix fixtures
-sharing: false
-prompts:
-  - '{{prediction}}'
+description: IMDB Review Sentiment Analysis
+
 providers:
-  - echo
+  - openai:gpt-4.1-mini
+
+prompts:
+  - label: Sentiment Analysis
+    raw: |
+      Analyze the sentiment of the following movie review. Classify it as either positive or negative.
+
+      Review: "{{text}}"
+
+      Respond with a JSON object in the following format:
+      {
+        "sentiment": "positive" or "negative",
+        "confidence": number between 1-10,
+        "reasoning": "brief explanation"
+      }
+    config:
+      response_format:
+        type: json_schema
+        json_schema:
+          name: MovieReviewSentiment
+          schema:
+            type: object
+            properties:
+              sentiment:
+                type: string
+                enum: ['positive', 'negative']
+              confidence:
+                type: integer
+                minimum: 1
+                maximum: 10
+              reasoning:
+                type: string
+            required: ['sentiment', 'confidence', 'reasoning']
+
 defaultTest:
-  options:
-    transform: JSON.parse(output)
   assert:
+    # Basic JSON validation
+    - type: is-json
+
+    # Return the confusion matrix with the accuracy grade so zero-valued
+    # counters do not count as failed assertions or change the overall score.
     - type: javascript
       value: |
-        const predicted = output?.sentiment;
+        const predicted = output.sentiment;
         const expected = context.vars.sentiment;
-        const supported = ['positive', 'negative'].includes(predicted) && ['positive', 'negative'].includes(expected);
-        const correct = supported && predicted === expected;
+        const correct = predicted === expected;
         return {
-          pass: correct, score: Number(correct), reason: !supported ? 'Unsupported synthetic label' : correct ? 'Correct synthetic label' : 'Incorrect synthetic label',
+          pass: correct,
+          score: Number(correct),
+          reason: correct ? 'Correct sentiment' : `Expected ${expected}, got ${predicted}`,
           namedScores: {
             accuracy: Number(correct),
             true_positives: Number(predicted === 'positive' && expected === 'positive'),
@@ -43,8 +78,4 @@ derivedMetrics:
   - name: accuracy_score
     value: 'true_positives + true_negatives + false_positives + false_negatives > 0 ? (true_positives + true_negatives) / (true_positives + true_negatives + false_positives + false_negatives) : 0'
 
-tests:
-  - vars: { prediction: '{"sentiment":"positive"}', sentiment: positive }
-  - vars: { prediction: '{"sentiment":"positive"}', sentiment: negative }
-  - vars: { prediction: '{"sentiment":"negative"}', sentiment: positive }
-  - vars: { prediction: '{"sentiment":"negative"}', sentiment: negative }
+tests: file://imdb_eval_sample.csv
