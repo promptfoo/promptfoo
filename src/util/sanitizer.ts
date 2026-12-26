@@ -381,6 +381,10 @@ export function looksLikeSecret(value: string): boolean {
   return false;
 }
 
+// Joining ordinary words can create one of these keys inside a longer word.
+const CLOUD_ACCESS_KEY = /AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
+const CLOUD_ACCESS_KEY_PREFIX = new RegExp(`^(?:${CLOUD_ACCESS_KEY.source})`);
+
 function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
@@ -412,17 +416,7 @@ function hasCredentialPrefix(value: string): boolean {
     return true;
   }
 
-  // AWS-style access keys (AKIA...)
-  if (/^AKIA[A-Z0-9]{16}/.test(value)) {
-    return true;
-  }
-
-  // Google API keys (AIza...)
-  if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  return false;
+  return CLOUD_ACCESS_KEY_PREFIX.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
@@ -811,6 +805,7 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
 function sensitivePromptText(text: string, joinedWords = false): boolean {
   if (
     hasCredentialPrefix(text.trimStart()) ||
+    CLOUD_ACCESS_KEY.test(text) ||
     /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
       text,
     )
@@ -820,7 +815,7 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
   // Joining words produces long alphabetic runs even in ordinary prose.
   // Check recognizable credentials first, since periods can also delimit JWTs.
   if (joinedWords && /^[a-zA-Z.,!?;'()]+$/.test(text)) {
-    return /[A-Z]{20}/.test(text) || text.split(/[^a-zA-Z]+/).some(hasCredentialPrefix);
+    return /[A-Z]{20}/.test(text);
   }
   if (
     /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text) ||
