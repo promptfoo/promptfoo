@@ -4,7 +4,6 @@ import { HUMAN_ASSERTION_TYPE } from '../../constants';
 import { getUserEmail, setUserEmail } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import Eval, { EvalQueries } from '../../models/eval';
-import { notifyEvaluationChanged } from '../../models/evalMutation';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
@@ -840,13 +839,13 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       logger.debug('[POST /api/eval] Saving eval results (v4) to database');
       const eval_ = await Eval.create(incEval.config, incEval.prompts || [], {
         completedPrompts: incEval.prompts,
+        notify: true,
         author: incEval.author,
         // Use !== undefined to handle createdAt=0 (Unix epoch)
         createdAt: incEval.createdAt === undefined ? undefined : new Date(incEval.createdAt),
         results: incEval.results,
         vars: incEval.vars,
       });
-      notifyEvaluationChanged(eval_.id);
       logger.debug(`[POST /api/eval] Saved ${incEval.results.length} results to eval ${eval_.id}`);
 
       res.json(EvalSchemas.Save.Response.parse({ id: eval_.id }));
