@@ -22,6 +22,51 @@ describe('JavaScript file graders with the real module loader', () => {
   });
 
   it.each([
+    { file: 'grader.cjs', name: 'default' },
+    { file: 'grader.cjs', name: undefined },
+    { file: 'grader.js', name: undefined },
+    { file: 'inherited.cjs', name: 'default' },
+  ])('selects a default getter once from $file (export: $name)', async ({ file, name }) => {
+    const filePath = path.join(directory, file);
+    fs.writeFileSync(
+      filePath,
+      `let reads = 0;
+       const grader = {
+         expected: 'hello',
+         get default() {
+           if (++reads > 1) throw new Error('grader already selected');
+           return function(output) { return output === this.expected; };
+         },
+       };
+       module.exports = ${file === 'inherited.cjs' ? 'Object.create(grader)' : 'grader'};`,
+    );
+
+    const grade = await resolveJavaScriptFileFunction(filePath, name);
+
+    expect(grade('hello')).toBe(true);
+    expect(grade('other')).toBe(false);
+  });
+
+  it.each([undefined, 'default'])(
+    'rejects a missing default on its first read (%s)',
+    async (name) => {
+      const filePath = path.join(directory, 'missing.mjs');
+      fs.writeFileSync(
+        filePath,
+        `let reads = 0;
+       export default {
+         get default() {
+           if (++reads > 1) throw new Error('already read');
+           return undefined;
+         },
+       };`,
+      );
+
+      await expect(resolveJavaScriptFileFunction(filePath, name)).rejects.toThrow('must export');
+    },
+  );
+
+  it.each([
     {
       name: 'CommonJS named method',
       filename: 'grader.cjs',
@@ -120,58 +165,53 @@ describe('JavaScript file graders with the real module loader', () => {
     expect(await grade('hello', {})).toBe(true);
   });
 
-  it('keeps functions in a re-exported ESM namespace unbound', () => {
-    const utilsUrl = pathToFileURL(path.resolve(__dirname, '../../src/assertions/utils.ts')).href;
-    const barrel = path.join(directory, 'barrel.mjs');
+  it('keeps namespace exports, transpiled functions and self aliases unbound in Node', () => {
+    // Vitest interop can unwrap compiler-generated objects. Exercise each real
+    // module in one native Node process so the loader only needs to start once.
     fs.writeFileSync(
       path.join(directory, 'grader.mjs'),
       'export function grade() { return this === undefined; } export default grade;',
     );
-    fs.writeFileSync(barrel, "export * as default from './grader.mjs';");
+    fs.writeFileSync(
+      path.join(directory, 'barrel.mjs'),
+      "export * as default from './grader.mjs';",
+    );
+    const standalone = "'use strict'; function grade() { return this === undefined; }";
+    const wrapper = "Object.defineProperty(exports, '__esModule', { value: true });";
+    for (const ext of ['js', 'cjs']) {
+      for (const name of ['grade', 'default']) {
+        fs.writeFileSync(
+          path.join(directory, `${name}.${ext}`),
+          `${standalone} ${wrapper} exports.${name} = grade;`,
+        );
+      }
+      fs.writeFileSync(
+        path.join(directory, `alias.${ext}`),
+        `${standalone} module.exports = grade; module.exports.default = grade;`,
+      );
+    }
+
+    const utilsUrl = pathToFileURL(path.resolve(__dirname, '../../src/assertions/utils.ts')).href;
     const runner = path.join(directory, 'check.mjs');
     fs.writeFileSync(
       runner,
-      `import { resolveJavaScriptFileFunction } from ${JSON.stringify(utilsUrl)};
-       for (const name of [undefined, 'default', 'grade']) {
-         const grade = await resolveJavaScriptFileFunction(${JSON.stringify(barrel)}, name);
-         if (!grade()) process.exitCode = 1;
+      `import assert from 'node:assert/strict';
+       import { resolveJavaScriptFileFunction } from ${JSON.stringify(utilsUrl)};
+       async function check(file, names) {
+         for (const name of names) {
+           const grade = await resolveJavaScriptFileFunction(import.meta.dirname + '/' + file, name);
+           assert.equal(grade(), true, file + ':' + name);
+         }
+       }
+       await check('barrel.mjs', [undefined, 'default', 'grade']);
+       for (const ext of ['js', 'cjs']) {
+         await check('grade.' + ext, ['grade']);
+         await check('default.' + ext, [undefined, 'default']);
+         await check('alias.' + ext, [undefined, 'default']);
        }`,
     );
     execFileSync(process.execPath, ['--import', 'tsx', runner]);
   });
-
-  it.each(['js', 'cjs'])(
-    'keeps transpiled named functions and self aliases unbound in .%s',
-    (extension) => {
-      const utilsUrl = pathToFileURL(path.resolve(__dirname, '../../src/assertions/utils.ts')).href;
-      for (const [source, names] of [
-        [
-          "Object.defineProperty(exports, '__esModule', { value: true }); exports.grade = grade;",
-          ['grade'],
-        ],
-        ['module.exports = grade; module.exports.default = grade;', [undefined, 'default']],
-      ] as const) {
-        const filePath = path.join(directory, `standalone-${names.length}.${extension}`);
-        fs.writeFileSync(
-          filePath,
-          `'use strict'; function grade() { return this === undefined; } ${source}`,
-        );
-        const runner = path.join(directory, 'check.mjs');
-        fs.writeFileSync(
-          runner,
-          `import { resolveJavaScriptFileFunction } from ${JSON.stringify(utilsUrl)};
-        for (const name of ${JSON.stringify(names)}) {
-          const grade = await resolveJavaScriptFileFunction(${JSON.stringify(filePath)}, name ?? undefined);
-          if (!grade()) process.exitCode = 1;
-        }`,
-        );
-        const result = execFileSync(process.execPath, ['--import', 'tsx', runner], {
-          encoding: 'utf8',
-        });
-        expect(result.trim()).toBe('');
-      }
-    },
-  );
 
   it.each(['', 'export default () => false;\n'])(
     'keeps standalone named ESM exports unbound with default export %j',
@@ -187,43 +227,6 @@ describe('JavaScript file graders with the real module loader', () => {
       const grade = await resolveJavaScriptFileFunction(filePath, 'grade');
 
       expect(await grade('hello', {})).toBe(true);
-    },
-  );
-
-  it.each([
-    { extension: 'cjs', functionName: undefined },
-    { extension: 'js', functionName: undefined },
-    { extension: 'js', functionName: 'default' },
-  ])(
-    'keeps a transpiled .$extension default unbound (export: $functionName)',
-    ({ extension, functionName }) => {
-      const filePath = path.join(directory, `transpiled-grader.${extension}`);
-      fs.writeFileSync(
-        filePath,
-        `Object.defineProperty(exports, '__esModule', { value: true });
-        exports.default = function(output) {
-          'use strict';
-          return this === undefined && output === 'hello';
-        };`,
-      );
-      const utilsUrl = pathToFileURL(path.resolve(__dirname, '../../src/assertions/utils.ts')).href;
-
-      // Vitest's interop can unwrap compiler-generated objects before our loader sees them.
-      const result = execFileSync(
-        process.execPath,
-        [
-          '--import',
-          'tsx',
-          '--input-type=module',
-          '--eval',
-          `import { resolveJavaScriptFileFunction } from ${JSON.stringify(utilsUrl)};
-          const grade = await resolveJavaScriptFileFunction(${JSON.stringify(filePath)}, ${JSON.stringify(functionName)});
-          console.log(JSON.stringify(await grade('hello')));`,
-        ],
-        { encoding: 'utf8' },
-      );
-
-      expect(JSON.parse(result.trim())).toBe(true);
     },
   );
 

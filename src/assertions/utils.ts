@@ -97,12 +97,14 @@ export async function resolveJavaScriptFileFunction(
   if (typeof requiredModule === 'function') {
     return requiredModule;
   }
-  if (functionName && typeof requiredModule?.[functionName] === 'function') {
-    return requiredModule[functionName].bind(requiredModule);
-  } else if (typeof requiredModule?.default === 'function') {
-    return requiredModule.__esModule === true
-      ? requiredModule.default
-      : requiredModule.default.bind(requiredModule);
+  // The VM fallback can return an object instead of a selected function.
+  const named = functionName && requiredModule?.[functionName];
+  if (typeof named === 'function') {
+    return named.bind(requiredModule);
+  }
+  const fallback = functionName === 'default' ? named : requiredModule?.default;
+  if (typeof fallback === 'function') {
+    return requiredModule.__esModule === true ? fallback : fallback.bind(requiredModule);
   }
   if (functionName) {
     throw new Error(

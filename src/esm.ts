@@ -226,30 +226,52 @@ export function getDirectory(): string {
   );
 }
 
-function getNamedExport(mod: Record<string, unknown>, name: string, bindToModule = false) {
-  const exported = mod[name];
-  return bindToModule &&
-    !isModuleNamespaceObject(mod) &&
-    mod.__esModule !== true &&
-    exported !== mod &&
-    typeof exported === 'function'
-    ? exported.bind(mod)
-    : exported;
+// Object methods need their receiver. Namespace exports, transpiler wrappers
+// and standalone functions aliased to themselves must stay unbound.
+function bindGraderMethod(owner: Record<string, unknown>, value: unknown) {
+  return typeof value === 'function' &&
+    !Object.is(owner, value) &&
+    !isModuleNamespaceObject(owner) &&
+    owner.__esModule !== true
+    ? value.bind(owner)
+    : value;
 }
 
-function bindDefaultExport(
-  exported: unknown,
-  owner: { default?: unknown; __esModule?: unknown } | undefined,
-  bindToModule = false,
-) {
-  return bindToModule &&
-    owner?.default &&
-    owner !== exported &&
-    !isModuleNamespaceObject(owner) &&
-    owner.__esModule !== true &&
-    typeof exported === 'function'
-    ? exported.bind(owner)
-    : exported;
+function isExportObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && (typeof value === 'object' || typeof value === 'function');
+}
+
+// Only graders opt into binding. Keep each value with the object it came from,
+// and never fetch a default getter again to discover the receiver.
+function selectGrader(namespace: Record<string, unknown>, name?: string) {
+  const owner = namespace.default;
+  if (!isExportObject(owner)) {
+    return name ? namespace[name] : owner;
+  }
+
+  const nested = owner.default;
+  if (name && nested && nested !== owner) {
+    // Unwrapping a default may hide a sibling method or a named ESM export.
+    if (isExportObject(nested)) {
+      const value = nested[name];
+      if (value !== undefined) {
+        return bindGraderMethod(nested, value);
+      }
+    }
+    if (name !== 'default') {
+      const sibling = Object.prototype.hasOwnProperty.call(owner, name) ? owner[name] : undefined;
+      return bindGraderMethod(owner, sibling) ?? namespace[name];
+    }
+  }
+
+  if (!name || name === 'default') {
+    if (typeof owner === 'function' && (name ? nested === undefined : !nested)) {
+      return owner;
+    }
+    return bindGraderMethod(owner, nested);
+  }
+  const value = owner[name];
+  return value === undefined ? namespace[name] : bindGraderMethod(owner, value);
 }
 
 /**
@@ -277,29 +299,19 @@ export async function importModule(
     // Native dynamic import - no eval() needed in ESM-only environment
     const importedModule = await import(resolvedPathStr);
 
-    const nestedDefault = importedModule?.default?.default;
-    const mod = nestedDefault || importedModule?.default || importedModule;
     logger.debug(
       `Successfully imported module: ${JSON.stringify({ resolvedPath, moduleId: modulePath })}`,
     );
+    if (bindToModule) {
+      return selectGrader(importedModule, functionName);
+    }
 
+    const mod = importedModule?.default?.default || importedModule?.default || importedModule;
     if (functionName) {
       logger.debug(`Returning named export: ${functionName}`);
-      // ESM namespace functions have always been standalone. A default-exported
-      // object or CommonJS exports object can own a grader method.
-      const namedExport = getNamedExport(mod, functionName, bindToModule && mod !== importedModule);
-      if (namedExport !== undefined || !bindToModule || mod === importedModule) {
-        return namedExport;
-      }
-
-      // Default unwrapping can hide a sibling method or a standalone named ESM export.
-      const owner = importedModule.default ?? {};
-      const siblingExport = Object.prototype.hasOwnProperty.call(owner, functionName)
-        ? getNamedExport(owner, functionName, true)
-        : undefined;
-      return siblingExport ?? getNamedExport(importedModule, functionName);
+      return mod[functionName];
     }
-    return bindDefaultExport(mod, importedModule?.default, bindToModule);
+    return mod;
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
 
@@ -323,11 +335,11 @@ export async function importModule(
 
         if (functionName) {
           logger.debug(`Returning named export: ${functionName}`);
-          return options?.cacheCjsFallback
-            ? Promise.resolve(mod).then((value) =>
-                getNamedExport(value, functionName, bindToModule),
-              )
-            : getNamedExport(mod, functionName, bindToModule);
+          const select = (owner: Record<string, unknown>) => {
+            const value = owner[functionName];
+            return bindToModule ? bindGraderMethod(owner, value) : value;
+          };
+          return options?.cacheCjsFallback ? Promise.resolve(mod).then(select) : select(mod);
         }
         return mod;
       } catch (cjsErr) {
