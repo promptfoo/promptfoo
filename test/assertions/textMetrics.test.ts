@@ -322,6 +322,22 @@ describe('Levenshtein distance', () => {
     expect((await grade(oneEdit, output + '!')).pass).toBe(false);
   });
 
+  it.each([
+    [42, '43', 1, true],
+    [42, '43', 0, false],
+    [0, '0', 0, true],
+    [-1.5, '-1.6', 1, true],
+  ] as const)(
+    'compares numeric %s against %s with distance %d',
+    async (value, output, threshold, pass) => {
+      await expect(grade({ type: 'levenshtein', value, threshold }, output)).resolves.toMatchObject(
+        { pass, score: Number(pass) },
+      );
+      await expect(
+        grade({ type: 'not-levenshtein', value, threshold }, output),
+      ).resolves.toMatchObject({ pass: !pass, score: Number(!pass) });
+    },
+  );
   it('accepts only distances strictly above the threshold for not-levenshtein', async () => {
     const assertion = { type: 'not-levenshtein', value: 'test', threshold: 2 } as const;
     await expect(grade(assertion, 'toast')).resolves.toMatchObject({
@@ -336,11 +352,14 @@ describe('Levenshtein distance', () => {
     });
   });
 
-  it('rejects non-string references', async () => {
-    await expect(grade({ type: 'levenshtein', value: 123 }, '123')).rejects.toThrow(
-      '"levenshtein" assertion type must have a string value',
-    );
-  });
+  it.each([{ value: Infinity }, { value: -Infinity }, { value: NaN }, { value: ['123'] }])(
+    'rejects a non-finite or non-scalar reference $value',
+    async ({ value }) => {
+      await expect(grade({ type: 'levenshtein', value }, '123')).rejects.toThrow(
+        '"levenshtein" assertion type must have a string or finite number value',
+      );
+    },
+  );
 });
 
 describe('word count', () => {
