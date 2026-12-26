@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: FlowSpeech text-to-speech API checks
+prompts:
+  - '{{text}}'
+providers:
+  - id: file://provider.cjs
+    config:
+      voiceName: Kore
+      timeoutMs: 120000
+defaultTest:
+  assert:
+    - type: javascript
+      value: Boolean(context.providerResponse.audio?.data)
+    - type: javascript
+      value: context.providerResponse.metadata.mimeType === 'audio/wav' && context.providerResponse.metadata.sampleRate === 24000
+    - type: javascript
+      value: Number.isFinite(context.providerResponse.metadata.usage?.chargedCredits)
+    - type: latency
+      threshold: 120000
+tests:
+  - vars:
+      text: Welcome to this speech evaluation.
