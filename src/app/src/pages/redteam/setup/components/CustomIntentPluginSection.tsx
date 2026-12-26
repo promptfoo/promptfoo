@@ -17,7 +17,7 @@ import { cn } from '@app/lib/utils';
 import { CloudUpload, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useDebouncedCallback } from 'use-debounce';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
-import { readPluginCsv } from '../utils/plugins';
+import { hasIntentContent, readPluginCsv } from '../utils/plugins';
 import type { RedteamPlugin, RedteamPluginObject } from '@promptfoo/redteam/types';
 
 const EXAMPLE_INTENTS = [
@@ -81,9 +81,7 @@ export default function CustomIntentSection() {
         return;
       }
 
-      const nonEmpty = next.filter((entry) =>
-        typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0,
-      );
+      const nonEmpty = next.filter(hasIntentContent);
       const original = plugin ?? imported[0];
       const updated = nonEmpty.length
         ? { ...original, id: 'intent', config: { ...original?.config, intent: nonEmpty } }
@@ -126,6 +124,10 @@ export default function CustomIntentSection() {
   function updateIntents(next: Intent[]) {
     setIntents(next);
     saveIntents(next, useRedTeamConfig.getState());
+    // Next must see the removal of the last intent before navigation.
+    if (!next.some(hasIntentContent)) {
+      saveIntents.flush();
+    }
   }
 
   function editIntent(index: number, value: string) {

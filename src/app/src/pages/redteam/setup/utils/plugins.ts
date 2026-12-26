@@ -26,7 +26,7 @@ function isIntentPlugin(plugin: unknown): plugin is IntentPluginLike {
   );
 }
 
-function hasIntentContent(intent: unknown): boolean {
+export function hasIntentContent(intent: unknown): boolean {
   if (typeof intent === 'string') {
     return intent.trim().length > 0;
   }
