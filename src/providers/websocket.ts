@@ -184,54 +184,25 @@ export async function createStreamResponse(
       `stream response malformed: ${filename} must export a function or have a default export as a function`,
     );
   } else if (typeof transform === 'string') {
+    const source = transform.trim();
+    // A parenthesized tuple may itself contain an arrow callback. Evaluate it once
+    // and only invoke the result if the expression actually produced a handler.
+    const mayBeHandler = /^(\(.*?\)\s*=>|function\s*\(.*?\))/s.test(source);
+    const body = !mayBeHandler && /\breturn\b/.test(source) ? source : `return (${source});`;
+    let compiled: Function | undefined;
     return (accumulator, data, context) => {
-      const trimmedTransform = transform.trim();
-      // Check if it's a function expression (either arrow or regular)
-      const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/s.test(trimmedTransform);
-
-      let transformFn: Function;
-      // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-      if (isFunctionExpression) {
-        // For function expressions, call them with the arguments
-        transformFn = new Function(
-          'accumulator',
-          'data',
-          'context',
-          'process',
-          `try { return (${trimmedTransform})(accumulator, data, context); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message) }`,
-        );
-      } else {
-        // Check if it contains a return statement
-        const hasReturn = /\breturn\b/.test(trimmedTransform);
-
-        if (hasReturn) {
-          // Use as function body if it has return statements
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { ${trimmedTransform} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        } else {
-          // Wrap simple expressions with return
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { return (${trimmedTransform}); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        }
-      }
-
-      const result: [ProviderResponse, boolean] = transformFn(
-        accumulator,
-        data,
-        context,
-        getProcessShim(),
+      // Compile lazily so malformed handlers still surface through the frame error path.
+      compiled ??= new Function(
+        'accumulator',
+        'data',
+        'context',
+        'process',
+        `try { ${body} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
       );
-      return result;
+      const result = compiled(accumulator, data, context, getProcessShim());
+      return mayBeHandler && typeof result === 'function'
+        ? result(accumulator, data, context)
+        : result;
     };
   }
 

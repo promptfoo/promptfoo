@@ -440,6 +440,15 @@ it.each([
   },
 );
 
+it('keeps the tuple returned by a multiline expression with a nested callback', async () => {
+  const streamResponse = `(
+    [{ output: JSON.parse(data.data).map((part) => part.text).join('') }, true]
+  )`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
+
 it('handles a multiline arrow function in streamResponse (#12490)', async () => {
   const multilineArrow = ['(accumulator,', ' event) => [{ output: event.data }, true]'].join('\n');
   expect(await fromPeer({ streamResponse: multilineArrow }, 'answer')).toEqual({
