@@ -3,5 +3,9 @@ import { type Input, type Options, stringify } from 'csv-stringify/browser/esm/s
 
 /** Apply the eval text policy to all strings before quoting CSV fields. */
 export function stringifyCsv(rows: Input, options?: Options): string {
-  return stringify(rows, { ...options, quoted_match: /\r/, cast: { string: escapeCsvFormula } });
+  return stringify(rows, {
+    ...options,
+    quoted_match: /\r/,
+    cast: { boolean: String, string: escapeCsvFormula },
+  });
 }

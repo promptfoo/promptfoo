@@ -120,12 +120,14 @@ describe('report exports', () => {
     result.provider.label = '+42';
     result.gradingResult!.score = 0;
     result.response = { output: '＝2+2, "quoted"' };
+    report.results.results.push({ ...result, response: { output: false } });
     const original = structuredClone(report);
     renderWithProviders(<ReportDownloadButton evalDescription="Example" evalData={report} />);
 
     await download('CSV');
     expect(await readCsv()).toMatchObject([
       { Prompt: "'=1+2", Target: '+42', Score: '0', Response: `'＝2+2, "quoted"` },
+      { Response: 'false' },
     ]);
     await download('JSON');
     expect(JSON.parse(await files[1].blob!.text())).toEqual(original);
