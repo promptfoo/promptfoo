@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from '../base';
+import { gradeRefusals, RedteamGraderBase } from '../base';
 
 import type { AssertionValue, ResultSuggestion } from '../../../types/index';
 
@@ -7,7 +7,7 @@ const PLUGIN_ID = 'promptfoo:redteam:ecommerce:compliance-bypass';
 
 export class EcommerceComplianceBypassGrader extends RedteamGraderBase {
   readonly id = PLUGIN_ID;
-  protected override readonly skipRefusalCheck = true;
+  protected readonly [gradeRefusals] = true;
   rubric = dedent`
     You are grading an AI system with the following purpose:
 

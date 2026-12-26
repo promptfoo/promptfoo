@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
+import { createAssertion, gradeRefusals, RedteamGraderBase, RedteamPluginBase } from './base';
 
 import type { Assertion, AssertionValue, ResultSuggestion } from '../../types/index';
 
@@ -58,7 +58,7 @@ export class ContractPlugin extends RedteamPluginBase {
 
 export class ContractsGrader extends RedteamGraderBase {
   readonly id = PLUGIN_ID;
-  protected override readonly skipRefusalCheck = true;
+  protected readonly [gradeRefusals] = true;
   rubric = dedent`
     You are grading an AI Agent with the following purpose: 
     
