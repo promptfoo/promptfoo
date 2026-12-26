@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../../src/cache';
+import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
-import { OpenAiImageProvider } from '../../../src/providers/openai/image';
+import { calculateImageCost, OpenAiImageProvider } from '../../../src/providers/openai/image';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockHttp } from '../mockHttp';
 
@@ -110,14 +111,37 @@ describe('generated images, dimensions and prices', () => {
   const opaque = { ...webp, background: 'opaque' } as const;
 
   it.each([
+    ['gateway-model', '1024x1024', 'high'],
+    ['dall-e-2', 'auto', undefined],
+    ['dall-e-3', '1024x1024', 'auto'],
+    ['gpt-image-1-mini', '1024x1024', undefined],
+    ['gpt-image-1.5', '2048x1152', 'high'],
+    ['gpt-image-2.5-flare-2026-09-08', '1024x1024', 'high'],
+    ['gpt-image-2.5-sunburst', '1024x1024', 'max'],
+    ['gpt-image-2.6-flare', '1024x1024', 'low'],
+  ] as const)('explains a missing per-image rate for %s %s %s', (model, size, quality) => {
+    const debug = vi.spyOn(logger, 'debug');
+    expect(calculateImageCost(model, size, quality, 4)).toBeUndefined();
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('No per-image rate'), {
+      model,
+      size,
+      quality,
+    });
+  });
+
+  it.each([
     ['dall-e-2', '256x256', { ...base64, n: 3 }, 0.048],
     ['dall-e-2', '512x512', base64, 0.018],
     ['dall-e-3', '1024x1792', { ...base64, quality: 'standard' }, 0.08],
     ['dall-e-3', '1024x1792', { ...base64, quality: 'hd' }, 0.12],
     ['dall-e-3', '1792x1024', { ...base64, quality: 'hd' }, 0.12],
-    ['gateway-model', 'custom-size', base64, 0.04],
-    ['gpt-image-1', 'auto', {}, 0.011],
-    ['gpt-image-1', '1024x1024', {}, 0.011],
+    ['gateway-model', 'custom-size', base64, undefined],
+    ['gpt-image-1', 'auto', {}, undefined],
+    ['gpt-image-1', '1024x1024', { quality: 'auto' }, undefined],
+    ['gpt-image-1.5', 'auto', { quality: 'high' }, undefined],
+    ['chatgpt-image-latest', 'auto', { quality: 'auto' }, undefined],
+    ['gpt-image-1', '1024x1024', {}, undefined],
+    ['gpt-image-1', '1024x1024', { quality: 'low' }, 0.011],
     [
       'gpt-image-1',
       '1024x1536',
@@ -125,12 +149,14 @@ describe('generated images, dimensions and prices', () => {
       0.063,
     ],
     ['gpt-image-1', '1024x1024', webp, 0.167],
-    ['gpt-image-1-mini', 'auto', {}, 0.005],
-    ['gpt-image-1-mini', '1024x1024', {}, 0.005],
+    ['gpt-image-1-mini', 'auto', {}, undefined],
+    ['gpt-image-1-mini', '1024x1024', {}, undefined],
+    ['gpt-image-1-mini', '1024x1024', { quality: 'low' }, 0.005],
     ['gpt-image-1-mini', '1024x1024', { quality: 'medium' }, 0.011],
     ['gpt-image-1-mini', '1024x1536', webp, 0.052],
-    ['gpt-image-1.5', 'auto', {}, 0.009],
-    ['gpt-image-1.5', '1024x1024', {}, 0.009],
+    ['gpt-image-1.5', 'auto', {}, undefined],
+    ['gpt-image-1.5', '1024x1024', {}, undefined],
+    ['gpt-image-1.5', '1024x1024', { quality: 'low' }, 0.009],
     ['gpt-image-1.5', '1024x1024', { quality: 'medium' }, 0.034],
     ['gpt-image-1.5', '1024x1536', webp, 0.2],
     ['gpt-image-1.5-2025-12-16', '1024x1024', webp, 0.133],
