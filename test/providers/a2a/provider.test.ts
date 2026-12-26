@@ -296,6 +296,23 @@ describe('A2A agent cards', () => {
     expect(result).not.toHaveProperty('output');
   });
 
+  it('streams from a discovered 0.3 service root using the legacy message format', async () => {
+    const root = 'https://agent.example.com/agent?region=west';
+    json({
+      preferredTransport: 'HTTP+JSON',
+      protocolVersion: '0.3.0',
+      url: root,
+      capabilities: { streaming: true },
+    });
+    stream({ message: legacyReply });
+    expect((await discover().callApi('hello')).output).toBe('answer');
+    expect(request(1).url).toBe('https://agent.example.com/agent/v1/message:stream?region=west');
+    expect((await request(1).json()).message).toMatchObject({
+      role: 'ROLE_USER',
+      content: [{ text: 'hello' }],
+    });
+  });
+
   it('preserves an explicit 0.3 URL and wire message while polling for the final reply', async () => {
     json(
       { task: workingTask },
