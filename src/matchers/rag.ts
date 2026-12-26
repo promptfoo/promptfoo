@@ -23,6 +23,7 @@ import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
 import {
   cosineSimilarity,
   graderFail,
+  isValidEmbedding,
   normalizeMatcherTokenUsage,
   splitIntoSentences,
   splitTextIntoSentences,
@@ -101,8 +102,8 @@ export async function matchesAnswerRelevance(
     );
   const inputEmbeddingResp = await embed(input);
   accumulateTokenUsage(tokensUsed, inputEmbeddingResp.tokenUsage);
-  if (inputEmbeddingResp.error || !inputEmbeddingResp.embedding) {
-    return graderFail(inputEmbeddingResp.error || 'No embedding', tokensUsed);
+  if (inputEmbeddingResp.error || !isValidEmbedding(inputEmbeddingResp.embedding)) {
+    return graderFail(inputEmbeddingResp.error || 'Invalid input embedding', tokensUsed);
   }
   const inputEmbedding = inputEmbeddingResp.embedding;
 
@@ -110,13 +111,14 @@ export async function matchesAnswerRelevance(
   for (const question of candidateQuestions) {
     const resp = await embed(question);
     accumulateTokenUsage(tokensUsed, resp.tokenUsage);
-    if (resp.error || !resp.embedding) {
-      return graderFail(resp.error || 'No embedding', tokensUsed);
+    if (resp.error || !isValidEmbedding(resp.embedding, inputEmbedding.length)) {
+      return graderFail(resp.error || 'Invalid question embedding', tokensUsed);
     }
-    questionsWithScores.push({
-      question,
-      similarity: cosineSimilarity(inputEmbedding, resp.embedding),
-    });
+    const questionSimilarity = cosineSimilarity(inputEmbedding, resp.embedding);
+    if (!Number.isFinite(questionSimilarity)) {
+      return graderFail('Invalid embedding similarity', tokensUsed);
+    }
+    questionsWithScores.push({ question, similarity: questionSimilarity });
   }
 
   const similarity =

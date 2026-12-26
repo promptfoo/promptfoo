@@ -1,6 +1,6 @@
 import logger from '../logger';
 
-import type { CallApiContextParams, ProviderOptions } from '../types/providers';
+import type { ProviderOptions } from '../types/providers';
 
 const RESULT_FIELDS = {
   call_api: 'output',
@@ -15,14 +15,16 @@ export function buildScriptArgs(
   apiType: ScriptApiType,
   prompt: string,
   options: ProviderOptions | undefined,
-  provider: { config: object },
-  sanitizedContext: CallApiContextParams | undefined,
+  sanitizedContext: unknown,
+  resolvedConfig?: object,
 ) {
   // Resolved file references take precedence over the original provider options.
-  const resolvedOptions = { ...options, config: { ...options?.config, ...provider.config } };
+  const scriptOptions = resolvedConfig
+    ? { ...options, config: { ...options?.config, ...resolvedConfig } }
+    : options;
   return apiType === 'call_api'
-    ? [prompt, resolvedOptions, sanitizedContext]
-    : [prompt, resolvedOptions];
+    ? [prompt, scriptOptions, sanitizedContext]
+    : [prompt, scriptOptions];
 }
 
 function hasScriptResultProperty(
@@ -36,25 +38,15 @@ function hasScriptResultProperty(
   );
 }
 
-export function shouldCacheScriptResult(
-  result: any,
-  language: ScriptLanguage,
-  cacheEnabled: boolean,
-): boolean {
-  // Inherited errors cannot make an otherwise valid result ineligible for caching.
-  const hasError =
+export function hasScriptResultError(result: any): boolean {
+  // Match validation's own-property check so prototype errors cannot change
+  // whether a script result is considered successful and eligible for caching.
+  return (
     hasScriptResultProperty(result, 'error') &&
     result.error !== null &&
     result.error !== undefined &&
-    result.error !== '';
-  if (cacheEnabled && !hasError) {
-    logger.debug(`${language}Provider caching result`);
-    return true;
-  }
-  logger.debug(
-    `${language}Provider not caching result: ${cacheEnabled ? 'has error' : 'cache disabled'}`,
+    result.error !== ''
   );
-  return false;
 }
 
 export function parseCachedScriptResult(
@@ -65,10 +57,7 @@ export function parseCachedScriptResult(
 ) {
   logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
   const parsedResult = JSON.parse(cachedResult as string);
-  logger.debug(
-    `${language}Provider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-  );
-  if (apiType !== 'call_api' || typeof parsedResult !== 'object') {
+  if (apiType !== 'call_api' || typeof parsedResult !== 'object' || parsedResult === null) {
     return parsedResult;
   }
 

@@ -12,8 +12,8 @@ import { sanitizeScriptContext } from './scriptContext';
 import {
   applyFreshCallApiMetadata,
   buildScriptArgs,
+  hasScriptResultError,
   parseCachedScriptResult,
-  shouldCacheScriptResult,
   validateScriptResult,
 } from './scriptResult';
 
@@ -127,17 +127,24 @@ export class RubyProvider implements ApiProvider {
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('RubyProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
-      this.options,
-    )}:${safeJsonStringify(context?.vars)}`;
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
+          this.options,
+        )}:${safeJsonStringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`RubyProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`RubyProvider cache hit: ${Boolean(cachedResult)}`);
     }
@@ -147,8 +154,7 @@ export class RubyProvider implements ApiProvider {
       return parseCachedScriptResult(apiType, cachedResult, absPath, 'Ruby');
     }
 
-    const sanitizedContext = sanitizeScriptContext('RubyProvider', context);
-    const args = buildScriptArgs(apiType, prompt, this.options, this, sanitizedContext);
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext, this.config);
 
     logger.debug(`Running ruby script ${absPath} with scriptPath ${this.scriptPath}`);
 
@@ -160,7 +166,7 @@ export class RubyProvider implements ApiProvider {
 
     abortSignal?.throwIfAborted();
     validateScriptResult(apiType, functionName, result, 'Ruby');
-    if (shouldCacheScriptResult(result, 'Ruby', isCacheEnabled())) {
+    if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
       await cache.set(cacheKey, JSON.stringify(result));
     }
     return applyFreshCallApiMetadata(apiType, result, 'Ruby');

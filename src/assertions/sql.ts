@@ -1,5 +1,6 @@
-import { type Option as sqlParserOption } from 'node-sql-parser';
+import { loadOptionalPackage } from '../util/optionalPackage';
 import { coerceString } from './utils';
+import type { Parser as SqlParser, Option as sqlParserOption } from 'node-sql-parser';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -110,32 +111,7 @@ function stripIgnoredSqlText(sql: string, databaseType: string): string {
   return chunks.join('');
 }
 
-type SqlParserConstructor = typeof import('node-sql-parser').Parser;
-type SqlParserModule = {
-  Parser?: SqlParserConstructor;
-  default?: { Parser?: SqlParserConstructor };
-};
-
-async function createSqlParser() {
-  let sqlParserModule: SqlParserModule;
-  try {
-    sqlParserModule = await import('node-sql-parser');
-  } catch {
-    throw new Error('node-sql-parser is not installed. Please install it first');
-  }
-
-  const SqlParser = sqlParserModule.Parser ?? sqlParserModule.default?.Parser;
-  if (!SqlParser) {
-    throw new Error('node-sql-parser is not installed. Please install it first');
-  }
-  return new SqlParser();
-}
-
-function hasSqlStatement(
-  parser: InstanceType<SqlParserConstructor>,
-  sql: string,
-  opt: sqlParserOption,
-) {
+function hasSqlStatement(parser: SqlParser, sql: string, opt: sqlParserOption) {
   try {
     const ast = parser.astify(sql, opt);
     // Comments and semicolons can produce empty or nested empty arrays.
@@ -184,7 +160,14 @@ export const handleIsSql = async ({
     throw new Error('is-sql assertion must have a object value.');
   }
 
-  const sqlParser = await createSqlParser();
+  const { Parser } = loadOptionalPackage<typeof import('node-sql-parser')>(
+    'node-sql-parser',
+    '^5.4.0',
+  );
+  if (!Parser) {
+    throw new Error('node-sql-parser has no Parser export');
+  }
+  const sqlParser = new Parser();
 
   const opt: sqlParserOption = { database: databaseType };
 

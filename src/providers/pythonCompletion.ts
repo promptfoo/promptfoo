@@ -15,8 +15,8 @@ import { sanitizeScriptContext } from './scriptContext';
 import {
   applyFreshCallApiMetadata,
   buildScriptArgs,
+  hasScriptResultError,
   parseCachedScriptResult,
-  shouldCacheScriptResult,
   validateScriptResult,
 } from './scriptResult';
 
@@ -223,17 +223,24 @@ export class PythonProvider implements ApiProvider {
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('PythonProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-      this.options,
-    )}:${JSON.stringify(context?.vars)}`;
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `python:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
+          this.options,
+        )}:${JSON.stringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
     }
@@ -242,8 +249,7 @@ export class PythonProvider implements ApiProvider {
       return parseCachedScriptResult(apiType, cachedResult, absPath, 'Python');
     }
 
-    const sanitizedContext = sanitizeScriptContext('PythonProvider', context);
-    const args = buildScriptArgs(apiType, prompt, this.options, this, sanitizedContext);
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext, this.config);
 
     logger.debug(`Executing python script ${absPath} via worker pool`);
 
@@ -252,7 +258,7 @@ export class PythonProvider implements ApiProvider {
     const result = await this.pool!.execute(functionName, args);
 
     validateScriptResult(apiType, functionName, result, 'Python');
-    if (shouldCacheScriptResult(result, 'Python', isCacheEnabled())) {
+    if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
       await cache.set(cacheKey, JSON.stringify(result));
     }
     return applyFreshCallApiMetadata(apiType, result, 'Python');
