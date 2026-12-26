@@ -1150,6 +1150,34 @@ describe('AnthropicMessagesProvider', () => {
     });
 
     it.each([false, true])(
+      'keeps executed MCP calls when a continuation fails (stream: %s)',
+      async (stream) => {
+        const provider = mcpProvider({ stream });
+        replyWithTurns(stream, [
+          searchTurn('toolu_first', 'solar'),
+          searchTurn('toolu_second', 'wind', 8, 4),
+        ]);
+        reply(rejection('Continuation failed'));
+
+        const result = await provider.callApi('Find clean energy companies');
+
+        expect(result.error).toContain('Continuation failed');
+        expect(result.tokenUsage).toMatchObject({ prompt: 18, completion: 9, total: 27 });
+        expect(result.cost).toBeCloseTo(0.000189, 10);
+        expect(searchCompanies).toHaveBeenCalledTimes(2);
+        expect(result.metadata?.toolCalls).toMatchObject([
+          { id: 'toolu_first', name: 'search_companies', input: { query: 'solar' } },
+          { id: 'toolu_second', name: 'search_companies', input: { query: 'wind' } },
+        ]);
+
+        reply(rejection('Initial request failed'));
+        const next = await provider.callApi('Start a new search');
+        expect(next.error).toContain('Initial request failed');
+        expect(next.metadata?.toolCalls).toBeUndefined();
+      },
+    );
+
+    it.each([false, true])(
       'stops at the tool cap and reports executed calls, usage and cost (stream: %s)',
       async (stream) => {
         const provider = mcpProvider({ max_tool_calls: 1, stream });
