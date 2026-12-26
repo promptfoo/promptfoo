@@ -1,11 +1,11 @@
 ---
 sidebar_label: Moonshot (Kimi)
-description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi K3 and K2 thinking, chat, and vision models with promptfoo
+description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi reasoning and vision models with promptfoo
 ---
 
 # Moonshot (Kimi)
 
-[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for its Kimi models — the Kimi K3 and K2 thinking models and the Moonshot v1 generation models. The Moonshot provider extends the [OpenAI provider](/docs/providers/openai/), so all of its options are supported.
+[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for Kimi. Promptfoo sends [Chat Completions](/docs/providers/openai/) requests and handles Kimi’s sampling and token limits.
 
 ## Setup
 
@@ -25,7 +25,7 @@ Both `moonshot:<model>` and `moonshot:chat:<model>` resolve to the chat completi
 
 Check the [models available to your account](https://platform.kimi.ai/docs/api/list-models) before choosing a version. `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed` and `kimi-k3` support vision and always reason.
 
-[Kimi's international API](https://platform.kimi.ai/docs/models) restricts `kimi-k2.6`, `kimi-k2.7-code` and `kimi-k2.7-code-highspeed` to users registered before November 1, 2026. It expects deprecation in late December. The `moonshot-v1` series and `kimi-k2.5` are deprecated. Check the [China API](https://platform.kimi.com/docs/models) for its separate availability rules.
+For saved K2 and Moonshot v1 configurations, check [Kimi's international catalog](https://platform.kimi.ai/docs/models) or the [China catalog](https://platform.kimi.com/docs/models). Access to legacy models depends on your region and account.
 
 ## Configuration
 

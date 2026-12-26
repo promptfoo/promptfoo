@@ -970,13 +970,12 @@ Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.
 
 #### Claude 5.5 routes and pricing
 
-[Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
+Haiku, Sonnet, and Opus 5.5 support InvokeModel, Converse, and Messages through
+Runtime inference profiles. Select a `us-gov.` profile for GovCloud. Bare Haiku
+and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html),
 [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
-5.5 support InvokeModel, Converse, and Messages through Runtime inference profiles.
-For in-region inference, use a bare ID such as `bedrock:messages:anthropic.claude-sonnet-5-5`
-in London (`eu-west-2`). Opus also supports [Seoul](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-ug-doc-history.html)
-(`ap-northeast-2`). In GovCloud, use a `us-gov.` profile or a bare Messages ID on Mantle in GovCloud West.
+model cards list available profiles and in-region endpoints.
 
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
@@ -1198,9 +1197,9 @@ Use the model ID from the [AWS OpenAI model cards](https://docs.aws.amazon.com/b
 | Mantle Chat Completions | `bedrock:mantle:openai.gpt-6.3-astra`    |
 | Runtime Converse        | `bedrock:converse:us.openai.gpt-6.1-sol` |
 
-Mantle uses bare AWS model IDs. GPT-6.1 through GPT-6.3 default to `us-east-1`. For Runtime, choose a supported source Region and profile such as `bedrock:runtime:responses:global.openai.gpt-6.3-astra`.
+Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional `/openai/v1` endpoint. Set `config.region` to a Region that supports your model and API. GPT-6.1 Sol and Terra default to `us-east-1`. For Runtime, use the inference profile ID from the model card.
 
-Promptfoo estimates [GPT-6.3 Astra](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html) token costs using the AWS Standard rates for the endpoint, profile, and context length. To override token rates, set `inputCost` and `outputCost` in dollars per token.
+To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 
 Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
 
@@ -1612,29 +1611,32 @@ Several Bedrock families speak the OpenAI Chat Completions schema over `InvokeMo
 one handler and the same configuration options. They also work through the [Converse API](#converse-api)
 (`bedrock:converse:<id>`).
 
-[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
-and [Kimi K3.1 Pro Highspeed](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3-1-highspeed.html)
-require cross-region inference profiles. Like GLM 5.3 and Kimi K3, both support `us.` and
-`global.` profiles. Kimi also supports `in.` from Mumbai and Hyderabad.
+[GLM 5.3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html)
+and [Kimi K3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html)
+require cross-region inference profiles. Use `bedrock:us.zai.glm-5.3` or
+`bedrock:us.moonshotai.kimi-k3`; both also accept `global.` profiles, and Kimi K3 accepts
+`in.moonshotai.kimi-k3` from supported India regions. GLM 5.3 InvokeModel accepts `reasoning_effort: max`; on Converse, set `additionalModelRequestFields: { reasoning_effort: max }`.
+For Converse, add `converse:` after `bedrock:`. Kimi K3 and GLM 5.3 Converse cost estimates
+include cache reads/writes for the published US/global rates and the India Kimi rate.
+For Kimi K3, set `serviceTier: { type: priority }` on Converse or `service_tier: priority`
+on InvokeModel for Priority processing. Use `flex` for Flex processing. India estimates cover Standard. GLM 5.3 Converse supports
+Standard, Priority, and Flex. InvokeModel cost remains unavailable for both models. Rates follow the model card and [AWS pricing](https://aws.amazon.com/bedrock/pricing/). AWS documents Kimi K3 Converse limitations for document inputs
+and multi-turn history containing reasoning blocks; remove earlier reasoning blocks
+before sending a subsequent Converse turn.
+
+For Kimi K3 Priority or Flex, use Runtime Chat Completions through the generic OpenAI provider:
 
 ```yaml
 providers:
-  - bedrock:us.zai.glm-5.4
-  - bedrock:runtime:responses:global.moonshotai.kimi-k3.1
+  - id: openai:chat:global.moonshotai.kimi-k3
+    config:
+      apiBaseUrl: https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1
+      apiKeyEnvar: AWS_BEARER_TOKEN_BEDROCK
+      omitDefaults: true
+      service_tier: priority # Or flex
 ```
 
-On InvokeModel or Runtime Chat, set `reasoning_effort`. GLM 5.4 accepts `low`, `high`,
-or `max`. Kimi K3.1 defaults to `max` and accepts `none` to disable reasoning.
-On Converse, set `additionalModelRequestFields: { reasoning_effort: max }` for GLM.
-
-Select `priority` or `flex` with `serviceTier.type` on Converse or `service_tier` on Runtime Chat and Responses.
-Cost estimates include cache reads and writes. India estimates cover Standard only.
-InvokeModel accepts `service_tier` for Kimi but omits cost estimates for these profiles.
-
-When using [Kimi K3](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html)
-on Converse, check AWS's document input limits and remove reasoning blocks from earlier turns.
-
-The table includes [Legacy models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for existing deployments. Check the model card and Region for access and pricing. GLM 5, Kimi K2.5 and Ministral 3 reach end of life on April 25, 2027 in affected Regions. Gemma 3, Palmyra X4/X5, MiniMax M2 and Nemotron Nano v2 also have Legacy restrictions.
+Kimi K3 is available on Bedrock Runtime, not Mantle.
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
