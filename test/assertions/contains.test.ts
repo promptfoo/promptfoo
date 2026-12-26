@@ -65,6 +65,13 @@ describe('contains lists supplied as text', () => {
     expect((await grade('icontains-all', ['', 'Hello'], 'HELLO')).pass).toBe(true);
   });
 
+  it('ignores an empty neighbor without turning a miss into a match', async () => {
+    expect((await grade('contains-any', ['', 'Paris'], 'London')).pass).toBe(false);
+    expect((await grade('not-icontains-any', ['', 'Paris'], 'London')).pass).toBe(true);
+    expect((await grade('icontains-all', ['', 'Paris'], 'London')).pass).toBe(false);
+    expect((await grade('not-contains-all', ['', ''], 'London')).pass).toBe(true);
+  });
+
   it('keeps doubled quotes inside the field', async () => {
     expect((await grade('contains-any', '"a""b",c', 'a"b')).pass).toBe(true);
     expect((await grade('contains-any', '"a""b",c', 'b')).pass).toBe(false);

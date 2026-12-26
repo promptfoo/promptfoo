@@ -119,6 +119,8 @@ matches output containing `0`.
 
 The `contains-all` assertion checks if the LLM output contains all of the specified values.
 
+List assertions (`contains-all`, `contains-any`, and their case-insensitive forms) keep nonempty strings and numbers other than `NaN`. They ignore empty strings, including quoted empty fields and variables that render as empty strings. If no values remain, both assertions fail and their `not-` forms pass.
+
 Example:
 
 ```yaml
@@ -145,7 +147,7 @@ assert:
       - 'Value 3'
 ```
 
-For case insensitive matching, use `icontains-any`.
+For case insensitive matching, use `icontains-any`. The same [list filtering rules](#contains-all) apply. For example, `['', 'Paris']` matches only outputs containing `Paris` with `contains-any`.
 
 Use the structured assertion form in YAML configs:
 
