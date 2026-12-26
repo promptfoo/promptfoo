@@ -41,8 +41,16 @@ const UNSUPPORTED_META_SUBTYPES = new Set([
   'video',
 ]);
 
-// Muse Spark rejects other values (including OpenAI's 'none') with an HTTP 400.
+// https://dev.meta.ai/docs/reasoning
 const META_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+
+const META_EXTENDED_REASONING_EFFORTS = [...META_REASONING_EFFORTS, 'max'];
+const META_MAX_EFFORT_MODELS = new Set([
+  'muse-ember-1.1',
+  'muse-ember-1.0',
+  'muse-wonder-1.0',
+  'muse-spark-1.3',
+]);
 
 // Minimal config shapes shared by the OpenAI- and Anthropic-based Meta providers.
 type MetaKeyConfig = { apiKey?: string; apiKeyEnvar?: string };
@@ -75,6 +83,11 @@ export const META_MODEL_PRICES: Record<
   string,
   { input: number; cachedInput: number; output: number }
 > = {
+  'muse-ember-1.1': {
+    input: 0.07 / 1e6,
+    cachedInput: 0.002 / 1e6,
+    output: 0.35 / 1e6,
+  },
   'muse-spark-1.3': {
     input: 1.25 / 1e6,
     cachedInput: 0.15 / 1e6,
@@ -141,14 +154,17 @@ function metaToJSON(provider: string, modelName: string, config: MetaKeyConfig) 
   return serializeProvider({ modelName, config }, provider);
 }
 
-function assertSupportedReasoningEffort(effort: unknown): void {
+function assertSupportedReasoningEffort(model: string, effort: unknown): void {
   if (effort === undefined || effort === null) {
     return;
   }
-  if (!META_REASONING_EFFORTS.includes(String(effort))) {
+  const supported = META_MAX_EFFORT_MODELS.has(model)
+    ? META_EXTENDED_REASONING_EFFORTS
+    : META_REASONING_EFFORTS;
+  if (!supported.includes(String(effort))) {
     throw new Error(
-      `Muse Spark models do not support reasoning_effort '${effort}'. Omit it to let ` +
-        `the model pick its own reasoning depth, or use one of: ${META_REASONING_EFFORTS.join(', ')}.`,
+      `${model} does not support reasoning_effort '${effort}'. Omit it to let ` +
+        `the model pick its own reasoning depth, or use one of: ${supported.join(', ')}.`,
     );
   }
 }
@@ -196,11 +212,11 @@ function assertSupportedMetaRequest(
 ): void {
   if (config.stop !== undefined || 'stop' in body) {
     throw new Error(
-      'Muse Spark models do not support `stop` sequences; remove `stop` from the provider config.',
+      'Muse models do not support `stop` sequences; remove `stop` from the provider config.',
     );
   }
   if ('logprobs' in body) {
-    throw new Error('Muse Spark models do not support logprobs.');
+    throw new Error('Muse models do not support logprobs.');
   }
   if (
     Array.isArray(body.include) &&
@@ -208,17 +224,13 @@ function assertSupportedMetaRequest(
       (include) => include === 'logprobs' || include === 'message.output_text.logprobs',
     )
   ) {
-    throw new Error('Muse Spark models do not support logprobs.');
+    throw new Error('Muse models do not support logprobs.');
   }
   if ('logit_bias' in body || (config as { logit_bias?: unknown }).logit_bias !== undefined) {
-    throw new Error(
-      'Muse Spark models do not support `logit_bias`; remove it from the provider config.',
-    );
+    throw new Error('Muse models do not support `logit_bias`; remove it from the provider config.');
   }
   if (typeof body.n === 'number' && body.n > 1) {
-    throw new Error(
-      'Muse Spark models do not support `n > 1`; remove `n` from the provider config.',
-    );
+    throw new Error('Muse models do not support `n > 1`; remove `n` from the provider config.');
   }
   // The chat base builder never copies `config.stream` into the body, so check
   // the config too — a requested streaming eval must fail fast, not silently
@@ -335,7 +347,7 @@ function resolveMetaProviderOptions(providerOptions: MetaProviderOptions) {
   return { resolvedConfig, options: { ...providerOptions, config: resolvedConfig } };
 }
 
-// The Meta Model API (dev.meta.ai) serves the Muse Spark models through an
+// The Meta Model API (dev.meta.ai) serves the Muse models through an
 // OpenAI-compatible chat completions endpoint, so the standard chat provider
 // handles requests once the base URL and key resolution point at it.
 // https://dev.meta.ai/docs/features/chat-completion
@@ -360,7 +372,7 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     return missingMetaApiKeyMessage(this.config);
   }
 
-  // The Muse Spark models are reasoning models: they take reasoning_effort and
+  // The Muse models are reasoning models: they take reasoning_effort and
   // max_completion_tokens (max_tokens is only a deprecated alias upstream).
   // Marking them as reasoning models makes the base class forward those fields
   // and skip the injected max_tokens default (1024), which would starve
@@ -408,7 +420,7 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     const { body, config } = result;
     const passthrough = (config.passthrough ?? {}) as Record<string, unknown>;
 
-    assertSupportedReasoningEffort(body.reasoning_effort);
+    assertSupportedReasoningEffort(body.model, body.reasoning_effort);
     assertSupportedMetaRequest(body, config);
 
     // The Meta API caps generation with max_completion_tokens (max_tokens is
@@ -510,7 +522,7 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
     const { body, config } = result;
     const passthrough = (config.passthrough ?? {}) as Record<string, unknown>;
 
-    assertSupportedReasoningEffort(body.reasoning?.effort);
+    assertSupportedReasoningEffort(body.model, body.reasoning?.effort);
     assertSupportedMetaRequest(body, config);
 
     // The Responses API caps generation with max_output_tokens; map the
