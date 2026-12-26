@@ -11,7 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { getGlmOrKimiProfile, isBedrockErgoProfile } from './routing';
+import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -443,9 +443,9 @@ export function getBedrockPricing(
   normalizedModelId: string,
   region?: string,
 ): BedrockPricing | undefined {
-  // GLM 5 point releases have profile-specific rates in calculateBedrockCost. Never inherit
+  // GLM 5.3 has profile-specific rates in calculateBedrockCost. Never inherit
   // GLM 5's substring match for a bare or otherwise unsupported model ID.
-  if (normalizedModelId.includes('zai.glm-5.')) {
+  if (normalizedModelId.includes('zai.glm-5.3')) {
     return undefined;
   }
   if (normalizedModelId.includes('openai.gpt-oss-') && region) {
@@ -550,9 +550,14 @@ export function calculateBedrockCost(
   if (gptProfile) {
     const [, arnRegion, profile, model] = gptProfile;
     const sourceRegion = region ?? arnRegion;
+    const sourceRegionPattern =
+      profile === 'us'
+        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
+        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
+      !sourceRegionPattern.test(sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||
@@ -654,13 +659,18 @@ export function calculateBedrockCost(
       (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
     );
   }
-  const profile = getGlmOrKimiProfile(normalizedModelId);
-  if (profile) {
+  const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
+    normalizedModelId,
+  );
+  if (kimi3) {
     // AWS specifies Kimi's non-default tier multipliers for the US and global profiles.
-    if (profile.scope === 'in' && serviceTier && serviceTier.type !== 'default') {
+    if (kimi3[1] === 'in' && serviceTier && serviceTier.type !== 'default') {
       return undefined;
     }
-    return profileCost(profile.model.rates);
+    return profileCost({ input: 3, output: 15, read: 0.3, write: 3.75 });
+  }
+  if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
+    return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
     // AWS publishes Standard rates for these profiles, with a separate cached-input rate.
@@ -737,7 +747,10 @@ export function calculateBedrockInvokeModelCost(
   }
   // These new models expose OpenAI cache counters on InvokeModel. Until those
   // counters are normalized here, do not reuse the Converse cost calculation.
-  if (getGlmOrKimiProfile(normalizedModelId)) {
+  if (
+    normalizedModelId.includes('zai.glm-5.3') ||
+    normalizedModelId.includes('moonshotai.kimi-k3')
+  ) {
     return undefined;
   }
   if (

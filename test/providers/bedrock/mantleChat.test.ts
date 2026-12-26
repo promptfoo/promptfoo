@@ -371,7 +371,6 @@ it.each([
   ['openai.gpt-6-sol', 2.2, 0.22, 2.75, 11],
   ['openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
   ['openai.gpt-6.1-terra', 1.1, 0.055, 1.375, 5.5],
-  ['openai.gpt-6.3-astra', 8.8, 0.44, 11, 44],
 ] as const)(
   'preserves Mantle rates for %s through a proxy',
   async (model, input, read, write, output) => {

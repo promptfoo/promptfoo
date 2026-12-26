@@ -227,11 +227,10 @@ export function createBedrockAnthropicMessagesProvider(
     );
   }
 
-  const useRuntime = isBedrockRuntimeMessagesModel(modelName, region);
-  // These models need a Runtime route outside GovCloud West.
+  // These model cards list Mantle only in GovCloud West. Commercial
+  // regions use the Runtime Messages endpoint with a US or global inference profile.
   if (
     !config.apiBaseUrl &&
-    !useRuntime &&
     [
       'anthropic.claude-fable-5-1',
       'anthropic.claude-haiku-5-5',
@@ -241,7 +240,7 @@ export function createBedrockAnthropicMessagesProvider(
   ) {
     throw new Error(
       `Amazon Bedrock model "${modelName}" uses Mantle only in us-gov-west-1. ` +
-        `For cross-region inference, use "bedrock:messages:us.${modelName}" or ` +
+        `For other regions, use "bedrock:messages:us.${modelName}" or ` +
         `"bedrock:messages:global.${modelName}" with the Runtime Messages endpoint.`,
     );
   }
@@ -269,7 +268,9 @@ export function createBedrockAnthropicMessagesProvider(
     );
   }
 
-  const apiBaseUrl = config.apiBaseUrl || getBedrockAnthropicBaseUrl(region, useRuntime);
+  const apiBaseUrl =
+    config.apiBaseUrl ||
+    getBedrockAnthropicBaseUrl(region, isBedrockRuntimeMessagesModel(modelName, region));
 
   const resolvedConfig = { ...config, region, apiBaseUrl };
   return new BedrockAnthropicMessagesProvider(modelName, {

@@ -208,12 +208,9 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
-  it.each([
-    ['global.openai.gpt-6.3-astra', 0.04668],
-    ['us.openai.gpt-6.3-astra', 0.051348],
-  ] as const)(
-    'preserves %s and uses the corresponding Bedrock profile rates',
-    async (model, expected) => {
+  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
+    'preserves %s without applying OpenAI prices',
+    async (model) => {
       serveUsage();
       const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
       const body = await lastRequest().json();
@@ -222,7 +219,7 @@ describe.each([
         ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
       });
       expect(body).not.toHaveProperty('temperature');
-      expect(result.cost).toBeCloseTo(expected, 12);
+      expect(result.cost).toBeUndefined();
     },
   );
 
@@ -374,15 +371,7 @@ describe.each([
     });
   });
 
-  const profileOnlyModels = [
-    'xai.grok-4.6',
-    'xai.grok-4.7',
-    'moonshotai.kimi-k3',
-    'moonshotai.kimi-k3.1',
-    'zai.glm-5.3',
-    'zai.glm-5.4',
-  ];
-  it.each(profileOnlyModels)(
+  it.each(['xai.grok-4.6', 'xai.grok-4.7', 'moonshotai.kimi-k3', 'zai.glm-5.3'])(
     'rejects profile-only model %s in selectors and overrides before dispatch',
     async (model) => {
       for (const id of [model, 'arn:aws:bedrock:us-east-1::foundation-model/' + model]) {
@@ -452,8 +441,6 @@ describe.each([
   it.each([
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
-    ['global.zai.glm-5.4', 0.0058, 0.005607],
-    ['us.zai.glm-5.4', 0.00638, 0.0061677],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',
       0.007656,
@@ -616,9 +603,6 @@ describe.each([
     ],
     ['global.xai.grok-4.7', 0.0077, 0.013475, 0.00385],
     ['us.xai.grok-4.7', 0.00847, 0.0148225, 0.004235],
-    ['global.moonshotai.kimi-k3.1', 0.02334, 0.040845, 0.01167],
-    ['us.moonshotai.kimi-k3.1', 0.025674, 0.0449295, 0.012837],
-    ['in.moonshotai.kimi-k3.1', 0.025674, undefined, undefined],
     ['global.moonshotai.kimi-k3', 0.017535, 0.03068625, 0.0087675],
     ['us.moonshotai.kimi-k3', 0.0192885, 0.033754875, 0.00964425],
     ['in.moonshotai.kimi-k3', 0.0192885, undefined, undefined],
@@ -1621,10 +1605,9 @@ describe('Runtime Chat streaming lifecycle', () => {
 it.each([
   'openai.gpt-5.6-sol',
   'gpt-6.1-sol',
-  'eu.openai.gpt-6.3-astra',
   'arn:aws:bedrock:us-east-1::foundation-model/openai.gpt-5.6-sol',
 ])(
-  'rejects unsupported closed GPT ID %s in the effective Runtime Responses request',
+  'rejects closed GPT foundation ID %s in the effective Runtime Responses request',
   async (model) => {
     const provider = new BedrockRuntimeResponsesProvider('us.openai.gpt-5.6-sol', {
       config: { apiKey: 'fixture', passthrough: { model } },

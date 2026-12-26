@@ -692,12 +692,6 @@ const OPENAI_REGIONAL_PROCESSING_HOSTNAMES = new Set([
   'eu.api.openai.com',
   'gov.api.openai.com',
 ]);
-const BEDROCK_GPT_MODELS_REQUIRING_REGION = new Set([
-  'gpt-6-astra',
-  'gpt-6.1-sol',
-  ...GPT_6_2_MODELS,
-  'gpt-6.3-astra',
-]);
 const BEDROCK_GOVCLOUD_REGION = /^us-gov-(?:east|west)-1$/;
 
 type OpenAIBillingConfig = ProviderConfig & {
@@ -896,30 +890,24 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
+  const isGpt62 = GPT_6_2_MODELS.has(model);
   const ultrafast =
     tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
   if (
     (!route.standardTier && !ultrafast) ||
     route.unpricedCacheWrite ||
     !route.region ||
-    route.govCloud
+    route.govCloud ||
+    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
   ) {
     return null;
   }
-  if (route.runtime) {
-    if (route.profile !== 'us' && route.profile !== 'global') {
-      return null;
-    }
-    const sourceRegionPattern =
-      route.profile === 'us'
-        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
-        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
-    if (model.startsWith('gpt-6') && !sourceRegionPattern.test(route.region)) {
-      return null;
-    }
-  } else if (
-    route.region !== 'us-east-1' &&
-    !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
+  if (
+    route.runtime
+      ? !['us', 'global'].includes(route.profile ?? '')
+      : !isGpt62 &&
+        route.region !== 'us-east-1' &&
+        !(model === 'gpt-6-astra' && route.standardTier && route.region === 'us-west-2')
   ) {
     return null;
   }
@@ -927,7 +915,6 @@ function getBedrockGptRates(
   // CRIS uses global rates; Mantle and US profiles include the regional premium.
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
-  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html
   const rates = ultrafast
     ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
     : getBaseTextRates(model, inputTokens);
@@ -961,8 +948,7 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  // No Bedrock rates are published for Healthcare configurations.
-  if (HEALTHCARE_BASE_MODELS.has(billingModelName)) {
+  if (billingModelName === 'gpt-6.3-astra' || HEALTHCARE_BASE_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -987,16 +973,21 @@ function getBedrockTextRates(
     return geoRates;
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
-  const requiresRegion = BEDROCK_GPT_MODELS_REQUIRING_REGION.has(billingModelName);
   if (
     runtimeGptProfile &&
-    !requiresRegion &&
-    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:sol|luna)|6\.1-terra)$/.test(billingModelName)
+    !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
+      billingModelName,
+    )
   ) {
     // GPT-5.4 and GPT-5.5 publish Runtime profile IDs but only Mantle In-Region rates.
     return null;
   }
-  if (runtimeGptProfile || requiresRegion) {
+  if (
+    runtimeGptProfile ||
+    GPT_6_2_MODELS.has(billingModelName) ||
+    billingModelName === 'gpt-6-astra' ||
+    billingModelName === 'gpt-6.1-sol'
+  ) {
     return getBedrockGptRates(
       billingModelName,
       usage.totalInputTokens,
@@ -1099,7 +1090,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
   if (
     modelName.startsWith('openai.') &&
-    (BEDROCK_GPT_MODELS_REQUIRING_REGION.has(billingModelName) ||
+    (['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.3-astra'].includes(billingModelName) ||
+      GPT_6_2_MODELS.has(billingModelName) ||
       HEALTHCARE_BASE_MODELS.has(billingModelName))
   ) {
     return undefined;
