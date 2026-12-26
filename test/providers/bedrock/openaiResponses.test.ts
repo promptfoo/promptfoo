@@ -95,6 +95,15 @@ describe('Gemma 4 on Mantle', () => {
     },
   );
 
+  it('rejects inference profiles and the bare /v1 path on AWS before dispatch', async () => {
+    await expect(load('runtime:chat:us.google.gemma-4-e2b')).rejects.toThrow('Gemma 4 requires');
+    const client = await load('google.gemma-4-e2b', {
+      apiBaseUrl: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+    });
+    await expect(client.callApi('hello')).rejects.toThrow('requires the /openai/v1');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('uses the wire model, AWS endpoint and returned tier when estimating cost', async () => {
     const client = await load('google.gemma-4-31b', {
       apiBaseUrl: 'https://bedrock-mantle.eu-central-1.api.aws/openai/v1',
