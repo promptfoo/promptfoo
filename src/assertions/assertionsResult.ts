@@ -394,14 +394,39 @@ function retainedCopyEntryIndexes(
   // Entry indexes whose subtree holds an occurrence of the given
   // evaluation, nested occurrences counting under any entry and a
   // root entry counting only when it is not itself a flattened copy.
-  function occurrenceRoots(canonical: GradingResult): Set<number> {
-    const roots = new Set<number>();
+  // A genuine root settles the copy as redundant whatever the other
+  // copies decide, so the search stops as soon as one is found: the
+  // candidate roots gathered by then are incomplete, and the caller
+  // reads them only when no genuine root exists. Distinct leaves
+  // referenced both directly and beneath one shared deep branch
+  // otherwise each retraverse that branch's whole ancestor chain,
+  // which is quadratic in the leaf count. Nodes on a path that
+  // reached a genuine root are remembered, so a later search that
+  // meets one stops there instead of walking the chain again.
+  const genuineReachable = new Set<GradingResult>();
+  function occurrenceRoots(canonical: GradingResult): {
+    candidateRoots: Set<number>;
+    hasGenuineRoot: boolean;
+  } {
+    const candidateRoots = new Set<number>();
     const seen = new Set<GradingResult>();
+    const predecessor = new Map<GradingResult, GradingResult>();
     const queue: GradingResult[] = [];
+    const markGenuinePath = (node: GradingResult): void => {
+      let current: GradingResult | undefined = node;
+      while (current !== undefined && !genuineReachable.has(current)) {
+        genuineReachable.add(current);
+        current = predecessor.get(current);
+      }
+    };
     for (const occurrence of occurrenceNodes.get(canonical) ?? []) {
+      if (genuineReachable.has(occurrence)) {
+        return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+      }
       for (const index of rootIndexes.get(occurrence) ?? []) {
         if (!candidateSet.has(index) && !repeatIndexes.has(index)) {
-          roots.add(index);
+          genuineReachable.add(occurrence);
+          return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
         }
       }
       if (!seen.has(occurrence)) {
@@ -412,18 +437,29 @@ function retainedCopyEntryIndexes(
     while (queue.length > 0) {
       const node = queue.pop()!;
       for (const parent of parents.get(node) ?? []) {
+        if (genuineReachable.has(parent)) {
+          markGenuinePath(node);
+          return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+        }
         for (const index of rootIndexes.get(parent) ?? []) {
-          if (!repeatIndexes.has(index)) {
-            roots.add(index);
+          if (repeatIndexes.has(index)) {
+            continue;
           }
+          if (!candidateSet.has(index)) {
+            genuineReachable.add(parent);
+            markGenuinePath(node);
+            return { candidateRoots: new Set<number>(), hasGenuineRoot: true };
+          }
+          candidateRoots.add(index);
         }
         if (!seen.has(parent)) {
           seen.add(parent);
+          predecessor.set(parent, node);
           queue.push(parent);
         }
       }
     }
-    return roots;
+    return { candidateRoots, hasGenuineRoot: false };
   }
   // Occurrence roots are computed once per canonical identity: a
   // grader that reuses one child object throughout its component
@@ -443,11 +479,7 @@ function retainedCopyEntryIndexes(
   } {
     let cached = occurrenceRootsCache.get(canonical);
     if (!cached) {
-      const roots = occurrenceRoots(canonical);
-      cached = {
-        candidateRoots: new Set([...roots].filter((root) => candidateSet.has(root))),
-        hasGenuineRoot: [...roots].some((root) => !candidateSet.has(root)),
-      };
+      cached = occurrenceRoots(canonical);
       occurrenceRootsCache.set(canonical, cached);
     }
     return cached;
@@ -1201,11 +1233,18 @@ function nestedCopyEntryIndexes(
 // genuine support, but summaries skip that nested copy with its
 // whole subtree, so a root copy supported only there is the
 // surviving occurrence and counts. Recompute the root roles with
-// nested-skipped subtrees excluded, then the nested roles under
-// the revised root roles, until neither changes: excluding support
-// only drops root copies, and dropping a root copy only exposes
-// more nested lists, so each round settles at least one root copy
-// or stops.
+// nested-skipped and root-skipped subtrees excluded, then the
+// nested roles under the revised root roles, until neither
+// changes. Excluding a root-skipped subtree matters as much as a
+// nested one: an entry reached only through a skipped root copy
+// is skipped with it, and counting that path as genuine support
+// revives the root set the previous round replaced, so the two
+// sets alternate forever. The revision is not monotone in
+// general, so a repeated root set ends the loop instead of
+// cycling: only copies skipped in every state of the cycle stay
+// skipped, and the rest count, the same conservative reading an
+// undecided cycle gets in resolveCopyDecisions. Root sets are
+// finite, so the loop always terminates.
 function resolveCopyRoles(
   scoringComponents: GradingResult[],
   isRootCopyEntry: (entry: GradingResult) => boolean,
@@ -1223,6 +1262,7 @@ function resolveCopyRoles(
     changedListOwners,
     resolveIdentity,
   );
+  const seenRootStates: number[][] = [copyEntryIndexes];
   for (;;) {
     const nestedSkippedPaths = new Set<string>();
     for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
@@ -1230,18 +1270,24 @@ function resolveCopyRoles(
         nestedSkippedPaths.add(`${path}.${index}`);
       }
     }
-    if (copyEntryIndexes.length === 0 || nestedSkippedPaths.size === 0) {
+    if (nestedSkippedPaths.size === 0) {
       break;
     }
-    // Entries occurring only inside nested-skipped subtrees hold no
-    // supporting occurrence for a root copy. An entry also reached
-    // outside those subtrees still supports through that path.
+    // Entries occurring only inside skipped subtrees, nested or
+    // root, hold no supporting occurrence for a root copy. An entry
+    // also reached outside those subtrees still supports through
+    // that path.
+    const rootSkipped = new Set(copyEntryIndexes);
     const genuineEntries = new Set<GradingResult>();
     const excludedEntries = new Set<GradingResult>();
     const visited = new Map<GradingResult, boolean>();
     const stack: { node: GradingResult; path: string; excluded: boolean }[] = [];
     for (let index = scoringComponents.length - 1; index >= 0; index--) {
-      stack.push({ node: scoringComponents[index], path: `${index}`, excluded: false });
+      stack.push({
+        node: scoringComponents[index],
+        path: `${index}`,
+        excluded: rootSkipped.has(index),
+      });
     }
     while (stack.length > 0) {
       const { node, path, excluded } = stack.pop()!;
@@ -1285,6 +1331,32 @@ function resolveCopyRoles(
     ) {
       break;
     }
+    // Root sets compare position by position: retainedCopyEntryIndexes
+    // returns candidate indexes in ascending order, so equal sets
+    // always arrive in the same order.
+    const cycleStart = seenRootStates.findIndex(
+      (state) =>
+        state.length === revised.length &&
+        state.every((index, position) => index === revised[position]),
+    );
+    if (cycleStart >= 0) {
+      // The revision returned to a root set already visited, so
+      // further rounds would cycle through the same states. Keep
+      // only the copies every state of the cycle skips and record
+      // the nested roles under that settled root set.
+      const cycleStates = seenRootStates.slice(cycleStart);
+      copyEntryIndexes = cycleStates[0].filter((index) =>
+        cycleStates.every((state) => state.includes(index)),
+      );
+      nestedCopyEntries = nestedCopyEntryIndexes(
+        scoringComponents,
+        copyEntryIndexes,
+        changedListOwners,
+        resolveIdentity,
+      );
+      break;
+    }
+    seenRootStates.push(revised);
     copyEntryIndexes = revised;
     nestedCopyEntries = nestedCopyEntryIndexes(
       scoringComponents,

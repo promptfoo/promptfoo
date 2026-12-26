@@ -3445,6 +3445,120 @@ describe('calculateGraderCalibration', () => {
     }
   });
 
+  it('terminates when joint root and nested copy roles would oscillate', async () => {
+    // A scorer rewires four received leaves into an acyclic shared
+    // tree: it returns [aCopy, c, bCopy, dCopy] and assigns child
+    // lists c: [a], bCopy: [cCopy], cCopy: [d], and dCopy: [bCopy].
+    // Counting support reached through a skipped root copy as
+    // genuine made the joint resolver alternate between root copy
+    // indexes [0] and [0, 2] forever, hanging evaluation. The
+    // settled reading skips aCopy (a survives beneath c) and bCopy
+    // (b survives as the repeat beneath dCopy), and skips the
+    // cCopy beneath that repeat (c survives at the root), so each
+    // of the four evaluations counts once, before and after a JSON
+    // round trip.
+    function classifierResult(label: string): GradingResult {
+      return {
+        pass: true,
+        score: 1,
+        reason: label,
+        assertion: { type: 'classifier', value: label },
+        metadata: { classification: { [label]: 1 } },
+      };
+    }
+    const leaves = ['a', 'b', 'c', 'd'].map(classifierResult);
+    const parent = new AssertionsResult({});
+    leaves.forEach((leaf, index) => {
+      parent.addResult({
+        index,
+        result: { pass: true, score: 1, reason: `group ${index}`, componentResults: [leaf] },
+      });
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const components = context!.componentResults!;
+      const aCopy = components[1];
+      const bCopy = components[3];
+      const cCopy = components[5];
+      const dCopy = components[7];
+      const [a, , c, d] = leaves;
+      c.componentResults = [a];
+      bCopy.componentResults = [cCopy];
+      cCopy.componentResults = [d];
+      dCopy.componentResults = [bCopy];
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [aCopy, c, bCopy, dCopy],
+      };
+    });
+    expect(parentResult.pass).toBe(true);
+    expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([0, 2]);
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(4);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(1);
+    }
+  });
+
+  it('stops ancestor searches after finding a genuine root', async () => {
+    // Distinct leaves referenced both directly and beneath one
+    // shared deep branch: every flattened leaf copy is redundant
+    // through its direct genuine reference, so the ancestor search
+    // must not retraverse the branch's whole chain per leaf. That
+    // retraversal was quadratic (seconds at this scale); stopping
+    // at the genuine root keeps aggregation near-linear, well
+    // inside the generous bound below.
+    const leafCount = 20000;
+    const wrapperCount = 2000;
+    const leaves: GradingResult[] = [];
+    const parent = new AssertionsResult({});
+    for (let index = 0; index < leafCount; index++) {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: `leaf ${index}`,
+        assertion: { type: 'classifier', value: `label ${index}` },
+        metadata: { classification: { [`label ${index}`]: 1 } },
+      };
+      leaves.push(leaf);
+      parent.addResult({
+        index,
+        result: { pass: true, score: 1, reason: `group ${index}`, componentResults: [leaf] },
+      });
+    }
+    const started = Date.now();
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const components = context!.componentResults!;
+      let branch: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'branch base',
+        componentResults: leaves,
+      };
+      for (let index = 0; index < wrapperCount; index++) {
+        branch = {
+          pass: true,
+          score: 1,
+          reason: `wrapper ${index}`,
+          componentResults: [branch],
+        };
+      }
+      const copies = components.filter((_component, index) => index % 2 === 1);
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [...leaves, branch, ...copies],
+      };
+    });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(parentResult.pass).toBe(true);
+    expect(parentResult.metadata?.componentResultsCopyEntries).toHaveLength(leafCount);
+  }, 30000);
+
   it('counts repeated copies across component list boundaries', async () => {
     // A scorer returns two fresh wrappers, one holding the original
     // group plus its flattened classifier child and another holding
