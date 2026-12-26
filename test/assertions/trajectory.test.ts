@@ -118,6 +118,74 @@ describe('trajectory:tool-sequence', () => {
     },
   );
 
+  it.each(['exact', 'in_order'])(
+    'binds arguments to each repeated call in %s mode',
+    async (mode) => {
+      const draft = { name: 'save_order', args: { status: 'draft' } };
+      const final = { pattern: 'save_*', arguments: { status: 'final' } };
+      const calls = createTrace([
+        toolSpan('save_order', '{"status":"draft","id":42}'),
+        toolSpan('save_order', '{"status":"final","id":42}'),
+      ]);
+      const correct = { mode, steps: [draft, final] };
+      const reversed = { mode, steps: [final, draft] };
+
+      expect(await runTraceAssertion({ type, value: correct }, calls)).toMatchObject({
+        pass: true,
+      });
+      const result = await runTraceAssertion({ type, value: reversed }, calls);
+      expect(result).toMatchObject({ pass: false, score: 0 });
+      expect(result.reason).toContain('arguments');
+      expect(result.reason).not.toContain('draft');
+      if (mode === 'exact') {
+        expect(result.reason).toContain('mismatch at step 1');
+      }
+      expect(await runTraceAssertion({ type: inverse, value: reversed }, calls)).toMatchObject({
+        pass: true,
+      });
+    },
+  );
+
+  it('skips calls with missing or different arguments when scanning in order', async () => {
+    const calls = createTrace([
+      toolSpan('lookup'),
+      toolSpan('lookup', '{"id":1}'),
+      toolSpan('lookup', '{"id":2}'),
+      toolSpan('reply'),
+    ]);
+    const steps = [{ name: 'lookup', arguments: { id: 2 } }, 'reply'];
+    expect(await runTraceAssertion({ type, value: steps }, calls)).toMatchObject({ pass: true });
+    const earlyReply = createTrace([
+      toolSpan('lookup'),
+      toolSpan('lookup', '{"id":1}'),
+      toolSpan('reply'),
+      toolSpan('lookup', '{"id":2}'),
+    ]);
+    expect(await runTraceAssertion({ type, value: steps }, earlyReply)).toMatchObject({
+      pass: false,
+    });
+  });
+
+  it('uses the selected name or pattern when the other field is null', async () => {
+    const value = [
+      { name: 'search_orders', pattern: null },
+      { name: null, pattern: 'compose_*' },
+    ];
+    expect(await runTraceAssertion({ type, value }, trace)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('keeps per-call argument strictness independent of sequence order', async () => {
+    const calls = createTrace([
+      toolSpan('lookup', '{"id":1,"page":1,"request_id":"abc"}'),
+      toolSpan('reply'),
+    ]);
+    const lookup = { name: 'lookup', args: { id: 1 }, mode: 'exact' };
+    const strict = [lookup, 'reply'];
+    const tolerant = [{ ...lookup, defaults: { page: 1 }, ignore: 'request_id' }, 'reply'];
+    expect(await runTraceAssertion({ type, value: strict }, calls)).toMatchObject({ pass: false });
+    expect(await runTraceAssertion({ type, value: tolerant }, calls)).toMatchObject({ pass: true });
+  });
+
   it('grades the exact invocation sequence without the tools advertised by the chat span (#9523)', async () => {
     const definitions = JSON.stringify([
       { type: 'function', name: 'orders', description: 'List orders' },
@@ -158,6 +226,10 @@ describe('trajectory:tool-sequence', () => {
   it.each([
     ['search_orders', 'array or object'],
     [{ steps: [] }, 'at least one expected step'],
+    [{ steps: 'search_orders' }, 'at least one expected step'],
+    [{ steps: [null] }, 'step 1 must be a string or object'],
+    [[{ name: 1, args: {} }], 'step 1 needs a string name or pattern'],
+    [[{ name: 'search_orders', args: {}, mode: 'bad' }], 'mode must be'],
     [[{ type: 'tool' }, 'compose_reply'], 'step 1 must include a name or pattern'],
   ])('rejects invalid sequence %j', async (value, message) => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);

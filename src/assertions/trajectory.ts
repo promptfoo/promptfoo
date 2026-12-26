@@ -9,6 +9,7 @@ import {
   matchesTrajectoryStep,
   normalizeTrajectoryMatcher,
   summarizeTrajectoryForJudge,
+  type TrajectoryStep,
   type TrajectoryStepMatcher,
 } from './trajectoryUtils';
 
@@ -20,8 +21,8 @@ interface TrajectoryCountValue extends TrajectoryStepMatcher {
 }
 
 interface TrajectorySequenceValue {
-  mode?: 'exact' | 'in_order';
-  steps: Array<string | TrajectoryStepMatcher>;
+  mode: 'exact' | 'in_order';
+  steps: unknown[];
 }
 
 interface TrajectoryGoalSuccessValue {
@@ -30,13 +31,7 @@ interface TrajectoryGoalSuccessValue {
 
 type ToolArgsDefaults = Record<string, unknown>;
 
-interface TrajectoryToolArgsMatchValue extends TrajectoryStepMatcher {
-  args?: unknown;
-  arguments?: unknown;
-  mode?: 'exact' | 'partial';
-  defaults?: ToolArgsDefaults;
-  ignore?: string | string[];
-}
+type ToolArgsMatchMode = 'exact' | 'partial';
 
 function getTraceOrThrow(params: AssertionParams) {
   const trace = params.assertionValueContext.trace;
@@ -222,15 +217,14 @@ function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
   if (Array.isArray(value)) {
     return {
       mode: 'in_order',
-      steps: value as Array<string | TrajectoryStepMatcher>,
+      steps: value,
     };
   }
 
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const sequenceValue = value as Partial<TrajectorySequenceValue>;
+  if (isRecord(value)) {
     return {
-      mode: sequenceValue.mode || 'in_order',
-      steps: sequenceValue.steps || [],
+      mode: value.mode === 'exact' ? 'exact' : 'in_order',
+      steps: Array.isArray(value.steps) ? value.steps : [],
     };
   }
 
@@ -339,7 +333,7 @@ function stripIgnoredArgs(value: unknown, ignore: string[]): StrippedToolArgs {
 function matchesToolArgs(
   actual: unknown,
   expected: unknown,
-  mode: NonNullable<TrajectoryToolArgsMatchValue['mode']>,
+  mode: ToolArgsMatchMode,
   defaults: ToolArgsDefaults | undefined,
   ignore: string[],
 ): boolean {
@@ -356,9 +350,7 @@ function matchesToolArgs(
   return matchesExpectedArgsPartial(cleanedActual, cleanedExpected);
 }
 
-function resolveToolArgsMatchMode(
-  mode: TrajectoryToolArgsMatchValue['mode'],
-): NonNullable<TrajectoryToolArgsMatchValue['mode']> {
+function resolveToolArgsMatchMode(mode: unknown): ToolArgsMatchMode {
   if (mode === undefined) {
     return 'partial';
   }
@@ -401,18 +393,8 @@ function resolveToolArgsMatchIgnore(ignore: unknown): string[] {
   return entries as string[];
 }
 
-function resolveToolArgsMatchValue(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('trajectory:tool-args-match assertion must have an object value');
-  }
-
-  const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool');
-  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-args-match');
-
-  const expectedArgs = Object.prototype.hasOwnProperty.call(value, 'args')
-    ? (value as TrajectoryToolArgsMatchValue).args
-    : (value as TrajectoryToolArgsMatchValue).arguments;
-
+function resolveArgumentChecks(value: Record<string, unknown>) {
+  const expectedArgs = Object.hasOwn(value, 'args') ? value.args : value.arguments;
   if (expectedArgs === undefined) {
     throw new Error(
       'trajectory:tool-args-match assertion must include an args or arguments property',
@@ -420,23 +402,60 @@ function resolveToolArgsMatchValue(value: unknown) {
   }
 
   return {
-    matcher,
     expectedArgs,
-    mode: resolveToolArgsMatchMode((value as TrajectoryToolArgsMatchValue).mode),
-    defaults: resolveToolArgsMatchDefaults((value as TrajectoryToolArgsMatchValue).defaults),
-    ignore: resolveToolArgsMatchIgnore((value as TrajectoryToolArgsMatchValue).ignore),
+    mode: resolveToolArgsMatchMode(value.mode),
+    defaults: resolveToolArgsMatchDefaults(value.defaults),
+    ignore: resolveToolArgsMatchIgnore(value.ignore),
   } as const;
+}
+
+function resolveToolArgsMatchValue(value: unknown) {
+  if (!isRecord(value)) {
+    throw new Error('trajectory:tool-args-match assertion must have an object value');
+  }
+  const matcher = normalizeTrajectoryMatcher(value, 'tool');
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-args-match');
+  return { matcher, ...resolveArgumentChecks(value) };
+}
+
+function resolveSequenceStep(step: unknown, index: number) {
+  if (typeof step !== 'string' && !isRecord(step)) {
+    throw new Error(
+      `trajectory:tool-sequence assertion step ${index + 1} must be a string or object`,
+    );
+  }
+  const matcher = normalizeTrajectoryMatcher(step, 'tool');
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
+  const name = matcher.pattern || matcher.name;
+  if (typeof name !== 'string') {
+    throw new Error(
+      `trajectory:tool-sequence assertion step ${index + 1} needs a string name or pattern`,
+    );
+  }
+  const args =
+    typeof step !== 'string' && (Object.hasOwn(step, 'args') || Object.hasOwn(step, 'arguments'))
+      ? resolveArgumentChecks(step)
+      : undefined;
+  return {
+    label: args ? `${name} with matching arguments` : name,
+    matches(actual: TrajectoryStep) {
+      if (!matchesTrajectoryStep(actual, matcher)) {
+        return false;
+      }
+      return (
+        !args ||
+        (actual.args !== undefined &&
+          matchesToolArgs(actual.args, args.expectedArgs, args.mode, args.defaults, args.ignore))
+      );
+    },
+  };
 }
 
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
   const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
-  const expectedMatchers = value.steps.map((step, index) => {
-    const matcher = normalizeTrajectoryMatcher(step, 'tool');
-    requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
-    return matcher;
-  });
+  const expectedMatchers = value.steps.map(resolveSequenceStep);
 
   if (expectedMatchers.length === 0) {
     throw new Error('trajectory:tool-sequence assertion requires at least one expected step');
@@ -447,16 +466,20 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
   let reason = '';
 
   if (value.mode === 'exact') {
-    basePass =
-      toolSteps.length === expectedMatchers.length &&
-      expectedMatchers.every((matcher, index) => matchesTrajectoryStep(toolSteps[index], matcher));
+    const mismatch = expectedMatchers.findIndex(
+      (matcher, index) => index >= toolSteps.length || !matcher.matches(toolSteps[index]),
+    );
+    basePass = mismatch === -1 && toolSteps.length === expectedMatchers.length;
 
     if (basePass) {
       reason = `Observed exact tool sequence: ${formatStepList(actualTools)}`;
     } else {
       reason = `Expected exact tool sequence of ${expectedMatchers
-        .map((matcher) => matcher.pattern || matcher.name || '*')
+        .map((matcher) => matcher.label)
         .join(', ')}, but actual tools were ${formatStepList(actualTools)}`;
+      if (mismatch !== -1) {
+        reason += `. First mismatch at step ${mismatch + 1}`;
+      }
     }
   } else {
     let expectedIndex = 0;
@@ -467,7 +490,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
         break;
       }
 
-      if (matchesTrajectoryStep(step, expectedMatchers[expectedIndex])) {
+      if (expectedMatchers[expectedIndex].matches(step)) {
         matchedSteps.push(formatTrajectoryStep(step));
         expectedIndex += 1;
       }
@@ -478,8 +501,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
     if (basePass) {
       reason = `Observed tool sequence in order: ${matchedSteps.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
     } else {
-      const nextExpected =
-        expectedMatchers[expectedIndex]?.pattern || expectedMatchers[expectedIndex]?.name || '*';
+      const nextExpected = expectedMatchers[expectedIndex].label;
       reason = `Expected tool "${nextExpected}" was not observed in order. Actual tools: ${formatStepList(actualTools)}`;
     }
   }
