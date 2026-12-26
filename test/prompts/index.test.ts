@@ -63,6 +63,30 @@ describe('prompt files', () => {
     writeFileSync(path.join(directory, file), content);
   const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
 
+  it('reads literal prompt paths even when the filename or directory looks like a glob', async () => {
+    const literal = 'draft-{1..100}';
+    for (const name of [literal, 'draft-1']) {
+      write(name + '.md', name);
+      mkdirSync(path.join(directory, name));
+      write(name + '/prompt.md', name);
+    }
+
+    const base = path.join(directory, literal);
+    expect(await readPrompts('file://prompt.md', base)).toMatchObject([{ raw: literal }]);
+    expect(await load(`file://${literal}.md`)).toMatchObject([{ raw: literal }]);
+    const matches = await load('file://draft-*.md');
+    expect(matches.map((p) => p.raw).sort()).toEqual(['draft-1', literal]);
+  });
+
+  it('treats unmatched brackets in separate glob alternatives as literals', async () => {
+    write('invoice[2026].txt', 'Invoice');
+    write('quarter [Q1].txt', 'Quarter');
+    write('invoices.txt', 'Other');
+
+    const matches = await load('file://{invoice[*,quarter*]}.txt');
+    expect(matches.map((prompt) => prompt.raw).sort()).toEqual(['Invoice', 'Quarter']);
+  });
+
   it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
     write('one.md', 'First');
     write('two.md', 'Second');

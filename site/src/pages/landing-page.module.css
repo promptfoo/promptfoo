@@ -75,17 +75,21 @@ section {
   z-index: 1;
 }
 
-.buttonPrimary {
-  background: linear-gradient(135deg, #cb3434 0%, #e53a3a 100%) !important;
-  border: none !important;
-  color: #fff !important;
-  box-shadow: 0 4px 12px rgba(229, 58, 58, 0.3);
+.buttonPrimary,
+.buttonSecondary {
   transition: all 0.3s ease;
   font-weight: 600;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   gap: 0.5rem;
+}
+
+.buttonPrimary {
+  background: linear-gradient(135deg, #cb3434 0%, #e53a3a 100%) !important;
+  border: none !important;
+  color: #fff !important;
+  box-shadow: 0 4px 12px rgba(229, 58, 58, 0.3);
 }
 
 .buttonPrimary:hover {
@@ -98,12 +102,6 @@ section {
   background-color: #ffffff !important;
   border: 2px solid #e53a3a !important;
   color: #e53a3a !important;
-  transition: all 0.3s ease;
-  font-weight: 600;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 0.5rem;
 }
 
 .buttonSecondary:hover {
@@ -298,7 +296,8 @@ section {
   border-color: rgba(229, 58, 58, 0.2);
 }
 
-[data-theme='dark'] .featureItem h3 {
+[data-theme='dark'] .featureItem h3,
+[data-theme='dark'] .sectionTitle {
   color: #f5f5f5;
 }
 
@@ -326,10 +325,6 @@ section {
   margin-bottom: 1rem;
   font-weight: 800;
   color: #333;
-}
-
-[data-theme='dark'] .sectionTitle {
-  color: #f5f5f5;
 }
 
 .benefitsList {
@@ -424,9 +419,9 @@ section {
   margin: 2rem 0;
 }
 
-.securityFlowStep {
+.securityFlowStep,
+.assessmentStep {
   flex: 1;
-  min-width: 250px;
   padding: 1.5rem;
   text-align: center;
   background-color: #fff;
@@ -434,6 +429,10 @@ section {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   display: flex;
   flex-direction: column;
+}
+
+.securityFlowStep {
+  min-width: 250px;
 }
 
 .securityFlowStep h3 {
@@ -483,16 +482,8 @@ section {
 }
 
 .assessmentStep {
-  flex: 1;
   min-width: 300px;
-  padding: 1.5rem;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
   justify-content: space-between;
-  background-color: #fff;
-  border-radius: 12px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   height: 100%;
   min-height: 550px;
 }
@@ -765,10 +756,7 @@ section {
     font-size: 1.25rem;
   }
 
-  .actionOrientedSection {
-    padding: 0;
-  }
-
+  .actionOrientedSection,
   .dashboardSection {
     padding: 0;
   }
@@ -789,10 +777,7 @@ section {
     padding: 2rem 0;
   }
 
-  .features {
-    flex-direction: column;
-  }
-
+  .features,
   .securityFlowContainer {
     flex-direction: column;
   }
@@ -801,31 +786,6 @@ section {
     transform: rotate(90deg);
     padding: 0.5rem 0;
   }
-}
-
-.stepNumber {
-  position: absolute;
-  top: -20px;
-  left: calc(50% - 20px);
-  background: var(--ifm-color-primary);
-  color: white;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: bold;
-  font-size: 1.25rem;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
-  z-index: 2;
-}
-
-/* Dark mode enhancements */
-
-[data-theme='dark'] .stepNumber {
-  background: var(--ifm-color-primary);
-  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
 }
 
 .processCarousel {
@@ -900,6 +860,13 @@ section {
   font-size: 1.25rem;
   box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
   z-index: 10;
+}
+
+/* Dark mode enhancements */
+
+[data-theme='dark'] .stepNumber {
+  background: var(--ifm-color-primary);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
 }
 
 .slideContent {
@@ -1045,7 +1012,8 @@ section {
   margin: 0 auto;
 }
 
-.heroButtons {
+.heroButtons,
+.finalCTAButtons {
   display: flex;
   gap: 1rem;
   justify-content: center;
@@ -1109,7 +1077,8 @@ section {
   color: #333;
 }
 
-[data-theme='dark'] .solutionTitle {
+[data-theme='dark'] .solutionTitle,
+[data-theme='dark'] .finalCTATitle {
   color: #f5f5f5;
 }
 
@@ -1131,7 +1100,9 @@ section {
   line-height: 1.6;
 }
 
-[data-theme='dark'] .solutionCard p {
+[data-theme='dark'] .solutionCard p,
+[data-theme='dark'] .finalCTASubtitle,
+[data-theme='dark'] .finalCTATrust {
   color: #e0e0e0;
 }
 
@@ -1153,10 +1124,6 @@ section {
   color: #333;
 }
 
-[data-theme='dark'] .finalCTATitle {
-  color: #f5f5f5;
-}
-
 .finalCTASubtitle {
   font-size: 1.25rem;
   line-height: 1.6;
@@ -1166,15 +1133,7 @@ section {
   margin: 0 auto 2.5rem;
 }
 
-[data-theme='dark'] .finalCTASubtitle {
-  color: #e0e0e0;
-}
-
 .finalCTAButtons {
-  display: flex;
-  gap: 1rem;
-  justify-content: center;
-  flex-wrap: wrap;
   margin-bottom: 2rem;
 }
 
@@ -1182,10 +1141,6 @@ section {
   font-size: 1rem;
   color: var(--pf-dark-base);
   opacity: 0.75;
-}
-
-[data-theme='dark'] .finalCTATrust {
-  color: #e0e0e0;
 }
 
 /* Mobile Responsive Styles for New Patterns */
