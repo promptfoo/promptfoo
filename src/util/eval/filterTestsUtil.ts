@@ -19,12 +19,14 @@ import type { EvaluateResult, TestCase, TestSuite, UnifiedConfig } from '../../t
 
 type Tests = NonNullable<TestSuite['tests']>;
 type Candidate = { test: TestCase; merged: TestCase; inputs?: TestCase['vars'][] };
+type RenderInputs = () => Promise<NonNullable<Candidate['inputs']>>;
 type ReportSuite = TestSuite & {
+  eligible?: Set<TestCase>;
   prepareReportTest?: (
     test: TestCase,
     merged: TestCase,
     legacy: boolean,
-  ) => Promise<Candidate['inputs']>;
+  ) => Candidate['inputs'] | RenderInputs;
   prepared?: WeakMap<TestCase, TestCase['vars']>;
 };
 
@@ -136,8 +138,8 @@ async function matchResults(
   // defaults outranks a legacy match, then prefer the row with saved session state.
   const legacyReport =
     !config && filteredResults.every((result) => !result.testCase?.options?.transformVars);
-  const candidates: Candidate[] = [];
-  for (const test of tests) {
+  const deferred = new Map<Candidate, RenderInputs>();
+  const candidates: Candidate[] = tests.flatMap((test) => {
     const scenario = data?.[test.metadata?.__promptfoo?.scenarioIndex];
     const merged =
       defaultTest || scenario
@@ -147,9 +149,19 @@ async function matchResults(
             vars: { ...defaultTest?.vars, ...scenario?.vars, ...test.vars },
           }
         : test;
-    const inputs = await suite.prepareReportTest?.(test, merged, legacyReport);
-    candidates.push({ test, merged, inputs });
-  }
+    const inputs = suite.prepareReportTest?.(test, merged, legacyReport);
+    if (typeof inputs === 'function') {
+      deferred.set({ test, merged }, inputs);
+      return [];
+    }
+    return [{ test, merged, inputs }];
+  });
+  // A saved testCase may disambiguate an excluded failure from an eligible
+  // duplicate. Vars-only reports have no such identity.
+  const literals =
+    suite.eligible && legacyReport
+      ? candidates.filter(({ test }) => suite.eligible?.has(test))
+      : candidates;
   const matched = new Map<TestCase, { vars: TestCase['vars']; rank: number }>();
   const combinations = new Map<TestCase, Map<string, TestCase['vars']>>();
   const unmatched: EvaluateResult[] = [];
@@ -160,7 +172,7 @@ async function matchResults(
   );
   // Older exports may lack the original config. In that case a unique
   // name and transform can still identify the definition without running it.
-  function matchSource(saved: EvaluateResult) {
+  function matchSource(saved: EvaluateResult, definitions: Candidate[]) {
     const previous = saved.testCase;
     const transform = previous?.options?.transformVars;
     const internal = previous?.metadata?.__promptfoo;
@@ -177,7 +189,7 @@ async function matchResults(
     const result = id ? { ...saved, provider: { id } } : saved;
     let matches: typeof candidates = [];
     if (previous && (transform || hasHooks)) {
-      matches = candidates.filter(
+      matches = definitions.filter(
         ({ test, merged }) =>
           (scenario !== undefined ||
             (test.options?.transformVars || defaultTest?.options?.transformVars) === transform) &&
@@ -199,7 +211,7 @@ async function matchResults(
     }
     const ambiguous = !original && matches.length > 1;
     const fromSource = matches.length > 0;
-    const byVars = ambiguous ? matches : candidates;
+    const byVars = ambiguous ? matches : definitions;
     if (ambiguous || !fromSource) {
       matches = matchVars(result, byVars);
     }
@@ -224,6 +236,19 @@ async function matchResults(
     return matching(result);
   }
 
+  // Old exports may contain only rendered inputs. Run each eligible scenario
+  // transform at most once, and only if no literal input explains the row.
+  async function matchRendered(result: EvaluateResult) {
+    const possible = [];
+    for (const [candidate, render] of deferred) {
+      if (matchesProviderAndScenario(result, candidate.merged)) {
+        candidate.inputs ??= await render();
+        possible.push(candidate);
+      }
+    }
+    return matchVars(result, possible);
+  }
+
   function selectExpansion(
     { test, merged }: Candidate,
     result: EvaluateResult,
@@ -242,11 +267,13 @@ async function matchResults(
   }
 
   for (const saved of filteredResults) {
-    const source = matchSource(saved);
+    const source = matchSource(saved, saved.testCase ? candidates : literals);
     if (!source) {
       continue;
     }
-    const { result, matches, legacy, fromSource } = source;
+    const { result, legacy, fromSource } = source;
+    const matches =
+      source.matches.length || !deferred.size ? source.matches : await matchRendered(result);
     if (!matches.length) {
       if (fromSource) {
         throw new InvalidResultsFileError(

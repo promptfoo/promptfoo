@@ -1109,8 +1109,8 @@ async function selectScenarioTests(
   const { metadata, pattern, ...report } = filters;
   const eligible = new Set(await filterTests({ ...suite, tests: rows }, { metadata, pattern }));
   // Match rendered inputs without replacing the authored definition used for
-  // persistence and retries. Only legacy scenario reports need an eager transform.
-  async function prepareReportTest(test: TestCase, merged: TestCase, legacy: boolean) {
+  // persistence and retries. Match legacy rendered rows as a last resort.
+  function prepareReportTest(test: TestCase, merged: TestCase, legacy: boolean) {
     const data = scope[test.metadata?.__promptfoo?.scenarioIndex]?.data;
     const options = { ...suite.defaultTest.options, ...data?.options, ...test.options };
     if (
@@ -1121,16 +1121,22 @@ async function selectScenarioTests(
       return;
     }
     merged.options = options;
-    if (prepared.has(test)) {
-      merged.vars = prepared.get(test);
-    } else if (options.transformVars) {
-      merged.vars = clone(merged.vars);
-      await applyInputTransform(merged, options.transformVars);
-      prepared.set(test, merged.vars);
+    const transform = options.transformVars;
+    if (!transform) {
+      return getTestVarCombinations(merged, 'match');
     }
-    return getTestVarCombinations(merged, 'match');
+    return async () => {
+      if (prepared.has(test)) {
+        merged.vars = prepared.get(test);
+      } else {
+        merged.vars = clone(merged.vars);
+        await applyInputTransform(merged, transform);
+        prepared.set(test, merged.vars);
+      }
+      return getTestVarCombinations(merged, 'match');
+    };
   }
-  const source = { ...suite, tests: rows, prepareReportTest, prepared };
+  const source = { ...suite, tests: rows, eligible, prepareReportTest, prepared };
   const selected = selection
     ? restoreTestSelection(rows, [
         ...(selection.tests ?? []),

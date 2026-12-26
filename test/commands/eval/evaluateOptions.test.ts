@@ -414,6 +414,22 @@ it.each(['config', 'caller'])(
   },
 );
 
+it('matches legacy literal inputs before running unrelated scenario transforms', async () => {
+  const broken = {
+    vars: { name: 'Ada' },
+    options: { transformVars: '({ name: vars.missing.toUpperCase() })' },
+  };
+  const literal = { vars: { name: 'Ada' } };
+  const filterFailing = file(
+    'legacy.json',
+    JSON.stringify({ results: { results: [{ success: false, vars: { name: 'Ada' } }] } }),
+  );
+  const scenarios = [{ config: [{}], tests: [broken, literal] }];
+  expect(await outputs(await run({ scenarios }, { filterFailing }))).toEqual(['Hello Ada']);
+  scenarios[0].tests = [broken];
+  await expect(run({ scenarios }, { filterFailing })).rejects.toThrow(/toUpperCase/);
+});
+
 it('uses the selected config and CLI variables when matching transformed scenarios', async () => {
   const test = {
     description: 'keep',
@@ -423,7 +439,8 @@ it('uses the selected config and CLI variables when matching transformed scenari
     description: 'skip',
     options: { transformVars: '({ name: vars.missing.toUpperCase() })' },
   };
-  const scenarios = [{ config: [{}], tests: [excluded, test] }];
+  const excludedLiteral = { description: 'skip', vars: { name: 'ADA' } };
+  const scenarios = [{ config: [{}], tests: [excluded, excludedLiteral, test] }];
   const flags = {
     var: { name: 'Ada' },
     filterPattern: 'keep',
