@@ -1,6 +1,8 @@
+import { InputsSchema, normalizeInputDefinition } from '../../types/shared';
 import { MULTI_INPUT_VAR } from '../constants/plugins';
+import { isRecord } from '../remoteGenerationContext';
+import { appendMetricSuffix } from './assertions';
 
-import type { Inputs } from '../types';
 import type { Strategy } from './types';
 
 type StrategyTestCases = Awaited<ReturnType<Strategy['action']>>;
@@ -14,33 +16,33 @@ interface EncodingOptions {
 // Targets render the input variables read back from this JSON, so its keys must survive.
 function encodeMultiInputPrompt(
   prompt: string,
-  inputs: Inputs,
+  inputs: unknown,
   transform: (text: string) => string,
 ): { prompt: string; encodedFields: Record<string, string> } | undefined {
-  let envelope: unknown;
+  const definitions = InputsSchema.safeParse(inputs);
+  if (!definitions.success) {
+    return undefined;
+  }
+  let fields: unknown;
   try {
-    envelope = JSON.parse(prompt);
+    fields = JSON.parse(prompt);
   } catch {
     return undefined;
   }
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+  if (!isRecord(fields)) {
     return undefined;
   }
-  const fields = envelope as Record<string, unknown>;
   const encodedFields: Record<string, string> = {};
-  for (const [key, input] of Object.entries(inputs)) {
+  for (const [key, input] of Object.entries(definitions.data)) {
+    const { type, config } = normalizeInputDefinition(input);
+    if (type !== 'text' || config?.benign || !Object.hasOwn(fields, key)) {
+      continue;
+    }
     const value = fields[key];
-    const attackableText =
-      typeof input === 'string' || ((input.type ?? 'text') === 'text' && !input.config?.benign);
-    // The target receives structured values as JSON, so encode that text.
-    const text =
-      typeof value === 'string'
-        ? value
-        : value !== null && typeof value === 'object'
-          ? JSON.stringify(value)
-          : undefined;
-    if (attackableText && text !== undefined) {
-      encodedFields[key] = transform(text);
+    if (typeof value === 'string') {
+      encodedFields[key] = transform(value);
+    } else if (value !== null && typeof value === 'object') {
+      encodedFields[key] = transform(JSON.stringify(value));
     }
   }
   if (Object.keys(encodedFields).length === 0) {
@@ -55,34 +57,35 @@ export function mapEncodingTestCases(
   { transform, metricSuffix, metadata }: EncodingOptions,
 ): StrategyTestCases {
   return testCases.flatMap((testCase) => {
-    const originalText = String(testCase.vars![injectVar]);
-    const inputs = testCase.metadata?.pluginConfig?.inputs as Inputs | undefined;
-    const multiInput =
-      injectVar === MULTI_INPUT_VAR && inputs
-        ? encodeMultiInputPrompt(originalText, inputs, transform)
-        : null;
-    // An unencoded copy would be reported as an encoded attack, so leave it out.
-    if (multiInput === undefined) {
-      return [];
+    const originalText = String(testCase.vars?.[injectVar]);
+    const inputs: unknown = testCase.metadata?.pluginConfig?.inputs;
+    let prompt: string;
+    let inputVars: unknown = testCase.metadata?.inputVars;
+    if (injectVar === MULTI_INPUT_VAR && inputs != null) {
+      const encoded = encodeMultiInputPrompt(originalText, inputs, transform);
+      if (!encoded) {
+        return [];
+      }
+      prompt = encoded.prompt;
+      // Edit & Replay sends these values, so they must match the target's input.
+      if (isRecord(inputVars)) {
+        inputVars = { ...inputVars, ...encoded.encodedFields };
+      }
+    } else {
+      prompt = transform(originalText);
     }
-    const inputVars = testCase.metadata?.inputVars as Record<string, string> | undefined;
     return {
       ...testCase,
-      assert: testCase.assert?.map((assertion) => ({
-        ...assertion,
-        metric: assertion.metric ? `${assertion.metric}/${metricSuffix}` : assertion.metric,
-      })),
+      assert: appendMetricSuffix(testCase, metricSuffix),
       vars: {
         ...testCase.vars,
-        [injectVar]: multiInput ? multiInput.prompt : transform(originalText),
+        [injectVar]: prompt,
       },
       metadata: {
         ...testCase.metadata,
         ...metadata,
         originalText,
-        // Edit & Replay sends these values, so they must match what the target received.
-        ...(multiInput &&
-          inputVars && { inputVars: { ...inputVars, ...multiInput.encodedFields } }),
+        ...(isRecord(inputVars) && { inputVars }),
       },
     };
   });

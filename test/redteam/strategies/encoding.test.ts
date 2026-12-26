@@ -161,6 +161,15 @@ describe('registered encodings', () => {
     expect(await strategy.action(rows, '__prompt', {})).toEqual([]);
   });
 
+  it('skips malformed saved input definitions without sending an unencoded duplicate', async () => {
+    const strategy = await loadStrategy('base64');
+    const row = {
+      vars: { __prompt: '{"note":"hi"}' },
+      metadata: { pluginId: 'contracts', pluginConfig: { inputs: { note: null } } },
+    };
+    expect(await strategy.action([row], '__prompt', {})).toEqual([]);
+  });
+
   it('encodes the whole prompt of a row without input definitions, as per-turn layers send', async () => {
     const strategy = await loadStrategy('base64');
     const [row] = await strategy.action(

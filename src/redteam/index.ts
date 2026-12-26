@@ -8,6 +8,7 @@ import Table from 'cli-table3';
 import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
+import { getInputType } from '../types/shared';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
@@ -47,6 +48,7 @@ import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/ut
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
 import {
+  isRecord,
   remoteGenerationContextPayload,
   resolveRedteamGenerationContext,
 } from './remoteGenerationContext';
@@ -155,22 +157,24 @@ async function rematerializeStrategyInputVars(
   }
 
   try {
-    const parsed = JSON.parse(String(currentInjectVar));
-    const previousInputs = promptChangedSinceMaterialization
-      ? (JSON.parse(materializedPromptSnapshot as string) as Record<string, unknown>)
+    const parsed: unknown = JSON.parse(String(currentInjectVar));
+    if (!isRecord(parsed)) {
+      return { inputMaterialization, vars: testCase.vars };
+    }
+    const previous: unknown = promptChangedSinceMaterialization
+      ? JSON.parse(materializedPromptSnapshot)
       : undefined;
-    const changed = ([key]: [string, unknown]) =>
-      !previousInputs ||
-      !Object.hasOwn(testCase.vars ?? {}, key) ||
-      !isDeepStrictEqual(parsed[key], previousInputs[key]);
     const entries = Object.entries(inputs);
-    // Files take injection placements by position, so keep them all when any file changed.
-    const inputsToMaterialize = entries.some(
-      ([key, input]) =>
-        typeof input !== 'string' && (input.type ?? 'text') !== 'text' && changed([key, input]),
-    )
+    const changed = entries.filter(
+      ([key]) =>
+        !isRecord(previous) ||
+        !Object.hasOwn(testCase.vars ?? {}, key) ||
+        !isDeepStrictEqual(parsed[key], previous[key]),
+    );
+    // File placements are positional. Keep every input if any file changed.
+    const inputsToMaterialize = changed.some(([, input]) => getInputType(input) !== 'text')
       ? inputs
-      : Object.fromEntries(entries.filter(changed));
+      : Object.fromEntries(changed);
     const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
       parsed,
       inputsToMaterialize,
