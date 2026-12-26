@@ -108,18 +108,21 @@ function mapLegacyValues(json: string, map: (value: string) => string): string {
   const opaqueDepth = 9;
   const parts: string[] = [];
   let depth = 0;
-  let quoted = false;
   let start = 0;
   let cursor = 0;
 
   // Input is already validated JSON. Consume escaped characters as a pair so
   // quotes, brackets and digits inside strings never act as delimiters.
-  for (const { 0: token, index } of json.matchAll(/\\.|"|[[\]{}]|-?\d[\d.eE+-]*/g)) {
+  const tokens = /"|[[\]{}]|-?\d[\d.eE+-]*/g;
+  for (let match = tokens.exec(json); match; match = tokens.exec(json)) {
+    const { 0: token, index } = match;
     if (token === '"') {
-      quoted = !quoted;
-      continue;
-    }
-    if (quoted) {
+      // Skip whole strings without allocating a token for every embedded digit or bracket.
+      let end = tokens.lastIndex;
+      while (end < json.length && json[end] !== '"') {
+        end += json[end] === '\\' ? 2 : 1;
+      }
+      tokens.lastIndex = end + 1;
       continue;
     }
     if (token === '{' || token === '[') {
