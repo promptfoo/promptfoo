@@ -9,7 +9,7 @@ import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 // Developer tier rates from https://www.cerebras.ai/pricing.
-export const CEREBRAS_CHAT_MODELS = [
+const CEREBRAS_CHAT_MODELS = [
   {
     id: 'gpt-oss-120b',
     cost: { input: 0.35 / 1e6, output: 0.75 / 1e6 },
@@ -24,32 +24,6 @@ export const CEREBRAS_CHAT_MODELS = [
   },
 ];
 
-export function calculateCerebrasCost(
-  modelName: string,
-  config: OpenAiCompletionOptions,
-  promptTokens?: number,
-  completionTokens?: number,
-): number | undefined {
-  if (CEREBRAS_CHAT_MODELS.some((model) => model.id === modelName)) {
-    return calculateCost(modelName, config, promptTokens, completionTokens, CEREBRAS_CHAT_MODELS);
-  }
-  if (
-    typeof promptTokens !== 'number' ||
-    typeof completionTokens !== 'number' ||
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens)
-  ) {
-    return undefined;
-  }
-
-  return calculateCustomUsageCost(
-    extractOpenAIBillingUsage({ prompt_tokens: promptTokens, completion_tokens: completionTokens }),
-    config,
-    false,
-  );
-}
-
-// Create a custom provider class that overrides the getOpenAiBody method
 class CerebrasProvider extends OpenAiChatCompletionProvider {
   override getOrganization(): string | undefined {
     return this.config.organization;
@@ -92,24 +66,19 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
     const effectiveConfig = { ...passthrough, ...config };
     // The request body uses the provider selector unless passthrough overrides it.
     const modelName = typeof passthrough.model === 'string' ? passthrough.model : this.modelName;
-    if (data.usage) {
-      const customCost = calculateCustomUsageCost(
-        extractOpenAIBillingUsage(data.usage),
-        effectiveConfig,
-        false,
-      );
-      if (customCost !== undefined) {
-        return customCost;
-      }
+    if (!data.usage) {
+      return undefined;
     }
-    return CEREBRAS_CHAT_MODELS.some((model) => model.id === modelName)
-      ? calculateCerebrasCost(
-          modelName,
-          effectiveConfig,
-          data.usage?.prompt_tokens,
-          data.usage?.completion_tokens,
-        )
-      : undefined;
+    return (
+      calculateCustomUsageCost(extractOpenAIBillingUsage(data.usage), effectiveConfig, false) ??
+      calculateCost(
+        modelName,
+        effectiveConfig,
+        data.usage.prompt_tokens,
+        data.usage.completion_tokens,
+        CEREBRAS_CHAT_MODELS,
+      )
+    );
   }
 }
 

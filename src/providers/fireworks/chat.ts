@@ -188,14 +188,14 @@ export function createFireworksProvider(
 
   if (FIREWORKS_RESERVED_PROVIDER_SUBTYPES.has(subtype)) {
     throw new Error(
-      `The fireworks:${subtype}:* subtype is reserved for a future dedicated provider. Pass the model directly, e.g. "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214".`,
+      `The fireworks:${subtype}:* subtype is reserved for a future dedicated provider. Pass the model directly, e.g. "fireworks:accounts/fireworks/models/<model>".`,
     );
   }
 
   const modelName = splits.slice(1).join(':');
   if (!modelName) {
     throw new Error(
-      `Fireworks provider needs a model identifier (e.g. "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214"), got "${providerPath}".`,
+      `Fireworks provider needs a model identifier (e.g. "fireworks:accounts/fireworks/models/<model>"), got "${providerPath}".`,
     );
   }
 

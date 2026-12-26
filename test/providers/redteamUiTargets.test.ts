@@ -120,6 +120,12 @@ async function chatRequest(base: string, key: string | null) {
 }
 
 it.each([
+  [
+    'fireworks',
+    'FIREWORKS_API_KEY',
+    'https://api.fireworks.ai/inference/v1',
+    'accounts/fireworks/models/deepseek-v4p1-flash-1214',
+  ],
   ['together', 'TOGETHER_API_KEY', 'https://api.together.xyz/v1', 'Qwen/Qwen3.5-9B'],
   [
     'huggingface',
