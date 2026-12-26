@@ -73,6 +73,18 @@ it('combines failures and errors from separate sources, keeping the first sessio
   ]);
 });
 
+it('reruns a stored failure only once when the variable key order differs', async () => {
+  const original = { prompt: 'hello', language: 'en' };
+  const reordered = { language: 'en', prompt: 'hello' };
+  const failing = resultsFile(
+    [original, reordered].map((vars) => ({ testCase: { vars }, vars, success: false })),
+  );
+
+  const tests = await filterTests({ ...suite, tests: [] }, { failing });
+  expect(tests).toHaveLength(1);
+  expect(tests[0].vars).toEqual(original);
+});
+
 it('matches missing vars and an absent or explicit none strategy only once', async () => {
   const current = { description: 'current' };
   const tests = [{ vars: {} }, current, { metadata: { strategyId: 'none' } }];
