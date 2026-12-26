@@ -883,7 +883,7 @@ Your choice of attack provider is extremely important for the quality of your re
 
 ### How attacks are generated
 
-When Promptfoo uses your OpenAI key to generate attacks or grade plugin results, the default provider sends requests to OpenAI. It uses `gpt-5.5-2026-04-23` through the Responses API. Tasks that request a smaller model use `gpt-5.4-mini-2026-03-17`. See [remote generation](#remote-generation) for the hosted workflow.
+When Promptfoo uses your OpenAI key to generate attacks or grade plugin results, it sends requests to the configured endpoint. By default, it uses OpenAI's Responses API with `gpt-5.5-2026-04-23`. Tasks that request a smaller model use `gpt-5.4-mini-2026-03-17`. See [remote generation](#remote-generation) for the hosted workflow.
 
 The `redteam.provider` configuration controls both attack generation and grading. For details on configuring grading behavior, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results/).
 
@@ -938,7 +938,9 @@ Promptfoo prefers hosted attack generation when you sign in to Promptfoo Cloud o
 
 Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` to disable hosted red team generation where supported, even when signed in to Cloud. Configure your own generation provider or supply credentials for a default provider. The quality of the generated attacks depends on the model you choose.
 
-The flag does not block network access. Your providers and targets can still receive requests. Remote-only plugins and strategies have no local fallback. For example, `goat` cannot run with the flag enabled. See [Data Handling](/docs/red-team/troubleshooting/data-handling/#disabling-remote-generation) for details.
+The flag does not block network access. Your providers and targets can still receive requests.
+
+Remote-only plugins and strategies have no local fallback. For example, `promptfoo redteam generate` can still save test cases for the `goat` strategy, but `promptfoo eval` cannot run them while the flag is enabled. See [Data Handling](/docs/red-team/troubleshooting/data-handling/#disabling-remote-generation) for details.
 
 ### Custom Providers/Targets
 
