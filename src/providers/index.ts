@@ -16,6 +16,7 @@ import { safeJsonStringify } from '../util/json';
 import {
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
+  normalizeProviderLabel,
   normalizeProviderRef,
   readProviderConfigFile,
 } from '../util/providerRef';
@@ -58,7 +59,7 @@ function createProviderFromFunction(
   env: EnvOverrides | undefined,
 ): ApiProvider {
   const apiProvider: ApiProvider = {
-    id: () => provider.label ?? id,
+    id: () => id,
     callApi(...args) {
       return cliState.withEnv(env, () => provider.apply(this, args));
     },
@@ -67,7 +68,7 @@ function createProviderFromFunction(
   // (e.g. a `config ?? {}` merge) with an explicit `undefined` key.
   const target = apiProvider as unknown as Record<string, unknown>;
   for (const key of FORWARDED_PROVIDER_METADATA_KEYS) {
-    const value = provider[key];
+    const value = key === 'label' ? getConfiguredProviderLabel(provider.label) : provider[key];
     if (value !== undefined) {
       target[key] = value;
     }
@@ -89,6 +90,25 @@ function describeInvalidProvider(provider: unknown): string {
     logger.debug('Failed to sanitize invalid provider for error message', { error: err });
     return Object.prototype.toString.call(provider);
   }
+}
+
+/**
+ * Returns the configured label as a string. YAML scalars such as `label: 2.5` become
+ * `"2.5"` so display, filtering, grouping and telemetry code always see a string label.
+ */
+function getConfiguredProviderLabel(label: unknown): string | undefined {
+  const normalized = normalizeProviderLabel(label);
+  if (normalized === undefined && label !== undefined && label !== null) {
+    const kind = Array.isArray(label)
+      ? 'an array'
+      : typeof label === 'object'
+        ? 'an object'
+        : `a ${typeof label}`;
+    logger.warn(
+      `Ignoring invalid provider label: expected a string, got ${kind}. Quote the label in your config to use it.`,
+    );
+  }
+  return normalized;
 }
 
 // NOTE: loadApiProvider only accepts string paths. Callers use normalizeProviderRef
@@ -395,7 +415,7 @@ async function createApiProvider(
       ret.transform = options.transform;
       ret.delay = options.delay;
       ret.inputs = options.inputs;
-      ret.label ||= renderTemplate(options.label || '');
+      ret.label ||= renderTemplate(getConfiguredProviderLabel(options.label) ?? '');
       ret.prompts = options.prompts;
       return ret;
     }

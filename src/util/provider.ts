@@ -2,7 +2,11 @@ import { isApiProvider, isProviderOptions, type TestCase } from '../types';
 import { excludedProviderIdentities } from './eval/filterProviders';
 import { providerDeclarations } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
-import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
+import {
+  canonicalizeProviderId,
+  normalizeProviderLabel,
+  normalizeProviderRef,
+} from './providerRef';
 import { sanitizeUrl } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
@@ -47,7 +51,7 @@ export function providerToIdentifier(
  * Gets the identifier string for a provider (label or id).
  */
 export function getProviderIdentifier(provider: ApiProvider): string {
-  return provider.label || provider.id();
+  return normalizeProviderLabel(provider.label) || provider.id();
 }
 
 /**
@@ -55,7 +59,7 @@ export function getProviderIdentifier(provider: ApiProvider): string {
  * Useful for error messages to help users debug provider reference issues.
  */
 export function getProviderDescription(provider: ApiProvider): string {
-  const label = provider.label;
+  const label = normalizeProviderLabel(provider.label);
   const id = provider.id();
   if (label && label !== id) {
     return `${label} (${id})`;
@@ -79,7 +83,9 @@ function createProviderIdentityMatcher(ref: string) {
   const matches = createReferenceMatcher(ref);
   const canonicalRef = canonicalizeProviderId(ref);
   return (id: string, label?: string) =>
-    matches(label || undefined) || matches(id) || matches(canonicalizeProviderId(id), canonicalRef);
+    matches(normalizeProviderLabel(label) || undefined) ||
+    matches(id) ||
+    matches(canonicalizeProviderId(id), canonicalRef);
 }
 
 /** Labels, configured IDs and runtime IDs support exact, wildcard and namespace matches. */
