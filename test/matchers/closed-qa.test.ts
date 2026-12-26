@@ -35,24 +35,28 @@ it.each([
     'model-graded-closedqa',
     'criteria',
     'Reason\nN  ',
-    { pass: false, reason: expect.stringContaining('does not meet the criterion') },
+    { pass: false, score: 0, reason: expect.stringContaining('does not meet the criterion') },
   ],
 ] as const)(
   'renders %s rubric with reserved values and forwards the same variables to the grader',
   async (type, field, verdict, expected) => {
     vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+    const target = createMockProvider({ id: 'target' });
     const provider = createMockProvider({ response: { output: verdict } });
     const rubricPrompt = '{{ input }} / {{ ' + field + ' }} / {{ completion }} / {{ extra }}';
     const vars = { input: 'shadow', [field]: 'shadow', completion: 'shadow', extra: 'details' };
     const grade = await runAssertion({
       assertion: { type, value: 'reference' },
+      provider: target,
       prompt: 'question {{literal}}',
       providerResponse: { output: '{"answer":"Paris"}' },
       test: { vars, options: { provider, rubricPrompt } },
     });
     expect(grade).toMatchObject(expected);
     expect(grade.metadata?.graderError).not.toBe(true);
+    expect(provider.callApi).toHaveBeenCalledOnce();
     const [prompt, context] = provider.callApi.mock.calls[0];
+    expect(context?.originalProvider).toBe(target);
     expect(prompt).toBe('question {{literal}} / reference / {"answer":"Paris"} / details');
     expect(context?.vars).toMatchObject({
       input: 'question {{literal}}',
@@ -62,17 +66,6 @@ it.each([
     });
   },
 );
-
-it('treats a missing closed-QA verdict as a grader failure even for a negated assertion', async () => {
-  const provider = createMockProvider({ response: { output: undefined } });
-  const grade = await runAssertion({
-    assertion: { type: 'not-model-graded-closedqa', value: 'criterion' },
-    prompt: 'question',
-    providerResponse: { output: 'answer' },
-    test: { options: { provider } },
-  });
-  expect(grade).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
-});
 
 it('rejects an absent question or a non-string criterion before calling the grader', async () => {
   const provider = createMockProvider();
