@@ -122,6 +122,36 @@ describe('conversation history', () => {
     });
   });
 
+  it.each([
+    { limit: ' ', cursor: '\t', startDate: '', endDate: ' ' },
+    { limit: '', cursor: '', startDate: ' ', endDate: '\t' },
+  ])('omits empty optional filters from CSV rows with $limit', async (vars) => {
+    http.mockResolvedValueOnce(Response.json({ conversations: [] }));
+    const result = await provider('desk').callApi(
+      'list',
+      context({ ...vars, conversationId: '*' }),
+    );
+    expect(result.error).toBeUndefined();
+    expect(http.mock.calls[0][0].url).toBe(
+      'https://api.elevenlabs.io/v1/convai/conversations?agent_id=desk',
+    );
+  });
+
+  it('uses Unix seconds and page size from numeric strings without treating them as dates', async () => {
+    http.mockResolvedValueOnce(Response.json({ conversations: [] }));
+    const result = await provider('desk').callApi(
+      '*',
+      context({ startDate: '0', endDate: '1700000000', limit: '25' }),
+    );
+    expect(result.error).toBeUndefined();
+    expect(Object.fromEntries(new URL(http.mock.calls[0][0].url).searchParams)).toEqual({
+      agent_id: 'desk',
+      call_start_after_unix: '0',
+      call_start_before_unix: '1700000000',
+      page_size: '25',
+    });
+  });
+
   it('does not fall back to an OpenAI credential', () => {
     mockProcessEnv({ OPENAI_API_KEY: 'fake-openai' });
     expect(() => new ElevenLabsHistoryProvider(id)).toThrow('ELEVENLABS_API_KEY');
