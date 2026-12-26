@@ -9,11 +9,16 @@ import {
   withCacheEnabled,
   withCacheNamespace,
 } from '../../../../src/cache';
+import { ElevenLabsCache } from '../../../../src/providers/elevenlabs/cache';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
+import { createDeferred } from '../../../util/utils';
 import { mockHttp } from '../../mockHttp';
 import { context } from '../fixtures';
 
-import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
+import type {
+  ElevenLabsTTSConfig,
+  TTSResponse,
+} from '../../../../src/providers/elevenlabs/tts/types';
 
 function synthesize(config: Partial<ElevenLabsTTSConfig> = {}) {
   return new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
@@ -31,6 +36,7 @@ describe('ElevenLabs synthesis cache', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     initiallyEnabled ? enableCache() : disableCache();
   });
 
@@ -87,6 +93,33 @@ describe('ElevenLabs synthesis cache', () => {
     });
     expect(second.cost).toBeUndefined();
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('does not return a cache hit for a call cancelled during the lookup', async () => {
+    const lookup = createDeferred<void>();
+    const hit = createDeferred<TTSResponse>();
+    vi.spyOn(ElevenLabsCache.prototype, 'get').mockImplementationOnce(() => {
+      lookup.resolve();
+      return hit.promise;
+    });
+    const controller = new AbortController();
+    const provider = new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
+      config: { apiKey: 'secret' },
+    });
+    const call = provider.callApi('Hello', undefined, { abortSignal: controller.signal });
+    const outcome = call.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
+    await lookup.promise;
+    controller.abort(new Error('cancelled'));
+    hit.resolve({
+      audio: { data: 'c3BlZWNo', format: 'mp3' },
+      voiceId: 'fixture-voice',
+      modelId: 'm',
+    });
+    expect(await outcome).toMatchObject({ name: 'AbortError', message: 'cancelled' });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('bypasses reads and writes globally while allowing explicit enabled scopes', async () => {

@@ -205,6 +205,79 @@ describe('ElevenLabs streaming speech', () => {
     expect(await pending).toMatchObject({ audio: { data: 'YQ==' } });
   });
 
+  it('closes the stream when the caller cancels mid-synthesis', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    const pending = new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+      config: { apiKey, streaming: true },
+    }).callApi(text, undefined, { abortSignal: controller.signal });
+    const outcome = pending.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
+    const socket = await connect();
+    socket.receive('', { audio: 'YQ==' });
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, Promise.resolve('still pending')])).toBe(reason);
+    expect(socket.readyState).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, null, 0, ''])('rejects a stream aborted with reason %j', async (reason) => {
+    const controller = new AbortController();
+    const connection = createStreamingConnection(apiKey, 'voice', { modelId });
+    const socket = await connect();
+    const client = await connection;
+    try {
+      const pending = handleStreamingTTS(client, text, undefined, undefined, controller.signal);
+      socket.receive('', { audio: 'YQ==' });
+      controller.abort(reason);
+      socket.disconnect(1000, '');
+      await expect(pending).rejects.toBe(reason);
+    } finally {
+      client.close();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects a call cancelled during the final audio write', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled during save');
+    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async () => {
+      controller.abort(reason);
+    });
+    const pending = new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+      config: { apiKey, streaming: true, saveAudio: true, audioOutputPath: '.' },
+    }).callApi(text, undefined, { abortSignal: controller.signal });
+    const socket = await connect();
+    socket.receive('', { audio: 'YQ==' });
+    socket.disconnect(1000, '');
+    await expect(pending).rejects.toBe(reason);
+    expect(socket.readyState).not.toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('closes a pending handshake when the caller cancels', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    const pending = new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+      config: { apiKey, streaming: true },
+    }).callApi(text, undefined, { abortSignal: controller.signal });
+    const outcome = pending.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0];
+    expect(socket.readyState).toBe(0);
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, Promise.resolve('still pending')])).toBe(reason);
+    expect(socket.readyState).toBe(2);
+    expect(socket.sent).toEqual([]);
+  });
+
   it('reports an abnormal server close rather than returning partial audio', async () => {
     const pending = stream();
     const socket = await connect();

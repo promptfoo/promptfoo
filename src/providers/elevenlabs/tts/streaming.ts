@@ -1,4 +1,5 @@
 import logger from '../../../logger';
+import { waitForPromiseWithAbort } from '../../shared';
 import { ElevenLabsWebSocketClient, StreamingMessage } from '../websocket-client';
 
 import type { StreamingChunk, TTSStreamConfig } from './types';
@@ -18,7 +19,9 @@ export async function createStreamingConnection(
   apiKey: string,
   voiceId: string,
   config: TTSStreamConfig,
+  signal?: AbortSignal,
 ): Promise<ElevenLabsWebSocketClient> {
+  signal?.throwIfAborted();
   const client = new ElevenLabsWebSocketClient({
     apiKey,
     baseUrl: config.baseUrl || 'wss://api.elevenlabs.io',
@@ -51,7 +54,7 @@ export async function createStreamingConnection(
   }
 
   try {
-    await client.connect(endpoint, streamConfig);
+    await waitForPromiseWithAbort(client.connect(endpoint, streamConfig), signal);
   } catch (error) {
     client.close();
     throw error;
@@ -68,7 +71,9 @@ export async function handleStreamingTTS(
   text: string,
   onChunk?: (chunk: StreamingChunk) => void,
   startTime?: number,
+  signal?: AbortSignal,
 ): Promise<StreamingSession> {
+  signal?.throwIfAborted();
   const sessionStart = startTime ?? Date.now();
   const session: StreamingSession = {
     client,
@@ -83,18 +88,21 @@ export async function handleStreamingTTS(
     let settled = false;
     let totalChunks = 0;
 
-    const settle = (error?: Error) => {
+    const settle = (failure?: { error: unknown }) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(completionTimeout);
-      if (error) {
-        reject(error);
+      signal?.removeEventListener('abort', onAbort);
+      if (failure) {
+        reject(failure.error);
       } else {
         resolve(session);
       }
     };
+    const onAbort = () => settle({ error: signal?.reason });
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     // Set up message handler
     client.onMessage((message: StreamingMessage) => {
@@ -142,7 +150,7 @@ export async function handleStreamingTTS(
           const errorMsg = message.data?.message || 'Unknown streaming error';
           session.errors.push(errorMsg);
           logger.error('[ElevenLabs Streaming] Error', { error: errorMsg });
-          settle(new Error(errorMsg));
+          settle({ error: new Error(errorMsg) });
           break;
         }
 
@@ -161,7 +169,9 @@ export async function handleStreamingTTS(
         logger.debug('[ElevenLabs Streaming] Stream complete (socket closed)');
         settle();
       } else {
-        settle(new Error(`WebSocket closed with code ${code}${reason ? `: ${reason}` : ''}`));
+        settle({
+          error: new Error(`WebSocket closed with code ${code}${reason ? `: ${reason}` : ''}`),
+        });
       }
     });
 
@@ -182,9 +192,7 @@ export async function handleStreamingTTS(
         totalLength: text.length,
       });
     } catch (error) {
-      settled = true;
-      clearTimeout(completionTimeout);
-      reject(error);
+      settle({ error });
     }
   });
 }

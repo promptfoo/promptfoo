@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import { mockHttp } from '../../mockHttp';
 
@@ -9,6 +9,10 @@ const config = { apiKey: 'secret', cache: false };
 
 describe('ElevenLabs text to speech', () => {
   const send = mockHttp('ELEVENLABS_');
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('synthesizes MP3 speech with the default voice and accounts for the prompt characters', async () => {
     send.mockResolvedValueOnce(new Response('audio'));
@@ -88,5 +92,80 @@ describe('ElevenLabs text to speech', () => {
     send.mockResolvedValueOnce(new Response('unknown voice', { status: 404 }));
     const provider = new ElevenLabsTTSProvider(id, { config });
     expect((await provider.callApi('Hello')).error).toContain('unknown voice');
+  });
+
+  it('propagates cancellation to the active request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    let requestAborted: boolean | undefined;
+    send.mockImplementationOnce(async (request) => {
+      controller.abort(reason);
+      requestAborted = request.signal.aborted;
+      if (request.signal.aborted) {
+        throw request.signal.reason;
+      }
+      return new Response('audio');
+    });
+    const provider = new ElevenLabsTTSProvider(id, { config });
+    await expect(
+      provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(requestAborted).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects late audio after cancellation even if the request resolves', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    send.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return new Response('audio');
+    });
+    const provider = new ElevenLabsTTSProvider(id, { config });
+    await expect(
+      provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+  });
+
+  it('does not send a request for an already cancelled call', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    send.mockResolvedValueOnce(new Response('audio'));
+    const provider = new ElevenLabsTTSProvider(id, { config });
+    await expect(
+      provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for voice setup when the call is cancelled', async () => {
+    vi.useFakeTimers();
+    send.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    const controller = new AbortController();
+    const provider = new ElevenLabsTTSProvider(id, {
+      config: { ...config, pronunciationRules: [{ word: 'API', pronunciation: 'ay pee eye' }] },
+    });
+    const call = provider.callApi('Hello', undefined, { abortSignal: controller.signal });
+    const outcome = call.then(
+      () => 'resolved',
+      (error: Error) => error,
+    );
+    controller.abort(new Error('cancelled'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, Promise.resolve('still pending')])).toMatchObject({
+      name: 'AbortError',
+      message: 'cancelled',
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('still reports synthesis failures when a signal is passed and not aborted', async () => {
+    send.mockResolvedValueOnce(new Response('unknown voice', { status: 404 }));
+    const provider = new ElevenLabsTTSProvider(id, { config });
+    const result = await provider.callApi('Hello', undefined, {
+      abortSignal: new AbortController().signal,
+    });
+    expect(result.error).toContain('unknown voice');
   });
 });
