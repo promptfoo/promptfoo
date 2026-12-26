@@ -149,16 +149,21 @@
   line-height: 1.6;
 }
 
-.nextButton {
-  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+.nextButton,
+.retryButton,
+.cta {
   color: white;
   border: none;
-  padding: 0.75rem 1.5rem;
   border-radius: 8px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
   font-size: 1rem;
+}
+
+.nextButton {
+  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+  padding: 0.75rem 1.5rem;
 }
 
 .nextButton:hover {
@@ -249,14 +254,7 @@
 
 .retryButton {
   background: #6b7280;
-  color: white;
-  border: none;
   padding: 1rem 2rem;
-  border-radius: 8px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-size: 1rem;
 }
 
 .retryButton:hover {
@@ -266,14 +264,7 @@
 
 .cta {
   background: linear-gradient(135deg, #059669, #0891b2);
-  color: white;
-  border: none;
   padding: 1rem 2rem;
-  border-radius: 8px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-size: 1rem;
 }
 
 .cta:hover {
@@ -301,10 +292,7 @@
     font-size: 3rem;
   }
 
-  .scoreText h2 {
-    font-size: 1.5rem;
-  }
-
+  .scoreText h2,
   .scoreNumber {
     font-size: 1.5rem;
   }

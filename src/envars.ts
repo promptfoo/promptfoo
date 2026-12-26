@@ -312,6 +312,7 @@ type EnvVars = {
   AZURE_DEPLOYMENT_NAME?: string;
   AZURE_EMBEDDING_DEPLOYMENT_NAME?: string;
   AZURE_OPENAI_DEPLOYMENT_NAME?: string;
+  AZURE_OPENAI_DEFAULT_API?: string;
   AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME?: string;
   AZURE_TENANT_ID?: string;
   AZURE_TOKEN_SCOPE?: string;
@@ -343,6 +344,9 @@ type EnvVars = {
 
   // FAL
   FAL_KEY?: string;
+
+  // Fish Audio
+  FISH_API_KEY?: string;
 
   // GitHub
   GITHUB_TOKEN?: string;

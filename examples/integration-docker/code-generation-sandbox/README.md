@@ -11,13 +11,15 @@ cd integration-docker/code-generation-sandbox
 
 ## Usage
 
-Use Python 3.10 or later and a running Docker daemon for Linux containers:
+Use Python 3.10 or later and a Docker daemon for Linux containers with cgroup
+memory and process limits enabled. Run the integration tests below before
+evaluating any untrusted code.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-docker pull python:3.9-alpine
+docker pull "$(cut -d' ' -f2 Dockerfile)"
 ```
 
 If your local Docker daemon uses a non-default Unix socket (for example, Colima),
