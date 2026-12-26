@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderRateLimitState } from '../../src/scheduler/providerRateLimitState';
 import { HttpRateLimitError } from '../../src/util/fetch/errors';
+import { recordHeaderReceipt } from '../../src/util/fetch/responseHeadersObserver';
 import { createDeferred } from '../util/utils';
 
 describe('ProviderRateLimitState', () => {
@@ -329,4 +330,403 @@ describe('ProviderRateLimitState', () => {
       });
     },
   );
+
+  it.each(['requests', 'tokens', 'generic'] as const)(
+    'honors freshly received elapsed %s reset headers without adding a minute',
+    async (dimension) => {
+      vi.setSystemTime(new Date('2026-10-09T00:00:00Z'));
+      const headers =
+        dimension === 'generic'
+          ? { 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) - 1) }
+          : {
+              [`x-ratelimit-reset-${dimension}`]: '0s',
+              [`x-ratelimit-remaining-${dimension}`]: '0',
+            };
+      const limited = state
+        .executeWithRetry('elapsed', async () => ({ error: 'HTTP 429' }), {
+          getHeaders: () => headers,
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        })
+        .catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await limited;
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {}).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each([NaN, Infinity, -Infinity, -1])(
+    'ignores invalid custom retry delay %s while preserving the response reset',
+    async (retryAfterMs) => {
+      await state
+        .executeWithRetry('invalid-delay', async () => ({ error: 'HTTP 429' }), {
+          getHeaders: () => ({
+            'x-ratelimit-remaining-requests': '0',
+            'x-ratelimit-reset-requests': '5s',
+          }),
+          getRetryAfter: () => retryAfterMs,
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        })
+        .catch(() => undefined);
+      const call = vi.fn(async () => 'recovered');
+      const next = state.executeWithRetry('next', call, {}).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('recovered');
+      expect(state.getMetrics()).toMatchObject({ activeRequests: 0, queueDepth: 0 });
+    },
+  );
+
+  it.each(['requests', 'tokens'] as const)(
+    'discards only the expired %s observation from a late response',
+    async (expired) => {
+      const current = expired === 'requests' ? 'tokens' : 'requests';
+      const late = {
+        [`x-ratelimit-remaining-${expired}`]: '100',
+        [`x-ratelimit-reset-${expired}`]: '1s',
+        [`x-ratelimit-remaining-${current}`]: '0',
+        [`x-ratelimit-reset-${current}`]: '10s',
+      };
+      recordHeaderReceipt(late, Date.now());
+      await state.executeWithRetry(
+        'slow',
+        async (observe) => {
+          await vi.advanceTimersByTimeAsync(2000);
+          await state.executeWithRetry('fresh', async () => 'ok', {
+            getHeaders: () => ({
+              [`x-ratelimit-remaining-${expired}`]: '0',
+              [`x-ratelimit-reset-${expired}`]: '30s',
+            }),
+          });
+          observe?.(late);
+        },
+        {},
+      );
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {});
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each(['requests', 'tokens'] as const)(
+    'keeps the selected transport clock independent of restored %s',
+    async (restored) => {
+      const depleted = restored === 'requests' ? 'tokens' : 'requests';
+      await state.executeWithRetry(
+        'in-flight',
+        async (observe) => {
+          await state.executeWithRetry('companion', async () => 'ok', {
+            getHeaders: () => ({
+              'x-ratelimit-remaining-requests': '0',
+              'x-ratelimit-remaining-tokens': '0',
+              [`x-ratelimit-reset-${depleted}`]: '1s',
+              [`x-ratelimit-reset-${restored}`]: '60s',
+            }),
+          });
+          const headers = {
+            [`x-ratelimit-remaining-${restored}`]: '10',
+            [`x-ratelimit-remaining-${depleted}`]: '0',
+            [`x-ratelimit-reset-${depleted}`]: '1s',
+          };
+          observe?.(headers, { headers, status: 429, resetAt: Date.now() + 1000 });
+        },
+        {},
+      );
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {});
+      await vi.advanceTimersByTimeAsync(999);
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it('preserves the same exhausted budget through a shorter transport retry', async () => {
+    await state.executeWithRetry(
+      'in-flight',
+      async (observe) => {
+        await state.executeWithRetry('companion', async () => 'ok', {
+          getHeaders: () => ({ 'ratelimit-remaining': '0', 'ratelimit-reset': '60s' }),
+        });
+        const headers = {
+          'x-ratelimit-remaining-requests': '0',
+          'x-ratelimit-reset-requests': '1s',
+        };
+        observe?.(headers, { headers, status: 429, resetAt: Date.now() + 1000 });
+      },
+      {},
+    );
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('next', call, {});
+    await vi.advanceTimersByTimeAsync(59999);
+    expect(call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe('ready');
+  });
+
+  it.each<{ selected: number; headers: Record<string, string>; delay: number }>([
+    { selected: Infinity, headers: {}, delay: 60000 },
+    {
+      selected: 1000,
+      headers: { 'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '30s' },
+      delay: 1000,
+    },
+  ])(
+    'keeps an observer without receipt metadata bounded by the selected delay ($selected)',
+    async ({ selected, headers, delay }) => {
+      await state.executeWithRetry(
+        'join',
+        async (observe) => {
+          observe?.(headers, { headers, status: 429, resetAt: Date.now() + selected });
+        },
+        {},
+      );
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {});
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(call).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each([
+    ['requests', '0'],
+    ['tokens', '0'],
+    ['requests', '10'],
+    ['tokens', '10'],
+  ])('ignores an older %s balance of %s received before a 429', async (budget, count) => {
+    const late = {
+      [`x-ratelimit-remaining-${budget}`]: count,
+      [`x-ratelimit-reset-${budget}`]: '10s',
+    };
+    recordHeaderReceipt(late, Date.now());
+    await state.executeWithRetry(
+      'slow-body',
+      async (observe) => {
+        await vi.advanceTimersByTimeAsync(1000);
+        await state
+          .executeWithRetry('companion', async () => ({ error: 'HTTP 429' }), {
+            getHeaders: () => ({
+              [`x-ratelimit-remaining-${budget}`]: '0',
+              [`x-ratelimit-reset-${budget}`]: '60s',
+              'retry-after': '1',
+            }),
+            isRateLimited: () => true,
+            maxRetriesOverride: 0,
+          })
+          .catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(1000);
+        observe?.(late);
+      },
+      {},
+    );
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('queued', call, {});
+    await vi.advanceTimersByTimeAsync(58999);
+    expect(call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe('ready');
+  });
+
+  it('uses the still-current token balance from a response with older request data', async () => {
+    const late = {
+      'x-ratelimit-remaining-requests': '0',
+      'x-ratelimit-reset-requests': '60s',
+      'x-ratelimit-remaining-tokens': '0',
+      'x-ratelimit-reset-tokens': '10s',
+    };
+    recordHeaderReceipt(late, Date.now());
+    await state.executeWithRetry(
+      'slow-body',
+      async (observe) => {
+        await vi.advanceTimersByTimeAsync(1000);
+        observe?.({ 'x-ratelimit-remaining-requests': '10' });
+        await vi.advanceTimersByTimeAsync(1000);
+        observe?.(late);
+      },
+      {},
+    );
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('queued', call, {});
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call).toHaveBeenCalledOnce();
+    await expect(next).resolves.toBe('ready');
+  });
+
+  it('keeps a fresh generic deadline despite a cached positive quota clock', async () => {
+    await state.executeWithRetry('positive', async () => 'ready', {
+      getHeaders: () => ({
+        'x-ratelimit-remaining-requests': '1',
+        'x-ratelimit-reset-requests': '60s',
+      }),
+    });
+    await state
+      .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
+        getHeaders: () => ({ 'ratelimit-reset': '3m' }),
+        isRateLimited: () => true,
+        maxRetriesOverride: 0,
+      })
+      .catch(() => undefined);
+    const call = vi.fn(async () => 'ready');
+    const next = state.executeWithRetry('next', call, {});
+    await vi.advanceTimersByTimeAsync(179999);
+    expect(call).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe('ready');
+  });
+
+  it.each([
+    ['requests', '0'],
+    ['tokens', '0'],
+    ['generic', '0'],
+    ['requests', undefined],
+    ['tokens', undefined],
+  ] as const)(
+    'releases the %s quota hold with count %s after recovery and the retry floor',
+    async (budget, count) => {
+      const started = createDeferred<void>();
+      const restore = createDeferred<void>();
+      const active = state.executeWithRetry(
+        'active',
+        async (observe) => {
+          started.resolve();
+          await restore.promise;
+          observe?.(
+            budget === 'generic'
+              ? { 'ratelimit-remaining': '1' }
+              : { [`x-ratelimit-remaining-${budget}`]: '1' },
+          );
+        },
+        {},
+      );
+      await started.promise;
+      await state
+        .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
+          getHeaders: () => ({
+            ...(budget === 'generic'
+              ? { 'ratelimit-remaining': '0', 'ratelimit-reset': '10m' }
+              : {
+                  ...(count ? { [`x-ratelimit-remaining-${budget}`]: count } : {}),
+                  [`x-ratelimit-reset-${budget}`]: '10m',
+                }),
+            'retry-after-ms': '1000',
+          }),
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        })
+        .catch(() => undefined);
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(call).not.toHaveBeenCalled();
+      restore.resolve();
+      await active;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each(['requests', 'tokens'])(
+    'does not invent a new backoff for a superseded %s error',
+    async (budget) => {
+      const late = {
+        [`x-ratelimit-remaining-${budget}`]: '0',
+        [`x-ratelimit-reset-${budget}`]: '5s',
+      };
+      recordHeaderReceipt(late, Date.now());
+      const failed = state.executeWithRetry(
+        'slow-error',
+        async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          await state.executeWithRetry('companion', async () => 'ready', {
+            getHeaders: () => ({ [`x-ratelimit-remaining-${budget}`]: '10' }),
+          });
+          await vi.advanceTimersByTimeAsync(1000);
+          return { error: 'rate limit' };
+        },
+        {
+          getHeaders: () => late,
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        },
+      );
+      await expect(failed).rejects.toThrow(/rate limit exceeded/i);
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('queued', call, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each(['throw', 'result'])(
+    'uses a reset reported only by the header observer before a limited %s',
+    async (mode) => {
+      const start = Date.now();
+      await state.executeWithRetry('unrelated', async () => 'ok', {
+        getHeaders: () => ({ 'x-ratelimit-reset-requests': '40s' }),
+      });
+      const failed = state.executeWithRetry(
+        'observer-only',
+        async (observe) => {
+          observe?.({ 'x-ratelimit-reset-tokens': '2s' });
+          await vi.advanceTimersByTimeAsync(500);
+          if (mode === 'throw') {
+            throw new Error('HTTP 429');
+          }
+          return { error: 'HTTP 429' };
+        },
+        { maxRetriesOverride: 0, isRateLimited: () => true },
+      );
+      await expect(failed).rejects.toThrow();
+      const next = state.executeWithRetry('next', async () => Date.now() - start, {});
+      await vi.advanceTimersByTimeAsync(60000);
+      await expect(next).resolves.toBe(2000);
+    },
+  );
+
+  it('lowers the cap before restoring quota to waiting callers', async () => {
+    const started = createDeferred<void>();
+    const restore = createDeferred<void>();
+    const finish = createDeferred<void>();
+    const active = state.executeWithRetry(
+      'active',
+      async (observe) => {
+        observe?.({ 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '60s' });
+        started.resolve();
+        await restore.promise;
+        observe?.({ 'x-ratelimit-remaining-requests': '1', 'x-ratelimit-limit-requests': '100' });
+        expect(state.getMetrics()).toMatchObject({
+          maxConcurrency: 1,
+          activeRequests: 1,
+          queueDepth: 4,
+        });
+        await finish.promise;
+      },
+      {},
+    );
+    await started.promise;
+    const queued = Array.from({ length: 4 }, (_, i) =>
+      state.executeWithRetry(String(i), async () => 'done', {}),
+    );
+    restore.resolve();
+    finish.resolve();
+    await Promise.all([active, ...queued]);
+  });
 });

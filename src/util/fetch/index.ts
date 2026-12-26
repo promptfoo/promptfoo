@@ -9,7 +9,7 @@ import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
-import { parseRateLimitHeaders } from '../../scheduler/headerParser';
+import { getQuotaResetAt, parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
 import { sha256 } from '../createHash';
@@ -26,6 +26,7 @@ import {
 import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
 import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
+import { recordHeaderReceipt } from './responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './retryContext';
 
 import type { FetchOptions } from './types';
@@ -429,20 +430,27 @@ export function isRateLimited(response: Response): boolean {
 export function computeRateLimitWaitMs(response: Response): number {
   const parsedHeaders = parseRateLimitHeaders(Object.fromEntries(response.headers.entries()));
   const rateLimitReset = response.headers.get('X-RateLimit-Reset');
-  const openaiReset =
-    response.headers.get('x-ratelimit-reset-requests') ||
-    response.headers.get('x-ratelimit-reset-tokens');
+  const now = Date.now();
+  if (parsedHeaders.resetAtRequests !== undefined || parsedHeaders.resetAtTokens !== undefined) {
+    // The transport retries inside a held scheduler slot, before the pool can intervene.
+    const resetAt = getQuotaResetAt(parsedHeaders);
+    return resetAt === undefined
+      ? (parsedHeaders.retryAfterMs ?? 60_000)
+      : Math.max(0, parsedHeaders.retryAfterMs ?? 0, resetAt - now);
+  }
 
-  if (openaiReset) {
-    if (parsedHeaders.resetAt !== undefined) {
-      return Math.max(parsedHeaders.resetAt - Date.now(), 0);
-    }
+  if (
+    parsedHeaders.resetAt !== undefined &&
+    (response.headers.has('x-ratelimit-reset-requests') ||
+      response.headers.has('x-ratelimit-reset-tokens'))
+  ) {
+    return Math.max(parsedHeaders.resetAt - now, parsedHeaders.retryAfterMs ?? 0, 0);
   }
 
   if (rateLimitReset) {
     const resetAt = Number.parseInt(rateLimitReset, 10) * 1000;
     if (Number.isFinite(resetAt) && resetAt >= 0) {
-      return Math.max(resetAt - Date.now() + 1000, 0);
+      return Math.max(resetAt - now + 1000, parsedHeaders.retryAfterMs ?? 0, 0);
     }
   }
 
@@ -454,6 +462,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  * waiters so they don't all retry in the same instant after Retry-After.
  */
 const RATE_LIMIT_JITTER_MS = 1000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
@@ -488,12 +497,15 @@ export async function handleRateLimit(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
   const waitTime = computeRateLimitWaitMs(response);
-  if (!signal?.aborted) {
-    onRateLimitBackoff?.(
+  if (onRateLimitBackoff && !signal?.aborted) {
+    const receivedAt = Date.now();
+    const headers = Object.freeze(Object.fromEntries(response.headers.entries()));
+    recordHeaderReceipt(headers, receivedAt);
+    onRateLimitBackoff(
       Object.freeze({
-        headers: Object.freeze(Object.fromEntries(response.headers.entries())),
+        headers,
         status: response.status,
-        resetAt: Date.now() + waitTime,
+        resetAt: receivedAt + waitTime,
       }),
     );
   }
@@ -502,7 +514,14 @@ export async function handleRateLimit(
   logger.debug(
     `Rate limited, waiting ${totalWait}ms (base ${waitTime}ms + ${jitter}ms jitter) before retry`,
   );
-  await sleepWithAbort(totalWait, signal);
+  // Node schedules overflowing timers after 1 ms. Include jitter in the
+  // chunking and keep each wait cancellable without selecting a new retry.
+  let remaining = totalWait;
+  while (remaining > MAX_TIMER_DELAY_MS) {
+    await sleepWithAbort(MAX_TIMER_DELAY_MS, signal);
+    remaining -= MAX_TIMER_DELAY_MS;
+  }
+  await sleepWithAbort(remaining, signal);
 }
 
 /**

@@ -4,8 +4,19 @@ export interface ParsedRateLimitHeaders {
   limitRequests?: number;
   limitTokens?: number;
   resetAt?: number; // Absolute Unix timestamp in milliseconds
+  resetAtRequests?: number; // Absolute Unix timestamp in milliseconds
+  resetAtTokens?: number; // Absolute Unix timestamp in milliseconds
   retryAfterMs?: number; // Relative duration in milliseconds
 }
+
+const RESET_HEADERS = [
+  ['x-ratelimit-reset-requests', 'resetAtRequests'],
+  ['x-ratelimit-reset-tokens', 'resetAtTokens'],
+  ['anthropic-ratelimit-requests-reset', 'resetAtRequests'],
+  ['anthropic-ratelimit-tokens-reset', 'resetAtTokens'],
+  ['x-ratelimit-reset', 'resetAt'],
+  ['ratelimit-reset', 'resetAt'],
+] as const;
 
 /**
  * Parse rate limit headers from response.
@@ -43,22 +54,14 @@ export function parseRateLimitHeaders(
     'anthropic-ratelimit-tokens-limit',
   ]);
 
-  // --- Reset time (ordered: OpenAI, Anthropic, Standard) ---
-  for (const name of [
-    'x-ratelimit-reset-requests',
-    'x-ratelimit-reset-tokens',
-    'anthropic-ratelimit-requests-reset',
-    // Token limits bind before request limits on eval workloads, and a
-    // token-limited 429 may carry only the tokens reset.
-    'anthropic-ratelimit-tokens-reset',
-    'x-ratelimit-reset',
-    'ratelimit-reset',
-  ]) {
-    if (h[name] !== undefined) {
+  // Keep the first valid header for legacy consumers, and the first per budget.
+  // Parse each clock once, relative to the same wire receipt time.
+  for (const [name, field] of RESET_HEADERS) {
+    if (h[name] !== undefined && result[field] === undefined) {
       const parsed = parseResetTime(h[name], now);
       if (parsed !== null) {
-        result.resetAt = parsed;
-        break;
+        result[field] = parsed;
+        result.resetAt ??= parsed;
       }
     }
   }
@@ -132,6 +135,15 @@ function parseFirstMatch(headers: Record<string, string>, names: string[]): numb
     }
   }
   return undefined;
+}
+
+/** A 429 can omit counts. Only a known positive balance rules out its reset. */
+export function getQuotaResetAt(headers: ParsedRateLimitHeaders): number | undefined {
+  const requests = (headers.remainingRequests ?? 0) > 0 ? undefined : headers.resetAtRequests;
+  const tokens = (headers.remainingTokens ?? 0) > 0 ? undefined : headers.resetAtTokens;
+  return requests !== undefined && tokens !== undefined
+    ? Math.max(requests, tokens)
+    : (requests ?? tokens);
 }
 
 /**
