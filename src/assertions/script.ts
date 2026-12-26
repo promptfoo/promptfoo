@@ -17,17 +17,15 @@ function buildScriptBody(value: string, defaultIndent: string): string {
     .join('\n');
 }
 
-export async function handleScript(
-  type: 'python' | 'ruby',
-  {
-    assertion,
-    renderedValue,
-    valueFromScript,
-    assertionValueContext,
-    inverse,
-    output,
-  }: AssertionParams,
-): Promise<GradingResult> {
+export async function handleScript({
+  baseType: type,
+  assertion,
+  renderedValue,
+  valueFromScript,
+  assertionValueContext,
+  inverse,
+  output,
+}: AssertionParams): Promise<GradingResult> {
   invariant(typeof renderedValue === 'string', `${type} assertion must have a string value`);
   const language = type === 'python' ? 'Python' : 'Ruby';
   try {

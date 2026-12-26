@@ -53,8 +53,8 @@ function logStderr(stderr: string): void {
 const { execFileAsync, getSysExecutable, tryPath } = createInterpreter({
   name: 'Ruby',
   matchesVersion: (version) => version.toLowerCase().includes('ruby'),
-  windowsCommands: ['ruby'],
-  unixCommands: ['ruby'],
+  windowsCommands: [['ruby']],
+  unixCommands: [['ruby']],
   printExecutableArgs: ['-e', 'puts RbConfig.ruby'],
 });
 

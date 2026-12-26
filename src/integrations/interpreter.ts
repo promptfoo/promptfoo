@@ -5,11 +5,13 @@ import cliState from '../cliState';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
 
+type Command = [string, ...string[]];
+
 interface Interpreter {
   name: 'Python' | 'Ruby';
   matchesVersion: (version: string) => boolean;
-  windowsCommands: string[];
-  unixCommands: string[];
+  windowsCommands: Command[];
+  unixCommands: Command[];
   printExecutableArgs: string[];
   skipWindowsPath?: (path: string) => boolean;
   normalizeExecutable?: (path: string) => string;
@@ -62,10 +64,10 @@ export function createInterpreter(interpreter: Interpreter) {
     return null;
   }
 
-  async function tryCommands(commands: string[]): Promise<string | null> {
-    for (const cmd of commands) {
+  async function tryCommands(commands: Command[]): Promise<string | null> {
+    for (const [cmd, ...args] of commands) {
       try {
-        const { stdout } = await execFileAsync(cmd, [...interpreter.printExecutableArgs], {
+        const { stdout } = await execFileAsync(cmd, [...args, ...interpreter.printExecutableArgs], {
           env: getProcessEnv(),
         });
         const path = stdout.trim();

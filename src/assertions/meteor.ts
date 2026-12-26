@@ -2,21 +2,11 @@ import invariant from '../util/invariant';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-type Natural = typeof import('natural');
-let PorterStemmer: Natural['PorterStemmer'] | undefined;
-let WordNet: Natural['WordNet'] | undefined;
-
-async function ensureNaturalPackage(): Promise<void> {
-  if (PorterStemmer && WordNet) {
-    return;
-  }
-
+async function loadNatural() {
   try {
     // Native ESM imports expose Natural's CommonJS exports under default.
     const naturalModule = await import('natural');
-    const natural = 'default' in naturalModule ? naturalModule.default : naturalModule;
-    PorterStemmer = natural.PorterStemmer;
-    WordNet = natural.WordNet;
+    return 'default' in naturalModule ? naturalModule.default : naturalModule;
   } catch (_err) {
     throw new Error(
       'The "natural" package is required for METEOR assertions. Install it with: npm install natural@^8.2.6',
@@ -42,17 +32,18 @@ function tokenize(candidate: string): string[] {
   });
 }
 
-function referencePositions(words: string[], used: Uint8Array, end = words.length - 1) {
+function referencePositions(words: string[], used: Uint8Array, key: (word: string) => string) {
   const positions = new Map<string, number[]>();
-  for (let j = 0; j <= end; j++) {
+  for (let j = 0; j < words.length; j++) {
     if (used[j]) {
       continue;
     }
-    const indices = positions.get(words[j]);
+    const word = key(words[j]);
+    const indices = positions.get(word);
     if (indices) {
       indices.push(j);
     } else {
-      positions.set(words[j], [j]);
+      positions.set(word, [j]);
     }
   }
   return positions;
@@ -62,66 +53,38 @@ async function align(candidate: string[], reference: string[]): Promise<Int32Arr
   // Each candidate keeps its original index and can claim one reference across all stages.
   const alignment = new Int32Array(candidate.length).fill(-1);
   const used = new Uint8Array(reference.length);
+  let remaining = Math.min(candidate.length, reference.length);
   function match(i: number, j: number) {
     alignment[i] = j;
     used[j] = 1;
+    remaining--;
   }
 
-  function matchWords(words: string[], targets: string[]) {
-    let i = words.length - 1;
-    let j = targets.length - 1;
-    // The aligned suffix already has the rightmost available matches.
-    while (i >= 0 && j >= 0) {
-      if (alignment[i] !== -1) {
-        i--;
-      } else if (used[j]) {
-        j--;
-      } else if (words[i] === targets[j]) {
-        match(i--, j--);
-      } else {
-        break;
-      }
-    }
-    if (i < 0 || j < 0) {
-      return;
-    }
-
-    const positions = referencePositions(targets, used, j);
-    for (; i >= 0; i--) {
+  const { PorterStemmer, WordNet } = await loadNatural();
+  // Even fully aligned inputs must report missing WordNet data.
+  const wordNet = new WordNet();
+  const exact = (word: string) => word;
+  const stem = (word: string) => PorterStemmer.stem(word);
+  for (const key of [exact, stem]) {
+    const positions = referencePositions(reference, used, key);
+    for (let i = candidate.length - 1; i >= 0; i--) {
       if (alignment[i] !== -1) {
         continue;
       }
-      const position = positions.get(words[i])?.pop();
+      const position = positions.get(key(candidate[i]))?.pop();
       if (position !== undefined) {
         match(i, position);
+        if (!remaining) {
+          return alignment;
+        }
       }
     }
   }
 
-  async function matchStems() {
-    await ensureNaturalPackage();
-    invariant(PorterStemmer, 'PorterStemmer should be loaded');
-    const stemmer = PorterStemmer;
-    matchWords(
-      candidate.map((word, i) => (alignment[i] === -1 ? stemmer.stem(word) : word)),
-      reference.map((word, j) => (used[j] ? word : stemmer.stem(word))),
-    );
-  }
-
-  matchWords(candidate, reference);
-  await matchStems();
-
   // WordNet indexes original words. Compare positions across all synonyms, since
   // their order in a synset says nothing about their order in the reference.
-  await ensureNaturalPackage();
-  invariant(WordNet, 'WordNet should be loaded');
-  // Even fully aligned inputs must report missing WordNet data.
-  const wordNet = new WordNet();
-  if (!alignment.includes(-1)) {
-    return alignment;
-  }
-  const positions = referencePositions(reference, used);
-  for (let i = candidate.length - 1; i >= 0; i--) {
+  const positions = referencePositions(reference, used, exact);
+  for (let i = candidate.length - 1; i >= 0 && remaining > 0; i--) {
     if (alignment[i] !== -1) {
       continue;
     }

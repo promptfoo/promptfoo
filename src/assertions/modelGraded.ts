@@ -1,42 +1,9 @@
 import { matchesAgentRubric } from '../matchers/agent';
-import {
-  isGraderFailure,
-  matchesClosedQa,
-  matchesFactuality,
-  matchesLlmRubric,
-} from '../matchers/llmGrading';
-import { invertScore } from '../matchers/shared';
+import { matchesClosedQa, matchesFactuality, matchesLlmRubric } from '../matchers/llmGrading';
 import invariant from '../util/invariant';
+import { applyRagInverse } from './ragDefaults';
 
-import type { Assertion, AssertionParams, GradingResult } from '../types/index';
-
-function finalizeGradedAssertion(
-  resp: GradingResult,
-  assertion: Assertion,
-  inverse: boolean,
-  attachAssertion = false,
-): GradingResult {
-  // Grader failures must remain failures under negation.
-  if (isGraderFailure(resp)) {
-    return { ...resp, assertion };
-  }
-
-  if (attachAssertion) {
-    return {
-      ...resp,
-      pass: resp.pass !== inverse,
-      score: inverse ? invertScore(resp.score) : resp.score,
-      assertion,
-    };
-  }
-
-  const score = inverse ? invertScore(resp.score) : resp.score;
-  return {
-    ...resp,
-    pass: resp.pass !== inverse,
-    score,
-  };
-}
+import type { AssertionParams, GradingResult } from '../types/index';
 
 export async function handleRubric({
   assertion,
@@ -54,13 +21,6 @@ export async function handleRubric({
       typeof renderedValue === 'undefined',
     `"${baseType}" assertion type must have a string or object value`,
   );
-  if (test.options?.rubricPrompt && typeof test.options.rubricPrompt === 'object') {
-    test.options.rubricPrompt = JSON.stringify(test.options.rubricPrompt);
-  }
-
-  // Keep the original template or fallback prompt for display in the web view.
-  assertion.value = assertion.value || test.options?.rubricPrompt;
-
   const args = [renderedValue || '', outputString, test.options, test.vars, assertion] as const;
   const resp =
     baseType === 'agent-rubric'
@@ -77,7 +37,13 @@ export async function handleRubric({
           providerCallContext,
         );
 
-  return finalizeGradedAssertion(resp, assertion, inverse);
+  // Keep the display fallback local to this evaluation.
+  const prompt = test.options?.rubricPrompt;
+  const display = typeof prompt === 'object' ? JSON.stringify(prompt) : prompt;
+  return {
+    ...applyRagInverse(resp, inverse),
+    assertion: assertion.value ? assertion : { ...assertion, value: display },
+  };
 }
 
 export async function handleFactualityOrClosedQa({
@@ -105,5 +71,5 @@ export async function handleFactualityOrClosedQa({
     providerCallContext,
   );
 
-  return finalizeGradedAssertion(resp, assertion, inverse, true);
+  return { ...applyRagInverse(resp, inverse), assertion };
 }

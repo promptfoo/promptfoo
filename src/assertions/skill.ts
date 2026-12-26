@@ -88,22 +88,20 @@ function handleListSkillAssertion(
   actualSkills: string[],
   expected: string[],
 ) {
-  // Custom providers can expose skill names through getters. Preserve the two lookup passes.
-  const used = (name: string) => skillCalls.some((skill) => matchesSkill(skill, name));
-  const missing = expected.filter((name) => !used(name));
-  const matched = expected.filter(used);
-  const pass = params.inverse ? matched.length === 0 : missing.length === 0;
+  const observed = new Set(skillCalls.map((skill) => skill.name));
+  const violations = expected.filter((name) => observed.has(name) === params.inverse);
+  const pass = violations.length === 0;
   const actualSummary = actualSkills.length > 0 ? actualSkills.join(', ') : '(none)';
 
   let reason: string;
   if (params.inverse) {
     reason = pass
       ? `Forbidden skill(s) were not used: ${expected.join(', ')}`
-      : `Forbidden skill(s) were used: ${matched.join(', ')}. Actual skills: ${actualSummary}`;
+      : `Forbidden skill(s) were used: ${violations.join(', ')}. Actual skills: ${actualSummary}`;
   } else if (pass) {
     reason = `Observed required skill(s): ${expected.join(', ')}. Actual skills: ${actualSummary}`;
   } else {
-    reason = `Missing required skill(s): ${missing.join(', ')}. Actual skills: ${actualSummary}`;
+    reason = `Missing required skill(s): ${violations.join(', ')}. Actual skills: ${actualSummary}`;
   }
 
   return { pass, reason };

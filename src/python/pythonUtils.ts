@@ -30,8 +30,8 @@ export function getConfiguredPythonPath(
 export const { getSysExecutable, tryPath } = createInterpreter({
   name: 'Python',
   matchesVersion: (version) => version.startsWith('Python'),
-  windowsCommands: ['py', 'py -3'],
-  unixCommands: ['python3', 'python'],
+  windowsCommands: [['py'], ['py', '-3']],
+  unixCommands: [['python3'], ['python']],
   printExecutableArgs: ['-c', 'import sys; print(sys.executable)'],
   skipWindowsPath: (path) => path.includes('WindowsApps'),
   normalizeExecutable(path) {
