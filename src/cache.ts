@@ -420,7 +420,11 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
       try {
         return hasSensitiveCacheValue(JSON.parse(text), fieldName, depth + 1);
       } catch {
-        return true;
+        // A bracketed role marker can start plain text. Keep malformed
+        // structured payloads out of the cache.
+        if (!/^\[[\w /-]+\]/.test(text)) {
+          return true;
+        }
       }
     }
     return headers || looksLikeSecret(text) || sanitizeUrlForLogging(text) !== text;

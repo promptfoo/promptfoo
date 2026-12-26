@@ -136,6 +136,7 @@ it.each<CallApiContextParams['vars']>([
   { headers: [['Authorization', 'Basic opaque']] },
   { headers: [['Content-Type', 'text/plain', 'hidden']] },
   { requestBody: '{"db_password":"opaque"}' },
+  { requestBody: '[{"api_key":"opaque"}' },
   { endpoint: 'https://user:pass@example.test/run' },
   { endpoint: 'https://example.test/run?api_key=opaque' },
   { endpoint: 'https://example.test/run#access_token=opaque' },
@@ -176,6 +177,15 @@ it('preserves observable key order and keeps inputs out of the cache key', async
   expect(await run({ b: 2, a: 1 })).toEqual({ output: 'b' });
   expect(await run({ a: 1, b: 2 })).toEqual({ output: 'a', cached: true });
   expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
+});
+
+it('reuses bracket-prefixed text prompts', async () => {
+  enableCache();
+  write('console.log("ran")');
+  const target = new ScriptCompletionProvider(script);
+  const instruction = '[INST] Hello [/INST]';
+  expect(await target.callApi(instruction)).toEqual({ output: 'ran' });
+  expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
 });
 
 it('bypasses reads and writes when the caller busts the cache', async () => {
