@@ -1111,11 +1111,18 @@ export default class Eval {
           }
         } else if (type === 'metadata' && field) {
           if (operator === 'equals') {
+            // Metadata suggestions stringify numbers. Only match their canonical spelling,
+            // so a label like "01" stays distinct from 1 and JSON booleans stay separate.
+            const number = Number(value);
+            const match =
+              typeof value === 'string' && Number.isFinite(number) && String(number) === value
+                ? sql`(json_each.value = ${value} OR (json_each.type IN ('integer', 'real') AND json_each.value = ${number}))`
+                : sql`json_each.value = ${value}`;
             condition = sql`EXISTS (
               SELECT 1
               FROM json_each(metadata)
               WHERE json_each.key = ${field}
-                AND json_each.value = ${value}
+                AND ${match}
             )`;
           } else if (operator === 'contains' || operator === 'not_contains') {
             const contains = sql`EXISTS (
