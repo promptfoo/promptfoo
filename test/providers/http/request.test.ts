@@ -51,7 +51,7 @@ describe('response handling', () => {
       const result = await call(
         provider({
           ...config,
-          sessionParser: ({ headers }: { headers: Record<string, string> }) => {
+          sessionParser: async ({ headers }: { headers: Record<string, string> }) => {
             headers['x-id'] = 'changed';
             return 'session';
           },
@@ -60,10 +60,9 @@ describe('response handling', () => {
         debug,
       );
       expect(result.raw).toBe('plain');
-      expect(result.metadata?.http?.headers?.['x-id']).toBe(
-        mode === 'structured' ? 'initial' : 'changed',
-      );
-      expect(result.metadata?.headers?.['x-id']).toBe(mode === 'raw' ? 'changed' : undefined);
+      expect(result.sessionId).toBe('session');
+      expect(result.metadata?.http?.headers?.['x-id']).toBe('initial');
+      expect(result.metadata?.headers?.['x-id']).toBe(mode === 'raw' ? 'initial' : undefined);
     },
   );
 

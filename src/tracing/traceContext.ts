@@ -109,7 +109,8 @@ function createTraceSpans(spans: SpanData[]): TraceSpan[] {
   return spans.map((span) => {
     const durationMs = Math.max(0, (span.endTime ?? span.startTime) - span.startTime);
 
-    const traceSpan: TraceSpan = {
+    const depth = computeDepth(span, spansById, depthMap);
+    return {
       spanId: span.spanId,
       parentSpanId: span.parentSpanId,
       name: span.name,
@@ -122,13 +123,9 @@ function createTraceSpans(spans: SpanData[]): TraceSpan[] {
         code: mapStatusCode(span),
         message: span.statusMessage,
       },
-      depth: computeDepth(span, spansById, depthMap),
+      depth: depth === Infinity ? 0 : depth,
       events: [],
     };
-    if (traceSpan.depth === Infinity) {
-      traceSpan.depth = 0;
-    }
-    return traceSpan;
   });
 }
 

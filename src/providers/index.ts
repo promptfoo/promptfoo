@@ -481,11 +481,7 @@ export function resolveProviderConfigs(
   if (typeof providerPaths === 'string' && isProviderConfigFileReference(providerPaths)) {
     return loadProviderConfigsFromFile(providerPaths, basePath);
   }
-  if (
-    typeof providerPaths === 'function' ||
-    isApiProvider(providerPaths) ||
-    !Array.isArray(providerPaths)
-  ) {
+  if (!Array.isArray(providerPaths)) {
     return providerPaths;
   }
 

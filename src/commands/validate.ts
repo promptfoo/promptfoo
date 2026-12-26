@@ -92,17 +92,10 @@ async function testBasicConnectivity(provider: ApiProvider): Promise<boolean> {
 /**
  * Display a successful test result.
  */
-function displaySuccessfulTestResult(
-  result: TestResult,
-  testName: string,
-  sessionId: string | undefined,
-): void {
+function displaySuccessfulTestResult(result: TestResult, testName: string): void {
   logger.info(chalk.green(`  ✓ ${testName}`));
   if (result.message && result.message !== 'Test completed') {
     logger.info(chalk.dim(`${TEST_RESULT_INDENT}${result.message}`));
-  }
-  if (sessionId) {
-    logger.info(chalk.dim(`${TEST_RESULT_INDENT}Session ID: ${sessionId}`));
   }
 }
 
@@ -197,11 +190,10 @@ function displayTransformedRequest(transformedRequest: Record<string, unknown> |
  */
 function displayTestResult(result: TestResult, testName: string): void {
   const analysis = 'analysis' in result ? result.analysis : undefined;
-  const sessionId = 'sessionId' in result ? result.sessionId : undefined;
   const reason = 'reason' in result ? result.reason : undefined;
 
   if (result.success) {
-    displaySuccessfulTestResult(result, testName, sessionId);
+    displaySuccessfulTestResult(result, testName);
   } else {
     displayFailedTestResult(result, testName, analysis, reason);
   }

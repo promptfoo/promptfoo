@@ -22,7 +22,6 @@ import {
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
   type Prompt,
-  type ProviderOptions,
   ProvidersSchema,
   type RedteamPluginObject,
   type RedteamStrategyObject,
@@ -189,76 +188,22 @@ export function resolveCliProvidersWithConfig(
   });
 }
 
-type FunctionDefinition = { parameters?: unknown };
-type ToolDefinition = { function?: FunctionDefinition };
-
-function takeParameters(func: FunctionDefinition) {
-  const { parameters } = func;
-  delete func.parameters;
-  return parameters;
-}
-
-function forEachProviderOptions(
-  { providers }: UnifiedConfig,
-  visit: (provider: ProviderOptions, index: number) => void,
-) {
-  if (!Array.isArray(providers)) {
-    return;
-  }
-  providers.forEach((provider, index) => {
-    if (typeof provider === 'string' || typeof provider === 'function') {
-      return;
-    }
-    // Providers can be inline options or a map keyed by provider ID.
-    visit(provider.config ? provider : Object.values(provider)[0], index);
-  });
-}
-
 export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<UnifiedConfig> {
   if (getEnvBool('PROMPTFOO_DISABLE_REF_PARSER')) {
     return rawConfig;
   }
 
-  // Parameter schemas have their own $ref scope (#364). An enclosing reference can
-  // replace the function or tool, so restore by provider and item index.
-  const functionSchemas: unknown[][] = [];
-  const toolSchemas: unknown[][] = [];
-  forEachProviderOptions(rawConfig, (provider, index) => {
-    const config = provider.config;
-    if (Array.isArray(config?.functions)) {
-      functionSchemas[index] = config.functions.map(takeParameters);
-    }
-    if (Array.isArray(config?.tools)) {
-      toolSchemas[index] = config.tools.map((tool: ToolDefinition) =>
-        tool.function?.parameters ? takeParameters(tool.function) : undefined,
-      );
-    }
-  });
+  // Tool schemas own their references (#364). Skip them during external resolution
+  // as well as dereferencing, for both inline and ID-keyed provider options.
+  const excludedPathMatcher = (path: string) =>
+    /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:functions\/\d+|tools\/\d+\/function)\/parameters$/.test(
+      path,
+    );
 
-  const config = (await $RefParser.dereference(rawConfig)) as unknown as UnifiedConfig;
-
-  forEachProviderOptions(config, (provider, index) => {
-    const functions = functionSchemas[index];
-    if (functions) {
-      provider.config.functions = provider.config.functions || [];
-      provider.config.functions.forEach((func: FunctionDefinition, i: number) => {
-        if (functions[i]) {
-          func.parameters = functions[i];
-        }
-      });
-    }
-    const tools = toolSchemas[index];
-    if (tools) {
-      provider.config.tools = provider.config.tools || [];
-      provider.config.tools.forEach((tool: ToolDefinition, i: number) => {
-        if (tools[i]) {
-          tool.function = tool.function || {};
-          tool.function.parameters = tools[i];
-        }
-      });
-    }
-  });
-  return config;
+  return (await $RefParser.dereference(rawConfig, {
+    resolveExcludedPathMatcher: excludedPathMatcher,
+    dereference: { excludedPathMatcher },
+  })) as unknown as UnifiedConfig;
 }
 
 /**

@@ -2,6 +2,10 @@ import logger from '../logger';
 
 import type { ApiProvider } from '../types/providers';
 
+export function usesSessionIdTemplate(config: ApiProvider['config']): boolean {
+  return /\{\{\s*sessionId\s*\}\}/.test(JSON.stringify(config ?? {}));
+}
+
 /**
  * Validates session configuration for both client and server sessions
  * Logs warnings if configuration looks invalid but does not prevent test execution
@@ -15,11 +19,8 @@ export function validateSessionConfig({
   sessionSource: string;
   sessionConfig?: { sessionSource?: string; sessionParser?: string };
 }): void {
-  const configStr = JSON.stringify(provider.config || {});
-  const hasSessionIdTemplate = configStr.includes('{{sessionId}}');
-
   // Both client and server sessions require {{sessionId}} in the config
-  if (!hasSessionIdTemplate) {
+  if (!usesSessionIdTemplate(provider.config)) {
     const reasonMessage =
       sessionSource === 'client'
         ? 'When using client-side sessions, you should include {{sessionId}} in your request headers or body to send the client-generated session ID.'
@@ -64,6 +65,6 @@ export function determineEffectiveSessionSource({
   return (
     sessionConfig?.sessionSource ||
     provider.config?.sessionSource ||
-    (provider.config?.sessionParser ? 'server' : 'client')
+    (sessionConfig?.sessionParser || provider.config?.sessionParser ? 'server' : 'client')
   );
 }

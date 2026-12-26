@@ -431,24 +431,29 @@ describe('reading config files', () => {
     ]);
   });
 
-  it('restores local schemas by position when references replace a function or tool', async () => {
-    const parameters = { $ref: '#/$defs/functionInput' };
-    const toolParameters = { $ref: '#/$defs/toolInput' };
-    const first = { name: 'first' };
-    const shared = { name: 'shared' };
-    const tool = { type: 'function', function: shared };
-    const config = {
-      functions: [first, { $ref: '#/shared', parameters }],
-      tools: [{ $ref: '#/tool', function: { parameters: toolParameters } }],
-    };
-    const providers = ['echo', { id: 'openai:gpt-4', config }];
-    const result = await readConfig(file('shared.json', { ...basic, providers, shared, tool }));
-    const expected = {
-      functions: [first, { ...shared, parameters }],
-      tools: [{ type: 'function', function: { ...shared, parameters: toolParameters } }],
-    };
-    expect(result.providers).toEqual(['echo', { id: 'openai:gpt-4', config: expected }]);
-  });
+  it.each(['providers', 'targets'])(
+    'preserves schema references alongside function and tool references in %s',
+    async (key) => {
+      const parameters = { $ref: '#/$defs/functionInput' };
+      const toolParameters = { $ref: 'missing-tool-input.json' };
+      const first = { name: 'first' };
+      const shared = { name: 'shared' };
+      const tool = { type: 'function', function: shared };
+      const config = {
+        functions: [first, { $ref: '#/shared', parameters }],
+        tools: [{ $ref: '#/tool', function: { parameters: toolParameters } }],
+      };
+      const providers = ['echo', { id: 'openai:gpt-4', config }];
+      const result = await readConfig(
+        file('shared.json', { prompts: ['hello'], [key]: providers, shared, tool }),
+      );
+      const expected = {
+        functions: [first, { ...shared, parameters }],
+        tools: [{ type: 'function', function: { ...shared, parameters: toolParameters } }],
+      };
+      expect(result.providers).toEqual(['echo', { id: 'openai:gpt-4', config: expected }]);
+    },
+  );
 
   it('validates the tests reached through an external reference and names the invalid field', async () => {
     const warn = vi.spyOn(logger, 'warn');

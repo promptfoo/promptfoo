@@ -427,9 +427,13 @@ it.each(['structured', 'raw'])(
       value: '{{secret}}',
       placement: 'header',
     });
-    await key.callApi('input', context({ headerName: 'X-Acme-Key', secret: 'first-key' }));
+    const response = await key.callApi('input', {
+      ...context({ headerName: 'X-Acme', secret: 'first-key' }),
+      debug: true,
+    });
+    expect(JSON.stringify(response.metadata)).not.toContain('first-key');
     await key.callApi('input', context({ headerName: 'Authorization', secret: 'second-key' }));
-    expect(requests.map(({ headers }) => [headers.authorization, headers['x-acme-key']])).toEqual([
+    expect(requests.map(({ headers }) => [headers.authorization, headers['x-acme']])).toEqual([
       ['Bearer caller-token', undefined],
       ['Basic w7xzZXI6cDp3b3Jk', undefined],
       [undefined, 'first-key'],

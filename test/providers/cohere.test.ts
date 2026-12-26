@@ -273,14 +273,18 @@ describe('Cohere chat', () => {
   ])(
     'resolves the vault and $key from the environment',
     async ({ model, env, url, key, payload }) => {
+      vi.stubEnv('COHERE_CLIENT_NAME', 'ambient-client');
       vi.stubEnv('COHERE_API_BASE_URL', 'https://process.example/v2//');
       vi.stubEnv('COHERE_API_KEY', 'process-key');
       fetch.mockResolvedValueOnce(Response.json(payload));
-      const provider = await loadApiProvider('cohere:' + model, { options: { env } });
+      const provider = await loadApiProvider('cohere:' + model, {
+        options: { env: { ...env, COHERE_CLIENT_NAME: '' } },
+      });
       await provider.callApi('Hello');
       const sent = request();
       expect(sent.url).toBe(url);
       expect(sent.headers.get('Authorization')).toBe('Bearer ' + key);
+      expect(sent.headers.get('X-Client-Name')).toBe('promptfoo');
     },
   );
 

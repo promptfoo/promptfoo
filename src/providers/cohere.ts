@@ -539,6 +539,13 @@ function getV2ResponseMetadata(data: any): Record<string, unknown> | undefined {
   };
 }
 
+function clientName(env?: EnvOverrides) {
+  return (
+    (getProviderEnvString(env, 'COHERE_CLIENT_NAME') ?? getEnvString('COHERE_CLIENT_NAME')) ||
+    'promptfoo'
+  );
+}
+
 type CohereV2TokenCounts = { input_tokens?: number; output_tokens?: number };
 
 interface CohereChatResponse {
@@ -676,16 +683,8 @@ export class CohereChatCompletionProvider implements ApiProvider {
     );
   }
 
-  private fetchChat(version: 'v1' | 'v2', buildBody: () => object, signal?: AbortSignal) {
+  private fetchChat(version: 'v1' | 'v2', body: object, signal?: AbortSignal) {
     const url = `${normalizeCohereBaseUrl(this.apiBaseUrl)}/${version}/chat`;
-    const authorization = `Bearer ${this.apiKey}`;
-    const client = getProviderEnvString(this.env, 'COHERE_CLIENT_NAME');
-    // Only v1 treats an explicit empty name as masking the ambient client name.
-    const clientName =
-      version === 'v1'
-        ? (client ?? getEnvString('COHERE_CLIENT_NAME'))
-        : client || getEnvString('COHERE_CLIENT_NAME');
-
     return fetchWithCache<CohereChatResponse>(
       url,
       {
@@ -693,10 +692,10 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(signal && { signal }),
         headers: {
           'Content-Type': 'application/json',
-          Authorization: authorization,
-          'X-Client-Name': clientName || 'promptfoo',
+          Authorization: `Bearer ${this.apiKey}`,
+          'X-Client-Name': clientName(this.env),
         },
-        body: JSON.stringify(buildBody()),
+        body: JSON.stringify(body),
       },
       getRequestTimeoutMs(),
       'json',
@@ -756,7 +755,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     delete body.apiBaseUrl;
 
     try {
-      const { data, cached, status, statusText } = await this.fetchChat('v1', () => body, signal);
+      const { data, cached, status, statusText } = await this.fetchChat('v1', body, signal);
       const error = getChatError(data, status, statusText);
       if (error) {
         return { error };
@@ -845,13 +844,13 @@ export class CohereChatCompletionProvider implements ApiProvider {
     try {
       const { data, cached, status, statusText } = await this.fetchChat(
         'v2',
-        () => ({
+        {
           ...v2Params,
           ...(documents === undefined ? {} : { documents }),
           ...(citationOptions === undefined ? {} : { citation_options: citationOptions }),
           model: this.modelName,
           messages,
-        }),
+        },
         signal,
       );
       const error = getChatError(data, status, statusText);
@@ -967,10 +966,7 @@ export class CohereEmbeddingProvider implements ApiEmbeddingProvider {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${this.getApiKey()}`,
-            'X-Client-Name':
-              (getProviderEnvString(this.env, 'COHERE_CLIENT_NAME') ??
-                getEnvString('COHERE_CLIENT_NAME')) ||
-              'promptfoo',
+            'X-Client-Name': clientName(this.env),
           },
           body: JSON.stringify(body),
           ...(options?.abortSignal && { signal: options.abortSignal }),
@@ -1171,10 +1167,7 @@ export class CohereTranscriptionProvider implements ApiProvider {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${apiKey}`,
-            'X-Client-Name':
-              (getProviderEnvString(this.env, 'COHERE_CLIENT_NAME') ??
-                getEnvString('COHERE_CLIENT_NAME')) ||
-              'promptfoo',
+            'X-Client-Name': clientName(this.env),
           },
           body,
           redirect: 'error',

@@ -775,20 +775,20 @@ export const providerMap: ProviderFactory[] = [
     test: (providerPath) => providerPath.startsWith('elevenlabs:'),
     create: async (providerPath, providerOptions, context) => {
       const capability = providerPath.split(':', 2)[1];
-      const getOptions = () => ({ ...providerOptions, env: context.env });
+      const options = { ...providerOptions, env: context.env };
       switch (capability) {
         case 'tts':
-          return new ElevenLabsTTSProvider(providerPath, getOptions());
+          return new ElevenLabsTTSProvider(providerPath, options);
         case 'stt':
-          return new ElevenLabsSTTProvider(providerPath, getOptions());
+          return new ElevenLabsSTTProvider(providerPath, options);
         case 'agents':
-          return new ElevenLabsAgentsProvider(providerPath, getOptions());
+          return new ElevenLabsAgentsProvider(providerPath, options);
         case 'history':
-          return new ElevenLabsHistoryProvider(providerPath, getOptions());
+          return new ElevenLabsHistoryProvider(providerPath, options);
         case 'isolation':
-          return new ElevenLabsIsolationProvider(providerPath, getOptions());
+          return new ElevenLabsIsolationProvider(providerPath, options);
         case 'alignment':
-          return new ElevenLabsAlignmentProvider(providerPath, getOptions());
+          return new ElevenLabsAlignmentProvider(providerPath, options);
         default:
           throw new Error(
             `ElevenLabs capability "${capability}" is not supported. Available: tts, stt, agents, history, isolation, alignment`,
