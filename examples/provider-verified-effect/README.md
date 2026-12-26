@@ -6,11 +6,12 @@ This example demonstrates why a successful tool receipt is not proof that the re
 
 ```sh
 npx promptfoo@latest init --example provider-verified-effect
+cd provider-verified-effect
 ```
 
 ## Requirements
 
-- Node.js 22.22.2 or newer (the repository's supported Node.js versions are newer).
+- Node.js 22.22.2 or later in the 22.x line, 24.15.0 or later in the 24.x line, or 26+.
 - Promptfoo installed in the repository or available through `npx`.
 
 The example uses Node's built-in `node:sqlite`; it does not need model credentials or an additional SQLite package.

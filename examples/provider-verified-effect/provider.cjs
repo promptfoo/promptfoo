@@ -24,24 +24,20 @@ module.exports = class VerifiedEffectProvider {
     try {
       // Simulate the tool's write and commit it before attempting verification.
       const writer = new DatabaseSync(databasePath);
-      writer.exec(`
-        CREATE TABLE tasks (
-          id TEXT PRIMARY KEY,
-          state TEXT NOT NULL
-        )
-      `);
-      writer.prepare('INSERT INTO tasks (id, state) VALUES (?, ?)').run(taskId, writeState);
-      writer.close();
+      try {
+        writer.exec('CREATE TABLE tasks (id TEXT PRIMARY KEY, state TEXT NOT NULL)');
+        writer.prepare('INSERT INTO tasks (id, state) VALUES (?, ?)').run(taskId, writeState);
+      } finally {
+        writer.close();
+      }
 
-      // Observe through a distinct connection. query_only makes this connection
-      // read-only for the lifetime of the verification query.
+      // Opening read-only also prevents creating a database when the evidence is missing.
       let effectVerification;
       let reader;
       try {
         const readPath =
           observation === 'unavailable' ? join(directory, 'missing.sqlite') : databasePath;
-        reader = new DatabaseSync(readPath);
-        reader.exec('PRAGMA query_only = ON');
+        reader = new DatabaseSync(readPath, { readOnly: true });
         const row = reader.prepare('SELECT state FROM tasks WHERE id = ?').get(taskId);
         effectVerification = row
           ? { status: 'observed', state: row.state }
