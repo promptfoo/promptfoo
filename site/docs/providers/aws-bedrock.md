@@ -30,6 +30,8 @@ Use the [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/m
 
 Some bare model IDs select a specialized provider automatically. Legacy `completion:` and `converse:` aliases for bare OpenAI frontier and Grok model IDs also use Mantle Responses. To select native Runtime Converse, supply a supported Runtime inference-profile ID to `bedrock:converse:<id>`. Consult the model-specific sections below for supported IDs, APIs, modalities, and parameters. Use a [custom provider](./custom-api.md) when your workflow needs additional AWS operations or response handling.
 
+On the native InvokeModel route, you can use a [`finish-reason` assertion](/docs/configuration/expected-outputs/deterministic/#finish-reason) when the model returns a stop reason. For example, Claude's `max_tokens` becomes `length`. Cached responses use the same mapping.
+
 ### Discover current IDs and lifecycle state
 
 Query each region you intend to use, with the same AWS profile as your evaluation:

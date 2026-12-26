@@ -19,7 +19,7 @@ import {
   parseMessages,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import { getChatFinishFields } from '../finishReason';
+import { getChatFinishFields, getFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
 import {
   AwsBedrockGenericProvider,
@@ -648,6 +648,8 @@ export interface IBedrockModel {
   ) => Promise<any>;
   output: (config: BedrockOptions, responseJson: any) => any;
   tokenUsage?: (responseJson: any, promptText: string) => TokenUsage;
+  /** Raw native reason, normalized for both live and cached responses. */
+  finishReason?: (responseJson: unknown) => string | undefined;
 }
 
 export function parseValue(value: string | number, defaultValue: any) {
@@ -670,6 +672,45 @@ export function addConfigParam(
   if (configValue !== undefined || envValue !== undefined || defaultValue !== undefined) {
     params[key] =
       configValue ?? (envValue === undefined ? defaultValue : parseValue(envValue, defaultValue));
+  }
+}
+
+function finishReasonAt(...path: [field: string] | [list: string, index: 0, field: string]) {
+  return (response: unknown): string | undefined => {
+    let value = response;
+    for (const key of path) {
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        !Object.prototype.hasOwnProperty.call(value, key)
+      ) {
+        return undefined;
+      }
+      // A JSON object with a "0" key is not a list of model completions.
+      if (typeof key === 'number' && !Array.isArray(value)) {
+        return undefined;
+      }
+      value = Reflect.get(value, key);
+    }
+    return typeof value === 'string' ? value : undefined;
+  };
+}
+
+const getChoicesFinishReason = finishReasonAt('choices', 0, 'finish_reason');
+
+// Interpret native aliases here. The global mapping also drives tool dispatch and
+// refusal handling on unrelated OpenAI-compatible endpoints.
+function getInvokeFinishFields(raw?: string) {
+  const fields = getFinishFields(raw);
+  switch (fields.finishReason) {
+    case 'finish':
+    case 'complete':
+      return { finishReason: 'stop' };
+    case 'content_filtered':
+    case 'error_toxic':
+      return { finishReason: 'content_filter' };
+    default:
+      return fields;
   }
 }
 
@@ -727,6 +768,7 @@ const BEDROCK_MISTRAL_CHAT_MODEL = {
     }
     return undefined;
   },
+  finishReason: getChoicesFinishReason,
   tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
     if (
       responseJson?.prompt_tokens !== undefined &&
@@ -806,6 +848,7 @@ const BEDROCK_DEEPSEEK_CHAT_MODEL = {
     return responseJson.choices?.[0]?.message?.content;
   },
   tokenUsage: getOpenAiCompatibleTokenUsage,
+  finishReason: getChoicesFinishReason,
 } satisfies IBedrockModel;
 
 export const LlamaVersion = {
@@ -1196,6 +1239,7 @@ export const getLlamaModelHandler = (version: LlamaVersion) => {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.generation,
+    finishReason: finishReasonAt('stop_reason'),
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (responseJson?.usage) {
         return {
@@ -1277,6 +1321,7 @@ export const BEDROCK_MODEL = {
       return responseJson.choices?.[0]?.message?.content;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: getChoicesFinishReason,
   },
   AMAZON_NOVA: {
     params: async (
@@ -1300,6 +1345,7 @@ export const BEDROCK_MODEL = {
     output: (_config: BedrockOptions, responseJson: any) => novaOutputFromMessage(responseJson),
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
       getNovaTokenUsage(responseJson),
+    finishReason: finishReasonAt('stopReason'),
   },
   /**
    * Amazon Nova 2 model handler with extended thinking (reasoning) support.
@@ -1367,6 +1413,7 @@ export const BEDROCK_MODEL = {
     },
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
       getNovaTokenUsage(responseJson),
+    finishReason: finishReasonAt('stopReason'),
   },
   CLAUDE_COMPLETION: {
     params: async (
@@ -1396,6 +1443,7 @@ export const BEDROCK_MODEL = {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.completion,
+    finishReason: finishReasonAt('stop_reason'),
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (!responseJson?.usage) {
         return missingBedrockTokenUsage();
@@ -1552,6 +1600,7 @@ export const BEDROCK_MODEL = {
     output: (config: BedrockClaudeMessagesCompletionOptions, responseJson: any) => {
       return outputFromMessage(responseJson, config?.showThinking ?? true);
     },
+    finishReason: finishReasonAt('stop_reason'),
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (!responseJson?.usage) {
         return missingBedrockTokenUsage();
@@ -1619,6 +1668,7 @@ export const BEDROCK_MODEL = {
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.results?.[0]?.outputText,
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: finishReasonAt('results', 0, 'completionReason'),
   },
   LLAMA2: getLlamaModelHandler(LlamaVersion.V2),
   LLAMA3: getLlamaModelHandler(LlamaVersion.V3),
@@ -1661,6 +1711,7 @@ export const BEDROCK_MODEL = {
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.generations?.[0]?.text,
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
       getCohereTokenUsage(responseJson),
+    finishReason: finishReasonAt('generations', 0, 'finish_reason'),
   },
   COHERE_COMMAND_R: {
     params: async (
@@ -1703,6 +1754,7 @@ export const BEDROCK_MODEL = {
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.text,
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage =>
       getCohereTokenUsage(responseJson),
+    finishReason: finishReasonAt('finish_reason'),
   },
   DEEPSEEK: {
     params: async (
@@ -1759,6 +1811,7 @@ ${prompt}
       return undefined;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: finishReasonAt('choices', 0, 'stop_reason'),
   },
   MISTRAL: {
     params: async (
@@ -1798,6 +1851,7 @@ ${prompt}
       }
       return responseJson.outputs[0]?.text;
     },
+    finishReason: finishReasonAt('outputs', 0, 'stop_reason'),
     tokenUsage: (responseJson: any, _promptText: string): TokenUsage => {
       if (responseJson?.usage) {
         return {
@@ -1917,6 +1971,7 @@ ${prompt}
       return answer.trim() === '' ? content : answer;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: getChoicesFinishReason,
   },
   QWEN: {
     params: async (
@@ -2016,6 +2071,7 @@ ${prompt}
       return responseJson.choices?.[0]?.message?.content;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: getChoicesFinishReason,
   },
   /**
    * Shared handler for newer Bedrock model families that speak the OpenAI Chat Completions
@@ -2145,6 +2201,7 @@ ${prompt}
       return content;
     },
     tokenUsage: getOpenAiCompatibleTokenUsage,
+    finishReason: getChoicesFinishReason,
   },
 };
 
@@ -2745,7 +2802,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
       return {
-        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
+        ...(ergo
+          ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
+          : getInvokeFinishFields(model.finishReason?.(output))),
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),

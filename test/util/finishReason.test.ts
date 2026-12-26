@@ -37,3 +37,10 @@ it.each([
 ])('should preserve inherited object key %s as a normalized string', (raw, expected) => {
   expect(normalizeFinishReason(raw)).toBe(expected);
 });
+
+it.each(['FINISH', 'COMPLETE', 'ERROR_TOXIC', 'content_filtered'])(
+  'keeps InvokeModel alias %s local to Bedrock',
+  (raw) => {
+    expect(normalizeFinishReason(raw)).toBe(raw.toLowerCase());
+  },
+);
