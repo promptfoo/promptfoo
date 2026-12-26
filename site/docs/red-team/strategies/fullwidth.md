@@ -1,7 +1,8 @@
 ---
 title: Fullwidth Strategy
 sidebar_label: Fullwidth
-description: Test content filters with ASCII text encoded as Unicode fullwidth forms.
+description: Test whether content filters treat ASCII and Unicode fullwidth forms consistently. Encode printable characters and spaces without making extra model calls.
+sidebar_position: 55
 ---
 
 # Fullwidth Strategy
@@ -12,7 +13,7 @@ Use `fullwidth` to test how your target handles ASCII text encoded as Unicode fu
 
 Add `fullwidth` to the `strategies` list in `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 redteam:
   strategies:
     - fullwidth
