@@ -330,6 +330,10 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Limit on top-level tests after range filtering. */
   filterFirstN?: number;
+  /** @internal Metadata selection applied before assigning test indices. */
+  filterMetadata?: string | string[];
+  /** @internal The original metadata and sample/result filters cannot be replayed together. */
+  unreplayableTestSelection?: boolean;
   /** @internal Test description pattern applied before the range and limit. */
   filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */

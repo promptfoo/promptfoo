@@ -336,6 +336,7 @@ export function isSecretEnvVarName(name: string): boolean {
  */
 export function sanitizeRuntimeOptions(
   options?: EvalRuntimeOptions,
+  destination: 'storage' | 'output' = 'storage',
 ): EvalRuntimeOptions | undefined {
   if (!options) {
     return undefined;
@@ -345,6 +346,10 @@ export function sanitizeRuntimeOptions(
   const sanitized = { ...options };
 
   delete sanitized.abortSignal;
+  if (destination === 'output' && sanitized.filterMetadata !== undefined) {
+    // Selectors can contain credential fragments. Keep a marker so retries fail safely.
+    sanitized.filterMetadata = REDACTED;
+  }
 
   const sanitizedEntries = sanitized as Record<string, unknown>;
   for (const [key, value] of Object.entries(sanitizedEntries)) {
@@ -832,6 +837,9 @@ export function sanitizeConfigForOutput(
     throwOnError: true,
     maxDepth: Number.POSITIVE_INFINITY,
   }) as Partial<UnifiedConfig>;
+  if (sanitized.commandLineOptions?.filterMetadata !== undefined) {
+    sanitized.commandLineOptions.filterMetadata = REDACTED;
+  }
   if (basePath !== undefined) {
     sanitized.basePath = basePath;
   }

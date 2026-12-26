@@ -570,6 +570,66 @@ it('applies the configured first tests per scenario and honors a CLI override', 
   expect(await outputs(await run(config, { filterFirstN: 2 }))).toHaveLength(4);
 });
 
+it('uses configured metadata filters unless the CLI supplies its own', async () => {
+  const config = {
+    tests: tests.map((test) => ({ ...test, metadata: { owner: test.vars.name } })),
+    commandLineOptions: { filterMetadata: ['owner=Alice,Bob', 'owner=Bob'] },
+  };
+  expect(await outputs(await run(config))).toEqual(['Hello Bob']);
+  expect(await outputs(await run(config, { filterMetadata: 'owner=Carol' }))).toEqual([
+    'Hello Carol',
+  ]);
+});
+
+it('keeps tests without metadata when the configured filter list is empty', async () => {
+  const result = await run({ tests: [tests[0]], commandLineOptions: { filterMetadata: [] } });
+  expect(await outputs(result)).toEqual(['Hello Alice']);
+});
+
+it('retries the selected test at its original index after metadata filtering', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    {
+      tests: [tests[0], { ...tests[1], metadata: { category: 'keep' } }],
+      commandLineOptions: { filterMetadata: 'category=keep' },
+    },
+    { write: true },
+  );
+  const replay = await doEval({ retryErrors: true }, {}, undefined, {});
+  expect(replay.id).toBe(result.id);
+  expect(await outputs(replay)).toEqual(['Hello Bob']);
+});
+
+it.each(['sampling', 'result filtering'])(
+  'preserves errors when metadata and %s cannot be replayed together',
+  async (mode) => {
+    const owned = tests.map((test) => ({
+      ...test,
+      metadata: { owner: test.vars.name },
+      assert: [{ type: 'not-contains', value: 'Bob' }],
+    }));
+    const report = path.join(dir, 'report.json');
+    if (mode === 'result filtering') {
+      await run({ tests: owned }, { output: [report] });
+    }
+    const calls = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const result = await run(
+      { tests: owned, commandLineOptions: { filterMetadata: 'owner=Bob' } },
+      { write: true, ...(mode === 'sampling' ? { filterSample: 1 } : { filterFailing: report }) },
+    );
+    expect(calls.mock.calls[0][0]).toBe('Hello Bob');
+    await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
+      /Start a new evaluation/,
+    );
+    await expect(resume(result.id)).rejects.toThrow(/Start a new evaluation/);
+    expect(calls).toHaveBeenCalledTimes(1);
+    const savedResult = await Eval.findById(result.id);
+    expect(await savedResult?.getResults()).toMatchObject([{ error: 'offline' }]);
+  },
+);
+
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
   expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Carol']);
@@ -584,6 +644,7 @@ it.each([
   },
   { config: { commandLineOptions: { filterFirstN: 1 } }, flags: {}, expected: ['Hello implicit'] },
   { config: {}, flags: { filterMetadata: 'category=drop' }, expected: [] },
+  { config: { commandLineOptions: { filterMetadata: 'category=drop' } }, flags: {}, expected: [] },
   { config: {}, flags: { filterPattern: 'no match' }, expected: [] },
   { config: {}, flags: { filterRange: '1:2' }, expected: [] },
   { config: { scenarios: [] }, flags: { filterRange: '0:1' }, expected: [] },
