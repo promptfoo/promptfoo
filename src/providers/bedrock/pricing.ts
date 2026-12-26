@@ -11,7 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from './openaiModels';
+import { getBedrockGpt6BaseModel } from './openaiModels';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -545,8 +545,8 @@ export function calculateBedrockCost(
   // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
   // list of priced variants and returns no cost for the others.
   const gptProfile =
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-(?:daybreak-blue-)?6(?:\.\d+)?-[a-z]+)$/.exec(
-      normalizedModelId,
+    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+)$/.exec(
+      getBedrockGpt6BaseModel(normalizedModelId),
     );
   if (gptProfile) {
     const [, arnRegion, profile, model] = gptProfile;
@@ -554,7 +554,6 @@ export function calculateBedrockCost(
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
-      !isBedrockGptProfileRegion(profile, sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||

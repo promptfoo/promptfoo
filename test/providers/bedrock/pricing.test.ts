@@ -52,6 +52,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     'eu.openai.gpt-6-luna',
     'us.openai.gpt-6.1-sol-future',
     'us.openai.gpt-6.99-fakemodel',
+    'us.openai.gpt-daybreak-blue-6-astra',
     'eu.openai.gpt-6.1-terra',
     'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.openai.gpt-6-luna',
   ])('leaves unsupported profile %s unpriced', (model) => {
