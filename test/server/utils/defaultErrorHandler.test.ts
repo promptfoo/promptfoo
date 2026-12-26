@@ -1,4 +1,6 @@
+import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { format } from 'node:util';
 
 import compression from 'compression';
@@ -8,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMcpErrorHandler } from '../../../src/commands/mcp/defaultErrorHandler';
 import logger, { setLogCallback } from '../../../src/logger';
 import { defaultErrorHandler } from '../../../src/server/utils/defaultErrorHandler';
+import { createTempDir, removeTempDir } from '../../util/utils';
 import type { ErrorRequestHandler } from 'express';
 
 const require = createRequire(import.meta.url);
@@ -87,6 +90,28 @@ describe.each([
       expect(messages.join()).not.toContain(canary);
     },
   );
+
+  it('preserves the file size but not its validators on a 416 response', async ({
+    onTestFinished,
+  }) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = Buffer.from('fixture');
+    writeFileSync(join(dir, 'index.html'), file);
+    const app = express().use(express.static(dir)).use(handler);
+
+    const full = await request(app).head('/').expect(200);
+    expect(full.headers.etag).toBeDefined();
+    expect(full.headers['last-modified']).toBeDefined();
+    const { headers } = await request(app)
+      .get('/')
+      .set('Range', `bytes=${file.length}-`)
+      .expect('Content-Range', `bytes */${file.length}`)
+      .expect('Content-Type', /application\/json/)
+      .expect(416, { error: 'Range Not Satisfiable' });
+    expect(headers).not.toHaveProperty('last-modified');
+    expect(headers.etag).not.toBe(full.headers.etag);
+  });
 
   it.each([
     [
