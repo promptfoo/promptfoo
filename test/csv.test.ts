@@ -126,6 +126,12 @@ describe('CSV expectation syntax', () => {
     expect(parseExpectation('file://check.py:grade')?.type).toBe('python');
   });
 
+  it.each(['ttft', 'not-ttft'])('preserves explicit %s thresholds without a default', (type) => {
+    expect(parseExpectation(`${type}(1000)`)).toMatchObject({ type, threshold: 1000 });
+    expect(parseExpectation(type)).toMatchObject({ type });
+    expect(parseExpectation(type)?.threshold).toBeUndefined();
+  });
+
   it('uses the configured default for thresholded assertions', () => {
     for (const type of [
       'answer-relevance',
