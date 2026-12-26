@@ -254,8 +254,12 @@ export function resolveVariables(
         if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
           varsResolvedFromSkipped?.add(key);
         }
-        // Dropping edges from a noncyclic key cannot break an existing cycle.
-        if (cyclicVars.has(key) || introducesReference(value, variables[varName], updated, regex)) {
+        // An edge to a noncyclic dependency cannot be part of a cycle, even
+        // when the consumer is cyclic. A skipped dependency can itself be cyclic.
+        if (
+          cyclicVars.has(varName) ||
+          introducesReference(value, variables[varName], updated, regex)
+        ) {
           cyclicVars = findCyclicVars(variables, regex);
         }
         resolved = false; // Indicate that we've made a replacement and should check again
