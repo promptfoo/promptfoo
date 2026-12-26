@@ -66,6 +66,24 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('follows a linked config directory with a leading globstar', async () => {
+    const cwd = process.cwd();
+    const project = path.join(directory, 'project');
+    const suite = path.join(directory, 'suite');
+    fs.mkdirSync(project);
+    fs.mkdirSync(suite);
+    file('suite/config.yaml', { ...basic, description: 'linked' });
+    fs.symlinkSync(suite, path.join(project, 'linked'), 'junction');
+
+    try {
+      process.chdir(project);
+      const { config } = await resolve({ config: ['**/config.yaml'] }, {});
+      expect(config.description).toBe('linked');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it.each([
     ['suite[ab]', 'config.yaml'],
     ['suite{a,b}', 'conf*.yaml'],

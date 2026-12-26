@@ -5,7 +5,7 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob/raw';
+import { escape as escapeGlob, globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
@@ -494,8 +494,10 @@ export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig
 }
 
 function expandConfigPath(configPath: string): string[] {
-  // Only the selector can contain glob patterns. The working directory is literal.
-  return globSync(configPath, { absolute: true, windowsPathsNoEscape: true });
+  // Escape only the working directory. Keep the absolute prefix so a leading **
+  // still traverses a symlinked directory as it did for absolute selectors.
+  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
+  return globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
 }
 
 async function readPromptReferenceSources(configPaths: string[]): Promise<PromptReferenceSource[]> {
