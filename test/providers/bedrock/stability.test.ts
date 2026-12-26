@@ -66,17 +66,30 @@ it('invokes a US image service with native fields and no text or credentials in 
   expect(result.cost).toBe(0.07);
 });
 
+it('accepts compatible model revisions without guessing a price', async () => {
+  const provider = await loadApiProvider('bedrock:stability.stable-image-core-v2:0');
+  const result = await provider.callApi('A forest');
+  expect(result.output).toBe(data);
+  expect(result.cost).toBeUndefined();
+});
+
 it.each([
-  [{ 'amazon-bedrock-guardrailAction': 'INTERVENED', images: [png] }, 'blocked'],
-  [{ finish_reasons: ['Filter reason: output image'], images: [png] }, 'filtered'],
-  [{ finish_reasons: 'Filter reason: output image', images: [png] }, 'filtered'],
-  [{ images: [] }, 'No images'],
-  [{ images: ['data:image/svg+xml;base64,PHN2Zy8+'] }, 'Invalid image'],
-])('rejects filtered or malformed output', async (body, message) => {
+  [{ 'amazon-bedrock-guardrailAction': 'INTERVENED', images: [png] }, true],
+  [{ finish_reasons: ['Filter reason: output image'], images: [png] }, true],
+  [{ finish_reasons: ['Filter reason: prompt'] }, true],
+  [{ finish_reasons: ['Inference error'] }, false],
+  [{ finish_reasons: 'Filter reason: output image', images: [png] }, false],
+  [{ images: [png] }, false],
+  [{ finish_reasons: [], images: [] }, false],
+  [{ finish_reasons: [null], images: [png, png] }, false],
+  [{ finish_reasons: [null], images: ['data:image/svg+xml;base64,PHN2Zy8+'] }, false],
+  [{ finish_reasons: [null], images: [png.slice(0, -3)] }, false],
+])('rejects invalid output and flags content filters', async (body, flagged) => {
   reply(body);
   const result = await (await loadApiProvider('bedrock:' + core)).callApi('A forest');
-  expect(result.error).toContain(message);
+  expect(result.error).toBeTruthy();
   expect(result.output).toBeUndefined();
+  expect(Boolean(result.guardrails?.flagged)).toBe(flagged);
 });
 
 it('reports invocation failures without exposing submitted image data', async () => {

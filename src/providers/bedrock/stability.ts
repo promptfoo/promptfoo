@@ -30,25 +30,25 @@ const PRICES = new Map([
   ['us.stability.stable-style-transfer-v1:0', 0.08],
 ]);
 
-function readImage(value: unknown) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
+function imageType(value: unknown) {
+  if (
+    typeof value !== 'string' ||
+    value.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  ) {
     return undefined;
   }
   const header = Buffer.from(value.slice(0, 16), 'base64');
-  let mimeType: string;
-  if (header.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') {
-    mimeType = 'image/png';
-  } else if (header.subarray(0, 3).toString('hex') === 'ffd8ff') {
-    mimeType = 'image/jpeg';
-  } else if (
-    header.toString('latin1', 0, 4) === 'RIFF' &&
-    header.toString('latin1', 8) === 'WEBP'
-  ) {
-    mimeType = 'image/webp';
-  } else {
-    return undefined;
+  if (header.toString('hex', 0, 8) === '89504e470d0a1a0a') {
+    return 'image/png';
   }
-  return { data: `data:${mimeType};base64,${value}`, mimeType };
+  if (header.toString('hex', 0, 3) === 'ffd8ff') {
+    return 'image/jpeg';
+  }
+  if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') {
+    return 'image/webp';
+  }
+  return undefined;
 }
 
 export class BedrockStabilityProvider extends AwsBedrockGenericProvider implements ApiProvider {
@@ -61,13 +61,8 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    const price = PRICES.get(this.modelName);
-    if (price === undefined) {
-      return {
-        error: PRICES.has(`us.${this.modelName}`)
-          ? `Use bedrock:us.${this.modelName} for this image service.`
-          : 'Unsupported Stability AI model ID on Bedrock.',
-      };
+    if (PRICES.has(`us.${this.modelName}`)) {
+      return { error: `Use bedrock:us.${this.modelName} for this image service.` };
     }
     const guardrail = this.getGuardrailSettings(context?.prompt?.config);
     if (guardrail.guardrailIdentifier || guardrail.guardrailVersion) {
@@ -89,9 +84,9 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     }
 
     options?.abortSignal?.throwIfAborted();
+    const bedrock = await this.getBedrockInstance();
     let response;
     try {
-      const bedrock = await this.getBedrockInstance();
       response = await bedrock.invokeModel(
         {
           modelId: this.modelName,
@@ -116,31 +111,43 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     } catch {
       return { error: 'Invalid JSON in Stability AI response.' };
     }
-    if (result?.['amazon-bedrock-guardrailAction'] === 'INTERVENED') {
-      return { error: 'Bedrock blocked this image request.', guardrails: { flagged: true } };
+    const reasons = result?.finish_reasons;
+    if (
+      result?.['amazon-bedrock-guardrailAction'] === 'INTERVENED' ||
+      (Array.isArray(reasons) &&
+        reasons.some((r) => typeof r === 'string' && r.startsWith('Filter reason:')))
+    ) {
+      return {
+        error: 'Bedrock Stability AI filtered this request.',
+        guardrails: { flagged: true },
+      };
     }
     if (
-      result?.finish_reasons !== undefined &&
-      (!Array.isArray(result.finish_reasons) ||
-        result.finish_reasons.some((reason: unknown) => reason !== null))
+      !Array.isArray(reasons) ||
+      reasons.some((r) => r !== null) ||
+      !Array.isArray(result.images) ||
+      !result.images.length ||
+      reasons.length !== result.images.length
     ) {
-      return { error: 'Stability AI filtered the request or failed to generate an image.' };
-    }
-    if (!Array.isArray(result?.images) || !result.images.length) {
-      return { error: 'No images in Stability AI response.' };
+      return { error: 'Stability AI did not report successful image generation.' };
     }
     const images = [];
     for (const value of result.images) {
-      const image = readImage(value);
-      if (!image) {
+      const mimeType = imageType(value);
+      if (!mimeType) {
         return { error: 'Invalid image in Stability AI response.' };
       }
-      images.push(image);
+      images.push({ data: `data:${mimeType};base64,${value}`, mimeType });
     }
+    const price = PRICES.get(this.modelName);
     const region = getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint);
     const priced =
       region === 'us-west-2' ||
       (this.modelName.startsWith('us.') && ['us-east-1', 'us-east-2'].includes(region));
-    return { output: images[0].data, images, ...(priced ? { cost: images.length * price } : {}) };
+    return {
+      output: images[0].data,
+      images,
+      cost: priced && price !== undefined ? images.length * price : undefined,
+    };
   }
 }
