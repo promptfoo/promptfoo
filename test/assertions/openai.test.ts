@@ -157,6 +157,20 @@ describe('OpenAI tools calls', () => {
     expect(await grade(inverseTools, [toolCall, invalidToolCall], provider)).toMatchObject(passed);
   });
 
+  it('rejects a malformed named schema on later rows even under negation', async () => {
+    const parameters = {
+      ...lookup.parameters,
+      $id: 'https://example.test/invalid-lookup',
+      required: ['city', 'city'],
+    };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+    const invalidSchema = failureContaining('schema is invalid');
+
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
+    expect(await grade(inverseTools, [invalidToolCall], provider)).toMatchObject(invalidSchema);
+  });
+
   it('rejects a conflicting rendered $id even under negation', async () => {
     const parameters = { ...lookup.parameters, $id: 'https://example.test/rendered-lookup' };
     const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
@@ -165,6 +179,7 @@ describe('OpenAI tools calls', () => {
     expect(await grade(inverseTools, [toolCall], provider, { city: 'London' })).toMatchObject(
       failureContaining('Conflicting JSON schema'),
     );
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
   });
 
   it('validates every call in a parallel batch against its own function', async () => {

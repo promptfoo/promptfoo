@@ -38,23 +38,24 @@ export function compileJsonSchema(
   const ajv = getAjv();
   // Rendering the same schema for another row or tool call produces a new object.
   // Ajv caches by object identity and rejects a second registration of its $id.
-  if (
-    schema &&
-    typeof schema === 'object' &&
-    '$id' in schema &&
-    typeof schema.$id === 'string' &&
-    schema.$id
-  ) {
-    const existing = ajv.getSchema(schema.$id);
-    if (existing) {
-      invariant(
-        equals(existing.schema, schema),
-        `Conflicting JSON schema already exists for ${schema.$id}`,
-      );
-      return existing;
-    }
+  const id = schema && typeof schema === 'object' && '$id' in schema ? schema.$id : undefined;
+  if (typeof id !== 'string' || !id) {
+    return ajv.compile(schema);
   }
-  return ajv.compile(schema);
+  const existing = ajv.getSchema(id);
+  if (existing) {
+    invariant(equals(existing.schema, schema), `Conflicting JSON schema already exists for ${id}`);
+    return existing;
+  }
+
+  try {
+    return ajv.compile(schema);
+  } catch (error) {
+    // Ajv registers the ID before checking the schema. A later lookup can
+    // otherwise compile a rejected definition without checking it again.
+    ajv.removeSchema(schema);
+    throw error;
+  }
 }
 
 export function isValidJson(str: string): boolean {
