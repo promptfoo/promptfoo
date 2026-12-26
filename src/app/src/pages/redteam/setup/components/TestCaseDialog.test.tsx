@@ -41,7 +41,7 @@ it.each([
   const button = screen.getByRole('button', { name });
   expect(button).toBeDisabled();
   await user.hover(button);
-  expect(screen.getByRole('tooltip')).toHaveTextContent(tooltip);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(tooltip);
   await user.click(button);
   expect(generate).not.toHaveBeenCalled();
 });
@@ -51,11 +51,11 @@ it('dismisses the generation hint when the pointer leaves or the preview opens',
   const button = screen.getByRole('button', { name: title });
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   await user.hover(button);
-  expect(screen.getByRole('tooltip')).toHaveTextContent(title);
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(title);
   await user.unhover(button);
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   await user.hover(button);
-  expect(screen.getByRole('tooltip')).toBeVisible();
+  expect(await screen.findByRole('tooltip')).toBeVisible();
   await user.click(button);
   expect(generate).toHaveBeenCalledOnce();
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();

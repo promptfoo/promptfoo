@@ -249,6 +249,18 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     },
   );
 
+  it('continues after a grader error without counting a successful attack', async () => {
+    const { provider, context, target, grader } = await setup();
+    grader.callApi.mockResolvedValue({ output: 'malformed grade' });
+    const result = await provider({ maxTurns: 2 }).callApi('', context);
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.metadata).toMatchObject({
+      totalSuccessfulAttacks: 0,
+      stopReason: 'Max rounds reached',
+      storedGraderResult: { metadata: { graderError: true } },
+    });
+  });
+
   it('gives the attacker the latest answer and score after retrying a refused turn', async () => {
     const { provider, context, attacker, target } = await setup();
     target.callApi

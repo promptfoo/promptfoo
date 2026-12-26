@@ -11,13 +11,9 @@ const runConsent = new Function(script);
 const loaders = ['/js/scripts.js', 'https://www.googletagmanager.com/gtag/js?id=G-3TS8QLZQ93'];
 const settings = '/docs/?lang=en#manage-cookies';
 
-function scripts() {
-  return Array.from(document.scripts, (s) => s.getAttribute('src')).sort();
-}
+const scripts = () => Array.from(document.scripts, (s) => s.getAttribute('src')).sort();
 
-function banner() {
-  return screen.queryByRole('dialog', { name: 'Cookie consent' });
-}
+const banner = () => screen.queryByRole('dialog', { name: 'Cookie consent' });
 
 function visit(country?: string, choice?: '0' | '1') {
   if (country) document.cookie = `pf_country=${country}; Path=/`;

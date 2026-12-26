@@ -13,11 +13,7 @@ interface EventFiltersProps {
   availableYears: number[];
   onStatusChange: (status: FilterStatus) => void;
   onYearChange: (year: FilterYear) => void;
-  eventCounts: {
-    all: number;
-    upcoming: number;
-    past: number;
-  };
+  eventCounts: { all: number; upcoming: number; past: number };
 }
 
 export default function EventFilters({

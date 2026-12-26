@@ -55,7 +55,7 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
 });
 
 it.each([
-  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.2-astra'],
+  ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.3-astra'],
   ['azure', 'azure:responses:your-deployment-name'],
   ['openrouter', 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5'],
   ['google', 'google:gemini-3.8-flash, google:gemini-3.5-flash-lite'],

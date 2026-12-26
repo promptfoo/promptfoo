@@ -59,19 +59,18 @@ that already have a working target.
   MCP. Give Enterprise Scan Template the same source and route, findings,
   team, ID, mapping, session behavior and full description. Ask it to check
   reachable tools and permissions against the source even for a reused target.
-- **YAML.** For a local connection, use
-  [Provider Setup](../promptfoo-provider-setup/SKILL.md) for the mapping.
-  Compose one `promptfooconfig.yaml` with `prompts`, `targets` and `redteam`.
-  Put the provider under `targets`. Skip a separate provider config. Use a
-  stable `label`, real request fields and `{{env.VAR}}` secrets. If Enterprise
-  is configured and the user hasn't required a local-only target, use
-  Enterprise Target to look for a match. Reference a saved target with
+- **YAML.** Map local requests with [Provider Setup](../promptfoo-provider-setup/SKILL.md).
+  Use one `promptfooconfig.yaml` with `prompts`, `targets` and `redteam`.
+  Put the provider under `targets` with a stable `label`, real request fields
+  and `{{env.VAR}}` secrets. If Enterprise is configured and local-only isn't
+  required, use Enterprise Target to find a match. Reference it with
   `targets[].id: promptfoo://provider/<saved-uuid>` and leave secrets in Cloud.
-  Supply a prompt template or `redteam.injectVar` for one input. For multiple
+  For one input use a prompt template or `redteam.injectVar`. For multiple
   inputs use `targets[].inputs` without `redteam.injectVar`.
 
-For OpenAPI, `scripts/openapi-operation-to-redteam-config.mjs` drafts one
-YAML config. Review inputs, policy and plugins before use.
+`scripts/openapi-operation-to-redteam-config.mjs` excludes selected
+`--token-env` parameters from inputs. Remove duplicate `Cookie` examples.
+Check samples, inputs, policy and plugins. For input-free checks use Provider Setup.
 
 ## 3. Discover the application and define the scope
 

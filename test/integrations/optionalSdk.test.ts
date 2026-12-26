@@ -118,10 +118,10 @@ describe.each([
     name: '@openai/agents',
     activate: async () => (await loadApiProvider('openai:agents:assistant')).id(),
     result: 'openai:agents:assistant',
-    required: '@openai/agents ^0.14.1 || ^0.21.0 || ^0.22.0',
-    hint: '@openai/agents@^0.22.0',
-    accepted: ['0.14.1', '0.14.123', '0.21.0', '0.22.0'],
-    rejected: ['0.11.8', '0.14.0', '0.15.0', '0.18.0', '0.23.0'],
+    required: '@openai/agents ^0.14.1 || ^0.21.0 || ^0.22.0 || ^0.23.0',
+    hint: '@openai/agents@^0.23.0',
+    accepted: ['0.14.1', '0.14.123', '0.21.0', '0.22.0', '0.23.0', '0.23.1'],
+    rejected: ['0.11.8', '0.14.0', '0.15.0', '0.18.0', '0.23.0-beta.1', '0.24.0'],
   },
   {
     name: '@slack/web-api',
@@ -261,7 +261,7 @@ it('imports the public API and runs an ordinary provider without the Agents SDK'
   const echo = await api.loadApiProvider('echo');
   expect((await echo.callApi('hello')).output).toBe('hello');
   await expect(api.loadApiProvider('openai:agents:default-agent')).rejects.toThrow(
-    'npm install promptfoo @openai/agents@^0.22.0',
+    'npm install promptfoo @openai/agents@^0.23.0',
   );
 });
 
