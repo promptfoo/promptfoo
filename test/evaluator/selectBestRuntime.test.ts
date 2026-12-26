@@ -587,7 +587,8 @@ it.each(['malformed YAML', 'exception', 'thrown string'])(
 
 it('compares only replacement outputs on an error-only retry', async () => {
   const { test, grader, target, start, resume } = comparison();
-  test.options = { rubricPrompt: outputs };
+  Object.assign(grader, { env: { OPENAI_ORGANIZATION: 'org', OPENAI_API_KEY: secret } });
+  test.options = { provider: grader, rubricPrompt: outputs };
   grader.callApi
     .mockRejectedValueOnce(new Error('judge offline'))
     .mockImplementation(voteFor('retry second'));
@@ -603,6 +604,11 @@ it('compares only replacement outputs on an error-only retry', async () => {
     ['retry first', 'retry second'],
   ]);
   const all = await rows(record);
+  for (const row of all) {
+    const provider = { env: { OPENAI_ORGANIZATION: 'org', OPENAI_API_KEY: '[REDACTED]' } };
+    expect(row.testCase).toMatchObject({ options: { provider }, assert: [{ provider }] });
+    expect(JSON.stringify(row.testCase)).not.toContain(secret);
+  }
   const old = all.filter((r) => previous.includes(r.id));
   const replacements = all
     .filter((r) => !previous.includes(r.id))
@@ -612,6 +618,19 @@ it('compares only replacement outputs on an error-only retry', async () => {
     { response: { output: 'retry first' }, failureReason: ASSERT },
     { response: { output: 'retry second' }, success: true },
   ]);
+});
+
+it('retries target timeouts saved without the comparison grader environment', async () => {
+  const { grader, target, start, resume } = comparison();
+  Object.assign(grader, { env: { OPENAI_ORGANIZATION: 'org', OPENAI_API_KEY: secret } });
+  target.callApi.mockImplementation(() => new Promise(() => {}));
+  const record = await start({ timeoutMs: 20 });
+  cliState._retryErrorResultIds = (await rows(record)).map((row) => row.id);
+  cliState.retryMode = true;
+  target.callApi.mockImplementation(async (prompt) => ({ output: prompt }));
+  await resume(record);
+  expect(grader.callApi).toHaveBeenCalledOnce();
+  expect((await rows(record)).filter((row) => row.success)).toHaveLength(1);
 });
 
 it('keeps ordinary and comparison-like target errors when the judge recovers', async () => {

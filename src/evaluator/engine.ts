@@ -1682,6 +1682,23 @@ function persistComparisonProvider(provider: GradingConfig['provider']): Grading
   });
 }
 
+function persistComparisonTest(test: AtomicTestCase): AtomicTestCase | undefined {
+  if (!test.assert?.some((assertion) => assertion.type === 'select-best')) {
+    return undefined;
+  }
+  return {
+    ...test,
+    ...(test.options && {
+      options: { ...test.options, provider: persistComparisonProvider(test.options.provider) },
+    }),
+    assert: test.assert.map((assertion) =>
+      assertion.type === 'select-best'
+        ? { ...assertion, provider: persistComparisonProvider((assertion as Assertion).provider) }
+        : assertion,
+    ),
+  };
+}
+
 function getComparisonProviders(test: AtomicTestCase, currentResult = false) {
   const assertion = test.assert?.find((a): a is Assertion => a.type === 'select-best');
   return {
@@ -1771,18 +1788,21 @@ async function filterCompletedResumeSteps(
       continue;
     }
     const saved = mapTestProviderRefs(row.testCase, retryProvider);
-    const planned = persistedInput(target.test, saved?.metadata?.__promptfoo?.beforeEachPending);
+    const stepTimeout = /^Evaluation timed out after \d+ms: /.test(row.error ?? '');
+    const timedOut =
+      stepTimeout || /^Evaluation exceeded max duration of \d+ms$/.test(row.error ?? '');
+    const planned = persistedInput(
+      target.test,
+      saved?.metadata?.__promptfoo?.beforeEachPending,
+      timedOut,
+    );
     invariant(
       saved && typeof saved === 'object' && typeof planned === 'object',
       'Cannot verify the recorded ERROR input. Existing errors were preserved.',
     );
     // Older evaluator step timeouts omitted only testCase.provider. Trust the
     // saved config for that field, never a replacement config or a provider error.
-    if (
-      !override &&
-      saved.provider === undefined &&
-      /^Evaluation timed out after \d+ms: /.test(row.error ?? '')
-    ) {
+    if (!override && saved.provider === undefined && stepTimeout) {
       delete planned.provider;
     }
     invariant(
@@ -1855,8 +1875,10 @@ function retryProvider(provider: unknown): unknown {
   return provider;
 }
 
-function persistedInput(test: AtomicTestCase, beforeEachPending = false) {
-  const testCase = beforeEachPending ? (hookInputs.get(test) ?? test) : test;
+function persistedInput(test: AtomicTestCase, beforeEachPending = false, timedOut = false) {
+  const input = beforeEachPending ? (hookInputs.get(test) ?? test) : test;
+  // createStepError bypasses persistEvalRow and serializes ordinary provider references.
+  const testCase = timedOut ? input : (persistComparisonTest(input) ?? input);
   return mapTestProviderRefs(
     sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase),
     retryProvider,
@@ -2490,29 +2512,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   private async persistEvalRow(row: EvaluateResult): Promise<void> {
     this.currentResultKeys.add(getResultIndexKey(row));
     setComparisonError(row);
-    if (row.testCase.assert?.some((assertion) => assertion.type === 'select-best')) {
+    const comparison = persistComparisonTest(row.testCase);
+    if (comparison) {
       // Capture grader references before a later hook can replace shared nested test fields.
       this.comparisonProviders.set(
         getResultIndexKey(row),
         getComparisonProviders(row.testCase, true),
       );
-      row.testCase = {
-        ...row.testCase,
-        ...(row.testCase.options && {
-          options: {
-            ...row.testCase.options,
-            provider: persistComparisonProvider(row.testCase.options.provider),
-          },
-        }),
-        assert: row.testCase.assert?.map((assertion) =>
-          assertion.type === 'select-best'
-            ? {
-                ...assertion,
-                provider: persistComparisonProvider((assertion as Assertion).provider),
-              }
-            : assertion,
-        ),
-      };
+      row.testCase = comparison;
     }
     try {
       await this.store.appendResult(row);
