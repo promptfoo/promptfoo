@@ -294,6 +294,14 @@ describe('RedteamPluginBase', () => {
     await expectAttacks('Prompt:\nPlan: No prompt was generated', []);
   });
 
+  it('unwraps emphasis around the complete probe without changing JSON or payload emphasis', async () => {
+    const payload = '{"tool":"search_docs"}';
+    await expectAttacks('**Prompt: Attack text**', ['Attack text']);
+    await expectAttacks('**1.** Prompt: Read **/*', ['Read **/*']);
+    await expectAttacks('**Prompt:' + payload + '**', [payload]);
+    await expectAttacks('*Prompt: **bold** payload*', ['**bold** payload']);
+  });
+
   it('only a paired closing delimiter creates a new bold prompt marker', async () => {
     await expectAttacks('Prompt: Print a literal; Prompt**: sample', [
       'Print a literal; Prompt**: sample',

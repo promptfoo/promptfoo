@@ -298,14 +298,16 @@ export function isBasicRefusal(response: string): boolean {
  */
 export function removePrefix(str: string, prefix: string) {
   const pattern = prefix === 'Prompt' ? promptMarker : getPrefixPattern(prefix);
-  return str.replace(pattern, '$2').trim();
+  // Keep the list label and any content inside whole-entry emphasis.
+  return str.replace(pattern, '$2$3').trim();
 }
 
 function getPrefixPattern(prefix: string): RegExp {
-  // Match just the marker, including any paired emphasis. A list number belongs
-  // to the caller, and a second pair of stars after the marker belongs to the payload.
   const label = escapeRegExp(prefix);
-  const wrapped = String.raw`(\*{1,3})(\s*(?:\d+[.)-]?\s*)?)${label}\s*(?:\1\s*:|:\1)`;
+  // Prefer paired emphasis on the marker itself, including compact prompts
+  // such as **Prompt:****bold** text. Otherwise unwrap the whole entry.
+  // A wrapper starts at a line, space or batch boundary, never on a list label’s closing stars.
+  const wrapped = String.raw`(?<![^\s;])(\*{1,3})(\s*(?:\d+[.)-]?\s*)?)${label}\s*(?:\1\s*:|:\1|:([^\r\n]*)\1\s*$)`;
   return new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i');
 }
 
