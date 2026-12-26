@@ -258,6 +258,8 @@ it('uses the max-errors fallback for absent and invalid values and honors explic
   vi.stubEnv('PROMPTFOO_MAX_ERRORS', '0');
   expect(getMaxErrors(3)).toBe(0);
 
-  vi.stubEnv('PROMPTFOO_MAX_ERRORS', 'invalid');
-  expect(getMaxErrors(3)).toBe(3);
+  for (const value of ['invalid', '2fail', '1.5', '-1', ' ', '9007199254740992']) {
+    vi.stubEnv('PROMPTFOO_MAX_ERRORS', value);
+    expect(getMaxErrors(3)).toBe(3);
+  }
 });

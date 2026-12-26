@@ -1386,6 +1386,26 @@ describe('maxErrors fail-fast', () => {
     expect(provider.callApi).toHaveBeenCalledTimes(6);
   });
 
+  it('resets on assertion failure and stops on the next consecutive errors', async () => {
+    let calls = 0;
+    const provider = createMockProvider({
+      callApi: async () => (++calls === 2 ? { output: 'wrong' } : failure),
+    });
+    const suite: TestSuite = {
+      ...singleStep(provider),
+      tests: [{}, { assert: [{ type: 'equals', value: 'right' }] }, {}, {}, {}],
+    };
+    const record = new Eval({});
+    await evaluate(suite, record, { maxConcurrency: 1, maxErrors: 2 });
+    expect(provider.callApi).toHaveBeenCalledTimes(4);
+    expect(record.results.map((row) => row.failureReason)).toEqual([
+      ResultFailureReason.ERROR,
+      ResultFailureReason.ASSERT,
+      ResultFailureReason.ERROR,
+      ResultFailureReason.ERROR,
+    ]);
+  });
+
   it('runs afterAll and saves the partial evaluation when the limit is reached', async () => {
     const afterAll = vi.fn();
     vi.spyOn(esm, 'importModule').mockResolvedValue({ afterAll });

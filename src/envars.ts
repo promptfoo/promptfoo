@@ -669,7 +669,9 @@ export function getMaxEvalTimeMs(defaultValue: number = 0): number {
  * @returns The max errors value, or the default value if not set.
  */
 export function getMaxErrors(defaultValue: number = 0): number {
-  return getEnvInt('PROMPTFOO_MAX_ERRORS', defaultValue);
+  const raw = getEnvString('PROMPTFOO_MAX_ERRORS')?.trim();
+  const limit = Number(raw);
+  return raw && Number.isSafeInteger(limit) && limit >= 0 ? limit : defaultValue;
 }
 
 /**
