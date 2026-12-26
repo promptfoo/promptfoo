@@ -25,6 +25,7 @@ import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import {
+  hasUrlUserinfo,
   isCredentialHeader,
   isNonCredentialHeader,
   isSecretEnvVarName,
@@ -420,7 +421,7 @@ function hasSensitiveFormValue(text: string, fieldName: string, depth: number): 
   }
   for (const segment of text.split(/[?&;#]/)) {
     const equalsIndex = segment.indexOf('=');
-    if (equalsIndex <= 0) {
+    if (equalsIndex < 0) {
       continue;
     }
     const rawKey = segment.slice(0, equalsIndex);
@@ -459,6 +460,9 @@ function hasSensitiveCacheText(
   if (!skipForm && hasSensitiveFormValue(text, fieldName, depth)) {
     return true;
   }
+  if (hasUrlUserinfo(text)) {
+    return true;
+  }
   if (
     looksLikeSecret(text) ||
     text.includes('PRIVATE KEY-----') ||
@@ -484,10 +488,10 @@ function hasSensitiveCacheText(
   // secret-named env vars (for example X-Honeycomb-Team or a custom auth
   // header). Apply the credential-header checks used for header records.
   // The pattern starts at the header name (with a lookbehind for the separator)
-  // instead of consuming leading whitespace first, so whitespace-heavy text
-  // cannot trigger quadratic retries.
+  // instead of consuming leading whitespace first, and reads the value in a
+  // lookahead so subsequent headers on the same line are still inspected.
   for (const [, name, value] of text.matchAll(
-    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*([^\r\n]*)/g,
+    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
   )) {
     if (isCredentialHeader(name, value) || (name.includes('-') && !isNonCredentialHeader(name))) {
       return true;

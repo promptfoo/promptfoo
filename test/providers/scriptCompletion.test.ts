@@ -140,6 +140,12 @@ it.each<CallApiContextParams['vars']>([
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque' },
   { request: 'X-Honeycomb-Team: opaque' },
   { request: 'X-Custom-Auth: opaque' },
+  {
+    request:
+      'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',
+  },
+  { request: 'Request: https://user:pass@example.test/docs' },
+  { body: '=%7B%22apiKey%22%3A%22opaque%22%7D' },
   { 'X-Honeycomb-Team': 'opaque' },
   { 'x-session-id': 'opaque' },
   { message: 'See https://example.test/docs and https://user:pass@example.test/docs' },
@@ -232,6 +238,12 @@ it.each<CallApiContextParams['vars']>([
   { body: 'data=%7B%22temperature%22%3A1.0%7D' },
   { body: 'prompt=hello&count=2' },
   { body: 'note=50%25+off' },
+  {
+    request:
+      'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
+  },
+  { request: 'Request: https://example.test/docs' },
+  { body: '=%7B%22temperature%22%3A1.0%7D' },
 ])('caches non-secret var spelling %j', async (vars) => {
   enableCache();
   write('console.log("ran")');

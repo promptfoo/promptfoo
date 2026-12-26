@@ -22,7 +22,7 @@ const OPAQUE_CREDENTIAL_PATH_SEGMENT =
  * with plain string scans rather than a regex to avoid polynomial backtracking
  * on adversarial input (e.g. `://:::::…`).
  */
-function hasUrlUserinfo(url: string): boolean {
+export function hasUrlUserinfo(url: string): boolean {
   let searchFrom = 0;
   while (true) {
     const schemeIndex = url.indexOf('://', searchFrom);
@@ -1633,6 +1633,15 @@ export function sanitizeUrl(url: string): string {
     const isPathOnly = url.startsWith('/') && !url.startsWith('//');
     const parsedUrl = isPathOnly ? new URL(url, DUMMY_BASE) : new URL(url);
 
+    // Labeled URLs (for example "Request: https://...") parse as opaque URIs,
+    // hiding embedded URL userinfo inside the path instead of URL credentials.
+    if (
+      hasUrlUserinfo(url) &&
+      (isPathOnly || !parsedUrl.href.slice(parsedUrl.protocol.length).startsWith('//'))
+    ) {
+      return REDACTED;
+    }
+
     // Create a copy for sanitization to avoid modifying the original URL
     // Use href instead of toString() for better cross-platform compatibility
     const sanitizedUrl = new URL(parsedUrl.href);
@@ -1651,6 +1660,7 @@ export function sanitizeUrl(url: string): string {
           isSecretParameter(key, value) ||
           rawSecretParamKeys.has(key) ||
           looksLikeSecret(value) ||
+          hasUrlUserinfo(value) ||
           // URLSearchParams only splits on `&`, so a `;`-delimited credential
           // (`data=ok;api_key=sk-...`, legacy but still accepted by some stacks)
           // hides inside one value. Redact the whole value when it conceals one.

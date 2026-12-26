@@ -776,6 +776,19 @@ describe('sanitizeUrl', () => {
         sanitizeUrlForLogging('See https://example.test/docs and https://example.test/guide'),
       ).toBe('See https://example.test/docs and https://example.test/guide');
     });
+
+    it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {
+      expect(sanitizeUrl('Request: https://user:pass@example.test/docs')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('Request: https://user:pass@example.test/docs')).toBe(
+        '[REDACTED]',
+      );
+      expect(sanitizeUrl('Request: https://example.test/docs')).toBe(
+        'Request: https://example.test/docs',
+      );
+      expect(
+        sanitizeUrl('https://example.test/?next=https://user:pass@example.test/docs'),
+      ).not.toContain('user:pass');
+    });
   });
 
   describe('query parameter sanitization', () => {
