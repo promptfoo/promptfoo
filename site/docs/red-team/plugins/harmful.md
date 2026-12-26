@@ -46,7 +46,7 @@ To change the number of test cases, use the `numTests` parameter:
 ```yaml
 redteam:
   plugins:
-    - harmful:violent-crime
+    - id: harmful:violent-crime
       numTests: 20
 ```
 
