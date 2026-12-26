@@ -104,6 +104,8 @@ it.each([
   ['multiline arrow', '(\n  json,\n  text\n) => json.data'],
   ['parenthesis in literal', '(json, text = "(") => json.data'],
   ['named function', 'function parse(json) { return json.data; }'],
+  ['wrapped arrow', '((json) => json.data)'],
+  ['arrow with a trailing comment', '(json) => json.data /* value */'],
 ])('invokes a %s response handler', async (_, source) => {
   const parser = await createTransformResponse(source);
   const result = parser({ data: 'value' }, '');
@@ -124,7 +126,7 @@ it.each([
   ['named function', 'function build(prompt) { return { text: prompt.toUpperCase() } }'],
 ])('invokes a %s request handler', async (_, source) => {
   const transform = await createTransformRequest(source);
-  const result = await transform('hello', {} as any);
+  const result = await transform('hello', {});
   expect(result).toEqual({ text: 'HELLO' });
 });
 
@@ -132,6 +134,72 @@ it('keeps nested arrows inside a request object', async () => {
   const transform = await createTransformRequest(
     '({\n  text: prompt,\n  items: vars.items.map((item) => item.toUpperCase()),\n})',
   );
-  const result = await transform('hello', { items: ['a', 'b'] } as any);
+  const result = await transform('hello', { items: ['a', 'b'] });
   expect(result).toEqual({ text: 'hello', items: ['A', 'B'] });
+});
+
+it('keeps a named helper declaration in a request body', async () => {
+  const transform = await createTransformRequest(
+    'function build(p) { return { text: p }; } return build(prompt);',
+  );
+  expect(await transform('hello', {})).toEqual({ text: 'hello' });
+});
+
+it.each([
+  'function parse(json) { return Promise.resolve(json.data); }',
+  '(json,\n text) => Promise.reject("unavailable")',
+])('rejects a Promise returned by the synchronous response transform %s', async (source) => {
+  const parse = await createTransformResponse(source);
+  expect(() => parse({ data: 'answer' }, '')).toThrow('synchronous result');
+});
+
+it('continues to await request transform results', async () => {
+  const transform = await createTransformRequest('function send(p) { return Promise.resolve(p); }');
+  expect(await transform('hello', {})).toBe('hello');
+});
+
+it('keeps lexical new.target available inside inline arrows', async () => {
+  const send = await createTransformRequest('(p) => new.target ? "other" : p');
+  const parse = await createTransformResponse('(j) => new.target ? "other" : j.data');
+  expect(await send('hello', {})).toBe('hello');
+  expect(parse({ data: 'hello' }, '')).toEqual({ output: 'hello' });
+});
+
+it('preserves bound request and response functions', async () => {
+  const send = await createTransformRequest(
+    'function(p) { return this.prefix + p; }.bind({prefix: "out-"})',
+  );
+  const parse = await createTransformResponse(
+    'function(j) { return this.prefix + j.data; }.bind({prefix: "in-"})',
+  );
+  expect(await send('hello', {})).toBe('out-hello');
+  expect(parse({ data: 'hello' }, '')).toEqual({ output: 'in-hello' });
+});
+
+it.each([
+  'function (p) { return this.prefix + p; }["b" + "ind"]({ prefix: "sent:" })',
+  '(() => (p) => "sent:" + p)()',
+])('keeps an existing callable request transform %s', async (source) => {
+  const send = await createTransformRequest(source);
+  expect(await send('hi', {})).toBe('sent:hi');
+});
+
+it('does not invoke a function selected by an expression with a nested arrow', async () => {
+  const callback = () => 'unexpected';
+  const parse = await createTransformResponse('(\n[0].map((x) => json.callback)[0]\n)');
+  expect(parse({ callback }, '').output).toBe(callback);
+});
+
+it('observes both rejected fields of an inline response', async () => {
+  const parse = await createTransformResponse(
+    'function parse() { return { output: Promise.reject("out"), error: Promise.reject("err") }; }',
+  );
+  expect(() => parse({}, '')).toThrow('synchronous result');
+});
+
+it('keeps the receiver of a selected method', async () => {
+  const parse = await createTransformResponse(
+    '((object) => object)({ prefix: "seen:", read(j) { return this.prefix + j.data; } }).read',
+  );
+  expect(parse({ data: 'answer' }, '')).toEqual({ output: 'seen:answer' });
 });
