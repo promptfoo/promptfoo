@@ -402,12 +402,12 @@ function formatMistralErrorDetail(data: unknown): string | undefined {
   if (!data || typeof data !== 'object') {
     return typeof data === 'string' ? data : undefined;
   }
-  const { error, message } = data as { error?: unknown; message?: unknown };
+  const error = 'error' in data ? data.error : undefined;
   const detail = error && typeof error === 'object' && 'message' in error ? error.message : error;
   if (typeof detail === 'string' && detail) {
     return detail;
   }
-  return typeof message === 'string' ? message : undefined;
+  return 'message' in data && typeof data.message === 'string' ? data.message : undefined;
 }
 
 function getMistralErrorMetadata(error: any) {

@@ -362,6 +362,20 @@ describe('Mistral chat', () => {
     expect(nullBody.error).toBe('Mistral API error: 502 Bad Gateway');
   });
 
+  it('uses a top-level error message without serializing unrelated response fields', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'limit' }, message: 'Quota exhausted', context: secret },
+        { status: 422 },
+      ),
+    );
+    const result = await provider.callApi(secret);
+    expect(result.error).toBe('Mistral API error: 422: Quota exhausted');
+    http.mockResolvedValueOnce(Response.json({ error: { code: 'limit' } }, { status: 429 }));
+    expect((await provider.callApi(secret)).error).toContain('HttpRateLimitError');
+  });
+
   it('loads the unqualified chat selector and replays usage for plain text', async () => {
     const provider = await loadApiProvider(chatRoute);
     expect(provider.id()).toBe(chatRoute);
