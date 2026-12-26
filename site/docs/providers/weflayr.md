@@ -21,8 +21,8 @@ Create an API key with the **Gateway** scope in the [Weflayr app](https://app.we
 
 Set the model ID after `openai:chat:`.
 
-- `openai:chat:claude-opus-5-5` or `openai:chat:gpt-6-luna` calls a model by name, as [`GET /v1/models`](https://docs.weflayr.com/api/gateway/models) lists them
-- `openai:chat:strategy/<slug>` sends the call to a [routing strategy](https://docs.weflayr.com/concepts/routing), and `strategy/<slug>:<version>` pins one version of it
+- `openai:chat:claude-opus-5-5` calls a model by name. Check [`GET /v1/models`](https://docs.weflayr.com/api/gateway/models) for models available to your API key.
+- `openai:chat:strategy/<slug>` uses the latest version of a [routing strategy](https://docs.weflayr.com/product/routing-strategies). Use `openai:chat:strategy/<slug>:<version>` to pin a version.
 
 ## Compare a routing strategy with a fixed model
 
