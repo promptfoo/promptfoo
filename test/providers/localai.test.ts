@@ -2,7 +2,7 @@ import { aroundEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { LocalAiChatProvider, LocalAiCompletionProvider } from '../../src/providers/localai';
 import { mockHttp } from './mockHttp';
-import { withCompletedCache } from './openai/shared';
+import { holdRequest, withCompletedCache } from './openai/shared';
 
 const http = mockHttp('LOCALAI_');
 const request = () => http.mock.lastCall![0];
@@ -48,6 +48,29 @@ describe.each([
       expect(result.error).toContain('Malformed response data');
     },
   );
+
+  it('propagates cancellation to the active request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    const held = holdRequest(http);
+    const call = new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal });
+    const signal = await held.started;
+    expect(signal.aborted).toBe(false);
+    controller.abort(reason);
+    await expect(call).rejects.toBe(reason);
+    expect(signal.aborted).toBe(true);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('does not send a request that was already cancelled', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(http).not.toHaveBeenCalled();
+  });
 });
 
 it.each([

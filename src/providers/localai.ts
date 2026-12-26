@@ -55,7 +55,11 @@ class LocalAiGenericProvider implements ApiProvider {
 }
 
 export class LocalAiChatProvider extends LocalAiGenericProvider {
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
     const body = {
       model: this.modelName,
@@ -77,12 +81,14 @@ export class LocalAiChatProvider extends LocalAiGenericProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(body),
+          ...(options?.abortSignal && { signal: options.abortSignal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
       )) as unknown as any);
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -156,7 +162,11 @@ export class LocalAiEmbeddingProvider extends LocalAiGenericProvider {
 }
 
 export class LocalAiCompletionProvider extends LocalAiGenericProvider {
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     const body = {
       model: this.modelName,
       prompt,
@@ -177,12 +187,14 @@ export class LocalAiCompletionProvider extends LocalAiGenericProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(body),
+          ...(options?.abortSignal && { signal: options.abortSignal }),
         },
         getRequestTimeoutMs(),
         'json',
         context?.bustCache ?? context?.debug,
       )) as unknown as any);
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}`,
       };
