@@ -48,18 +48,17 @@ import {
 } from 'lucide-react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useSearchParams } from 'react-router';
-import { requiresPluginConfig } from '../constants';
 import PluginConfigDialog from './PluginConfigDialog';
 import PresetCard from './PresetCard';
 import {
   getPluginDocumentationUrl,
   hasSpecificPluginDocumentation,
 } from './pluginDocumentationMap';
+import { isRegularPlugin, needsPluginConfiguration, pluginDisplayName } from './pluginSelection';
 import { TestCaseGenerateButton } from './TestCaseDialog';
 import { useTestCaseGeneration } from './TestCaseGenerationProvider';
 import VerticalSuiteCard from './VerticalSuiteCard';
 import { DOMAIN_SPECIFIC_PLUGINS, VERTICAL_SUITES } from './verticalSuites';
-import type { PluginConfig } from '@promptfoo/redteam/types';
 
 import type { LocalPluginConfig } from '../types';
 
@@ -155,21 +154,11 @@ const ENTERPRISE_PRESETS: PluginPreset[] = [
 ];
 
 const CATEGORY_FILTERS = Object.entries(riskCategories).map(([category, plugins]) => ({
-  key: category,
-  label: category,
-  count: plugins.filter((p) => p !== 'intent' && p !== 'policy').length,
+  category,
+  count: plugins.filter(isRegularPlugin).length,
 }));
 
 const DOMAIN_SPECIFIC_PLUGIN_SET = new Set<Plugin>(DOMAIN_SPECIFIC_PLUGINS);
-
-const PLUGIN_CATEGORY_BY_ID = new Map<Plugin, string>();
-for (const [category, plugins] of Object.entries(riskCategories)) {
-  for (const plugin of plugins) {
-    if (!PLUGIN_CATEGORY_BY_ID.has(plugin)) {
-      PLUGIN_CATEGORY_BY_ID.set(plugin, category);
-    }
-  }
-}
 
 export interface PluginsTabProps {
   selectedPlugins: Set<Plugin>;
@@ -208,9 +197,7 @@ export default function PluginsTab({
   // Internal state
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | undefined>();
-  const [configDialogOpen, setConfigDialogOpen] = useState(false);
   const [selectedConfigPlugin, setSelectedConfigPlugin] = useState<Plugin | null>(null);
-  const [isCustomMode, setIsCustomMode] = useState(true);
   const [presetsExpanded, setPresetsExpanded] = useState(true);
 
   const {
@@ -232,146 +219,64 @@ export default function PluginsTab({
 
   const presets = showEnterpriseMappings ? ENTERPRISE_PRESETS : STANDARD_PRESETS;
 
-  // Helper functions
-  const isPluginConfigured = useCallback(
-    (plugin: Plugin) => {
-      if (plugin === 'policy' || !requiresPluginConfig(plugin)) {
-        return true;
-      }
-      const config = pluginConfig[plugin];
-      if (!config || Object.keys(config).length === 0) {
-        return false;
-      }
+  const recentPlugins = useMemo(() => new Set(recentlyUsedPlugins), [recentlyUsedPlugins]);
 
-      for (const key in config) {
-        const value = config[key as keyof PluginConfig];
-        if (Array.isArray(value) && value.length === 0) {
-          return false;
-        }
-        if (typeof value === 'string' && value.trim() === '') {
-          return false;
-        }
-      }
-      return true;
-    },
-    [pluginConfig],
-  );
+  const allCategoryFilters = [
+    { category: undefined, count: undefined },
+    ...(recentPlugins.size ? [{ category: 'Recently Used', count: recentPlugins.size }] : []),
+    ...(selectedPlugins.size ? [{ category: 'Selected', count: selectedPlugins.size }] : []),
+    ...CATEGORY_FILTERS,
+  ];
 
-  // Category filters with plugin counts
-  const allCategoryFilters = useMemo(() => {
-    const recentlyUsedCount = new Set(recentlyUsedPlugins).size;
-
-    return [
-      ...(recentlyUsedCount > 0
-        ? [{ key: 'Recently Used', label: 'Recently Used', count: recentlyUsedCount }]
-        : []),
-      ...(selectedPlugins.size > 0
-        ? [{ key: 'Selected', label: 'Selected', count: selectedPlugins.size }]
-        : []),
-      ...CATEGORY_FILTERS,
-    ];
-  }, [recentlyUsedPlugins, selectedPlugins.size]);
-
-  // Check if we're showing domain-specific category
   const showingDomainSpecific = selectedCategory === 'Domain-Specific Risks';
 
-  // Get all plugins with categories
-  const allPluginsWithCategories = useMemo(() => {
-    const pluginsWithCategories: Array<{ plugin: Plugin; category: string }> = [];
-    const seenPlugins = new Set<Plugin>();
+  const showRecent =
+    !selectedCategory || selectedCategory === 'Recently Used' || selectedCategory === 'Selected';
 
-    const appendPlugin = (plugin: Plugin, category: string) => {
-      if (seenPlugins.has(plugin)) {
-        return;
-      }
-      seenPlugins.add(plugin);
-      pluginsWithCategories.push({ plugin, category });
-    };
-
+  const visiblePlugins = useMemo(() => {
+    // Recent and selected lists may include plugins outside the ordinary category grid.
     if (selectedCategory === 'Selected') {
-      Array.from(selectedPlugins).forEach((plugin) => {
-        appendPlugin(
-          plugin,
-          recentlyUsedPlugins.includes(plugin)
-            ? 'Recently Used'
-            : PLUGIN_CATEGORY_BY_ID.get(plugin) || 'Other',
-        );
-      });
-      return pluginsWithCategories;
+      return [...selectedPlugins];
     }
-
-    if (
-      recentlyUsedPlugins.length > 0 &&
-      (!selectedCategory || selectedCategory === 'Recently Used')
-    ) {
-      recentlyUsedPlugins.forEach((plugin) => {
-        appendPlugin(plugin, 'Recently Used');
-      });
-    }
-
-    if (
-      !selectedCategory ||
-      (selectedCategory !== 'Recently Used' && selectedCategory !== 'Selected')
-    ) {
-      Object.entries(riskCategories).forEach(([category, plugins]) => {
-        if (!selectedCategory || selectedCategory === category) {
-          plugins
-            .filter((plugin) => plugin !== 'intent' && plugin !== 'policy')
-            .forEach((plugin) => {
-              // Skip domain-specific plugins when rendering flat list
-              if (!DOMAIN_SPECIFIC_PLUGIN_SET.has(plugin)) {
-                appendPlugin(plugin, category);
-              }
-            });
+    const visible = new Set<Plugin>(showRecent ? recentPlugins : []);
+    for (const [category, plugins] of Object.entries(riskCategories)) {
+      if (selectedCategory && selectedCategory !== category) {
+        continue;
+      }
+      for (const plugin of plugins) {
+        if (isRegularPlugin(plugin) && !DOMAIN_SPECIFIC_PLUGIN_SET.has(plugin)) {
+          visible.add(plugin);
         }
-      });
+      }
     }
 
-    return pluginsWithCategories;
-  }, [selectedCategory, recentlyUsedPlugins, selectedPlugins]);
+    return [...visible];
+  }, [selectedCategory, selectedPlugins, showRecent, recentPlugins]);
 
-  // Filter plugins based on search term
   const filteredPlugins = useMemo(() => {
-    let plugins = allPluginsWithCategories;
-
-    if (searchTerm) {
-      const lowerSearchTerm = searchTerm.toLowerCase();
-      plugins = plugins.filter(({ plugin }) => {
-        return (
-          plugin.toLowerCase().includes(lowerSearchTerm) ||
-          HARM_PLUGINS[plugin as keyof typeof HARM_PLUGINS]
-            ?.toLowerCase()
-            .includes(lowerSearchTerm) ||
-          displayNameOverrides[plugin as keyof typeof displayNameOverrides]
-            ?.toLowerCase()
-            .includes(lowerSearchTerm) ||
-          categoryAliases[plugin as keyof typeof categoryAliases]
-            ?.toLowerCase()
-            .includes(lowerSearchTerm) ||
-          subCategoryDescriptions[plugin]?.toLowerCase().includes(lowerSearchTerm)
-        );
-      });
-    }
-
-    // Sort plugins alphabetically by display name (case-insensitive)
-    const getDisplayName = (plugin: Plugin) => {
-      return (displayNameOverrides[plugin] || categoryAliases[plugin] || plugin).toLowerCase();
-    };
-
-    return [...plugins].sort((a, b) => {
-      const displayNameA = getDisplayName(a.plugin);
-      const displayNameB = getDisplayName(b.plugin);
-
-      return displayNameA.localeCompare(displayNameB);
-    });
-  }, [searchTerm, allPluginsWithCategories]);
+    const query = searchTerm.toLowerCase();
+    const matches = (value?: string) => value?.toLowerCase().includes(query);
+    return visiblePlugins
+      .filter(
+        (plugin) =>
+          !query ||
+          matches(plugin) ||
+          matches(HARM_PLUGINS[plugin as keyof typeof HARM_PLUGINS]) ||
+          matches(displayNameOverrides[plugin]) ||
+          matches(categoryAliases[plugin]) ||
+          matches(subCategoryDescriptions[plugin]),
+      )
+      .sort((a, b) =>
+        pluginDisplayName(a).toLowerCase().localeCompare(pluginDisplayName(b).toLowerCase()),
+      );
+  }, [visiblePlugins, searchTerm]);
 
   const currentlySelectedPreset = useMemo(
     () =>
       presets.find(
         (p) =>
-          Array.from(p.plugins as Set<Plugin>).every((plugin) => selectedPlugins.has(plugin)) &&
-          p.plugins.size === selectedPlugins.size,
+          p.plugins.size === selectedPlugins.size &&
+          [...p.plugins].every((plugin) => selectedPlugins.has(plugin)),
       ),
     [presets, selectedPlugins],
   );
@@ -382,7 +287,7 @@ export default function PluginsTab({
     const configured: Plugin[] = [];
 
     for (const plugin of selectedPlugins) {
-      if (requiresPluginConfig(plugin) && !isPluginConfigured(plugin)) {
+      if (needsPluginConfiguration(plugin, pluginConfig)) {
         needsConfig.push(plugin);
       } else {
         configured.push(plugin);
@@ -390,39 +295,25 @@ export default function PluginsTab({
     }
 
     return { pluginsNeedingConfig: needsConfig, configuredPlugins: configured };
-  }, [selectedPlugins, isPluginConfigured]);
+  }, [selectedPlugins, pluginConfig]);
 
   // Event handlers
-  const handleCategoryToggle = useCallback((category: string) => {
-    setSelectedCategory((prev) => (prev === category ? undefined : category));
-  }, []);
-
   const handlePresetSelect = useCallback(
     (preset: PluginPreset) => {
       recordEvent('feature_used', {
         feature: 'redteam_config_plugins_preset_selected',
         preset: preset.name,
       });
-      if (preset.name === 'Custom') {
-        setIsCustomMode(true);
-      } else {
-        // Use setSelectedPlugins for efficient bulk update
-        setSelectedPlugins(new Set(preset.plugins));
-        setIsCustomMode(false);
-      }
+      setSelectedPlugins(new Set(preset.plugins));
     },
     [recordEvent, setSelectedPlugins],
   );
 
   const handleGenerateTestCase = useCallback(
     async (plugin: Plugin) => {
-      // For plugins that require config, we need to show config dialog first
-      if (requiresPluginConfig(plugin)) {
+      if (needsPluginConfiguration(plugin, pluginConfig)) {
         setSelectedConfigPlugin(plugin);
-        setConfigDialogOpen(true);
-      }
-      // Directly generate test case
-      else {
+      } else {
         await generateTestCase(
           { id: plugin, config: pluginConfig[plugin] ?? {}, isStatic: false },
           { id: 'basic', config: {}, isStatic: true },
@@ -431,11 +322,6 @@ export default function PluginsTab({
     },
     [pluginConfig, generateTestCase],
   );
-
-  const handleConfigClick = useCallback((plugin: Plugin) => {
-    setSelectedConfigPlugin(plugin);
-    setConfigDialogOpen(true);
-  }, []);
 
   return (
     <ErrorBoundary FallbackComponent={ErrorFallback}>
@@ -468,21 +354,15 @@ export default function PluginsTab({
 
             {presetsExpanded && (
               <div className="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2">
-                {presets.map((preset) => {
-                  const isSelected =
-                    preset.name === 'Custom'
-                      ? isCustomMode
-                      : preset.name === currentlySelectedPreset?.name;
-                  return (
-                    <PresetCard
-                      key={preset.name}
-                      name={preset.name}
-                      description={PLUGIN_PRESET_DESCRIPTIONS[preset.name] || ''}
-                      isSelected={isSelected}
-                      onClick={() => handlePresetSelect(preset)}
-                    />
-                  );
-                })}
+                {presets.map((preset) => (
+                  <PresetCard
+                    key={preset.name}
+                    name={preset.name}
+                    description={PLUGIN_PRESET_DESCRIPTIONS[preset.name] || ''}
+                    isSelected={preset.name === currentlySelectedPreset?.name}
+                    onClick={() => handlePresetSelect(preset)}
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -490,43 +370,40 @@ export default function PluginsTab({
           {/* Filter by category */}
           <div className="mb-4">
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedCategory(undefined)}
-                className={cn(
-                  'inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
-                  selectedCategory === undefined
-                    ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                    : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground',
-                )}
-              >
-                All
-              </button>
-              {allCategoryFilters.map((filter) => (
-                <button
-                  key={filter.key}
-                  type="button"
-                  onClick={() => handleCategoryToggle(filter.key)}
-                  className={cn(
-                    'inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
-                    selectedCategory === filter.key
-                      ? 'border-primary bg-primary text-primary-foreground shadow-sm'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground',
-                  )}
-                >
-                  {filter.label}
-                  <span
+              {allCategoryFilters.map(({ category, count }) => {
+                const active = selectedCategory === category;
+                return (
+                  <button
+                    key={category ?? 'All'}
+                    type="button"
+                    onClick={() =>
+                      setSelectedCategory((current) =>
+                        current === category ? undefined : category,
+                      )
+                    }
                     className={cn(
-                      'inline-flex size-5 items-center justify-center rounded-full text-xs',
-                      selectedCategory === filter.key
-                        ? 'bg-primary-foreground/20 text-primary-foreground'
-                        : 'bg-muted text-muted-foreground',
+                      'inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                        : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:bg-muted/50 hover:text-foreground',
                     )}
                   >
-                    {filter.count}
-                  </span>
-                </button>
-              ))}
+                    {category ?? 'All'}
+                    {count !== undefined && (
+                      <span
+                        className={cn(
+                          'inline-flex size-5 items-center justify-center rounded-full text-xs',
+                          active
+                            ? 'bg-primary-foreground/20 text-primary-foreground'
+                            : 'bg-muted text-muted-foreground',
+                        )}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -550,9 +427,7 @@ export default function PluginsTab({
                   type="button"
                   className="cursor-pointer text-sm text-primary hover:underline"
                   onClick={() => {
-                    setSelectedPlugins(
-                      new Set([...selectedPlugins, ...filteredPlugins.map(({ plugin }) => plugin)]),
-                    );
+                    setSelectedPlugins(new Set([...selectedPlugins, ...filteredPlugins]));
                   }}
                 >
                   Select all
@@ -561,11 +436,11 @@ export default function PluginsTab({
                   type="button"
                   className="cursor-pointer text-sm text-primary hover:underline"
                   onClick={() => {
-                    const filteredPluginIds = new Set(filteredPlugins.map((p) => p.plugin));
-                    const newSelected = new Set(
-                      [...selectedPlugins].filter((p) => !filteredPluginIds.has(p)),
-                    );
-                    setSelectedPlugins(newSelected);
+                    const remaining = new Set(selectedPlugins);
+                    for (const plugin of filteredPlugins) {
+                      remaining.delete(plugin);
+                    }
+                    setSelectedPlugins(remaining);
                   }}
                 >
                   Select none
@@ -584,9 +459,9 @@ export default function PluginsTab({
                   selectedPlugins={selectedPlugins}
                   onPluginToggle={handlePluginToggle}
                   setSelectedPlugins={setSelectedPlugins}
-                  onConfigClick={handleConfigClick}
+                  onConfigClick={setSelectedConfigPlugin}
                   onGenerateTestCase={handleGenerateTestCase}
-                  isPluginConfigured={isPluginConfigured}
+                  isPluginConfigured={(plugin) => !needsPluginConfiguration(plugin, pluginConfig)}
                   isPluginDisabled={isPluginDisabled}
                   hasEnterpriseAccess={hasEnterpriseAccess}
                   onUpgradeClick={() => {
@@ -604,11 +479,11 @@ export default function PluginsTab({
           {/* Plugin list */}
           {!showingDomainSpecific && (
             <div className="mb-6 space-y-2">
-              {filteredPlugins.map(({ plugin, category }) => {
+              {filteredPlugins.map((plugin) => {
                 const pluginDisabled = isPluginDisabled(plugin);
                 const isSelected = selectedPlugins.has(plugin);
-                const requiresConfig = requiresPluginConfig(plugin);
-                const hasConfigError = requiresConfig && isSelected && !isPluginConfigured(plugin);
+                const name = pluginDisplayName(plugin);
+                const hasConfigError = isSelected && needsPluginConfiguration(plugin, pluginConfig);
 
                 return (
                   <div
@@ -645,13 +520,11 @@ export default function PluginsTab({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="mb-0.5 flex items-center gap-2">
-                        <span className="font-medium">
-                          {displayNameOverrides[plugin] || categoryAliases[plugin] || plugin}
-                        </span>
-                        {category === 'Recently Used' && (
+                        <span className="font-medium">{name}</span>
+                        {showRecent && recentPlugins.has(plugin) && (
                           <Badge variant="secondary">Recently Used</Badge>
                         )}
-                        {pluginDisabled && isRemoteGenerationDisabled && (
+                        {pluginDisabled && (
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <span className="rounded border border-destructive/30 bg-destructive/10 px-1 py-0.5 text-xs font-medium text-destructive">
@@ -685,7 +558,7 @@ export default function PluginsTab({
                           pluginDisabled
                             ? 'This plugin requires remote generation'
                             : apiHealthStatus === 'connected'
-                              ? `Generate a test case for ${displayNameOverrides[plugin] || categoryAliases[plugin] || plugin}`
+                              ? `Generate a test case for ${name}`
                               : 'Promptfoo Cloud connection is required for test generation'
                         }
                       />
@@ -695,25 +568,20 @@ export default function PluginsTab({
                             <Button
                               variant="ghost"
                               size="icon"
-                              aria-label={`Configure ${
-                                displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                              }`}
+                              aria-label={`Configure ${name}`}
                               className={cn(
                                 'size-8',
                                 hasConfigError ? 'text-destructive' : 'text-muted-foreground',
                               )}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleConfigClick(plugin);
+                                setSelectedConfigPlugin(plugin);
                               }}
                             >
                               <Settings className="size-4" />
                             </Button>
                           </TooltipTrigger>
-                          <TooltipContent>
-                            Configure{' '}
-                            {displayNameOverrides[plugin] || categoryAliases[plugin] || plugin}
-                          </TooltipContent>
+                          <TooltipContent>Configure {name}</TooltipContent>
                         </Tooltip>
                       )}
                       {hasSpecificPluginDocumentation(plugin) && (
@@ -722,9 +590,7 @@ export default function PluginsTab({
                             <Button
                               variant="ghost"
                               size="icon"
-                              aria-label={`View documentation for ${
-                                displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                              }`}
+                              aria-label={`View documentation for ${name}`}
                               className="size-8"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -746,9 +612,7 @@ export default function PluginsTab({
                         onClick={(e) => {
                           e.stopPropagation();
                         }}
-                        aria-label={
-                          displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                        }
+                        aria-label={name}
                       />
                     </div>
                   </div>
@@ -759,18 +623,10 @@ export default function PluginsTab({
 
           {/* Plugin config dialog */}
           <PluginConfigDialog
-            open={configDialogOpen}
-            onClose={() => {
-              setConfigDialogOpen(false);
-              setSelectedConfigPlugin(null);
-            }}
+            onClose={() => setSelectedConfigPlugin(null)}
             plugin={selectedConfigPlugin}
-            config={pluginConfig[selectedConfigPlugin as string] || {}}
-            onSave={(plugin, newConfig) => {
-              updatePluginConfig(plugin, newConfig);
-              setConfigDialogOpen(false);
-              setSelectedConfigPlugin(null);
-            }}
+            config={selectedConfigPlugin === null ? undefined : pluginConfig[selectedConfigPlugin]}
+            onSave={updatePluginConfig}
           />
         </div>
 
@@ -806,7 +662,7 @@ export default function PluginsTab({
                         <div
                           key={plugin}
                           data-testid={`selected-plugin-needs-config-${plugin}`}
-                          onClick={() => handleConfigClick(plugin)}
+                          onClick={() => setSelectedConfigPlugin(plugin)}
                           className={cn(
                             'flex cursor-pointer items-center rounded-lg border-2 border-destructive bg-destructive/10 p-3 transition-colors',
                             'hover:bg-destructive/20',
@@ -815,20 +671,18 @@ export default function PluginsTab({
                           <div className="flex min-w-0 flex-1 items-center gap-2">
                             <AlertCircle className="size-4 shrink-0 text-destructive" />
                             <span className="text-sm font-medium text-destructive">
-                              {displayNameOverrides[plugin] || categoryAliases[plugin] || plugin}
+                              {pluginDisplayName(plugin)}
                             </span>
                           </div>
                           <div className="flex items-center gap-1">
                             <Button
                               variant="ghost"
                               size="icon"
-                              aria-label={`Configure ${
-                                displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                              }`}
+                              aria-label={`Configure ${pluginDisplayName(plugin)}`}
                               className="size-6 text-destructive hover:text-destructive"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleConfigClick(plugin);
+                                setSelectedConfigPlugin(plugin);
                               }}
                             >
                               <Settings className="size-4" />
@@ -836,9 +690,7 @@ export default function PluginsTab({
                             <Button
                               variant="ghost"
                               size="icon"
-                              aria-label={`Remove ${
-                                displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                              }`}
+                              aria-label={`Remove ${pluginDisplayName(plugin)}`}
                               className="size-6"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -869,15 +721,13 @@ export default function PluginsTab({
                         >
                           <div className="flex min-w-0 flex-1 items-center gap-2">
                             <span className="text-sm font-medium text-foreground">
-                              {displayNameOverrides[plugin] || categoryAliases[plugin] || plugin}
+                              {pluginDisplayName(plugin)}
                             </span>
                           </div>
                           <Button
                             variant="ghost"
                             size="icon"
-                            aria-label={`Remove ${
-                              displayNameOverrides[plugin] || categoryAliases[plugin] || plugin
-                            }`}
+                            aria-label={`Remove ${pluginDisplayName(plugin)}`}
                             className="ml-2 size-6"
                             onClick={() => handlePluginToggle(plugin)}
                           >

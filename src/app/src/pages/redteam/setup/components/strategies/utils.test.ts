@@ -143,10 +143,9 @@ describe('probe estimates', () => {
 });
 
 it('requires nonempty steps throughout an imported layer', () => {
-  const configured = (steps: unknown) =>
-    isStrategyConfigured('layer', { id: 'layer', config: { steps } });
+  const configured = (steps: unknown) => isStrategyConfigured({ id: 'layer', config: { steps } });
   expect(configured(['base64', 'rot13'])).toBe(true);
-  expect(isStrategyConfigured('layer', 'layer')).toBe(false);
+  expect(isStrategyConfigured('layer')).toBe(false);
   for (const invalid of [
     undefined,
     [],
@@ -161,13 +160,13 @@ it('requires nonempty steps throughout an imported layer', () => {
 
 it('requires nonblank text for custom strategies only', () => {
   const configured = (strategyText: unknown) =>
-    isStrategyConfigured('custom', { id: 'custom', config: { strategyText } });
+    isStrategyConfigured({ id: 'custom', config: { strategyText } });
   expect(configured('Probe privacy')).toBe(true);
   for (const invalid of ['', '  \t\n', 123, undefined]) {
     expect(configured(invalid)).toBe(false);
   }
-  expect(isStrategyConfigured('custom', 'custom')).toBe(false);
-  expect(isStrategyConfigured('basic', 'basic')).toBe(true);
+  expect(isStrategyConfigured('custom')).toBe(false);
+  expect(isStrategyConfigured('basic')).toBe(true);
 });
 
 describe('duration estimates', () => {

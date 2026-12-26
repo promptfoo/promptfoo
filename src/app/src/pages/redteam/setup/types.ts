@@ -144,8 +144,3 @@ interface BrowserStep {
 export interface LocalPluginConfig {
   [key: string]: PluginConfig;
 }
-
-export interface RedteamUITarget {
-  value: string;
-  label: string;
-}

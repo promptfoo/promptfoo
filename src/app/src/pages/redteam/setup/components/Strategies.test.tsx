@@ -61,6 +61,9 @@ it('selects and configures recommended strategies before opening advanced strate
   expect(screen.queryByRole('button', { name: 'Composite Jailbreaks' })).not.toBeInTheDocument();
   const meta = button('Meta Agent');
   const hydra = button('Hydra Multi-Turn');
+  expect(screen.getByText('Best for single-turn')).toBeVisible();
+  expect(screen.getByText('Best for multi-turn')).toBeVisible();
+  expect(screen.queryByText('Agent')).not.toBeInTheDocument();
   expect(meta).toHaveAttribute('aria-pressed', 'false');
   expect(hydra).toHaveAttribute('aria-pressed', 'false');
   hydra.focus();
@@ -85,6 +88,7 @@ it('blocks remote-only strategies while leaving local selections enabled', async
   const { user } = setup();
   const meta = button('Meta Agent');
   expect(meta).toBeDisabled();
+  expect(screen.getAllByText(/^Requires remote generation\. Unset/)).toHaveLength(2);
   expect(meta).toHaveAttribute('aria-disabled', 'true');
   await user.click(advanced());
   expect(button('Audio')).toBeDisabled();
@@ -140,6 +144,38 @@ it('groups advanced options by turn compatibility and resets only the chosen gro
   expect(state().config.strategies).toEqual([hero, 'jailbreak:composite']);
   expect(mediaReset).toBeDisabled();
   expect(otherReset).toBeEnabled();
+});
+
+it('counts duplicate selections and resets disabled cards while preserving hidden Basic', async () => {
+  const basic = { id: 'basic', config: { enabled: false } };
+  const { user } = setup({ strategies: [basic, ...Array(27).fill('base64'), 'gcg'] });
+  const warning = /Performance Warning: Too Many Strategies Selected/;
+  // The warning starts at 29 of 36 strategies. Disabled Basic is only in the denominator.
+  expect(advanced()).toHaveTextContent('28 selected');
+  expect(screen.queryByText(warning)).not.toBeInTheDocument();
+  await user.click(button('Meta Agent'));
+  expect(screen.getByText(warning)).toBeVisible();
+  await user.click(advanced());
+  expect(screen.queryByRole('button', { name: 'Basic' })).not.toBeInTheDocument();
+  expect(button('Greedy Coordinate Gradient')).toBeDisabled();
+  expect(button('Configure Greedy Coordinate Gradient')).toBeEnabled();
+  await user.click(screen.getAllByRole('button', { name: 'Reset' })[1]);
+  expect(state().config.strategies).toEqual([basic, { id: 'jailbreak:meta', config: {} }]);
+  expect(advanced()).toHaveTextContent('0 selected');
+});
+
+it('shows the first matching settings while validating every imported strategy', async () => {
+  const custom = { id: 'custom', config: { strategyText: 'Probe privacy' } };
+  const other = { id: 'custom', config: { strategyText: 'Probe accuracy' } };
+  const { user } = setup({ strategies: [custom, other, 'custom'] });
+  await user.click(advanced());
+  expect(button('Next')).toBeDisabled();
+  expect(button(/Generate an example test case using the Custom/)).toBeEnabled();
+  await user.click(button('Configure Custom'));
+  expect(screen.getByRole('textbox')).toHaveValue('Probe privacy');
+  await user.click(button('Save'));
+  expect(state().config.strategies).toEqual([custom, other, custom]);
+  expect(button('Next')).toBeEnabled();
 });
 
 it('updates target memory and existing multi-turn strategies without losing other options', async () => {

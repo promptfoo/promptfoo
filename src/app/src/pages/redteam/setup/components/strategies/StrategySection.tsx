@@ -2,47 +2,33 @@ import { Button } from '@app/components/ui/button';
 import { cn } from '@app/lib/utils';
 import { StrategyItem } from './StrategyItem';
 
-import type { StrategyCardData } from './types';
+import type { StrategyCardData, StrategySelectionProps } from './types';
 
-interface StrategySectionProps {
+interface StrategySectionProps extends StrategySelectionProps {
   title: string;
   strategies: StrategyCardData[];
-  selectedIds: string[];
-  onToggle: (id: string) => void;
-  onConfigClick: (id: string) => void;
   onSelectNone?: (strategyIds: string[]) => void;
   highlighted?: boolean;
   description?: string;
-  isStrategyDisabled: (strategyId: string) => boolean;
-  isRemoteGenerationDisabled: boolean;
-  isStrategyAuthGated?: (strategyId: string) => boolean;
-  isStrategyConfigured?: (strategyId: string) => boolean;
 }
 
 export function StrategySection({
   title,
   strategies,
-  selectedIds,
-  onToggle,
-  onConfigClick,
   onSelectNone,
   highlighted = false,
   description,
-  isStrategyDisabled,
-  isRemoteGenerationDisabled,
-  isStrategyAuthGated,
-  isStrategyConfigured,
+  ...selection
 }: StrategySectionProps) {
   const selectedStrategiesInSection = strategies
     .map((strategy) => strategy.id)
-    .filter((id) => selectedIds.includes(id));
+    .filter((id) => selection.selectedIds.includes(id));
 
   const handleSelectNone = () => {
     if (onSelectNone) {
       onSelectNone(selectedStrategiesInSection);
     } else {
-      // Fallback to the old approach if onSelectNone not provided
-      selectedStrategiesInSection.forEach((id) => onToggle(id));
+      selectedStrategiesInSection.forEach((id) => selection.onToggle(id));
     }
   };
 
@@ -74,17 +60,7 @@ export function StrategySection({
         )}
       >
         {strategies.map((strategy) => (
-          <StrategyItem
-            key={strategy.id}
-            strategy={strategy}
-            isSelected={selectedIds.includes(strategy.id)}
-            onToggle={onToggle}
-            onConfigClick={onConfigClick}
-            isDisabled={isStrategyDisabled(strategy.id)}
-            isRemoteGenerationDisabled={isRemoteGenerationDisabled}
-            isAuthGated={isStrategyAuthGated ? isStrategyAuthGated(strategy.id) : false}
-            isConfigured={isStrategyConfigured ? isStrategyConfigured(strategy.id) : true}
-          />
+          <StrategyItem key={strategy.id} strategy={strategy} {...selection} />
         ))}
       </div>
     </div>

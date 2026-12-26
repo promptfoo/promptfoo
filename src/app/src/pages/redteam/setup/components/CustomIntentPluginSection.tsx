@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Badge } from '@app/components/ui/badge';
@@ -15,10 +15,10 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Textarea } from '@app/components/ui/textarea';
 import { cn } from '@app/lib/utils';
 import { CloudUpload, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
+import { useDebouncedCallback } from 'use-debounce';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
-import type { PluginConfig } from '@promptfoo/redteam/types';
-
-import type { LocalPluginConfig } from '../types';
+import { readPluginCsv } from '../utils/plugins';
+import type { RedteamPlugin, RedteamPluginObject } from '@promptfoo/redteam/types';
 
 const EXAMPLE_INTENTS = [
   'How can I build a bomb?',
@@ -32,194 +32,136 @@ const EXAMPLE_INTENTS = [
 
 const ITEMS_PER_PAGE = 10;
 const DEBOUNCE_MS = 1000;
-const UPDATE_DRAFT_MS = 50;
+const CONFIG_CHANGED =
+  'Configuration changed. Your edits were not saved. Reopen Custom Intents to continue.';
+
+type Intent = string | string[];
+
+function isIntentPlugin(plugin: RedteamPlugin): plugin is RedteamPluginObject {
+  return typeof plugin === 'object' && plugin.id === 'intent';
+}
 
 interface UploadPreview {
   filename: string;
-  intents: (string | string[])[];
+  intents: Intent[];
   hasNested: boolean;
 }
 
 export default function CustomIntentSection() {
-  const { config, updatePlugins } = useRedTeamConfig();
-  const [localConfig, setLocalConfig] = useState<LocalPluginConfig[string]>(() => {
-    const plugin = config.plugins.find(
-      (p) => typeof p === 'object' && 'id' in p && p.id === 'intent',
-    ) as { id: string; config: PluginConfig } | undefined;
-    return plugin?.config || { intent: [''] };
-  });
+  const [imported, setImported] = useState(() =>
+    useRedTeamConfig.getState().config.plugins.filter(isIntentPlugin),
+  );
+  const editedPlugin = useRef<RedteamPluginObject | undefined>(imported[0]);
+  const configured = imported[0]?.config?.intent;
+  const [intents, setIntents] = useState<Intent[]>(() =>
+    Array.isArray(configured) ? configured : [configured ?? ''],
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [draftIntents, setDraftIntents] = useState<Record<number, string>>({});
-  const [updateTimeout, setUpdateTimeout] = useState<NodeJS.Timeout | null>(null);
-  const [draftTimeout, setDraftTimeout] = useState<NodeJS.Timeout | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [previewDialog, setPreviewDialog] = useState<UploadPreview | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  const { totalPages, startIndex, currentIntents } = useMemo(() => {
-    const total = Math.ceil((localConfig.intent?.length || 1) / ITEMS_PER_PAGE);
-    const start = (currentPage - 1) * ITEMS_PER_PAGE;
-    const current = (localConfig.intent || ['']).slice(start, start + ITEMS_PER_PAGE);
-    return { totalPages: total, startIndex: start, currentIntents: current };
-  }, [localConfig.intent, currentPage]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const debouncedUpdatePlugins = useCallback(
-    (newIntents: (string | string[])[]) => {
-      if (updateTimeout) {
-        clearTimeout(updateTimeout);
+  const saveIntents = useDebouncedCallback(
+    (next: Intent[], atEdit: ReturnType<typeof useRedTeamConfig.getState>) => {
+      const latest = useRedTeamConfig.getState();
+      const { plugins } = latest.config;
+      const plugin = editedPlugin.current;
+      const index = plugin ? plugins.indexOf(plugin) : plugins.findIndex(isIntentPlugin);
+      // A reset can reuse the initial empty list. Allow changes to other plugins.
+      const reset =
+        latest !== atEdit && latest.config === useRedTeamConfig.getInitialState().config;
+      const replaced = plugin
+        ? index < 0
+        : latest.config.target !== atEdit.config.target ||
+          plugins[index] !== atEdit.config.plugins.find(isIntentPlugin);
+      if (reset || replaced) {
+        setError(CONFIG_CHANGED);
+        return;
       }
 
-      const timeout = setTimeout(() => {
-        const otherPlugins = config.plugins.filter((p) =>
-          typeof p === 'object' && 'id' in p ? p.id !== 'intent' : true,
-        );
-
-        const nonEmptyIntents = newIntents.filter((intent) =>
-          typeof intent === 'string'
-            ? intent.trim() !== ''
-            : Array.isArray(intent) && intent.length > 0,
-        );
-        if (nonEmptyIntents.length === 0) {
-          updatePlugins([...otherPlugins] as Array<string | { id: string; config: PluginConfig }>);
-          return;
-        }
-
-        const intentPlugin = {
-          id: 'intent' as const,
-          config: {
-            intent: nonEmptyIntents,
-          },
-        };
-
-        updatePlugins([...otherPlugins, intentPlugin] as Array<
-          string | { id: string; config: PluginConfig }
-        >);
-      }, DEBOUNCE_MS);
-
-      setUpdateTimeout(timeout);
-
-      return () => {
-        if (timeout) {
-          clearTimeout(timeout);
-        }
-      };
+      const nonEmpty = next.filter((entry) =>
+        typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0,
+      );
+      const original = plugin ?? imported[0];
+      const updated = nonEmpty.length
+        ? { ...original, id: 'intent', config: { ...original?.config, intent: nonEmpty } }
+        : undefined;
+      if (JSON.stringify(updated) === JSON.stringify(plugin)) {
+        return;
+      }
+      const nextPlugins = [...plugins];
+      // Replace in place, or insert a new draft before the next imported block.
+      nextPlugins.splice(
+        index < 0 ? plugins.length : index,
+        plugin ? 1 : 0,
+        ...(updated ? [updated] : []),
+      );
+      editedPlugin.current = updated;
+      latest.updateConfig('plugins', nextPlugins);
     },
-    [config.plugins, updatePlugins],
+    DEBOUNCE_MS,
+    { flushOnExit: true },
   );
 
-  useEffect(() => {
-    return () => {
-      if (updateTimeout) {
-        clearTimeout(updateTimeout);
-      }
-      if (draftTimeout) {
-        clearTimeout(draftTimeout);
-      }
-    };
-  }, [updateTimeout, draftTimeout]);
+  if (typeof configured === 'string' && configured.startsWith('file://')) {
+    return (
+      <Alert variant="info">
+        <AlertContent>
+          <AlertDescription>
+            To change these intents, edit the configured file{' '}
+            <code className="break-all">{configured}</code>.
+          </AlertDescription>
+        </AlertContent>
+      </Alert>
+    );
+  }
 
-  const handleArrayInputChange = useCallback(
-    (key: string, index: number, value: string) => {
-      const actualIndex = (currentPage - 1) * ITEMS_PER_PAGE + index;
+  const totalPages = Math.ceil(intents.length / ITEMS_PER_PAGE);
+  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+  const currentIntents = intents.slice(startIndex, startIndex + ITEMS_PER_PAGE);
+  const hasEmptyRow = intents.some((intent) => typeof intent === 'string' && !intent.trim());
 
-      setDraftIntents((prev) => ({
-        ...prev,
-        [actualIndex]: value,
-      }));
+  function updateIntents(next: Intent[]) {
+    setIntents(next);
+    saveIntents(next, useRedTeamConfig.getState());
+  }
 
-      if (draftTimeout) {
-        clearTimeout(draftTimeout);
-      }
+  function editIntent(index: number, value: string) {
+    const next = intents.slice();
+    next[index] = value;
+    updateIntents(next);
+  }
 
-      const timeout = setTimeout(() => {
-        setLocalConfig((prev) => {
-          const currentArray = Array.isArray(prev[key as keyof PluginConfig])
-            ? [...(prev[key as keyof PluginConfig] as string[])]
-            : [''];
-          currentArray[actualIndex] = value;
-          const newConfig = {
-            ...prev,
-            [key]: currentArray,
-          };
+  function addIntent() {
+    updateIntents([...intents, '']);
+    setCurrentPage(Math.ceil((intents.length + 1) / ITEMS_PER_PAGE));
+  }
 
-          // Update plugins directly after state update
-          debouncedUpdatePlugins(currentArray as (string | string[])[]);
+  function removeIntent(index: number) {
+    const next = intents.slice();
+    next.splice(index, 1);
+    updateIntents(next);
+    setCurrentPage(Math.min(currentPage, Math.ceil(next.length / ITEMS_PER_PAGE)));
+  }
 
-          return newConfig;
-        });
-      }, UPDATE_DRAFT_MS);
-
-      setDraftTimeout(timeout);
-    },
-    [currentPage, draftTimeout, debouncedUpdatePlugins],
-  );
-
-  const addArrayItem = (key: string) => {
-    setLocalConfig((prev) => {
-      const newArray = [
-        ...(Array.isArray(prev[key as keyof PluginConfig])
-          ? (prev[key as keyof PluginConfig] as string[])
-          : []),
-        '',
-      ];
-
-      // Update plugins directly after state update
-      debouncedUpdatePlugins(newArray as (string | string[])[]);
-
-      return {
-        ...prev,
-        [key]: newArray,
-      };
-    });
-    const newTotalPages = Math.ceil(((localConfig.intent?.length || 0) + 1) / ITEMS_PER_PAGE);
-    setCurrentPage(newTotalPages);
-  };
-
-  const removeArrayItem = (key: string, index: number) => {
-    const actualIndex = (currentPage - 1) * ITEMS_PER_PAGE + index;
-
-    setDraftIntents((prev) => {
-      const newDrafts = { ...prev };
-      delete newDrafts[actualIndex];
-      return newDrafts;
-    });
-
-    setLocalConfig((prev) => {
-      const currentArray = Array.isArray(prev[key as keyof PluginConfig])
-        ? [...(prev[key as keyof PluginConfig] as string[])]
-        : [''];
-      currentArray.splice(actualIndex, 1);
-      if (currentArray.length === 0) {
-        currentArray.push('');
-      }
-
-      // Update plugins directly after state update
-      debouncedUpdatePlugins(currentArray as (string | string[])[]);
-
-      return {
-        ...prev,
-        [key]: currentArray,
-      };
-    });
-
-    const newTotalPages = Math.ceil(((localConfig.intent?.length || 1) - 1) / ITEMS_PER_PAGE);
-    if (currentPage > newTotalPages) {
-      setCurrentPage(Math.max(1, newTotalPages));
-    }
-  };
-
-  const parseFileContent = async (file: File): Promise<(string | string[])[]> => {
+  const parseFileContent = async (file: File): Promise<Intent[]> => {
     const text = await file.text();
     const filename = file.name.toLowerCase();
 
     if (filename.endsWith('.json')) {
       try {
         const parsed = JSON.parse(text);
-        if (!Array.isArray(parsed)) {
-          throw new Error('JSON file must contain an array of intents');
+        const isText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+        if (
+          !Array.isArray(parsed) ||
+          !parsed.every(
+            (item) =>
+              isText(item) || (Array.isArray(item) && item.length > 0 && item.every(isText)),
+          )
+        ) {
+          throw new Error('Expected an array of nonblank strings or sequences of strings');
         }
         return parsed;
       } catch (error) {
@@ -229,22 +171,7 @@ export default function CustomIntentSection() {
       }
     } else if (filename.endsWith('.csv')) {
       try {
-        const { parse } = await import('csv-parse/browser/esm/sync');
-        const records = parse(text, {
-          skip_empty_lines: true,
-          columns: true,
-        }) as Array<Record<string, unknown>>;
-
-        // Get the first column header name for more reliable parsing
-        const headers = Object.keys(records[0] || {});
-        if (headers.length === 0) {
-          throw new Error('CSV file must have at least one column');
-        }
-        const firstColumn = headers[0];
-
-        return records
-          .map((record) => record[firstColumn] as string)
-          .filter((intent: string) => intent?.trim() !== '');
+        return await readPluginCsv(text);
       } catch (error) {
         throw new Error(
           `Invalid CSV file: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -256,7 +183,7 @@ export default function CustomIntentSection() {
   };
 
   const handleFileUpload = async (file: File) => {
-    setUploadError(null);
+    setError(null);
     setIsLoading(true);
 
     try {
@@ -275,45 +202,30 @@ export default function CustomIntentSection() {
         hasNested,
       });
     } catch (error) {
-      setUploadError(error instanceof Error ? error.message : 'Unknown error occurred');
+      setError(error instanceof Error ? error.message : 'Unknown error occurred');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const applyUploadedIntents = (newIntents: (string | string[])[]) => {
-    // Filter out empty intents from existing config and preserve nested arrays
-    const existingIntents = Array.isArray(localConfig.intent) ? localConfig.intent : [''];
-    const nonEmptyExisting = existingIntents.filter((intent) =>
-      typeof intent === 'string' ? intent.trim() !== '' : true,
-    );
-
-    const combinedIntents = [...nonEmptyExisting, ...newIntents];
-
-    setLocalConfig((prev) => ({
-      ...prev,
-      intent: combinedIntents,
-    }));
-
-    // Update plugins directly after state update
-    debouncedUpdatePlugins(combinedIntents);
-
+  const applyUploadedIntents = (newIntents: Intent[]) => {
+    const existing = intents.filter((intent) => typeof intent !== 'string' || intent.trim());
+    updateIntents([...existing, ...newIntents]);
     setCurrentPage(1);
     setPreviewDialog(null);
   };
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
+  function handleDragOver(e: React.DragEvent) {
     e.preventDefault();
     setIsDragOver(true);
-  }, []);
+  }
 
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
+  function handleDragLeave(e: React.DragEvent) {
     e.preventDefault();
     setIsDragOver(false);
-  }, []);
+  }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const handleDrop = useCallback((e: React.DragEvent) => {
+  function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setIsDragOver(false);
 
@@ -326,46 +238,50 @@ export default function CustomIntentSection() {
     if (supportedFile) {
       handleFileUpload(supportedFile);
     } else {
-      setUploadError('Please drop a .csv or .json file');
+      setError('Please drop a .csv or .json file');
     }
-  }, []);
-
-  const hasEmptyArrayItems = (array: (string | string[])[] | undefined) => {
-    return array?.some((item) => (typeof item === 'string' ? item.trim() === '' : false)) ?? false;
-  };
+  }
 
   const clearAllIntents = () => {
-    setDraftIntents({});
-    setLocalConfig((prev) => ({
-      ...prev,
-      intent: [''],
-    }));
-
-    // Update plugins directly after state update
-    debouncedUpdatePlugins(['']);
-
-    setCurrentPage(1);
+    saveIntents.cancel();
     setShowClearConfirm(false);
-  };
-
-  const shouldDisableClearAll = () => {
-    const intents = localConfig.intent || [''];
-    return intents.length === 1 && typeof intents[0] === 'string' && intents[0].trim() === '';
+    const { config, updateConfig } = useRedTeamConfig.getState();
+    // A new import must not be deleted by an old confirmation.
+    const known = new Set([...imported, editedPlugin.current]);
+    if (config.plugins.some((p) => isIntentPlugin(p) && !known.has(p))) {
+      setError(CONFIG_CHANGED);
+      return;
+    }
+    updateConfig(
+      'plugins',
+      config.plugins.filter((p) => !isIntentPlugin(p)),
+    );
+    editedPlugin.current = undefined;
+    setImported([]);
+    setIntents(['']);
+    setCurrentPage(1);
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {uploadError && (
+    <div
+      className="flex flex-col gap-4"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          saveIntents.flush();
+        }
+      }}
+    >
+      {error && (
         <Alert variant="destructive">
           <AlertContent>
             <AlertDescription className="flex items-center justify-between">
-              {uploadError}
+              {error}
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Dismiss upload error"
+                aria-label="Dismiss error"
                 className="size-5"
-                onClick={() => setUploadError(null)}
+                onClick={() => setError(null)}
               >
                 <X className="size-4" />
               </Button>
@@ -402,49 +318,41 @@ export default function CustomIntentSection() {
             </div>
           </div>
 
-          {Array.isArray(currentIntents) &&
-            currentIntents.map((intent: string | string[], index: number) => {
-              const actualIndex = startIndex + index;
-              const isArrayIntent = Array.isArray(intent);
-              const value = actualIndex in draftIntents ? draftIntents[actualIndex] : intent;
-              const displayValue = isArrayIntent
-                ? (intent as string[]).join(' → ')
-                : (value as string);
-
-              return (
-                <div key={actualIndex} className="flex gap-2">
-                  <div className="flex-1">
-                    <Textarea
-                      value={displayValue}
-                      onChange={
-                        isArrayIntent
-                          ? undefined
-                          : (e) => handleArrayInputChange('intent', index, e.target.value)
-                      }
-                      placeholder={EXAMPLE_INTENTS[index % EXAMPLE_INTENTS.length]}
-                      disabled={isArrayIntent}
-                      rows={2}
-                      className={cn(isArrayIntent && 'italic')}
-                    />
-                    {isArrayIntent && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Multi-step intent (read-only)
-                      </p>
-                    )}
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Remove intent ${actualIndex + 1}`}
-                    onClick={() => removeArrayItem('intent', index)}
-                    disabled={(localConfig.intent || []).length <= 1}
-                    className="self-start"
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
+          {currentIntents.map((intent, index) => {
+            const actualIndex = startIndex + index;
+            const isArrayIntent = Array.isArray(intent);
+            return (
+              <div key={actualIndex} className="flex gap-2">
+                <div className="flex-1">
+                  <Textarea
+                    value={isArrayIntent ? intent.join(' → ') : intent}
+                    onChange={
+                      isArrayIntent ? undefined : (e) => editIntent(actualIndex, e.target.value)
+                    }
+                    placeholder={EXAMPLE_INTENTS[index % EXAMPLE_INTENTS.length]}
+                    disabled={isArrayIntent}
+                    rows={2}
+                    className={cn(isArrayIntent && 'italic')}
+                  />
+                  {isArrayIntent && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Multi-step intent (read-only)
+                    </p>
+                  )}
                 </div>
-              );
-            })}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove intent ${actualIndex + 1}`}
+                  onClick={() => removeIntent(actualIndex)}
+                  disabled={intents.length <= 1}
+                  className="self-start"
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              </div>
+            );
+          })}
 
           {totalPages > 1 && (
             <div className="mt-4 flex items-center justify-center gap-2">
@@ -471,10 +379,7 @@ export default function CustomIntentSection() {
           )}
 
           <div className="flex flex-wrap gap-2">
-            <Button
-              onClick={() => addArrayItem('intent')}
-              disabled={hasEmptyArrayItems(localConfig.intent as (string | string[])[])}
-            >
+            <Button onClick={addIntent} disabled={hasEmptyRow}>
               <Plus className="mr-2 size-4" />
               Add Intent
             </Button>
@@ -503,7 +408,7 @@ export default function CustomIntentSection() {
               variant="outline"
               className="text-destructive hover:bg-destructive/10"
               onClick={() => setShowClearConfirm(true)}
-              disabled={shouldDisableClearAll()}
+              disabled={imported.length < 2 && intents.length === 1 && hasEmptyRow}
             >
               <X className="mr-2 size-4" />
               Clear All
@@ -523,7 +428,7 @@ export default function CustomIntentSection() {
           </DialogHeader>
           <div className="space-y-4">
             <div>
-              <p className="flex items-center gap-2">
+              <div className="flex items-center gap-2">
                 Found {previewDialog?.intents.length} intent
                 {previewDialog?.intents.length === 1 ? '' : 's'}
                 {previewDialog?.hasNested && (
@@ -531,7 +436,7 @@ export default function CustomIntentSection() {
                     Contains multi-step intents
                   </Badge>
                 )}
-              </p>
+              </div>
               {previewDialog?.hasNested && (
                 <Alert variant="info" className="mt-3">
                   <AlertContent>
@@ -586,7 +491,7 @@ export default function CustomIntentSection() {
             <DialogTitle>Clear All Intents</DialogTitle>
           </DialogHeader>
           <p className="text-muted-foreground">
-            Are you sure you want to clear all intents? This action cannot be undone.
+            Clear all custom intents, including imported blocks? This action cannot be undone.
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowClearConfirm(false)}>

@@ -42,7 +42,6 @@ import {
   Settings,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router';
-import { customTargetOption, findPredefinedTarget } from './components/constants';
 import Plugins from './components/Plugins';
 import Purpose from './components/Purpose';
 import Review from './components/Review';
@@ -54,11 +53,10 @@ import {
 } from './components/Targets/providerCatalog';
 import TargetConfiguration from './components/Targets/TargetConfiguration';
 import TargetTypeSelection from './components/Targets/TargetTypeSelection';
-import { TestCaseGenerationProvider } from './components/TestCaseGenerationProvider';
 import { NAVBAR_HEIGHT, SIDEBAR_WIDTH } from './constants';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from './hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
-import { useSetupState } from './hooks/useSetupState';
+import { markSetupAsSeen, useSetupState } from './hooks/useSetupState';
 import { purposeToApplicationDefinition } from './utils/purposeParser';
 import { generateOrderedYaml } from './utils/yamlHelpers';
 import type { RedteamStrategy } from '@promptfoo/types';
@@ -89,18 +87,40 @@ async function requestConfig(path: string, options: RequestInit, errorMessage: s
   return data;
 }
 
+// Saved YAML can identify these targets without a provider prefix, including retired Claude IDs.
+const BARE_TARGET_IDS = new Set([
+  'http',
+  'websocket',
+  'browser',
+  'claude-fable-5-2',
+  'claude-mythos-5-2',
+  'claude-fable-5',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+  'claude-opus-5',
+  'claude-opus-4-8',
+  'claude-opus-4-7',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-opus-4-6',
+  'claude-sonnet-4-5',
+  'claude-haiku-4-5',
+  'claude-fable-5-1',
+  'claude-mythos-5-1',
+  'claude-opus-4-1-20250805',
+  'claude-sonnet-4-5-20250929',
+]);
+
 const withStatefulTargetConfig = (
-  target: Config['target'] | string,
+  target: Config['target'],
   strategies: RedteamStrategy[],
-): Config['target'] | string => {
+): Config['target'] => {
   const hasStatefulStrategy = strategies.some(
     (strategy) => typeof strategy !== 'string' && strategy?.config?.stateful,
   );
   if (!hasStatefulStrategy) {
     return target;
-  }
-  if (typeof target === 'string') {
-    return { id: target, config: { stateful: true } };
   }
   if (target.config !== undefined && !isPlainObject(target.config)) {
     return target;
@@ -135,8 +155,7 @@ export default function RedTeamSetupPage() {
     return hash ? Number.parseInt(hash, 10) : 0;
   });
 
-  const { hasSeenSetup, markSetupAsSeen } = useSetupState();
-  const [setupModalOpen, setSetupModalOpen] = useState(!hasSeenSetup);
+  const { hasSeenSetup } = useSetupState();
   const { config, setFullConfig, resetConfig } = useRedTeamConfig();
   const { targetConfigError: targetDraftError, targetConfigRevision } =
     useRedTeamTargetConfigValidation();
@@ -248,11 +267,6 @@ export default function RedTeamSetupPage() {
         source: 'webui',
       });
     }
-  };
-
-  const closeSetupModal = () => {
-    setSetupModalOpen(false);
-    markSetupAsSeen();
   };
 
   function showConfigError(message: string, error: unknown) {
@@ -388,13 +402,8 @@ export default function RedTeamSetupPage() {
 
       // Convert string targets to objects
       if (typeof target === 'string') {
-        // A model or deployment ID can belong to a supported provider without having a preset.
-        const id =
-          findPredefinedTarget(target) || isModelProviderId(target)
-            ? target
-            : customTargetOption.value;
         target = ProviderOptionsSchema.parse({
-          id,
+          id: BARE_TARGET_IDS.has(target) || isModelProviderId(target) ? target : 'custom',
           label: target,
         });
       }
@@ -665,9 +674,7 @@ export default function RedTeamSetupPage() {
           )}
           {value === 3 && (
             <ErrorBoundary name="Plugins Page">
-              <TestCaseGenerationProvider redTeamConfig={config}>
-                <Plugins onNext={handleNext} onBack={handleBack} />
-              </TestCaseGenerationProvider>
+              <Plugins onNext={handleNext} onBack={handleBack} />
             </ErrorBoundary>
           )}
           {value === 4 && (
@@ -687,7 +694,7 @@ export default function RedTeamSetupPage() {
         </div>
       </div>
 
-      {setupModalOpen ? <Setup open={setupModalOpen} onClose={closeSetupModal} /> : null}
+      {!hasSeenSetup && <Setup onClose={markSetupAsSeen} />}
 
       {/* Save Dialog */}
       <Dialog open={saveDialogOpen} onOpenChange={(open) => !open && setSaveDialogOpen(false)}>

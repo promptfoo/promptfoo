@@ -1,4 +1,4 @@
-import { type Config } from '../types';
+import type { Config } from '../types';
 
 /**
  * Counts the number of custom policies defined in the config.
@@ -60,4 +60,12 @@ export function countSelectedCustomIntents(config: Pick<Config, 'plugins'>): num
 
     return count + countIntentEntries(plugin.config?.intent);
   }, 0);
+}
+
+// Read by position so numeric or duplicate headers cannot reorder the data.
+export async function readPluginCsv(text: string) {
+  const { parse } = await import('csv-parse/browser/esm/sync');
+  return parse(text, { from: 2, skip_empty_lines: true, trim: true })
+    .map(([first]) => first)
+    .filter((value) => value.trim());
 }

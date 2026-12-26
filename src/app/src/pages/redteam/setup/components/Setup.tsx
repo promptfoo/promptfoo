@@ -2,21 +2,9 @@ import { Button } from '@app/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@app/components/ui/dialog';
 import { ChevronRight } from 'lucide-react';
 
-interface SetupProps {
-  open: boolean;
-  onClose: () => void;
-}
-
-export default function Setup({ open, onClose }: SetupProps) {
+export default function Setup({ onClose }: { onClose: () => void }) {
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(isOpen) => {
-        if (!isOpen) {
-          onClose();
-        }
-      }}
-    >
+    <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-h-[calc(100vh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>LLM Red Team Configuration Setup</DialogTitle>

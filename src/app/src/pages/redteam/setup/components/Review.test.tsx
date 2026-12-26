@@ -8,6 +8,7 @@ import { renderWithProviders } from '@app/utils/testutils';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
+import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Review from './Review';
 import { localModelTarget } from './Targets/testFixtures';
@@ -111,6 +112,15 @@ describe('Review configuration', () => {
     await user.click(button(/Application Details/));
     await user.click(button('Disclosure policy'));
     expect(screen.getByText('Restricted data: ' + restriction)).toBeVisible();
+  });
+
+  it('shows a whitespace-only purpose as missing without a blank expansion control', async () => {
+    loadConfig({ purpose: ' \n'.repeat(7) });
+    render(<MemoryRouter>{review()}</MemoryRouter>);
+    await userEvent.setup().click(button(/Application Details/));
+    expect(screen.getByText('Not specified')).toBeVisible();
+    expect(button('Add application details')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Show less' })).toBeNull();
   });
 
   it('shows the full plain-text purpose under Application Details', async () => {
@@ -371,6 +381,22 @@ describe('validation during run preparation', () => {
     expect(getCallApiMock().mock.calls.map(([path]) => path)).not.toContain(run.path);
     expect(jobStore().jobId).toBeNull();
   }
+
+  it('does not start polling when the server rejects the evaluation', async () => {
+    mockCallApiRoutes([
+      noJob,
+      verified,
+      noJob,
+      { ...run, status: 400, response: { error: 'Invalid plugin' } },
+    ]);
+    render(review());
+    await userEvent.setup().click(button('Run Now'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining('Invalid plugin'), 'error'),
+    );
+    expect(jobStore().jobId).toBeNull();
+    expect(button('Run Now')).toBeEnabled();
+  });
 
   it('explains why imported non-object target config blocks execution', async () => {
     loadConfig({
