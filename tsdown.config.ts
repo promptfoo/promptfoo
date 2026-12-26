@@ -30,6 +30,8 @@ const versionDefines = {
 const sharedBuildOptions = {
   target: 'node22',
   outDir: 'dist/src',
+  // The ESM builds share an output directory but can emit different code for the same modules.
+  hash: 'content',
   sourcemap: true,
   clean: false,
   deps: {
