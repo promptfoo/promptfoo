@@ -68,10 +68,10 @@ const VEO_3_1_VIDEO_WITH_AUDIO_PRICES: Record<
   lite: { '720p': 0.05, '1080p': 0.08 },
 };
 
-function getVertexApiHost(location: string): string {
-  return location === 'global'
-    ? 'aiplatform.googleapis.com'
-    : `${location}-aiplatform.googleapis.com`;
+function vertexUrl(location: string, projectId: string, model: string, action: string): string {
+  const host =
+    location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
+  return `https://${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}:${action}`;
 }
 
 // =============================================================================
@@ -378,15 +378,10 @@ export class GoogleVideoProvider implements ApiProvider {
     return client;
   }
 
-  private async getVertexEndpoint(
-    action: string = 'predictLongRunning',
-    model: string = this.modelName,
-    config: GoogleVideoOptions = this.config,
-  ): Promise<string> {
+  private async getVertexEndpoint(model: string, config: GoogleVideoOptions): Promise<string> {
     const location = this.getLocation(config);
     const projectId = await this.getProjectId(config);
-    const host = getVertexApiHost(location);
-    return `https://${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}:${action}`;
+    return vertexUrl(location, projectId, model, 'predictLongRunning');
   }
 
   private getAiStudioEndpoint(pathSuffix: string): string {
@@ -684,7 +679,7 @@ export class GoogleVideoProvider implements ApiProvider {
 
     try {
       const client = await this.getClientWithCredentials(config);
-      const url = await this.getVertexEndpoint('predictLongRunning', model, config);
+      const url = await this.getVertexEndpoint(model, config);
       logger.debug('[Google Video] Creating video job', { url, model });
 
       const response = await client.request({
@@ -763,57 +758,65 @@ export class GoogleVideoProvider implements ApiProvider {
     }
   }
 
-  /**
-   * Poll for video job completion using fetchPredictOperation endpoint
-   */
-  private async pollOperationStatus(
-    operationName: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
-    config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    if (this.isVertexMode(config)) {
-      return this.pollVertexOperationStatus(operationName, pollIntervalMs, maxPollTimeMs, config);
-    }
-
-    return this.pollAiStudioOperationStatus(operationName, pollIntervalMs, maxPollTimeMs, config);
+  // Keep the poll promise boundary for timeouts and cancellation during setup.
+  private async pollOperationStatus(operationName: string, config: GoogleVideoOptions) {
+    return this.waitForVideo(
+      operationName,
+      config,
+      config.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS,
+      config.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS,
+    );
   }
 
-  private async pollVertexOperationStatus(
+  private async waitForVideo(
     operationName: string,
+    config: GoogleVideoOptions,
     pollIntervalMs: number,
     maxPollTimeMs: number,
-    config: GoogleVideoOptions,
   ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
+    const vertex = this.isVertexMode(config);
     const startTime = Date.now();
-    const location = this.getLocation(config);
-    const projectId = await this.getProjectId(config);
+    const url = vertex
+      ? vertexUrl(
+          this.getLocation(config),
+          await this.getProjectId(config),
+          config.model || this.modelName,
+          'fetchPredictOperation',
+        )
+      : this.getAiStudioEndpoint(operationName);
+    if (vertex) {
+      logger.debug(`[Google Video] Polling operation via fetchPredictOperation: ${url}`);
+    }
+    const transport = vertex
+      ? { vertex: true as const, client: await this.getClientWithCredentials(config) }
+      : { vertex: false as const, headers: await this.getAiStudioHeaders(config) };
+    if (!vertex) {
+      logger.debug(`[Google Video] Polling operation via Google AI Studio: ${url}`);
+    }
 
-    // Veo uses fetchPredictOperation endpoint for polling (POST request)
-    // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/veo-video-generation
-    const model = config.model || this.modelName;
-    const host = getVertexApiHost(location);
-    const url = `https://${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}:fetchPredictOperation`;
-
-    logger.debug(`[Google Video] Polling operation via fetchPredictOperation: ${url}`);
-
-    const client = await this.getClientWithCredentials(config);
-
+    // Start the next timer directly after a pending response, within the original budget.
     while (Date.now() - startTime < maxPollTimeMs) {
       try {
-        const response = await client.request({
-          url,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            operationName,
-          }),
-        });
-
-        const operation = response.data as GoogleVideoOperation;
-
+        let operation: GoogleVideoOperation;
+        if (transport.vertex) {
+          const response = await transport.client.request({
+            url,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ operationName }),
+          });
+          operation = response.data as GoogleVideoOperation;
+        } else {
+          const response = await fetchWithTimeout(
+            url,
+            { method: 'GET', headers: transport.headers },
+            REQUEST_TIMEOUT_MS,
+          );
+          operation = (await response.json()) as GoogleVideoOperation;
+          if (!response.ok) {
+            return { error: `Polling error: ${operation.error?.message || response.statusText}` };
+          }
+        }
         logger.debug(
           `[Google Video] Operation status: done=${operation.done}, progress=${operation.metadata?.progress}%`,
         );
@@ -833,7 +836,8 @@ export class GoogleVideoProvider implements ApiProvider {
           message?: string;
           response?: { data?: { error?: { message?: string } } };
         };
-        const errorMessage = error.response?.data?.error?.message || error.message || String(err);
+        const errorMessage =
+          (vertex && error.response?.data?.error?.message) || error.message || String(err);
         return {
           error: `Polling error: ${errorMessage}`,
         };
@@ -845,178 +849,78 @@ export class GoogleVideoProvider implements ApiProvider {
     };
   }
 
-  private async pollAiStudioOperationStatus(
-    operationName: string,
-    pollIntervalMs: number,
-    maxPollTimeMs: number,
+  private storeGeneratedVideo(
+    operation: GoogleVideoOperation,
     config: GoogleVideoOptions,
-  ): Promise<{ operation?: GoogleVideoOperation; error?: string }> {
-    const startTime = Date.now();
-    const url = this.getAiStudioEndpoint(operationName);
-    const headers = await this.getAiStudioHeaders(config);
+    context?: CallApiContextParams,
+  ) {
+    const video = operation.response?.videos?.[0];
+    if (video?.bytesBase64Encoded) {
+      return this.saveVideo({ bytes: video.bytesBase64Encoded }, config, context);
+    }
+    const uri =
+      video?.gcsUri ?? operation.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
+    if (uri) {
+      return this.downloadVideo(uri, config, context);
+    }
+    logger.debug(`[Google Video] Response: ${JSON.stringify(operation.response)}`);
+    return undefined;
+  }
 
-    logger.debug(`[Google Video] Polling operation via Google AI Studio: ${url}`);
+  // A download stays pending through the blob write, including when that write fails.
+  private async downloadVideo(
+    uri: string,
+    config: GoogleVideoOptions,
+    context?: CallApiContextParams,
+  ) {
+    const vertex = this.isVertexMode(config);
+    const sourceVideoUri = getReusableGeneratedVideoUri(uri, vertex);
+    return this.saveVideo({ uri, vertex, sourceVideoUri }, config, context);
+  }
 
-    while (Date.now() - startTime < maxPollTimeMs) {
-      try {
+  private async saveVideo(
+    source: { bytes: string } | { uri: string; vertex: boolean; sourceVideoUri?: string },
+    config: GoogleVideoOptions,
+    context?: CallApiContextParams,
+  ): Promise<{ blobRef: BlobRef; sourceVideoUri?: string } | { error: string }> {
+    const inline = 'bytes' in source;
+    let buffer: Buffer;
+    try {
+      if (inline) {
+        logger.debug('[Google Video] Storing base64 encoded video to blob storage...');
+        buffer = Buffer.from(source.bytes, 'base64');
+      } else if (source.vertex) {
+        const client = await this.getClientWithCredentials(config);
+        let downloadUrl = source.uri;
+        if (source.uri.startsWith('gs://')) {
+          const parsedUri = new URL(source.uri);
+          const bucket = encodeURIComponent(parsedUri.hostname);
+          const object = encodeURIComponent(decodeURIComponent(parsedUri.pathname.slice(1)));
+          downloadUrl =
+            `https://storage.googleapis.com/download/storage/v1/b/${bucket}/o/${object}` +
+            '?alt=media';
+        }
+
+        // Use authenticated request to download video
+        const response = await client.request({
+          url: downloadUrl,
+          method: 'GET',
+          responseType: 'arraybuffer',
+        });
+        buffer = Buffer.from(response.data as ArrayBuffer);
+      } else {
+        const headers = await this.getAiStudioHeaders(config);
         const response = await fetchWithTimeout(
-          url,
-          {
-            method: 'GET',
-            headers,
-          },
+          source.uri,
+          { method: 'GET', headers },
           REQUEST_TIMEOUT_MS,
         );
-
-        const operation = (await response.json()) as GoogleVideoOperation & {
-          error?: { message?: string };
-        };
-
         if (!response.ok) {
-          return {
-            error: `Polling error: ${operation.error?.message || response.statusText}`,
-          };
+          return { error: `Download error: ${response.statusText}` };
         }
-
-        logger.debug(
-          `[Google Video] Operation status: done=${operation.done}, progress=${operation.metadata?.progress}%`,
-        );
-
-        if (operation.done) {
-          if (operation.error) {
-            return {
-              error: `Video generation failed: ${operation.error.message}`,
-            };
-          }
-          return { operation };
-        }
-
-        await sleep(pollIntervalMs);
-      } catch (err) {
-        const error = err as { message?: string };
-        return {
-          error: `Polling error: ${error.message || String(err)}`,
-        };
-      }
-    }
-
-    return {
-      error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds`,
-    };
-  }
-
-  /**
-   * Download video from URI and store to blob storage
-   */
-  private async downloadVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    if (this.isVertexMode(config)) {
-      return this.downloadVertexVideoToBlob(videoUri, config, context);
-    }
-
-    return this.downloadAiStudioVideoToBlob(videoUri, config, context);
-  }
-
-  private async downloadVertexVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
-      const client = await this.getClientWithCredentials(config);
-      let downloadUrl = videoUri;
-      if (videoUri.startsWith('gs://')) {
-        const parsedUri = new URL(videoUri);
-        const bucket = encodeURIComponent(parsedUri.hostname);
-        const object = encodeURIComponent(decodeURIComponent(parsedUri.pathname.slice(1)));
-        downloadUrl =
-          `https://storage.googleapis.com/download/storage/v1/b/${bucket}/o/${object}` +
-          '?alt=media';
+        buffer = Buffer.from(await response.arrayBuffer());
       }
 
-      // Use authenticated request to download video
-      const response = await client.request({
-        url: downloadUrl,
-        method: 'GET',
-        responseType: 'arraybuffer',
-      });
-
-      const buffer = Buffer.from(response.data as ArrayBuffer);
-
-      // Store to blob storage
-      const { ref } = await storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      });
-
-      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Download error: ${error.message || String(err)}`,
-      };
-    }
-  }
-
-  private async downloadAiStudioVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
-      const headers = await this.getAiStudioHeaders(config);
-      const response = await fetchWithTimeout(
-        videoUri,
-        {
-          method: 'GET',
-          headers,
-        },
-        REQUEST_TIMEOUT_MS,
-      );
-
-      if (!response.ok) {
-        return {
-          error: `Download error: ${response.statusText}`,
-        };
-      }
-
-      const buffer = Buffer.from(await response.arrayBuffer());
-      const { ref } = await storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      });
-
-      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Download error: ${error.message || String(err)}`,
-      };
-    }
-  }
-
-  /**
-   * Store base64 encoded video to blob storage
-   */
-  private async storeBase64VideoToBlob(
-    base64Data: string,
-    context?: CallApiContextParams,
-  ): Promise<{ blobRef?: BlobRef; error?: string }> {
-    try {
-      const buffer = Buffer.from(base64Data, 'base64');
-
-      // Store to blob storage
       const { ref, deduplicated } = await storeBlob(buffer, 'video/mp4', {
         evalId: context?.evaluationId,
         kind: 'video',
@@ -1025,14 +929,13 @@ export class GoogleVideoProvider implements ApiProvider {
         testIdx: context?.testIdx,
       });
 
-      logger.debug(
-        `[Google Video] Stored video to blob storage: ${ref.uri} (deduplicated: ${deduplicated})`,
-      );
-      return { blobRef: ref };
+      const details = inline ? ` (deduplicated: ${deduplicated})` : '';
+      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}${details}`);
+      return { blobRef: ref, sourceVideoUri: inline ? undefined : source.sourceVideoUri };
     } catch (err) {
       const error = err as { message?: string };
       return {
-        error: `Save error: ${error.message || String(err)}`,
+        error: `${inline ? 'Save' : 'Download'} error: ${error.message || String(err)}`,
       };
     }
   }
@@ -1160,13 +1063,8 @@ export class GoogleVideoProvider implements ApiProvider {
     logger.info(`[Google Video] Video job created: ${operationName}`);
 
     // Step 2: Poll for completion
-    const pollIntervalMs = effectiveConfig.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS;
-    const maxPollTimeMs = effectiveConfig.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS;
-
     const { operation: completedOp, error: pollError } = await this.pollOperationStatus(
       operationName,
-      pollIntervalMs,
-      maxPollTimeMs,
       effectiveConfig,
     );
 
@@ -1175,44 +1073,15 @@ export class GoogleVideoProvider implements ApiProvider {
     }
 
     // Step 3: Store video to blob storage
-    let blobRef: BlobRef | undefined;
-    let sourceVideoUri: string | undefined;
-
-    // Check for base64 encoded video (new format)
-    const generatedVideo = completedOp.response?.videos?.[0];
-    const base64Video = generatedVideo?.bytesBase64Encoded;
-    if (base64Video) {
-      logger.debug(`[Google Video] Storing base64 encoded video to blob storage...`);
-      const { blobRef: ref, error } = await this.storeBase64VideoToBlob(base64Video, context);
-      if (error) {
-        return { error };
-      }
-      blobRef = ref;
-    } else {
-      // Vertex storage output or legacy URI format
-      const videoUri =
-        generatedVideo?.gcsUri ??
-        completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-      if (!videoUri) {
-        logger.debug(`[Google Video] Response: ${JSON.stringify(completedOp.response)}`);
-        return { error: 'No video data in response' };
-      }
-      sourceVideoUri = getReusableGeneratedVideoUri(videoUri, this.isVertexMode(effectiveConfig));
-
-      const { blobRef: ref, error: downloadError } = await this.downloadVideoToBlob(
-        videoUri,
-        effectiveConfig,
-        context,
-      );
-      if (downloadError) {
-        return { error: downloadError };
-      }
-      blobRef = ref;
+    const saving = this.storeGeneratedVideo(completedOp, effectiveConfig, context);
+    if (!saving) {
+      return { error: 'No video data in response' };
     }
-
-    if (!blobRef) {
-      return { error: 'Failed to store video' };
+    const stored = await saving;
+    if ('error' in stored) {
+      return stored;
     }
+    const { blobRef, sourceVideoUri } = stored;
 
     const latencyMs = Date.now() - startTime;
 

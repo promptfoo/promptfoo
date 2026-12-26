@@ -49,6 +49,7 @@ import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from 
 import { getVertexApiHostForRegion, getVertexGatewayUrl } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS, getTranscriptionRegionError } from './transcription';
 import {
+  buildGoogleChatFields,
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
@@ -63,15 +64,12 @@ import {
   isNonCandidateStreamChunk,
   loadCredentials,
   mergeGoogleCompletionOptions,
-  mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
   removeDeprecatedGeminiGenerationParams,
-  removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
   resolveProjectId,
 } from './util';
@@ -853,36 +851,20 @@ export class VertexChatProvider extends GoogleGenericProvider {
       },
     );
 
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const policy = resolveGoogleToolConfig(config);
     const allTools = await this.getAllTools(context, {
-      skipExecutableToolFiles: toolsDisabled,
+      skipExecutableToolFiles: policy.toolsDisabled,
     });
-    const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
+    const { toolFields, passthrough, serviceTier } = buildGoogleChatFields(
+      allTools,
+      config,
+      policy,
     );
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =
       serviceTier && !['standard', 'priority', 'flex'].includes(serviceTier)
         ? serviceTier
         : undefined;
-    const requestPassthroughTools =
-      toolsDisabled && passthroughTools !== undefined
-        ? removeGoogleFunctionDeclarations(passthroughTools)
-        : passthroughTools;
-    const mergedTools = mergeGoogleRequestTools(requestTools, requestPassthroughTools);
     // https://ai.google.dev/api/rest/v1/models/streamGenerateContent
     const body = {
       contents: contents as GeminiFormat,
@@ -911,8 +893,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       ...(config.safetySettings
         ? { safetySettings: normalizeSafetySettings(config.safetySettings) }
         : {}),
-      ...(toolConfig ? { toolConfig } : {}),
-      ...(mergedTools ? { tools: mergedTools } : {}),
+      ...toolFields,
       ...(systemInstruction ? { systemInstruction } : {}),
       ...(opaqueServiceTier ? { serviceTier: opaqueServiceTier } : {}),
       ...passthrough,
@@ -1360,7 +1341,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
               ? this.config.basePath
               : promptBasePath,
         },
-        toolsDisabled,
+        policy.toolsDisabled,
       );
     } catch (error) {
       return { ...response, output: undefined, error: String(error) };

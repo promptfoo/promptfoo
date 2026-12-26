@@ -1210,6 +1210,12 @@ describe('AI Studio usage and pricing', () => {
     expect(result.cost).toBeCloseTo(0.00167, 12);
   });
 
+  it('reads a non-enumerable prompt tier before copying passthrough fields', async () => {
+    const passthrough = Object.defineProperty({}, 'serviceTier', { value: 'flex' });
+    await chat({ service_tier: 'priority' }).callApi('hi', context({ passthrough }));
+    expect((await body()).service_tier).toBe('flex');
+  });
+
   it('prices mixed text and audio including cached input at the requested priority tier', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 8, 1) });
     reply({

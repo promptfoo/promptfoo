@@ -414,6 +414,16 @@ describe('Bedrock InvokeModel', () => {
     expect(result.error).toContain('API response error');
   });
 
+  it.each([{ inferenceModelType: 'constructor' }, { inferenceModelType: ['claude'] }])(
+    'rejects invalid inference model type %j before invoking AWS',
+    async ({ inferenceModelType }) => {
+      await expect(
+        provider({}, opaqueArn).callApi('Hi', context({ inferenceModelType })),
+      ).rejects.toThrow(`Unknown inference model type: ${inferenceModelType}`);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it('requires a family for an opaque profile and applies the prompt family to that ARN', async () => {
     mockProcessEnv({ AWS_BEDROCK_STOP: '["END"]' });
     const client = provider({}, opaqueArn);

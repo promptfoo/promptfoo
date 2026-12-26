@@ -15,6 +15,7 @@ import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
 import { CHAT_MODELS } from './shared';
 import {
+  buildGoogleChatFields,
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
@@ -31,14 +32,11 @@ import {
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
   mergeGoogleCompletionOptions,
-  mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   removeDeprecatedGeminiGenerationParams,
-  removeGoogleFunctionDeclarations,
   resolveGoogleToolConfig,
 } from './util';
 
@@ -299,31 +297,15 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       },
     );
 
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const policy = resolveGoogleToolConfig(config);
     const allTools = await this.getAllTools(context, {
-      skipExecutableToolFiles: toolsDisabled,
+      skipExecutableToolFiles: policy.toolsDisabled,
     });
-    const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
+    const { toolFields, passthrough, serviceTier } = buildGoogleChatFields(
+      allTools,
+      config,
+      policy,
     );
-    const requestPassthroughTools =
-      toolsDisabled && passthroughTools !== undefined
-        ? removeGoogleFunctionDeclarations(passthroughTools)
-        : passthroughTools;
-    const mergedTools = mergeGoogleRequestTools(requestTools, requestPassthroughTools);
 
     const body: Record<string, any> = {
       contents,
@@ -352,8 +334,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         }),
       },
       safetySettings: normalizeSafetySettings(config.safetySettings),
-      ...(toolConfig ? { toolConfig } : {}),
-      ...(mergedTools ? { tools: mergedTools } : {}),
+      ...toolFields,
       ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
       ...(serviceTier ? { service_tier: serviceTier } : {}),
       ...passthrough,
@@ -567,7 +548,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
                 ? this.config.basePath
                 : promptBasePath,
           },
-          toolsDisabled,
+          policy.toolsDisabled,
         );
       } catch (error) {
         return { ...response, output: undefined, error: String(error) };
