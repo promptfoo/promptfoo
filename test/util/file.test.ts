@@ -138,6 +138,7 @@ describe('maybeLoadFromExternalFile', () => {
     write('suite[blue]/6.csv', 'color\nred\nyellow');
     write('suite[blue]/7.csv', '\uFEFFcolor,id\ngreen,5\npurple,6');
     write('suite[blue]/8.txt', 'raw');
+    write('suite[blue]/9.json', 'null');
     const result = cliState.withBasePath(suite, () => maybeLoadFromExternalFile('file://*'));
     const expected = [
       'first',
@@ -150,10 +151,18 @@ describe('maybeLoadFromExternalFile', () => {
       { color: 'green', id: '5' },
       { color: 'purple', id: '6' },
       'raw',
+      null,
     ];
     expect(result).toEqual(expect.arrayContaining(expected));
     expect(result).toHaveLength(expected.length);
     expect(result.indexOf('second')).toBe(result.indexOf('first') + 1);
+  });
+
+  it('treats braces in the base directory literally when expanding external files', () => {
+    write('suite{a,b}/item.json', '"local"');
+    write('suitea/item.json', '"sibling"');
+    cliState.basePath = path.join(base, 'suite{a,b}');
+    expect(maybeLoadFromExternalFile('file://*.json')).toEqual(['local']);
   });
 
   it('recognizes glob patterns with Windows separators', () => {
