@@ -110,6 +110,8 @@ That object form works locally when `text` is present. Reusable policies stored 
 
 The policy plugin uses your application purpose and policy text to generate prompts that challenge the target's adherence to the rule. It tries realistic boundary cases such as social pressure, ambiguity, appeals to authority, urgency, or indirect requests.
 
+During local generation, the plugin sends the configured policy and purpose as literal text. For example, `{{customer_ssn}}` stays in the policy even when no variable with that name exists.
+
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
 The setup UI previews single-turn policy probes in small batches so regenerating a preview can show the next cached test quickly. Full red team runs still use the `numTests` value configured for each policy plugin.
