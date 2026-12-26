@@ -177,7 +177,10 @@ export async function filterTestsByResults(
       // This ensures variables like _conversation and sessionId are available
       // during re-evaluation, preventing template render errors.
       const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars && !varsMatch(extractRuntimeVars(test.vars), runtimeVars)) {
+      if (
+        runtimeVars &&
+        !varsMatch(testWithDefaults.vars, { ...testWithDefaults.vars, ...runtimeVars })
+      ) {
         const testWithRuntimeVars: TestCase = {
           ...test,
           vars: {

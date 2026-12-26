@@ -17,7 +17,7 @@
 
 import logger from '../../logger';
 import { ResultFailureReason } from '../../types/index';
-import { deduplicateTestCases } from '../../util/comparison';
+import { deduplicateTestCases, extractRuntimeVars } from '../../util/comparison';
 import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
 import { filterTestsByResults } from './filterTestsUtil';
@@ -367,11 +367,45 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   return tests;
 }
 
+// Keep the final order when replaying pattern, range and first-N alone would
+// lose the selection. Never persist report-only session data or live providers.
+export async function selectTests(
+  testSuite: TestSuite,
+  options: FilterOptions,
+  implicit: boolean,
+  overrides?: TestCase['vars'],
+) {
+  const byReport = options.failing || options.failingOnly || options.errorsOnly;
+  const source = testSuite.tests;
+  // --var is applied after filtering. Account for runtime overrides when
+  // deciding which report values the saved defaults can reproduce.
+  const runtimeOverrides = byReport ? extractRuntimeVars(overrides) : undefined;
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+  const tests = await filterTests(
+    runtimeOverrides
+      ? {
+          ...testSuite,
+          defaultTest: { ...defaults, vars: { ...defaults?.vars, ...runtimeOverrides } },
+        }
+      : testSuite,
+    options,
+  );
+  if (!byReport && !options.metadata && options.sample === undefined) {
+    return { tests, indices: null };
+  }
+  if (implicit && tests.length === 1 && tests[0] === source?.[0]) {
+    // The evaluator synthesizes this test again. It has no config index.
+    return { tests, indices: null };
+  }
+  const indices = new Map(source?.map((test, index) => [test, index]));
+  return { tests, indices: tests.map((test) => indices.get(test) ?? null) };
+}
+
 // Scenario tests are already filtered in the saved config or when loading retry -c.
 // Restore plain test selection before the evaluator assigns indices to both groups.
 export async function restoreTestSelection(testSuite: TestSuite, options?: EvalRuntimeOptions) {
-  const { reportTestIndices, filterPattern: pattern } = options ?? {};
-  if (reportTestIndices == null) {
+  const { selectedTestIndices, filterPattern: pattern } = options ?? {};
+  if (selectedTestIndices == null) {
     if (pattern === undefined) {
       return;
     }
@@ -381,10 +415,10 @@ export async function restoreTestSelection(testSuite: TestSuite, options?: EvalR
     testSuite.tests = await filterTests(testSuite, { pattern });
   } else {
     const source = testSuite.tests ?? [];
-    testSuite.tests = reportTestIndices.map((index) => {
+    testSuite.tests = selectedTestIndices.map((index) => {
       if (index === null || !Number.isSafeInteger(index) || !source[index]) {
         throw new Error(
-          'Cannot replay the report selection from the saved tests. Existing results were preserved. Run a new evaluation with the original report.',
+          'Cannot replay the selection from the saved tests. Existing results were preserved. Run a new evaluation with the original filters.',
         );
       }
       return source[index];
