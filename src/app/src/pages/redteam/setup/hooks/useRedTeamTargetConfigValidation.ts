@@ -130,13 +130,13 @@ const getTargetConfigCookieMarker = (): string | null => {
 };
 
 const getStoredTargetConfigMarkers = (): Array<string | null> => {
-  // Isolation uses markers[1]. Missing keys count, but failed Web Storage reads do not.
-  const markers: Array<string | null> = [];
+  // Keep the session marker at index 1 even when localStorage is unavailable.
+  const markers: Array<string | null> = [null, null];
   try {
-    markers.push(window.localStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
+    markers[0] = window.localStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY);
   } catch {}
   try {
-    markers.push(window.sessionStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY));
+    markers[1] = window.sessionStorage.getItem(TARGET_CONFIG_VALIDATION_STORAGE_KEY);
   } catch {}
   markers.push(getTargetConfigCookieMarker());
   return markers;

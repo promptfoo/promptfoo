@@ -38,12 +38,55 @@ interface TlsHttpsConfigTabProps {
 
 type TlsConfig = NonNullable<NonNullable<HttpProviderOptions['config']>['tls']>;
 
-// The editor also saves the "none" selection for server-only verification.
-type TlsPatch = Partial<Omit<TlsConfig, 'certificateType'>> & { certificateType?: string };
-
 interface TlsInputProps {
   tls: TlsConfig;
-  updateTls: (patch: TlsPatch) => void;
+  updateTls: (patch: Partial<TlsConfig>) => void;
+}
+
+function CertificateUpload({
+  id,
+  accept,
+  binary,
+  onLoad,
+}: {
+  id: string;
+  accept: string;
+  binary?: boolean;
+  onLoad: (content: string, fileName: string) => void;
+}) {
+  const { showToast } = useToast();
+  const latest = React.useRef(onLoad);
+  React.useLayoutEffect(() => {
+    latest.current = onLoad;
+  });
+  return (
+    <input
+      type="file"
+      className="hidden"
+      id={id}
+      accept={accept}
+      onChange={({ currentTarget: input }) => {
+        const file = input.files?.[0];
+        if (!file) {
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (!input.isConnected || input.files?.[0] !== file) {
+            return;
+          }
+          const result = String(reader.result);
+          latest.current(binary ? result.slice(result.indexOf(',') + 1) : result, file.name);
+        };
+        reader.onerror = () => showToast('Failed to read certificate file', 'error');
+        if (binary) {
+          reader.readAsDataURL(file);
+        } else {
+          reader.readAsText(file);
+        }
+      }}
+    />
+  );
 }
 
 const PEM_FIELDS = {
@@ -84,32 +127,23 @@ function PemInput({ field, tls, updateTls }: TlsInputProps & { field: keyof type
 
   const setContent = (content: string) => updateTls({ [field]: content, [pathField]: undefined });
 
-  const onUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) {
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const content = reader.result as string;
-      setContent(content);
-      if (field === 'key') {
-        try {
-          await validatePrivateKey(content);
-          showToast('Private key validated successfully', 'success');
-        } catch (error) {
-          showToast(`Key loaded but validation failed: ${(error as Error).message}`, 'warning');
-        }
-      } else {
-        showToast(
-          field === 'ca'
-            ? 'CA certificate uploaded successfully'
-            : 'Certificate uploaded successfully',
-          'success',
-        );
+  const onUpload = async (content: string) => {
+    setContent(content);
+    if (field === 'key') {
+      try {
+        await validatePrivateKey(content);
+        showToast('Private key validated successfully', 'success');
+      } catch (error) {
+        showToast(`Key loaded but validation failed: ${(error as Error).message}`, 'warning');
       }
-    };
-    reader.readAsText(file);
+    } else {
+      showToast(
+        field === 'ca'
+          ? 'CA certificate uploaded successfully'
+          : 'Certificate uploaded successfully',
+        'success',
+      );
+    }
   };
 
   return (
@@ -140,12 +174,10 @@ function PemInput({ field, tls, updateTls }: TlsInputProps & { field: keyof type
 
       {mode === 'upload' && (
         <div className="flex items-center gap-2">
-          <input
-            type="file"
+          <CertificateUpload
             accept={field === 'key' ? '.pem,.key' : '.pem,.crt,.cer'}
-            className="hidden"
             id={uploadId}
-            onChange={onUpload}
+            onLoad={onUpload}
           />
           <label htmlFor={uploadId}>
             <Button variant="outline" asChild>
@@ -220,36 +252,13 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
 
           {tls.jksInputType === 'upload' && (
             <div className="space-y-2">
-              <input
-                type="file"
+              <CertificateUpload
+                binary
                 accept=".jks,.keystore"
-                className="hidden"
                 id="tls-jks-upload"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    const reader = new FileReader();
-                    reader.onload = async (event) => {
-                      try {
-                        const arrayBuffer = event.target?.result as ArrayBuffer;
-                        const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
-
-                        updateTls({
-                          jksContent: base64,
-                          jksPath: undefined,
-                          jksFileName: file.name,
-                        });
-
-                        showToast(
-                          'JKS file uploaded successfully. Enter password to extract certificates.',
-                          'success',
-                        );
-                      } catch (error) {
-                        showToast(`Failed to load JKS file: ${(error as Error).message}`, 'error');
-                      }
-                    };
-                    reader.readAsArrayBuffer(file);
-                  }
+                onLoad={(jksContent, jksFileName) => {
+                  updateTls({ jksContent, jksFileName, jksPath: undefined });
+                  showToast('JKS file uploaded successfully', 'success');
                 }}
               />
               <label htmlFor="tls-jks-upload">
@@ -295,6 +304,7 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
                 onChange={(e) =>
                   updateTls({
                     jksPath: e.target.value,
+                    jksFileName: undefined,
                     jksContent: undefined,
                   })
                 }
@@ -327,43 +337,6 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
             Alias of the key to extract. If not specified, the first available key will be used.
           </p>
         </div>
-
-        {tls.jksContent && tls.passphrase && (
-          <div className="space-y-2">
-            <Button
-              onClick={async () => {
-                try {
-                  showToast(
-                    'JKS extraction will be performed on the backend. The certificate and key will be automatically converted to PEM format for TLS use.',
-                    'info',
-                  );
-
-                  updateTls({ jksExtractConfigured: true });
-                } catch (error) {
-                  showToast(
-                    `Failed to configure JKS extraction: ${(error as Error).message}`,
-                    'error',
-                  );
-                }
-              }}
-            >
-              <KeyRound className="mr-2 size-4" />
-              Configure JKS Extraction
-            </Button>
-
-            {tls.jksExtractConfigured && (
-              <Alert variant="success">
-                <Check className="size-4" />
-                <AlertContent>
-                  <AlertDescription>
-                    JKS extraction configured. The certificate and private key will be extracted
-                    from the JKS file on the backend using the provided password and key alias.
-                  </AlertDescription>
-                </AlertContent>
-              </Alert>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );
@@ -403,26 +376,13 @@ function PfxInput({ tls, updateTls }: TlsInputProps) {
 
         {tls.pfxInputType === 'upload' && (
           <div className="flex items-center gap-2">
-            <input
-              type="file"
+            <CertificateUpload
+              binary
               accept=".pfx,.p12"
-              className="hidden"
               id="tls-pfx-upload"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  const reader = new FileReader();
-                  reader.onload = (event) => {
-                    const arrayBuffer = event.target?.result as ArrayBuffer;
-                    const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
-                    updateTls({
-                      pfx: base64,
-                      pfxPath: undefined,
-                    });
-                    showToast('PFX certificate uploaded successfully', 'success');
-                  };
-                  reader.readAsArrayBuffer(file);
-                }
+              onLoad={(pfx) => {
+                updateTls({ pfx, pfxPath: undefined });
+                showToast('PFX certificate uploaded successfully', 'success');
               }}
             />
             <label htmlFor="tls-pfx-upload">
@@ -482,13 +442,27 @@ function PfxInput({ tls, updateTls }: TlsInputProps) {
   );
 }
 
+function clientCertificateType(tls: TlsConfig) {
+  if (tls.certificateType) {
+    return tls.certificateType === 'pkcs12' ? 'pfx' : tls.certificateType;
+  }
+  if (tls.jksPath || tls.jksContent) {
+    return 'jks';
+  }
+  if (tls.pfx || tls.pfxPath) {
+    return 'pfx';
+  }
+  return tls.cert || tls.certPath || tls.key || tls.keyPath ? 'pem' : 'none';
+}
+
 const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
   selectedTarget,
   updateCustomTarget,
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const tls = selectedTarget.config?.tls;
-  const updateTls = (patch: TlsPatch) => updateCustomTarget('tls', { ...tls, ...patch });
+  const type = tls && clientCertificateType(tls);
+  const updateTls = (patch: Partial<TlsConfig>) => updateCustomTarget('tls', { ...tls, ...patch });
 
   return (
     <>
@@ -529,20 +503,21 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
           <div className="space-y-2">
             <Label>Certificate Type</Label>
             <Select
-              value={tls.certificateType || 'none'}
-              onValueChange={(certificateType) => {
-                const usesPem = certificateType === 'pem' || certificateType === 'jks';
+              value={type}
+              onValueChange={(certificateType: NonNullable<TlsConfig['certificateType']>) => {
                 updateTls({
                   certificateType,
-                  cert: usesPem ? tls.cert : undefined,
-                  certPath: usesPem ? tls.certPath : undefined,
-                  key: usesPem ? tls.key : undefined,
-                  keyPath: usesPem ? tls.keyPath : undefined,
-                  pfx: certificateType === 'pfx' ? tls.pfx : undefined,
-                  pfxPath: certificateType === 'pfx' ? tls.pfxPath : undefined,
-                  passphrase: usesPem || certificateType === 'pfx' ? tls.passphrase : undefined,
-                  jksPath: certificateType === 'jks' ? tls.jksPath : undefined,
-                  keyAlias: certificateType === 'jks' ? tls.keyAlias : undefined,
+                  cert: undefined,
+                  certPath: undefined,
+                  key: undefined,
+                  keyPath: undefined,
+                  pfx: undefined,
+                  pfxPath: undefined,
+                  passphrase: undefined,
+                  jksContent: undefined,
+                  jksFileName: undefined,
+                  jksPath: undefined,
+                  keyAlias: undefined,
                 });
               }}
             >
@@ -562,7 +537,7 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
             </p>
           </div>
 
-          {tls.certificateType === 'pem' && (
+          {type === 'pem' && (
             <div className="space-y-4">
               <h3 className="font-medium">PEM Certificate Configuration</h3>
 
@@ -589,9 +564,9 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
             </div>
           )}
 
-          {tls.certificateType === 'jks' && <JksInput tls={tls} updateTls={updateTls} />}
+          {type === 'jks' && <JksInput tls={tls} updateTls={updateTls} />}
 
-          {tls.certificateType === 'pfx' && <PfxInput tls={tls} updateTls={updateTls} />}
+          {type === 'pfx' && <PfxInput tls={tls} updateTls={updateTls} />}
 
           <div className="space-y-4">
             <h3 className="font-medium">CA Certificate (Optional)</h3>

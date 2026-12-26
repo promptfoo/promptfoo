@@ -77,7 +77,7 @@ interface TransformTestDialogProps {
 }
 
 type TestResult =
-  | { success: true; result: unknown; noTransform: boolean }
+  | { success: true; result: unknown; code: string }
   | { success: false; error: string };
 
 const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
@@ -119,25 +119,17 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
       body: JSON.stringify({ transformCode, [transform.inputKey]: testInput }),
     });
 
-    if (!response.ok) {
-      const serverError = `Server error: ${response.status} ${response.statusText}`;
-      const data = await response.json().catch(() => ({ error: serverError }));
-      // Only the request tester treats a JSON null error body as a server error.
-      const error = kind === 'request' && data == null ? serverError : data.error;
-      return { success: false, error: error || 'Failed to test transform' };
-    }
-
-    const data = await response.json();
-    if (!data.success) {
-      return {
-        success: false,
-        error: kind === 'request' ? data.error || 'Transform failed' : data.error,
-      };
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.success) {
+      const fallback = response.ok
+        ? 'Transform failed'
+        : `Server error: ${response.status} ${response.statusText}`;
+      return { success: false, error: (typeof data?.error === 'string' && data.error) || fallback };
     }
     return {
       success: true,
       result: kind === 'response' ? (data.result?.output ?? data.result) : data.result,
-      noTransform: !transformCode?.trim(),
+      code: transformCode,
     };
   };
 
@@ -150,6 +142,7 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
       return;
     }
 
+    setTestResult(null);
     setTestLoading(true);
     try {
       setTestResult(await runTest());
@@ -352,7 +345,14 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                 <div className="flex flex-1 flex-col overflow-auto rounded-lg border border-border bg-card p-4">
                   {testResult.success ? (
                     <div className="flex flex-1 flex-col">
-                      {testResult.noTransform ? (
+                      {testResult.code.trim() ? (
+                        <Alert variant="success" className="mb-4">
+                          <CheckCircle className="size-4" />
+                          <AlertContent>
+                            <AlertDescription>{transform.successMessage}</AlertDescription>
+                          </AlertContent>
+                        </Alert>
+                      ) : (
                         <Alert variant="info" className="mb-4">
                           <Info className="size-4" />
                           <AlertContent>
@@ -361,15 +361,8 @@ const TransformTestDialog: React.FC<TransformTestDialogProps> = ({
                             </AlertDescription>
                           </AlertContent>
                         </Alert>
-                      ) : (
-                        <Alert variant="success" className="mb-4">
-                          <CheckCircle className="size-4" />
-                          <AlertContent>
-                            <AlertDescription>{transform.successMessage}</AlertDescription>
-                          </AlertContent>
-                        </Alert>
                       )}
-                      {!testResult.noTransform && (
+                      {testResult.code.trim() && testResult.code === transformCode && (
                         <Button onClick={handleApply} className="mb-4">
                           Apply Transform
                         </Button>

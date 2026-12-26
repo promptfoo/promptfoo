@@ -131,6 +131,20 @@ it('shows nested false output for the submitted sample even if code changes duri
   expect(apply()).toBeNull();
 });
 
+it('reports server errors and requires a fresh test before applying edited code', async () => {
+  const { user, replace } = renderTarget('http', { id: 'http', config: initial });
+  await user.click(button('Test'));
+  await replace(sample(), '{"message":"ok"}');
+  api.mockResolvedValueOnce(Response.json(null, { status: 502 }));
+  await user.click(button('Run Test'));
+  expect(screen.getByText(/Server error: 502/)).toBeVisible();
+  api.mockResolvedValueOnce(Response.json({ success: true, result: 'ok' }));
+  await user.click(button('Run Test'));
+  expect(apply()).toBeVisible();
+  await replace(code(), 'json.other');
+  expect(apply()).toBeNull();
+});
+
 it('temporarily reports malformed JSON without discarding the input', async () => {
   const { user, replace } = renderTarget('http', { id: 'http', config: initial });
   await user.click(button('Test'));

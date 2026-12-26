@@ -431,7 +431,7 @@ it.each([
   'encodes a binary $type upload and replaces its server path',
   async ({ type, file, expected }) => {
     const tls = { enabled: true, certificateType: type, [`${type}InputType`]: 'upload' };
-    const { user } = renderTarget('http', {
+    const { user, select } = renderTarget('http', {
       id: 'http',
       config: { tls: { ...tls, [`${type}Path`]: file } },
     });
@@ -440,5 +440,10 @@ it.each([
     await user.upload(input, new File([Uint8Array.of(0, 255)], file));
     expect(await screen.findByText(/uploaded successfully/)).toBeVisible();
     expect(saved().tls).toEqual({ ...tls, ...expected });
+    await select(
+      within(screen.getByRole('tabpanel')).getByRole('combobox'),
+      'No Client Certificate',
+    );
+    expect(saved().tls).toEqual({ ...tls, certificateType: 'none' });
   },
 );
