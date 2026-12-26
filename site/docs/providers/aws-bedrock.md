@@ -1852,18 +1852,15 @@ tests:
 Each entry in `output.results` contains the zero-based document `index` and
 `relevanceScore`, in the order returned by AWS. The provider follows pagination.
 
-In Oregon, the on-demand price per 1,000 search units is
-[$1 for Amazon Rerank](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-west-2/index.csv)
-and [$2 for Cohere Rerank](https://aws.amazon.com/bedrock/pricing/).
-Each unit covers up to 100 document chunks. AWS splits long documents and
-counts the query toward the chunk size. The [Rerank API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_Rerank.html)
-doesn't report the billable chunk count, so Promptfoo doesn't estimate cost.
+AWS bills by search units. The [Rerank API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_Rerank.html)
+doesn't report the billable chunk count, so Promptfoo leaves cost unset. See
+[Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) for regional rates.
 
 Install `@aws-sdk/client-bedrock-agent-runtime` and use AWS credentials with
 [reranking permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-prereq.html).
-Bedrock API keys aren't supported. The default region is `us-west-2` when
+Reranking doesn't support Bedrock API keys or guardrails. The default region is `us-west-2` when
 neither the provider nor the environment specifies a region. Check
-[AWS region availability](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)
+[AWS model IDs and region availability](https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-supported.html)
 before overriding it.
 
 ## Embeddings
