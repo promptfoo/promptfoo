@@ -128,10 +128,17 @@ it.each([
   ['cometapi', 'gpt-6.3-astra', 'COMETAPI_KEY'],
   ['aimlapi', 'openai/gpt-6.3-astra', 'AIML_API_KEY'],
 ])('sends %s Responses to the gateway with its credential', async (gateway, model, key) => {
-  vi.stubEnv(key, 'gateway-token');
+  vi.stubEnv(key, 'unused-default');
   const id = gateway + ':responses:' + model;
   const provider = await loadApiProvider(id, {
-    options: { config: { max_output_tokens: 2048, reasoning: { effort: 'low' }, store: false } },
+    options: {
+      config: {
+        apiKeyEnvar: 'CUSTOM_KEY',
+        max_output_tokens: 2048,
+        reasoning: { effort: 'low' },
+        store: false,
+      },
+    },
   });
   expect(provider.id()).toBe(id);
   fetch.mockReset().mockResolvedValueOnce(
@@ -145,7 +152,7 @@ it.each([
   expect((await provider.callApi('Hi')).output).toBe('ok');
   const [url, init] = fetch.mock.calls[0];
   expect(url).toBe('https://api.' + gateway + '.com/v1/responses');
-  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer gateway-token');
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer custom-key');
   const body = JSON.parse(String(init?.body));
   expect(body).toMatchObject({
     model,

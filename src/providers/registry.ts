@@ -351,6 +351,44 @@ function configuredProviderFactory(
   };
 }
 
+function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): ProviderFactory {
+  return {
+    test: (path) => path.startsWith(`${gateway}:`),
+    create: async (path, providerOptions, context) => {
+      const [, type, ...parts] = path.split(':');
+      const model = parts.join(':');
+      const options = {
+        ...providerOptions,
+        env: providerOptions.env ?? context.env,
+        config: {
+          ...providerOptions.config,
+          apiBaseUrl: `https://api.${gateway}.com/v1`,
+          apiKeyEnvar: providerOptions.config?.apiKeyEnvar || key,
+        },
+      };
+      switch (type) {
+        case 'responses':
+          if (!model.trim()) {
+            throw new Error(`Use ${gateway}:responses:<model> with a model ID from the catalog.`);
+          }
+          return new OpenAiResponsesProvider(model, { ...options, id: options.id ?? path });
+        case 'chat':
+          return new OpenAiChatCompletionProvider(model, options);
+        case 'completion':
+          return new OpenAiCompletionProvider(model, options);
+        case 'embedding':
+        case 'embeddings':
+          return new OpenAiEmbeddingProvider(model, options);
+        case 'image':
+          if (gateway === 'cometapi') {
+            return new OpenAiImageProvider(model, options);
+          }
+      }
+      return new OpenAiChatCompletionProvider(path.slice(gateway.length + 1), options);
+    },
+  };
+}
+
 const LEGACY_OPENAI_COMPLETION_DEFAULT = 'gpt-3.5-turbo-instruct';
 const OPENAI_EMBEDDING_MODEL_IDS = new Set([
   'text-embedding-3-large',
@@ -1565,27 +1603,8 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   configuredProviderFactory('llamaapi:', () => createLlamaApiProvider),
-  {
-    test: (providerPath: string) => providerPath.startsWith('aimlapi:'),
-    create: async (
-      providerPath: string,
-      providerOptions: ProviderOptions,
-      context: LoadApiProviderContext,
-    ) => {
-      const { createAimlApiProvider } = await import('./aimlapi');
-      return createAimlApiProvider(providerPath, {
-        ...providerOptions,
-        env: context.env,
-      });
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath.startsWith('cometapi:'),
-    create: async (providerPath: string, providerOptions: ProviderOptions) => {
-      const { createCometApiProvider } = await import('./cometapi');
-      return createCometApiProvider(providerPath, providerOptions);
-    },
-  },
+  openAiGatewayFactory('aimlapi', 'AIML_API_KEY'),
+  openAiGatewayFactory('cometapi', 'COMETAPI_KEY'),
   {
     test: (providerPath: string) => providerPath.startsWith('docker:'),
     create: async (
