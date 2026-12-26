@@ -1,7 +1,7 @@
 import invariant from '../../util/invariant';
-import { isSafeTokenCount } from '../../util/numeric';
 import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
+import { getReportedChatUsage } from '../openai/util';
 import { serializeProvider } from '../serialization';
 import { trimTrailingSlashes } from './transport';
 
@@ -87,17 +87,12 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     if (cached) {
       return 0;
     }
-    const usage = data.usage;
-    const cacheHits = usage?.prompt_tokens_details?.cached_tokens ?? 0;
-    if (
-      !usage ||
-      !isSafeTokenCount(usage.prompt_tokens) ||
-      !isSafeTokenCount(usage.completion_tokens) ||
-      !isSafeTokenCount(cacheHits) ||
-      cacheHits > usage.prompt_tokens
-    ) {
+    const report = getReportedChatUsage(data.usage);
+    if (!report?.valid || !report.complete) {
       return undefined;
     }
+    const { usage } = report;
+    const cacheHits = usage.prompt_tokens_details.cached_tokens ?? 0;
     const model = (config.passthrough as { model?: string } | undefined)?.model ?? this.modelName;
     const rate = this.isHosted() ? rates.get(model) : undefined;
     const inputOverride = config.inputCost ?? config.cost;
