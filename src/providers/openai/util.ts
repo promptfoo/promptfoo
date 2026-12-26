@@ -45,10 +45,11 @@ export function isAzureOpenAiEndpoint(value: string | undefined): boolean {
 }
 
 export function isCustomOpenAiEndpoint(value: string): boolean {
-  const hostname = getOpenAiEndpointHostname(value);
+  const hostname = getOpenAiEndpointHostname(value)?.toLowerCase().replace(/\.+$/, '');
   return (
     hostname !== undefined &&
-    !/^(?:[a-z0-9-]+\.)?api\.openai\.com$/.test(hostname) &&
+    // Include regional, mTLS and multi-label Private Link hosts, as for Responses windows.
+    !/(?:^|\.)api\.openai\.com$/.test(hostname) &&
     !AZURE_OPENAI_HOSTNAME.test(hostname)
   );
 }

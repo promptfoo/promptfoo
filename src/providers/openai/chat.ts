@@ -553,12 +553,21 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       } else {
         delete overrides.reasoning_effort;
       }
-    } else if (
-      !isGPT6Model &&
-      config.reasoning_effort &&
-      (isReasoningModel || capabilityModelName.includes('gpt-oss'))
-    ) {
-      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+    } else if (!isGPT6Model && config.reasoning_effort) {
+      const known = isReasoningModel || capabilityModelName.includes('gpt-oss');
+      const checkEndpoint =
+        this.getGenAISystem() === 'openai' && !('reasoning_effort' in overrides);
+      if (known || (checkEndpoint && isCustomOpenAiEndpoint(this.getApiUrl()))) {
+        overrides.reasoning_effort = renderVarsInObject(
+          config.reasoning_effort,
+          context?.vars ?? {},
+        );
+      } else if (checkEndpoint) {
+        logger.warn(
+          'Ignoring reasoning_effort for an unrecognized reasoning model. Set passthrough.reasoning_effort to send it explicitly.',
+          { model: capabilityModelName },
+        );
+      }
     }
     if (!translateShorthand && config.reasoning && isOSeriesModel) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
