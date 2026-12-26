@@ -772,7 +772,7 @@ Model-graded assertions like `llm-rubric` determine PASS/FAIL using two mechanis
 1. **Without threshold**: An explicit `pass` determines the verdict. If it is omitted, a finite numeric score must be greater than zero to pass.
 2. **With threshold**: The score must meet `score >= threshold`, and an explicit `pass: false` still fails.
 
-A response with neither a verdict nor a finite numeric score is a grader error. It also fails a negated assertion such as `not-llm-rubric`.
+For `llm-rubric`, a boolean `pass` supplies the [default score](/docs/configuration/expected-outputs/model-graded/llm-rubric/#pass-vs-score-semantics) when the grader omits the score or returns a non-numeric value. A response with neither a verdict nor a finite numeric score is a grader error. It also fails a negated assertion such as `not-llm-rubric`.
 
 This means a result like `{"pass": true, "score": 0}` will pass without a threshold, but fail with `threshold: 1`.
 

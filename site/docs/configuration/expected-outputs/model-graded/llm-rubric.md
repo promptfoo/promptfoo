@@ -343,7 +343,7 @@ The threshold is applied to the score returned by the LLM (which ranges from 0.0
 - PASS is determined by the LLM's boolean `pass` field unless you set a `threshold`.
 - If the model omits `pass`, a finite numeric `score` determines the verdict: it must be greater than zero, or greater than or equal to your configured `threshold`. Numeric strings are also accepted.
 - If the model omits both fields, or supplies only an invalid score, grading fails. Negating the assertion does not turn a grader error into a pass.
-- With an explicit `pass`, `score` is a numeric metric that does not affect PASS/FAIL unless you set `threshold`. If `score` is missing or is not a number (or numeric string), for example `null`, `""` or `true`, it falls back to 1 for a pass and 0 for a fail.
+- With a boolean `pass`, `score` affects the verdict only when you set a `threshold`. If the grader omits `score` or returns a non-numeric value such as `null`, `""`, `true`, or `[]`, the score defaults to 1 for a pass and 0 for a fail. Numeric strings such as `"0.7"` keep their value.
 - When `threshold` is set, both must be true for the assertion to pass:
   - `pass === true`
   - `score >= threshold`
