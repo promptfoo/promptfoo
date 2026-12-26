@@ -1591,6 +1591,8 @@ METEOR evaluates text by:
    - Unigram recall (coverage of reference words)
    - Word order/fragmentation (how well the word order matches)
 
+METEOR splits text on whitespace and removes trailing ASCII (`.`), ideographic (`。`), and fullwidth (`．`) full stops from each word. It ignores empty words. With the default settings, `北京 今天 下雨。` and `北京 今天 下雨` both score about 0.9815 against `北京 今天 下雨`. The fragmentation penalty applies even when all three words match.
+
 #### Basic Usage
 
 ```yaml

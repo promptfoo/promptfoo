@@ -1,20 +1,10 @@
 import invariant from '../util/invariant';
-import { countNGrams, getNGrams } from './ngrams';
+import { countNGrams, getNGrams, stripTrailingFullStops } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
 function tokenizeForGleu(text: string): string[] {
-  const words = text
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .map((word) => {
-      let end = word.length;
-      while (end > 0 && '.。．'.includes(word[end - 1])) {
-        end--;
-      }
-      return word.slice(0, end);
-    });
+  const words = text.toLowerCase().trim().split(/\s+/).map(stripTrailingFullStops);
 
   return words.some(Boolean) ? words : [];
 }

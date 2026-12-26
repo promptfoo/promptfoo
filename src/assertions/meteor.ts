@@ -1,4 +1,5 @@
 import invariant from '../util/invariant';
+import { stripTrailingFullStops } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -246,6 +247,11 @@ async function calculateSingleMeteorScore(
   return (1 - penalty) * fmean;
 }
 
+// Unlike GLEU, METEOR must not match empty tokens left by punctuation or whitespace.
+function splitIntoWords(text: string): string[] {
+  return text.split(/\s+/).map(stripTrailingFullStops).filter(Boolean);
+}
+
 async function calculateMeteorScore(
   candidate: string,
   references: string[],
@@ -257,15 +263,10 @@ async function calculateMeteorScore(
     throw new Error('Invalid inputs');
   }
 
+  const candidateWords = splitIntoWords(candidate);
   const scores = await Promise.all(
     references.map((reference) =>
-      calculateSingleMeteorScore(
-        reference.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
-        candidate.split(/\s+/).map((word) => word.replace(/\.+$/, '')),
-        alpha,
-        beta,
-        gamma,
-      ),
+      calculateSingleMeteorScore(splitIntoWords(reference), candidateWords, alpha, beta, gamma),
     ),
   );
 
