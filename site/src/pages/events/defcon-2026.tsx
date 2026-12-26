@@ -1,8 +1,8 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { SITE_CONSTANTS } from '../../constants';
@@ -47,28 +47,12 @@ export default function Defcon2026(): React.ReactElement {
 
   return (
     <Layout title="Promptfoo at DEF CON 34" description={DESCRIPTION}>
-      <Head>
-        <meta property="og:title" content="Promptfoo at DEF CON 34 | AI agent red teaming" />
-        <meta property="og:description" content={DESCRIPTION} />
-        <meta property="og:image" content="https://www.promptfoo.dev/img/events/defcon-2026.jpg" />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/defcon-2026" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo at DEF CON 34 | AI agent red teaming" />
-        <meta name="twitter:description" content={DESCRIPTION} />
-        <meta name="twitter:image" content="https://www.promptfoo.dev/img/events/defcon-2026.jpg" />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="DEF CON 34, DEF CON 2026, AI agent red teaming, excessive agency, prompt injection, memory poisoning, LLM security, OWASP LLM Top 10, Las Vegas, LVCC West Hall, OpenAI, promptfoo"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/defcon-2026" />
-      </Head>
+      <VegasEventHead
+        slug="defcon-2026"
+        title="Promptfoo at DEF CON 34 | AI agent red teaming"
+        description={DESCRIPTION}
+        keywords="DEF CON 34, DEF CON 2026, AI agent red teaming, excessive agency, prompt injection, memory poisoning, LLM security, OWASP LLM Top 10, Las Vegas, LVCC West Hall, OpenAI, promptfoo"
+      />
 
       <main className={styles.defconPage}>
         {/* Single ambient layer: a static phosphor wash, no scanlines. */}
@@ -114,20 +98,7 @@ export default function Defcon2026(): React.ReactElement {
                   <span>LVCC West Hall, Las Vegas</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M3 9l1.5-4.5A2 2 0 016.4 3h11.2a2 2 0 011.9 1.5L21 9M3 9h18M3 9v10a2 2 0 002 2h14a2 2 0 002-2V9M9 13h6"
-                    />
-                  </svg>
+                  <DetailIcon name="store" className={styles.icon} aria-hidden="true" />
                   <span>{BOOTH}: Aug 7-9</span>
                 </div>
               </div>
@@ -365,20 +336,7 @@ export default function Defcon2026(): React.ReactElement {
               </p>
               <Link to="/events/blackhat-2026/" className={styles.runLink}>
                 See the Black Hat USA 2026 page
-                <svg
-                  className={styles.runLinkIcon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  aria-hidden="true"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M9 5l7 7-7 7"
-                  />
-                </svg>
+                <DetailIcon name="next" className={styles.runLinkIcon} aria-hidden="true" />
               </Link>
             </div>
           </div>
@@ -410,20 +368,7 @@ export default function Defcon2026(): React.ReactElement {
         <section className={styles.footerNav}>
           <div className={styles.container}>
             <Link to="/events/" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
+              <DetailIcon name="back" className={styles.backIcon} aria-hidden="true" />
               Back to all events
             </Link>
           </div>
