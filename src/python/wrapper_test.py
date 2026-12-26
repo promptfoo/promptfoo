@@ -77,6 +77,17 @@ class Prompt:
                 runpy.run_path(wrapper.__file__, run_name="__main__")
             return json.loads(output.read_text(encoding="utf-8"))
 
+    def test_rejects_nonfinite_grader_scores(self):
+        for value in ("nan", "inf", "-inf"):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "Out of range float values"),
+            ):
+                self.run_main(
+                    "def get_assert(output, context):\n"
+                    f"    return {{'score': float('{value}')}}"
+                )
+
     def test_main_writes_numpy_like_values_as_json(self):
         output = self.run_main(
             """

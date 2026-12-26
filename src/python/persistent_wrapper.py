@@ -390,7 +390,9 @@ def main():
 
 def _write_response(response_file, response):
     with open(response_file, "w", encoding="utf-8") as f:
-        json.dump(response, f, ensure_ascii=False, default=_json_default)
+        json.dump(
+            response, f, ensure_ascii=False, allow_nan=False, default=_json_default
+        )
         f.flush()
         os.fsync(f.fileno())
 
