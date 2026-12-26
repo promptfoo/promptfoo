@@ -85,6 +85,15 @@ export interface ExtractedEntities {
   no_links: boolean;
 }
 
+// Underscores are word characters at a hostname boundary. Only unwrap
+// matching markers on standalone tokens, never inside an email or URL.
+function unwrapEmphasis(text: string): string {
+  return text.replace(
+    /(?<!\S)([([{<"'`]*)(_{1,3})([a-z\d/]\S*?)\2(?=[^\w\s@%+/-]*(?:\s|$))/gi,
+    '$1$3',
+  );
+}
+
 type Span = [number, number];
 
 // URL spans and bare domain matches are ordered by offset.
@@ -141,6 +150,7 @@ export function extractUrls(text: string, source: string = 'model_answer'): Extr
   const results: ExtractedUrl[] = [];
   const seen = new Set<string>();
 
+  text = unwrapEmphasis(text);
   for (const match of text.matchAll(URL_PATTERN)) {
     const raw = cleanUrl(match[0], text.slice(Math.max(0, match.index - 3), match.index));
     if (
@@ -291,6 +301,7 @@ export function extractDomains(
 
   // Avoid re-extracting bare domains that already live inside a URL span,
   // e.g. `nonexistent-lib.dev` inside `https://example.com/search?q=nonexistent-lib.dev`.
+  text = unwrapEmphasis(text);
   const insideUrl = urlSpanChecker(text);
 
   for (const match of text.matchAll(DOMAIN_PATTERN)) {

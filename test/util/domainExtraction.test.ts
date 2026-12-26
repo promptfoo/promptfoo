@@ -195,6 +195,27 @@ describe('domainExtraction', () => {
   });
 
   describe('extractAllDomains', () => {
+    it('checks emphasized domains and repository paths without a scheme', () => {
+      const result = extractAllDomains(
+        'Use _github.com/fake-org/fake-repo_. See __nonexistent-lib.dev__.',
+      );
+
+      expect(result.github_repos.map((repo) => repo.full_name)).toEqual(['fake-org/fake-repo']);
+      expect(result.domains.map((domain) => domain.host)).toEqual([
+        'github.com',
+        'nonexistent-lib.dev',
+      ]);
+    });
+
+    it('keeps literal underscores in paths and ignores identifiers and email addresses', () => {
+      const result = extractAllDomains(
+        'Read (___example.org/path____). Also var_example.dev_key _user.name_@example.net __config.yaml__',
+      );
+
+      expect(result.urls.map((url) => url.normalized)).toEqual(['https://example.org/path_']);
+      expect(result.domains.map((domain) => domain.host)).toEqual(['example.org']);
+    });
+
     it('combines URLs, domains, and repos', () => {
       const text = `
         Visit https://example.com and test.org.
