@@ -173,7 +173,18 @@ it('requires login before sharing publicly without a cloud account', async () =>
   expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Take me there' }));
   expect(shareRequests()).toEqual([check('current')]);
-  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank');
+  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank', 'noopener,noreferrer');
+});
+
+it('can reopen Share after closing it before sharing', async () => {
+  const domain = () => Response.json({ domain: 'https://promptfoo.app', isCloudEnabled: false });
+  renderForSharing(domain(), domain());
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await action('Share');
+    await screen.findByText(/logged in to your Promptfoo cloud account/);
+    await userEvent.keyboard('{Escape}');
+  }
+  expect(shareRequests()).toEqual([check('current'), check('current')]);
 });
 
 it('shares the active eval even when saved with sharing disabled', async () => {

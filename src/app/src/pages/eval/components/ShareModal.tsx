@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -22,66 +22,75 @@ interface ShareModalProps {
   onShare: (id: string) => Promise<string>;
 }
 
-const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
+function ShareModal(props: ShareModalProps) {
+  return props.open ? <ShareDialog key={props.evalId} {...props} /> : null;
+}
+
+const ShareDialog = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
   const [showNeedsSignup, setShowNeedsSignup] = useState(false);
   const [shareUrl, setShareUrl] = useState<string>('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(evalId ? null : 'Missing evaluation ID');
 
-  // Reset state when evalId changes to prevent stale data
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  useEffect(() => {
-    setCopied(false);
-    setShowNeedsSignup(false);
-    setShareUrl('');
-    setError(null);
-  }, [evalId]);
+  const generateShareUrl = useEffectEvent((id: string) => onShare(id));
 
   useEffect(() => {
+    if (!evalId) {
+      return;
+    }
+    let active = true;
     const handleShare = async () => {
-      if (!open || !evalId || shareUrl || error) {
-        return;
-      }
-
+      let message = 'Failed to check share domain';
       try {
-        const response = await callApi(`/results/share/check-domain?id=${evalId}`);
+        const response = await callApi(
+          `/results/share/check-domain?id=${encodeURIComponent(evalId)}`,
+        );
         const data = (await response.json()) as {
           domain: string;
           isCloudEnabled: boolean;
           error?: string;
         };
 
-        if (response.ok) {
-          const isPublicDomain = data.domain.includes('promptfoo.app');
-          if (isPublicDomain && !data.isCloudEnabled) {
-            setShowNeedsSignup(true);
-            return;
-          }
+        if (!active) {
+          return;
+        }
+        if (!response.ok) {
+          setError(data.error || message);
+          return;
+        }
+        const base = data.domain.includes('://') ? data.domain : `https://${data.domain}`;
+        const { hostname } = new URL(base);
+        if (
+          !data.isCloudEnabled &&
+          (hostname === 'promptfoo.app' || hostname.endsWith('.promptfoo.app'))
+        ) {
+          setShowNeedsSignup(true);
+          return;
+        }
 
-          // Sharing is allowed, so generate the share URL.
-          setIsLoading(true);
-          try {
-            const url = await onShare(evalId);
+        message = 'Failed to generate share URL';
+        const url = await generateShareUrl(evalId);
+        if (active) {
+          if (typeof url === 'string' && url.trim()) {
             setShareUrl(url);
-          } catch (error) {
-            logger.error('Failed to generate share URL', { error, evalId });
-            setError('Failed to generate share URL');
-          } finally {
-            setIsLoading(false);
+          } else {
+            setError(message);
           }
-        } else {
-          setError(data.error || 'Failed to check share domain');
         }
       } catch (error) {
-        console.error('Failed to check share domain:', error);
-        setError('Failed to check share domain');
+        if (active) {
+          logger.error(message, { error, evalId });
+          setError(message);
+        }
       }
     };
 
-    handleShare();
-  }, [open, evalId, shareUrl, error, onShare]);
+    void handleShare();
+    return () => {
+      active = false;
+    };
+  }, [evalId]);
 
   const handleCopyClick = () => {
     if (inputRef.current) {
@@ -90,27 +99,16 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
     }
   };
 
-  const handleClose = () => {
-    onClose();
-    setCopied(false);
-    setShareUrl('');
-    setError(null);
-  };
-
-  const handleConfirm = async () => {
-    window.open('https://www.promptfoo.app', '_blank');
-  };
-
   if (error) {
     return (
-      <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleClose()}>
+      <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Error</DialogTitle>
           </DialogHeader>
           <DialogDescription className="text-destructive">{error}</DialogDescription>
           <DialogFooter>
-            <Button onClick={handleClose} variant="outline">
+            <Button onClick={onClose} variant="outline">
               Close
             </Button>
           </DialogFooter>
@@ -120,7 +118,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
   }
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && handleClose()}>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
       <DialogContent className="max-w-[660px]">
         {showNeedsSignup ? (
           <>
@@ -142,10 +140,14 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
               </a>
             </DialogDescription>
             <DialogFooter>
-              <Button onClick={handleClose} variant="outline">
+              <Button onClick={onClose} variant="outline">
                 Close
               </Button>
-              <Button onClick={handleConfirm} disabled={isLoading}>
+              <Button
+                onClick={() =>
+                  window.open('https://www.promptfoo.app', '_blank', 'noopener,noreferrer')
+                }
+              >
                 Take me there
               </Button>
             </DialogFooter>
@@ -172,7 +174,7 @@ const ShareModal = ({ open, onClose, evalId, onShare }: ShareModalProps) => {
               </p>
             </div>
             <DialogFooter>
-              <Button onClick={handleClose} variant="outline">
+              <Button onClick={onClose} variant="outline">
                 Close
               </Button>
             </DialogFooter>

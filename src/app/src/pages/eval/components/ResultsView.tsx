@@ -375,7 +375,6 @@ export default function ResultsView({
   };
 
   const [shareModalOpen, setShareModalOpen] = React.useState(false);
-  const [shareLoading, setShareLoading] = React.useState(false);
 
   // State for compare eval dialog
   const [compareDialogOpen, setCompareDialogOpen] = React.useState(false);
@@ -389,42 +388,25 @@ export default function ResultsView({
     (recentEval) => recentEval.evalId === currentEvalId,
   )?.datasetId;
 
-  const handleShareButtonClick = async () => {
-    if (IS_RUNNING_LOCALLY) {
-      setShareLoading(true);
-      setShareModalOpen(true);
-    } else {
-      // For non-local instances, just show the modal
-      setShareModalOpen(true);
-    }
-  };
-
   const handleShare = async (id: string): Promise<string> => {
-    try {
-      if (!IS_RUNNING_LOCALLY) {
-        // For non-local instances, include base path in the URL
-        const basePath = import.meta.env.VITE_PUBLIC_BASENAME || '';
-        return `${window.location.host}${basePath}${EVAL_ROUTES.DETAIL(id)}`;
-      }
-
-      const response = await callApi('/results/share', {
-        method: 'POST',
-        body: JSON.stringify({ id }),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-      if (!response.ok) {
-        throw new Error('Failed to generate share URL');
-      }
-      const { url } = await response.json();
-      return url;
-    } catch (error) {
-      console.error('Failed to generate share URL:', error);
-      throw error;
-    } finally {
-      setShareLoading(false);
+    if (!IS_RUNNING_LOCALLY) {
+      // For non-local instances, include base path in the URL
+      const basePath = import.meta.env.VITE_PUBLIC_BASENAME || '';
+      return `${window.location.host}${basePath}${EVAL_ROUTES.DETAIL(id)}`;
     }
+
+    const response = await callApi('/results/share', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    });
+    if (!response.ok) {
+      throw new Error('Failed to generate share URL');
+    }
+    const { url } = await response.json();
+    return url;
   };
 
   const handleComparisonEvalSelected = async (compareEvalId: string) => {
@@ -805,8 +787,8 @@ export default function ResultsView({
         <Copy className="size-4 mr-2" />
         Copy
       </DropdownMenuItem>
-      <DropdownMenuItem onClick={handleShareButtonClick} disabled={shareLoading}>
-        {shareLoading ? <Spinner className="size-4 mr-2" /> : <Share className="size-4 mr-2" />}
+      <DropdownMenuItem onClick={() => setShareModalOpen(true)} disabled={shareModalOpen}>
+        <Share className="size-4 mr-2" />
         Share
       </DropdownMenuItem>
       <DropdownMenuItem onClick={handleDeleteEvalClick} className="text-destructive">
