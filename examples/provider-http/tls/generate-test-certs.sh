@@ -16,7 +16,12 @@ echo -e "${YELLOW}⚠️  WARNING: These certificates are for testing only!${NC}
 
 # Create certs directory
 mkdir -p certs
-cd certs
+cd ./certs
+cert_dir=$PWD
+work_dir=$(mktemp -d "$cert_dir/.certgen.XXXXXXXX")
+trap 'cd "$cert_dir" && rm -rf -- "$work_dir"' EXIT
+cd "$work_dir"
+umask 077
 
 # Certificate configuration
 DAYS_VALID=365
@@ -73,7 +78,7 @@ openssl req -new -key server-key.pem -out server.csr -config server.cnf
 # Sign server certificate with CA
 echo -e "${GREEN}5. Signing server certificate with CA...${NC}"
 openssl x509 -req -in server.csr -CA ca-cert.pem -CAkey ca-key.pem \
-  -CAcreateserial -out server-cert.pem -days $DAYS_VALID \
+  -CAserial ca.srl -CAcreateserial -out server-cert.pem -days $DAYS_VALID \
   -extensions v3_req -extfile server.cnf
 
 # Generate client private key
@@ -88,7 +93,7 @@ openssl req -new -key client-key.pem -out client.csr \
 # Sign client certificate with CA
 echo -e "${GREEN}8. Signing client certificate with CA...${NC}"
 openssl x509 -req -in client.csr -CA ca-cert.pem -CAkey ca-key.pem \
-  -CAcreateserial -out client-cert.pem -days $DAYS_VALID
+  -CAserial ca.srl -out client-cert.pem -days $DAYS_VALID
 
 # Generate PFX bundle from client cert and key
 echo -e "${GREEN}9. Creating PFX bundle...${NC}"
@@ -101,8 +106,9 @@ echo -e "${GREEN}10. Creating encrypted client private key...${NC}"
 openssl rsa -aes256 -in client-key.pem -out client-key-encrypted.pem \
   -passout pass:testpassword
 
-# Clean up temporary files
-rm -f *.csr *.cnf *.srl
+# Leave existing fixtures intact if any OpenSSL generation step fails.
+mv {ca,client,server}-{key,cert}.pem client-key-encrypted.pem client.pfx "$cert_dir/"
+cd "$cert_dir"
 
 # Display certificate information
 echo -e "\n${GREEN}✅ Certificates generated successfully!${NC}"
