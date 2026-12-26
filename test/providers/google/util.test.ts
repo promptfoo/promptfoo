@@ -648,12 +648,12 @@ describe('Gemini candidate formatting', () => {
     const parts = [thought, image, call];
     expect(formatGeminiThinking(parts, undefined)).toEqual(parts);
     expect(formatGeminiThinking(parts, false)).toEqual([image, call]);
-    expect(formatCandidateContents({ content: { parts } } as any)).toEqual(parts);
+    expect(formatCandidateContents({ content: { parts }, safetyRatings: [] })).toEqual(parts);
   });
 
   it('detaches the multipart conversation output from the raw response', () => {
     const parts = [{ functionCall: { name: 'look_up', args: { query: 'weather' } } }];
-    const output = formatCandidateContents({ content: { parts } } as any);
+    const output = formatCandidateContents({ content: { parts }, safetyRatings: [] });
     expect(output).toEqual(parts);
     expect(output).not.toBe(parts);
   });

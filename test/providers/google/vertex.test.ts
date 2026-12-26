@@ -2476,4 +2476,40 @@ describe('Gemini thought summaries', () => {
     }
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { generation_config: { thinking_config: { include_thoughts: true } } },
+    { generationConfig: null, generation_config: { thinkingConfig: { includeThoughts: true } } },
+  ])('separates hidden and visible passthrough summaries for %j', async (passthrough) => {
+    reply(block([thought, answer], 'STOP'));
+    const run = (showThinking?: boolean) =>
+      new VertexChatProvider('gemini-3.6-flash', {
+        config: { region: 'global', passthrough, showThinking },
+      }).callApi('passthrough summary');
+
+    expect((await run(false)).output).toBe('42');
+    expect(await sentBody()).toMatchObject(passthrough);
+    expect((await run()).output).toBe('Thinking: Plan.\n\n42');
+    expect(await run(false)).toMatchObject({ cached: true, output: '42' });
+    expect(await run(true)).toMatchObject({ cached: true, output: 'Thinking: Plan.\n\n42' });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares cached answers when passthrough clears the summary request', async () => {
+    reply(geminiText('42'));
+    const run = (showThinking: boolean) =>
+      new VertexChatProvider('gemini-3.6-flash', {
+        config: {
+          region: 'global',
+          generationConfig: { thinkingConfig: { includeThoughts: true } },
+          passthrough: { generationConfig: null },
+          showThinking,
+        },
+      }).callApi('no summary');
+
+    expect((await run(true)).output).toBe('42');
+    expect(await sentBody()).toMatchObject({ generationConfig: null });
+    expect(await run(false)).toMatchObject({ cached: true, output: '42' });
+    expect(send).toHaveBeenCalledOnce();
+  });
 });

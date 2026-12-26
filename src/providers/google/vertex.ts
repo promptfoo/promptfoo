@@ -312,12 +312,26 @@ function getVertexBodyCacheKey(prefix: string, body: unknown, apiHost: string): 
     .digest('hex')}`;
 }
 
-/** Whether a Gemini request sets `thinkingConfig.includeThoughts`, in camel or snake case. */
-function requestsThoughtSummaries(generationConfig: unknown): boolean {
-  const config = (generationConfig ?? {}) as Record<string, any>;
-  return [config.thinkingConfig, config.thinking_config].some(
-    (thinking) => thinking?.includeThoughts === true || thinking?.include_thoughts === true,
-  );
+function isConfigObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Passthrough can supply either spelling at each level of the request. */
+function requestsThoughtSummaries(body: Record<string, unknown>): boolean {
+  for (const config of [body.generationConfig, body.generation_config]) {
+    if (!isConfigObject(config)) {
+      continue;
+    }
+    for (const thinking of [config.thinkingConfig, config.thinking_config]) {
+      if (
+        isConfigObject(thinking) &&
+        (thinking.includeThoughts === true || thinking.include_thoughts === true)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function vertexRequestCancellation(
@@ -1028,7 +1042,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     signal?.throwIfAborted();
     // Cached responses hold formatted output. Requests for thought summaries get their own keys,
     // so entries saved with the summary glued to the answer are not served; other keys are unchanged.
-    const thinkingCacheKey = requestsThoughtSummaries(body.generationConfig)
+    const thinkingCacheKey = requestsThoughtSummaries(body)
       ? `:showThinking=${config.showThinking !== false}`
       : '';
     const cacheKey =
