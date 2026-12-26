@@ -94,6 +94,11 @@ function registerShutdown(server: McpServer, resolve: () => void, httpServer?: S
       return;
     }
     isShuttingDown = true;
+    process.removeListener('SIGINT', shutdown);
+    process.removeListener('SIGTERM', shutdown);
+    if (!httpServer) {
+      process.stdin.removeListener('end', shutdown);
+    }
 
     log?.info('Shutting down MCP server...');
     const forceCloseTimeout = setTimeout(() => {

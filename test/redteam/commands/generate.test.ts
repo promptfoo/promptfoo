@@ -197,6 +197,8 @@ describe('scans of generated configurations', () => {
         return new Response('reservation', { status: 403 });
       });
       const result = await doRedteamRun({ config: files.config, eventSource, progressBar: false });
+      // The run delegates remote health checks to synthesis.
+      expect(apiHealth.checkRemoteHealth).not.toHaveBeenCalled();
       expect(result?.getStats()).toMatchObject({ successes: 1, errors: 0 });
       expect(process.exitCode).toBe(exit);
       expect(logger.info).not.toHaveBeenCalledWith(
