@@ -56,8 +56,8 @@
     "motion": "^12.34.3",
     "prism-react-renderer": "^2.4.1",
     "prismjs": "^1.30.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "satori": "^0.63.0",
     "typescript": "^7.0.0",
     "vitest": "^5.1.2",
@@ -88,10 +88,10 @@
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/material": "^9.0.0",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "dompurify": "^3.5.0",
-    "js-yaml": "5.5.1",
+    "js-yaml": "5.6.0",
     "react-turnstile": "^1.1.5",
     "swiper": "^14.0.0"
   }
