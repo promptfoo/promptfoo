@@ -673,6 +673,40 @@ export function addConfigParam(
   }
 }
 
+function addSamplingParams(
+  params: Record<string, unknown>,
+  config: { max_tokens?: number; temperature?: number; top_p?: number },
+  defaultTemperature: number,
+) {
+  addConfigParam(params, 'max_tokens', config?.max_tokens, getEnvInt('AWS_BEDROCK_MAX_TOKENS'));
+  addConfigParam(
+    params,
+    'temperature',
+    config?.temperature,
+    getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
+    defaultTemperature,
+  );
+  addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1);
+}
+
+function addPenaltyParams(
+  params: Record<string, unknown>,
+  config: { frequency_penalty?: number; presence_penalty?: number },
+) {
+  addConfigParam(
+    params,
+    'frequency_penalty',
+    config?.frequency_penalty,
+    getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
+  );
+  addConfigParam(
+    params,
+    'presence_penalty',
+    config?.presence_penalty,
+    getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
+  );
+}
+
 function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
   const usage = responseJson?.usage;
   const reasoning = coerceStrToNum(usage?.completion_tokens_details?.reasoning_tokens);
@@ -778,21 +812,7 @@ const BEDROCK_DEEPSEEK_CHAT_MODEL = {
       messages: parseChatPrompt(prompt, [{ role: 'user', content: prompt }]),
     };
 
-    addConfigParam(
-      params,
-      'max_tokens',
-      config?.max_tokens,
-      getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-      undefined,
-    );
-    addConfigParam(
-      params,
-      'temperature',
-      config?.temperature,
-      getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-      0,
-    );
-    addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+    addSamplingParams(params, config, 0);
     if (stop && stop.length > 0) {
       addConfigParam(params, 'stop', stop);
     }
@@ -1240,34 +1260,9 @@ export const BEDROCK_MODEL = {
       const params: any = {
         messages,
       };
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0);
       addConfigParam(params, 'stop', config?.stop, getEnvString('AWS_BEDROCK_STOP'));
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => {
@@ -1718,21 +1713,7 @@ ${prompt}
         prompt: wrappedPrompt,
       };
 
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0);
 
       return params;
     },
@@ -1872,18 +1853,7 @@ ${prompt}
       if ((stop && stop.length > 0) || config?.stop) {
         addConfigParam(params, 'stop', stop || config?.stop, getEnvString('AWS_BEDROCK_STOP'));
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
 
       return params;
     },
@@ -1932,36 +1902,11 @@ ${prompt}
         messages,
       };
 
-      addConfigParam(
-        params,
-        'max_tokens',
-        config?.max_tokens,
-        getEnvInt('AWS_BEDROCK_MAX_TOKENS'),
-        undefined,
-      );
-      addConfigParam(
-        params,
-        'temperature',
-        config?.temperature,
-        getEnvFloat('AWS_BEDROCK_TEMPERATURE'),
-        0.7,
-      );
-      addConfigParam(params, 'top_p', config?.top_p, getEnvFloat('AWS_BEDROCK_TOP_P'), 1.0);
+      addSamplingParams(params, config, 0.7);
       if ((stop && stop.length > 0) || config?.stop) {
         addConfigParam(params, 'stop', stop || config?.stop, getEnvString('AWS_BEDROCK_STOP'));
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       addConfigParam(
         params,
         'tools',
@@ -2069,18 +2014,7 @@ ${prompt}
       if (effectiveStop) {
         addConfigParam(params, 'stop', effectiveStop);
       }
-      addConfigParam(
-        params,
-        'frequency_penalty',
-        config?.frequency_penalty,
-        getEnvFloat('AWS_BEDROCK_FREQUENCY_PENALTY'),
-      );
-      addConfigParam(
-        params,
-        'presence_penalty',
-        config?.presence_penalty,
-        getEnvFloat('AWS_BEDROCK_PRESENCE_PENALTY'),
-      );
+      addPenaltyParams(params, config);
       addConfigParam(params, 'reasoning_effort', config?.reasoning_effort);
       addConfigParam(params, 'tools', await maybeLoadToolsFromExternalFile(config?.tools, vars));
       addConfigParam(params, 'tool_choice', config?.tool_choice);

@@ -2,6 +2,7 @@ import { storeBlob } from '../../blobs';
 import logger from '../../logger';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
 import { sleep, sleepWithAbort } from '../../util/time';
+import { formatVideoLabel } from '../mediaOutput';
 import type {
   BedrockRuntimeClient,
   GetAsyncInvokeCommandOutput,
@@ -10,10 +11,21 @@ import type {
 import type { S3Client } from '@aws-sdk/client-s3';
 
 import type { BlobRef } from '../../blobs';
-import type { CallApiContextParams } from '../../types/providers';
+import type {
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderResponse,
+} from '../../types/providers';
 import type { AwsBedrockGenericProvider } from './base';
 
 type VideoProvider = Pick<AwsBedrockGenericProvider, 'getCredentials' | 'getRegion' | 'modelName'>;
+type VideoJob = {
+  label: string;
+  modelInput: object;
+  s3OutputUri: string;
+  pollIntervalMs: number;
+  maxPollTimeMs: number;
+};
 type CompletedInvocation = {
   invocationArn: string;
   status: 'Completed';
@@ -52,19 +64,7 @@ async function clientConfig(provider: VideoProvider, signal?: AbortSignal) {
 // Reuse one client for submission and polling; release it on every exit.
 export async function runBedrockVideoJob(
   provider: VideoProvider,
-  {
-    label,
-    modelInput,
-    s3OutputUri,
-    pollIntervalMs,
-    maxPollTimeMs,
-  }: {
-    label: string;
-    modelInput: object;
-    s3OutputUri: string;
-    pollIntervalMs: number;
-    maxPollTimeMs: number;
-  },
+  { label, modelInput, s3OutputUri, pollIntervalMs, maxPollTimeMs }: VideoJob,
   signal?: AbortSignal,
 ): Promise<{ response?: CompletedInvocation; invocationArn?: string; error?: string }> {
   signal?.throwIfAborted();
@@ -210,5 +210,99 @@ export async function storeBedrockVideo(
     };
   } finally {
     client?.destroy();
+  }
+}
+
+export function bedrockVideoImageFormat(imagePath: string): 'png' | 'jpeg' {
+  const lowerPath = imagePath.toLowerCase();
+  return lowerPath.includes('.png') || lowerPath.startsWith('ivborw') ? 'png' : 'jpeg';
+}
+
+export async function generateBedrockVideo(
+  provider: VideoProvider,
+  job: VideoJob & {
+    prompt: string;
+    startTime: number;
+    downloadFromS3?: boolean;
+    describe(): { duration: number; dimensions: string; metadata: Record<string, unknown> };
+  },
+  context?: CallApiContextParams,
+  options?: CallApiOptionsParams,
+): Promise<ProviderResponse> {
+  const { label, s3OutputUri, startTime } = job;
+  const {
+    response,
+    error,
+    invocationArn: submittedArn,
+  } = await runBedrockVideoJob(provider, job, options?.abortSignal);
+  if (error || !response) {
+    return {
+      error: error || 'Polling failed',
+      ...(submittedArn && {
+        metadata: { invocationArn: submittedArn, model: provider.modelName, s3OutputUri },
+      }),
+    };
+  }
+
+  // Keep the accepted job and last known location even if download is cancelled.
+  const { invocationArn } = response;
+  const metadata = { invocationArn, model: provider.modelName, s3OutputUri };
+  try {
+    const outputS3Uri = response.outputDataConfig?.s3OutputDataConfig?.s3Uri;
+    if (!outputS3Uri) {
+      return { error: 'No output location in response', metadata };
+    }
+    metadata.s3OutputUri = outputS3Uri;
+    options?.abortSignal?.throwIfAborted();
+
+    const outputUrl = `${outputS3Uri}/output.mp4`;
+    let blobRef: BlobRef | undefined;
+    if (job.downloadFromS3 !== false) {
+      const download = await storeBedrockVideo(
+        provider,
+        label,
+        outputS3Uri,
+        context,
+        options?.abortSignal,
+      );
+      options?.abortSignal?.throwIfAborted();
+      if (download.error) {
+        logger.warn(`[${label}] Failed to download video: ${download.error}. Using S3 URL.`);
+      } else {
+        blobRef = download.blobRef;
+      }
+    }
+
+    const latencyMs = Date.now() - startTime;
+    const details = job.describe();
+    return {
+      output: `${formatVideoLabel(job.prompt)}(${blobRef?.uri || outputUrl})`,
+      cached: false,
+      latencyMs,
+      video: {
+        id: invocationArn,
+        blobRef,
+        url: blobRef ? undefined : outputUrl,
+        format: 'mp4',
+        size: details.dimensions,
+        duration: details.duration,
+        model: provider.modelName,
+        resolution: details.dimensions,
+      },
+      metadata: {
+        ...metadata,
+        ...details.metadata,
+        ...(blobRef && { blobHash: blobRef.hash }),
+      },
+    };
+  } catch (error) {
+    if (!options?.abortSignal?.aborted) {
+      throw error;
+    }
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      latencyMs: Date.now() - startTime,
+      metadata,
+    };
   }
 }

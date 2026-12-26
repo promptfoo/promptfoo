@@ -14,10 +14,7 @@ import {
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
 import { renderVarsInObject } from '../../util/index';
 import { getChatFinishFields } from '../finishReason';
-import {
-  executeProviderFunctionCallback,
-  loadProviderCallbackFromFileUrl,
-} from '../functionCallbackUtils';
+import { executeProviderFunctionCallback } from '../functionCallbackUtils';
 import { MCPClient } from '../mcp/client';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
@@ -39,6 +36,7 @@ import {
 import {
   extractProviderResponseAttributes,
   type GenAISpanContext,
+  getSpanTestContext,
   withGenAISpan,
 } from '../tracing';
 import { OpenAiGenericProvider } from './';
@@ -94,6 +92,42 @@ import type { OpenAiBillingConfig, OpenAiChatConfig, OpenAiRequestBody } from '.
 export type OpenAiChatCompletionCostData = Partial<
   Pick<OpenAI.Chat.Completions.ChatCompletion, 'created' | 'service_tier' | 'usage'>
 >;
+
+/** MiniMax and Moonshot use max_completion_tokens. MiniMax and Kimi also
+ * need the service's own sampling and output defaults, free of OPENAI_* settings.
+ */
+export function applyExplicitChatParameters(
+  { body, config }: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>,
+  prompt: OpenAiChatConfig | undefined,
+  useServiceDefaults: boolean,
+) {
+  // A prompt override wins across aliases. Within each layer, prefer passthrough.
+  const passthrough = prompt?.passthrough as Record<string, unknown> | undefined;
+  const limit =
+    passthrough?.max_completion_tokens ??
+    passthrough?.max_tokens ??
+    prompt?.max_completion_tokens ??
+    prompt?.max_tokens ??
+    config.passthrough?.max_completion_tokens ??
+    config.passthrough?.max_tokens ??
+    config.max_completion_tokens ??
+    config.max_tokens;
+  if (limit !== undefined) {
+    body.max_completion_tokens = limit;
+    delete body.max_tokens;
+  } else if (useServiceDefaults) {
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+  }
+
+  if (useServiceDefaults) {
+    for (const key of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty'] as const) {
+      if (config[key] === undefined && config.passthrough?.[key] === undefined) {
+        delete body[key];
+      }
+    }
+  }
+}
 
 export function getOpenAiGatewayRateLimitKind(data: unknown): 'quota' | 'rate_limit' | undefined {
   const providerCode = getOpenAiGatewayProviderCode(data);
@@ -443,15 +477,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
   protected supportsTemperatureForCapabilityModel(modelName: string): boolean {
     return !this.isReasoningCapabilityModel(modelName);
-  }
-
-  /**
-   * Loads a function from an external file
-   * @param fileRef The file reference in the format 'file://path/to/file:functionName'
-   * @returns The loaded function
-   */
-  private async loadExternalFunction(fileRef: string): Promise<Function> {
-    return loadProviderCallbackFromFileUrl(fileRef);
   }
 
   /**
@@ -840,10 +865,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       providerId: this.id(),
       // Promptfoo context from test case if available
       evalId: context?.evaluationId || context?.test?.metadata?.evaluationId,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
       // Request body for debugging/observability
       requestBody: prompt,
     };

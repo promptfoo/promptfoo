@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { GoogleAuth } from 'google-auth-library';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import * as blobs from '../../../src/blobs';
 import { GoogleVideoProvider } from '../../../src/providers/google/video';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
@@ -310,6 +311,7 @@ describe.each([
       image: data,
       lastFrame: data,
       referenceImages: [data],
+      storageUri: '',
     });
     expect(result.error).toBeUndefined();
     const image = { bytesBase64Encoded: data, mimeType: 'image/jpeg' };
@@ -679,6 +681,24 @@ describe('completed and failed operations', () => {
 
   const uri = 'gs://test-bucket/out/sample%201.mp4';
   it.each([
+    [native, completed, 'Save'],
+    [vertex, generatedSample(uri), 'Download'],
+    [native, generatedSample(`${studio}/files/clip`), 'Download'],
+  ] as const)(
+    'reports blob failures at the correct stage for %j and %j',
+    async (config, operation, stage) => {
+      reply(pending);
+      reply(operation);
+      if (stage === 'Download') {
+        http.mockResolvedValueOnce(new Response(bytes));
+      }
+      vi.spyOn(blobs, 'storeBlob').mockRejectedValueOnce(new Error('disk full'));
+      expect((await generate(config)).error).toBe(`${stage} error: disk full`);
+      await expectNoAssets();
+    },
+  );
+
+  it.each([
     [
       'legacy sample',
       generatedSample(uri + '#X-Amz-Signature=abcd1234&view=preview'),
@@ -709,6 +729,72 @@ describe('completed and failed operations', () => {
     },
   );
 
+  it.each([
+    [native, 'https://generativelanguage.googleapis.com.invalid/video'],
+    [vertex, 'https://storage.googleapis.com:8443/video'],
+  ] as const)('refuses an untrusted video URL for %j', async (config, url) => {
+    reply(pending);
+    reply(
+      config.vertexai
+        ? { done: true, response: { videos: [{ gcsUri: url }] } }
+        : generatedSample(url),
+    );
+    expect((await generate(config)).error).toBe('Download error: Untrusted video URL');
+    expect(http).toHaveBeenCalledTimes(2);
+    await expectNoAssets();
+  });
+
+  it.each([
+    [native, `${studio}/files/clip`, 'x-goog-api-key'],
+    [vertex, uri, 'authorization'],
+  ] as const)(
+    'limits video credentials to the original origin for %j',
+    async (config, source, header) => {
+      reply(pending);
+      reply(generatedSample(source));
+      reply({}, { status: 302, headers: { location: '/media' } });
+      reply({}, { status: 307, headers: { location: 'https://cdn.googleusercontent.com/clip' } });
+      http.mockResolvedValueOnce(new Response(bytes));
+      await expectOwnedVideo(await generate(config), 'video/mp4');
+      expect(request(0).redirect).toBe('error');
+      expect(request(1).redirect).toBe('error');
+      expect(request(2).headers[header]).toBeTruthy();
+      expect(request(3).headers[header]).toBe(request(2).headers[header]);
+      expect(request(4).headers).not.toHaveProperty(header);
+      expect(request(4).headers).not.toHaveProperty('x-goog-user-project');
+      for (const i of [2, 3, 4]) {
+        expect(request(i).redirect).toBe('manual');
+        if (!config.vertexai || i === 4) {
+          expect(request(i).headers['x-promptfoo-silent']).toBe('true');
+        }
+      }
+    },
+  );
+
+  it.each([native, vertex])(
+    'does not follow a 304 with a Location header for %j',
+    async (config) => {
+      reply(pending);
+      reply(generatedSample(config.vertexai ? uri : `${studio}/files/clip`));
+      http.mockResolvedValueOnce(
+        new Response(null, { status: 304, headers: { location: '/media' } }),
+      );
+      expect((await generate(config)).error).toBe('Download error: HTTP 304');
+      expect(http).toHaveBeenCalledTimes(3);
+      await expectNoAssets();
+    },
+  );
+
+  it('refuses an untrusted redirect after a trusted hop', async () => {
+    reply(pending);
+    reply(generatedSample(`${studio}/files/clip`));
+    reply({}, { status: 302, headers: { location: 'https://bucket.storage.googleapis.com/clip' } });
+    reply({}, { status: 302, headers: { location: 'https://other.invalid/clip' } });
+    expect((await generate(native)).error).toBe('Download error: Untrusted video URL');
+    expect(http).toHaveBeenCalledTimes(4);
+    await expectNoAssets();
+  });
+
   it('downloads the signed URL but only returns the local blob URL', async () => {
     const signed =
       'https://storage.googleapis.com/bucket/clip.mp4?X-Goog-Credential=account&X-Goog-Signature=secret-one&GoogleAccessId=user&Signature=secret-two';
@@ -717,6 +803,7 @@ describe('completed and failed operations', () => {
     http.mockResolvedValueOnce(new Response(bytes));
     const result = await generate(native);
     expect(request(2).url).toBe(signed);
+    expect(request(2).headers).not.toHaveProperty('x-goog-api-key');
     expect(request(2).method).toBe('GET');
     expect(result.metadata).not.toHaveProperty('sourceVideoUri');
     expect(result.metadata).not.toHaveProperty('videoUri');
@@ -751,7 +838,9 @@ describe('completed and failed operations', () => {
   it('surfaces download errors for legacy output', async () => {
     reply(pending);
     reply(generatedSample(uri));
-    http.mockRejectedValueOnce(new Error('Network error'));
+    http.mockRejectedValueOnce(
+      new Error('Network error at https://storage.googleapis.com/clip?Signature=secret'),
+    );
     expect((await generate(vertex)).error).toBe('Download error: Network error');
     await expectNoAssets();
   });
