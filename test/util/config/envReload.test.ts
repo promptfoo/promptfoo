@@ -1651,7 +1651,9 @@ describe('suite environment loading', () => {
           );
           expect(grader).toMatchObject({ vars: { source: name }, provider: { label: name } });
           expect(requireProvider(grader.provider).id()).toBe(`${name}-grader`);
-          expect(bare.vars).toEqual({ doc: `file://${path.join(root, 'doc.txt')}` });
+          const doc = i === 0 ? 'file://doc.txt' : `file://${path.join(root, 'doc.txt')}`;
+          expect(bare.vars).toEqual({ doc });
+          expect((config.tests as TestCase[])[start + 1].vars).toEqual({ doc });
           for (const { provider } of [bare, named]) {
             expect(requireProvider(provider).id()).toBe('./provider.cjs');
             expect(await requireProvider(provider).callApi('hello')).toEqual({
