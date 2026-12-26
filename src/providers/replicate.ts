@@ -82,6 +82,10 @@ const pendingPredictions = new Map<
   }
 >();
 
+function isFailedPrediction(status: ReplicatePrediction['status']): boolean {
+  return status === 'failed' || status === 'canceled' || status === 'aborted';
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'AbortException');
 }
@@ -405,11 +409,7 @@ export class ReplicateProvider implements ApiProvider {
         response = await this.pollForCompletion(response.id, options?.abortSignal);
       }
 
-      if (
-        response.status === 'failed' ||
-        response.status === 'canceled' ||
-        response.status === 'aborted'
-      ) {
+      if (isFailedPrediction(response.status)) {
         throw new Error(response.error || `Prediction ${response.status}`);
       }
 
@@ -490,12 +490,7 @@ export class ReplicateProvider implements ApiProvider {
 
       const prediction = pollResponse.data as ReplicatePrediction;
 
-      if (
-        prediction.status === 'succeeded' ||
-        prediction.status === 'failed' ||
-        prediction.status === 'canceled' ||
-        prediction.status === 'aborted'
-      ) {
+      if (prediction.status === 'succeeded' || isFailedPrediction(prediction.status)) {
         return prediction;
       }
 
@@ -709,11 +704,7 @@ export class ReplicateImageProvider extends ReplicateProvider {
         ...getReplicateValueSummary('output', prediction.output),
       });
 
-      if (
-        prediction.status === 'failed' ||
-        prediction.status === 'canceled' ||
-        prediction.status === 'aborted'
-      ) {
+      if (isFailedPrediction(prediction.status)) {
         return {
           error:
             prediction.error ||
