@@ -123,6 +123,26 @@ it.each([
   },
 );
 
+it.each([
+  ['prompts', [earlier, first], [first]],
+  ['datasets', [oslo, rome], [oslo]],
+] as const)(
+  'counts %s rather than evals toward the display limit',
+  async (kind, latestTwo, latestOne) => {
+    await save('eval-a', 'Rome', 1000, 'Earlier');
+    for (const [index, name] of ['eval-b', 'eval-c', 'eval-d'].entries()) {
+      await save(name, 'Oslo', 2000 + index, 'First');
+    }
+    expect((await ok('list', kind, '--ids-only', '-n', '2')).lines).toEqual(latestTwo);
+    expect((await ok('list', kind, '--ids-only', '-n', '1')).lines).toEqual(latestOne);
+  },
+);
+
+it('shows no more prompts than the limit when one eval has several', async () => {
+  await seed();
+  expect((await ok('list', 'prompts', '--ids-only', '-n', '1')).lines).toEqual([first]);
+});
+
 it('prints a full generated eval ID in all three tables', async () => {
   const evalId = 'eval-Ab12Cd-2026-07-30T11:35:27';
   await save(evalId, 'Rome', 1000, 'Earlier');
