@@ -430,7 +430,7 @@ export async function createOutputData(
   try {
     // TraceStore redacts sensitive attribute keys on reads by default.
     const { getTraceStore } = await import('../tracing/store');
-    traces = await getTraceStore().getTracesByEvaluation(evalRecord.id);
+    traces = await getTraceStore().getTracesByEvaluation(evalRecord);
   } catch (error) {
     logger.warn(
       `Failed to fetch traces for output ${evalRecord.id}; traces omitted from export: ${error}`,
@@ -592,6 +592,7 @@ async function writeReport(
     const fileHandle = await fsPromises.open(outputPath, 'w');
     try {
       await streamEvalCsv(evalRecord, {
+        stripTestVars: getStripFlags(evalRecord.config.env).shouldStripTestVars,
         isRedteam: Boolean(evalRecord.config.redteam),
         write: async (data: string) => {
           await fileHandle.write(data);
