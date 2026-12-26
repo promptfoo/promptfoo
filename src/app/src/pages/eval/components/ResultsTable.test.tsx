@@ -463,6 +463,13 @@ describe('row navigation', () => {
     expect(location.search).toBe('?keep=yes');
   });
 
+  it('labels full-run totals when filtered metrics are unavailable', () => {
+    renderTable(header({}), { filterMode: 'passes' });
+    expect(screen.getByText(/Filtered metrics are unavailable/)).toBeVisible();
+    act(() => store.setState({ filteredMetrics: [metrics] }));
+    expect(screen.queryByText(/Filtered metrics are unavailable/)).toBeNull();
+  });
+
   it('shows an empty filtered set without requesting a negative offset for a deep link', () => {
     visit('/?rowId=51' + hash);
     store.setState({ filteredResultsCount: 0 });

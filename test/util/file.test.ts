@@ -138,6 +138,7 @@ describe('maybeLoadFromExternalFile', () => {
     write('suite[blue]/6.csv', 'color\nred\nyellow');
     write('suite[blue]/7.csv', '\uFEFFcolor,id\ngreen,5\npurple,6');
     write('suite[blue]/8.txt', 'raw');
+    write('suite[blue]/9.json', 'null');
     const result = cliState.withBasePath(suite, () => maybeLoadFromExternalFile('file://*'));
     const expected = [
       'first',
@@ -150,10 +151,18 @@ describe('maybeLoadFromExternalFile', () => {
       { color: 'green', id: '5' },
       { color: 'purple', id: '6' },
       'raw',
+      null,
     ];
     expect(result).toEqual(expect.arrayContaining(expected));
     expect(result).toHaveLength(expected.length);
     expect(result.indexOf('second')).toBe(result.indexOf('first') + 1);
+  });
+
+  it('treats braces in the base directory literally when expanding external files', () => {
+    write('suite{a,b}/item.json', '"local"');
+    write('suitea/item.json', '"sibling"');
+    cliState.basePath = path.join(base, 'suite{a,b}');
+    expect(maybeLoadFromExternalFile('file://*.json')).toEqual(['local']);
   });
 
   it('recognizes glob patterns with Windows separators', () => {
@@ -180,6 +189,20 @@ describe('maybeLoadFromExternalFile', () => {
       `No files found matching pattern: ${path.join(base, '*.yaml')}`,
     );
   });
+
+  it.each([undefined, true])(
+    'loads scalar and array paths with skipPathRendering=%s',
+    (skipPathRendering) => {
+      restoreEnv = mockProcessEnv({ TEST_FILE: 'rendered' });
+      write('rendered/data.txt', 'rendered');
+      write('{{ env.TEST_FILE }}/data.txt', 'literal');
+      const input = 'file://{{ env.TEST_FILE }}/data.txt';
+      const options = skipPathRendering ? { skipPathRendering } : undefined;
+      const expected = skipPathRendering ? 'literal' : 'rendered';
+      expect(maybeLoadFromExternalFile(input, undefined, options)).toBe(expected);
+      expect(maybeLoadFromExternalFile([input], undefined, options)).toEqual([expected]);
+    },
+  );
 
   it('renders the reference using the process environment before loading', () => {
     restoreEnv = mockProcessEnv({ TEST_FILE: 'content.txt' });
@@ -279,6 +302,24 @@ describe('maybeLoadToolsFromExternalFile', () => {
     await expect(maybeLoadToolsFromExternalFile([tool], vars)).resolves.toEqual([expected]);
     expect(tool.function.description).toBe('{{ description }}');
   });
+
+  it.each([undefined, true])(
+    'loads scalar and array tool paths with skipPathRendering=%s',
+    async (skipPathRendering) => {
+      restoreEnv = mockProcessEnv({ TEST_TOOLS_FILE: 'rendered' });
+      write('rendered.json', '{"name":"rendered"}');
+      write('{{ env.TEST_TOOLS_FILE }}.json', '{"name":"literal"}');
+      const input = 'file://{{ env.TEST_TOOLS_FILE }}.json';
+      const options = skipPathRendering ? { skipPathRendering } : undefined;
+      const tool = { name: skipPathRendering ? 'literal' : 'rendered' };
+      await expect(
+        maybeLoadToolsFromExternalFile(input, undefined, undefined, options),
+      ).resolves.toEqual(tool);
+      await expect(
+        maybeLoadToolsFromExternalFile([input], undefined, undefined, options),
+      ).resolves.toEqual([tool]);
+    },
+  );
 
   it('loads and flattens templated data and function references with literal tool definitions', async () => {
     write('tools.json', '[{"name":"json","description":"{{ name }}"}]');
@@ -415,6 +456,18 @@ it('loads callable filters under the configured names and skips unmatched patter
   const filters = await readFilters({ shout: 'upper*.cjs', missing: 'missing.js' }, base);
   expect(filters.shout('hello')).toBe('HELLO');
   expect(filters).not.toHaveProperty('missing');
+});
+
+it('preserves the last filter export for wildcard and literal brace patterns', async () => {
+  write('filters/alpha.cjs', 'module.exports = () => "alpha";');
+  write('filters/omega.cjs', 'module.exports = () => "omega";');
+  const first = fs.readdirSync(path.join(base, 'filters'), { withFileTypes: true })[0].name;
+  const filters = await readFilters(
+    { wildcard: 'filters/*.cjs', explicit: 'filters/{alpha,omega}.cjs' },
+    base,
+  );
+  expect(filters.wildcard('hello')).toBe(path.parse(first).name);
+  expect(filters.explicit('hello')).toBe('omega');
 });
 
 it('propagates errors importing a matched filter', async () => {
