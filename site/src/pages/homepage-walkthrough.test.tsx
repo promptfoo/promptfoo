@@ -152,3 +152,14 @@ it('copies the invoice command and selects it for manual copy if clipboard acces
   expect(window.getSelection()?.toString()).toBe(command);
   expect(screen.getByText('Copy the selected command.')).toBeVisible();
 });
+
+it('clears copy feedback when switching walkthrough commands', async () => {
+  const user = userEvent.setup();
+  render(<Home />);
+  await user.click(screen.getByRole('button', { name: 'Copy command' }));
+  expect(screen.getByText('Copied')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Evaluations' }));
+  expect(screen.queryByText('Copied')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Copy command' }));
+  expect(await navigator.clipboard.readText()).toBe('npx promptfoo@latest init');
+});

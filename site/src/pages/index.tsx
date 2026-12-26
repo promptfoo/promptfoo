@@ -92,18 +92,6 @@ function CopyCodeBox({ command, label = 'Copy command' }: { command: string; lab
   );
 }
 
-/** Red Teaming: what the page shows with no hash, on the server and after a hash is cleared. */
-const DEFAULT_STEP = 1;
-
-const HASH_TO_STEP: Record<string, number> = {
-  '#redteam': 1,
-  '#guardrails': 2,
-  '#modelsecurity': 3,
-  '#mcp': 4,
-  '#evals': 5,
-  '#codescanning': 6,
-};
-
 function WalkthroughLink({ to, children }: { to: string; children: string }) {
   return (
     <p>
@@ -116,19 +104,14 @@ function WalkthroughLink({ to, children }: { to: string; children: string }) {
 
 function HomepageWalkthrough() {
   const isDarkTheme = useColorMode().colorMode === 'dark';
-  // Default to Red Teaming. The hash is applied after mount instead of in the initializer:
-  // reading `window.location.hash` during render would make the first client render disagree
-  // with the server-rendered HTML (which never has a hash) and blow up hydration.
-  const [selectedStep, setSelectedStep] = React.useState(DEFAULT_STEP);
-  const [isMobile, setIsMobile] = React.useState(false);
+  // Apply deep links after hydration. The server always renders the first step.
+  const [selectedStep, setSelectedStep] = React.useState('');
 
   React.useEffect(() => {
-    // Falls back to the default rather than returning early: navigating back from
-    // `/#evals` to `/` fires hashchange with an empty hash, and leaving the previously
-    // selected tab active would stop the UI reflecting the URL. Same for an unknown hash.
     const applyHash = () => {
-      if (window.location.hash !== '#invoice-example') {
-        setSelectedStep(HASH_TO_STEP[window.location.hash] ?? DEFAULT_STEP);
+      const { hash } = window.location;
+      if (hash !== '#invoice-example') {
+        setSelectedStep(hash);
       }
     };
     applyHash();
@@ -136,20 +119,10 @@ function HomepageWalkthrough() {
     return () => window.removeEventListener('hashchange', applyHash);
   }, []);
 
-  React.useEffect(() => {
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth <= 768);
-    };
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
-  }, []);
-
   const steps = [
     {
-      id: 1,
+      id: '#redteam',
       caption: 'Red Teaming',
-      mobileCaption: 'Red Team',
       image: '/img/redteam-vulnerability-report-hero.png',
       image2x: '/img/redteam-vulnerability-report-hero@2x.png',
       description: (
@@ -171,9 +144,8 @@ function HomepageWalkthrough() {
       destinationUrl: '/red-teaming',
     },
     {
-      id: 5,
+      id: '#evals',
       caption: 'Evaluations',
-      mobileCaption: 'Evals',
       image: '/img/claude-vs-gpt-example.png',
       image2x: '/img/claude-vs-gpt-example@2x.png',
       imageDark: '/img/claude-vs-gpt-example-dark.png',
@@ -193,9 +165,8 @@ function HomepageWalkthrough() {
       destinationUrl: '/docs/intro',
     },
     {
-      id: 6,
+      id: '#codescanning',
       caption: 'Code Scanning',
-      mobileCaption: 'Code Scan',
       image: '/img/docs/code-scanning/github.png',
       image2x: '/img/docs/code-scanning/github.png',
       description: (
@@ -211,9 +182,8 @@ function HomepageWalkthrough() {
       destinationUrl: '/code-scanning',
     },
     {
-      id: 3,
+      id: '#modelsecurity',
       caption: 'Model Security',
-      mobileCaption: 'Models',
       image: '/img/model-ranking-framed.png',
       image2x: '/img/model-ranking-framed.png',
       description: (
@@ -229,9 +199,8 @@ function HomepageWalkthrough() {
       destinationUrl: '/model-security',
     },
     {
-      id: 2,
+      id: '#guardrails',
       caption: 'Guardrails',
-      mobileCaption: 'Guardrails',
       image: '/img/guardrails-framed.png',
       image2x: '/img/guardrails-framed.png',
       description: (
@@ -253,9 +222,8 @@ function HomepageWalkthrough() {
       destinationUrl: '/guardrails',
     },
     {
-      id: 4,
+      id: '#mcp',
       caption: 'MCP',
-      mobileCaption: 'MCP',
       image: '/img/mcp-proxy-dashboard.png',
       image2x: '/img/mcp-proxy-dashboard.png',
       description: (
@@ -272,65 +240,42 @@ function HomepageWalkthrough() {
     },
   ];
 
-  const selectedStepData = steps.find((step) => step.id === selectedStep);
-  const tabsRef = React.useRef<HTMLDivElement>(null);
-  const [showScrollIndicator, setShowScrollIndicator] = React.useState(false);
-
-  React.useEffect(() => {
-    const checkScroll = () => {
-      if (tabsRef.current && isMobile) {
-        const { scrollWidth, clientWidth } = tabsRef.current;
-        setShowScrollIndicator(scrollWidth > clientWidth);
-      }
-    };
-    checkScroll();
-    window.addEventListener('resize', checkScroll);
-    return () => window.removeEventListener('resize', checkScroll);
-  }, [isMobile]);
+  const selected = steps.find((step) => step.id === selectedStep) ?? steps[0];
+  const image = isDarkTheme && selected.imageDark ? selected.imageDark : selected.image;
+  const image2x = isDarkTheme && selected.image2xDark ? selected.image2xDark : selected.image2x;
 
   return (
     <section className={styles.walkthroughSection}>
       <div className="container">
         <div className={styles.walkthroughContainer}>
-          <div
-            className={clsx(styles.walkthroughTabs, showScrollIndicator && styles.scrollable)}
-            ref={tabsRef}
-          >
+          <div className={styles.walkthroughTabs}>
             {steps.map((step) => (
               <button
                 key={step.id}
-                aria-pressed={selectedStep === step.id}
+                aria-pressed={step === selected}
                 className={clsx(
                   styles.walkthroughTab,
-                  selectedStep === step.id && styles.walkthroughTabActive,
+                  step === selected && styles.walkthroughTabActive,
                 )}
                 onClick={() => setSelectedStep(step.id)}
               >
-                {isMobile ? step.mobileCaption : step.caption}
+                {step.caption}
               </button>
             ))}
           </div>
           <div className={styles.walkthroughContent}>
             <div className={styles.walkthroughImageContainer}>
-              <Link to={selectedStepData?.destinationUrl || '#'}>
+              <Link to={selected.destinationUrl}>
                 <img
-                  src={
-                    isDarkTheme && selectedStepData?.imageDark
-                      ? selectedStepData.imageDark
-                      : selectedStepData?.image
-                  }
-                  srcSet={
-                    isDarkTheme && selectedStepData?.image2xDark
-                      ? `${selectedStepData.imageDark} 1x, ${selectedStepData.image2xDark} 2x`
-                      : `${selectedStepData?.image} 1x, ${selectedStepData?.image2x} 2x`
-                  }
-                  alt={`${selectedStepData?.caption}`}
+                  src={image}
+                  srcSet={`${image} 1x, ${image2x} 2x`}
+                  alt={selected.caption}
                   className={styles.walkthroughImage}
                 />
               </Link>
             </div>
-            <div className={styles.walkthroughDescription}>
-              {steps.find((step) => step.id === selectedStep)?.description}
+            <div key={selected.id} className={styles.walkthroughDescription}>
+              {selected.description}
             </div>
           </div>
         </div>

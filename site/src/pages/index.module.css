@@ -200,29 +200,6 @@ html {
   position: relative;
 }
 
-[data-theme='dark'] .walkthroughTabs {
-  background: transparent;
-}
-
-/* Scroll indicator for mobile */
-@media screen and (max-width: 768px) {
-  .walkthroughTabs.scrollable::after {
-    content: '';
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    width: 40px;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.8));
-    pointer-events: none;
-    border-radius: 0 16px 16px 0;
-  }
-
-  [data-theme='dark'] .walkthroughTabs.scrollable::after {
-    background: linear-gradient(90deg, transparent, rgba(16, 25, 28, 0.8));
-  }
-}
-
 .walkthroughTab {
   padding: 0.875rem 1.75rem;
   border: none;
@@ -464,43 +441,20 @@ html {
   }
 
   .walkthroughTabs {
-    width: 100%;
-    padding: 0.5rem;
-    gap: 0.5rem;
-    display: flex;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scroll-behavior: smooth;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(229, 58, 58, 0.3) transparent;
-  }
-
-  .walkthroughTabs::-webkit-scrollbar {
-    height: 6px;
-  }
-
-  .walkthroughTabs::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.05);
-    border-radius: 3px;
-  }
-
-  .walkthroughTabs::-webkit-scrollbar-thumb {
-    background: rgba(229, 58, 58, 0.3);
-    border-radius: 3px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-bottom: 1rem;
   }
 
   .walkthroughTab {
-    padding: 0.875rem 1.25rem;
+    padding: 0.75rem 0.25rem;
     font-size: 1rem;
-    flex: 0 0 auto;
-    min-width: fit-content;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    white-space: nowrap;
-    touch-action: manipulation;
+  }
+}
+
+@media screen and (max-width: 480px) {
+  .walkthroughTabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
