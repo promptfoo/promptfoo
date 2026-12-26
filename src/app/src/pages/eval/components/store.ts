@@ -446,6 +446,15 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
   return Boolean(filter.value);
 }
 
+function filterCriteria({ logicOperator, type, operator, value, field }: ResultsFilter) {
+  return { logicOperator, type, operator, value, field };
+}
+
+export function serializeAppliedFilters(filters: ResultsFilter[]) {
+  const applied = filters.filter(isFilterApplied).map(filterCriteria);
+  return applied.length ? JSON.stringify(applied) : null;
+}
+
 function withFilterValues(filters: TableState['filters'], values: ResultsFilter[]) {
   return {
     filters: { ...filters, values, appliedCount: values.filter(isFilterApplied).length },
@@ -458,6 +467,7 @@ type ForegroundEvalRequest = {
   settle: () => void;
 };
 
+let nextFilterId = 0;
 let foregroundEvalRequest: ForegroundEvalRequest | null = null;
 
 function requestMetadata(evalId: string, signal: AbortSignal, key?: string) {
@@ -591,16 +601,7 @@ export const useTableStore = create<TableState>()(
         }
 
         filters.forEach((filter) => {
-          url.searchParams.append(
-            'filter',
-            JSON.stringify({
-              logicOperator: filter.logicOperator,
-              type: filter.type,
-              operator: filter.operator,
-              value: filter.value,
-              field: filter.field,
-            }),
-          );
+          url.searchParams.append('filter', JSON.stringify(filterCriteria(filter)));
         });
 
         // Remove the origin as it was only added to satisfy the URL constructor.
@@ -678,7 +679,7 @@ export const useTableStore = create<TableState>()(
     },
 
     addFilter: (filter) => {
-      const id = crypto.randomUUID();
+      const id = String(++nextFilterId);
       const { filters } = get();
       const { values } = filters;
       // The second row controls the operator once there is more than one filter.

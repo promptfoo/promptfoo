@@ -559,6 +559,7 @@ describe('result charts', () => {
         [cell(0.5), cell(NaN)],
         [cell(NaN), cell(0.25), cell(0.25)],
         [cell(0.25, 'paired first'), cell(1, 'paired second'), cell(0, 'paired third')],
+        [cell(Infinity), cell(0.3)],
       ],
     );
     expect(document.querySelector('canvas')).toBeNull();
@@ -580,7 +581,7 @@ describe('result charts', () => {
     expect(tooltip(passRate, 0, 0).body).toBe('first: 75.00%');
     expect(distribution.data.datasets[1].label).toBe(provider);
     const bin = distribution.data.labels!.indexOf(0.2);
-    expect(distribution.data.datasets[1].data[bin]).toBe(1);
+    expect(distribution.data.datasets[1].data.slice(bin, bin + 2)).toEqual([1, 1]);
     expect(tooltip(distribution, 1, bin)).toEqual({ title: provider, body: '0.2 <= score < 0.3' });
     expect(scatter.data.datasets[0].data).toMatchObject([{ x: 0.25, y: 1 }]);
     expect(tooltip(scatter, 0, 0).body).toMatch(/Output 1: paired first\s+Output 2: paired second/);

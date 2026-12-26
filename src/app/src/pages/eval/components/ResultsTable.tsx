@@ -62,7 +62,12 @@ import {
 } from './metricFormatters';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
-import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  serializeAppliedFilters,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import TruncatedText from './TruncatedText';
 import { useHeaderCollapse } from './useHeaderCollapse';
 import VariableMarkdownCell from './VariableMarkdownCell';
@@ -1369,20 +1374,10 @@ function ResultsTable({
     navigate({ pathname: url.pathname, search: url.search, hash: url.hash }, { replace: true });
   }, [navigate]);
 
-  // Create a stable reference for applied filters to avoid unnecessary re-renders
-  const appliedFiltersString = React.useMemo(() => {
-    const appliedFilters = filters.values.filter(isFilterApplied);
-    return JSON.stringify(
-      appliedFilters.map((f) => ({
-        type: f.type,
-        operator: f.operator,
-        value: f.value,
-        field: f.field,
-        logicOperator: f.logicOperator,
-        sortIndex: f.sortIndex, // Include sortIndex for complete representation
-      })),
-    );
-  }, [filters.values]);
+  const appliedFiltersString = React.useMemo(
+    () => serializeAppliedFilters(filters.values),
+    [filters.values],
+  );
 
   const isFilteringActive =
     Boolean(debouncedSearchText) || filterMode !== 'all' || filters.appliedCount > 0;

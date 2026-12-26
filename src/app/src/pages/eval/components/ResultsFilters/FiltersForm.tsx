@@ -96,6 +96,58 @@ function DebouncedInput({
   );
 }
 
+function FilterField({ filter }: { filter: ResultsFilter }) {
+  const { filters, metadataKeys, currentMetadataKeysRequest, metadataKeysError, updateFilter } =
+    useTableStore();
+  const metadata = filter.type === 'metadata';
+  const keys = metadata ? metadataKeys : filters.options.metric;
+  const value = filter.field ?? '';
+  const onChange = (field: string) => updateFilter({ ...filter, field });
+
+  if (metadata && currentMetadataKeysRequest) {
+    return (
+      <div className="relative w-[140px]">
+        <Input value="" placeholder="Loading keys..." disabled className="h-8 pr-8" />
+        <Spinner className="size-3 absolute right-2 top-2.5" />
+      </div>
+    );
+  }
+  if (!keys.length) {
+    return metadata ? (
+      <Input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={metadataKeysError ? 'Error loading keys' : 'Enter key name...'}
+        className={cn('h-8 w-[140px]', metadataKeysError && 'border-destructive')}
+      />
+    ) : null;
+  }
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className="h-8 w-[140px] shrink-0">
+        <SelectValue placeholder={metadata ? 'Choose key...' : 'Choose metric...'} />
+      </SelectTrigger>
+      <SelectContent>
+        {keys.map((key) => (
+          <SelectItem key={key} value={key}>
+            {key}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function valuePlaceholderFor({ type, field }: ResultsFilter) {
+  if (type === 'metric') {
+    return '0.0';
+  }
+  if (type === 'metadata') {
+    return field ? `Enter ${field} value...` : 'Select a key first';
+  }
+  return `Choose ${type}...`;
+}
+
 function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () => void }) {
   const {
     filters,
@@ -103,14 +155,12 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
     updateAllFilterLogicOperators,
     metadataKeys,
     currentMetadataKeysRequest,
-    metadataKeysError,
     fetchMetadataKeys,
     evalId,
     metadataValues,
     fetchMetadataValues,
   } = useTableStore();
 
-  const metadataKeysLoading = Boolean(currentMetadataKeysRequest);
   const metadataKey = filter.field ?? '';
   const metadataValueInput = metadataKey ? filter.value : '';
   const suggestValues = filter.type === 'metadata' && filter.operator === 'equals';
@@ -134,47 +184,23 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
     const operators = operatorsFor(type);
     const operator = operators.includes(filter.operator) ? filter.operator : operators[0];
 
-    if (
-      type === 'metadata' &&
-      evalId &&
-      !metadataKeysLoading &&
-      (!metadataKeys || metadataKeys.length === 0)
-    ) {
+    if (type === 'metadata' && evalId && !currentMetadataKeysRequest && !metadataKeys.length) {
       fetchMetadataKeys(evalId);
     }
 
     updateFilter({ ...filter, type, operator, field: undefined, value: '' });
   }
 
-  const handleFieldChange = useCallback(
-    (field: string) => {
-      updateFilter({ ...filter, field });
-    },
-    [filter, updateFilter],
-  );
-
-  const handleOperatorChange = useCallback(
-    (operator: ResultsFilter['operator']) => {
-      const updatedValue = operator === 'exists' || operator === 'is_defined' ? '' : filter.value;
-      updateFilter({ ...filter, operator, value: updatedValue });
-    },
-    [filter, updateFilter],
-  );
+  function handleOperatorChange(operator: ResultsFilter['operator']) {
+    const value = operator === 'exists' || operator === 'is_defined' ? '' : filter.value;
+    updateFilter({ ...filter, operator, value });
+  }
 
   const handleValueChange = useCallback(
     (value: string) => {
       updateFilter({ ...filter, value });
     },
     [filter, updateFilter],
-  );
-
-  const handleLogicOperatorChange = useCallback(
-    (logicOperator: ResultsFilter['logicOperator']) => {
-      if (filter.sortIndex === 1) {
-        updateAllFilterLogicOperators(logicOperator);
-      }
-    },
-    [filter.sortIndex, updateAllFilterLogicOperators],
   );
 
   const typeOptions = FILTER_TYPES.filter(
@@ -203,10 +229,9 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
           return {
             value: optionValue,
             label: displayName ?? optionValue,
-            sortValue: displayName ?? optionValue,
           };
         })
-        .sort((a, b) => a.sortValue.localeCompare(b.sortValue));
+        .sort((a, b) => a.label.localeCompare(b.label));
     }
     return [];
   }, [filter.type, filters.options, filters.policyIdToNameMap]);
@@ -219,25 +244,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
     return opt?.label || filter.value;
   }, [valueOptions, filter.value]);
 
-  // Context-aware placeholders
-  const valuePlaceholder = useMemo(() => {
-    switch (filter.type) {
-      case 'plugin':
-        return 'Choose plugin...';
-      case 'strategy':
-        return 'Choose strategy...';
-      case 'severity':
-        return 'Choose severity...';
-      case 'policy':
-        return 'Choose policy...';
-      case 'metric':
-        return '0.0';
-      case 'metadata':
-        return metadataKey ? `Enter ${metadataKey} value...` : 'Select a key first';
-      default:
-        return 'Enter value...';
-    }
-  }, [filter.type, metadataKey]);
+  const valuePlaceholder = valuePlaceholderFor(filter);
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -246,8 +253,8 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
         <span className="w-[70px] shrink-0" />
       ) : filter.sortIndex > 0 ? (
         <Select
-          value={filters.values[1]?.logicOperator ?? filter.logicOperator ?? 'and'}
-          onValueChange={(v) => handleLogicOperatorChange(v as ResultsFilter['logicOperator'])}
+          value={filters.values[1]?.logicOperator ?? filter.logicOperator}
+          onValueChange={(v) => updateAllFilterLogicOperators(v as ResultsFilter['logicOperator'])}
           disabled={filter.sortIndex > 1}
         >
           <SelectTrigger className="h-8 w-[70px] shrink-0">
@@ -277,50 +284,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
         </SelectContent>
       </Select>
 
-      {/* Field selector for metadata */}
-      {filter.type === 'metadata' &&
-        (metadataKeysLoading ? (
-          <div className="relative w-[140px]">
-            <Input value="" placeholder="Loading keys..." disabled className="h-8 pr-8" />
-            <Spinner className="size-3 absolute right-2 top-2.5" />
-          </div>
-        ) : metadataKeys && metadataKeys.length > 0 ? (
-          <Select value={filter.field || ''} onValueChange={handleFieldChange}>
-            <SelectTrigger className="h-8 w-[140px] shrink-0">
-              <SelectValue placeholder="Choose key..." />
-            </SelectTrigger>
-            <SelectContent>
-              {metadataKeys.map((key) => (
-                <SelectItem key={key} value={key}>
-                  {key}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          <Input
-            value={filter.field || ''}
-            onChange={(e) => handleFieldChange(e.target.value)}
-            placeholder={metadataKeysError ? 'Error loading keys' : 'Enter key name...'}
-            className={cn('h-8 w-[140px]', metadataKeysError && 'border-destructive')}
-          />
-        ))}
-
-      {/* Field selector for metric */}
-      {filter.type === 'metric' && filters.options.metric.length > 0 && (
-        <Select value={filter.field || ''} onValueChange={handleFieldChange}>
-          <SelectTrigger className="h-8 w-[140px] shrink-0">
-            <SelectValue placeholder="Choose metric..." />
-          </SelectTrigger>
-          <SelectContent>
-            {filters.options.metric.map((metric) => (
-              <SelectItem key={metric} value={metric}>
-                {metric}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
+      {(filter.type === 'metadata' || filter.type === 'metric') && <FilterField filter={filter} />}
 
       {/* Operator selector */}
       <Select

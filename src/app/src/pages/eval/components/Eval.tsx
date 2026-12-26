@@ -13,7 +13,12 @@ import { useLocation, useNavigate } from 'react-router';
 import { io as SocketIOClient } from 'socket.io-client';
 import EmptyState from './EmptyState';
 import ResultsView from './ResultsView';
-import { ResultsFilter, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  ResultsFilter,
+  serializeAppliedFilters,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import './Eval.css';
 
 import { useToast } from '@app/hooks/useToast';
@@ -282,34 +287,24 @@ export default function Eval({ fetchId }: EvalOptions) {
    */
   useEffect(() => {
     const unsubscribe = useTableStore.subscribe(
-      (state) => state.filters,
-      (_filters, previousFilters) => {
+      (state) => state.filters.values,
+      (filters, previousFilters) => {
         if (isHydratingFiltersRef.current) {
           return;
         }
-
-        // Read the search params from the URL. Does not use the hook to avoid re-running when the search params change.
-        const _searchParams = new URLSearchParams(window.location.search);
-
-        // Do search params need to be removed?
-        if (_filters.appliedCount === 0) {
-          const didClearAppliedFilters = previousFilters.appliedCount > 0;
-          // Clearing an applied filter invalidates row hints even without a filter in the URL.
-          if (
-            didClearAppliedFilters &&
-            (_searchParams.has('filter') ||
-              _searchParams.has('rowId') ||
-              parseEvalOutputPromptHash(window.location.hash) !== null)
-          ) {
-            replaceEvalParam('filter', null);
-          }
-        } else if (_filters.appliedCount > 0) {
-          // Serialize the filters to a JSON string
-          const serializedFilters = JSON.stringify(_filters.values);
-          // Check whether the serialized filters are already in the search params
-          if (_searchParams.get('filter') !== serializedFilters) {
-            replaceEvalParam('filter', serializedFilters);
-          }
+        // Draft rows and UI identities do not change the result set.
+        const serialized = serializeAppliedFilters(filters);
+        if (serialized === serializeAppliedFilters(previousFilters)) {
+          return;
+        }
+        const params = new URLSearchParams(window.location.search);
+        if (
+          serialized ||
+          params.has('filter') ||
+          params.has('rowId') ||
+          parseEvalOutputPromptHash(window.location.hash)
+        ) {
+          replaceEvalParam('filter', serialized);
         }
       },
     );

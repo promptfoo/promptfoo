@@ -1075,7 +1075,6 @@ function OutputActions({
   } = cell;
   const { data: cloudConfig } = useCloudConfig();
 
-  const [openPrompt, setOpen] = React.useState(false);
   const locationHash = useEvalDetailsHash();
   const [activeRating, setActiveRating] = React.useState<boolean | null>(
     () => getHumanRating(output)?.pass ?? null,
@@ -1087,25 +1086,12 @@ function OutputActions({
     setActiveRating(humanRating ?? null);
   }, [output]);
 
-  React.useEffect(() => {
-    const hashTarget = parseEvalOutputPromptHash(locationHash);
-    if (!hashTarget) {
-      setOpen(false);
-      return;
-    }
-
-    setOpen(hashTarget.rowIndex === rowIndex && hashTarget.promptIndex === promptIndex);
-  }, [locationHash, rowIndex, promptIndex]);
-
+  const hashTarget = parseEvalOutputPromptHash(locationHash);
+  const openPrompt = hashTarget?.rowIndex === rowIndex && hashTarget.promptIndex === promptIndex;
   const promptDetailsHash = buildEvalOutputPromptHash(rowIndex, promptIndex);
-
-  const handlePromptOpen = () => {
-    setOpen(true);
-    setEvalDetailsHash(promptDetailsHash, rowPositionIndex);
-  };
+  const handlePromptOpen = () => setEvalDetailsHash(promptDetailsHash, rowPositionIndex);
   const handlePromptClose = () => {
-    setOpen(false);
-    if (locationHash === promptDetailsHash) {
+    if (window.location.hash === locationHash) {
       setEvalDetailsHash('');
     }
   };

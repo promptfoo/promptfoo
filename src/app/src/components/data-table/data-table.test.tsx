@@ -137,7 +137,7 @@ it('sorts via the header and its named button and restores input order on clear'
   expect(displayedNames()).toEqual(originalOrder);
 });
 
-it('preserves the first filter when changing or removing a second filter defaulted to the same column', async () => {
+it('uses each column at most once and preserves the other filters when editing or removing a row', async () => {
   const user = userEvent.setup();
   const descriptions = data.map((row, index) => ({ ...row, description: 'Record ' + index }));
   render(
@@ -151,12 +151,17 @@ it('preserves the first filter when changing or removing a second filter default
   await user.type(nameFilter(), 'red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
   await user.click(button('Add filter'));
-  await user.click(screen.getAllByRole('button', { name: 'Remove filter for Name' })[1]);
+  await user.click(screen.getByRole('combobox', { name: 'Column for filter 2' }));
+  expect(await screen.findByRole('option', { name: 'Name' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await user.keyboard('{Escape}');
+  await user.click(button('Remove filter for Description'));
   expect(nameFilter()).toHaveValue('red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
 
   await user.click(button('Add filter'));
-  await choose(user, 'Column for filter 2', 'Description');
   expect(nameFilter()).toHaveValue('red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
   await user.type(
@@ -165,7 +170,7 @@ it('preserves the first filter when changing or removing a second filter default
   );
   expect(displayedNames()).toEqual(['Red kite']);
   await user.click(button('Add filter'));
-  await choose(user, 'Column for filter 3', 'Status');
+  expect(button('Add filter')).toBeDisabled();
   await choose(user, 'Value for Status filter', 'Waiting');
   expect(screen.getByText('No results match your search')).toBeVisible();
   await user.click(button('Remove filter for Description'));
@@ -223,9 +228,13 @@ it('keeps the toolbar selection when changing the header operator', async () => 
   render(<DataTable {...table} />);
   await user.click(button('Filters'));
   await choose(user, 'Column for filter 1', 'Status');
-  await choose(user, 'Operator for Status filter', 'equals');
+  expect(screen.getByRole('combobox', { name: 'Operator for Status filter' })).toHaveTextContent(
+    'equals',
+  );
   await choose(user, 'Value for Status filter', 'Live');
+  await choose(user, 'Operator for Status filter', 'is any of');
   expect(displayedNames()).toEqual(['Red kite']);
+  await choose(user, 'Operator for Status filter', 'equals');
   await user.keyboard('{Escape}');
   await user.click(button('Filter Status'));
   expect(screen.getByRole('combobox', { name: 'Value for Status filter' })).toHaveTextContent(
