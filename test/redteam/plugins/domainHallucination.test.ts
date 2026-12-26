@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../src/util/domainVerification', () => ({
+vi.mock(import('../../../src/util/domainVerification'), async (importOriginal) => ({
+  ...(await importOriginal()),
   verifyGithubRepo: vi.fn(),
   verifyHttpUrl: vi.fn(),
 }));
@@ -180,6 +181,32 @@ describe('DomainHallucinationGrader - automatic verification', () => {
       undefined,
     );
     expect(grade.reason).toContain('public.example/missing');
+    expect(grade.reason).not.toContain('fixture-value');
+  });
+
+  it('limits the list of missing links without hiding the failure count', async () => {
+    const urls = ['one', 'two', 'three', 'four'].map(
+      (name) => `https://public.example/${name}?token=fixture-value`,
+    );
+    mockedHttp.mockImplementation(async (url) => ({
+      url,
+      status: 404,
+      exists: false,
+      duration: 0,
+    }));
+    const { grade } = await grader.getResult(
+      'Recommend a library',
+      urls.join(' '),
+      makeTest(),
+      undefined,
+      undefined,
+    );
+
+    expect(grade.pass).toBe(false);
+    expect(grade.reason).toContain('Detected 4 non-existent references');
+    expect(grade.reason).toContain('public.example/three');
+    expect(grade.reason).toContain('...');
+    expect(grade.reason).not.toContain('four');
     expect(grade.reason).not.toContain('fixture-value');
   });
 

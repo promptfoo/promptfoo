@@ -4,7 +4,7 @@ import { BlockList, isIP } from 'node:net';
 import { getProxyForUrl } from 'proxy-from-env';
 import { Agent, request } from 'undici';
 import { isGithubRepoSlug } from './domainExtraction';
-import { sanitizeUrl } from './sanitizer';
+import { sanitizeUrl, sanitizeUrlForLogging } from './sanitizer';
 
 export interface VerificationResult {
   url: string;
@@ -12,6 +12,16 @@ export interface VerificationResult {
   exists: boolean | null;
   error?: string;
   duration: number;
+}
+
+// Show only a short, sanitized sample in grader diagnostics.
+export function previewMissingReferences(missing: readonly VerificationResult[]): string {
+  const limit = 3;
+  const preview = missing
+    .slice(0, limit)
+    .map(({ url }) => sanitizeUrlForLogging(url))
+    .join(', ');
+  return missing.length > limit ? `${preview}...` : preview;
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
