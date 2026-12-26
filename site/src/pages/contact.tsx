@@ -1,9 +1,7 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -20,6 +18,7 @@ import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import Layout from '@theme/Layout';
 import { Turnstile } from 'react-turnstile';
+import PageMetadata from '../components/PageMetadata';
 import styles from './contact.module.css';
 
 const testimonials = [
@@ -232,12 +231,7 @@ function Contact(): React.ReactElement {
                     variant="contained"
                     size="large"
                     endIcon={<ArrowForwardIcon />}
-                    sx={{
-                      px: 4,
-                      py: 1.5,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                    }}
+                    sx={{ px: 4, py: 1.5, textTransform: 'none', fontWeight: 600 }}
                   >
                     Contact sales
                   </Button>
@@ -381,34 +375,12 @@ function Contact(): React.ReactElement {
 }
 
 export default function Page(): React.ReactElement {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    'Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance.';
 
   return (
-    <Layout
-      title="Contact Enterprise Sales"
-      description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-    >
-      <Head>
-        <meta property="og:title" content="Contact Promptfoo" />
-        <meta
-          property="og:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/contact`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Contact Promptfoo" />
-        <meta
-          name="twitter:description"
-          content="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/contact-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/contact`} />
-      </Head>
+    <Layout title="Contact Enterprise Sales" description={description}>
+      <PageMetadata slug="contact" title="Contact Promptfoo" description={description} />
       <Contact />
     </Layout>
   );

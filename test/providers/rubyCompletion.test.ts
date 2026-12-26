@@ -62,7 +62,9 @@ describe('RubyProvider', () => {
       .mockResolvedValueOnce({ output: 'default' })
       .mockResolvedValueOnce({ output: 'named' });
     expect(named.id()).toBe('my-chat');
+    Object.assign(vars, { context });
     await defaultChat.callApi('hello', context);
+    expect(Reflect.get(vars, 'context')).toBe(context);
     expect(runRuby.mock.calls[0][1]).toBe('call_api');
     expect(await named.callApi('hello', context)).toEqual({ output: 'named', cached: false });
     for (const log of logs) {
@@ -72,7 +74,7 @@ describe('RubyProvider', () => {
     expect(runRuby).toHaveBeenLastCalledWith(
       path.join(directory, 'chat.rb'),
       'Chat.reply',
-      ['hello', processed, { prompt, vars, test }],
+      ['hello', processed, { prompt, vars: { name: 'Ana', context: undefined }, test }],
       { rubyExecutable: 'custom-ruby' },
     );
   });
