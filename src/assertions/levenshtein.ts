@@ -13,8 +13,12 @@ export function handleLevenshtein({
     typeof renderedValue === 'string',
     '"levenshtein" assertion type must have a string value',
   );
-  const levDistance = distance(outputString, renderedValue);
   const threshold = assertion.threshold ?? 5;
+  invariant(
+    typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0,
+    '"levenshtein" assertion threshold must be a finite, non-negative number',
+  );
+  const levDistance = distance(outputString, renderedValue);
   const pass = levDistance <= threshold !== inverse;
   return {
     pass,

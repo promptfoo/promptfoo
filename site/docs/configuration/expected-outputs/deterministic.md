@@ -1037,7 +1037,7 @@ Note that `latency` requires that the [cache is disabled](/docs/configuration/ca
 
 ### Levenshtein distance
 
-The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value.
+The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value. `threshold` defaults to `5` and must be a finite, non-negative number for both `levenshtein` and `not-levenshtein`.
 
 Levenshtein distance measures the number of single-character edits (insertions, deletions, or substitutions) required to change one string into another. This metric is useful for:
 
