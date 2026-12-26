@@ -310,23 +310,6 @@ export function sanitizeProvider(
   return JSON.parse(safeJsonStringify(provider) as string);
 }
 
-// A constructor may insert a key selector or credential header from the environment.
-// Omit derived placeholders so the next load resolves them in its own environment.
-function removeDerivedRedactions(saved: unknown, supplied: unknown): void {
-  const config = asRecord(saved);
-  if (!config) {
-    return;
-  }
-  const authored = asRecord(supplied);
-  for (const [key, value] of Object.entries(config)) {
-    if (value === REDACTED && !Object.prototype.hasOwnProperty.call(authored ?? {}, key)) {
-      delete config[key];
-    } else if (asRecord(value)) {
-      removeDerivedRedactions(value, authored?.[key]);
-    }
-  }
-}
-
 // Transport URLs and commands can contain credentials absent from the result ID.
 function isReplayableId(id: string): boolean {
   return (
@@ -343,7 +326,27 @@ function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, rol
   }
   const [adapterPath, ...ids] = declaration.ids;
   const path = isReplayableId(adapterPath) ? adapterPath : saved.id;
-  removeDerivedRedactions(saved.config, declaration.config);
+  const { defaultApiKeyEnvar, defaultHeaders, scopedApiKey } = declaration;
+  if (
+    defaultApiKeyEnvar &&
+    provider.config?.apiKeyEnvar === defaultApiKeyEnvar &&
+    saved.config?.apiKeyEnvar === REDACTED
+  ) {
+    delete saved.config.apiKeyEnvar;
+  }
+  // A scoped credential must be supplied again. Omitting its source would
+  // silently select a process-wide key on the next load.
+  if (scopedApiKey) {
+    saved.env = { [scopedApiKey]: REDACTED };
+  }
+  const headers = asRecord(saved.config?.headers);
+  if (headers) {
+    for (const [name, value] of defaultHeaders) {
+      if (headers[name] === REDACTED && provider.config?.headers?.[name] === value) {
+        delete headers[name];
+      }
+    }
+  }
   if (role === 'grader') {
     return { ...saved, id: path };
   }
