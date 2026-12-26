@@ -159,108 +159,15 @@ See [QuiverAI pricing](https://docs.quiver.ai/developers/pricing) or `billing.ra
 
 ## Pipeline: GPT Image → QuiverAI vectorize
 
-Chaining a high-quality raster generator (such as OpenAI's `gpt-image-2.6-flare`) into QuiverAI's vectorizer is one of the cleanest ways to produce a consistent, editable SVG icon set. Wrap the two calls in a custom JS provider so the pipeline is one provider in your eval and works with normal `is-xml`, `contains`, and `llm-rubric` assertions.
+The [runnable pipeline](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-quiverai) generates a raster image with OpenAI, then sends it to QuiverAI for vectorization. It returns SVG markup for assertions such as `is-xml` and reports QuiverAI usage in `metadata.vectorizeUsage`.
 
-```javascript title="pipeline-provider.cjs"
-class GptImageToQuiverPipeline {
-  constructor(options = {}) {
-    this.providerId = options.id || 'pipeline:gpt-image-2.6-flare->quiverai-vectorize';
-    this.config = options.config || {};
-  }
+Set `OPENAI_API_KEY` and `QUIVERAI_API_KEY`, then run this command from the example directory:
 
-  id() {
-    return this.providerId;
-  }
-
-  async callApi(prompt) {
-    // 1. Generate raster with OpenAI gpt-image-2.6-flare.
-    const imgRes = await fetch('https://api.openai.com/v1/images/generations', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: this.config.imageModel || 'gpt-image-2.6-flare',
-        prompt,
-        size: '1024x1024',
-        quality: 'high',
-        background: 'auto',
-        n: 1,
-      }),
-    });
-    if (!imgRes.ok) {
-      throw new Error(`OpenAI image step failed: HTTP ${imgRes.status}`);
-    }
-    const img = await imgRes.json();
-    const rasterB64 = img.data?.[0]?.b64_json;
-    if (!rasterB64) {
-      throw new Error('OpenAI image step returned no image data');
-    }
-
-    // 2. Vectorize with QuiverAI Arrow.
-    const svgRes = await fetch('https://api.quiver.ai/v1/svgs/vectorizations', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.QUIVERAI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: this.config.vectorizeModel || 'arrow-2.5',
-        image: { base64: rasterB64 },
-        auto_crop: true,
-        target_size: 1024,
-      }),
-    });
-    if (!svgRes.ok) {
-      throw new Error(`QuiverAI vectorize step failed: HTTP ${svgRes.status}`);
-    }
-    const svg = await svgRes.json();
-    const outputSvg = svg.data?.[0]?.svg;
-    if (!outputSvg) {
-      throw new Error('QuiverAI vectorize step returned no SVG data');
-    }
-    return {
-      output: outputSvg,
-      metadata: { vectorizeUsage: svg.usage, responseId: svg.id },
-    };
-  }
-}
-
-module.exports = GptImageToQuiverPipeline;
+```bash
+npx promptfoo@latest eval -c promptfooconfig.pipeline.yaml
 ```
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - 'Centered icon of {{subject}}, flat vector illustration, bold shapes, minimal palette, clear silhouette.'
-
-providers:
-  - id: file://pipeline-provider.cjs
-    label: 'GPT Image 2.6 Flare → Arrow 2.5'
-    config:
-      imageModel: gpt-image-2.6-flare
-      vectorizeModel: arrow-2.5
-  - id: file://pipeline-provider.cjs
-    label: 'GPT Image 2.6 Flare → Arrow 2.5 Telos'
-    config:
-      imageModel: gpt-image-2.6-flare
-      vectorizeModel: arrow-2.5-telos
-
-tests:
-  - vars:
-      subject: a friendly red panda mascot facing forward
-    assert:
-      - type: is-xml
-      - type: llm-rubric
-        value: A clearly recognizable red panda face with reddish-orange fur and dark facial markings.
-```
-
-A complete working example, including red-panda-themed prompts and side-by-side Arrow 2.5 / Arrow 2.5 Telos configs, lives at [`examples/provider-quiverai/promptfooconfig.pipeline.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-quiverai). The example reports QuiverAI usage in `metadata.vectorizeUsage`. OpenAI bills the raster step separately.
-
-:::tip
-Each pipeline call hits two providers serially, so individual evals take longer than a pure generation run. Lower `--max-concurrency` if you start hitting QuiverAI's per-minute rate limit, and prefer `stream: false` on the vectorize step when you want response caching across re-runs.
-:::
+Each provider entry generates its own raster, and both services bill separately. To compare vectorizers on the same image, use `promptfooconfig.vectorize.yaml` instead.
 
 ## Example
 
