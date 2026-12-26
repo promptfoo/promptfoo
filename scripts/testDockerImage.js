@@ -74,8 +74,9 @@ try {
   }
   const openCodeVersion = process.env.PROMPTFOO_TEST_OPENCODE_VERSION;
   const openCodePath = path.join(app, 'node_modules/@opencode-ai/sdk');
-  assert.equal(fs.existsSync(openCodePath), Boolean(openCodeVersion));
-  if (openCodeVersion) {
+  if (openCodeVersion === undefined) {
+    assert(!fs.existsSync(openCodePath), 'Unexpected OpenCode SDK');
+  } else {
     assert.equal(require(path.join(openCodePath, 'package.json')).version, openCodeVersion);
     assert.throws(() => fs.accessSync(openCodePath, fs.constants.W_OK), { code: 'EACCES' });
     // Exercise Promptfoo's client entry point without a CLI or an external service.
