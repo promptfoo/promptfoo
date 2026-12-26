@@ -5,7 +5,7 @@ import { decodeUrlComponent } from '../urlEncoding';
 import { hasHeaderOverride, OpenAiGenericProvider } from './index';
 import { getLiveBytesPerSecond, LIVE_MAX_CAPTURE_MS, prepareLiveInput } from './liveInput';
 import { isLiveCredentialHeader, LIVE_FRAME_MS, LiveSession } from './liveSession';
-import { appendOpenAiApiPath, assertOpenAiApiModel } from './util';
+import { appendOpenAiApiPath, assertOpenAiApiModel, isOpenAiFirstPartyApiUrl } from './util';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -90,10 +90,22 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
     if (url.hash) {
       throw new Error('GPT-Live session URLs do not accept fragments.');
     }
-    if (url.hostname === 'api.openai.com' && !this.modelName.startsWith('gpt-live-')) {
+    if (isOpenAiFirstPartyApiUrl(url.href) && !this.modelName.startsWith('gpt-live-')) {
       throw new Error(
         'The OpenAI Live API requires a gpt-live-* model. Use the matching provider or configure a compatible apiBaseUrl.',
       );
+    }
+    if (config.delegation && !['client', 'responses'].includes(config.delegation.type)) {
+      throw new Error('GPT-Live delegation.type must be client or responses.');
+    }
+    if (config.delegation?.type === 'responses') {
+      const model = config.delegation.responses?.model;
+      if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 256) {
+        throw new Error(
+          'GPT-Live Responses delegation requires a nonempty backend model of at most 256 UTF-8 bytes.',
+        );
+      }
+      assertOpenAiApiModel(model, url.href);
     }
     // Send URL userinfo as an explicit Basic credential, which diagnostics redact, instead of
     // leaving it in the socket URL.
@@ -213,22 +225,12 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
       ) {
         throw new Error('costPerMinute must be a finite nonnegative number.');
       }
-      if (config.delegation && !['client', 'responses'].includes(config.delegation.type)) {
-        throw new Error('GPT-Live delegation.type must be client or responses.');
-      }
-      if (config.delegation?.type === 'responses') {
-        const model = config.delegation.responses?.model;
-        if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 256) {
-          throw new Error(
-            'GPT-Live Responses delegation requires a nonempty backend model of at most 256 UTF-8 bytes.',
-          );
-        }
-      }
+      const connection = this.getConnection(config);
       const delegationHandler = await resolveHandler(config.delegationHandler);
       const functionCallHandler = await resolveHandler(config.functionCallHandler);
       controller.signal.throwIfAborted();
       const session = new LiveSession({
-        ...this.getConnection(config),
+        ...connection,
         model: this.modelName,
         config,
         format,

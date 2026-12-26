@@ -13,11 +13,11 @@ Here's a basic example of configuring providers in your promptfoo YAML config:
 
 ```yaml
 providers:
-  - anthropic:messages:claude-opus-5
-  - openai:gpt-5
-  - openai:gpt-5-mini
-  - google:gemini-3.6-flash
-  - id: vertex:gemini-3.6-flash
+  - anthropic:messages:claude-sonnet-5-6
+  - openai:gpt-6.2-sol
+  - openai:gpt-6-luna
+  - google:gemini-3.8-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
 ```
@@ -26,8 +26,8 @@ providers:
 
 | API Providers                                           | Description                                                      | Syntax & Example                                                                                                      |
 | ------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6-sol`                                                                             |
-| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-opus-5-5`                                                                                  |
+| [OpenAI](./openai.md)                                   | GPT-6 Luna, Sol, Astra, and other OpenAI models                  | `openai:gpt-6-luna` or `openai:gpt-6.2-sol`                                                                           |
+| [Anthropic](./anthropic.md)                             | Claude models                                                    | `anthropic:messages:claude-sonnet-5-6`                                                                                |
 | [Claude Agent SDK](./claude-agent-sdk.md)               | Claude Agent SDK                                                 | `anthropic:claude-agent-sdk`                                                                                          |
 | [Claude Managed Agents](./claude-managed-agents.md)     | Hosted Claude agents and dynamic workflows                       | `anthropic:managed-agents`                                                                                            |
 | [HTTP](./http.md)                                       | Generic HTTP-based providers                                     | `https://api.example.com/v1/chat/completions`                                                                         |
@@ -134,7 +134,7 @@ Providers are specified using various syntax options:
    provider_name:model_name
    ```
 
-   Example: `openai:gpt-5` or `anthropic:claude-opus-5`
+   Example: `openai:gpt-6.2-sol` or `anthropic:messages:claude-sonnet-5-6`
 
 2. Object format with configuration:
 
@@ -148,7 +148,7 @@ Providers are specified using various syntax options:
    Example:
 
    ```yaml
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        max_output_tokens: 2048
    ```
@@ -158,16 +158,16 @@ Providers are specified using various syntax options:
    Load a single provider:
 
    ```yaml title="provider.yaml"
-   id: openai:gpt-5
+   id: openai:gpt-6.2-sol
    ```
 
    Or multiple providers:
 
    ```yaml title="providers.yaml"
-   - id: openai:gpt-5
+   - id: openai:gpt-6.2-sol
      config:
        reasoning: { effort: low }
-   - id: anthropic:messages:claude-opus-5
+   - id: anthropic:messages:claude-sonnet-5-6
      config:
        max_tokens: 1000
    ```
@@ -193,7 +193,7 @@ You can also specify API keys in your configuration file:
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       apiKey: your_api_key_here
 ```
@@ -272,11 +272,11 @@ Many providers support these common configuration options:
 - `presence_penalty`: Penalizes new tokens based on presence in text
 - `stop`: Sequences where the API will stop generating further tokens
 
-On OpenAI, `openai:gpt-5` uses the [Responses API](./openai.md#responses-api) by default. To evaluate Chat Completions, specify `openai:chat:gpt-5`.
+On OpenAI, `openai:gpt-6.2-sol` uses the [Responses API](./openai.md#responses-api) by default. For Chat Completions without tools, use `openai:chat:gpt-6.2-sol`.
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-6.2-sol
     config:
       max_output_tokens: 2048
       reasoning: { effort: low }
@@ -288,12 +288,13 @@ Promptfoo supports the Model Context Protocol (MCP) for enabling advanced tool u
 
 ### Basic MCP Configuration
 
-Enable MCP for a provider by adding the `mcp` block to your provider's configuration:
+Add an `mcp` block to your provider configuration. GPT-6 Luna requires `reasoning_effort: none` to call tools through Chat Completions.
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         server:
@@ -308,8 +309,9 @@ You can connect a single provider to multiple MCP servers:
 
 ```yaml
 providers:
-  - id: openai:chat:gpt-5
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       mcp:
         enabled: true
         servers:

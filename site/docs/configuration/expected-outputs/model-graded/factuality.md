@@ -42,7 +42,7 @@ Here's a complete example showing how to use factuality checks:
 prompts:
   - 'What is the capital of {{state}}?'
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
 tests:
   - vars:
@@ -79,7 +79,7 @@ Like other model-graded assertions, you can override the default grader:
 1. Using the CLI:
 
    ```sh
-   promptfoo eval --grader openai:gpt-5-mini
+   promptfoo eval --grader openai:gpt-5.4-mini
    ```
 
 2. Using test options:
@@ -96,7 +96,7 @@ Like other model-graded assertions, you can override the default grader:
    assert:
      - type: factuality
        value: Sacramento is the capital of California
-       provider: openai:gpt-5-mini
+       provider: openai:gpt-5.4-mini
    ```
 
 ## Customizing the Prompt

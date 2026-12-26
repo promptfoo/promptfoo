@@ -98,6 +98,8 @@ A model in the ID takes precedence over the provider's `config.model`. To compar
 
 Check [Codex model availability](https://learn.chatgpt.com/docs/models) for your account. For repeatable comparisons, specify a model and reasoning effort. If you omit the model, Codex's configured default can change between runs.
 
+Codex [removed GPT-5.6 Sol and Terra from the model picker](https://developers.openai.com/codex/models#gpt-56-sol-and-terra-retirement) for most users. Starting December 23, 2026, affected threads switch to GPT-6.2 Sol or GPT-6.1 Terra on the next message. Check the model before comparing a resumed thread with earlier results.
+
 Try `gpt-6.2-sol` for everyday coding, `gpt-6.2-astra` for demanding tasks, or `gpt-6-luna` for lower cost. If your Codex model picker lists `gpt-6.3-astra`, try it for complex coding and research.
 
 ```yaml

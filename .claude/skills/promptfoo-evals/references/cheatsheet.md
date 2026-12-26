@@ -130,7 +130,7 @@ Pin the grader model/provider explicitly for stable scoring:
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 
 tests:
   - description: 'Quality check'

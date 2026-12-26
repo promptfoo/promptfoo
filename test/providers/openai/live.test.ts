@@ -203,16 +203,19 @@ describe('OpenAiLiveProvider', () => {
     },
   );
 
-  it.each(['gpt-realtime-1.5', 'gpt-5.6-terra'])(
-    'rejects non-Live model %s on the resolved official endpoint',
-    async (model) => {
-      const p = new OpenAiLiveProvider(model, {
-        config: { apiKey: 'fixture-key', apiBaseUrl: 'https://gateway.example/v1' },
-      });
-      const result = p.callApi('Hi', promptContext({ apiBaseUrl: 'https://api.openai.com/v1' }));
-      await expectRejectedBeforeConnect(result, 'requires a gpt-live-* model');
-    },
-  );
+  it.each([
+    ['gpt-realtime-1.5', 'api.openai.com'],
+    ['gpt-5.6-terra', 'api.openai.com'],
+    ['gpt-5', 'mtls.api.openai.com'],
+    ['gpt-5', 'westus.privatelink.api.openai.com'],
+    ['gpt-5', 'api.openai.com.'],
+  ])('rejects non-Live model %s on the resolved official endpoint %s', async (model, host) => {
+    const p = new OpenAiLiveProvider(model, {
+      config: { apiKey: 'fixture-key', apiBaseUrl: 'https://gateway.example/v1' },
+    });
+    const result = p.callApi('Hi', promptContext({ apiBaseUrl: `https://${host}/v1` }));
+    await expectRejectedBeforeConnect(result, 'requires a gpt-live-* model');
+  });
 
   it.each(['gateway-voice', 'gpt-realtime-1.5'])(
     'allows custom gateway model %s after a prompt endpoint override',
@@ -356,6 +359,19 @@ describe('OpenAiLiveProvider', () => {
       await expectRejectedBeforeConnect(result, 'backend model');
     },
   );
+
+  it('rejects a retired Responses delegation model only on the resolved native endpoint', async () => {
+    const delegation = { type: 'responses', responses: { model: 'gpt-5' } } as const;
+    const p = provider({ apiBaseUrl: 'https://gateway.example/v1', delegation });
+    const result = p.callApi('Hi', promptContext({ apiHost: 'api.openai.com' }));
+    await expectRejectedBeforeConnect(result, 'gpt-5 has been retired');
+
+    const { socket, finish } = await open(p);
+    expect(socket.sent[0]).toMatchObject({ session: { delegation } });
+    start(socket);
+    text(socket);
+    expect((await finish()).error).toBeUndefined();
+  });
 
   it('accepts a configured backend model at the UTF-8 byte limit', async () => {
     const model = '🙂'.repeat(64);

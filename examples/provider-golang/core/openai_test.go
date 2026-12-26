@@ -17,7 +17,7 @@ func TestCreateCompletion(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" || request.Model != "gpt-5-mini" {
+		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" || request.Model != "gpt-5.4-mini" {
 			t.Errorf("unexpected request: %s %s model=%q", r.Method, r.URL.Path, request.Model)
 		}
 		if len(request.Messages) != 1 || request.Messages[0].Role != "user" || request.Messages[0].Content != "Say hello" {

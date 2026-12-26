@@ -91,7 +91,7 @@ You can incorporate test variables into your LLM rubric. This is particularly us
 
 ```yaml
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 prompts:
   - file://prompt1.txt
   - file://prompt2.txt
@@ -128,7 +128,7 @@ To use a particular judge across environments, pin the grader for a run, suite, 
 1. Using the `--grader` CLI option:
 
    ```sh
-   promptfoo eval --grader openai:gpt-5-mini
+   promptfoo eval --grader openai:gpt-5.4-mini
    ```
 
 2. Using `test.options` or `defaultTest.options`:
@@ -137,7 +137,7 @@ To use a particular judge across environments, pin the grader for a run, suite, 
    defaultTest:
      // highlight-start
      options:
-       provider: openai:gpt-5-mini
+       provider: openai:gpt-5.4-mini
      // highlight-end
    tests:
      - assert:
@@ -154,7 +154,7 @@ To use a particular judge across environments, pin the grader for a run, suite, 
          - type: llm-rubric
            value: Is written in a professional tone
            // highlight-start
-           provider: openai:gpt-5-mini
+           provider: openai:gpt-5.4-mini
            // highlight-end
    ```
 

@@ -87,7 +87,7 @@ prompts:
   - 'Explain {{topic}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests:
   - vars:
@@ -168,7 +168,7 @@ Like other model-graded assertions, you can override the default grading provide
 assert:
   - type: conversation-relevance
     threshold: 0.8
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 Or set it globally:

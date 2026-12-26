@@ -198,6 +198,9 @@ describe('OpenAI model lifecycle', () => {
   it.each([
     'openai:completion',
     'openai:gpt-4.1-nano',
+    'openai:gpt-4.5-preview-2025-02-27',
+    'openai:chat:gpt-5-2025-08-07',
+    'openai:responses:gpt-5',
     'openai:responses:o1-pro',
     'openai:image:gpt-image-1',
     'openai:video:sora-2',
@@ -263,6 +266,12 @@ describe('OpenAI model lifecycle', () => {
     ['chat:' + discovery, native, chat],
     ['responses:' + discovery, native, responses],
     [discovery, gateway, chat],
+    ['gpt-4.5-preview-2025-02-27', gateway, chat],
+    ['responses:gpt-5', gateway, responses],
+    ['openai/gpt-5-2025-08-07', gateway, chat],
+    ['vendor/gpt-5-pro', gateway, chat],
+    ['openai/o3-pro-2025-06-10', gateway, chat],
+    ['responses:vendor/gpt-5-pro', gateway, responses],
     ['gpt-4.1', 'https://gov.api.openai.com/v1', responses, 'gpt-transcribe'],
     ['gpt-5.2-pro', native, responses, 'gpt-transcribe'],
   ])('delivers %s through %s/%s', async (id, apiBaseUrl, path, modelOverride?: string) => {
@@ -285,6 +294,45 @@ describe('OpenAI model lifecycle', () => {
     const [request] = http.mock.calls[0];
     expect(request.url).toBe(apiBaseUrl + '/' + path);
     expect((await request.json()).model).toBe(selected);
+  });
+
+  it.each(['gpt-5', 'gpt-5-2025-08-07'])(
+    'keeps Responses history and output limits when passthrough replaces retired %s',
+    async (model) => {
+      const config = {
+        apiBaseUrl: native,
+        apiKey: 'fixture',
+        passthrough: { model: 'gpt-5.5' },
+        previous_response_id: 'resp_123',
+        max_output_tokens: 128,
+      };
+      const provider = await loadApiProvider(`openai:${model}`, { options: { config } });
+      http.mockResolvedValueOnce(
+        Response.json({ status: 'completed', output: [createResponseMessage('answer')] }),
+      );
+      const result = await provider.callApi('Question');
+      expect(http).toHaveBeenCalledOnce();
+      const [request] = http.mock.calls[0];
+      expect(request.url).toBe(`${native}/responses`);
+      expect(await request.json()).toMatchObject({
+        model: 'gpt-5.5',
+        previous_response_id: 'resp_123',
+        max_output_tokens: 128,
+      });
+      expect(result.output).toBe('answer');
+    },
+  );
+
+  it('translates the shorthand output limit when the replacement needs Chat', async () => {
+    const config = {
+      apiBaseUrl: native,
+      passthrough: { model: 'gpt-5.5' },
+      max_output_tokens: 8,
+    };
+    const provider = await loadApiProvider('openai:gpt-5', { options: { config } });
+    expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+    const { body } = await (provider as OpenAiChatCompletionProvider).getOpenAiBody('Question');
+    expect(body).toMatchObject({ model: 'gpt-5.5', max_completion_tokens: 8 });
   });
 
   it.each(['gpt-4.1', 'gpt-4o-mini-tts'])(
@@ -1597,7 +1645,7 @@ describe('shared OpenAI Responses catalog routing', () => {
         expect(provider.id()).toBe(model);
       }
 
-      // Retired o1-pro variants retain their historical endpoint at compatible gateways.
+      // Retired Responses-only models retain their historical endpoint at compatible gateways.
       // The pure metadata must not bypass the independent first-party retirement check.
       const compatible = await loadApiProvider(id, {
         options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
@@ -1608,7 +1656,28 @@ describe('shared OpenAI Responses catalog routing', () => {
     },
   );
 
-  it.each(['gpt-4.1', 'gpt-5', 'gpt-5.4', 'gpt-5.5'])(
+  it.each([
+    'gpt-5',
+    'gpt-5-2025-08-07',
+    'gpt-5-mini',
+    'gpt-5-mini-2025-08-07',
+    'gpt-5-nano',
+    'gpt-5-nano-2025-08-07',
+    'o3',
+    'o3-2025-04-16',
+  ])('removes retired %s from both native catalogs and preserves gateway Chat', async (model) => {
+    expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).not.toContain(model);
+    expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES).not.toContain(model);
+    const id = `openai:${model}`;
+    await expect(loadApiProvider(id)).rejects.toThrow(`${model} has been retired`);
+    const gateway = await loadApiProvider(id, {
+      options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+    });
+    expect(gateway).toBeInstanceOf(OpenAiChatCompletionProvider);
+    expect(gateway).toHaveProperty('modelName', model);
+  });
+
+  it.each(['gpt-4.1', 'gpt-5.2', 'gpt-5.4', 'gpt-5.5'])(
     'prefers native Responses and keeps Chat on gateways for overlapping %s',
     async (model) => {
       expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).toContain(model);
@@ -1628,7 +1697,7 @@ describe('shared OpenAI Responses catalog routing', () => {
 
   it.each([
     ['chat', 'gpt-5.4-pro', OpenAiChatCompletionProvider],
-    ['responses', 'gpt-5', OpenAiResponsesProvider],
+    ['responses', 'gpt-5.5', OpenAiResponsesProvider],
   ] as const)('preserves explicit %s routing for %s', async (endpoint, model, Provider) => {
     const provider = await loadApiProvider(`openai:${endpoint}:${model}`, {
       options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
@@ -1641,6 +1710,10 @@ describe('shared OpenAI Responses catalog routing', () => {
     'leaves unlisted or namespaced shorthand %s on the existing fallback',
     async (model) => {
       expect(isOpenAiResponsesOnlyModel(model)).toBe(false);
+      const native = await loadApiProvider(`openai:${model}`, {
+        options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
+      });
+      expect(native).toBeInstanceOf(OpenAiResponsesProvider);
       const provider = await loadApiProvider(`openai:${model}`, {
         options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
       });

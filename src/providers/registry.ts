@@ -132,6 +132,7 @@ import { createXAIVoiceProvider } from './xai/voice';
 
 import type { LoadApiProviderContext } from '../types/index';
 import type { ApiProvider, ProviderOptions } from '../types/providers';
+import type { RetiredOpenAiModelRoute } from './openai/util';
 import type { ProviderFactory, ProviderFamily } from './registryTypes';
 
 const CODEX_CLI_PROVIDER_PATH = /^openai:(?:codex|codex-sdk|codex-app-server|codex-desktop)(?::|$)/;
@@ -374,12 +375,12 @@ function getEffectiveOpenAiApiModel(
   modelName: string,
   configuredModel: string | undefined,
   passthroughModel: unknown,
+  retiredRoute: RetiredOpenAiModelRoute | undefined,
 ): string {
   if (OPENAI_CONFIG_MODEL_OVERRIDE_ROUTES.has(modelType)) {
     return configuredModel || modelName || modelType;
   }
 
-  const retiredRoute = getRetiredOpenAiModelRoute(modelType);
   const explicitRouteUsesConfiguredModel =
     OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType) || OPENAI_FIXED_MODEL_ROUTES.has(modelType);
   const providerOverridesModelFromConfig =
@@ -396,29 +397,15 @@ function getEffectiveOpenAiApiModel(
   if (
     OPENAI_FIXED_MODEL_ROUTES.has(modelType) ||
     OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType) ||
+    OpenAiRealtimeProvider.OPENAI_REALTIME_MODEL_NAMES.includes(modelType) ||
+    retiredRoute === 'realtime' ||
+    retiredRoute === 'moderation' ||
     modelType === 'gpt-transcribe'
   ) {
     return selectedModel;
   }
 
-  const bareModelUsesPassthrough =
-    !modelName &&
-    (shouldDefaultToOpenAiResponses(modelType) ||
-      OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType) ||
-      OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType) ||
-      OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(modelType) ||
-      OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES.includes(modelType) ||
-      retiredRoute === 'chat' ||
-      retiredRoute === 'completion' ||
-      retiredRoute === 'responses' ||
-      retiredRoute === 'tts' ||
-      (!retiredRoute &&
-        !OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType) &&
-        !OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES.includes(modelType) &&
-        !OpenAiRealtimeProvider.OPENAI_REALTIME_MODEL_NAMES.includes(modelType)));
-
-  const routeUsesPassthrough =
-    OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType) || bareModelUsesPassthrough;
+  const routeUsesPassthrough = OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType) || !modelName;
   return routeUsesPassthrough && typeof passthroughModel === 'string'
     ? passthroughModel
     : selectedModel;
@@ -1209,11 +1196,14 @@ export const providerMap: ProviderFactory[] = [
           ? providerOptions.config.modelName.trim() || undefined
           : undefined;
       const passthrough = providerOptions.config?.passthrough as { model?: unknown } | undefined;
+      // Keep retired shorthand on its historical endpoint for gateways and model overrides.
+      const retiredRoute = getRetiredOpenAiModelRoute(modelType);
       const effectiveApiModel = getEffectiveOpenAiApiModel(
         modelType,
         modelName,
         configuredModel,
         passthrough?.model,
+        retiredRoute,
       );
       const allowTranscription = modelType === 'gpt-transcribe' || modelType === 'transcription';
 
@@ -1389,46 +1379,43 @@ export const providerMap: ProviderFactory[] = [
       if (OPENAI_EMBEDDING_MODEL_IDS.has(modelType)) {
         return new OpenAiEmbeddingProvider(modelType, providerOptions);
       }
-      if (OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType)) {
+      if (
+        retiredRoute === 'moderation' ||
+        OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType)
+      ) {
         return new OpenAiModerationProvider(modelType, providerOptions);
       }
       if (
         isBareFineTune ||
+        retiredRoute === 'chat' ||
         OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES.includes(modelType)
       ) {
         return createOpenAiTextProvider(modelType, providerOptions);
       }
-      if (OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType)) {
+      if (
+        retiredRoute === 'completion' ||
+        OpenAiCompletionProvider.OPENAI_COMPLETION_MODEL_NAMES.includes(modelType)
+      ) {
         return new OpenAiCompletionProvider(modelType, providerOptions);
       }
-      if (OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES.includes(modelType)) {
+      if (retiredRoute === 'tts' || OpenAiTtsProvider.OPENAI_TTS_MODEL_NAMES.includes(modelType)) {
         return new OpenAiTtsProvider(modelType, providerOptions);
       }
       if (modelType === 'gpt-transcribe') {
         const { OpenAiTranscriptionProvider } = await import('./openai/transcription');
         return new OpenAiTranscriptionProvider(modelType, providerOptions);
       }
-      if (OpenAiRealtimeProvider.OPENAI_REALTIME_MODEL_NAMES.includes(modelType)) {
+      if (
+        retiredRoute === 'realtime' ||
+        OpenAiRealtimeProvider.OPENAI_REALTIME_MODEL_NAMES.includes(modelType)
+      ) {
         return new OpenAiRealtimeProvider(modelType, providerOptions);
       }
-      if (OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(modelType)) {
+      if (
+        retiredRoute === 'responses' ||
+        OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES.includes(modelType)
+      ) {
         return new OpenAiResponsesProvider(modelType, providerOptions);
-      }
-      // assertOpenAiApiModel above rejects retired IDs for api.openai.com. Preserve the
-      // historical endpoint family for custom OpenAI-compatible gateways that still serve them.
-      switch (getRetiredOpenAiModelRoute(modelType)) {
-        case 'chat':
-          return new OpenAiChatCompletionProvider(modelType, providerOptions);
-        case 'completion':
-          return new OpenAiCompletionProvider(modelType, providerOptions);
-        case 'tts':
-          return new OpenAiTtsProvider(modelType, providerOptions);
-        case 'realtime':
-          return new OpenAiRealtimeProvider(modelType, providerOptions);
-        case 'responses':
-          return new OpenAiResponsesProvider(modelType, providerOptions);
-        case 'moderation':
-          return new OpenAiModerationProvider(modelType, providerOptions);
       }
       if (modelType === 'agents') {
         const { OpenAiAgentsProvider } = await loadOpenAiAgentsModule(

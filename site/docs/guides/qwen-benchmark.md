@@ -1,13 +1,13 @@
 ---
 sidebar_label: Qwen vs Llama vs GPT
-description: Compare Qwen3 32B vs GPT-5 vs Llama 4 Maverick performance on customer support tasks with custom benchmarks to optimize your chatbot's response quality
+description: Compare Qwen3 32B vs GPT-5.5 vs Llama 4 Maverick performance on customer support tasks with custom benchmarks to optimize your chatbot's response quality
 ---
 
 # Qwen vs Llama vs GPT: Run a Custom Benchmark
 
 As a product developer using LLMs, you are likely focused on a specific use case. Generic benchmarks are easily gamed and often not applicable to specific product needs. The best way to improve quality in your LLM app is to construct your own benchmark.
 
-In this guide, we'll walk through the steps to compare Qwen3 32B, GPT-5, and Llama 4 Maverick. The end result is a side-by-side comparison view that looks like this:
+In this guide, we'll walk through the steps to compare Qwen3 32B, GPT-5.5, and Llama 4 Maverick. The end result is a side-by-side comparison view that looks like this:
 
 ![qwen vs gpt vs llama](/img/docs/qwen-eval-webui.png)
 
@@ -21,7 +21,7 @@ The chatbot should provide accurate information, respond quickly, and handle com
 
 - A [supported Node.js version](/docs/installation#nodejs-runtime-support)
 - Access to OpenRouter for Qwen and Llama (set environment variable `OPENROUTER_API_KEY`)
-- Access to OpenAI for GPT-5 (set environment variable `OPENAI_API_KEY`)
+- Access to OpenAI for GPT-5.5 (set environment variable `OPENAI_API_KEY`)
 
 ## Step 1: Initial Setup
 
@@ -34,11 +34,11 @@ cd qwen-benchmark
 
 ## Step 2: Configure the Models
 
-Create a `promptfooconfig.yaml` with the models you want to compare. Here's an example configuration with Qwen, GPT-5, and Llama:
+Create a `promptfooconfig.yaml` with the models you want to compare. Here's an example configuration with Qwen, GPT-5.5, and Llama:
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - 'openai:gpt-5'
+  - 'openai:gpt-5.5'
   - 'openrouter:meta-llama/llama-4-maverick'
   - 'openrouter:qwen/qwen3-32b'
 ```
@@ -52,13 +52,13 @@ export OPENAI_API_KEY=your_openai_api_key
 
 ### Optional: Configure Model Parameters
 
-Customize the behavior of each model by setting parameters such as `max_tokens` or `max_length`:
+Set an output limit with `max_output_tokens` for OpenAI and `max_tokens` for OpenRouter.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
     config:
-      max_tokens: 512
+      max_output_tokens: 512
   - id: openrouter:meta-llama/llama-4-maverick
     config:
       temperature: 0.9
@@ -182,6 +182,6 @@ npx promptfoo@latest eval -o results.csv
 
 ## Conclusion
 
-The comparison will provide you with a side-by-side performance view of Qwen, GPT-5, and Llama based on your customer support chatbot test cases. Use this data to make informed decisions about which LLM best suits your application.
+The comparison will provide you with a side-by-side performance view of Qwen, GPT-5.5, and Llama based on your customer support chatbot test cases. Use this data to make informed decisions about which LLM best suits your application.
 
 While public benchmarks like [Arena](https://lmarena.ai/?leaderboard) tell you how these models perform on generic tasks, they are no substitute for running a benchmark on your own data and use cases. The best choice will depend largely on the specific requirements and constraints of your application.

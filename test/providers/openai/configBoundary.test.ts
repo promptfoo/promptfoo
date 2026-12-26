@@ -413,7 +413,7 @@ it('validates function calls using a fully templated provider-level reference', 
 
 it('renders root Responses reasoning callbacks without request vars', async () => {
   const reasoning = vi.fn(() => ({ effort: 'high' as const }));
-  const provider = new OpenAiResponsesProvider('o3', { config: { apiKey: 'key', reasoning } });
+  const provider = new OpenAiResponsesProvider('gpt-5.5', { config: { apiKey: 'key', reasoning } });
   reply('responses');
   await provider.callApi('fixture');
   expect(reasoning).toHaveBeenCalledExactlyOnceWith({ vars: {} });
@@ -423,7 +423,7 @@ it('renders root Responses reasoning callbacks without request vars', async () =
 it('renders nested Responses callbacks with the current request variables', async () => {
   const effort = vi.fn(({ vars }) => (vars.name ? ('high' as const) : ('low' as const)));
   const summary = vi.fn(({ vars }) => (vars.name ? ('detailed' as const) : ('auto' as const)));
-  const provider = new OpenAiResponsesProvider('o3', {
+  const provider = new OpenAiResponsesProvider('gpt-5.5', {
     config: { apiKey: 'key', reasoning: { effort, summary } },
   });
   reply('responses');
@@ -437,7 +437,7 @@ it('renders nested Responses callbacks with the current request variables', asyn
 });
 
 it.each([
-  ['o3', undefined],
+  ['gpt-5.5', undefined],
   ['gpt-6-sol', 'https://openrouter.ai/api/v1'],
 ] as const)('renders Chat effort on %s without request vars', async (model, apiBaseUrl) => {
   const effort = vi.fn(() => 'high' as const);
@@ -455,7 +455,7 @@ it.each([
 it('executes an in-process callback once for the requested Chat tool', async () => {
   const callback = vi.fn(async (args: string) => 'callback:' + args);
   const tool = { type: 'function', function: { name: 'ping' } } as const;
-  const provider = new OpenAiChatCompletionProvider('o3', {
+  const provider = new OpenAiChatCompletionProvider('gpt-5.5', {
     config: { apiKey: 'key', tools: [tool], functionToolCallbacks: { ping: callback } },
   });
   const call = { type: 'function', function: { name: 'ping', arguments: '{}' } };

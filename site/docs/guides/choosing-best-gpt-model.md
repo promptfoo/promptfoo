@@ -1,13 +1,13 @@
 ---
 sidebar_label: Choosing the Best GPT Model
-description: Compare GPT-5.2 vs GPT-5-mini performance on your custom data with automated benchmarks to evaluate reasoning capabilities, costs, and response latency metrics
+description: Compare GPT-5.2 vs GPT-5.4 mini performance on your custom data with automated benchmarks to evaluate reasoning capabilities, costs, and response latency metrics
 ---
 
 # Choosing the best GPT model: benchmark on your own data
 
-Compare GPT-5.2 and GPT-5-mini on your own test cases to measure reasoning quality, cost, and latency:
+Compare GPT-5.2 and GPT-5.4 mini on your own test cases to measure reasoning quality, cost, and latency:
 
-![gpt-5-mini vs gpt-5.2](/img/docs/gpt-4o-mini-vs-gpt-4o.png)
+![Side-by-side model comparison](/img/docs/gpt-4o-mini-vs-gpt-4o.png)
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ Create a `promptfooconfig.yaml` with both models:
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
   - openai:gpt-5.2
 ```
 
@@ -66,7 +66,7 @@ Execute the comparison with the following command:
 npx promptfoo@latest eval
 ```
 
-This will process the riddles against both GPT-5-mini and GPT-5.2, providing you with side-by-side results in your command line interface:
+This will process the riddles against both GPT-5.4 mini and GPT-5.2, providing you with side-by-side results in your command line interface:
 
 ```sh
 npx promptfoo@latest view
@@ -125,7 +125,7 @@ Finally, we'll use `defaultTest` to clean things up a bit and apply global `late
 
 ```yaml
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
   - openai:gpt-5.2
 
 prompts:
@@ -166,9 +166,9 @@ For more info on setting up the config, see the [configuration guide](/docs/conf
 
 In the end, you will see a result like this:
 
-![gpt-5-mini vs gpt-5.2](/img/docs/gpt-4o-mini-vs-gpt-4o.png)
+![Side-by-side model comparison](/img/docs/gpt-4o-mini-vs-gpt-4o.png)
 
-In this particular eval, the models performed very similarly in terms of answers, but it looks like GPT-5.2 exceeded our maximum latency. Notably, GPT-5.2 was more expensive compared to GPT-5-mini.
+If the models answer the same riddles correctly, compare their costs and check which responses exceeded your latency threshold.
 
 Of course, this is a limited example test set. The tradeoff between cost, latency, and accuracy is going to be tailored for each application. That's why it's important to run your own eval.
 

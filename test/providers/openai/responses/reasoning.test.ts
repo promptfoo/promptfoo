@@ -8,6 +8,8 @@ import { http, reply, responses, sentBody } from './setup';
 
 import type { OpenAiResponsesConfig } from '../../../../src/providers/openai/config';
 
+const gateway = 'https://gateway.example/v1';
+
 async function send(provider: ReturnType<typeof responses>) {
   reply({
     output: [createResponseMessage('Ready')],
@@ -22,7 +24,7 @@ async function send(provider: ReturnType<typeof responses>) {
 
 describe('Responses reasoning options', () => {
   it('omits the default token budget and prefers the completion limit to the legacy limit', async () => {
-    const provider = responses({}, 'o3');
+    const provider = responses({}, 'gpt-5.5');
     expect(await send(provider)).not.toHaveProperty('max_output_tokens');
     vi.stubEnv('OPENAI_MAX_TOKENS', '2048');
     expect((await send(provider)).max_output_tokens).toBe(2048);
@@ -31,20 +33,21 @@ describe('Responses reasoning options', () => {
   });
 
   it('omits incompatible defaults for fine-tuned o-series models', async () => {
-    const provider = responses(
-      { apiBaseUrl: 'https://gateway.example/v1' },
-      'ft:o4-mini-2025-04-16:company::model',
-    );
+    const provider = responses({ apiBaseUrl: gateway }, 'ft:o4-mini-2025-04-16:company::model');
     const body = await send(provider);
     expect(body).not.toHaveProperty('temperature');
     expect(body).not.toHaveProperty('max_output_tokens');
   });
 
-  it.each(['o3', 'o3-pro', 'gpt-5-codex-mini'])(
+  it.each([
+    ['o3', gateway],
+    ['o3-pro', gateway],
+    ['gpt-5-codex-mini', undefined],
+  ] as const)(
     'sends reasoning options and the explicit output budget for %s',
-    async (model) => {
+    async (model, apiBaseUrl) => {
       const provider = responses(
-        { reasoning_effort: 'medium', max_output_tokens: 2000, temperature: 0.8 },
+        { apiBaseUrl, reasoning_effort: 'medium', max_output_tokens: 2000, temperature: 0.8 },
         model,
       );
       const body = await send(provider);
@@ -81,10 +84,7 @@ describe('long-running Responses', () => {
   } as const;
 
   function research(tools: OpenAiResponsesConfig['tools']) {
-    return responses(
-      { apiBaseUrl: 'https://gateway.example/v1', tools },
-      'o3-deep-research',
-    ).callApi('Research');
+    return responses({ apiBaseUrl: gateway, tools }, 'o3-deep-research').callApi('Research');
   }
 
   const sources: OpenAiResponsesConfig['tools'] = [
@@ -123,7 +123,7 @@ describe('long-running Responses', () => {
     const file = join(dir, 'tools.json');
     writeFileSync(file, JSON.stringify([{ type: '{{ source }}' }]));
     const provider = responses(
-      { apiBaseUrl: 'https://gateway.example/v1', tools: `file://${file}` },
+      { apiBaseUrl: gateway, tools: `file://${file}` },
       'o4-mini-deep-research',
     );
     reply({ output: [{ type: 'reasoning', summary: [] }, createResponseMessage('Report')] });

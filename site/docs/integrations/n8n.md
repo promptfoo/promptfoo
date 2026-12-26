@@ -118,7 +118,7 @@ prompts:
   - file://./prompts/n8n-support-router.txt
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:
@@ -150,7 +150,7 @@ prompts:
   - file://./prompts/n8n-calendar-agent.txt
 
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     config:
       tools: file://./tools/calendar-tools.yaml
 

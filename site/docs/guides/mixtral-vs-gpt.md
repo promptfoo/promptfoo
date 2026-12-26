@@ -5,7 +5,7 @@ description: Compare Mixtral vs GPT performance on custom datasets using automat
 
 # Mixtral vs GPT: Run a benchmark with your own data
 
-In this guide, we'll walk through the steps to compare three large language models (LLMs): Mixtral, GPT-5-mini, and GPT-5. We will use `promptfoo`, a command-line interface (CLI) tool, to run evaluations and compare the performance of these models based on a set of prompts and test cases.
+In this guide, we'll walk through the steps to compare three large language models (LLMs): Mixtral, GPT-5.4 mini, and GPT-5.5. We will use `promptfoo`, a command-line interface (CLI) tool, to run evaluations and compare the performance of these models based on a set of prompts and test cases.
 
 ![mixtral and gpt comparison](/img/docs/mixtral-vs-gpt.png)
 
@@ -13,7 +13,7 @@ In this guide, we'll walk through the steps to compare three large language mode
 
 - `promptfoo` CLI installed on your system.
 - Access to Replicate for Mixtral.
-- Access to OpenAI for GPT-5-mini and GPT-5.
+- Access to OpenAI for GPT-5.4 mini and GPT-5.5.
 - API keys for Replicate (`REPLICATE_API_TOKEN`) and OpenAI (`OPENAI_API_KEY`).
 
 ## Step 1: Initial Setup
@@ -27,13 +27,13 @@ cd mixtral-gpt-comparison
 
 ## Step 2: Configure the models
 
-Create a `promptfooconfig.yaml` with the models you want to compare. Here's an example configuration with Mixtral, GPT-5-mini, and GPT-5:
+Create a `promptfooconfig.yaml` with the models you want to compare. Here's an example configuration with Mixtral, GPT-5.4 mini, and GPT-5.5:
 
 ```yaml title="promptfooconfig.yaml"
 providers:
   - replicate:mistralai/mixtral-8x22b-instruct-v0.1
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
 ```
 
 Set your API keys as environment variables:
@@ -58,19 +58,21 @@ Local options such as [ollama](/docs/providers/ollama), [vllm](/docs/providers/v
 
 ### Optional: Configure model parameters
 
-Customize the behavior of each model by setting parameters such as `max_tokens` or `max_length`:
+Set an output limit with `max_output_tokens` for OpenAI and `max_new_tokens` for Replicate. The OpenAI models use `reasoning.effort: none` to reserve the 128-token budget for the answer.
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     // highlight-start
     config:
-      max_tokens: 128
+      reasoning: { effort: none }
+      max_output_tokens: 128
     // highlight-end
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
     // highlight-start
     config:
-      max_tokens: 128
+      reasoning: { effort: none }
+      max_output_tokens: 128
     // highlight-end
   - id: replicate:mistralai/mixtral-8x22b-instruct-v0.1
     // highlight-start
@@ -160,8 +162,8 @@ npx promptfoo@latest eval -o results.csv
 
 ## Conclusion
 
-The comparison will provide you with a side-by-side performance view of Mixtral, GPT-5-mini, and GPT-5 based on your test cases. Use this data to make informed decisions about which LLM best suits your application.
+The comparison will provide you with a side-by-side performance view of Mixtral, GPT-5.4 mini, and GPT-5.5 based on your test cases. Use this data to make informed decisions about which LLM best suits your application.
 
 While public benchmarks like [Arena](https://lmarena.ai/) tell you how these models perform on _generic_ tasks, they are no substitute for running a benchmark on your _own_ data and use cases.
 
-The examples above highlighted a few cases where GPT outperforms Mixtral: notably, GPT-5 was better at following JSON output instructions. But, GPT-5-mini had the highest eval score because of the latency requirements that we added to one of the test cases. Overall, the best choice is going to depend largely on the test cases that you construct and your own application constraints.
+Check which models followed the JSON output instructions and which met the latency requirement. A model that returns valid JSON may still fail a test if it responds too slowly.

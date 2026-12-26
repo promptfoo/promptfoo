@@ -121,7 +121,7 @@ stable across runs:
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 
 tests:
   - description: 'Model-graded quality check'

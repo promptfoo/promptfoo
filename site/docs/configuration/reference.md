@@ -234,7 +234,7 @@ prompts:
   - prompt2.txt
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests: tests.csv
 
@@ -247,7 +247,7 @@ commandLineOptions:
   repeat: 3
   delay: 1000
   verbose: true
-  grader: openai:gpt-5-mini
+  grader: openai:gpt-5.4-mini
   table: true
   cache: false
   tableCellMaxLength: 100
@@ -917,7 +917,7 @@ interface TestSuiteConfig {
   // Optional description of what you're trying to test
   description?: string;
 
-  // One or more LLM APIs to use, for example: openai:gpt-5-mini, openai:gpt-5 localai:chat:vicuna
+  // One or more LLM APIs to use, for example: openai:gpt-5.4-mini, openai:gpt-5.5, localai:chat:vicuna
   providers: ProvidersConfig;
 
   // One or more prompts
