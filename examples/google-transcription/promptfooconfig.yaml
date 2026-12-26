@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check a meeting date with Gemini Transcribe
+
+prompts:
+  - '[{"type":"audio","mime_type":"audio/wav","data":"{{audio}}"}]'
+
+providers:
+  - id: google:gemini-transcribe-1
+    config:
+      store: false
+      passthrough:
+        generation_config:
+          transcription_config:
+            mode:
+              type: verbatim
+              timestamp_granularities: [word]
+
+tests:
+  - vars:
+      audio: file://meeting.wav
+    assert:
+      - type: icontains
+        value: Tuesday
