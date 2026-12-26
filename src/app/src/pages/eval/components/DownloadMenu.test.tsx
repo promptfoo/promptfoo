@@ -57,6 +57,8 @@ function table(...body: EvaluateTable['body']): EvaluateTable {
     body,
   };
 }
+// Unfilled provider slots arrive as null after JSON serialization.
+const skipped = null as unknown as EvaluateTableOutput;
 const example = table(row(1, 'one', passed, passed), row(2, 'two', passed, failed));
 const button = (name: string) => screen.getByRole('button', { name });
 const fetchFile = vi.fn<typeof fetch>();
@@ -113,6 +115,12 @@ it('downloads portable YAML and provides the matching rerun command', async () =
 });
 
 it('exports only test cases with at least one failed output', async () => {
+  useTableStore.setState({
+    table: table(
+      { ...row(1, 'one'), outputs: [skipped, passed] },
+      { ...row(2, 'two'), outputs: [skipped, failed] },
+    ),
+  });
   renderDialog();
   await userEvent.click(button('Download Failed Tests'));
   expect(yaml.load(await readDownload('eval-17-failed-tests.yaml'))).toEqual({
@@ -125,6 +133,7 @@ it.each([
   ['missing table', null],
   ['missing body', { head: example.head, body: null } as unknown as EvaluateTable],
   ['empty table', table()],
+  ['skipped and passing', table({ ...row(1, 'one'), outputs: [skipped, passed] })],
   ['all passing', table(row(1, 'one', passed))],
 ] as const)('disables failed-test download for %s', (_name, table) => {
   useTableStore.setState({ table });
