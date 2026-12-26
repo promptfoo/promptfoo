@@ -20,7 +20,7 @@ import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
-  calculateCost,
+  calculateManualCost,
   clampCachedTokens,
   type ProviderConfig,
   parseChatPrompt,
@@ -746,7 +746,7 @@ export function calculateGoogleCost(
     !Number.isFinite(promptTokens) ||
     !Number.isFinite(completionTokens)
   ) {
-    return calculateCost(modelName, config, promptTokens, completionTokens, GOOGLE_MODELS);
+    return undefined;
   }
 
   const effectiveVertexRegion = vertexRegion ?? config.region;
@@ -771,25 +771,27 @@ export function calculateGoogleCost(
   );
 
   if (!baseModelCost) {
+    if (
+      promptTokens < 0 ||
+      completionTokens < 0 ||
+      [audioPromptTokens, imagePromptTokens, audioCompletionTokens, videoCompletionTokens].some(
+        (count) => count != null && !Number.isFinite(count),
+      )
+    ) {
+      return undefined;
+    }
     // Cached Gemini tokens are already included in the prompt count. Explicit
     // rates apply to cached and fresh tokens of the same modality alike.
     const input = config.inputCost ?? config.cost;
     const output = config.outputCost ?? config.cost;
-    const charges: [number, number | undefined][] = [
+    return calculateManualCost([
       [textInputTokens, input],
       [audioInputTokens, config.audioInputCost ?? config.audioCost ?? input],
       [imageInputTokens, config.imageInputCost ?? input],
       [completionTokens - audioOutputTokens - videoOutputTokens, output],
       [audioOutputTokens, config.audioOutputCost ?? config.audioCost ?? output],
       [videoOutputTokens, config.videoOutputCost ?? output],
-    ];
-    if (
-      charges.every(([, rate]) => rate == null) ||
-      charges.some(([tokens, rate]) => tokens > 0 && rate == null)
-    ) {
-      return undefined;
-    }
-    return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
+    ]);
   }
 
   const vertexRegionalMultiplier =

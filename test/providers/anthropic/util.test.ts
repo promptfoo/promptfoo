@@ -606,3 +606,9 @@ it('prices additive reads and both cache-write durations for an unlisted model',
   expect(calculateAnthropicCost('future-model', { inputCost: 0 }, 0, 0, 100)).toBe(0);
   expect(calculateAnthropicCost('future-model', { cost: 2e-6 }, 0, 1, 100)).toBe(2e-6);
 });
+
+it('leaves invalid manual cache usage or rates unpriced for an unlisted Claude model', () => {
+  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, -1)).toBeUndefined();
+  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, Number.NaN)).toBeUndefined();
+  expect(calculateAnthropicCost('future', { inputCost: Infinity }, 0, 0, 1)).toBeUndefined();
+});

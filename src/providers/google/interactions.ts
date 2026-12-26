@@ -531,43 +531,6 @@ function normalizeInteractionSafetySettings(
   }));
 }
 
-function calculateExplicitInteractionCost(
-  config: CompletionOptions,
-  promptTokens: number,
-  completionTokens: number,
-  audioPromptTokens: number,
-  audioCompletionTokens: number,
-  videoCompletionTokens: number,
-  imagePromptTokens: number,
-): number | undefined {
-  const inputCost = config.inputCost ?? config.cost;
-  const outputCost = config.outputCost ?? config.cost;
-  const audioInput = Math.max(0, Math.min(audioPromptTokens, promptTokens));
-  const imageInput = Math.max(0, Math.min(imagePromptTokens, promptTokens - audioInput));
-  const audioOutput = Math.max(0, Math.min(audioCompletionTokens, completionTokens));
-  const videoOutput = Math.max(0, Math.min(videoCompletionTokens, completionTokens - audioOutput));
-  const charges: [number, number | undefined][] = [
-    [promptTokens - audioInput - imageInput, inputCost],
-    [audioInput, config.audioInputCost ?? config.audioCost ?? inputCost],
-    [imageInput, config.imageInputCost ?? inputCost],
-    [completionTokens - audioOutput - videoOutput, outputCost],
-    [audioOutput, config.audioOutputCost ?? config.audioCost ?? outputCost],
-    [videoOutput, config.videoOutputCost ?? outputCost],
-  ];
-  if (
-    !charges.some(([, rate]) => rate !== undefined) ||
-    charges.some(
-      ([tokens, rate]) =>
-        !Number.isFinite(tokens) ||
-        tokens < 0 ||
-        (tokens > 0 && (rate === undefined || !Number.isFinite(rate))),
-    )
-  ) {
-    return undefined;
-  }
-  return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
-}
-
 function countModalityTokens(
   details: Array<{ modality?: string; tokens?: number }> | undefined,
   modalities: string[],
@@ -1436,7 +1399,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
     }
     const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
     const serviceTier = getGoogleResponseServiceTier(
       options.responseHeaders,
       undefined,
@@ -1513,34 +1475,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
     const cost = skipCost
       ? undefined
-      : hasCatalogModel
-        ? calculateGoogleCost(
-            catalogModelName,
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            config.vertexai,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-            usage?.total_cached_tokens,
-            cachedAudioTokens,
-            cachedImageTokens,
-            serviceTier,
-            options.region,
-            undefined,
-            options.pricingTime,
-          )
-        : calculateExplicitInteractionCost(
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-          );
+      : calculateGoogleCost(
+          catalogModelName,
+          config,
+          promptTokens,
+          outputTokens + thoughtTokens,
+          config.vertexai,
+          audioInputTokens,
+          audioOutputTokens,
+          videoTokens,
+          imageInputTokens,
+          usage?.total_cached_tokens,
+          cachedAudioTokens,
+          cachedImageTokens,
+          serviceTier,
+          options.region,
+          undefined,
+          options.pricingTime,
+        );
 
     if (!videoRequest) {
       if (!text) {

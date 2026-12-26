@@ -658,3 +658,12 @@ it('prices an unlisted model with explicit rates for each reported modality', ()
     calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 20, 0, false, usage),
   ).toBeCloseTo(60e-6, 12);
 });
+
+it('leaves invalid usage or rates unpriced for an unlisted Google model', () => {
+  expect(calculateGoogleCost('future', { cost: 1 }, -1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, 1, -2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, 1, 2, false, Number.NaN)).toBeUndefined();
+  expect(
+    calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2, false, 1),
+  ).toBeUndefined();
+});

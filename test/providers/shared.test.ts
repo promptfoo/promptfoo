@@ -116,6 +116,16 @@ describe('calculateCost', () => {
     ).toBeUndefined();
   });
 
+  it('requires usable rates only for billable tokens on an unlisted model', () => {
+    expect(calculateCost('missing', { outputCost: 0 }, 0, 2, models)).toBe(0);
+    expect(calculateCost('missing', { inputCost: 1 }, 0, 0, models)).toBe(0);
+    expect(calculateCost('missing', {}, 0, 0, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: 1 }, -1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: -1 }, 1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: Number.NaN }, 1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: Infinity }, 1, 2, models)).toBeUndefined();
+  });
+
   it('bills both directions at the selected model rates above and at the prompt threshold', () => {
     expect(calculateCost('model', {}, 10, 2, models)).toBe(14);
     expect(calculateCost('model', {}, 11, 2, models)).toBe(41);
