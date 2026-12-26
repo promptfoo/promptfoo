@@ -207,18 +207,24 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const route = getGoogleProviderRoute(providerPath)!;
 
-      if (splits.length >= 3) {
+      if (splits.length >= 3 || splits[1] === 'chat') {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
         validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'chat') {
           if (!modelName) {
-            throw new Error(`Missing model name. Use ${splits[0]}:chat:<model>.`);
-          }
-          if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
             throw new Error(
-              `Model "${modelName}" requires Interactions. Use ${splits[0]}:${modelName}.`,
+              `Missing model name for ${providerPath}. Use ${splits[0]}:chat:<model>.`,
+            );
+          }
+          const shorthand = `${splits[0]}:${modelName}`;
+          if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
+            throw new Error(`Model "${modelName}" requires Interactions. Use ${shorthand}.`);
+          }
+          if (getGoogleProviderRoute(shorthand)?.api === 'gemini-image') {
+            throw new Error(
+              `Model "${modelName}" does not support ${splits[0]}:chat:. Use ${shorthand}.`,
             );
           }
           const { AIStudioChatProvider } = await import('../google/ai.studio');
