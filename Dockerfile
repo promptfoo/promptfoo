@@ -53,11 +53,11 @@ FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
-# npm omits packages declared as both dev and optional dependencies with --omit=dev.
-# Remove dev declarations and require the AI SDK in Docker only. Keep the lockfile
-# unchanged and copy the original manifest from the builder into the final image.
+# Removing dev declarations keeps optional SDKs under --omit=dev. Require the
+# locked feature peers here because the runtime image ships without npm.
+# The final image receives the unmodified manifest from the builder.
 RUN --mount=type=cache,target=/root/.npm \
-    npm pkg delete devDependencies peerDependenciesMeta.ai && \
+    npm pkg delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.sharp && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
