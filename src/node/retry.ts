@@ -9,7 +9,11 @@ import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
 import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
-import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
+import {
+  ConfigResolutionError,
+  renderConfigEnvTemplates,
+  resolveConfigs,
+} from '../util/config/load';
 import {
   filterProviders,
   getPersistedProviderFilterOptions,
@@ -34,48 +38,47 @@ export interface RetryCommandOptions {
   share?: boolean;
 }
 
-function assertRetryProviderFilterMatched(
-  providerFilter: string | undefined,
-  providerCount: number,
-  configPath?: string,
-): void {
-  if (!providerFilter || providerCount > 0) {
-    return;
-  }
-
-  const configDescription = configPath ? `retry config "${configPath}"` : 'saved evaluation config';
-  throw new ConfigResolutionError(
-    `Stored provider filter "${providerFilter}" matched no providers in the ${configDescription}. Existing ERROR results were preserved.`,
-  );
-}
-
-async function resolveRetryConfigs(
+/** Restore the original selection before either retry or resume maps saved indices to work. */
+export async function resolveReplayConfigs(
   originalEval: Eval,
-  cmdObj: RetryCommandOptions,
+  action: 'resuming' | 'retrying errors for' | 'retry',
+  configPath?: string,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const providerFilterOptions = getPersistedProviderFilterOptions(
-    originalEval.runtimeOptions?.providerFilter,
-  );
+  const {
+    providerFilter: storedFilter,
+    filterFirstN,
+    filterPattern,
+  } = originalEval.runtimeOptions ?? {};
+  const providerFilterOptions = getPersistedProviderFilterOptions(storedFilter);
   const providerFilter = providerFilterOptions.filterProviders;
+  const configDescription = configPath ? `retry config "${configPath}"` : 'saved evaluation config';
 
-  // Validate the stored pattern up front so a regex failure is attributed to the filter,
-  // while unrelated resolution errors (missing prompt files, provider load failures)
-  // propagate unchanged with their original class and stack.
-  const regexError = providerFilter ? getProviderFilterRegexError(providerFilter) : undefined;
-  if (providerFilter && regexError) {
-    const configDescription = cmdObj.config
-      ? `retry config "${cmdObj.config}"`
-      : 'saved evaluation config';
+  // Attribute regex failures to the filter while letting unrelated resolution errors propagate.
+  const regexError = providerFilter && getProviderFilterRegexError(providerFilter);
+  if (regexError) {
     throw new ConfigResolutionError(
-      `Could not resolve the ${configDescription} using stored provider filter "${providerFilter}": ${regexError}. Existing ERROR results were preserved.`,
+      action === 'retry'
+        ? `Could not resolve the ${configDescription} using stored provider filter "${providerFilter}": ${regexError}. Existing ERROR results were preserved.`
+        : `Could not apply stored provider filter "${providerFilter}" while ${action} evaluation ${originalEval.id}: ${regexError}. The evaluation was not changed.`,
     );
   }
 
-  const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
-  const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
-  const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
-    : await resolveConfigs(providerFilterOptions, originalEval.config);
+  let replayConfig = originalEval.config;
+  if (action !== 'retry' && replayConfig.tracing?.provider) {
+    const rendered = renderConfigEnvTemplates(replayConfig);
+    replayConfig = {
+      ...replayConfig,
+      ...(rendered.env && { env: rendered.env }),
+      tracing: rendered.tracing,
+    };
+  }
+
+  const configs = configPath
+    ? await resolveConfigs(
+        { config: [configPath], ...providerFilterOptions, filterFirstN, filterPattern },
+        {},
+      )
+    : await resolveConfigs(providerFilterOptions, replayConfig);
   await restoreTestSelection(configs.testSuite, originalEval.runtimeOptions);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
@@ -84,11 +87,12 @@ async function resolveRetryConfigs(
   // raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
 
-  assertRetryProviderFilterMatched(
-    providerFilter,
-    configs.testSuite.providers.length,
-    cmdObj.config,
-  );
+  // doEval checks for an empty selection after provider cleanup and uses its CLI/API error path.
+  if (action === 'retry' && providerFilter && configs.testSuite.providers.length === 0) {
+    throw new ConfigResolutionError(
+      `Stored provider filter "${providerFilter}" matched no providers in the ${configDescription}. Existing ERROR results were preserved.`,
+    );
+  }
   return configs;
 }
 
@@ -301,7 +305,7 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
   logger.info(
     `Retrying ${errorResultIds.length} error${errorResultIds.length === 1 ? '' : 's'} in evaluation ${chalk.cyan(evalId)}`,
   );
-  const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
+  const resolvedConfig = await resolveReplayConfigs(originalEval, 'retry', cmdObj.config);
   return cliState.withConfig(
     resolvedConfig.config,
     () =>
@@ -316,7 +320,7 @@ async function retryWithConfig(
   originalEval: Eval,
   errorResultIds: string[],
   cmdObj: RetryCommandOptions,
-  { testSuite, commandLineOptions, config }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
+  { testSuite, commandLineOptions, config }: Awaited<ReturnType<typeof resolveReplayConfigs>>,
 ) {
   const evalId = originalEval.id;
 
