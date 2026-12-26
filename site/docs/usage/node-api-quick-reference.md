@@ -63,9 +63,11 @@ await evaluate({
 
 **Key Options:**
 
-- `cache: boolean` - Enable/disable caching
+- `cache: false` - Bypass caching for this eval
 - `maxConcurrency: number` - Parallel execution limit
 - `progressCallback` - Track completed evaluations
+
+Set `outputPath` and `writeLatestResults` on `testSuite`, the first argument.
 
 ---
 
@@ -157,11 +159,9 @@ await evaluate({
 ### Task: Disable Cache
 
 ```typescript
-import { cache } from 'promptfoo';
+import { evaluate } from 'promptfoo';
 
-cache.disableCache();
-const evalRecord = await evaluate(testSuite);
-cache.enableCache();
+const evalRecord = await evaluate({ prompts: ['Hello'], providers: ['echo'] }, { cache: false });
 ```
 
 ---
@@ -305,7 +305,7 @@ Compare the scores of two models using [separate cache namespaces](./node-api-ex
 
 ### Pattern: Tracking Progress {#pattern-streaming-results}
 
-Set `progressCallback` to receive the completed and total counts. See the [progress example](./node-api-examples.md#example-12-streaming-results-processing).
+Use `progressCallback` for counts during the run. Call `toEvaluateSummary()` on the returned record for individual results. See the [progress example](./node-api-examples.md#example-12-streaming-results-processing).
 
 ### Pattern: Batch Testing Providers
 
@@ -427,7 +427,7 @@ import type {
 2. **Increase concurrency** - `maxConcurrency: 20` for parallel tests
 3. **Batch operations** - Test multiple items in one eval
 4. **Namespace cache** - Isolate v1 vs v2 results
-5. **Track progress** - Use `progressCallback`
+5. **Track progress** - Use `progressCallback`; read final results after the evaluation finishes
 
 ---
 
