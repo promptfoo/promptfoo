@@ -228,6 +228,22 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
+// Matches the whole name, so `pre_conversation_context` does not count.
+const CONVERSATION_IDENTIFIER = /(?<![\p{ID_Continue}$])_conversation(?![\p{ID_Continue}$])/u;
+
+/**
+ * Whether the source of a prompt function contains `_conversation`. Source code cannot be parsed
+ * as a template. Prompts loaded from files keep it in `raw`. Inline prompt objects may have it
+ * only in `function`.
+ */
+export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
+  return (
+    Boolean(prompt.function) &&
+    (CONVERSATION_IDENTIFIER.test(prompt.raw) ||
+      CONVERSATION_IDENTIFIER.test(String(prompt.function)))
+  );
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -264,6 +280,11 @@ export async function renderPrompt(
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
 
   let basePrompt = prompt.raw;
+  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  const receivesConversation =
+    prompt.function &&
+    (Array.isArray(vars._conversation) ||
+      (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -444,6 +465,10 @@ export async function renderPrompt(
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  // The result can contain earlier model output, which must never run as a template.
+  if (receivesConversation) {
+    return basePrompt;
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);

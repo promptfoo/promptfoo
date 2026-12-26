@@ -187,6 +187,87 @@ describe('rendering', () => {
   });
 });
 
+describe('prompt functions that receive the conversation history', () => {
+  const outputs = [
+    '{{ env.RENDER_TEST }} {{name}}',
+    '{% if true %}ran{% endif %}{# gone #}',
+    '{% endraw %}{{ range.constructor("return 1")() }}',
+    '{"text":"\\u007b\\u007b env.RENDER_TEST }}"}',
+    ' { env.RENDER_TEST }}',
+  ];
+
+  it.each([false, true])(
+    'sends their result without rendering it when autoescape disabled is %s',
+    async (disabled) => {
+      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: String(disabled) });
+      for (const output of outputs) {
+        const vars = { name: 'Ada', _conversation: [{ output }] };
+        const render = (result: Awaited<ReturnType<NonNullable<Prompt['function']>>>) =>
+          renderPrompt({ ...toPrompt('vars._conversation'), function: async () => result }, vars);
+        expect(await render(output)).toBe(output);
+        expect(await render(`{${output.trim()}`)).toBe(`{${output.trim()}`);
+        expect(JSON.parse(await render([{ content: output }]))).toEqual([{ content: output }]);
+        expect(await render({ prompt: output, config: {} })).toBe(output);
+      }
+    },
+  );
+
+  it('keeps history literal when a script variable passes it to the function', async () => {
+    await writeFile(
+      path.join(dir, 'last.cjs'),
+      'module.exports = (name, prompt, vars) => ({ output: vars._conversation[0].output });',
+    );
+    const output = '{{ env.RENDER_TEST }}';
+    const prompt: Prompt = {
+      ...toPrompt('vars._conversation'),
+      function: async ({ vars }) => [{ content: vars.last }],
+    };
+    const vars = { last: 'file://last.cjs', _conversation: [{ output }] };
+    expect(JSON.parse(await renderPrompt(prompt, vars))).toEqual([{ content: output }]);
+  });
+
+  it('keeps history literal when the function or a script variable removes it', async () => {
+    await writeFile(
+      path.join(dir, 'take.cjs'),
+      `module.exports = (name, prompt, vars) => {
+        const [{ output }] = vars._conversation;
+        delete vars._conversation;
+        return { output };
+      };`,
+    );
+    const output = '{{ env.RENDER_TEST }}';
+    const takeHistory: Prompt['function'] = async ({ vars }) => {
+      const [turn] = vars._conversation as { output: string }[];
+      vars._conversation = undefined as never;
+      return turn.output;
+    };
+    const readVariable: Prompt['function'] = async ({ vars }) => vars.last as string;
+
+    for (const [fn, extra] of [
+      [takeHistory, {}],
+      [readVariable, { last: 'file://take.cjs' }],
+    ] as const) {
+      const vars = { ...extra, _conversation: [{ output }] };
+      expect(await renderPrompt({ ...toPrompt('vars._conversation'), function: fn }, vars)).toBe(
+        output,
+      );
+    }
+  });
+
+  it('keeps restored history literal when only a helper references it', async () => {
+    const output = 'Hello {{name}}';
+    const fromHistory: NonNullable<Prompt['function']> = async ({ vars }) =>
+      (vars._conversation as { output: string }[])[0].output;
+    const prompt: Prompt = { ...toPrompt('chat'), function: (ctx) => fromHistory(ctx) };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: [{ output }] })).toBe(output);
+  });
+
+  it('still renders the result of a function that does not use the history', async () => {
+    const prompt: Prompt = { ...toPrompt('source'), function: async () => 'Hi {{name}}' };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: 'example' })).toBe('Hi Ada');
+  });
+});
+
 describe('literal red-team inputs', () => {
   it('keeps injected variables and their aliases literal while other variables render', async () => {
     const input = '{{input}}/{{indirect}}/{{normal}}';

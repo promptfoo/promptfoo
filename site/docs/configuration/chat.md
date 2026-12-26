@@ -226,7 +226,17 @@ The prompt inserts the previous conversation into the test case, creating a full
 Try it yourself by using the [full example config](https://github.com/promptfoo/promptfoo/tree/main/examples/config-multi-turn).
 
 :::info
-When a prompt references `_conversation` as a Nunjucks variable, the eval will run single-threaded (concurrency of 1).
+When a prompt references `_conversation` as a Nunjucks variable, or the source of a [prompt function](/docs/configuration/prompts#dynamic-prompts-functions) contains that name, the eval will run single-threaded (concurrency of 1).
+
+Prompt functions are matched by source text:
+
+- **JavaScript:** the exported function itself must contain `_conversation`, not only a helper that it calls.
+- **Python:** the whole file is checked, so every prompt function in a file that contains `_conversation` is included.
+- **`exec:`:** the prompt must point to the script itself, not to an interpreter such as `python3 prompt.py`.
+
+The result of a prompt function that receives `_conversation` is sent as is, because it can contain model output. Template tags are not rendered in the result, or in variables that the function copies into it, such as `Hi {{name}}`.
+
+If the function also returns a `config`, do not copy `_conversation` into it. Some providers render templates in config values such as `tools`.
 :::
 
 ## Separating Chat Conversations

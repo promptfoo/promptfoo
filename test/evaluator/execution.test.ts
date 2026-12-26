@@ -117,11 +117,29 @@ describe('evaluator execution control', () => {
       raw: '{{ {"history": _conversation}["history"][0].output }} {{ question }}',
       peak: 1,
     },
+    {
+      name: 'similar name in a prompt function',
+      raw: '({ vars }) => vars.pre_conversation_context',
+      callable: async () => 'ok',
+      peak: 2,
+    },
+    {
+      name: 'similar non-ASCII name in a prompt function',
+      raw: '({ vars }) => vars.café_conversation',
+      callable: async () => 'ok',
+      peak: 2,
+    },
+    {
+      name: 'a conversation template that no test selects',
+      raw: '{{ question }}',
+      unselected: '{{ _conversation | length }}',
+      peak: 1,
+    },
     { name: 'persistent browser session', raw: '{{ question }}', persistSession: true, peak: 1 },
     { name: 'independent browser sessions', raw: '{{ question }}', persistSession: false, peak: 2 },
   ])(
     'limits concurrent target calls to $peak for $name',
-    async ({ raw, persistSession, malformed, peak }) => {
+    async ({ raw, callable, persistSession, malformed, unselected, peak }) => {
       useEvaluationTimers();
       const release = createDeferred<void>();
       const provider = {
@@ -134,8 +152,15 @@ describe('evaluator execution control', () => {
       };
       const suite = {
         providers: [provider],
-        prompts: malformed ? [toPrompt(malformed), toPrompt(raw)] : [toPrompt(raw)],
-        tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+        prompts: [
+          ...(malformed ? [toPrompt(malformed)] : []),
+          ...(unselected ? [toPrompt(unselected)] : []),
+          { ...toPrompt(raw), function: callable },
+        ],
+        tests: ['first', 'second'].map((question) => ({
+          vars: { question },
+          ...(unselected && { prompts: [raw] }),
+        })),
       };
       const pending = evaluate(suite, new Eval({}), { maxConcurrency: 2 });
       await vi.advanceTimersByTimeAsync(0);
