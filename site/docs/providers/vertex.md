@@ -259,23 +259,23 @@ To send an image, use a chat message with an `image_url` content part. See the [
 
 ### Meta Muse and xAI Grok
 
-Enable the models in Model Garden and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Set `apiBaseUrl` for each model because `vertex:responses` defaults to Google's OpenAI publisher endpoint. Replace `PROJECT_ID` in both URLs with your Google Cloud project ID.
+Enable the models in Model Garden and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Set `apiBaseUrl` for each model because `vertex:responses` defaults to Google's OpenAI publisher endpoint. Set `GOOGLE_CLOUD_PROJECT` to your project ID.
 
 ```yaml
 providers:
   - id: vertex:responses:muse-wonder-1.0
     config:
-      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/publishers/meta/v1
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/publishers/meta/v1
       omitDefaults: true
       store: false
   - id: vertex:responses:xai/grok-4.7
     config:
-      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/endpoints/openapi
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/endpoints/openapi
       omitDefaults: true
       store: false
 ```
 
-[Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) requires a bare model ID, stateless requests, and automatic tool choice when using tools. You can also use `muse-spark-1.3`, `muse-ember-1.1`, or `muse-ember-1.0`. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) requires the `xai/` prefix, including for `xai/grok-4.6`.
+Use a bare model ID for [Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) and the `xai/` prefix for [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses). The example omits Promptfoo's OpenAI defaults and disables response storage. Muse supports only stateless requests and automatic tool choice.
 
 ### Other hosted open models
 
