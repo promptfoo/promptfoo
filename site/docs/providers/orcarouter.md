@@ -16,21 +16,7 @@ OrcaRouter follows the OpenAI API format — see the [OpenAI provider documentat
 1. Get your API key from [OrcaRouter](https://www.orcarouter.ai/).
 2. Set the `ORCAROUTER_API_KEY` environment variable, or specify `apiKey` in your config.
 
-## Popular models
-
-OrcaRouter's full live catalog is at [orcarouter.ai/models](https://www.orcarouter.ai/models). A few common IDs:
-
-| Model ID                            | Notes                                                                      |
-| ----------------------------------- | -------------------------------------------------------------------------- |
-| `orcarouter/auto`                   | Adaptive router — picks an upstream per request based on workspace policy. |
-| `openai/gpt-6.1-terra`              | OpenAI general-purpose chat.                                               |
-| `openai/gpt-6-luna`                 | Cheaper / faster OpenAI option.                                            |
-| `anthropic/claude-opus-5`           | Anthropic reasoning model.                                                 |
-| `anthropic/claude-haiku-4.5`        | Anthropic small / fast option.                                             |
-| `google/gemini-3.8-flash`           | Google general-purpose.                                                    |
-| `google/gemini-3.1-pro-preview`     | Google reasoning preview.                                                  |
-| `deepseek/deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash snapshot.                                              |
-| `grok/grok-4.7`                     | xAI reasoning model.                                                       |
+Choose a model ID from the [live catalog](https://www.orcarouter.ai/models) or use `orcarouter/auto` for adaptive routing.
 
 ## Basic Configuration
 

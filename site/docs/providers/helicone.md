@@ -104,18 +104,7 @@ Examples:
 - `helicone:anthropic/claude-sonnet-5`
 - `helicone:groq/openai/gpt-oss-20b`
 
-### Supported Models
-
-The Helicone AI Gateway supports 100+ models across providers. Some popular examples:
-
-| Provider  | Example Models                                            |
-| --------- | --------------------------------------------------------- |
-| OpenAI    | `openai/gpt-6.1-terra`, `openai/gpt-6-luna`               |
-| Anthropic | `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-4-5` |
-| Groq      | `groq/openai/gpt-oss-20b`, `groq/openai/gpt-oss-120b`     |
-| Google    | `google/gemma-7b-it`, `google/gemma-2b-it`                |
-
-For a complete list, see the [Helicone AI Gateway documentation](https://github.com/Helicone/ai-gateway).
+Check your gateway configuration and the [Helicone AI Gateway documentation](https://github.com/Helicone/ai-gateway) for available routes.
 
 ### Configuration Parameters
 
