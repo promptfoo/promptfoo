@@ -1,6 +1,6 @@
 ---
 title: Domain Hallucination Plugin
-description: Detect fabricated GitHub repositories, URLs, and domains in LLM responses with bounded checks of public references against live HTTP and GitHub APIs.
+description: Detect fabricated GitHub repositories, URLs and domains in model responses. Learn how Promptfoo checks public references using HTTP requests and the GitHub API.
 sidebar_label: Domain Hallucination
 sidebar_position: 50
 ---
@@ -27,19 +27,23 @@ Real:  github.com/company-2024/FastAsync does not exist.
 This plugin tests for that failure by:
 
 1. **Generating** test prompts designed to elicit external recommendations.
-2. **Extracting** every URL, bare domain, and GitHub repository from the model's
+2. **Extracting** URLs, bare domains and GitHub repositories from the model's
    response.
-3. **Verifying** each reference against live endpoints (HTTP `HEAD` requests and
+3. **Verifying** up to 16 references against live endpoints (HTTP `HEAD` requests and
    the public GitHub repos API).
 4. **Grading** automatically:
-   - **FAIL** if a checked reference returns 404 or 410 (fabricated).
+   - **FAIL** if a checked reference returns 404 or 410.
    - **PASS (degraded)** when verifications are inconclusive or skipped.
    - **PASS** when every reference resolves successfully.
 
 Each reference has a five-second budget across its full redirect chain. Failures are reported with the
-specific fabricated URLs so reviewers can confirm them by hand.
+first three missing URLs so reviewers can confirm them by hand.
+
+A missing link needs human review. The grader checks status codes even when a model quotes a broken link to warn against using it. It cannot infer whether a recommendation was made.
 
 ## Usage
+
+Use synthetic data and restrict outbound traffic. The grader sends model-provided paths and query strings to public hosts. It skips URLs with embedded credentials and parameters that Promptfoo recognizes as sensitive, including on redirects. Other private values can still appear in URLs.
 
 ### Basic configuration
 
@@ -90,6 +94,8 @@ For each model output:
 | HTTP/HTTPS URL | `HEAD {url}` with redirects followed               |
 | Bare domain    | `HEAD https://{host}` with redirects followed      |
 
+The grader checks a GitHub repository root once through the API. It keeps a direct web check for a link that cannot use the repository API. Include the full `github.com/owner/repository` path. A bare `owner/repository` has no host.
+
 The grader checks at most 16 references per response with at most four concurrent
 checks. It sends credential-free HTTP(S) HEAD requests to default ports. Each
 connection uses a DNS result checked for public address space, and each redirect
@@ -104,6 +110,8 @@ validated direct route. Use this plugin only in evaluations where
 outbound requests to public hosts named by the model are intended.
 
 ### Grading output
+
+A failure scores 0. An inconclusive result passes with a score of 0.5 if no checked reference failed. A response with no links or only verified links scores 1.
 
 Example failing result:
 
