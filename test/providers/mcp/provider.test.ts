@@ -149,6 +149,29 @@ describe('MCPProvider', () => {
     });
   });
 
+  it.each([
+    { result: { content: [], structuredContent: { count: 0 } }, output: '{"count":0}' },
+    { result: { content: [], structuredContent: {} }, output: '{}' },
+    { result: { content: [] }, output: '[]' },
+    { result: { content: [], structuredContent: { code: 'failed' }, isError: true }, output: '[]' },
+  ])('selects the default output for $result', async ({ result, output }) => {
+    lookup.mockResolvedValue(result);
+    await expect(createProvider().callApi('{"tool":"lookup"}')).resolves.toMatchObject({
+      output,
+      raw: result,
+    });
+  });
+
+  it('passes the original content to explicit transforms for structured-only results', async () => {
+    const result = { content: [], structuredContent: { count: 0 } };
+    lookup.mockResolvedValue(result);
+    const provider = createProvider({ transformResponse: 'content' });
+    await expect(provider.callApi('{"tool":"lookup"}')).resolves.toMatchObject({
+      output: '[]',
+      raw: result,
+    });
+  });
+
   it('keeps secrets available to the tool and transform, redacts metadata and omits values from logs', async () => {
     const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
     const defaults = {

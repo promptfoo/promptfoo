@@ -18,7 +18,23 @@ export function createTransformResponse(
   context: MCPTransformResponseContext,
 ) => Promise<ProviderResponse> {
   if (!parser) {
-    return async (_result, content) => ({ output: content });
+    return async (result, content) => {
+      if (
+        result !== null &&
+        typeof result === 'object' &&
+        'content' in result &&
+        Array.isArray(result.content) &&
+        result.content.length === 0 &&
+        (!('isError' in result) || result.isError === false) &&
+        'structuredContent' in result &&
+        result.structuredContent !== null &&
+        typeof result.structuredContent === 'object' &&
+        !Array.isArray(result.structuredContent)
+      ) {
+        return { output: JSON.stringify(result.structuredContent) };
+      }
+      return { output: content };
+    };
   }
 
   if (typeof parser === 'function') {
