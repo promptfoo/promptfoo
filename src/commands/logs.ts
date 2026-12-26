@@ -300,6 +300,17 @@ function validateLogType(type: string): type is LogType {
   return false;
 }
 
+function parseLineCount(value: string | undefined, flag: string) {
+  if (value === undefined) {
+    return undefined;
+  }
+  const count = Number(value);
+  if (!Number.isSafeInteger(count) || count <= 0) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return count;
+}
+
 export function logsCommand(program: Command) {
   const logsCmd = program
     .command('logs [file]')
@@ -340,15 +351,8 @@ export function logsCommand(program: Command) {
             return;
           }
 
-          const lines = cmdObj.lines ? parseInt(cmdObj.lines, 10) : undefined;
-          const head = cmdObj.head ? parseInt(cmdObj.head, 10) : undefined;
-          for (const [name, count] of Object.entries({ lines, head })) {
-            if (count !== undefined && !(count > 0)) {
-              logger.error(`--${name} must be a positive number`);
-              process.exitCode = 1;
-              return;
-            }
-          }
+          const lines = parseLineCount(cmdObj.lines, '--lines');
+          const head = parseLineCount(cmdObj.head, '--head');
 
           // Validate grep pattern
           let grepPattern: RegExp | undefined;

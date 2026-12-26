@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 
 import chalk from 'chalk';
-import { InvalidArgumentError } from 'commander';
+import { InvalidArgumentError, Option } from 'commander';
 import * as yaml from 'js-yaml';
 import { synthesize as synthesizeAssertions } from '../assertions/synthesis';
 import { disableCache } from '../cache';
@@ -20,14 +20,14 @@ import type { TestSuite, UnifiedConfig } from '../types/index';
 type GenerateOptions = {
   cache: boolean;
   config?: string;
-  envFile?: string | string[];
+  envPath?: string | string[];
   instructions?: string;
   output?: string;
   provider?: string;
   write: boolean;
 } & (
-  | { command: 'dataset'; numPersonas: string; numTestCasesPerPersona: string }
-  | { command: 'assertions'; numAssertions?: string; type: 'pi' | 'g-eval' | 'llm-rubric' }
+  | { command: 'dataset'; numPersonas: number; numTestCasesPerPersona: number }
+  | { command: 'assertions'; numAssertions: number; type: 'pi' | 'g-eval' | 'llm-rubric' }
 );
 
 async function synthesize(testSuite: TestSuite, options: GenerateOptions) {
@@ -40,18 +40,44 @@ async function synthesize(testSuite: TestSuite, options: GenerateOptions) {
   if (options.command === 'dataset') {
     const results = await synthesizeDataset({
       ...input,
-      numPersonas: Number.parseInt(options.numPersonas, 10),
-      numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
+      numPersonas: options.numPersonas,
+      numTestCasesPerPersona: options.numTestCasesPerPersona,
     });
     return { results, addition: { tests: results.map((vars) => ({ vars })) } };
   }
 
   const results = await synthesizeAssertions({
     ...input,
-    numQuestions: Number.parseInt(options.numAssertions || '5', 10),
+    numQuestions: options.numAssertions,
     type: options.type,
   });
   return { results, addition: { assert: results } };
+}
+
+async function prepareOutput(options: GenerateOptions, configPath: string) {
+  const csv = options.command === 'dataset' && options.output?.endsWith('.csv');
+  if (options.output) {
+    if (!csv && !/\.ya?ml$/.test(options.output)) {
+      throw new Error(`Unsupported output file type: ${options.output}`);
+    }
+    const destination = await fs.stat(options.output).catch(() => undefined);
+    if (destination) {
+      const source = await fs.stat(configPath);
+      if (destination.dev === source.dev && destination.ino === source.ino) {
+        throw new Error('Use --write to append to the config, or choose a separate --output file.');
+      }
+    }
+  }
+  if (options.write && !/\.(ya?ml|json)$/.test(configPath)) {
+    throw new Error('--write requires a YAML or JSON config. Use --output instead.');
+  }
+  const source = options.write ? await fs.readFile(configPath, 'utf8') : undefined;
+  const config = source === undefined ? undefined : (loadYaml(source) as Partial<UnifiedConfig>);
+  if (options.command === 'assertions' && typeof config?.defaultTest === 'string') {
+    throw new Error('Use --output to preserve the external defaultTest.');
+  }
+
+  return { config, csv, source };
 }
 
 async function generate(
@@ -59,7 +85,7 @@ async function generate(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
 ) {
-  setupEnv(options.envFile);
+  setupEnv(options.envPath);
   if (!options.cache) {
     logger.info('Cache is disabled.');
     disableCache();
@@ -73,6 +99,7 @@ async function generate(
       )}" to create one.`,
     );
   }
+  const { config, csv, source } = await prepareOutput(options, configPath);
   const { testSuite } = await resolveConfigs(
     { config: [configPath] },
     defaultConfig,
@@ -92,13 +119,7 @@ async function generate(
   const written = `Wrote new ${label} (${results.length})`;
   const yamlString = yaml.dump(addition);
   if (options.output) {
-    if (addition.tests && options.output.endsWith('.csv')) {
-      await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
-    } else if (options.output.endsWith('.yaml')) {
-      await fs.writeFile(options.output, yamlString);
-    } else {
-      throw new Error(`Unsupported output file type: ${options.output}`);
-    }
+    await fs.writeFile(options.output, csv ? serializeObjectArrayAsCSV(results) : yamlString);
     printBorder();
     logger.info(`${written} to ${options.output}`);
     printBorder();
@@ -110,8 +131,10 @@ async function generate(
   }
 
   printBorder();
-  if (options.write) {
-    const config = loadYaml(await fs.readFile(configPath, 'utf8')) as Partial<UnifiedConfig>;
+  if (config) {
+    if ((await fs.readFile(configPath, 'utf8')) !== source) {
+      throw new Error('Config changed during generation. The new results were not appended.');
+    }
     if (addition.tests) {
       const existing = config.tests || [];
       config.tests = [...(Array.isArray(existing) ? existing : [existing]), ...addition.tests];
@@ -122,7 +145,10 @@ async function generate(
         assert: [...(existing?.assert || []), ...addition.assert],
       };
     }
-    await fs.writeFile(configPath, yaml.dump(config));
+    await fs.writeFile(
+      configPath,
+      configPath.endsWith('.json') ? JSON.stringify(config, null, 2) + '\n' : yaml.dump(config),
+    );
     logger.info(`${written} to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated ${label}`));
@@ -143,12 +169,12 @@ async function generate(
   });
 }
 
-function validateAssertionType(value: string, _previous: string) {
-  const allowedStrings = ['pi', 'g-eval', 'llm-rubric'];
-  if (!allowedStrings.includes(value)) {
-    throw new InvalidArgumentError(`Option --type must be one of: ${allowedStrings.join(', ')}.`);
+function positiveCount(value: string) {
+  const count = Number(value);
+  if (!Number.isSafeInteger(count) || count <= 0) {
+    throw new InvalidArgumentError('Expected a positive integer.');
   }
-  return value;
+  return count;
 }
 
 export function registerGenerateCommands(
@@ -156,52 +182,39 @@ export function registerGenerateCommands(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
 ) {
-  program
-    .command('dataset')
-    .description('Generate test cases')
-    .option(
-      '-i, --instructions [instructions]',
-      'Additional instructions to follow while generating test cases',
-    )
-    .option('-c, --config [path]', 'Path to configuration file. Defaults to promptfooconfig.yaml')
-    .option('-o, --output [path]', 'Path to output file. Supports CSV and YAML output.')
-    .option('-w, --write', 'Write results to promptfoo configuration file')
-    .option(
-      '--provider <provider>',
-      `Provider to use for generating adversarial tests. Defaults to the default grading provider.`,
-    )
-    .option('--numPersonas <number>', 'Number of personas to generate', '5')
-    .option('--numTestCasesPerPersona <number>', 'Number of test cases per persona', '3')
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
-    .option('--env-file, --env-path <path>', 'Path to .env file')
-    .action((opts) => generate({ ...opts, command: 'dataset' }, defaultConfig, defaultConfigPath));
+  function register(command: GenerateOptions['command']) {
+    return program
+      .command(command)
+      .option('-c, --config <path>', 'Path to configuration file. Defaults to promptfooconfig.yaml')
+      .option('-i, --instructions <text>', 'Additional instructions for generation')
+      .option('-w, --write', 'Append results to the promptfoo configuration file')
+      .option(
+        '--provider <provider>',
+        'Provider to use for generation. Defaults to the default grading provider.',
+      )
+      .option('--no-cache', 'Do not read or write results to disk cache')
+      .option('--env-file, --env-path <path>', 'Path to .env file')
+      .action((opts) => generate({ ...opts, command }, defaultConfig, defaultConfigPath));
+  }
 
-  program
-    .command('assertions')
-    .description('Generate additional subjective/objective assertions')
+  register('dataset')
+    .description('Generate test cases')
+    .option('-o, --output <path>', 'Path to output file. Supports CSV and YAML output.')
+    .option('--numPersonas <number>', 'Number of personas to generate', positiveCount, 5)
     .option(
-      '-t, --type [type]',
-      'The type of natural language assertion to generate (pi, g-eval, or llm-rubric)',
-      validateAssertionType,
-      'pi',
-    )
-    .option(
-      '-c, --config [path]',
-      'Path to configuration file. Defaults to promptfooconfig.yaml. Requires at least 1 prompt to be defined.',
-    )
-    .option('-o, --output [path]', 'Path to output file. Supports YAML output')
-    .option('-w, --write', 'Write results to promptfoo configuration file')
-    .option('--numAssertions <amount>', 'Number of assertions to generate')
-    .option(
-      '--provider <provider>',
-      `Provider to use for generating assertions. Defaults to the default grading provider.`,
-    )
-    .option(
-      '-i, --instructions [instructions]',
-      'Additional instructions to follow while generating assertions',
-    )
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
-    .action((opts) =>
-      generate({ ...opts, command: 'assertions' }, defaultConfig, defaultConfigPath),
+      '--numTestCasesPerPersona <number>',
+      'Number of test cases per persona',
+      positiveCount,
+      3,
     );
+
+  register('assertions')
+    .description('Generate additional subjective/objective assertions')
+    .addOption(
+      new Option('-t, --type <type>', 'Natural language assertion type')
+        .choices(['pi', 'g-eval', 'llm-rubric'])
+        .default('pi'),
+    )
+    .option('-o, --output <path>', 'Path to output file. Supports YAML output.')
+    .option('--numAssertions <number>', 'Number of assertions to generate', positiveCount, 5);
 }

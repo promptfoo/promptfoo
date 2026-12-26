@@ -180,6 +180,7 @@ it.each([
   [['--type', 'invalid'], 'Invalid log type'],
   [['list', '--type', 'invalid'], 'Invalid log type'],
   [['--lines', '0'], '--lines'],
+  [['--head', '2.5'], '--head'],
   [['--head', 'invalid'], '--head'],
   [['--grep', '['], 'Invalid grep'],
 ] as const)('rejects invalid log options %j before displaying the file', async (args, reason) => {
