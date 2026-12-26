@@ -75,6 +75,7 @@ const validSignatures = [
   { pfxPath: 'keys.pfx' },
   { pfxContent: 'base64' },
   { certPath: 'cert.pem', keyPath: 'key.pem' },
+  { certContent: 'base64', keyContent: 'base64' },
   { certificateContent: 'base64', certificateFilename: 'upload.P12' },
 ];
 const invalidSignatures = [

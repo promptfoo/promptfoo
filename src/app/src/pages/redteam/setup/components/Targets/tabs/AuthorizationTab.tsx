@@ -13,7 +13,7 @@ import {
 } from '@app/components/ui/select';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
-import { getHttpSignatureType } from '@promptfoo/providers/httpSignatureType';
+import { getHttpSignatureType } from '@promptfoo/contracts';
 import { Check, File, Key, Upload, X } from 'lucide-react';
 import { convertStringKeyToPem, validatePrivateKey } from '../../../utils/crypto';
 import { CertificateUpload } from './CertificateUpload';

@@ -16,7 +16,10 @@ import {
   HttpTokenEstimationInputSchema,
 } from '../contracts/providerConfig/http';
 import { HttpAuthSchema } from '../contracts/providerConfig/httpAuth';
-import { HttpSignatureAuthSchema } from '../contracts/providerConfig/httpSignature';
+import {
+  getHttpSignatureType,
+  HttpSignatureAuthSchema,
+} from '../contracts/providerConfig/httpSignature';
 import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -50,7 +53,6 @@ import {
   type RenderedHttpMultipartBody,
   renderHttpMultipartBody,
 } from './httpMultipart';
-import { getHttpSignatureType } from './httpSignatureType';
 import {
   createTransformRequest,
   createTransformResponse,
