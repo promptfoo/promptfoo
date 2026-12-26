@@ -1065,6 +1065,7 @@ export const ALIASED_PLUGINS = [
   'nist:ai:measure',
   'owasp:api',
   'owasp:llm',
+  'owasp:llm:redteam',
   'owasp:llm:redteam:model',
   'owasp:llm:redteam:implementation',
   'owasp:llm:redteam:system',
