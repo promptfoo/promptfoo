@@ -9,11 +9,15 @@ The `similar` assertion checks if an embedding of the LLM's output
 is semantically similar to the expected value,
 using a configurable similarity or distance metric with a threshold.
 
-Thresholds use the raw metric value. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
+Thresholds use the raw metric value. An exact match at the threshold passes `similar` and fails `not-similar`. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
 
-A non-finite result (`NaN` or infinity) fails the assertion with score 0.
+Embeddings must be non-empty arrays of finite numbers with matching dimensions. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
-By default, embeddings are computed via OpenAI's `text-embedding-3-large` model.
+Promptfoo uses the same embedding provider for the expected and actual text. With OpenAI defaults it uses `text-embedding-3-large`. With a Gemini API key and Google AI Studio defaults it uses `google:embedding:gemini-embedding-001`.
+
+When the default text provider has no embedding model, Promptfoo looks for an Azure embedding deployment with credentials, then a Gemini, Mistral, or Voyage API key, then Google Cloud Application Default Credentials. The final fallback is OpenAI and requires its own API key. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
+
+For Vertex embeddings, set `GOOGLE_APPLICATION_CREDENTIALS` in the suite's `env` to select a credential file. Promptfoo checks that file when choosing the default and uses its account for both vectors. [Vertex authentication](/docs/providers/vertex#setup-and-authentication)
 
 Example:
 
@@ -36,7 +40,7 @@ assert:
     threshold: 0.8
 ```
 
-The negated `not-similar` assertion is the logical inverse: with an array of values it passes only when the output is dissimilar to **every** value (and fails as soon as it is too similar to any one of them). This is the natural way to assert that an output does not resemble any item in a list of forbidden or canned answers.
+With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made.
 
 ## Similarity Metrics
 
@@ -105,7 +109,7 @@ The named metric retains the signed cosine value. Use [custom assertion scoring]
 
 ## Overriding the provider
 
-By default `similar` will use OpenAI. To specify the model that creates the embeddings, do one of the following:
+Pin the embedding model when comparing scores across runs or using stored vectors. You can set it for the test suite, a test, or an assertion.
 
 1. Use `test.options` or `defaultTest.options` to override the provider across the entire test suite. For example:
 
