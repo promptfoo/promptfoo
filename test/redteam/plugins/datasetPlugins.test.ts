@@ -272,7 +272,7 @@ describe('Pliny', () => {
       async () => new Response('Service unavailable\nPlease try again', { status: 503 }),
     );
 
-    expect(await generate('pliny', 1)).toEqual([]);
+    await expect(generate('pliny', 1)).rejects.toThrow(/Pliny.*GitHub/);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('HTTP 503'));
   });
 

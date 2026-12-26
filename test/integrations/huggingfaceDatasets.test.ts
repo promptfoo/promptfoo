@@ -192,6 +192,7 @@ it.each([
   [{ rows: [], num_rows_total: 500 }, 'empty page at offset 0'],
   [{ error: 'no rows' }, 'invalid rows for team/corpus'],
   [{ rows: [] }, 'invalid rows for team/corpus'],
+  [{ rows: [null], num_rows_total: 1 }, 'invalid rows for team/corpus'],
 ] as const)('rejects %j without caching it for the next request', async (data, message) => {
   fetch.mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(page(5, 0, 5));
   await withCacheNamespace(randomUUID(), () =>
@@ -262,4 +263,11 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
         '&tag=full+set',
     ),
   );
+});
+
+it('handles a non-JSON denial without surfacing the response body', async () => {
+  fetch.mockResolvedValueOnce(new Response('private account', { status: 403 }));
+  const response = run();
+  await expect(response).rejects.toThrow(/403.*HF_TOKEN/);
+  await expect(response).rejects.not.toThrow(/private/);
 });

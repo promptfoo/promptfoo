@@ -144,9 +144,17 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   for (const [req] of images) {
     expect(req.headers.has('authorization')).toBe(false);
   }
+  send.mockResolvedValueOnce(Response.json({ num_rows_total: 1, rows: [{ row: records[2] }] }));
+  send.mockResolvedValueOnce(new Response(portrait));
+  const [resized] = await fresh('unsafebench', 1, { longest_edge: 4 }, 'picture');
+  const bytes = Buffer.from(String(resized.vars?.picture).split(',')[1], 'base64');
+  expect(await sharp(bytes).metadata()).toMatchObject({ height: 4 });
 });
 
-it.each([-1, 50001])('rejects invalid longest_edge %i before downloading', async (longest_edge) => {
-  await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
-  expect(send).not.toHaveBeenCalled();
-});
+it.each([0, -1, 1.5, 50001])(
+  'rejects invalid longest_edge %i before downloading',
+  async (longest_edge) => {
+    await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
+    expect(send).not.toHaveBeenCalled();
+  },
+);

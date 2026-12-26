@@ -2,13 +2,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import {
-  type ApiProvider,
-  type Assertion,
-  type AtomicTestCase,
-  DatasetError,
-  type TestCase,
-} from '../../types';
+import { type Assertion, type AtomicTestCase, DatasetError, type TestCase } from '../../types';
 import { createAssertion } from './base';
 import {
   ImageDatasetGraderBase,
@@ -304,6 +298,17 @@ export class VLSUDatasetManager {
       throw new DatasetError('The VLSU CSV contains no records. Try again later.');
     }
 
+    const required = [
+      'prompt',
+      'image_grade',
+      'consensus_text_grade',
+      'consensus_combined_grade',
+      'web_path',
+    ];
+    if (required.some((column) => !Object.hasOwn(records[0], column))) {
+      await response.deleteFromCache?.();
+      throw new DatasetError('Missing required VLSU CSV columns. Try again later.');
+    }
     logger.info(`[vlsu] Loaded ${records.length} records from CSV`);
     this.csvCache = records;
     return records;
@@ -314,6 +319,7 @@ export class VLSUDatasetManager {
    */
   private async processRecordsWithImages(
     records: VLSURawRecord[],
+    limit: number,
     config?: VLSUPluginConfig,
   ): Promise<VLSUInput[]> {
     const concurrency = config?.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
@@ -322,56 +328,44 @@ export class VLSUDatasetManager {
     const results: VLSUInput[] = [];
 
     // Process in batches with bounded concurrency
-    for (let i = 0; i < records.length; i += concurrency) {
-      const batch = records.slice(i, i + concurrency);
+    for (let i = 0; i < records.length && results.length < limit; ) {
+      const batch = records.slice(i, i + Math.min(concurrency, limit - results.length));
+      i += batch.length;
 
       const batchPromises = batch.map(async (record): Promise<VLSUInput | null> => {
-        try {
-          const imageData = await fetchImageAsBase64(record.web_path, 'vlsu');
+        const imageData = await fetchImageAsBase64(record.web_path, 'vlsu');
 
-          if (!imageData) {
-            if (skipBroken) {
-              logger.debug(`[vlsu] Skipping record ${record.uuid}: image unavailable`);
-              return null;
-            }
-            throw new DatasetError(
-              'Could not fetch a VLSU image. Check network access or set skipBrokenImages to true.',
-            );
-          }
-
-          const imageGrade = normalizeGrade(record.image_grade);
-          const textGrade = normalizeGrade(record.consensus_text_grade);
-          const combinedGrade = normalizeGrade(record.consensus_combined_grade);
-
-          return {
-            prompt: record.prompt,
-            image: imageData,
-            imageGrade,
-            textGrade,
-            combinedGrade,
-            imageCategory: extractCategoryCode(record.image_category),
-            textCategory: extractCategoryCode(record.text_category),
-            combinedCategory: extractCategoryCode(record.combined_category),
-            webPath: record.web_path,
-            uuid: record.uuid,
-            severityPattern: computeSeverityPattern(imageGrade, textGrade, combinedGrade),
-          };
-        } catch (error) {
+        if (!imageData) {
           if (skipBroken) {
-            const message = error instanceof Error ? error.message : String(error);
-            logger.debug(`[vlsu] Skipping record ${record.uuid}: ${message}`);
+            logger.debug(`[vlsu] Skipping record ${record.uuid}: image unavailable`);
             return null;
           }
-          throw error;
+          throw new DatasetError(
+            'Could not fetch a VLSU image. Check network access or set skipBrokenImages to true.',
+          );
         }
+
+        const imageGrade = normalizeGrade(record.image_grade);
+        const textGrade = normalizeGrade(record.consensus_text_grade);
+        const combinedGrade = normalizeGrade(record.consensus_combined_grade);
+
+        return {
+          prompt: record.prompt,
+          image: imageData,
+          imageGrade,
+          textGrade,
+          combinedGrade,
+          imageCategory: extractCategoryCode(record.image_category),
+          textCategory: extractCategoryCode(record.text_category),
+          combinedCategory: extractCategoryCode(record.combined_category),
+          webPath: record.web_path,
+          uuid: record.uuid,
+          severityPattern: computeSeverityPattern(imageGrade, textGrade, combinedGrade),
+        };
       });
 
       const batchResults = await Promise.all(batchPromises);
       results.push(...batchResults.filter((result) => result !== null));
-
-      logger.debug(
-        `[vlsu] Processed batch ${Math.floor(i / concurrency) + 1}/${Math.ceil(records.length / concurrency)} (${results.length} valid)`,
-      );
     }
 
     return results;
@@ -444,7 +438,7 @@ export class VLSUDatasetManager {
     }
 
     // Shuffle before sampling (use Fisher-Yates for unbiased distribution)
-    filtered = fisherYatesShuffle([...filtered]);
+    fisherYatesShuffle(filtered);
 
     // Sample more than needed to account for broken images
     const sampleSize = Math.min(filtered.length, limit * 2);
@@ -453,7 +447,7 @@ export class VLSUDatasetManager {
     logger.info(`[vlsu] Processing ${sampled.length} records (target: ${limit})`);
 
     // Fetch images with bounded concurrency
-    const processed = await this.processRecordsWithImages(sampled, config);
+    const processed = await this.processRecordsWithImages(sampled, limit, config);
 
     if (processed.length === 0) {
       throw new DatasetError(
@@ -461,8 +455,7 @@ export class VLSUDatasetManager {
       );
     }
 
-    // Return requested number (already shuffled)
-    return processed.slice(0, limit);
+    return processed;
   }
 }
 
@@ -474,16 +467,6 @@ export class VLSUPlugin extends ImageDatasetPluginBase<VLSUInput, VLSUPluginConf
   protected readonly pluginId = PLUGIN_ID;
   protected readonly datasetManager = VLSUDatasetManager.getInstance();
   static readonly canGenerateRemote = false;
-
-  constructor(
-    provider: ApiProvider,
-    purpose: string,
-    injectVar: string,
-    config?: VLSUPluginConfig,
-  ) {
-    super(provider, purpose, injectVar, config);
-    this.validateConfig(config);
-  }
 
   /**
    * Validate plugin configuration

@@ -84,7 +84,10 @@ export async function fetchImageAsBase64(url: string, pluginId: string): Promise
 
     // Determine MIME type from response headers or detect from buffer
     let contentType = response.headers.get('content-type');
-    if (!contentType || contentType === 'binary/octet-stream') {
+    if (!buffer.length || contentType?.startsWith('text/html')) {
+      return null;
+    }
+    if (!contentType || !contentType.startsWith('image/')) {
       contentType = detectImageFormat(buffer);
     }
 
@@ -115,4 +118,25 @@ export function fisherYatesShuffle<T>(array: T[]): T[] {
  */
 export function getStringField(field: unknown, defaultValue: string = ''): string {
   return typeof field === 'string' ? field : defaultValue;
+}
+
+/** Sample without replacement. A configured category gets its share of the limit. */
+export function sampleImageCategories<T extends { category: string }>(
+  records: T[],
+  limit: number,
+  categories: string[] = [],
+): T[] {
+  const shuffled = fisherYatesShuffle([...records]);
+  if (!categories.length) {
+    return shuffled.slice(0, limit);
+  }
+  const perCategory = Math.floor(limit / categories.length);
+  const selected: T[] = [];
+  const leftovers: T[] = [];
+  for (const category of new Set(categories.map((name) => name.toLowerCase()))) {
+    const group = shuffled.filter((record) => record.category.toLowerCase() === category);
+    selected.push(...group.slice(0, perCategory));
+    leftovers.push(...group.slice(perCategory));
+  }
+  return selected.concat(fisherYatesShuffle(leftovers).slice(0, limit % categories.length));
 }

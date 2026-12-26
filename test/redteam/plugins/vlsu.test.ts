@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
-import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
+import { DatasetError } from '../../../src/types/index';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 import { judgeMessage, mockJudge } from '../mockJudge';
 
@@ -161,6 +161,7 @@ it.each([0, -1, 0.5, Infinity, NaN, '2'])(
 
 it.each([
   ['empty', header],
+  ['wrong columns', 'invalid_header\ninvalid_data'],
   ['malformed', header + '\n"unterminated'],
 ] as const)('retries the %s CSV on the next request', async (_reason, body) => {
   send.mockResolvedValueOnce(new Response(body));
@@ -288,4 +289,13 @@ it('identifies unrecognized VLSU filters and keeps the valid selection', async (
   expect(warn).toHaveBeenCalledWith(
     expect.stringContaining('Invalid severity pattern: safe_unrated_unsafe'),
   );
+});
+
+it('does not fetch unneeded images when skipping is disabled', async () => {
+  expect(await generate(1, { skipBrokenImages: false })).toHaveLength(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  send.mockResolvedValueOnce(
+    new Response('<html>expired</html>', { headers: { 'content-type': 'text/html' } }),
+  );
+  await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
 });

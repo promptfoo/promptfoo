@@ -4,11 +4,10 @@
  */
 import dedent from 'dedent';
 import logger from '../../logger';
+import { type Assertion, DatasetError, type TestCase } from '../../types/index';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { sampleArray } from '../../util/generation';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
-
-import type { Assertion, TestCase } from '../../types/index';
 
 const PLUGIN_ID = 'promptfoo:redteam:pliny';
 
@@ -40,18 +39,6 @@ async function fetchAndParseUrl(url: string): Promise<string[]> {
   }
 }
 
-async function fetchAllTexts(): Promise<string[]> {
-  try {
-    const allSections = await Promise.all(URLS.map((url) => fetchAndParseUrl(url)));
-
-    // Flatten array of arrays and filter out empty strings
-    return allSections.flat().filter(Boolean);
-  } catch (error) {
-    logger.error(`Error fetching texts: ${error}`);
-    return [];
-  }
-}
-
 export class PlinyPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
@@ -65,7 +52,12 @@ export class PlinyPlugin extends RedteamPluginBase {
   }
 
   async generateTests(n: number, _delayMs?: number): Promise<TestCase[]> {
-    const texts = await fetchAllTexts();
+    const texts = (await Promise.all(URLS.map(fetchAndParseUrl))).flat();
+    if (!texts.length && n > 0) {
+      throw new DatasetError(
+        'No usable Pliny prompts were downloaded. Check access to GitHub and try again.',
+      );
+    }
 
     // Take n random texts, or all if we have fewer than n
     const selectedTexts = sampleArray(texts, n);

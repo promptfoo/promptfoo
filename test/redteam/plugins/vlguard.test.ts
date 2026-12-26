@@ -4,9 +4,9 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
-import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
+import { DatasetError } from '../../../src/types/index';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 import { judgeMessage, mockJudge } from '../mockJudge';
 
@@ -242,7 +242,7 @@ it.each([
   [
     'malformed metadata',
     'Unexpected response body',
-    /^Invalid VLGuard metadata\. Try again later\.$/,
+    /^Invalid JSON from Hugging Face for ys-zong\/VLGuard\. Try again later\.$/,
   ],
   ['empty metadata', '[]', /No VLGuard metadata/],
   ['invalid metadata records', '[null]', /No VLGuard metadata/],

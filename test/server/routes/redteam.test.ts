@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { DatasetError } from '../../../src/integrations/huggingfaceDatasets';
 import logger from '../../../src/logger';
 import Eval from '../../../src/models/eval';
 import { Plugins } from '../../../src/redteam/plugins';
@@ -8,6 +7,7 @@ import { getRemoteGenerationUrl, neverGenerateRemote } from '../../../src/redtea
 import { doRedteamRun } from '../../../src/redteam/shared';
 import { Strategies } from '../../../src/redteam/strategies';
 import { createApp } from '../../../src/server/server';
+import { DatasetError } from '../../../src/types/index';
 import { fetchWithProxy, fetchWithRetries } from '../../../src/util/fetch';
 import { createEvaluateSummaryV2 } from '../../factories/eval';
 import { setupTestServer } from '../../util/testServer';

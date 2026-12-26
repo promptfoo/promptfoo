@@ -5,21 +5,6 @@ import { getEnvString, isCI } from '../envars';
 import logger from '../logger';
 import { DatasetError, type TestCase, type Vars } from '../types/index';
 
-export { DatasetError };
-
-/**
- * Safely casts HuggingFace row data to Vars type
- * HuggingFace typically returns string/number/boolean values which are compatible with Vars
- */
-function castRowToVars(row: Record<string, unknown>): Vars {
-  return row as Record<
-    string,
-    // biome-ignore lint/suspicious/noExplicitAny: FIXME
-    string | number | boolean | any[] | Record<string, any> | (string | number | boolean)[]
-  >;
-}
-
-// Constants for performance optimization thresholds
 /** Largest page the datasets server returns; it rejects a larger `length` with 422 */
 const MAX_PAGE_SIZE = 100;
 
@@ -113,16 +98,6 @@ interface HuggingFaceResponse {
   }>;
 }
 
-/**
- * Result type for concurrent fetch operations
- */
-interface ConcurrentFetchResult {
-  offset: number;
-  response: FetchWithCacheResult<HuggingFaceResponse> | null;
-  success: boolean;
-  error?: unknown;
-}
-
 export function parseDatasetPath(path: string): {
   owner: string;
   repo: string;
@@ -149,7 +124,7 @@ export function parseDatasetPath(path: string): {
   return { owner, repo, queryParams };
 }
 
-export function getHuggingFaceDatasetHeaders(): Record<string, string> {
+function getHuggingFaceDatasetHeaders(): Record<string, string> {
   const token =
     getEnvString('HF_TOKEN') ||
     getEnvString('HF_API_TOKEN') ||
@@ -157,7 +132,7 @@ export function getHuggingFaceDatasetHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export function assertHuggingFaceDatasetResponse(
+function assertHuggingFaceDatasetResponse(
   dataset: string,
   { status, headers }: FetchWithCacheResult<unknown>,
 ): void {
@@ -175,6 +150,34 @@ export function assertHuggingFaceDatasetResponse(
     hint = 'Check the dataset name, split and configuration.';
   }
   throw new DatasetError(`Could not load ${dataset} from Hugging Face (HTTP ${status}). ${hint}`);
+}
+
+// Gated endpoints can return plain text, even on JSON routes. Check the
+// status first so parser errors never expose a response body or private query.
+export async function fetchDatasetJson<T>(dataset: string, url: string, retrySmallerPage = false) {
+  if (
+    !['https://huggingface.co', 'https://datasets-server.huggingface.co'].includes(
+      new URL(url).origin,
+    )
+  ) {
+    throw new DatasetError('Invalid Hugging Face dataset origin.');
+  }
+  const response = await fetchWithCache<string>(
+    url,
+    { headers: getHuggingFaceDatasetHeaders() },
+    undefined,
+    'text',
+  );
+  if (retrySmallerPage && response.status === 422) {
+    return undefined;
+  }
+  assertHuggingFaceDatasetResponse(dataset, response);
+  try {
+    return { ...response, data: JSON.parse(response.data) as T };
+  } catch {
+    await response.deleteFromCache?.();
+    throw new DatasetError(`Invalid JSON from Hugging Face for ${dataset}. Try again later.`);
+  }
 }
 
 export async function fetchHuggingFaceDataset(
@@ -203,15 +206,14 @@ export async function fetchHuggingFaceDataset(
     return [];
   }
 
-  const headers = getHuggingFaceDatasetHeaders();
   const dataset = `${owner}/${repo}`;
   const pageParams = new URLSearchParams(queryParams);
   async function fetchPage(offset: number, length: number) {
     pageParams.set('offset', offset.toString());
     pageParams.set('length', length.toString());
     const url = `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${pageParams.toString()}`;
-    const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
-    if (response.status < 200 || response.status >= 300) {
+    const response = await fetchDatasetJson<HuggingFaceResponse>(dataset, url, length > 1);
+    if (!response) {
       return response;
     }
 
@@ -219,6 +221,9 @@ export async function fetchHuggingFaceDataset(
     const { data } = response;
     if (
       !Array.isArray(data?.rows) ||
+      data.rows.some(
+        (item) => !item?.row || typeof item.row !== 'object' || Array.isArray(item.row),
+      ) ||
       !Number.isSafeInteger(data.num_rows_total) ||
       data.num_rows_total < 0
     ) {
@@ -235,6 +240,7 @@ export async function fetchHuggingFaceDataset(
   }
 
   const progressBar = new DatasetProgressBar();
+  const prefetched = new Map<number, Awaited<ReturnType<typeof fetchPage>>>();
 
   try {
     while (true) {
@@ -251,15 +257,16 @@ export async function fetchHuggingFaceDataset(
 
       logger.debug(`[HF Dataset] Fetching ${dataset} at offset ${offset}`);
 
-      const response = await fetchPage(offset, requestedLength);
-      if (response.status === 422 && requestedLength > 1) {
+      const response = prefetched.get(offset) ?? (await fetchPage(offset, requestedLength));
+      prefetched.delete(offset);
+      if (!response) {
+        prefetched.clear();
         pageSize = Math.floor(requestedLength / 2);
         logger.warn(
           `[HF Dataset] ${dataset}: HTTP 422 at offset ${offset}. Reducing page size from ${requestedLength} to ${pageSize} and retrying.`,
         );
         continue;
       }
-      assertHuggingFaceDatasetResponse(dataset, response);
 
       const { data } = response;
       if (offset === 0) {
@@ -275,167 +282,43 @@ export async function fetchHuggingFaceDataset(
 
         totalRows = data.num_rows_total;
 
-        // Initialize progress bar now that we know the total row count
         progressBar.initialize(data.num_rows_total, userLimit);
 
-        // Log features at debug level
-        logger.debug(`[HF Dataset] Dataset features: ${JSON.stringify(data.features)}`);
-
-        // Memory-aware adaptive page sizing based on actual row size
-        if (data.rows.length > 0) {
-          const avgRowSize = JSON.stringify(data.rows).length / data.rows.length;
-          const previousPageSize = pageSize;
-
-          if (avgRowSize > 2048) {
-            // Large rows (>2KB each)
-            pageSize = Math.max(25, Math.min(pageSize, 50)); // Reduce to 25-50 rows
-          } else if (avgRowSize > 1024) {
-            // Medium rows (>1KB each)
-            pageSize = Math.max(50, Math.min(pageSize, 75)); // Reduce to 50-75 rows
-          }
-
-          if (pageSize !== previousPageSize) {
-            logger.debug(
-              `[HF Dataset] Adjusted page size from ${previousPageSize} to ${pageSize} (avg row: ${Math.round(avgRowSize)}B)`,
-            );
-          }
-        }
-
-        // Update progress with first batch of rows
-        progressBar.update(data.rows.length);
-      } else {
-        // Update progress for subsequent pages
-        progressBar.update(data.rows.length);
-
-        // Progress logging for subsequent pages (debug level)
-        logger.debug(
-          `[HF Dataset] Received ${data.rows.length} rows (${tests.length + data.rows.length}/${userLimit || data.num_rows_total})`,
-        );
-
-        if (totalRows === undefined) {
-          totalRows = data.num_rows_total;
+        // Reduce memory use for large rows. Never increase a page size that
+        // the server already forced us to reduce.
+        const average = JSON.stringify(data.rows).length / (data.rows.length || 1);
+        if (average > 1024) {
+          pageSize = Math.min(pageSize, average > 2048 ? 50 : 75);
         }
       }
 
-      // Convert HuggingFace rows to test cases
       for (const { row } of data.rows) {
-        const test: TestCase = {
-          vars: castRowToVars(row),
-          options: {
-            disableVarExpansion: true,
-          },
-        };
-
-        tests.push(test);
+        tests.push({ vars: row as Vars, options: { disableVarExpansion: true } });
       }
-
-      // Check if we've reached user's limit or end of dataset
-      if (userLimit && tests.length >= userLimit) {
-        logger.debug(`[HF Dataset] Reached user-specified limit of ${userLimit}`);
-        break;
-      }
-
-      // Check if we've fetched all rows
-      if (offset + data.rows.length >= data.num_rows_total) {
-        logger.debug(`[HF Dataset] Finished fetching all rows`);
-        break;
-      }
-
+      progressBar.update(data.rows.length);
       offset += data.rows.length;
+      const totalNeeded = Math.min(userLimit ?? data.num_rows_total, data.num_rows_total);
+      if (offset >= totalNeeded) {
+        break;
+      }
 
-      // Concurrent fetching optimization for large datasets
-      const totalNeeded = userLimit || data.num_rows_total;
-      const remainingRows = totalNeeded - tests.length;
-      const pagesRemaining = Math.ceil(remainingRows / pageSize);
-
-      if (
-        pagesRemaining > CONCURRENT_FETCH_PAGES_THRESHOLD &&
-        tests.length < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD
-      ) {
-        // Still have significant work left
-        const maxConcurrent = Math.min(MAX_CONCURRENT_REQUESTS, pagesRemaining);
-        const concurrentPromises: Promise<ConcurrentFetchResult>[] = [];
-
-        for (let i = 0; i < maxConcurrent - 1; i++) {
-          // Start from the next page and prefetch additional pages
-          const futureOffset = offset + i * pageSize;
-          const p = fetchPage(futureOffset, Math.min(pageSize, totalNeeded - futureOffset))
-            .then((resp) => ({
-              offset: futureOffset,
-              response: resp,
-              success: resp.status >= 200 && resp.status < 300,
-            }))
-            .catch((err) => ({
-              offset: futureOffset,
-              response: null,
-              success: false,
-              error: err,
-            }));
-          concurrentPromises.push(p);
-        }
-
-        if (concurrentPromises.length > 0) {
-          logger.debug(`[HF Dataset] Fetching ${concurrentPromises.length} pages concurrently`);
-          const concurrentResults = await Promise.allSettled(concurrentPromises);
-
-          // Process concurrent results in order
-          let concurrentRowCount = 0;
-          for (const result of concurrentResults) {
-            if (result.status === 'rejected') {
-              logger.warn(`[HF Dataset] Concurrent fetch promise rejected`, {
-                reason: result.reason,
-              });
-              continue;
-            }
-
-            // `offset` advances by the rows taken here, so a page is usable only if it starts
-            // where those rows end. After a page that failed or came back short, taking this
-            // one would drop the rows in between and fetch it again on the next iteration.
-            // Stop instead: the main loop refetches the gap with its usual error handling.
-            if (result.value.offset !== offset + concurrentRowCount) {
-              break;
-            }
-
-            if (!result.value.success) {
-              const errorInfo = result.value.error
-                ? String(result.value.error)
-                : `HTTP ${result.value.response?.status ?? 'unknown'}`;
-              logger.warn(
-                `[HF Dataset] Concurrent fetch at offset ${result.value.offset} failed: ${errorInfo}`,
-              );
-              continue;
-            }
-
-            const concurrentData = result.value.response?.data;
-            if (!concurrentData) {
-              logger.warn(
-                `[HF Dataset] Concurrent fetch at offset ${result.value.offset} returned success but no data`,
-              );
-              continue;
-            }
-            if (totalRows === undefined && typeof concurrentData.num_rows_total === 'number') {
-              totalRows = concurrentData.num_rows_total;
-            }
-            for (const { row } of concurrentData.rows) {
-              if (tests.length >= totalNeeded) {
-                break;
-              }
-              tests.push({
-                vars: castRowToVars(row),
-                options: { disableVarExpansion: true },
-              });
-              concurrentRowCount++;
+      // Never skip a gap after a short or failed speculative request.
+      // Every page is consumed and validated by the same sequential loop.
+      if (!prefetched.has(offset)) {
+        prefetched.clear();
+        if (
+          totalNeeded - offset > CONCURRENT_FETCH_PAGES_THRESHOLD * pageSize &&
+          offset < totalNeeded * CONCURRENT_FETCH_PROGRESS_THRESHOLD
+        ) {
+          const pages = Array.from({ length: MAX_CONCURRENT_REQUESTS - 1 }, (_, i) =>
+            fetchPage(offset + i * pageSize, pageSize),
+          );
+          const responses = await Promise.allSettled(pages);
+          for (const [i, result] of responses.entries()) {
+            if (result.status === 'fulfilled' && result.value) {
+              prefetched.set(offset + i * pageSize, result.value);
             }
           }
-
-          // Update progress with concurrent results
-          progressBar.update(concurrentRowCount);
-
-          // Skip ahead by the actual number of rows fetched concurrently
-          offset += concurrentRowCount;
-          logger.debug(
-            `[HF Dataset] Processed ${concurrentPromises.length} concurrent pages, now at offset ${offset}`,
-          );
         }
       }
 
@@ -450,17 +333,8 @@ export async function fetchHuggingFaceDataset(
       }
     }
 
-    // Stop the progress bar
+    return userLimit ? tests.slice(0, userLimit) : tests;
+  } finally {
     progressBar.stop();
-
-    // If user specified a limit, ensure we don't return more than that
-    const finalTests = userLimit ? tests.slice(0, userLimit) : tests;
-
-    logger.debug(`[HF Dataset] Successfully loaded ${finalTests.length} test cases`);
-    return finalTests;
-  } catch (error) {
-    // Ensure progress bar is stopped even if an error occurs
-    progressBar.stop();
-    throw error;
   }
 }
