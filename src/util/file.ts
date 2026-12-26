@@ -332,7 +332,7 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
 
 function getChildContext(
   key: string,
-  config: Record<string, any>,
+  config: Record<string, unknown>,
   context: FileLoadContext | undefined,
 ): FileLoadContext | undefined {
   if (key === 'assert') {

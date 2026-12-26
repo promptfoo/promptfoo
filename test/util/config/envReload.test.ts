@@ -597,25 +597,22 @@ describe('suite environment loading', () => {
       const row = { assert: [assertion] };
       const scenario = location.includes('scenario');
       const configs = ['first', 'second'].map((name) => {
-        const settings: Partial<UnifiedConfig> = {};
-        if (name === 'second') {
-          if (scenario) {
-            settings.scenarios = [
-              {
-                config: [{}],
-                tests:
-                  location === 'inline scenario'
-                    ? [row]
-                    : (['file://nested/cases.yaml'] as unknown as TestCase[]),
-              },
-            ];
-          } else {
-            settings.tests = [{ vars: {} }];
-            settings.defaultTest = location === 'default file' ? 'file://nested/default.yaml' : row;
-          }
-        }
-        const config = writeConfig(name, { ...settings, prompts: ['second'] });
-        const dir = path.dirname(config);
+        // Author the file reference as input, before it resolves to TestCase[].
+        const tests = location === 'inline scenario' ? [row] : ['file://nested/cases.yaml'];
+        const settings = scenario
+          ? { scenarios: [{ config: [{}], tests }] }
+          : {
+              tests: [{ vars: {} }],
+              defaultTest: location === 'default file' ? 'file://nested/default.yaml' : row,
+            };
+        const dir = path.join(tempDir, name);
+        const config = path.join(dir, 'config.json');
+        const contents = {
+          prompts: ['second'],
+          providers: ['echo'],
+          ...(name === 'second' && settings),
+        };
+        writeFiles({ 'config.json': JSON.stringify(contents) }, dir);
         fs.mkdirSync(path.join(dir, 'nested'));
         fs.writeFileSync(path.join(dir, 'nested', 'cases.yaml'), JSON.stringify([row]));
         fs.writeFileSync(path.join(dir, 'nested', 'default.yaml'), JSON.stringify(row));
