@@ -1,11 +1,11 @@
 ---
 sidebar_label: Cohere
-description: Configure Cohere chat models for RAG-optimized inference, including Command A+, Command A, Aya, Command R, and flexible prompt truncation controls for evals
+description: Configure Cohere chat, embedding, and transcription models in promptfoo. Grade chat responses, compare speech recognition, and inspect word timestamps.
 ---
 
 # Cohere
 
-The `cohere` provider is an interface to Cohere AI's [chat inference API](https://docs.cohere.com/reference/chat), with models such as Command R that are optimized for RAG and tool usage.
+The `cohere` provider supports Cohere's [chat API](https://docs.cohere.com/reference/chat), embeddings, and [audio transcription](#audio-transcription).
 
 ## Setup
 
@@ -13,9 +13,10 @@ First, set the `COHERE_API_KEY` environment variable with your Cohere API key.
 
 Next, edit the promptfoo configuration file to point to the Cohere provider.
 
-- `cohere:<model name>` - uses the specified Cohere model (for example, `command-a-03-2025`).
+- `cohere:<model name>` - uses the specified Cohere chat model (for example, `command-a-03-2025`).
+- `cohere:transcription:<model name>` - uploads a local recording to Cohere for transcription.
 
-The following models are confirmed supported. For the complete list of supported models, see [Cohere Models](https://docs.cohere.com/docs/models).
+The following chat models are confirmed supported. For the complete list of supported models, see [Cohere Models](https://docs.cohere.com/docs/models).
 
 - `command-a-plus-05-2026`
 - `north-mini-code-1-0`
@@ -78,6 +79,31 @@ providers:
 
 Cohere chat requests bypass Promptfoo’s local response cache. Repeated evals call the API again,
 even when caching is enabled, and may incur additional charges.
+
+## Audio transcription
+
+Set `COHERE_API_KEY` and choose a recording you can share with [Cohere Transcribe](https://docs.cohere.com/v2/docs/transcribe).
+The short ID `cohere:transcription` uses `cohere-transcribe-2.0`. To compare it with Nano, run this config with a recording that contains the phrase “good morning”.
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - '{{audio_file}}'
+providers:
+  - cohere:transcription
+  - id: cohere:transcription:cohere-transcribe-2.0-nano
+    config:
+      timestamp_granularities: [word]
+tests:
+  - vars:
+      audio_file: ./recording.wav
+    assert:
+      - type: icontains
+        value: good morning
+```
+
+The prompt is a local path relative to the working directory or an absolute path. Each request uploads a FLAC, MP3, MPEG, MPGA, OGG, or WAV file up to 25 MB and bypasses the cache. Promptfoo rejects paths from remote test data.
+
+Both models detect the language automatically. Use `language: en` to specify a language or `transcript_mode: clean` to omit filler words and repetitions. Promptfoo returns the transcript as text. Setting `timestamp_granularities: [word]` requests `verbose_json`. Each entry in `context.providerResponse.metadata.words` includes the word and its start and end times in seconds.
 
 ## Control over prompting
 
