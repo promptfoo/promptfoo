@@ -201,6 +201,33 @@ it('flushes the completed target row and its usage before stopping on HTTP 403',
   });
 });
 
+it('waits for in-flight results before saving a stopped evaluation', async () => {
+  const target = createMockProvider({
+    id: 'target',
+    callApi: async (prompt) => {
+      if (prompt === 'alpha') {
+        return { error: 'Forbidden', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+      }
+      await tick();
+      return { output: prompt, tokenUsage: { total: 7 } };
+    },
+  });
+  const record = await evaluate(
+    suite([], {
+      providers: [target],
+      tests: [...topics, 'gamma'].map((topic) => ({ vars: { topic } })),
+    }),
+    new Eval({}),
+    { maxConcurrency: 2 },
+  );
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(record.prompts[0].metrics).toMatchObject({
+    testErrorCount: 1,
+    testPassCount: 1,
+    tokenUsage: { total: 7 },
+  });
+});
+
 it('replays each deferred grade from its own repeat cache', async () => {
   let misses = 0;
   const judge = createMockProvider({

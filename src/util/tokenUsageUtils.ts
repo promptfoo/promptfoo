@@ -286,19 +286,11 @@ export function accumulateComparisonTokenUsage(
   update: TokenUsage,
   cached?: boolean,
 ): void {
-  const replay = isCachedGradingResponse(update, cached);
-  if (replay) {
-    target.incurredTokenUsage ??= cloneTokenUsageBreakdown(target);
-  }
-  target.assertions ??= createEmptyAssertions();
-  accumulateAssertionTokenUsage(target.assertions, update);
-  if (target.incurredTokenUsage && !replay) {
-    target.incurredTokenUsage.assertions ??= createEmptyAssertions();
-    accumulateAssertionTokenUsage(
-      target.incurredTokenUsage.assertions,
-      update.incurredTokenUsage ?? update,
-    );
-  }
+  const incurred = isCachedGradingResponse(update, cached) ? {} : update.incurredTokenUsage;
+  accumulateTokenUsage(target, {
+    assertions: update,
+    ...(incurred && { incurredTokenUsage: { assertions: incurred } }),
+  });
 }
 
 /** Record logical grading alongside the subset of grading work executed during this run. */
@@ -450,8 +442,6 @@ export function accumulateResponseTokenUsage(
       generation: reportedUsage.generation,
       numRequests: 0,
     };
-  } else if (target.incurredTokenUsage) {
-    logicalUsage.incurredTokenUsage = cloneTokenUsageBreakdown(logicalUsage);
   }
   accumulateTokenUsage(target, logicalUsage);
 }

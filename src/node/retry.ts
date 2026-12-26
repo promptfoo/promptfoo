@@ -16,12 +16,11 @@ import {
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
 import { restoreTestPattern } from '../util/eval/filterTests';
-import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
+import { createDefaultPromptMetrics, updatePromptMetrics } from '../util/eval/promptMetrics';
 import { accumulateNamedMetrics } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
-import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
 import type { PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
@@ -197,42 +196,8 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
           continue;
         }
 
-        updatePromptResultCounts(metrics, result);
-
-        // Update scores and other metrics
-        metrics.score += result.score ?? 0;
-        metrics.totalLatencyMs += result.latencyMs || 0;
-        const incurredCost =
-          result.response?.incurredCost ?? (result.response?.cached ? 0 : undefined);
-        if (incurredCost !== undefined || metrics.incurredCost !== undefined) {
-          metrics.incurredCost =
-            (metrics.incurredCost ?? metrics.cost) + (incurredCost ?? result.cost ?? 0);
-        }
-        metrics.cost += result.cost || 0;
-
+        updatePromptMetrics(metrics, result);
         accumulateNamedMetrics(metrics, result);
-
-        // Update assertion counts
-        if (result.gradingResult?.componentResults) {
-          metrics.assertPassCount += result.gradingResult.componentResults.filter(
-            (r) => r.pass,
-          ).length;
-          metrics.assertFailCount += result.gradingResult.componentResults.filter(
-            (r) => !r.pass,
-          ).length;
-        }
-
-        // Update token usage
-        if (result.response?.tokenUsage) {
-          accumulateResponseTokenUsage(metrics.tokenUsage, result.response);
-        }
-
-        // Update assertion token usage
-        if (result.gradingResult?.tokensUsed) {
-          accumulateGradingTokenUsage(metrics.tokenUsage, result.gradingResult.tokensUsed, {
-            cached: result.gradingResult.metadata?.cachedResponse,
-          });
-        }
       }
 
       totalProcessed += batch.length;

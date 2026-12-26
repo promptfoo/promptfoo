@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
+  accumulateComparisonTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
@@ -14,6 +15,13 @@ import {
 import type { TokenUsage } from '../../src/types/shared';
 
 describe('tokenUsageUtils', () => {
+  it('preserves prior grading when a comparison reports partial incurred usage', () => {
+    const usage: TokenUsage = { assertions: { total: 5 } };
+    accumulateComparisonTokenUsage(usage, { total: 8, incurredTokenUsage: { total: 3 } });
+    expect(usage.assertions?.total).toBe(13);
+    expect(usage.incurredTokenUsage?.assertions?.total).toBe(8);
+  });
+
   it('initializes empty usage and normalizes absent usage to zero in every counter', () => {
     const empty = {
       total: 0,

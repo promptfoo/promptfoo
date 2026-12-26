@@ -13,8 +13,8 @@ export function accumulateNamedMetrics(
 
   const counts = new Map<string, number>();
   const vars = row.testCase?.vars ?? {};
-  for (const { assertion } of row.gradingResult?.componentResults ?? []) {
-    const key = renderMetricName(assertion?.metric, vars);
+  for (const grade of row.gradingResult?.componentResults ?? []) {
+    const key = renderMetricName(grade?.assertion?.metric, vars);
     if (key !== undefined) {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }

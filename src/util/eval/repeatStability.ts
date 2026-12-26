@@ -1,8 +1,9 @@
-import {
-  type RepeatStabilityConfidenceInterval,
-  type RepeatStabilityGroup,
-  type RepeatStabilitySummary,
-  ResultFailureReason,
+import { ResultFailureReason } from '../../types/results';
+
+import type {
+  RepeatStabilityConfidenceInterval,
+  RepeatStabilityGroup,
+  RepeatStabilitySummary,
 } from '../../types/index';
 
 const WILSON_Z_95 = 1.959963984540054;

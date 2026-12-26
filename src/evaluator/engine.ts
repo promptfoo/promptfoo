@@ -64,7 +64,7 @@ import {
   TestSuiteConfigSchema,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
-import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
+import { createDefaultPromptMetrics, updatePromptMetrics } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
@@ -101,7 +101,6 @@ import { sleep } from '../util/time';
 import {
   accumulateComparisonTokenUsage,
   accumulateGradingRequest,
-  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyAssertions,
   createEmptyTokenUsage,
@@ -367,7 +366,6 @@ function updateDerivedMetrics(
   metrics: PromptMetrics,
   derivedMetrics: NonNullable<PreparedDerivedMetrics>,
   evalStep: RunEvalOptions,
-  promptEvalCount: number,
 ) {
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
@@ -375,7 +373,7 @@ function updateDerivedMetrics(
 
   const evalContext: Record<string, number> = {
     ...metrics.namedScores,
-    __count: promptEvalCount,
+    __count: metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount,
   };
   for (const metric of derivedMetrics) {
     metrics.namedScores[metric.name] ??= 0;
@@ -1646,7 +1644,6 @@ interface EvalProcessingContext {
   derivedMetrics: PreparedDerivedMetrics;
   numComplete: number;
   options: InternalEvaluateOptions;
-  promptEvalCounts: number[];
   prompts: CompletedPrompt[];
   comparisonRows: ComparisonRows;
   runEvalOptions: RunEvalOptions[];
@@ -1715,18 +1712,6 @@ async function runGroupedGradingForRows(
   await processReadyEntries();
 }
 
-function createPromptEvalCounts(prompts: CompletedPrompt[]) {
-  return prompts.map((prompt) => {
-    const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
-  });
-}
-
-function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: number) {
-  context.promptEvalCounts[promptIdx] = (context.promptEvalCounts[promptIdx] ?? 0) + 1;
-  return context.promptEvalCounts[promptIdx];
-}
-
 function createTimeoutResult(
   evalStep: RunEvalOptions,
   timeout: { timeoutMs: number; error: unknown } | EvaluationDeadline,
@@ -1766,29 +1751,6 @@ function createTimeoutResult(
     testIdx: evalStep.testIdx,
     testCase: sanitizedTestCase ?? evalStep.test,
     promptId: evalStep.prompt.id || '',
-  };
-}
-
-function createTimeoutMetrics(timeoutMs: number): PromptMetrics {
-  return {
-    score: 0,
-    testPassCount: 0,
-    testFailCount: 0,
-    testErrorCount: 1,
-    assertPassCount: 0,
-    assertFailCount: 0,
-    totalLatencyMs: timeoutMs,
-    tokenUsage: {
-      total: 0,
-      prompt: 0,
-      completion: 0,
-      cached: 0,
-      numRequests: 0,
-    },
-    namedScores: {},
-    namedScoresCount: {},
-    namedScoreWeights: {},
-    cost: 0,
   };
 }
 
@@ -2059,45 +2021,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
-  private updatePromptMetricsForRow({
-    derivedMetrics,
-    evalStep,
-    metrics,
-    promptEvalCount,
-    row,
-  }: {
-    derivedMetrics: PreparedDerivedMetrics;
-    evalStep: RunEvalOptions;
-    metrics: PromptMetrics;
-    promptEvalCount: number;
-    row: EvaluateResult;
-  }): void {
-    metrics.score += row.score;
+  private updatePromptMetricsForRow(
+    evalStep: RunEvalOptions,
+    row: EvaluateResult,
+    { prompts, derivedMetrics }: EvalProcessingContext,
+  ): PromptMetrics {
+    const metrics = (prompts[row.promptIdx].metrics ??= createDefaultPromptMetrics());
+    updatePromptMetrics(metrics, row);
     accumulateNamedMetrics(metrics, row);
-
     if (derivedMetrics) {
-      updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);
+      updateDerivedMetrics(metrics, derivedMetrics, evalStep);
     }
-
-    updatePromptResultCounts(metrics, row);
-    metrics.assertPassCount +=
-      row.gradingResult?.componentResults?.filter((r) => r.pass).length || 0;
-    metrics.assertFailCount +=
-      row.gradingResult?.componentResults?.filter((r) => !r.pass).length || 0;
-    metrics.totalLatencyMs += row.latencyMs || 0;
-    accumulateResponseTokenUsage(metrics.tokenUsage, row.response);
-
-    if (row.gradingResult?.tokensUsed) {
-      accumulateGradingTokenUsage(metrics.tokenUsage, row.gradingResult.tokensUsed, {
-        cached: row.gradingResult.metadata?.cachedResponse,
-      });
-    }
-
-    if (row.incurredCost !== undefined || metrics.incurredCost !== undefined) {
-      metrics.incurredCost =
-        (metrics.incurredCost ?? metrics.cost) + (row.incurredCost ?? row.cost ?? 0);
-    }
-    metrics.cost += row.cost || 0;
+    return metrics;
   }
 
   private async processEvalStep(
@@ -2206,15 +2141,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     await this.persistEvalRow(row);
 
-    const metrics = context.prompts[row.promptIdx].metrics;
-    invariant(metrics, 'Expected prompt.metrics to be set');
-    this.updatePromptMetricsForRow({
-      derivedMetrics: context.derivedMetrics,
-      evalStep,
-      metrics,
-      promptEvalCount: reservePromptEvalCount(context, row.promptIdx),
-      row,
-    });
+    const metrics = this.updatePromptMetricsForRow(evalStep, row, context);
 
     // The row that stops the eval is counted first, like any other error. Otherwise the
     // summary and the exit code would report only the rows that passed before it.
@@ -2348,19 +2275,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendResult(timeoutResult);
     this.trackRowStats(timeoutResult);
 
-    const { metrics } = context.prompts[evalStep.promptIdx];
-    if (metrics) {
-      this.updatePromptMetricsForRow({
-        derivedMetrics: context.derivedMetrics,
-        evalStep,
-        metrics,
-        row: timeoutResult,
-        promptEvalCount: reservePromptEvalCount(context, timeoutResult.promptIdx),
-      });
-    }
-
+    const metrics = this.updatePromptMetricsForRow(evalStep, timeoutResult, context);
     context.numComplete++;
-    reportEvalStep(context, index, evalStep, metrics || createTimeoutMetrics(timeoutMs));
+    reportEvalStep(context, index, evalStep, metrics);
   }
 
   private async executeEvalSteps(
@@ -2399,7 +2316,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       } else {
         let lastPromptsFlush = 0;
         const runStep = async (index: number, logStart: boolean) => {
-          checkAbort();
           const step = runEvalOptions[index];
           logWebUiEvalStepStart(logStart, processingContext, step);
           await this.processEvalStepWithTimeout(step, index, processingContext);
@@ -2412,13 +2328,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         };
 
         for (const index of serialIndices) {
+          checkAbort();
           await runStep(index, isWebUI);
         }
         lastPromptsFlush = 0;
         await async.forEachOfLimit(
           concurrentIndices,
           processingContext.concurrency,
-          async (index) => runStep(index, false),
+          async (index) => {
+            // Throwing here would finish the loop while in-flight rows are still being saved.
+            if (!shouldStop()) {
+              await runStep(index, false);
+            }
+          },
         );
       }
       checkAbort();
@@ -3014,6 +2936,27 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
   }
 
+  private prepareComparisonRows(runEvalOptions: RunEvalOptions[], testSuite: TestSuite) {
+    const comparisonRows: ComparisonRows = { 'select-best': new Map(), 'max-score': new Set() };
+
+    // Include completed steps on resume. Hooks can also add comparisons during a run.
+    for (const step of runEvalOptions) {
+      markComparisonRows(comparisonRows, step, step.testIdx);
+    }
+    if (cliState.resume && this.store.persisted && comparisonRows['select-best'].size) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
+      for (const step of runEvalOptions) {
+        if (comparisonRows['select-best'].has(step.testIdx)) {
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
+        }
+      }
+    }
+    return comparisonRows;
+  }
+
   private async _runEvaluation(deadline: EvaluationDeadline): Promise<TEvaluation> {
     const {
       startTime,
@@ -3047,8 +2990,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (providerAbortSignal?.aborted) {
       throw new Error('Operation cancelled');
     }
-
-    const comparisonRows: ComparisonRows = { 'select-best': new Map(), 'max-score': new Set() };
 
     const restorePromptColumns = Boolean(
       options.restorePromptColumns &&
@@ -3113,21 +3054,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
-    // Include completed steps on resume. Hooks can also add comparisons during a run.
-    for (const step of runEvalOptions) {
-      markComparisonRows(comparisonRows, step, step.testIdx);
-    }
-    if (cliState.resume && this.store.persisted) {
-      const providerMap = buildConfiguredProviderMap(testSuite.providers);
-      for (const step of runEvalOptions) {
-        if (comparisonRows['select-best'].has(step.testIdx)) {
-          // Steps resolve graders after their beforeEach hook, which completed rows skip.
-          const test = { ...step.test };
-          resolveRuntimeGradingProviderReferences(test, providerMap);
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
-        }
-      }
-    }
+    const comparisonRows = this.prepareComparisonRows(runEvalOptions, testSuite);
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
@@ -3167,7 +3094,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       derivedMetrics,
       numComplete: 0,
       options,
-      promptEvalCounts: createPromptEvalCounts(prompts),
       prompts,
       comparisonRows,
       runEvalOptions,
