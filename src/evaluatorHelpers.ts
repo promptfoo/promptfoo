@@ -28,7 +28,11 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingPro
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  templateReferencesVariable,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -53,6 +57,26 @@ export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   }
 }
 
+// A name bound inside a template must not be replaced with its global value.
+function hasTemplateBlocks(template: string): boolean {
+  return template.includes('{%') || template.includes('{#');
+}
+
+function globalReferences(template: string, regex: RegExp): Iterable<RegExpMatchArray> {
+  const matches = template.matchAll(regex);
+  if (!hasTemplateBlocks(template)) {
+    return matches;
+  }
+  // Analyze each distinct name once per template, even if it occurs many times.
+  const globals = new Map<string, boolean>();
+  return [...matches].filter(([, name]) => {
+    if (!globals.has(name)) {
+      globals.set(name, templateReferencesVariable(template, name));
+    }
+    return globals.get(name);
+  });
+}
+
 // Builds the placeholder reference graph: each string-valued variable maps to the
 // names of the variables its placeholders reference, in order.
 function buildReferenceGraph(
@@ -64,7 +88,7 @@ function buildReferenceGraph(
     if (typeof value === 'string') {
       refs.set(
         key,
-        [...value.matchAll(regex)].map((match) => match[1]),
+        [...globalReferences(value, regex)].map((match) => match[1]),
       );
     }
   }
@@ -174,6 +198,7 @@ function findCyclicVars(variables: Record<string, VarValue>, regex: RegExp): Set
 // Inlining a string preserves reachability unless the replacement joins pieces
 // into a new placeholder. Non-string values such as arrays can add edges too.
 function introducesReference(
+  variables: Record<string, VarValue>,
   original: string,
   replacement: VarValue,
   updated: string,
@@ -191,7 +216,9 @@ function introducesReference(
     }
   }
   for (const [, name] of updated.matchAll(regex)) {
-    if (!inherited.has(name)) {
+    // A terminal name cannot close a cycle. Self-references see the updated string.
+    const target = variables[name];
+    if (!inherited.has(name) && typeof target === 'string' && target.includes('{{')) {
       return true;
     }
   }
@@ -237,7 +264,7 @@ function resolveVariableReferences(
       // replacing them would substitute the value into itself on every pass,
       // growing it instead of resolving it.
       let match: RegExpMatchArray | undefined;
-      for (const candidate of value.matchAll(regex)) {
+      for (const candidate of globalReferences(value, regex)) {
         const varName = candidate[1];
         // Skipped variables (skipResolveVars / varsResolvedFromSkipped) are opaque:
         // their literal contents are inlined as-is and the consumer is marked as
@@ -264,7 +291,7 @@ function resolveVariableReferences(
         // when the consumer is cyclic. A skipped dependency can itself be cyclic.
         if (
           cyclicVars.has(varName) ||
-          introducesReference(value, variables[varName], updated, regex)
+          introducesReference(variables, value, variables[varName], updated, regex)
         ) {
           cyclicVars = findCyclicVars(variables, regex);
         }
@@ -274,7 +301,8 @@ function resolveVariableReferences(
     iterations++;
   } while (!resolved && iterations < 5);
 
-  return cyclicVars;
+  // Skipped values are literal inputs for filters, even when their text looks cyclic.
+  return new Set([...cyclicVars].filter((key) => !isSkipped(key)));
 }
 
 // Utility: Detect partial/unclosed Nunjucks tags and wrap in {% raw %} if needed
@@ -299,7 +327,8 @@ function referencesUnresolvedVariables(
     return Boolean(
       rootVariableName &&
         rootVariableName !== 'env' &&
-        (vars[rootVariableName] === undefined || cyclicVars.has(rootVariableName)),
+        (vars[rootVariableName] === undefined || cyclicVars.has(rootVariableName)) &&
+        (!hasTemplateBlocks(template) || templateReferencesVariable(template, rootVariableName)),
     );
   });
 }
