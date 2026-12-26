@@ -267,7 +267,7 @@ it.each([
   expect(info).not.toContain('\u0008');
 });
 
-it.each(['config-pdf-variables', 'eval-sql-validation'])(
+it.each(['config-conditional-assertions', 'config-pdf-variables', 'eval-sql-validation'])(
   'points to the parser setup in the README for %s',
   async (name) => {
     directory(name, [config, 'README.md']);
