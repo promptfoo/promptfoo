@@ -39,7 +39,7 @@ import { csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
-import { mediaRouter } from './routes/media';
+import { MEDIA_API_PATH, mediaRouter, setPrivateMediaCache } from './routes/media';
 import { modelAuditRouter } from './routes/modelAudit';
 import { providersRouter } from './routes/providers';
 import { redteamRouter } from './routes/redteam';
@@ -122,6 +122,8 @@ export function createApp() {
   const staticDir = findStaticDir();
 
   app.use(cors());
+  // Rejections by CSRF checks and body parsers never reach the media router.
+  app.use(MEDIA_API_PATH, setPrivateMediaCache);
   app.use(csrfProtection);
   app.use(compression());
   app.use(express.json({ limit: REQUEST_SIZE_LIMIT }));
@@ -331,7 +333,7 @@ export function createApp() {
   });
 
   app.use('/api/eval', evalRouter);
-  app.use('/api/media', mediaRouter);
+  app.use(MEDIA_API_PATH, mediaRouter);
   app.use('/api/blobs', blobsRouter);
   app.use('/api/providers', providersRouter);
   app.use('/api/redteam', redteamRouter);

@@ -176,3 +176,17 @@ it('returns a private JSON error for an unmatched media path', async () => {
     .expect('Content-Type', /json/)
     .expect(404, { error: 'Media route not found' });
 });
+
+it('keeps media errors private before route dispatch', async () => {
+  await api
+    .get(info + audio)
+    .type('json')
+    .send('{"invalid":')
+    .expect('Cache-Control', 'private, no-store')
+    .expect(400, { error: 'Bad Request' });
+  await api
+    .post(info + audio)
+    .set('Sec-Fetch-Site', 'cross-site')
+    .expect('Cache-Control', 'private, no-store')
+    .expect(403);
+});

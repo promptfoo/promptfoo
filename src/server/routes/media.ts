@@ -10,14 +10,18 @@ import logger from '../../logger';
 import { getMediaStorage, mediaExists, retrieveMedia } from '../../storage';
 import { MediaRouteParamsSchema, MediaSchemas } from '../../types/api/media';
 import { replyValidationError } from '../utils/errors';
-import type { Request, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 
+export const MEDIA_API_PATH = '/api/media';
 export const mediaRouter = express.Router();
 
-mediaRouter.use((_req, res, next) => {
+export const setPrivateMediaCache: RequestHandler = (_req, res, next) => {
   res.setHeader('Cache-Control', 'private, no-store');
   next();
-});
+};
+
+// Keep standalone and prefixed router mounts private too.
+mediaRouter.use(setPrivateMediaCache);
 
 function isLocalFileUrl(url: string): boolean {
   // Mirror browser URL preprocessing and strip leading Unicode whitespace as well.
@@ -74,7 +78,7 @@ mediaRouter.get('/info/:type/:filename', async (req: Request, res: Response): Pr
     }
 
     const storage = getMediaStorage();
-    const apiUrl = `${req.baseUrl || '/api/media'}/${key}`;
+    const apiUrl = `${req.baseUrl || MEDIA_API_PATH}/${key}`;
     let url: string | null = null;
     try {
       url = await storage.getUrl(key);
