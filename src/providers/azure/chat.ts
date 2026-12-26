@@ -40,7 +40,7 @@ import {
 } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
-import { calculateAzureCost, isAzureReasoningModel } from './util';
+import { calculateAzureCost, isAzureReasoningModel, resolveAzureModelName } from './util';
 
 import type {
   CallApiContextParams,
@@ -48,6 +48,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { MCPClient } from '../mcp/client';
+import type { McpToolCallEntry } from '../mcp/types';
 import type { AzureChatResponsesOptions, AzureProviderOptions } from './types';
 
 export class AzureChatCompletionProvider extends AzureGenericProvider {
@@ -92,7 +93,9 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     }
   }
 
-  protected isReasoningModel(modelName = this.config.modelName ?? this.deploymentName): boolean {
+  protected isReasoningModel(
+    modelName = resolveAzureModelName(this.config, this.deploymentName),
+  ): boolean {
     return isAzureReasoningModel(modelName, this.config, 'chat');
   }
 
@@ -107,13 +110,16 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
    * accepted; `presence_penalty`, `stop`, and `reasoning_effort: none` are rejected. The direct
    * xAI provider strips the same three parameters for its GROK_4_MODELS list.
    *
-   * Matched on the deployment name, like the other Azure model heuristics. Grok 3 and
-   * grok-code-fast accept these parameters, so only Grok 4 and newer are matched — the
-   * two-or-more-digit alternative keeps a future `grok-10` on the restricted path rather
-   * than silently regressing it to the failing default.
+   * Matched on the resolved model, like the other Azure model heuristics, so a deployment
+   * named `prod-chat` that serves Grok is still recognized. Grok 3 and grok-code-fast accept
+   * these parameters, so only Grok 4 and newer are matched — the two-or-more-digit
+   * alternative keeps a future `grok-10` on the restricted path rather than silently
+   * regressing it to the failing default.
    */
-  protected isGrok4OrNewerModel(): boolean {
-    return /grok-(?:[4-9]|\d{2,})/.test(this.deploymentName.toLowerCase());
+  protected isGrok4OrNewerModel(
+    modelName = resolveAzureModelName(this.config, this.deploymentName),
+  ): boolean {
+    return /grok-(?:[4-9]|\d{2,})/.test(modelName.toLowerCase());
   }
 
   /**
@@ -126,7 +132,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
   protected isSamplingParamsDeprecatedClaudeModel(config = this.config): boolean {
     return (
       Boolean(config.isClaudeOpus47OrLater) ||
-      isSamplingParamsDeprecatedClaudeModel(config.modelName ?? this.deploymentName, {
+      isSamplingParamsDeprecatedClaudeModel(resolveAzureModelName(config, this.deploymentName), {
         allowGenerationFallback: false,
       })
     );
@@ -178,19 +184,14 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         }
       : {};
 
-    // Check if this is configured as a reasoning model
-    const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
-    const capabilityModelName = (
-      typeof passthroughModel === 'string'
-        ? passthroughModel
-        : (config.modelName ?? this.deploymentName)
-    ).toLowerCase();
+    const modelName = resolveAzureModelName(config, this.deploymentName);
+    const capabilityModelName = modelName.toLowerCase();
     const isReasoningModel = this.isReasoningModel(capabilityModelName);
     const isFixedReasoningModel = /^gpt-chat-latest(?:-|$)/.test(capabilityModelName);
     const gpt6Variant = getGpt6Variant(capabilityModelName);
     const useModelDefaults = gpt6Variant !== undefined && gpt6Variant !== 'astra';
     const samplingParamsDeprecated = this.isSamplingParamsDeprecatedClaudeModel(config);
-    const grokSamplingRestricted = this.isGrok4OrNewerModel();
+    const grokSamplingRestricted = this.isGrok4OrNewerModel(modelName);
 
     // Get max tokens based on model type
     const maxTokens =
@@ -294,7 +295,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     };
 
     if (
-      isForcedToolChoiceUnsupportedClaudeModel(config.modelName ?? this.deploymentName) &&
+      isForcedToolChoiceUnsupportedClaudeModel(modelName) &&
       body.tool_choice &&
       body.tool_choice !== 'auto' &&
       body.tool_choice !== 'none'
@@ -329,13 +330,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     }
     applyGpt6RequestRules(body, capabilityModelName, 'chat', { isAzure: true });
 
-    return {
-      body,
-      config:
-        typeof passthroughModel === 'string'
-          ? { ...config, modelName: capabilityModelName }
-          : config,
-    };
+    return { body, config: { ...config, modelName } };
   }
 
   async callApi(
@@ -419,7 +414,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     let latencyMs: number | undefined;
 
     try {
-      const variant = getGpt6Variant(config.modelName ?? this.deploymentName);
+      const variant = getGpt6Variant(config.modelName.toLowerCase());
       const { root, apiVersion } = this.getTextEndpoint(config.apiVersion);
       const useV1 = apiVersion === 'v1' || (!apiVersion && isGpt62Or63(variant));
       const chatPath = config.dataSources ? 'extensions/chat/completions' : 'chat/completions';
@@ -482,6 +477,9 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     let output = '';
     let logProbs: any;
     let finishReason: string;
+    // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
+    // check tool routing and arguments without wrapping the provider.
+    const mcpToolCalls: McpToolCallEntry[] = [];
 
     try {
       if (data.error) {
@@ -552,6 +550,8 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
             output = await this.functionCallbackHandler.processCalls(
               allCalls.length === 1 ? allCalls[0] : allCalls,
               config.functionToolCallbacks,
+              undefined,
+              { toolCalls: mcpToolCalls },
             );
           } else {
             // No callbacks configured, return raw tool/function calls
@@ -596,7 +596,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         finishReason,
         ...(isRefusal ? { isRefusal: true } : {}),
         cost: calculateAzureCost(
-          config.modelName ?? this.deploymentName,
+          config.modelName,
           config,
           data.usage?.prompt_tokens,
           data.usage?.completion_tokens,
@@ -613,6 +613,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           flaggedInput,
           flaggedOutput,
         },
+        ...(mcpToolCalls.length > 0 && { metadata: { toolCalls: mcpToolCalls } }),
       };
     } catch (err) {
       return {
