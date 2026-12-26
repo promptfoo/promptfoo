@@ -19,7 +19,7 @@ import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/def
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { CloudflareGatewayAnthropicProvider } from '../../../src/providers/cloudflare-gateway';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { AnthropicMessageOptions } from '../../../src/providers/anthropic/types';
 import type { EnvOverrides } from '../../../src/types/env';
@@ -447,8 +447,145 @@ describe('Anthropic Messages SDK transport', () => {
     expect(requests[0].traceparent).toBe(traceparentOf(chatSpan!.spanContext()));
   });
 
+  it('reports an invalid API key without exposing any of its value', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected request'));
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'private-fragment\nprivate-suffix', apiBaseUrl: 'http://127.0.0.1:12345' },
+    });
+    const { error } = await provider.callApi('ping');
+
+    expect(error).toMatch(/(?:authorization|x-api-key).*line break/i);
+    expect(error).not.toMatch(/private-fragment|private-suffix/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'honors the response retry policy when a non-streaming body times out (retry=%s)',
+    async (retry) => {
+      const reading = createDeferred<void>();
+      const body = new ReadableStream<Uint8Array>(
+        { pull: () => reading.resolve() },
+        { highWaterMark: 0 },
+      );
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (!retry) {
+        headers.set('x-should-retry', 'false');
+      }
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(body, { headers }))
+        .mockResolvedValue(Response.json(messagePayload('end_turn')));
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+        config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345' },
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      try {
+        const pending = provider.callApi('ping');
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(Promise.race([reading.promise, pending])).resolves.toBeUndefined();
+        const [, options] = fetchSpy.mock.calls[0];
+        // The non-streaming request has a ten-minute deadline, even after HTTP 200.
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(options?.signal?.aborted).toBe(true);
+        await vi.runOnlyPendingTimersAsync();
+        if (retry) {
+          expect((await pending).output).toBe('pong');
+          expect(fetchSpy).toHaveBeenCalledTimes(2);
+        } else {
+          expect((await pending).error).toContain('Timed out reading the response body');
+          expect(fetchSpy).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('ends a silent stream after the configured idle timeout without retrying', async () => {
+    const waiting = createDeferred<void>();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: ping\ndata: {"type":"ping"}\n\n'));
+        },
+        pull() {
+          waiting.resolve();
+        },
+      },
+      // Without prefetching, pull signals the SDK's read after consuming the ping.
+      { highWaterMark: 0 },
+    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: {
+        apiKey: 'local-qa-key',
+        apiBaseUrl: 'http://127.0.0.1:12345',
+        stream: true,
+        streamIdleTimeout: 100,
+      },
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = provider.callApi('ping');
+      await vi.advanceTimersByTimeAsync(0);
+      // A completed response here would mean we did not exercise an idle read.
+      await expect(Promise.race([waiting.promise, pending])).resolves.toBeUndefined();
+      const [, options] = fetchSpy.mock.calls[0];
+      await vi.advanceTimersByTimeAsync(99);
+      expect(options?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(options?.signal?.aborted).toBe(true);
+      expect((await pending).error).toContain('streamIdleTimeout');
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(JSON.parse(options?.body as string)).not.toHaveProperty('streamIdleTimeout');
+    } finally {
+      // Drain asynchronous span-export callbacks before restoring the native clock.
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disables the SDK idle timer when explicitly set to null', async () => {
+    const { provider, requests, result } = await callProvider({
+      stream: true,
+      streamIdleTimeout: null,
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBeNull();
+    expect(result.output).toBe('pong');
+    expect(requests[0].body).not.toHaveProperty('streamIdleTimeout');
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'rejects an invalid stream idle timeout (%s) for direct provider callers',
+    (streamIdleTimeout) => {
+      expect(
+        () =>
+          new AnthropicMessagesProvider('claude-sonnet-4-6', {
+            config: { apiKey: 'local-qa-key', streamIdleTimeout },
+          }),
+      ).toThrow('streamIdleTimeout');
+    },
+  );
+
+  it.each([1, 2_147_483_647])('accepts the timer boundary %s ms', (streamIdleTimeout) => {
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-qa-key', streamIdleTimeout },
+    });
+    expect(provider.anthropic.streamIdleTimeout).toBe(streamIdleTimeout);
+  });
+
   it('sends trace context and records the request ID for streamed responses', async () => {
-    const { chatSpan, requests, result, spans } = await callProvider({ stream: true });
+    const { chatSpan, provider, requests, result, spans } = await callProvider({ stream: true });
+    expect(provider.anthropic.streamIdleTimeout).toBe(300_000);
 
     expect(requests).toMatchObject([{ body: { stream: true } }]);
     expect(result).toMatchObject({ output: 'pong', tokenUsage: { prompt: 3, completion: 1 } });

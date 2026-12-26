@@ -28,6 +28,8 @@ import type {
 import type { ClaudeCodeOAuthCredential } from './claudeCodeAuth';
 import type { AnthropicBaseOptions } from './types';
 
+const MAX_TIMER_MS = 2_147_483_647;
+
 function getScopedCustomHeaders(env?: EnvOverrides): string | undefined {
   return (
     getExplicitProviderEnv(env)?.ANTHROPIC_CUSTOM_HEADERS ??
@@ -301,6 +303,19 @@ export class AnthropicGenericProvider implements ApiProvider {
     this.env = env;
     this.modelName = modelName;
     this.config = config || {};
+    // Direct callers can bypass config validation. Node clamps overflowing delays to 1 ms.
+    const { streamIdleTimeout } = this.config;
+    if (
+      streamIdleTimeout !== undefined &&
+      streamIdleTimeout !== null &&
+      (!Number.isInteger(streamIdleTimeout) ||
+        streamIdleTimeout < 1 ||
+        streamIdleTimeout > MAX_TIMER_MS)
+    ) {
+      throw new Error(
+        `Anthropic streamIdleTimeout must be null or an integer from 1 to ${MAX_TIMER_MS} ms`,
+      );
+    }
     this.label = label;
     const customHeaders =
       getScopedCustomHeaders(this.env) ?? getEnvString('ANTHROPIC_CUSTOM_HEADERS');
@@ -381,6 +396,7 @@ export class AnthropicGenericProvider implements ApiProvider {
         apiKey: this.apiKey ?? null,
         authToken: authToken ?? null,
         baseURL: this.getApiBaseUrl(),
+        streamIdleTimeout,
         openTelemetry: telemetry.client,
         middleware: [
           async (request, next) => {
