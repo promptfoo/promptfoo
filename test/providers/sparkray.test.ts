@@ -1,8 +1,9 @@
-import { aroundEach, expect, it } from 'vitest';
+import { aroundEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { type SparkRayConfig, SparkRayTaskProvider } from '../../src/providers/sparkray';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { checkProviderApiKeys } from '../../src/util/provider';
+import { createDeferred } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { holdRequest, withCompletedCache } from './openai/shared';
 
@@ -439,18 +440,70 @@ it('reports terminal task failure, HTTP 409 price change, and poll timeout witho
   });
   expect(failed.error).not.toContain('do not echo');
 
-  // Poll timeout
+  // Poll timeout using fake timers for deterministic execution
+  vi.useFakeTimers();
+  try {
+    const firstPollDone = createDeferred<void>();
+    http
+      .mockResolvedValueOnce(quoteOk('0.02'))
+      .mockResolvedValueOnce(taskCreated('tsk_slow'))
+      .mockImplementationOnce(async () => {
+        firstPollDone.resolve();
+        return taskRecord({ taskId: 'tsk_slow', state: 'running', output: null });
+      })
+      .mockImplementation(async () =>
+        taskRecord({ taskId: 'tsk_slow', state: 'running', output: null }),
+      );
+    const pending = provider(imageModel, { pollIntervalMs: 1_000, timeoutMs: 2_500 }).callApi(
+      'Slow task',
+    );
+    await firstPollDone.promise;
+    await vi.advanceTimersByTimeAsync(2_500);
+    const timedOut = await pending;
+    expect(timedOut.error).toBe('SparkRay task tsk_slow timed out after 2500ms.');
+    expect(timedOut.metadata).toMatchObject({
+      taskId: 'tsk_slow',
+      model: imageModel,
+      state: 'running',
+      rateLimitRetryable: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('enforces the overall deadline before creating a billable task when quote retry exceeds timeoutMs', async () => {
+  vi.useFakeTimers();
+  try {
+    http.mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'retry-after': '1' } }));
+    const pending = withFetchRetryContext(1, () =>
+      provider(imageModel, { timeoutMs: 100 }).callApi('Quote exceeds deadline'),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    const timedOut = await pending;
+    expect(timedOut).toEqual({ error: 'SparkRay task request timed out.' });
+    expect(http).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('vetoes whole-call rate-limit retries once a task has been accepted', async () => {
   http
     .mockResolvedValueOnce(quoteOk('0.02'))
-    .mockResolvedValueOnce(taskCreated('tsk_slow'))
-    .mockImplementation(async () =>
-      taskRecord({ taskId: 'tsk_slow', state: 'running', output: null }),
-    );
-  const timedOut = await provider(imageModel, { pollIntervalMs: 15, timeoutMs: 150 }).callApi(
-    'Slow task',
-  );
-  expect(timedOut.error).toMatch(/tsk_slow timed out/);
-  expect(timedOut.metadata).toMatchObject({ taskId: 'tsk_slow', state: 'running' });
+    .mockResolvedValueOnce(taskCreated('tsk_accepted'))
+    .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'retry-after': '3' } }));
+
+  const limited = await withFetchRetryContext(0, () => provider().callApi('Poll rate limit'));
+  expect(limited.error).toMatch(/HTTP 429/);
+  expect(limited.metadata).toMatchObject({
+    taskId: 'tsk_accepted',
+    model: imageModel,
+    state: 'queued',
+    rateLimitKind: 'rate_limit',
+    rateLimitRetryable: false,
+    http: { status: 429 },
+  });
 });
 
 it('preserves structured rate limit metadata and sanitizes transport errors', async () => {
@@ -479,19 +532,29 @@ it('forwards cancellation during HTTP requests and poll waits', async () => {
   await expect(result).rejects.toMatchObject({ name: 'AbortError' });
   expect(signal.aborted).toBe(true);
 
-  // Abort while sleeping between polls
-  const pollAbort = new AbortController();
-  http
-    .mockResolvedValueOnce(quoteOk('0.02'))
-    .mockResolvedValueOnce(taskCreated('tsk_wait_abort'))
-    .mockImplementationOnce(async () => {
-      setTimeout(() => pollAbort.abort(), 10);
-      return taskRecord({ taskId: 'tsk_wait_abort', state: 'running', output: null });
-    });
-  const waiting = provider(imageModel, { pollIntervalMs: 5_000, timeoutMs: 30_000 }).callApi(
-    'Abort during sleep',
-    undefined,
-    { abortSignal: pollAbort.signal },
-  );
-  await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+  // Abort while sleeping between polls using fake timers
+  vi.useFakeTimers();
+  try {
+    const pollAbort = new AbortController();
+    const firstPollDone = createDeferred<void>();
+    http
+      .mockResolvedValueOnce(quoteOk('0.02'))
+      .mockResolvedValueOnce(taskCreated('tsk_wait_abort'))
+      .mockImplementationOnce(async () => {
+        firstPollDone.resolve();
+        return taskRecord({ taskId: 'tsk_wait_abort', state: 'running', output: null });
+      });
+    const waiting = provider(imageModel, { pollIntervalMs: 5_000, timeoutMs: 30_000 }).callApi(
+      'Abort during sleep',
+      undefined,
+      { abortSignal: pollAbort.signal },
+    );
+    const expectation = expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    await firstPollDone.promise;
+    await vi.advanceTimersByTimeAsync(10);
+    pollAbort.abort();
+    await expectation;
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -116,7 +116,27 @@ interface ResolvedRequest {
   webhookUrl?: string;
 }
 
+interface ActiveTaskRef {
+  taskId?: string;
+  state?: string;
+}
+
+interface CallExecutionContext {
+  deadline: number;
+  timeoutMs: number;
+  callerSignal?: AbortSignal;
+  deadlineSignal: AbortSignal;
+  effectiveSignal: AbortSignal;
+}
+
 type ErrorResponse = ProviderResponse & { error: string };
+
+class TaskDeadlineTimeoutError extends Error {
+  constructor() {
+    super('SparkRay task request timed out.');
+    this.name = 'TaskDeadlineTimeoutError';
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -455,17 +475,55 @@ function safeErrorCode(code: string | undefined): string | undefined {
   return code && SAFE_ERROR_CODE_PATTERN.test(code) ? code : undefined;
 }
 
+// Once a task is accepted, veto scheduler-level retries so a poll error never submits a second paid task.
+function getAcceptedTaskErrorMetadata(
+  activeTask: ActiveTaskRef,
+  model: string,
+): Record<string, unknown> | undefined {
+  if (!activeTask.taskId) {
+    return undefined;
+  }
+  return {
+    taskId: activeTask.taskId,
+    model,
+    ...(activeTask.state === undefined ? {} : { state: activeTask.state }),
+    rateLimitRetryable: false,
+  };
+}
+
+function buildDeadlineTimeoutResponse(
+  activeTask: ActiveTaskRef,
+  model: string,
+  timeoutMs: number,
+): ErrorResponse {
+  if (activeTask.taskId) {
+    return {
+      error: `SparkRay task ${activeTask.taskId} timed out after ${timeoutMs}ms.`,
+      metadata: getAcceptedTaskErrorMetadata(activeTask, model),
+    };
+  }
+  return { error: 'SparkRay task request timed out.' };
+}
+
+function remainingAttemptTimeoutMs(exec: CallExecutionContext): number | undefined {
+  if (exec.deadlineSignal.aborted) {
+    return undefined;
+  }
+  const remainingMs = exec.deadline - Date.now();
+  return remainingMs > 0 ? Math.min(getRequestTimeoutMs(), remainingMs) : undefined;
+}
+
 async function readJsonPayload(
   response: Response,
-  signal: AbortSignal | undefined,
+  callerSignal: AbortSignal | undefined,
   malformedError: string,
 ): Promise<{ data: unknown } | { error: string }> {
   try {
     const data = await readWithResponseDeadline(response, () => response.json());
-    throwIfAborted(signal);
+    throwIfAborted(callerSignal);
     return { data };
   } catch (error) {
-    throwIfAborted(signal);
+    throwIfAborted(callerSignal);
     if (error instanceof SyntaxError) {
       return { error: malformedError };
     }
@@ -482,7 +540,10 @@ function taskError(error: unknown, metadata?: Record<string, unknown>): Provider
       metadata: { ...metadata, rateLimitKind: kind, http: { status, statusText, headers } },
     };
   }
-  if (error instanceof Error && /timeout|timed out/i.test(error.message)) {
+  if (
+    error instanceof TaskDeadlineTimeoutError ||
+    (error instanceof Error && /timeout|timed out/i.test(error.message))
+  ) {
     return {
       error: 'SparkRay task request timed out.',
       ...(metadata ? { metadata } : {}),
@@ -649,9 +710,13 @@ export class SparkRayTaskProvider implements ApiProvider {
     apiKey: string,
     input: Record<string, unknown>,
     maxCostLimit: ParsedUsd | undefined,
-    requestTimeoutMs: number,
-    signal?: AbortSignal,
+    exec: CallExecutionContext,
   ): Promise<QuoteCheck | ErrorResponse> {
+    const attemptTimeoutMs = remainingAttemptTimeoutMs(exec);
+    if (attemptTimeoutMs === undefined) {
+      return { error: 'SparkRay task request timed out.' };
+    }
+
     const response = await fetchWithRetries(
       `${origin}/api/v1/jobs/quote`,
       {
@@ -662,21 +727,21 @@ export class SparkRayTaskProvider implements ApiProvider {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ model: this.modelName, input }),
-        signal,
+        signal: exec.effectiveSignal,
         redirect: 'error',
       },
-      requestTimeoutMs,
+      attemptTimeoutMs,
     );
-    throwIfAborted(signal);
+    throwIfAborted(exec.callerSignal);
     if (!response.ok) {
       await response.body?.cancel();
-      throwIfAborted(signal);
+      throwIfAborted(exec.callerSignal);
       return { error: `SparkRay quote request failed (HTTP ${response.status}).` };
     }
 
     const parsed = await readJsonPayload(
       response,
-      signal,
+      exec.callerSignal,
       'SparkRay returned a malformed quote response.',
     );
     if ('error' in parsed) {
@@ -705,9 +770,13 @@ export class SparkRayTaskProvider implements ApiProvider {
     request: ResolvedRequest,
     apiKey: string,
     expectedCost: string | undefined,
-    requestTimeoutMs: number,
-    signal?: AbortSignal,
+    exec: CallExecutionContext,
   ): Promise<NormalizedTaskRecord | ErrorResponse> {
+    const attemptTimeoutMs = remainingAttemptTimeoutMs(exec);
+    if (attemptTimeoutMs === undefined) {
+      return { error: 'SparkRay task request timed out.' };
+    }
+
     const createBody: Record<string, unknown> = {
       model: this.modelName,
       input: request.input,
@@ -725,15 +794,15 @@ export class SparkRayTaskProvider implements ApiProvider {
           'Idempotency-Key': randomUUID(),
         },
         body: JSON.stringify(createBody),
-        signal,
+        signal: exec.effectiveSignal,
         redirect: 'error',
       },
-      requestTimeoutMs,
+      attemptTimeoutMs,
     );
-    throwIfAborted(signal);
+    throwIfAborted(exec.callerSignal);
     if (!response.ok) {
       await response.body?.cancel();
-      throwIfAborted(signal);
+      throwIfAborted(exec.callerSignal);
       if (response.status === 409 && expectedCost !== undefined) {
         return {
           error: 'SparkRay task creation failed (HTTP 409): quoted price may have changed.',
@@ -744,7 +813,7 @@ export class SparkRayTaskProvider implements ApiProvider {
 
     const parsed = await readJsonPayload(
       response,
-      signal,
+      exec.callerSignal,
       'SparkRay returned a malformed task acceptance response.',
     );
     if ('error' in parsed) {
@@ -757,70 +826,50 @@ export class SparkRayTaskProvider implements ApiProvider {
   private async pollUntilTerminal(
     request: ResolvedRequest,
     apiKey: string,
-    created: NormalizedTaskRecord,
-    deadline: number,
-    signal?: AbortSignal,
+    activeTask: ActiveTaskRef,
+    exec: CallExecutionContext,
   ): Promise<NormalizedTaskRecord | ErrorResponse> {
-    let lastState = created.state;
+    const taskId = activeTask.taskId!;
 
     for (;;) {
-      throwIfAborted(signal);
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        return {
-          error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
-          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
-        };
+      throwIfAborted(exec.callerSignal);
+      const attemptTimeoutMs = remainingAttemptTimeoutMs(exec);
+      if (attemptTimeoutMs === undefined) {
+        return buildDeadlineTimeoutResponse(activeTask, this.modelName, exec.timeoutMs);
       }
 
-      let response: Response;
-      try {
-        response = await fetchWithRetries(
-          `${request.origin}/v1/tasks/${encodeURIComponent(created.taskId)}`,
-          {
-            method: 'GET',
-            headers: {
-              Accept: 'application/json',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            signal,
-            redirect: 'error',
+      const response = await fetchWithRetries(
+        `${request.origin}/v1/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${apiKey}`,
           },
-          Math.min(getRequestTimeoutMs(), remainingMs),
-        );
-      } catch (error) {
-        throwIfAborted(signal);
-        if (
-          error instanceof Error &&
-          /timeout|timed out/i.test(error.message) &&
-          Date.now() >= deadline
-        ) {
-          return {
-            error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
-            metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
-          };
-        }
-        throw error;
-      }
-      throwIfAborted(signal);
+          signal: exec.effectiveSignal,
+          redirect: 'error',
+        },
+        attemptTimeoutMs,
+      );
+      throwIfAborted(exec.callerSignal);
       if (!response.ok) {
         await response.body?.cancel();
-        throwIfAborted(signal);
+        throwIfAborted(exec.callerSignal);
         return {
           error: `SparkRay task poll failed (HTTP ${response.status}).`,
-          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+          metadata: getAcceptedTaskErrorMetadata(activeTask, this.modelName),
         };
       }
 
       const parsed = await readJsonPayload(
         response,
-        signal,
+        exec.callerSignal,
         'SparkRay returned a malformed task status response.',
       );
       if ('error' in parsed) {
         return {
           error: parsed.error,
-          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+          metadata: getAcceptedTaskErrorMetadata(activeTask, this.modelName),
         };
       }
 
@@ -828,23 +877,20 @@ export class SparkRayTaskProvider implements ApiProvider {
       if (!task) {
         return {
           error: 'SparkRay returned a malformed task status response.',
-          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+          metadata: getAcceptedTaskErrorMetadata(activeTask, this.modelName),
         };
       }
 
-      lastState = task.state;
+      activeTask.state = task.state;
       if (TERMINAL_STATES.has(task.state)) {
         return task;
       }
 
-      const waitRemaining = deadline - Date.now();
-      if (waitRemaining <= 0) {
-        return {
-          error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
-          metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
-        };
+      const waitRemaining = exec.deadline - Date.now();
+      if (exec.deadlineSignal.aborted || waitRemaining <= 0) {
+        return buildDeadlineTimeoutResponse(activeTask, this.modelName, exec.timeoutMs);
       }
-      await sleepWithAbort(Math.min(request.pollIntervalMs, waitRemaining), signal);
+      await sleepWithAbort(Math.min(request.pollIntervalMs, waitRemaining), exec.effectiveSignal);
     }
   }
 
@@ -984,9 +1030,23 @@ export class SparkRayTaskProvider implements ApiProvider {
       }
     }
 
-    let activeTaskId: string | undefined;
+    const deadlineController = new AbortController();
+    const deadlineTimer = setTimeout(
+      () => deadlineController.abort(new TaskDeadlineTimeoutError()),
+      request.timeoutMs,
+    );
+    const exec: CallExecutionContext = {
+      deadline: started + request.timeoutMs,
+      timeoutMs: request.timeoutMs,
+      callerSignal: signal,
+      deadlineSignal: deadlineController.signal,
+      effectiveSignal: signal
+        ? AbortSignal.any([signal, deadlineController.signal])
+        : deadlineController.signal,
+    };
+    const activeTask: ActiveTaskRef = {};
+
     try {
-      const requestTimeoutMs = Math.min(getRequestTimeoutMs(), request.timeoutMs);
       let quoteCheck: QuoteCheck | undefined;
 
       if (request.quoteFirst) {
@@ -995,8 +1055,7 @@ export class SparkRayTaskProvider implements ApiProvider {
           apiKey,
           request.input,
           request.maxCostLimit,
-          requestTimeoutMs,
-          signal,
+          exec,
         );
         if ('error' in quoted) {
           return quoted;
@@ -1004,25 +1063,14 @@ export class SparkRayTaskProvider implements ApiProvider {
         quoteCheck = quoted;
       }
 
-      const created = await this.createTask(
-        request,
-        apiKey,
-        quoteCheck?.amountUsd,
-        requestTimeoutMs,
-        signal,
-      );
+      const created = await this.createTask(request, apiKey, quoteCheck?.amountUsd, exec);
       if ('error' in created) {
         return created;
       }
-      activeTaskId = created.taskId;
+      activeTask.taskId = created.taskId;
+      activeTask.state = created.state;
 
-      const terminal = await this.pollUntilTerminal(
-        request,
-        apiKey,
-        created,
-        started + request.timeoutMs,
-        signal,
-      );
+      const terminal = await this.pollUntilTerminal(request, apiKey, activeTask, exec);
       if ('error' in terminal) {
         return terminal;
       }
@@ -1037,10 +1085,12 @@ export class SparkRayTaskProvider implements ApiProvider {
       return response;
     } catch (error) {
       throwIfAborted(signal);
-      return taskError(
-        error,
-        activeTaskId ? { taskId: activeTaskId, model: this.modelName } : undefined,
-      );
+      if (deadlineController.signal.aborted) {
+        return buildDeadlineTimeoutResponse(activeTask, this.modelName, request.timeoutMs);
+      }
+      return taskError(error, getAcceptedTaskErrorMetadata(activeTask, this.modelName));
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   }
 }
