@@ -165,7 +165,7 @@ describe('registered encodings', () => {
     const strategy = await loadStrategy('base64');
     const row = {
       vars: { __prompt: '{"note":"hi"}' },
-      metadata: { pluginId: 'contracts', pluginConfig: { inputs: { note: null } } },
+      metadata: { pluginId: 'contracts', pluginConfig: { inputs: { note: '' } } },
     };
     expect(await strategy.action([row], '__prompt', {})).toEqual([]);
   });
