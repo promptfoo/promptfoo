@@ -157,9 +157,12 @@ export async function selectMaxScore(
     let totalWeight = 0;
 
     relevantResults.forEach((componentResult: GradingResult) => {
+      // Keep measurements in assertionCount, but never let type weights re-enable them.
+      if (componentResult.assertion?.weight === 0) {
+        return;
+      }
       const assertionType = componentResult.assertion?.type || 'unknown';
-      const weight =
-        options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
+      const weight = options.weights[assertionType] ?? 1;
 
       const score = componentResult.score || 0;
       totalWeightedScore += score * weight;
