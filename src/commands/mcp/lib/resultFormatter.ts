@@ -111,12 +111,13 @@ function formatSingleResult(
   const assertionLimit = options.assertionLimit ?? 5;
 
   // Format output safely
+  const output = result.response?.output;
   let outputText: string | null = null;
-  if (result.response?.output) {
+  if (output !== null && output !== undefined) {
     outputText =
-      typeof result.response.output === 'string'
-        ? truncateText(result.response.output, maxTextLength)
-        : truncateText(JSON.stringify(result.response.output), maxTextLength);
+      typeof output === 'string'
+        ? truncateText(output, maxTextLength)
+        : truncateText(JSON.stringify(output), maxTextLength);
   }
 
   // Format prompt raw text safely

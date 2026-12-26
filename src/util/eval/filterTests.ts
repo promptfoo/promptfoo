@@ -233,6 +233,9 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
+        if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+          return false;
+        }
         const testValue = test.metadata[key];
         const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
         const matches = values.some((value) =>
@@ -362,4 +365,20 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   }
 
   return tests;
+}
+
+// Scenario tests are already filtered in the saved config or when loading retry -c.
+// Restore plain test selection before the evaluator assigns indices to both groups.
+export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
+  if (pattern === undefined) {
+    return;
+  }
+  if (typeof pattern !== 'string' || !pattern) {
+    throw new Error('Invalid stored --filter-pattern');
+  }
+  testSuite.tests = await filterTests(testSuite, { pattern });
+  if (!testSuite.tests.length) {
+    // An implicit test could otherwise take the place of a missing error row.
+    testSuite.scenarios ??= [];
+  }
 }

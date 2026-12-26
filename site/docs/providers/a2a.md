@@ -88,6 +88,8 @@ context, similar to how the MCP provider uses discovered tools.
 | `transformResponse`  | string \| Function           | -        | JavaScript transform for reshaping the final provider response              |
 | `timeoutMs`          | number                       | -        | Per-request HTTP timeout. Defaults to promptfoo's provider request timeout. |
 
+Each task-poll HTTP timeout and wait interval is capped at the remaining `polling.timeoutMs` budget. Cancelling an evaluation interrupts a pending poll interval and prevents another task request.
+
 ## Authentication
 
 Use `auth` for common authentication schemes. Promptfoo applies it to both Agent Card discovery
