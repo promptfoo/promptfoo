@@ -1460,6 +1460,8 @@ BLEU also includes a brevity penalty to discourage overly short outputs. [See Wi
 
 Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
 
+Text is split into lowercased words at whitespace. Chinese and Japanese characters (CJK ideographs and kana) are each counted as one word, since those languages are written without spaces between words.
+
 Example:
 
 ```yaml

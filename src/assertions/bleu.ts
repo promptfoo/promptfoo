@@ -30,13 +30,13 @@ function calculateBrevityPenalty(candidateLength: number, referenceLength: numbe
   return Math.exp(1 - referenceLength / candidateLength);
 }
 
-/**
- * Tokenizes text into lowercased, whitespace-delimited words.
- *
- * @internal
- */
+// Keep runs of non-CJK text together, including punctuation and Latin words.
+// Match a Unicode ideograph as one token even when it occupies two UTF-16 units.
+const CJK_CHARACTERS = String.raw`\p{Unified_Ideograph}\u3040-\u30ff\uf900-\ufaff`;
+const BLEU_TOKEN = new RegExp(`[${CJK_CHARACTERS}]|[^\\s${CJK_CHARACTERS}]+`, 'gu');
+
 function tokenize(text: string): string[] {
-  return text.toLowerCase().trim().split(/\s+/);
+  return text.toLowerCase().match(BLEU_TOKEN) ?? [];
 }
 
 /**
@@ -73,17 +73,12 @@ export function calculateBleuScore(
   if (Math.abs(weights.reduce((a, b) => a + b) - 1) > 1e-4) {
     throw new Error('Weights must sum to 1');
   }
-  // An empty or whitespace-only candidate (a refusal or truncated generation) has
-  // zero n-gram overlap with any reference, so its BLEU score is 0. Return before
-  // `tokenize('   ')` (which yields `['']`) can smooth it to a misleadingly tiny
-  // nonzero score.
+  // Blank candidates and references have no n-gram overlap.
   if (candidate.trim() === '') {
     return 0;
   }
 
   const candidateWords = tokenize(candidate);
-  // A blank reference (an unset template var, an empty CSV cell) has no n-grams. Drop it so
-  // tokenize('')'s one-token length cannot win the closest-length pick for the brevity penalty.
   const referenceWordsList = references.filter((r) => r.trim() !== '').map(tokenize);
   if (referenceWordsList.length === 0) {
     return 0;
