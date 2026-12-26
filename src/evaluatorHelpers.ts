@@ -171,6 +171,33 @@ function findCyclicVars(variables: Record<string, VarValue>, regex: RegExp): Set
   return state.cyclic;
 }
 
+// Inlining a string preserves reachability unless the replacement joins pieces
+// into a new placeholder. Non-string values such as arrays can add edges too.
+function introducesReference(
+  original: string,
+  replacement: VarValue,
+  updated: string,
+  regex: RegExp,
+): boolean {
+  if (!updated.includes('{{')) {
+    return false;
+  }
+  const inherited = new Set<string>();
+  for (const text of [original, replacement]) {
+    if (typeof text === 'string') {
+      for (const [, name] of text.matchAll(regex)) {
+        inherited.add(name);
+      }
+    }
+  }
+  for (const [, name] of updated.matchAll(regex)) {
+    if (!inherited.has(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
@@ -227,14 +254,8 @@ export function resolveVariables(
         if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
           varsResolvedFromSkipped?.add(key);
         }
-        // Dropping edges from a noncyclic key cannot change any cycle. Rebuild only
-        // when an existing cycle may have broken or the new value could lead back to key.
-        if (
-          cyclicVars.has(key) ||
-          Array.from(updated.matchAll(regex)).some(
-            ([, name]) => variableNames.has(name) && typeof variables[name] === 'string',
-          )
-        ) {
+        // Dropping edges from a noncyclic key cannot break an existing cycle.
+        if (cyclicVars.has(key) || introducesReference(value, variables[varName], updated, regex)) {
           cyclicVars = findCyclicVars(variables, regex);
         }
         resolved = false; // Indicate that we've made a replacement and should check again
