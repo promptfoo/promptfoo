@@ -22,6 +22,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     ['global.openai.gpt-6.1-terra', 1, 0.05, 1.25, 5],
     ['us.openai.gpt-6-sol', 2.2, 0.22, 2.75, 11],
     ['global.openai.gpt-6-sol', 2, 0.2, 2.5, 10],
+    ['us.openai.gpt-daybreak-blue-6-sol', 2.2, 0.22, 2.75, 11],
+    ['global.openai.gpt-daybreak-blue-6-luna', 0.1, 0.01, 0.125, 0.5],
     ['us.openai.gpt-6-astra', 11, 1.1, 13.75, 55],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6-astra',
@@ -50,6 +52,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     'eu.openai.gpt-6-luna',
     'us.openai.gpt-6.1-sol-future',
     'us.openai.gpt-6.99-fakemodel',
+    'us.openai.gpt-daybreak-blue-6-astra',
     'eu.openai.gpt-6.1-terra',
     'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.openai.gpt-6-luna',
   ])('leaves unsupported profile %s unpriced', (model) => {

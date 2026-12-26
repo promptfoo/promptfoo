@@ -325,6 +325,7 @@ describe.each([
       ['us.openai.gpt-6.1-sol', ''],
       ['us.openai.gpt-6.1-sol', 'unknown'],
       ['us.openai.gpt-6-sol', 'ultrafast'],
+      ['us.openai.gpt-daybreak-blue-6-sol', 'priority'],
       ['us.openai.gpt-6-luna', 'ultrafast'],
       ['us.openai.gpt-5.6-terra', 'ultrafast'],
       ['us.openai.gpt-6-astra', 'priority'],
@@ -342,6 +343,22 @@ describe.each([
     ] as const)('uses manual rates %j for an unsupported GPT tier', async (rates, expected) => {
       serveUsage({ tier: 'priority' });
       expectCost((await call('us.openai.gpt-6.1-sol', rates)).cost, expected);
+    });
+
+    it.each([
+      ['us.openai.gpt-daybreak-blue-6-sol', 'ca-central-1', 0.012859],
+      ['global.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', 0.0005845],
+      ['us.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', undefined],
+      ['us.openai.gpt-6-luna', 'eu-west-1', undefined],
+    ] as const)('sends %s with reasoning disabled in %s', async (model, region, expected) => {
+      serveUsage();
+      const result = await call(model, { region, reasoning_effort: 'none', temperature: 0.4 });
+      expect(await lastRequest().json()).toMatchObject({
+        model,
+        temperature: 0.4,
+        ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+      });
+      expectCost(result.cost, expected);
     });
 
     it('charges each request to the bearer-authenticated endpoint', async () => {

@@ -1,4 +1,4 @@
-import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
+import { BEDROCK_OPENAI_MANTLE_REGIONS, getBedrockGpt6BaseModel } from './openaiModels';
 
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
@@ -38,7 +38,9 @@ export function getBedrockModelRouteError(
   modelName: string,
 ): string | undefined {
   const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
-  const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
+  const profileModel = getBedrockGpt6BaseModel(
+    foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, ''),
+  );
   const isFoundationModelArn = foundationModel !== modelName;
   if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
     if (mode === 'chat' || mode === 'responses' || mode === 'messages') {

@@ -1262,6 +1262,12 @@ providers:
 
 This selector calls the regional Mantle Responses API. For Chat Completions, use `bedrock:mantle:openai.gpt-5.6-cyber` with the same region. Both use in-region inference and default to Ohio (`us-east-2`) if you omit the region from your configuration and environment. See the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html) for availability and pricing.
 
+#### Daybreak Blue on GPT-6
+
+With Daybreak Blue or Red approval, use `bedrock:openai.gpt-daybreak-blue-6-sol` or `bedrock:openai.gpt-daybreak-blue-6-luna` for Mantle Responses in `us-east-1`. Use `bedrock:mantle:` for Chat Completions. The model ID selects Blue on Bedrock.
+
+On Runtime, select a US or global profile, such as `bedrock:runtime:responses:us.openai.gpt-daybreak-blue-6-sol`. Promptfoo estimates Standard token costs for either profile and for Mantle. See the AWS model cards for [Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-sol.html) and [Luna](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-luna.html) for regional availability and data retention requirements.
+
 #### Open-weight models (GPT OSS)
 
 `bedrock:openai.gpt-oss-20b` and `bedrock:openai.gpt-oss-120b` default to Mantle Responses

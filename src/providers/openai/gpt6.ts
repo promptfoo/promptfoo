@@ -1,3 +1,5 @@
+import { getBedrockGpt6BaseModel } from '../bedrock/openaiModels';
+
 const REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const UNKNOWN_PERSISTED_EFFORT = Symbol('unknown persisted effort');
 const COMPACTED_EFFORT = Symbol('effort before compaction');
@@ -30,7 +32,7 @@ export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
   if (typeof modelName !== 'string') {
     return undefined;
   }
-  const baseModel = getGpt6BaseModelName(modelName);
+  const baseModel = getBedrockGpt6BaseModel(getGpt6BaseModelName(modelName));
   const versioned =
     /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
       baseModel,
