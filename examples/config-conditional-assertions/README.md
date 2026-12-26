@@ -4,10 +4,13 @@ Use a JavaScript test generator to choose assertions from trusted test input bef
 
 ## Run the example
 
+Install Promptfoo and the optional SQL parser together so the `is-sql` assertion can load it.
+
 ```sh
 npx promptfoo@latest init --example config-conditional-assertions
 cd config-conditional-assertions
-npx promptfoo@latest eval --no-cache -o results.json
+npm install promptfoo node-sql-parser@^5.4.0
+npx promptfoo eval --no-cache -o results.json
 ```
 
 The echo provider makes this example deterministic and needs no API key. Expect two passes, two intentional assertion failures, zero execution errors, and exit code 100. Inspect each result's assertion list to confirm enum cases never run the SQL checks and SQL cases never run the enum schema.
