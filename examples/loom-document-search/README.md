@@ -6,14 +6,14 @@ https://github.com/ClickHouse/loom
 
 ## Prepare the fixture
 
-Use an authenticated test deployment of Loom v1.3.0 with local embeddings. Start with empty test namespaces so each search has exactly one match. Set the following environment variables.
+Use an authenticated test deployment of Loom v1.3.0 with local embeddings. Start with empty test namespaces so each search has exactly one match. Export the following environment variables in the shell where you plan to run the eval.
 
 - `LOOM_BASE_URL` to the Loom origin without a trailing slash
 - `LOOM_ORG` to the org used for the test
 - `LOOM_WRITER_TOKEN` to a writer token covering `team-handbook` and `second-handbook`
 - `LOOM_VIEWER_TOKEN` to a viewer token covering both test namespaces
 
-Save the same synthetic note to each namespace with a distinct source URL. This uses `curl` and `jq`.
+Save the same synthetic note to each namespace with a distinct source URL. This uses `curl` and `jq`. Load both notes before searching. If you searched an empty namespace first, Loom can cache its empty search statistics for five minutes by default. Wait for that cache to expire before rerunning the eval.
 
 ```sh
 for namespace in team-handbook second-handbook; do
