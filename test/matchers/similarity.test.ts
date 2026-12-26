@@ -353,3 +353,20 @@ it.each([
     }
   }
 });
+
+it.each([NaN, Infinity, -Infinity])(
+  'rejects non-finite threshold %s before embedding',
+  async (threshold) => {
+    const grader = provider();
+    for (const inverse of [false, true]) {
+      expect(
+        await matchesSimilarity('small', 'small', threshold, inverse, { provider: grader }),
+      ).toMatchObject({
+        pass: false,
+        score: 0,
+        reason: 'Invalid similarity threshold: ' + threshold,
+      });
+    }
+    expect(grader.callEmbeddingApi).not.toHaveBeenCalled();
+  },
+);
