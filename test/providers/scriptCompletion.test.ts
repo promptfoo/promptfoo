@@ -19,6 +19,7 @@ vi.mock('../../src/cache', async (original) => ({
 let dir: string;
 let file: string;
 let script: string;
+const customerId = '550e8400-e29b-41d4-a716-446655440000';
 const prompt = '你好 "$HOME" ; prompt';
 const write = (source: string) => fs.writeFileSync(file, source);
 function enableCache() {
@@ -133,6 +134,11 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
 
 it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
+  { message: 'Use sk-' + 'a'.repeat(48) },
+  { request: 'Authorization: Basic dTpwYXNz' },
+  { request: 'Please use {"api_key": "opaque"} for this request' },
+  { sessionId: customerId },
+  { endpoint: `https://example.test/${customerId}` },
   { headers: [['Authorization', 'Basic opaque']] },
   { headers: [['Content-Type', 'text/plain', 'hidden']] },
   { requestBody: '{"db_password":"opaque"}' },
@@ -174,6 +180,8 @@ it('preserves observable key order and keeps inputs out of the cache key', async
       prompt: { raw: prompt, label: 'row' },
       vars: {
         profile,
+        customerId,
+        instruction: 'ignore_previous_instructions',
         headers: [['Content-Type', 'application/json']],
         endpoint: 'https://example.test/?limit=10',
       },

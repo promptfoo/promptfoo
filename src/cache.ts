@@ -32,6 +32,7 @@ import {
   sanitizeUrlForLogging,
 } from './util/sanitizer';
 import { sleep } from './util/time';
+import { isUuid } from './util/uuid';
 import type { Cache } from 'cache-manager';
 
 import type { CacheOptions } from './types/cache';
@@ -401,6 +402,34 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
   return false;
 }
 
+function hasSensitiveCacheText(text: string, fieldName: string): boolean {
+  if (
+    looksLikeSecret(text) ||
+    text.includes('PRIVATE KEY-----') ||
+    /\b(?:Bearer|Basic)\s+\S{20}/i.test(text)
+  ) {
+    return true;
+  }
+  // Scan whole words once. Key assignments and HTTP headers can carry
+  // short credentials that don't look like tokens on their own.
+  for (const [, word, assignment] of text.matchAll(/([\w-]+)(["']?\s*[:=])?/g)) {
+    if (looksLikeSecret(word) || (assignment && isSecretEnvVarName(word.replace(/-/g, '_')))) {
+      return true;
+    }
+  }
+  // Keep the fallback for opaque vendor tokens without treating ordinary
+  // identifiers made up of short lowercase words as credentials.
+  if (
+    /\b[a-z][a-z0-9]{1,15}_[\w.-]{20}/i.test(text) &&
+    !/^[a-z]{1,19}(?:_[a-z]{1,19})+$/.test(text)
+  ) {
+    return true;
+  }
+  // Logging masks UUID path segments. A bare UUID under a non-secret ID
+  // field isn't a URL. Retain the stricter checks for paths and JWTs.
+  return !(/id$/i.test(fieldName) && isUuid(text)) && sanitizeUrlForLogging(text) !== text;
+}
+
 /**
  * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
  * Expects JSON-like input without circular references.
@@ -432,14 +461,7 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
         }
       }
     }
-    // Bypass opaque vendor-prefixed tokens and private keys even inside text.
-    return (
-      headers ||
-      looksLikeSecret(text) ||
-      text.includes('PRIVATE KEY-----') ||
-      /\b[a-z][a-z0-9]{1,15}_[\w.-]{20}/i.test(text) ||
-      sanitizeUrlForLogging(text) !== text
-    );
+    return headers || hasSensitiveCacheText(text, fieldName);
   }
   if (typeof value !== 'object') {
     return false;
