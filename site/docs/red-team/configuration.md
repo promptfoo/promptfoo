@@ -883,11 +883,9 @@ Your choice of attack provider is extremely important for the quality of your re
 
 ### How attacks are generated
 
-When Promptfoo generates attacks or grades plugin results locally with your OpenAI key, its default provider uses `gpt-5.5-2026-04-23` through the Responses API. Tasks that request a smaller model use `gpt-5.4-mini-2026-03-17`. See [remote generation](#remote-generation) for the hosted workflow. The eval of your target model is always performed locally.
+When Promptfoo uses your OpenAI key to generate attacks or grade plugin results, it sends requests to the configured endpoint. By default, it uses OpenAI's Responses API with `gpt-5.5-2026-04-23`. Tasks that request a smaller model use `gpt-5.4-mini-2026-03-17`. See [remote generation](#remote-generation) for the hosted workflow.
 
 The `redteam.provider` configuration controls both attack generation and grading. For details on configuring grading behavior, see [Configuring the Grader](/docs/red-team/troubleshooting/grading-results/).
-
-You can force 100% local generation by setting the `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` environment variable to `true`. Note that the quality of local generation depends greatly on the model that you configure, and is generally low for most models.
 
 :::note
 Custom plugins and strategies require an OpenAI key or your own provider configuration.
@@ -936,17 +934,13 @@ Some providers such as Anthropic may disable your account for generating harmful
 
 ### Remote Generation
 
-By default, promptfoo uses a remote service for generating adversarial inputs. This service is optimized for high-quality, diverse test cases. However, you can disable this feature and fall back to local generation by setting the `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` environment variable to `true`.
+Promptfoo prefers hosted attack generation when you sign in to Promptfoo Cloud or lack credentials for the task. You can use hosted generation with a custom target.
 
-:::info Cloud Users
-If you're logged into Promptfoo Cloud, remote generation is preferred by default to ensure you benefit from cloud features and the latest improvements. You can still opt-out by setting `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`.
-:::
+Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` to disable hosted red team generation where supported, even when signed in to Cloud. Configure your own generation provider or supply credentials for a default provider. The quality of the generated attacks depends on the model you choose.
 
-:::warning
-Disabling remote generation may result in lower quality adversarial inputs. For best results, we recommend using the default remote generation service.
-:::
+The flag does not block network access. Your providers and targets can still receive requests.
 
-If you need to use a custom provider for generation, you can still benefit from our remote service by leaving `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION` set to `false` (the default). This allows you to use a custom provider for your target model while still leveraging our optimized generation service for creating adversarial inputs.
+Remote-only plugins and strategies have no local fallback. For example, `promptfoo redteam generate` can still save test cases for the `goat` strategy, but `promptfoo eval` cannot run them while the flag is enabled. See [Data Handling](/docs/red-team/troubleshooting/data-handling/#disabling-remote-generation) for details.
 
 ### Custom Providers/Targets
 
