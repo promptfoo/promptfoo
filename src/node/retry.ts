@@ -54,12 +54,16 @@ async function resolveRetryConfigs(
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
   const selection = originalEval.runtimeOptions?.testSelection;
-  const { tests, scenarios } = originalEval.config as Pick<TestSuite, 'tests' | 'scenarios'>;
+  const { tests, scenarios, defaultTest } = originalEval.config as Pick<
+    TestSuite,
+    'tests' | 'scenarios' | 'defaultTest'
+  >;
   const providerFilterOptions = {
     ...getPersistedProviderFilterOptions(originalEval.runtimeOptions?.providerFilter),
     // A replacement config contains the full suite. Preserve the selected indices
     // without having to reopen the original (possibly changed) report.
-    testSelection: cmdObj.config && selection ? { tests, scenarios, source: selection } : undefined,
+    testSelection:
+      cmdObj.config && selection ? { tests, scenarios, defaultTest, source: selection } : undefined,
   };
   const providerFilter = providerFilterOptions.filterProviders;
 

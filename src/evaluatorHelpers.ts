@@ -1102,50 +1102,32 @@ export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
   mode: 'match' | 'run' = 'run',
 ): Record<string, VarValue>[] {
-  const keys = Object.keys(vars);
-  const combinations: Record<string, VarValue>[] = [{}];
-
-  for (const key of keys) {
-    let values: Array<string | object> = [];
-
-    const expandable = canExpandVariable(vars[key]);
-    if (expandable && typeof vars[key] === 'string') {
-      const filePath = vars[key].slice('file://'.length);
-
-      // For glob patterns, we need to resolve the base directory and use relative patterns
-      const basePath = cliState.basePath || '';
-      const filePaths =
-        globSync(filePath, {
-          cwd: basePath || process.cwd(),
-          windowsPathsNoEscape: true,
-        }) || [];
-
-      values = filePaths.map((path: string) => `file://${path}`);
-      // Keep missing references comparable. Only selected tests need the file.
-      if (values.length === 0 && mode === 'match') {
-        values.push(vars[key]);
-      }
-      if (values.length === 0) {
+  let combinations: Record<string, VarValue>[] = [{}];
+  for (const [key, value] of Object.entries(vars)) {
+    // Only string arrays expand. Structured inputs stay intact.
+    const expandable = canExpandVariable(value);
+    let values = expandable && Array.isArray(value) ? value : [value];
+    if (expandable && typeof value === 'string') {
+      const filePath = value.slice('file://'.length);
+      const cwd = cliState.basePath || process.cwd();
+      const paths = globSync(filePath, { cwd, windowsPathsNoEscape: true });
+      if (paths.length) {
+        values = paths.map((path) => `file://${path}`);
+      } else if (mode === 'run') {
         throw new Error(
-          `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
+          `No files found for variable ${key} at path ${filePath} in directory ${cwd}`,
         );
       }
-    } else {
-      values = expandable && Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      // Missing file references remain comparable until their test is selected.
     }
-
-    const newCombinations: Record<string, VarValue>[] = [];
-
+    const next = [];
     for (const combination of combinations) {
-      for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
+      for (const member of values) {
+        next.push({ ...combination, [key]: member });
       }
     }
-
-    combinations.length = 0;
-    combinations.push(...newCombinations);
+    combinations = next;
   }
-
   return combinations;
 }
 

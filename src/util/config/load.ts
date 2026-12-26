@@ -44,7 +44,7 @@ import {
 import { isApiProvider } from '../../types/providers';
 import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
-import { providerToIdentifier, readFilters, renderEnvOnlyInObject } from '../../util/index';
+import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { getTestCaseDeduplicationKey } from '../comparison';
@@ -1011,7 +1011,7 @@ export function getResultFilters(options: Partial<CommandLineOptions>) {
 }
 
 type ConfigOptions = Partial<CommandLineOptions> & {
-  testSelection?: Pick<TestSuite, 'tests' | 'scenarios'> & {
+  testSelection?: Pick<TestSuite, 'tests' | 'scenarios' | 'defaultTest'> & {
     source: NonNullable<EvalRuntimeOptions['testSelection']>;
   };
 };
@@ -1023,23 +1023,29 @@ function markSourceTest(test: TestCase, sourceTestIndex: number) {
   };
 }
 
+// A repeat or expansion on an earlier passing test shifts the index of every
+// later error. Allow grading changes, but keep the saved row layout.
+function checkExpansion(current?: TestCase, saved?: TestCase) {
+  const layout = (test?: TestCase) => [
+    test?.options?.repeat,
+    test?.options?.disableVarExpansion,
+    test?.options?.transformVars,
+  ];
+  if (JSON.stringify(layout(current)) !== JSON.stringify(layout(saved))) {
+    throw new ConfigResolutionError(
+      'The retry config changed test expansion. Existing ERROR results were preserved.',
+    );
+  }
+}
+
 function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
-  const keyFor = (test: TestCase) =>
-    JSON.stringify([
-      providerToIdentifier(test.provider),
-      getTestCaseDeduplicationKey(test),
-      {
-        ...test.metadata,
-        __promptfoo: { ...test.metadata?.__promptfoo, selectedVarIndices: undefined },
-      },
-    ]);
   const byKey = new Map<string, TestCase | undefined>();
   for (const test of tests) {
-    const key = keyFor(test);
+    const key = getTestCaseDeduplicationKey(test);
     byKey.set(key, byKey.has(key) ? undefined : test);
   }
   return saved.map((test) => {
-    const key = keyFor(test);
+    const key = getTestCaseDeduplicationKey(test);
     const current = byKey.get(key);
     byKey.delete(key);
     if (!current) {
@@ -1047,7 +1053,8 @@ function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
         'The retry config is missing a previously selected test or has ambiguous matches. Existing ERROR results were preserved.',
       );
     }
-    return { ...current, metadata: test.metadata };
+    checkExpansion(current, test);
+    return { ...current, vars: test.vars, metadata: test.metadata };
   });
 }
 
@@ -1369,8 +1376,14 @@ async function resolveLoadedConfig(
   if ((selection || resultFilters) && !config.scenarios && !testConfigs.length) {
     testConfigs = [{ vars: {}, metadata: parsedDefaultTest?.metadata ?? config.metadata }];
   }
-  if (selection?.scenarios?.length && !config.scenarios?.length) {
-    throw new ConfigResolutionError('The retry config is missing the original scenarios.');
+  if (selection) {
+    const saved = typeof selection.defaultTest === 'object' ? selection.defaultTest : undefined;
+    checkExpansion(parsedDefaultTest, saved);
+    if (JSON.stringify(parsedDefaultTest?.vars ?? {}) !== JSON.stringify(saved?.vars ?? {})) {
+      throw new ConfigResolutionError(
+        'The retry config changed default inputs. Existing ERROR results were preserved.',
+      );
+    }
   }
   if (config.scenarios || resultFilters || selection) {
     parsedScenarios = (await maybeLoadFromExternalFile(config.scenarios ?? [])) as Scenario[];

@@ -820,3 +820,33 @@ it.each(['configured', 'report'] as const)(
     expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World' } }]);
   },
 );
+
+it('refuses a replacement that moves an error behind an extra repeat', async () => {
+  const first = { vars: { name: 'passed' } };
+  const record = await create({ tests: [first, testCase] });
+  record.runtimeOptions = { testSelection: 'configured' };
+  await record.save();
+  const id = await seed(record, ERROR, 1);
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  for (const changes of [
+    { tests: [{ ...first, options: { repeat: 2 } }, testCase] },
+    { tests: [first, testCase], defaultTest: { options: { repeat: 2 } } },
+  ]) {
+    const config = override({ providers: ['echo'], ...changes });
+    await expect(retryCommand(record.id, { ...flags, config })).rejects.toThrow(/expansion/);
+  }
+  expect(target).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
+it('retains runtime inputs from the report on a replacement retry', async () => {
+  const vars = { ...testCase.vars, sessionId: 'saved' };
+  const record = await create({ tests: [{ vars }] });
+  record.runtimeOptions = { testSelection: 'report' };
+  await record.save();
+  await seed(record);
+  const config = override({ providers: ['echo'] });
+  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, { ...flags, config });
+  expect(target.mock.calls[0][1]?.vars).toMatchObject(vars);
+});
