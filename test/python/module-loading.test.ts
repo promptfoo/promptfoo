@@ -95,6 +95,22 @@ def call_api(prompt):
     expect(result).toEqual({ output: '{"prompt": "hello"}' });
   });
 
+  it('does not shadow built-in modules that have not yet been imported', async () => {
+    scriptPath = path.join(directory, 'gc.py');
+    const result = await callProvider(`import gc
+import importlib
+
+gc.collect()
+
+
+def call_api(prompt):
+    imported = importlib.import_module(__name__)
+    return {"output": prompt, "builtin": gc.__spec__.origin == "built-in", "same_module": imported.call_api is call_api}
+`);
+
+    expect(result).toEqual({ output: 'hello', builtin: true, same_module: true });
+  });
+
   it('preserves module initialization errors', async () => {
     await expect(
       callProvider('raise ValueError("module initialization failed")\n'),

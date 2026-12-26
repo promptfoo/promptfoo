@@ -102,8 +102,8 @@ def load_user_module(script_path):
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
 
-    # Preserve modules already imported by the wrapper, such as json.
-    while module_name in sys.modules:
+    # Preserve imported modules and built-in modules that are not yet cached.
+    while module_name in sys.modules or module_name in sys.builtin_module_names:
         module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)

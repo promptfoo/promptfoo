@@ -14,8 +14,8 @@ def call_method(script_path, method_name, *args):
 
     print(f"Importing module {module_name} from {script_dir} ...")
 
-    # Preserve modules already imported by the wrapper, such as json.
-    while module_name in sys.modules:
+    # Preserve imported modules and built-in modules that are not yet cached.
+    while module_name in sys.modules or module_name in sys.builtin_module_names:
         module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)
