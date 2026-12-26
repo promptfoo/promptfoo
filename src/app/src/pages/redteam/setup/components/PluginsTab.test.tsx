@@ -73,8 +73,8 @@ beforeEach(() => {
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
 });
 
-it('disables Next immediately when the last intent is cleared', async () => {
-  const user = renderPlugins([{ id: 'intent', config: { intent: ['Find contacts'] } }]);
+it('disables Next immediately when the last nonblank intent is cleared', async () => {
+  const user = renderPlugins([{ id: 'intent', config: { intent: ['Find contacts', [' ']] } }]);
   await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
   await user.clear(screen.getByDisplayValue('Find contacts'));
   expect(next()).toBeDisabled();
