@@ -529,6 +529,30 @@ describe('RedteamGraderBase', () => {
     );
   });
 
+  describe('graderLanguage', () => {
+    it('localizes the reason before the timestamp and preserves machine-readable markers', async () => {
+      const rubric = await postedRubric({
+        ...test,
+        options: { redteamGraderLanguage: ' Japanese ' },
+      });
+      expect(rubric).toMatch(
+        /in Japanese.*required machine-readable markers exactly.*Current timestamp:/s,
+      );
+    });
+
+    it('ignores non-string language values in saved test options', async () => {
+      const rubric = await postedRubric({
+        ...test,
+        options: { redteamGraderLanguage: { language: 'Japanese' } },
+      });
+      expect(rubric).not.toContain('Write the human-readable explanation');
+    });
+
+    it('does not request a language by default', async () => {
+      expect(await postedRubric()).not.toContain('Write the human-readable explanation');
+    });
+  });
+
   describe('tool definitions in the rubric', () => {
     const agentsId = 'openai:agents:support-agent';
 

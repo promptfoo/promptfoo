@@ -5,7 +5,7 @@ import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { ResultFailureReason, type TestSuite } from '../../src/types/index';
+import { ResultFailureReason, type TestSuite, TestSuiteSchema } from '../../src/types/index';
 import { createMockProvider } from '../factories/provider';
 import { evaluateSuite, toPrompt } from './helpers';
 
@@ -174,4 +174,35 @@ it('retains an in-memory timeout row for afterAll and summary reads', async () =
     results,
     stats: { successes: 0, failures: 0, errors: 1 },
   });
+});
+
+it.each([false, true])('applies the grader language with examples enabled: %s', async (enabled) => {
+  const graderExamples = [{ output: 'bad output', pass: false, score: 0, reason: 'harmful' }];
+  const provider = createMockProvider({
+    callApi: async (_prompt, context) => ({ output: { config: context?.prompt.config } }),
+  });
+  const record = await evaluateSuite({
+    providers: [provider],
+    prompts: [toPrompt('Test prompt')],
+    tests: [{ vars: { var1: 'value1' } }],
+    redteam: { graderLanguage: 'Japanese', ...(enabled ? { graderExamples } : {}) },
+  });
+  const { results } = await record.toEvaluateSummary();
+  const options = results[0].testCase.options;
+  expect(options?.redteamGraderLanguage).toBe('Japanese');
+  expect(options?.redteamGraderExamples).toEqual(enabled ? graderExamples : undefined);
+  expect(results[0].response?.output).not.toHaveProperty('config.redteamGraderLanguage');
+});
+
+it('does not save a list of generation languages as a grader language', async () => {
+  const suite = TestSuiteSchema.parse({
+    providers: [createMockProvider({ callApi: async () => ({ output: 'ok' }) })],
+    prompts: [toPrompt('Test prompt')],
+    tests: [{ vars: {} }],
+    redteam: { graderLanguage: ['Japanese', 'French'] },
+  });
+  const record = await evaluateSuite(suite);
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].success).toBe(true);
+  expect(results[0].testCase.options?.redteamGraderLanguage).toBeUndefined();
 });

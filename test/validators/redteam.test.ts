@@ -19,6 +19,16 @@ import {
   RedteamStrategySchema,
 } from '../../src/validators/redteam';
 
+it('accepts one grader language independently of test generation languages', () => {
+  const config = { language: ['French', 'German'], graderLanguage: '  日本語  ' };
+  expect(RedteamConfigSchema.parse(config)).toMatchObject({
+    language: config.language,
+    graderLanguage: '日本語',
+  });
+  expect(RedteamConfigSchema.parse({ graderLanguage: '   ' })).not.toHaveProperty('graderLanguage');
+  expect(RedteamConfigSchema.safeParse({ graderLanguage: config.language }).success).toBe(false);
+});
+
 const required = { cache: true, defaultConfig: { temperature: 0.7 }, write: true };
 
 it('passes through CLI settings and defaults the count of an unconfigured plugin', () => {

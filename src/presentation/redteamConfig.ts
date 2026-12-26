@@ -94,6 +94,8 @@ export function normalizeRedteamConfigForPreview(
 export function getUnifiedConfig(
   config: SavedRedteamConfig,
 ): UnifiedConfig & { redteam: NonNullable<UnifiedConfig['redteam']> } {
+  const graderLanguage =
+    typeof config.graderLanguage === 'string' ? config.graderLanguage.trim() : undefined;
   // Remove UI specific configs from target
   const target = { ...config.target, config: { ...config.target.config } };
   delete target.config.sessionSource;
@@ -123,6 +125,7 @@ export function getUnifiedConfig(
       ...(config.provider && { provider: config.provider }),
       ...(config.maxConcurrency && { maxConcurrency: config.maxConcurrency }),
       ...(config.language && { language: config.language }),
+      ...(graderLanguage && { graderLanguage }),
       ...(config.frameworks &&
         config.frameworks.length > 0 && {
           frameworks: Array.from(new Set(config.frameworks)),
