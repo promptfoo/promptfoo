@@ -21,7 +21,7 @@ providers:
     label: 'auto-value-coding (most coding points per dollar)'
     config: *asl
   - id: openai:chat:auto-fastest-quality
-    label: 'auto-fastest-quality (fastest near-top model)'
+    label: 'auto-fastest-quality (low latency among near-top models)'
     config: *asl
 
 tests:
