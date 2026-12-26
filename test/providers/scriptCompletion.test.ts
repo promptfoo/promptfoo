@@ -7,7 +7,7 @@ import cliState from '../../src/cliState';
 import { winstonLogger } from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/cache', async (original) => ({
   ...(await original<typeof import('../../src/cache')>()),
@@ -114,6 +114,73 @@ it('skips caching a command with no hashable file', async () => {
   expect(cache.size).toBe(0);
 });
 
+it('does not start an expired row', async () => {
+  const signal = AbortSignal.abort();
+  await expect(
+    new ScriptCompletionProvider(script).callApi(prompt, undefined, { abortSignal: signal }),
+  ).rejects.toBe(signal.reason);
+  expect(getCache).not.toHaveBeenCalled();
+});
+
+it.each([undefined, JSON.stringify({ output: 'cached result' })])(
+  'stops waiting for the cache on cancellation before a late result %s',
+  async (cached) => {
+    const lookup = createDeferred<string | undefined>();
+    const started = createDeferred<void>();
+    const cache = {
+      get: vi.fn(() => {
+        started.resolve();
+        return lookup.promise;
+      }),
+      set: vi.fn(),
+    };
+    vi.mocked(isCacheEnabled).mockReturnValue(true);
+    vi.mocked(getCache).mockResolvedValue(cache as never);
+    const marker = path.join(dir, 'unexpected-start');
+    write("require('node:fs').writeFileSync(" + JSON.stringify(marker) + ",'started')");
+    const controller = new AbortController();
+    const pending = new ScriptCompletionProvider(script).callApi(prompt, undefined, {
+      abortSignal: controller.signal,
+    });
+    await started.promise;
+    controller.abort();
+    try {
+      await expect(pending).rejects.toBe(controller.signal.reason);
+    } finally {
+      lookup.resolve(cached);
+      await pending.catch(() => {});
+    }
+    expect(cache.set).not.toHaveBeenCalled();
+    expect(fs.existsSync(marker)).toBe(false);
+  },
+);
+
+it('terminates its own direct child when the row expires', async () => {
+  const marker = path.join(dir, 'started');
+  write(
+    "require('node:fs').writeFileSync(" +
+      JSON.stringify(marker) +
+      ',String(process.pid));setTimeout(()=>{},30000)',
+  );
+  const controller = new AbortController();
+  const pending = new ScriptCompletionProvider(script).callApi(prompt, undefined, {
+    abortSignal: controller.signal,
+  });
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true));
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(1);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() =>
+      expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' })),
+    );
+  } finally {
+    controller.abort();
+    await pending.catch(() => {});
+  }
+});
+
 it.each([false, true])('preserves reused caller context (frozen: %s)', async (frozen) => {
   write('console.log(process.argv.at(-1))');
   const target = new ScriptCompletionProvider(script);
@@ -158,4 +225,5 @@ it('does not replay a cached result instead of a custom context projection', asy
     expect(await target.callApi('same prompt', context)).toEqual({ output: String(projection) });
   }
   expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
 });

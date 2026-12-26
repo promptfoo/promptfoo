@@ -51,6 +51,64 @@ describe('running evaluations over MCP', () => {
   }
   const run = (args: Record<string, unknown> = {}) => session.call(tool, { configPath, ...args });
 
+  it.each([
+    [undefined, undefined, 30000],
+    [undefined, 1500, 1500],
+    [undefined, 0, 0],
+    [7500, 1500, 7500],
+  ] as const)(
+    'uses timeout %s with config %s on both eval paths',
+    async (timeoutMs, configured, expected) => {
+      save({ evaluateOptions: { timeoutMs: configured } });
+      for (const args of [{ timeoutMs }, { timeoutMs, testCaseIndices: 0 }]) {
+        const data = await run(args);
+        expect(data.configuration.options.timeoutMs).toBe(expected);
+        expect(data.results.stats.successes).toBe(1);
+      }
+    },
+  );
+
+  it.each([
+    { testCaseIndices: -1 },
+    { testCaseIndices: 0.5 },
+    { testCaseIndices: [] },
+    { testCaseIndices: [0, 1.5] },
+    { testCaseIndices: [-1, 0] },
+    { testCaseIndices: { start: 0.5, end: 2 } },
+    { testCaseIndices: { start: 0, end: 2.5 } },
+    { testCaseIndices: { start: -1, end: 2 } },
+    { maxConcurrency: 1.5 },
+    { repeat: 1.5 },
+    { resultLimit: 1.5 },
+    { resultOffset: 0.5 },
+    { promptFilter: [] },
+    { providerFilter: [] },
+    { promptFilter: '' },
+    { providerFilter: '   ' },
+    { promptFilter: ['Hello', ' \t'] },
+    { providerFilter: ['Target', ''] },
+  ])('rejects invalid counts or selections %j before dispatch', async (args) => {
+    save({ providers: ['anthropic:messages:claude-sonnet-5'] });
+    const message = await session.error(tool, { configPath, ...args });
+    expect(message).toContain(Object.keys(args)[0]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('accepts valid integer limits and filters together', async () => {
+    save({ tests: [{ vars: { topic } }, { vars: { topic } }] });
+    const data = await run({
+      maxConcurrency: 2,
+      repeat: 1,
+      resultLimit: 1,
+      resultOffset: 0,
+      providerFilter: ['echo'],
+      promptFilter: ['0'],
+      testCaseIndices: { start: 0, end: 2 },
+    });
+    expect(data.results.stats.successes).toBe(2);
+    expect(data.results.results).toHaveLength(1);
+  });
+
   it.each([false, true])(
     'selects the advertised Anthropic model (also selecting echo: %s)',
     async (mixed) => {
