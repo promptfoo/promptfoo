@@ -80,12 +80,12 @@ Looper lacks a first‑class cache API. Two common approaches:
 By default, `promptfoo eval` requires a 100% pass rate, so Looper stops before a later step can apply a lower threshold. To allow a pass rate of 95% or higher, replace **both** the Evaluate Prompts and Quality gate steps above with this step:
 
 ```yaml
-    - (name Evaluate Prompts) |
-      PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval \
-      -c promptfooconfig.yaml \
-      --prompts "prompts/**/*.json" \
-      --share \
-      -o output.json
+- (name Evaluate Prompts) |
+  PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval \
+  -c promptfooconfig.yaml \
+  --prompts "prompts/**/*.json" \
+  --share \
+  -o output.json
 ```
 
 ## Multi‑environment evaluations
