@@ -13,6 +13,8 @@ const config = { temperature: 0, format: { type: 'json' }, literal: '{{env.KEY}}
 it('preserves literal text, remote references and multiline file-shaped content', async () => {
   const literals = [
     'Hello {{name}}',
+    'What changed in 1.20',
+    'Estimate 1.123',
     'portkey://template.json',
     'langfuse://template.txt',
     'helicone://template.md',
@@ -262,3 +264,10 @@ describe('prompt files', () => {
     ]);
   });
 });
+
+it.each(['file://missing.20', './missing.20', 'dir/missing.20', 'C:missing.20', 'missing.txt'])(
+  'keeps missing file errors for %s',
+  async (ref) => {
+    await expect(readPrompts([ref])).rejects.toThrow();
+  },
+);
