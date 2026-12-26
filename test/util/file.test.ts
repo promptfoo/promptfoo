@@ -140,6 +140,11 @@ describe('maybeLoadFromExternalFile', () => {
     ]);
   });
 
+  it('preserves quoted CSV values and embedded newlines through glob expansion', () => {
+    write('palette/values.csv', '\uFEFFcolor\nred\n\n""\n"blue\n\ngreen"\n');
+    expect(maybeLoadFromExternalFile('file://palette/*.csv')).toEqual(['red', '', 'blue\n\ngreen']);
+  });
+
   it('combines objects and array elements from glob matches without including empty YAML', () => {
     const suite = path.join(base, 'suite[blue]');
     write('suite[blue]/1.yaml', '- first\n- second');
