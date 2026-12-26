@@ -1,6 +1,5 @@
 """Check PDF extraction and ingestion using an actual local HTTP server."""
 
-import importlib
 import os
 import subprocess
 import sys
@@ -180,6 +179,10 @@ class PDFLoaderTest(unittest.TestCase):
         ]:
             with (
                 self.subTest(filename=filename),
+                patch(
+                    "requests.Response.iter_content",
+                    side_effect=AssertionError("Unexpected body read"),
+                ),
                 self.assertRaisesRegex(ValueError, str(status)),
             ):
                 load_pdf_pages(self.base_url + filename)
@@ -212,9 +215,10 @@ class PDFLoaderTest(unittest.TestCase):
                 reader.assert_not_called()
 
     def test_missing_file_prevents_partial_ingestion(self) -> None:
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-key"}):
-            ingest = importlib.import_module("ingest")
+        import ingest
+
         with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-key"}),
             patch.object(ingest, "BASE_URL", self.base_url),
             patch.object(ingest, "PDF_FILES", ["report one.pdf", "missing.pdf"]),
             patch.object(ingest, "create_vector_store") as store,
@@ -293,11 +297,10 @@ class PDFLoaderTest(unittest.TestCase):
             self.release_stalled_request.set()
 
     def test_ingestion_keeps_filename_and_page_metadata(self) -> None:
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-key"}):
-            ingest = importlib.import_module("ingest")
+        import ingest
+
         with patch.object(ingest, "BASE_URL", self.base_url):
-            filename, chunks = ingest.process_single_pdf("report one.pdf")
-            self.assertEqual(filename, "report one.pdf")
+            chunks = ingest.process_single_pdf("report one.pdf")
             self.assertEqual(
                 [chunk.page_content for chunk in chunks], ["First page", "Second page"]
             )
@@ -306,21 +309,23 @@ class PDFLoaderTest(unittest.TestCase):
                 self.assertEqual(
                     chunk.metadata["source"], self.base_url + "report%20one.pdf"
                 )
-            with self.assertLogs(level="ERROR"):
-                self.assertEqual(
-                    ingest.process_single_pdf("missing.pdf"), ("missing.pdf", [])
-                )
+            with (
+                patch.object(ingest, "load_pdf_pages", return_value=[]),
+                self.assertRaisesRegex(RuntimeError, "No text from empty.pdf"),
+            ):
+                ingest.process_single_pdf("empty.pdf")
             with (
                 patch.object(
                     ingest,
                     "load_pdf_pages",
                     side_effect=requests.exceptions.ReadTimeout("Download stalled"),
                 ),
-                self.assertLogs(level="ERROR"),
+                self.assertRaisesRegex(RuntimeError, "stalled.pdf") as exc,
             ):
-                self.assertEqual(
-                    ingest.process_single_pdf("stalled.pdf"), ("stalled.pdf", [])
-                )
+                ingest.process_single_pdf("stalled.pdf")
+            self.assertIsInstance(
+                exc.exception.__cause__, requests.exceptions.ReadTimeout
+            )
 
 
 if __name__ == "__main__":

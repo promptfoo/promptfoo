@@ -216,7 +216,13 @@ def main():
                 [
                     sys.executable,
                     "-c",
-                    "from ingest import create_vector_store; from langchain_core.documents import Document; create_vector_store([Document(page_content='Revenue increased to 42 million dollars.'), Document(page_content='The prior revenue was 40 million dollars.')], batch_size=1)",
+                    "from ingest import CHROMA_PATH, Chroma, Document, create_vector_store; "
+                    "docs = [Document(page_content='Revenue increased to 42 million dollars.'), "
+                    "Document(page_content='The prior revenue was 40 million dollars.')]; "
+                    "create_vector_store(docs[:1]); "
+                    "create_vector_store(docs, batch_size=1); "
+                    "db = Chroma(persist_directory=CHROMA_PATH, collection_name='rag_collection'); "
+                    "assert len(db.get()['ids']) == 2",
                 ],
                 cwd=root,
                 env=env,

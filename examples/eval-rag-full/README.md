@@ -35,10 +35,9 @@ To get started:
 
 PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. The loader rejects redirects and limits each PDF to 20 MiB. If a file fails to download or yields no text, ingestion stops before embedding or writing to the vector store. The embedding and answer requests use your OpenAI account.
 
-Now we're ready to go.
+After a failed embedding request, rerun ingestion with the same files. It embeds them again but reuses chunk IDs. Start with a fresh database if you change the files or chunking, or if you created the store with an older version of this example.
 
-- Edit `promptfooconfig.yaml` to your liking to configure the questions you'd like to ask in your tests. Then run:
-- Edit `retrieve.py` to control how context is loaded and questions are answered.
+Edit `promptfooconfig.yaml` to change the questions and `retrieve.py` to change how context is loaded. Run the evaluation with
 
 ```bash
 npx promptfoo@latest eval --no-cache

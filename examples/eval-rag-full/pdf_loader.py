@@ -10,16 +10,25 @@ from pypdf import PdfReader
 MAX_PDF_BYTES = 20 * 1024 * 1024
 
 
+def _require_success(response: requests.Response, **_) -> None:
+    # Requests otherwise buffers redirect bodies even with allow_redirects=False.
+    if response.status_code != 200:
+        response.close()
+        raise ValueError(f"PDF download returned HTTP {response.status_code}")
+
+
 def load_pdf_pages(
     url: str, *, timeout: tuple[float, float] = (10, 60)
 ) -> list[Document]:
     """Load pages with finite connection and read-inactivity timeouts, in seconds."""
     with BytesIO() as pdf_stream:
         with requests.get(
-            url, timeout=timeout, stream=True, allow_redirects=False
+            url,
+            timeout=timeout,
+            stream=True,
+            allow_redirects=False,
+            hooks={"response": _require_success},
         ) as response:
-            if response.status_code != 200:
-                raise ValueError(f"PDF download returned HTTP {response.status_code}")
             length = response.headers.get("Content-Length")
             if length is not None and (
                 not length.isdecimal() or int(length) > MAX_PDF_BYTES
@@ -36,7 +45,6 @@ def load_pdf_pages(
         reader = PdfReader(pdf_stream)
         raw = {"producer": "PyPDF", "creator": "PyPDF", "creationdate": ""}
         raw.update(reader.metadata or {})
-        raw.update(source=url, total_pages=len(reader.pages))
         metadata = {}
         for original_key, original_value in raw.items():
             key = original_key.removeprefix("/").lower()
@@ -56,10 +64,7 @@ def load_pdf_pages(
             elif key not in ("page_count", "file_path") and isinstance(value, str):
                 value = value.strip()
             metadata[key] = value
-            if key in ("page_count", "file_path"):
-                metadata[{"page_count": "total_pages", "file_path": "source"}[key]] = (
-                    value
-                )
+        metadata.update(source=url, total_pages=len(reader.pages))
         labels = reader.page_labels
         return [
             Document(
