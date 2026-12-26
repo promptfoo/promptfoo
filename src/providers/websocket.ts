@@ -1,7 +1,7 @@
 import path from 'path';
 import { isPromise } from 'util/types';
 
-import { parseExpressionAt } from 'acorn';
+import { type Expression, parseExpressionAt, type Super } from 'acorn';
 import WebSocket, { type ClientOptions } from 'ws';
 import cliState from '../cliState';
 import { importModule } from '../esm';
@@ -135,6 +135,24 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
+function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
+  // A bound function is still an inline handler, but context.callback.bind(...)
+  // must never turn a value from the caller into an executable transform.
+  while (expression?.type === 'CallExpression' && expression.callee.type === 'MemberExpression') {
+    const { computed, property, object } = expression.callee;
+    const bind = computed
+      ? property.type === 'Literal' && property.value === 'bind'
+      : property.type === 'Identifier' && property.name === 'bind';
+    if (!bind) {
+      return false;
+    }
+    expression = object;
+  }
+  return (
+    expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
+  );
+}
+
 function compileStreamResponse(source: string) {
   const params = ['accumulator', 'data', 'context', 'process'];
   // Inspect only the outer expression. Nested callbacks belong to the tuple
@@ -146,8 +164,7 @@ function compileStreamResponse(source: string) {
       ecmaVersion: 'latest',
     });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
-    const type = first && first.type === 'ReturnStatement' && first.argument?.type;
-    const invoke = type === 'ArrowFunctionExpression' || type === 'FunctionExpression';
+    const invoke = first && first.type === 'ReturnStatement' && isInlineHandler(first.argument);
     return new Function(
       ...params,
       `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
