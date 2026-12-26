@@ -20,7 +20,7 @@ For direct model API calls, use the [OpenAI provider](/docs/providers/openai).
 
 ### Install
 
-Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.175.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.179.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
 
 The GPT-6.2 examples need SDK 0.169.1 or later within the supported range. Its [bundled CLI catalog](https://github.com/openai/codex/blob/rust-v0.169.1/codex-rs/models-manager/models.json) includes Astra and Sol. Model access depends on your account.
 
@@ -390,7 +390,7 @@ providers:
 
 Merge this into an eval config with prompts and tests. Run it with `-o results.json` to include traces in the JSON export. Match each row's `traceId` to an entry in the top-level `traces` array, then inspect its `spans`. You can also use [Promptfoo tracing](/docs/tracing). Assertions receive the final answer after the turn finishes.
 
-`gen_ai.turn.index` attributes associate streamed items with `gen_ai.turn` spans. These spans do not count internal model requests. Codex can emit startup diagnostics as error items even when the turn later succeeds; read those messages alongside the row's `success` and `response.error`.
+`gen_ai.turn.index` attributes associate streamed items with `gen_ai.turn` spans. These spans do not count internal model requests. Codex can emit startup diagnostics as error items even when the turn later succeeds; read those messages alongside the row's `success` and `response.error`. Items marked with `severity: 'warning'` receive an OK span status unless they also report a separate failure; ordinary error items retain ERROR status.
 
 <Link id="deep-tracing" />
 
@@ -571,6 +571,8 @@ The legacy `collaboration_mode` field accepts `coding` or `plan` and forwards it
 | `raw`                 | JSON string containing the SDK turn, including items and usage           |
 
 Reasoning and cache-write counts are included in token details when Codex reports them. Cached input tokens are already part of the input total.
+
+With SDK 0.178, one run can contain multiple turns. `output` is the final turn's last completed agent message, or an empty string when that turn has none. `tokenUsage` and the cost estimate use the summed usage of completed turns. The parsed `raw.items` array retains items from all turns, while streaming turn spans retain each turn's own usage.
 
 Promptfoo estimates [Standard API cost](/docs/providers/openai#cost-estimates) for the requested model. The SDK does not report the resolved model. Promptfoo does not infer the service tier from Codex runtime settings.
 
