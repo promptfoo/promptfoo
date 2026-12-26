@@ -97,17 +97,7 @@ Because the provider extends the OpenAI provider, all [OpenAI configuration para
 
 ### Cost tracking
 
-Fireworks prices each model differently, so promptfoo can't infer a per-token rate. Supply `inputCost` and `outputCost` to surface spend estimates in your eval results:
-
-```yaml
-providers:
-  - id: fireworks:accounts/fireworks/models/gpt-oss-120b
-    config:
-      inputCost: 0.00000015 # $0.15 / 1M input tokens
-      outputCost: 0.0000006 # $0.60 / 1M output tokens
-```
-
-If you rely on Fireworks's server-side prompt caching, set `cacheReadInputCost` to the discounted cached-input rate; otherwise cached prompt tokens are billed at the full `inputCost`.
+To track spending, set `inputCost` and `outputCost` in USD per token for each Fireworks model. Set `cacheReadInputCost` for server-side cache hits. Otherwise, Promptfoo uses `inputCost` for cached input.
 
 ## API Details
 
