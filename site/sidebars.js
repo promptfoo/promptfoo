@@ -248,6 +248,7 @@ const sidebars = {
         linkedCategory('Guides', doc('guides/index'), [
           category('Evaluation Techniques', [
             'guides/evaluate-rag',
+            'guides/rag-failure-modes',
             'guides/prevent-llm-hallucinations',
             'guides/evaluate-json',
             'guides/evaluate-coding-agents',
