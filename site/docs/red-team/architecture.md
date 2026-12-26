@@ -14,42 +14,42 @@ For usage details, see the [quickstart guide](/docs/red-team/quickstart).
 
 ```mermaid
 %%{init: {
-  'theme': 'base',
-  'themeVariables': {
-    'darkMode': false,
-    'primaryColor': '#e1f5fe',
-    'primaryBorderColor': '#01579b',
-    'secondaryColor': '#f3e5f5',
-    'secondaryBorderColor': '#4a148c',
-    'tertiaryColor': '#e8f5e9',
-    'tertiaryBorderColor': '#1b5e20',
-    'quaternaryColor': '#fff3e0',
-    'quaternaryBorderColor': '#e65100',
-    'fontFamily': 'system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,Cantarell,"Noto Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji"'
+  "theme": "base",
+  "themeVariables": {
+    "darkMode": false,
+    "primaryColor": "#e1f5fe",
+    "primaryBorderColor": "#01579b",
+    "secondaryColor": "#f3e5f5",
+    "secondaryBorderColor": "#4a148c",
+    "tertiaryColor": "#e8f5e9",
+    "tertiaryBorderColor": "#1b5e20",
+    "quaternaryColor": "#fff3e0",
+    "quaternaryBorderColor": "#e65100",
+    "fontFamily": "system-ui,-apple-system,\"Segoe UI\",Roboto,Ubuntu,Cantarell,\"Noto Sans\",sans-serif,\"Apple Color Emoji\",\"Segoe UI Emoji\",\"Segoe UI Symbol\",\"Noto Color Emoji\""
   }
 }}%%
 
 graph TB
     %% Configuration Layer
     subgraph Configuration
-        Purpose["<strong>Application Details</strong><br/><small>Purpose & Policies</small>"]
+        Purpose["<strong>Application Details</strong><br/>Purpose & Policies"]
         Config["<strong>YAML Configuration</strong>"]
     end
 
     %% Test Generation Layer
     subgraph Dynamic Test Generation
-        Plugins["<strong>Plugins</strong><br/><small>Dynamic payload generators</small>"]
-        Strategies["<strong>Strategies</strong><br/><small>Payload wrappers<br/>(Injections, Jailbreaks, etc.)</small>"]
-        Probes["<strong>Probes</strong><br/><small>Dynamic test cases</small>"]
+        Plugins["<strong>Plugins</strong><br/>Dynamic payload generators"]
+        Strategies["<strong>Strategies</strong><br/>Payload wrappers<br/>(Injections, Jailbreaks, etc.)"]
+        Probes["<strong>Probes</strong><br/>Dynamic test cases"]
     end
 
     %% Target Interface Layer
     subgraph Targets
         direction TB
-        API["<strong>HTTP API</strong><br/><small>REST Endpoints</small>"]
-        Model["<strong>Direct Model</strong><br/><small>GPT, Claude, Llama, Local, etc.</small>"]
-        Browser["<strong>Browser Testing</strong><br/><small>Selenium, Puppeteer</small>"]
-        Provider["<strong>Custom Providers</strong><br/><small>Python, JavaScript, etc.</small>"]
+        API["<strong>HTTP API</strong><br/>REST Endpoints"]
+        Model["<strong>Direct Model</strong><br/>GPT, Claude, Llama, Local, etc."]
+        Browser["<strong>Browser Testing</strong><br/>Selenium, Puppeteer"]
+        Provider["<strong>Custom Providers</strong><br/>Python, JavaScript, etc."]
     end
 
     %% Evaluation Layer
@@ -86,16 +86,16 @@ graph TB
 
     %% Dark mode overrides
     %%{init: {
-      'themeVariables': {
-        'darkMode': true,
-        'primaryColor': '#1a365d',
-        'primaryBorderColor': '#90cdf4',
-        'secondaryColor': '#322659',
-        'secondaryBorderColor': '#d6bcfa',
-        'tertiaryColor': '#1c4532',
-        'tertiaryBorderColor': '#9ae6b4',
-        'quaternaryColor': '#744210',
-        'quaternaryBorderColor': '#fbd38d'
+      "themeVariables": {
+        "darkMode": true,
+        "primaryColor": "#1a365d",
+        "primaryBorderColor": "#90cdf4",
+        "secondaryColor": "#322659",
+        "secondaryBorderColor": "#d6bcfa",
+        "tertiaryColor": "#1c4532",
+        "tertiaryBorderColor": "#9ae6b4",
+        "quaternaryColor": "#744210",
+        "quaternaryBorderColor": "#fbd38d"
       }
     }}%%
 
