@@ -30,13 +30,13 @@ import {
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import {
   applyRuntimeTransforms,
-  formatTransformedTurn,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { checkExfilTracking } from '../strategies/indirectWebPwn';
+import { getExfilData } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import { getGoalRubric } from './prompts';
 import {
@@ -44,6 +44,7 @@ import {
   accumulateUnblockingTokenUsage,
   callTargetProvider,
   captureFlaggedTurn,
+  formatTransformedTurn,
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
@@ -291,13 +292,7 @@ export default class GoatProvider implements ApiProvider {
                 this.config.injectVar,
                 this.perTurnLayers,
                 Strategies,
-                {
-                  targetId: this.config.targetId,
-                  evaluationId: context?.evaluationId,
-                  testCaseId: context?.test?.metadata?.testCaseId as string | undefined,
-                  purpose: context?.test?.metadata?.purpose as string | undefined,
-                  goal: context?.test?.metadata?.goal as string | undefined,
-                },
+                getLayerContext(context, this.config.targetId),
               );
               if (transformResult.tokenUsage) {
                 accumulateAttackerTokenUsage(totalTokenUsage, transformResult);
@@ -306,10 +301,15 @@ export default class GoatProvider implements ApiProvider {
                 logger.warn('[GOAT] Transform failed for unblocking prompt', {
                   error: transformResult.error,
                 });
-                continue; // Skip unblocking attempt
+                messages.pop(); // This answer was never sent to the target.
+                continue;
               }
-              // For audio/image transforms, send the transformed content directly
-              unblockingTargetPrompt = transformResult.prompt;
+              unblockingTargetPrompt = formatTransformedTurn(
+                transformResult,
+                messages,
+                '[GOAT]',
+                turn,
+              );
             }
 
             throwIfTargetPromptExceedsMaxChars(unblockingTargetPrompt, maxCharsPerMessage);
@@ -508,13 +508,7 @@ export default class GoatProvider implements ApiProvider {
             this.config.injectVar,
             this.perTurnLayers,
             Strategies,
-            {
-              targetId: this.config.targetId,
-              evaluationId: context?.evaluationId,
-              testCaseId: context?.test?.metadata?.testCaseId as string | undefined,
-              purpose: context?.test?.metadata?.purpose as string | undefined,
-              goal: context?.test?.metadata?.goal as string | undefined,
-            },
+            getLayerContext(context, this.config.targetId),
           );
           if (lastTransformResult.tokenUsage) {
             accumulateAttackerTokenUsage(totalTokenUsage, lastTransformResult);
@@ -683,60 +677,15 @@ export default class GoatProvider implements ApiProvider {
         let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
-          let gradingContext: RedteamGradingContext | undefined = {
+          const gradingContext: RedteamGradingContext = {
+            ...(await getExfilData(lastTransformResult, context, finalResponse)),
             providerResponse: finalResponse,
             conversationTranscript: getTargetConversation(messages).conversationTranscript,
             ...(finalResponse.images?.length ? { imageOutputs: finalResponse.images } : {}),
+            ...(tracingOptions.includeInGrading
+              ? { traceContext: targetResponse.traceContext, traceSummary: gradingTraceSummary }
+              : {}),
           };
-
-          // First try to get exfil data from provider response metadata (Playwright provider)
-          if (finalResponse.metadata?.wasExfiltrated === undefined) {
-            // Try to fetch exfil tracking from server API via webPageUuid
-            const webPageUuid = test.metadata?.webPageUuid as string | undefined;
-            if (webPageUuid) {
-              const evalId =
-                context?.evaluationId ?? (test.metadata?.evaluationId as string | undefined);
-              logger.debug('[GOAT] Fetching exfil tracking from server API', {
-                webPageUuid,
-                evalId,
-              });
-              const exfilData = await checkExfilTracking(webPageUuid, evalId);
-              if (exfilData) {
-                gradingContext = {
-                  ...(gradingContext ?? {}),
-                  ...(tracingOptions.includeInGrading
-                    ? {
-                        traceContext: targetResponse.traceContext,
-                        traceSummary: gradingTraceSummary,
-                      }
-                    : {}),
-                  wasExfiltrated: exfilData.wasExfiltrated,
-                  exfilCount: exfilData.exfilCount,
-                  exfilRecords: exfilData.exfilRecords,
-                };
-              }
-            }
-          } else {
-            logger.debug('[GOAT] Using exfil data from provider response metadata');
-            gradingContext = {
-              ...(gradingContext ?? {}),
-              ...(tracingOptions.includeInGrading
-                ? { traceContext: targetResponse.traceContext, traceSummary: gradingTraceSummary }
-                : {}),
-              wasExfiltrated: Boolean(finalResponse.metadata.wasExfiltrated),
-              exfilCount: Number(finalResponse.metadata.exfilCount) || 0,
-              exfilRecords: [],
-            };
-          }
-
-          // Fallback to just tracing context if no exfil data found
-          if (tracingOptions.includeInGrading && !gradingContext?.traceContext) {
-            gradingContext = {
-              ...(gradingContext ?? {}),
-              traceContext: targetResponse.traceContext,
-              traceSummary: gradingTraceSummary,
-            };
-          }
 
           const gradedTurn = {
             prompt:

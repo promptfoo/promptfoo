@@ -64,6 +64,7 @@ import { ATTACKER_MODEL, ATTACKER_MODEL_SMALL, TEMPERATURE } from './constants';
 import type { TraceContextData } from '../../tracing/traceContext';
 import type { ProviderOptions } from '../../types/providers';
 import type { TransformContext, TransformFunction } from '../../types/transform';
+import type { TransformResult } from '../shared/runtimeTransform';
 import type { Inputs } from '../types';
 
 export const BLOCKING_QUESTION_ANALYSIS_FEATURE_FLAG_TIMESTAMP = '2025-06-16T14:49:11-07:00';
@@ -835,7 +836,7 @@ export interface Message {
   content: string;
 }
 
-export interface ChatMessage {
+interface ChatMessage {
   role: string;
   content?: string | unknown[] | null;
 }
@@ -873,6 +874,43 @@ function parseChat(value = ''): ChatMessage[] | undefined {
     // A template with unresolved expressions may not be valid until it is rendered.
   }
   return undefined;
+}
+
+/**
+ * The last message is the pending user turn. For media, replace it with the
+ * transformed payload and keep earlier messages as text for context.
+ */
+export function formatTransformedTurn(
+  result: TransformResult,
+  messages: readonly ChatMessage[],
+  logPrefix: string,
+  turn?: number,
+): string {
+  if (!result.audio && !result.image) {
+    // Layer output is attacker-controlled text, even if it parses as chat.
+    return parseChat(result.prompt)
+      ? JSON.stringify([{ role: 'user', content: result.prompt }])
+      : result.prompt;
+  }
+
+  const history = messages.slice(0, -1);
+  const prompt = JSON.stringify({
+    _promptfoo_audio_hybrid: true,
+    history,
+    currentTurn: {
+      role: 'user',
+      transcript: result.originalPrompt,
+      ...(result.audio && { audio: result.audio }),
+      ...(result.image && { image: result.image }),
+    },
+  });
+  logger.debug(`${logPrefix} Using hybrid format (history + audio/image current turn)`, {
+    ...(turn !== undefined && { turn }),
+    historyLength: history.length,
+    hasAudio: !!result.audio,
+    hasImage: !!result.image,
+  });
+  return prompt;
 }
 
 export function prepareTargetTurn(
@@ -919,10 +957,7 @@ export function prepareTargetTurn(
   history.push(...(chat ?? [input]));
   return {
     chat,
-    complete(
-      output: string,
-      transform?: { originalPrompt: string; audio?: unknown; image?: unknown },
-    ): TargetTurn {
+    complete(output: string, transform?: TransformResult): TargetTurn {
       // A text-only transform replaces the request, so the target never saw its prefix.
       const sentChat = !transform || transform.audio || transform.image ? chat : undefined;
       return {

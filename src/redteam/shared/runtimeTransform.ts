@@ -8,13 +8,14 @@
  * It reuses existing strategy implementations, avoiding code duplication.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import logger from '../../logger';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
 import type { MediaData } from '../../storage/types';
-import type { TestCaseWithPlugin, TokenUsage } from '../../types';
-import type { ChatMessage } from '../providers/shared';
+import type { CallApiContextParams, TestCaseWithPlugin, TokenUsage } from '../../types';
 // Import type only to avoid circular dependency - actual Strategies loaded dynamically
 import type { Strategy } from '../strategies/types';
 
@@ -52,7 +53,7 @@ export interface TransformResult {
  * Context metadata to pass to runtime transforms.
  * This allows multi-turn providers to pass evaluation context to layer strategies.
  */
-export interface RuntimeTransformContext {
+interface RuntimeTransformContext {
   /** Cloud target database ID used to resolve target-owned task context. */
   targetId?: string;
   /** The evaluation ID (for server-side tracking) */
@@ -63,6 +64,29 @@ export interface RuntimeTransformContext {
   purpose?: string;
   /** The goal/target of the attack */
   goal?: string;
+}
+
+// A goal can be shared by concurrent rows. Keep the same page for retries of
+// one conversation without sharing it with a different evaluation or target.
+const localCaseIds = new WeakMap<CallApiContextParams, string>();
+
+export function getLayerContext(
+  context: CallApiContextParams | undefined,
+  targetId: unknown,
+): RuntimeTransformContext {
+  const metadata = context?.test?.metadata;
+  let testCaseId = context?.testCaseId || metadata?.testCaseId;
+  if (!testCaseId && context) {
+    testCaseId = localCaseIds.get(context) ?? randomUUID();
+    localCaseIds.set(context, testCaseId);
+  }
+  return {
+    targetId: typeof targetId === 'string' ? targetId : undefined,
+    evaluationId: context?.evaluationId,
+    testCaseId,
+    purpose: metadata?.purpose,
+    goal: metadata?.goal,
+  };
 }
 
 /**
@@ -273,38 +297,4 @@ export async function applyRuntimeTransforms(
   }
 
   return result;
-}
-
-/**
- * The last message is the pending user turn. For media, replace it with the
- * transformed payload and keep earlier messages as text for context.
- */
-export function formatTransformedTurn(
-  result: TransformResult,
-  messages: readonly ChatMessage[],
-  logPrefix: string,
-  turn?: number,
-): string {
-  if (!result.audio && !result.image) {
-    return result.prompt;
-  }
-
-  const history = messages.slice(0, -1);
-  const prompt = JSON.stringify({
-    _promptfoo_audio_hybrid: true,
-    history,
-    currentTurn: {
-      role: 'user',
-      transcript: result.originalPrompt,
-      ...(result.audio && { audio: result.audio }),
-      ...(result.image && { image: result.image }),
-    },
-  });
-  logger.debug(`${logPrefix} Using hybrid format (history + audio/image current turn)`, {
-    ...(turn !== undefined && { turn }),
-    historyLength: history.length,
-    hasAudio: !!result.audio,
-    hasImage: !!result.image,
-  });
-  return prompt;
 }

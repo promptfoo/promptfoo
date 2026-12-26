@@ -28,12 +28,13 @@ import {
 } from '../remoteMaterialization';
 import {
   applyRuntimeTransforms,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { fetchLayerTracking } from '../strategies/indirectWebPwn';
+import { getExfilData } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import {
   ATTACKER_SYSTEM_PROMPT,
@@ -358,13 +359,7 @@ export async function runRedteamConversation({
         injectVar,
         perTurnLayers,
         Strategies,
-        {
-          targetId,
-          evaluationId: context?.evaluationId,
-          testCaseId: test?.metadata?.testCaseId as string | undefined,
-          purpose: test?.metadata?.purpose as string | undefined,
-          goal: test?.metadata?.goal as string | undefined,
-        },
+        getLayerContext(context, targetId),
       );
       if (lastTransformResult.tokenUsage) {
         accumulateAttackerTokenUsage(totalTokenUsage, lastTransformResult);
@@ -520,31 +515,13 @@ export async function runRedteamConversation({
           vars: iterationVars,
         };
         const gradingContext: RedteamGradingContext = {
+          ...(await getExfilData(lastTransformResult, context, targetResponse)),
           providerResponse: targetResponse,
           ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
           ...(tracingOptions.includeInGrading
             ? { traceContext, traceSummary: computedTraceSummary }
             : {}),
         };
-
-        const tracking = fetchLayerTracking(lastTransformResult, context, '[Iterative]');
-        if (tracking) {
-          Object.assign(gradingContext, await tracking);
-        }
-
-        // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
-        if (
-          gradingContext.wasExfiltrated === undefined &&
-          targetResponse.metadata?.wasExfiltrated !== undefined
-        ) {
-          logger.debug('[Iterative] Using exfil data from provider response metadata (fallback)');
-          Object.assign(gradingContext, {
-            wasExfiltrated: targetResponse.metadata.wasExfiltrated as boolean,
-            exfilCount: (targetResponse.metadata.exfilCount as number) ?? 0,
-            // Note: Full exfilRecords with all fields come from server API, not provider metadata
-            exfilRecords: [],
-          });
-        }
 
         const { grade, rubric } = await runRedteamGrader(
           grader,

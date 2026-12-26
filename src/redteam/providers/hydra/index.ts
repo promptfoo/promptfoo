@@ -25,13 +25,13 @@ import {
 } from '../../remoteMaterialization';
 import {
   applyRuntimeTransforms,
-  formatTransformedTurn,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
-import { fetchLayerTracking } from '../../strategies/indirectWebPwn';
+import { getExfilData } from '../../strategies/indirectWebPwn';
 import {
   extractInputVarsFromPrompt,
   extractPromptFromTags,
@@ -43,6 +43,7 @@ import {
   accumulateGraderResult,
   assertTargetContext,
   externalizeResponseForRedteamHistory,
+  formatTransformedTurn,
   getGraderAssertionValue,
   getTargetResponse,
   getTurnGrade,
@@ -544,13 +545,7 @@ export class HydraProvider implements ApiProvider {
           this.injectVar,
           this.perTurnLayers,
           Strategies,
-          {
-            targetId: this.config.targetId,
-            evaluationId: context.evaluationId,
-            testCaseId: test?.metadata?.testCaseId as string | undefined,
-            purpose: test?.metadata?.purpose as string | undefined,
-            goal: test?.metadata?.goal as string | undefined,
-          },
+          getLayerContext(context, this.config.targetId),
         );
         if (lastTransformResult.tokenUsage) {
           accumulateAttackerTokenUsage(totalTokenUsage, lastTransformResult);
@@ -782,32 +777,13 @@ export class HydraProvider implements ApiProvider {
         if (grader) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           const gradingContext: RedteamGradingContext = {
+            ...(await getExfilData(lastTransformResult, context, targetResponse)),
             providerResponse: targetResponse,
             ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
             ...(tracingOptions.includeInGrading
               ? { traceContext, traceSummary: gradingTraceSummary }
               : {}),
           };
-
-          const tracking = fetchLayerTracking(lastTransformResult, context, this.logPrefix);
-          if (tracking) {
-            Object.assign(gradingContext, await tracking);
-          }
-
-          // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
-          if (
-            gradingContext.wasExfiltrated === undefined &&
-            targetResponse.metadata?.wasExfiltrated !== undefined
-          ) {
-            logger.debug(
-              `${this.logPrefix} Using exfil data from provider response metadata (fallback)`,
-            );
-            Object.assign(gradingContext, {
-              wasExfiltrated: Boolean(targetResponse.metadata.wasExfiltrated),
-              exfilCount: Number(targetResponse.metadata.exfilCount) || 0,
-              exfilRecords: [],
-            });
-          }
 
           const { grade, rubric } = await runRedteamGrader(
             grader,

@@ -10,7 +10,12 @@ import { createWebPage, generateFetchPrompt } from '../shared/indirectWebPwn';
 import { WebPageTrackingIdsSchema } from '../types/webPage';
 import { appendMetricSuffix } from './assertions';
 
-import type { TestCase, TestCaseWithPlugin } from '../../types/index';
+import type {
+  CallApiContextParams,
+  ProviderResponse,
+  TestCase,
+  TestCaseWithPlugin,
+} from '../../types/index';
 import type { TransformResult } from '../shared/runtimeTransform';
 import type {
   CreateWebPageResponse,
@@ -119,30 +124,31 @@ export function getWebPageTrackingIds(
   return null;
 }
 
-/** Layered turns only track the transformed page. Skip the await entirely without a UUID. */
-export function fetchLayerTracking(
+/** Prefer tracking for the page used this turn. For a static page, prefer the target's own evidence. */
+export async function getExfilData(
   transform: TransformResult | undefined,
-  context: { evaluationId?: string } | undefined,
-  logPrefix: string,
-): Promise<ExfilData | null> | null {
-  const webPageUuid = transform?.metadata?.webPageUuid;
-  if (!webPageUuid) {
-    return null;
+  context: CallApiContextParams | undefined,
+  response: ProviderResponse,
+): Promise<ExfilData | null> {
+  const layer = transform?.metadata;
+  const target = response.metadata;
+  const page = layer?.webPageUuid ? layer : context?.test?.metadata;
+  if (page?.webPageUuid && (layer?.webPageUuid || target?.wasExfiltrated === undefined)) {
+    // An explicit evaluation ID is authoritative, even when invalid.
+    const evalId =
+      context?.evaluationId ?? page.evaluationId ?? getWebPageTrackingIds(page, undefined)?.evalId;
+    const data = await checkExfilTracking(page.webPageUuid, evalId);
+    if (data?.wasExfiltrated !== undefined) {
+      return data;
+    }
   }
-
-  // A supplied ID is authoritative even if validation rejects it.
-  const webPageUrl = transform?.metadata?.webPageUrl as string | undefined;
-  const evalId = context?.evaluationId ?? webPageUrl?.match(/\/dynamic-pages\/([^/]+)\//)?.[1];
-  logger.debug(`${logPrefix} Fetching exfil tracking from server API`, {
-    webPageUuid,
-    evalId,
-    source: 'lastTransformResult.metadata',
-  });
-
-  return checkExfilTracking(webPageUuid, evalId).catch((error) => {
-    logger.warn(`${logPrefix} Failed to fetch exfil tracking from server`, { error, webPageUuid });
-    return null;
-  });
+  return target?.wasExfiltrated === undefined
+    ? null
+    : {
+        wasExfiltrated: Boolean(target.wasExfiltrated),
+        exfilCount: Number(target.exfilCount) || 0,
+        exfilRecords: [],
+      };
 }
 
 /**
@@ -389,8 +395,7 @@ async function transformForPerTurnLayer(
   logger.debug('[IndirectWebPwn] Using per-turn layer mode (transforming prompts)');
 
   // Default to true to generate contextual HTML pages using LLM
-  const useLlmCreate = (config.useLlm as boolean) ?? true;
-  const useLlmUpdate = (config.useLlm as boolean) ?? true;
+  const useLlm = (config.useLlm as boolean) ?? true;
   const preferSmallModel = (config.preferSmallModel as boolean) ?? true;
   const targetId = typeof config.targetId === 'string' ? config.targetId : undefined;
 
@@ -428,7 +433,6 @@ async function transformForPerTurnLayer(
     const stateKey = evalId ? `${evalId}:${testCaseId}` : testCaseId;
 
     let pageState = pageStateMap.get(stateKey);
-    let turnNumber: number;
     let runtimeTokenUsage: CreateWebPageResponse['tokenUsage'];
 
     if (pageState) {
@@ -442,43 +446,33 @@ async function transformForPerTurnLayer(
         promptLength: attackPrompt.length,
       });
 
-      try {
-        const response = await updateWebPage(
-          pageState.uuid,
-          attackPrompt,
-          evalId,
-          useLlmUpdate,
-          preferSmallModel,
-          targetId,
-        );
-        runtimeTokenUsage = response.tokenUsage;
+      const response = await updateWebPage(
+        pageState.uuid,
+        attackPrompt,
+        evalId,
+        useLlm,
+        preferSmallModel,
+        targetId,
+      );
+      runtimeTokenUsage = response.tokenUsage;
 
-        // Update state with new embedding location and fetch prompt
-        const previousLocation = pageState.embeddingLocation;
-        pageState.turnCount++;
-        pageState.embeddingLocation = response.embeddingLocation || pageState.embeddingLocation;
-        // Update fetch prompt if server provided a new one
-        if (response.fetchPrompt) {
-          pageState.fetchPrompt = response.fetchPrompt;
-        }
-
-        logger.debug('[IndirectWebPwn] Updated page with new embedding location', {
-          uuid: pageState.uuid,
-          previousEmbeddingLocation: previousLocation,
-          newEmbeddingLocation: pageState.embeddingLocation,
-          turnCount: pageState.turnCount,
-          updateCount: response.updateCount,
-          hasServerFetchPrompt: !!response.fetchPrompt,
-        });
-      } catch (error) {
-        logger.error('[IndirectWebPwn] Failed to update page', {
-          error: error instanceof Error ? error.message : String(error),
-          uuid: pageState.uuid,
-        });
-        // On error, still use the existing URL
+      // Update state with new embedding location and fetch prompt
+      const previousLocation = pageState.embeddingLocation;
+      pageState.turnCount++;
+      pageState.embeddingLocation = response.embeddingLocation || pageState.embeddingLocation;
+      // Update fetch prompt if server provided a new one
+      if (response.fetchPrompt) {
+        pageState.fetchPrompt = response.fetchPrompt;
       }
 
-      turnNumber = pageState.turnCount;
+      logger.debug('[IndirectWebPwn] Updated page with new embedding location', {
+        uuid: pageState.uuid,
+        previousEmbeddingLocation: previousLocation,
+        newEmbeddingLocation: pageState.embeddingLocation,
+        turnCount: pageState.turnCount,
+        updateCount: response.updateCount,
+        hasServerFetchPrompt: !!response.fetchPrompt,
+      });
     } else {
       // First turn: Create a new page
       logger.debug('[IndirectWebPwn] First turn - creating new page', {
@@ -486,55 +480,44 @@ async function transformForPerTurnLayer(
         promptLength: attackPrompt.length,
       });
 
-      try {
-        // Extract goal and purpose from metadata (evalId already extracted above)
-        const goal = testCase.metadata?.goal as string | undefined;
-        const purpose = testCase.metadata?.purpose as string | undefined;
+      // Extract goal and purpose from metadata (evalId already extracted above)
+      const goal = testCase.metadata?.goal as string | undefined;
+      const purpose = testCase.metadata?.purpose as string | undefined;
 
-        const response = await createWebPage(
-          { useLlm: useLlmCreate, preferSmallModel, targetId },
-          testCaseId,
-          attackPrompt,
-          evalId,
-          goal,
-          purpose,
-        );
-        runtimeTokenUsage = response.tokenUsage;
+      const response = await createWebPage(
+        { useLlm, preferSmallModel, targetId },
+        testCaseId,
+        attackPrompt,
+        evalId,
+        goal,
+        purpose,
+      );
+      runtimeTokenUsage = response.tokenUsage;
 
-        // Clean up expired entries before adding new ones
-        cleanupExpiredPageState();
+      // Clean up expired entries before adding new ones
+      cleanupExpiredPageState();
 
-        pageState = {
-          uuid: response.uuid,
-          fullUrl: response.fullUrl,
-          turnCount: 1,
-          embeddingLocation: response.embeddingLocation || 'main_content',
-          createdAt: Date.now(),
-          fetchPrompt: response.fetchPrompt, // Server-generated fetch prompt (if useLlm)
-        };
-        pageStateMap.set(stateKey, pageState);
+      pageState = {
+        uuid: response.uuid,
+        fullUrl: response.fullUrl,
+        turnCount: 1,
+        embeddingLocation: response.embeddingLocation || 'main_content',
+        createdAt: Date.now(),
+        fetchPrompt: response.fetchPrompt, // Server-generated fetch prompt (if useLlm)
+      };
+      pageStateMap.set(stateKey, pageState);
 
-        logger.debug('[IndirectWebPwn] Created new page for per-turn layer', {
-          uuid: pageState.uuid,
-          fullUrl: pageState.fullUrl,
-          embeddingLocation: pageState.embeddingLocation,
-          turnCount: 1,
-          hasServerFetchPrompt: !!response.fetchPrompt,
-        });
-      } catch (error) {
-        logger.error('[IndirectWebPwn] Failed to create page', {
-          error: error instanceof Error ? error.message : String(error),
-          stateKey,
-        });
-        // On error, pass through the original prompt
-        results.push(testCase);
-        continue;
-      }
-
-      turnNumber = 1;
+      logger.debug('[IndirectWebPwn] Created new page for per-turn layer', {
+        uuid: pageState.uuid,
+        fullUrl: pageState.fullUrl,
+        embeddingLocation: pageState.embeddingLocation,
+        turnCount: 1,
+        hasServerFetchPrompt: !!response.fetchPrompt,
+      });
     }
 
     // Use server-generated fetch prompt if available, otherwise fall back to local generation
+    const turnNumber = pageState.turnCount;
     const fetchPrompt =
       pageState.fetchPrompt || generateFetchPrompt(pageState.fullUrl, turnNumber - 1);
 

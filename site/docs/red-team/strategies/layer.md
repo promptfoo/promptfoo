@@ -43,6 +43,8 @@ When the **first step** is an agentic strategy (hydra, crescendo, goat, jailbrea
 2. **Per-Turn Transforms**: Remaining steps (e.g., audio, image) are applied to each turn dynamically
 3. **Multi-Modal Attacks**: Combine conversation-based attacks with audio/image delivery
 
+With `indirect-web-pwn`, the target receives a request to visit a page containing the attack. If page creation or an update fails, Promptfoo skips that turn. The data exfiltration grader uses tracking from the page for that turn when available.
+
 ```yaml title="promptfooconfig.yaml"
 providers:
   - id: openai:chat:gpt-audio-1.5

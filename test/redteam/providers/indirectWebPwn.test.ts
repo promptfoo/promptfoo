@@ -197,6 +197,21 @@ describe('IndirectWebPwnProvider', () => {
     });
   });
 
+  it('never substitutes the original prompt or a stale page when a web layer fails', async () => {
+    const test = {
+      metadata: { pluginId: 'runtime-transform', testCaseId: 'failed-layer' },
+      vars: { query: content },
+    };
+    const generate = () => addIndirectWebPwnTestCases([test], 'query', {});
+    fetch
+      .mockResolvedValueOnce(new Response('Invalid page', { status: 400 }))
+      .mockResolvedValueOnce(Response.json(page))
+      .mockResolvedValueOnce(new Response('Invalid update', { status: 400 }));
+    await expect(generate()).rejects.toThrow('Failed to create web page');
+    expect((await generate())[0].vars?.query).toEqual(page.fetchPrompt);
+    await expect(generate()).rejects.toThrow('Failed to update web page');
+  });
+
   it('reports and counts target errors before tracking', async () => {
     const { provider, target, context } = setup();
     fetch.mockResolvedValueOnce(Response.json(page));

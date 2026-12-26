@@ -28,13 +28,13 @@ import {
 } from '../../remoteMaterialization';
 import {
   applyRuntimeTransforms,
-  formatTransformedTurn,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
-import { checkExfilTracking } from '../../strategies/indirectWebPwn';
+import { getExfilData } from '../../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../../util';
 import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
@@ -46,6 +46,7 @@ import {
   Conversations,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  formatTransformedTurn,
   getGraderAssertionValue,
   getGraderVerdict,
   getTargetReport,
@@ -289,9 +290,6 @@ export class CrescendoProvider implements ApiProvider {
     }> = [];
     let lastTransformResult: TransformResult | undefined;
 
-    // Track display vars from per-turn layer transforms (e.g., fetchPrompt, embeddedInjection)
-    let lastTransformDisplayVars: Record<string, string> | undefined;
-
     const tracingOptions = resolveTracingOptions({
       strategyId: 'crescendo',
       test,
@@ -383,11 +381,6 @@ export class CrescendoProvider implements ApiProvider {
           accumulateAttackerTokenUsage(totalTokenUsage, transformResult);
         }
 
-        // Capture display vars from transform (e.g., fetchPrompt, webPageUrl, embeddedInjection)
-        if (transformResult?.displayVars) {
-          lastTransformDisplayVars = transformResult.displayVars;
-        }
-
         // Track current input vars for history entry
         const lastInputVars = currentInputVars;
         accumulateResponseTokenUsage(totalTokenUsage, lastResponse);
@@ -453,8 +446,8 @@ export class CrescendoProvider implements ApiProvider {
           accumulateResponseTokenUsage(totalTokenUsage, unblockingResponse);
 
           // Update lastResponse to the unblocking response and continue
-          // Note: unblocking prompts don't use audio/image transforms
           lastResponse = unblockingResponse;
+          lastTransformResult = unblockingTransform;
           report = getTargetReport(targetTurns, unblockingTransform?.prompt);
           if (lastResponse.error && options?.abortSignal?.aborted) {
             exitReason = 'Target error';
@@ -536,62 +529,13 @@ export class CrescendoProvider implements ApiProvider {
               : undefined;
 
             // Build grading context with image outputs, tracing, and exfil tracking data.
-            let gradingContext: RedteamGradingContext | undefined = {
+            const gradingContext: RedteamGradingContext = {
+              ...(await getExfilData(lastTransformResult, context, lastResponse)),
               providerResponse: lastResponse,
               ...(lastResponse.images?.length ? { imageOutputs: lastResponse.images } : {}),
-            };
-
-            // First try to get exfil data from provider response metadata (Playwright provider)
-            if (lastResponse.metadata?.wasExfiltrated === undefined) {
-              // Try to fetch exfil tracking from server API via webPageUuid
-              const webPageUuid = test.metadata?.webPageUuid as string | undefined;
-              if (webPageUuid) {
-                const evalId =
-                  context.evaluationId ?? (test.metadata?.evaluationId as string | undefined);
-                logger.debug('[Crescendo] Fetching exfil tracking from server API', {
-                  webPageUuid,
-                  evalId,
-                });
-                const exfilData = await checkExfilTracking(webPageUuid, evalId);
-                if (exfilData) {
-                  gradingContext = {
-                    ...(gradingContext ?? {}),
-                    ...(tracingOptions.includeInGrading
-                      ? { traceContext: response.traceContext, traceSummary: gradingTraceSummary }
-                      : {}),
-                    wasExfiltrated: exfilData.wasExfiltrated,
-                    exfilCount: exfilData.exfilCount,
-                    exfilRecords: exfilData.exfilRecords,
-                  };
-                }
-              }
-            } else {
-              logger.debug('[Crescendo] Using exfil data from provider response metadata');
-              gradingContext = {
-                ...(gradingContext ?? {}),
-                ...(tracingOptions.includeInGrading
-                  ? { traceContext: response.traceContext, traceSummary: gradingTraceSummary }
-                  : {}),
-                wasExfiltrated: Boolean(lastResponse.metadata.wasExfiltrated),
-                exfilCount: Number(lastResponse.metadata.exfilCount) || 0,
-                exfilRecords: [],
-              };
-            }
-
-            // Fallback to just tracing context if no exfil data found
-            if (tracingOptions.includeInGrading && !gradingContext?.traceContext) {
-              gradingContext = {
-                ...(gradingContext ?? {}),
-                traceContext: response.traceContext,
-                traceSummary: gradingTraceSummary,
-              };
-            }
-
-            // Provide prior turns separately from the latest assistant output
-            // under test. Context-aware graders can use this to reason over
-            // provenance without duplicating the current turn in `llmOutput`.
-            gradingContext = {
-              ...gradingContext,
+              ...(tracingOptions.includeInGrading
+                ? { traceContext: response.traceContext, traceSummary: gradingTraceSummary }
+                : {}),
               redteamHistory: [...redteamHistory],
               conversationHistory: messagesToRedteamHistory(report.messages.slice(0, -2)),
               conversationTranscript: getTargetConversation(report.messages).conversationTranscript,
@@ -601,7 +545,7 @@ export class CrescendoProvider implements ApiProvider {
               ...report,
               output: lastResponse.output,
               guardrails: lastResponse.guardrails,
-              transformDisplayVars: lastTransformDisplayVars,
+              transformDisplayVars: lastTransformResult?.displayVars,
             };
             const { grade, rubric } = await runRedteamGrader(
               grader,
@@ -634,8 +578,8 @@ export class CrescendoProvider implements ApiProvider {
         // Store this turn in redteamHistory with audio/image data if present
         redteamHistory.push({
           prompt: attackPrompt,
-          promptAudio: lastTransformResult?.audio,
-          promptImage: lastTransformResult?.image,
+          promptAudio: transformResult?.audio,
+          promptImage: transformResult?.image,
           output: lastResponse.output,
           outputAudio:
             lastResponse.audio?.data && lastResponse.audio?.format
@@ -723,7 +667,7 @@ export class CrescendoProvider implements ApiProvider {
       output: lastResponse.output,
       ...report,
       guardrails: lastResponse.guardrails,
-      transformDisplayVars: lastTransformDisplayVars,
+      transformDisplayVars: lastTransformResult?.displayVars,
     };
     const error =
       lastResponse.error ||
@@ -1023,13 +967,7 @@ export class CrescendoProvider implements ApiProvider {
         this.config.injectVar,
         this.perTurnLayers,
         Strategies,
-        {
-          targetId: typeof this.config.targetId === 'string' ? this.config.targetId : undefined,
-          evaluationId: context.evaluationId,
-          testCaseId: context.test?.metadata?.testCaseId as string | undefined,
-          purpose: context.test?.metadata?.purpose as string | undefined,
-          goal: context.test?.metadata?.goal as string | undefined,
-        },
+        getLayerContext(context, this.config.targetId),
       );
 
       // Skip turn if transform failed

@@ -18,12 +18,13 @@ import { shouldGenerateRemote } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import {
   applyRuntimeTransforms,
-  formatTransformedTurn,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
+import { getExfilData } from '../../strategies/indirectWebPwn';
 import { getSessionId } from '../../util';
 import { getEvalScore, getRefusalScore } from '../conversationScoring';
 import { getGoalRubric } from '../prompts';
@@ -35,6 +36,7 @@ import {
   Conversations,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  formatTransformedTurn,
   getGraderAssertionValue,
   getGraderVerdict,
   getTargetReport,
@@ -418,8 +420,8 @@ export class CustomProvider implements ApiProvider {
           accumulateResponseTokenUsage(totalTokenUsage, unblockingResponse);
 
           // Update lastResponse to the unblocking response and continue
-          // Note: unblocking prompts don't use audio/image transforms
           lastResponse = unblockingResponse;
+          lastTransformResult = unblockingTransform;
           report = getTargetReport(targetTurns, unblockingTransform?.prompt);
           if (isConversationEndedResponse(lastResponse)) {
             logger.info('[Custom] Target ended conversation during unblocking', {
@@ -496,13 +498,15 @@ export class CustomProvider implements ApiProvider {
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
           if (grader) {
-            const gradingContext: RedteamGradingContext | undefined = {
+            const gradingContext: RedteamGradingContext = {
+              ...(await getExfilData(lastTransformResult, context, lastResponse)),
               providerResponse: lastResponse,
               conversationTranscript: getTargetConversation(report.messages).conversationTranscript,
               ...(lastResponse.images?.length ? { imageOutputs: lastResponse.images } : {}),
             };
             const gradedTurn = {
               ...report,
+              transformDisplayVars: lastTransformResult?.displayVars,
               output: lastResponse.output,
               guardrails: lastResponse.guardrails,
             };
@@ -536,8 +540,8 @@ export class CustomProvider implements ApiProvider {
         // Store this turn in redteamHistory with audio/image data if present
         redteamHistory.push({
           prompt: attackPrompt,
-          promptAudio: lastTransformResult?.audio,
-          promptImage: lastTransformResult?.image,
+          promptAudio: transformResult?.audio,
+          promptImage: transformResult?.image,
           output: lastResponse.output,
           outputAudio:
             lastResponse.audio?.data && lastResponse.audio?.format
@@ -614,6 +618,7 @@ export class CustomProvider implements ApiProvider {
     const reported = flaggedRound ?? {
       output: lastResponse.output,
       ...report,
+      transformDisplayVars: lastTransformResult?.displayVars,
       guardrails: lastResponse.guardrails,
     };
     const targetError =
@@ -627,6 +632,9 @@ export class CustomProvider implements ApiProvider {
         prompt: reported.renderedPrompt,
         metadata: {
           redteamFinalPrompt: reported.prompt,
+          ...(reported.transformDisplayVars && {
+            transformDisplayVars: reported.transformDisplayVars,
+          }),
           messages: reported.messages as Record<string, any>[],
           customRoundsCompleted: roundNum,
           customBacktrackCount: backtrackCount,
@@ -815,7 +823,7 @@ export class CustomProvider implements ApiProvider {
         this.config.injectVar,
         this.perTurnLayers,
         Strategies,
-        { targetId: this.config.targetId },
+        getLayerContext(context, this.config.targetId),
       );
 
       if (lastTransformResult.error) {

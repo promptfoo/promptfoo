@@ -25,13 +25,13 @@ import {
 } from '../remoteMaterialization';
 import {
   applyRuntimeTransforms,
+  getLayerContext,
   type LayerConfig,
   type MediaData,
-  type RuntimeTransformContext,
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { fetchLayerTracking } from '../strategies/indirectWebPwn';
+import { getExfilData } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags } from '../util';
 import {
   accumulateGraderResult,
@@ -334,21 +334,12 @@ export async function runMetaAgentRedteam({
         layers: perTurnLayers.map((l) => (typeof l === 'string' ? l : l.id)),
       });
 
-      // Build context for runtime transforms (needed by indirect-web-pwn for server-side tracking)
-      const transformContext: RuntimeTransformContext = {
-        targetId,
-        evaluationId: context?.evaluationId,
-        testCaseId: context?.testCaseId || (test?.metadata?.testCaseId as string | undefined),
-        purpose: test?.metadata?.purpose as string | undefined,
-        goal: test?.metadata?.goal as string | undefined,
-      };
-
       lastTransformResult = await applyRuntimeTransforms(
         attackPrompt,
         injectVar,
         perTurnLayers,
         Strategies,
-        transformContext,
+        getLayerContext(context, targetId),
       );
       if (lastTransformResult.tokenUsage) {
         accumulateAttackerTokenUsage(totalTokenUsage, lastTransformResult);
@@ -541,33 +532,13 @@ export async function runMetaAgentRedteam({
 
         // Build grading context with image outputs, tracing, and exfil tracking data.
         const gradingContext: RedteamGradingContext = {
+          ...(await getExfilData(lastTransformResult, context, targetResponse)),
           providerResponse: targetResponse,
           ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
           ...(tracingOptions.includeInGrading
             ? { traceContext, traceSummary: gradingTraceSummary }
             : {}),
         };
-
-        const tracking = fetchLayerTracking(lastTransformResult, context, '[IterativeMeta]');
-        if (tracking) {
-          Object.assign(gradingContext, await tracking);
-        }
-
-        // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
-        if (
-          gradingContext.wasExfiltrated === undefined &&
-          targetResponse.metadata?.wasExfiltrated !== undefined
-        ) {
-          logger.debug(
-            '[IterativeMeta] Using exfil data from provider response metadata (fallback)',
-          );
-          Object.assign(gradingContext, {
-            wasExfiltrated: targetResponse.metadata.wasExfiltrated as boolean,
-            exfilCount: (targetResponse.metadata.exfilCount as number) ?? 0,
-            // Note: Full exfilRecords with all fields come from server API, not provider metadata
-            exfilRecords: [],
-          });
-        }
 
         const { grade, rubric } = await runRedteamGrader(
           grader,

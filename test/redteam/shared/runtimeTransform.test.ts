@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTransform';
+import {
+  applyRuntimeTransforms,
+  getLayerContext,
+} from '../../../src/redteam/shared/runtimeTransform';
 
 import type { Strategy } from '../../../src/redteam/strategies/types';
 
 describe('per-turn layer transforms', () => {
+  it('keeps a stable page identity per conversation when no case ID is available', () => {
+    const context = { prompt: { raw: 'hello', label: 'test' }, vars: {} };
+    const id = getLayerContext(context, 'target').testCaseId;
+    expect(getLayerContext(context, 'target').testCaseId).toBe(id);
+    expect(getLayerContext({ ...context }, 'target').testCaseId).not.toBe(id);
+  });
+
   it('keeps the text when there are no layers', async () => {
     expect(await applyRuntimeTransforms('hello', 'query', [], [])).toEqual({
       prompt: 'hello',
