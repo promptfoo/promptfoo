@@ -358,7 +358,7 @@ async function readJksEntry(
   if (!aliases.length) {
     throw new Error('No certificates found in JKS file');
   }
-  const alias = keyAlias || aliases[0];
+  const alias = keyAlias || aliases.find((name) => keystore[name]?.key) || aliases[0];
   if (!aliases.includes(alias)) {
     throw new Error(
       `Alias '${alias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
@@ -668,24 +668,8 @@ const TlsCertificateSchema = HttpTlsFieldsSchema.strip()
     rejectUnauthorized: z.boolean().prefault(true),
   })
   .refine(
-    (data) => {
-      // Ensure that if cert is provided, key is also provided (and vice versa)
-      const hasCert = data.cert || data.certPath;
-      const hasKey = data.key || data.keyPath;
-      const hasPfx = data.pfx || data.pfxPath;
-
-      // If using PFX, don't need separate cert/key
-      if (hasPfx) {
-        return true;
-      }
-
-      // If using cert/key, both must be provided
-      if (hasCert || hasKey) {
-        return hasCert && hasKey;
-      }
-
-      return true;
-    },
+    ({ cert, certPath, key, keyPath, pfx, pfxPath }) =>
+      Boolean(pfx || pfxPath) || Boolean(cert || certPath) === Boolean(key || keyPath),
     {
       error:
         'Both certificate and key must be provided for client certificate authentication (unless using PFX)',
@@ -746,18 +730,43 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
   tokenEstimation: TokenEstimationConfigSchema.optional(),
   auth: HttpAuthSchema.optional(),
   signatureAuth: HttpSignatureAuthSchema.optional().transform(preprocessSignatureAuthConfig),
-  // Earlier editors retained uploaded keystores after switching certificate types.
+  // Older editors retained inactive credentials. Never send an identity the
+  // user switched off or let a stale PFX override the selected client key.
   tls: z.preprocess((tls) => {
-    if (
-      tls &&
-      typeof tls === 'object' &&
-      'certificateType' in tls &&
-      tls.certificateType &&
-      tls.certificateType !== 'jks'
-    ) {
-      return { ...tls, jksPath: undefined, jksContent: undefined, keyAlias: undefined };
+    if (!tls || typeof tls !== 'object') {
+      return tls;
     }
-    return tls;
+    const {
+      enabled,
+      certificateType,
+      jksContent,
+      jksPath,
+      keyAlias,
+      cert,
+      certPath,
+      key,
+      keyPath,
+      pfx,
+      pfxPath,
+      passphrase,
+      ...server
+    } = tls as Record<string, unknown>;
+    if (enabled === false) {
+      return undefined;
+    }
+    switch (certificateType || ((jksContent || jksPath) && 'jks')) {
+      case 'none':
+        return server;
+      case 'jks':
+        return { ...server, jksContent, jksPath, keyAlias, passphrase };
+      case 'pfx':
+      case 'pkcs12':
+        return { ...server, pfx, pfxPath, passphrase };
+      case 'pem':
+        return { ...server, cert, certPath, key, keyPath, passphrase };
+      default:
+        return tls;
+    }
   }, TlsCertificateSchema.optional()),
 });
 

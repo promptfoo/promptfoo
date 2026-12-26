@@ -28,11 +28,19 @@ it.each(['malformed JSON', 'multiple requests'])(
       expect(submit()).toBeDisabled();
     }
     expect(onImport).not.toHaveBeenCalled();
-    const url = 'https://next.test';
+    const url = {
+      host: 'next.test',
+      path: '/v1/chat',
+      port: '8443',
+      query: [
+        { key: 'token', value: 'old', disabled: true },
+        { key: 'input', value: '{{prompt}}' },
+      ],
+    };
     await upload(JSON.stringify({ request: { url } }));
     await user.click(submit()!);
     expect(onImport).toHaveBeenCalledExactlyOnceWith({
-      url,
+      url: 'https://next.test:8443/v1/chat?input={{prompt}}',
       method: 'POST',
       headers: {},
       body: '',

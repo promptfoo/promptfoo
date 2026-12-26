@@ -241,6 +241,11 @@ function ProviderConfigEditor({
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
       }
+    } else if (
+      value === undefined &&
+      ['url', 'method', 'body', 'headers', 'request'].includes(field)
+    ) {
+      delete updatedTarget.config[field];
     } else if (field === 'url') {
       updatedTarget.config.url = value as string;
       if (validateUrl(value as string)) {

@@ -340,14 +340,14 @@ it('names the stored key field when it contains a public key', async () => {
   );
 });
 
-it.each([{ jksContent: identity.keystore }, { jksPath: 'store.jks' }])(
-  'loads a named mutual TLS identity from a Java keystore',
+it.each([{ jksContent: identity.keystore, keyAlias: 'client' }, { jksPath: 'store.jks' }])(
+  'loads a mutual TLS identity, skipping certificate-only aliases by default',
   async (source) => {
     const dir = keyDirectory();
     const data = Buffer.from(identity.keystore, 'base64');
     writeFileSync(path.join(dir, 'store.jks'), data);
     toPem.mockReturnValue({ other: {}, client: { cert: identity.cert, key: identity.key } });
-    const tls = { ...source, keyAlias: 'client', passphrase: 'password' };
+    const tls = { ...source, passphrase: 'password', pfxPath: 'retired.pfx' };
     const client = provider({ method: 'GET', tls }, 'https://example.com');
     await cliState.withBasePath(dir, () => call(client));
     expect(toPem).toHaveBeenCalledWith(data, 'password');

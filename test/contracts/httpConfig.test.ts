@@ -285,7 +285,7 @@ describe('HTTP authoring contracts', () => {
     { pfx: 'bundle', key: 'key' },
     { pfxPath: 'bundle', cert: 'cert' },
     { jksPath: 'store.jks', keyAlias: 'client' },
-    { jksContent: 'AP8=', passphrase: 'test' },
+    { jksContent: 'AP8=', passphrase: 'test', certPath: 'retired.pem' },
   ])('accepts TLS config with absent, paired or bundled credentials: %j', (tls) => {
     const input = { method: 'GET', tls };
     expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);

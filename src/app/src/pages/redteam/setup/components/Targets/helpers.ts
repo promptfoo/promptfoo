@@ -1,3 +1,4 @@
+import { isRecord } from '@app/utils/isRecord';
 import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
   GEMINI_ROBOTICS_STANDARD_MODEL,
@@ -513,14 +514,11 @@ export function withLocalProviderType(
     : config;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const providerOptionKeys = new Set(Object.keys(ProviderOptionsSchema.shape));
 
 export const isProviderOptionsMap = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
-  Object.keys(value).some(
-    (key) => !Object.prototype.hasOwnProperty.call(ProviderOptionsSchema.shape, key),
-  ) &&
+  Object.keys(value).some((key) => !providerOptionKeys.has(key)) &&
   Object.values(value).every(isRecord);
 
 // Preserve editable selector strings so persistence can redact their references.

@@ -76,6 +76,8 @@ interface GeneratedConfig {
   };
 }
 
+const endpointSettings = ['auth', 'signatureAuth', 'tls', 'session'];
+
 function headerRows(headers: Record<string, string>) {
   return Object.entries(headers).map(([key, value]) => ({ key, value: String(value) }));
 }
@@ -146,6 +148,7 @@ Content-Type: application/json
 
   // Request body type (json or text)
   const [requestBodyType, setRequestBodyType] = useState<'json' | 'text'>('json');
+  const rawRequest = selectedTarget.config.request;
   const targetUrl =
     (typeof selectedTarget.config.url === 'string' && selectedTarget.config.url.trim()) ||
     (/^https?:\/\//i.test(selectedTarget.id) ? selectedTarget.id : undefined);
@@ -166,7 +169,7 @@ Content-Type: application/json
     setTestResult(null);
 
     // Validate URL before testing (skip validation for raw request mode)
-    if (!selectedTarget.config?.request) {
+    if (selectedTarget.config.request === undefined) {
       if (!targetUrl || targetUrl.trim() === '' || targetUrl === 'http') {
         setTestResult({
           success: false,
@@ -252,38 +255,53 @@ Content-Type: application/json
     return `${Math.min(maxPx, Math.max(minPx, desired))}px`;
   }, []);
 
-  const resetState = useCallback(
-    (isRawMode: boolean) => {
-      setBodyError(null);
-      setUrlError(null);
+  function replaceRequest({
+    request,
+    url,
+    method,
+    headers = {},
+    body = '',
+  }: GeneratedConfig['config']) {
+    setBodyError(null);
+    setUrlError(null);
 
-      if (isRawMode) {
-        // Reset to empty raw request
-        updateCustomTarget('request', '');
-
-        // Clear structured mode fields
-        updateCustomTarget('url', undefined);
-        updateCustomTarget('method', undefined);
-        updateCustomTarget('headers', undefined);
-        updateCustomTarget('body', undefined);
-      } else {
-        // Reset to empty structured fields
-        setHeaders([]);
-        setRequestBody('');
-
-        // Clear raw request
-        updateCustomTarget('request', undefined);
-
-        // Reset structured fields
-        updateCustomTarget('url', '');
-        updateCustomTarget('method', 'POST');
-        updateCustomTarget('headers', {});
-        updateCustomTarget('body', '');
-        updateCustomTarget('useHttps', false);
+    // A replacement request must not send the previous target's credentials.
+    // Raw and templated origins cannot reliably be compared before execution.
+    const origin = (value?: string) => {
+      try {
+        const parsed = new URL(value ?? '');
+        return parsed.origin.includes('{') || parsed.origin === 'null' ? undefined : parsed.origin;
+      } catch {
+        return undefined;
       }
-    },
-    [updateCustomTarget, setBodyError, setUrlError, setHeaders],
-  );
+    };
+    const nextOrigin = origin(url);
+    if (request || rawRequest !== undefined || !nextOrigin || nextOrigin !== origin(targetUrl)) {
+      if (selectedTarget.config.sessionSource === 'endpoint') {
+        updateCustomTarget('sessionSource', undefined);
+      }
+      for (const field of endpointSettings) {
+        if (selectedTarget.config[field]) {
+          updateCustomTarget(field, undefined);
+        }
+      }
+    }
+    if (request) {
+      for (const field of ['url', 'method', 'headers', 'body']) {
+        updateCustomTarget(field, undefined);
+      }
+      updateCustomTarget('request', request);
+    } else {
+      setHeaders(headerRows(headers));
+      setRequestBody(typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+      updateCustomTarget('request', undefined);
+      updateCustomTarget('url', url ?? '');
+      updateCustomTarget('method', method ?? 'POST');
+      updateCustomTarget('headers', headers);
+      updateCustomTarget('body', body);
+      updateCustomTarget('useHttps', false);
+    }
+  }
 
   // Header management
   function addHeader() {
@@ -362,10 +380,6 @@ Content-Type: application/json
     }
   };
 
-  const handleRawRequestChange = (value: string) => {
-    updateCustomTarget('request', value);
-  };
-
   // Note to Michael: don't dedent this, we want to preserve JSON formatting.
   const exampleRequest = `POST /v1/chat/completions HTTP/1.1
 Host: api.example.com
@@ -421,56 +435,11 @@ ${exampleRequest}`;
 
   const handleApply = () => {
     if (generatedConfig) {
-      if (generatedConfig.config.request) {
-        resetState(true);
-        updateCustomTarget('request', generatedConfig.config.request);
-      } else {
-        resetState(false);
-        if (generatedConfig.config.url) {
-          updateCustomTarget('url', generatedConfig.config.url);
-        }
-        if (generatedConfig.config.method) {
-          updateCustomTarget('method', generatedConfig.config.method);
-        }
-        if (generatedConfig.config.headers) {
-          updateCustomTarget('headers', generatedConfig.config.headers);
-          setHeaders(headerRows(generatedConfig.config.headers));
-        }
-        if (generatedConfig.config.body) {
-          // First update the internal state
-          const formattedBody =
-            typeof generatedConfig.config.body === 'string'
-              ? generatedConfig.config.body
-              : JSON.stringify(generatedConfig.config.body, null, 2);
-          setRequestBody(formattedBody);
-
-          // Then update the target config with the original value
-          updateCustomTarget('body', generatedConfig.config.body);
-        }
-      }
+      replaceRequest(generatedConfig.config);
       updateCustomTarget('transformRequest', generatedConfig.config.transformRequest);
       updateCustomTarget('transformResponse', generatedConfig.config.transformResponse);
       updateCustomTarget('sessionParser', generatedConfig.config.sessionParser);
       setConfigDialogOpen(false);
-    }
-  };
-
-  const handlePostmanImport = (config: {
-    url: string;
-    method: string;
-    headers: Record<string, string>;
-    body: string;
-  }) => {
-    // Apply the configuration
-    resetState(false);
-    updateCustomTarget('url', config.url);
-    updateCustomTarget('method', config.method);
-    updateCustomTarget('headers', config.headers);
-    setHeaders(headerRows(config.headers));
-
-    if (config.body) {
-      setRequestBody(config.body);
-      updateCustomTarget('body', config.body);
     }
   };
 
@@ -480,13 +449,10 @@ ${exampleRequest}`;
         <div className="flex items-center gap-2">
           <Switch
             id="use-raw-request"
-            checked={Boolean(selectedTarget.config.request)}
-            onCheckedChange={(checked) => {
-              resetState(checked);
-              if (checked) {
-                updateCustomTarget('request', exampleRequest);
-              }
-            }}
+            checked={rawRequest !== undefined}
+            onCheckedChange={(checked) =>
+              replaceRequest(checked ? { request: exampleRequest } : {})
+            }
           />
           <Label htmlFor="use-raw-request">Use Raw HTTP Request</Label>
         </div>
@@ -510,34 +476,14 @@ ${exampleRequest}`;
         </DropdownMenu>
       </div>
 
-      {/* Main configuration box containing everything */}
+      {endpointSettings.some((field) => selectedTarget.config[field]) && (
+        <p className="text-sm text-muted-foreground">
+          Switching request modes or importing a different origin clears authentication, TLS and
+          session endpoint settings.
+        </p>
+      )}
       <div className="mt-4 rounded-lg border border-border bg-card p-4">
-        {selectedTarget.config.request ? (
-          <>
-            <div className="mb-4 flex items-center gap-2">
-              <Switch
-                id="use-https"
-                checked={selectedTarget.config.useHttps}
-                onCheckedChange={(checked) => {
-                  updateCustomTarget('useHttps', checked);
-                }}
-              />
-              <Label htmlFor="use-https">Use HTTPS</Label>
-            </div>
-            <textarea
-              value={selectedTarget.config.request || ''}
-              onChange={(e) => handleRawRequestChange(e.target.value)}
-              placeholder={placeholderText}
-              className="w-full resize-y overflow-auto whitespace-pre rounded-md border border-border bg-transparent p-2.5 font-mono text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-              style={{
-                height: computeRawTextareaHeight(selectedTarget.config.request || ''),
-                minHeight: '10rem',
-                maxHeight: '40rem',
-              }}
-            />
-            {bodyError && <HelperText error>{bodyError}</HelperText>}
-          </>
-        ) : (
+        {rawRequest === undefined ? (
           <>
             <div className="space-y-2">
               <Label htmlFor="url">
@@ -702,6 +648,31 @@ ${exampleRequest}`;
             </div>
             {bodyError && <HelperText error>{bodyError}</HelperText>}
           </>
+        ) : (
+          <>
+            <div className="mb-4 flex items-center gap-2">
+              <Switch
+                id="use-https"
+                checked={selectedTarget.config.useHttps}
+                onCheckedChange={(checked) => {
+                  updateCustomTarget('useHttps', checked);
+                }}
+              />
+              <Label htmlFor="use-https">Use HTTPS</Label>
+            </div>
+            <textarea
+              value={rawRequest || ''}
+              onChange={(e) => updateCustomTarget('request', e.target.value)}
+              placeholder={placeholderText}
+              className="w-full resize-y overflow-auto whitespace-pre rounded-md border border-border bg-transparent p-2.5 font-mono text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+              style={{
+                height: computeRawTextareaHeight(rawRequest || ''),
+                minHeight: '10rem',
+                maxHeight: '40rem',
+              }}
+            />
+            {bodyError && <HelperText error>{bodyError}</HelperText>}
+          </>
         )}
 
         {/* Response Transform Section - Common for both modes */}
@@ -777,7 +748,7 @@ ${exampleRequest}`;
           handleTestTarget={handleTestTarget}
           disabled={
             Boolean(isTargetConfigInvalid?.()) ||
-            (selectedTarget.config.request ? !selectedTarget.config.request : !targetUrl)
+            (rawRequest === undefined ? !targetUrl : !rawRequest?.trim())
           }
           detailsExpanded={testDetailsExpanded}
           onDetailsExpandedChange={setTestDetailsExpanded}
@@ -892,7 +863,7 @@ ${exampleRequest}`;
       <PostmanImportDialog
         open={postmanDialogOpen}
         onClose={() => setPostmanDialogOpen(false)}
-        onImport={handlePostmanImport}
+        onImport={replaceRequest}
       />
 
       <HttpAdvancedConfiguration

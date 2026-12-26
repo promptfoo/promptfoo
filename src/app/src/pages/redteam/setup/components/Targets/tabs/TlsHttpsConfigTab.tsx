@@ -14,19 +14,10 @@ import {
 import { Switch } from '@app/components/ui/switch';
 import { Textarea } from '@app/components/ui/textarea';
 import { useToast } from '@app/hooks/useToast';
-import {
-  AlertTriangle,
-  Check,
-  File,
-  Info,
-  Key,
-  KeyRound,
-  Lock,
-  ShieldCheck,
-  Upload,
-} from 'lucide-react';
+import { AlertTriangle, Check, File, Info, Key, KeyRound, Lock, Upload } from 'lucide-react';
 import { validatePrivateKey } from '../../../utils/crypto';
 import { SetupSection } from '../../SetupSection';
+import { CertificateUpload } from './CertificateUpload';
 import SensitiveTextField from './SensitiveTextField';
 
 import type { HttpProviderOptions } from '../../../types';
@@ -41,52 +32,6 @@ type TlsConfig = NonNullable<NonNullable<HttpProviderOptions['config']>['tls']>;
 interface TlsInputProps {
   tls: TlsConfig;
   updateTls: (patch: Partial<TlsConfig>) => void;
-}
-
-function CertificateUpload({
-  id,
-  accept,
-  binary,
-  onLoad,
-}: {
-  id: string;
-  accept: string;
-  binary?: boolean;
-  onLoad: (content: string, fileName: string) => void;
-}) {
-  const { showToast } = useToast();
-  const latest = React.useRef(onLoad);
-  React.useLayoutEffect(() => {
-    latest.current = onLoad;
-  });
-  return (
-    <input
-      type="file"
-      className="hidden"
-      id={id}
-      accept={accept}
-      onChange={({ currentTarget: input }) => {
-        const file = input.files?.[0];
-        if (!file) {
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (!input.isConnected || input.files?.[0] !== file) {
-            return;
-          }
-          const result = String(reader.result);
-          latest.current(binary ? result.slice(result.indexOf(',') + 1) : result, file.name);
-        };
-        reader.onerror = () => showToast('Failed to read certificate file', 'error');
-        if (binary) {
-          reader.readAsDataURL(file);
-        } else {
-          reader.readAsText(file);
-        }
-      }}
-    />
-  );
 }
 
 const PEM_FIELDS = {
@@ -116,14 +61,48 @@ const PEM_FIELDS = {
   },
 };
 
+function InputMethods({
+  field,
+  mode,
+  updateTls,
+}: {
+  field: keyof typeof PEM_FIELDS | 'pfx' | 'jks';
+  mode: string;
+  updateTls: TlsInputProps['updateTls'];
+}) {
+  const methods = [
+    { value: 'upload', label: field === 'jks' ? 'Upload JKS' : 'Upload', Icon: Upload },
+    { value: 'path', label: 'File Path', Icon: File },
+  ];
+  if (field === 'pfx') {
+    methods.push({ value: 'base64', label: 'Base64', Icon: Lock });
+  } else if (field !== 'jks') {
+    methods.push({ value: 'inline', label: 'Paste Inline', Icon: PEM_FIELDS[field].InlineIcon });
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {methods.map(({ value, label, Icon }) => (
+        <Button
+          key={value}
+          aria-pressed={mode === value}
+          variant={mode === value ? 'default' : 'outline'}
+          onClick={() => updateTls({ [`${field}InputType`]: value })}
+        >
+          <Icon className="mr-2 size-4" />
+          {label}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 function PemInput({ field, tls, updateTls }: TlsInputProps & { field: keyof typeof PEM_FIELDS }) {
   const { showToast } = useToast();
-  const { path, inline, choose, replace, loaded, InlineIcon } = PEM_FIELDS[field];
-  const UploadIcon = field === 'ca' ? ShieldCheck : Upload;
+  const { path, inline, choose, replace, loaded } = PEM_FIELDS[field];
   const modeField = `${field}InputType` as const;
   const pathField = `${field}Path` as const;
   const uploadId = `tls-${field}-upload`;
-  const mode = tls[modeField];
+  const mode = tls[modeField] ?? (tls[pathField] && !tls[field] ? 'path' : 'upload');
 
   const setContent = (content: string) => updateTls({ [field]: content, [pathField]: undefined });
 
@@ -148,29 +127,7 @@ function PemInput({ field, tls, updateTls }: TlsInputProps & { field: keyof type
 
   return (
     <>
-      <div className="flex gap-2">
-        <Button
-          variant={mode === 'upload' ? 'default' : 'outline'}
-          onClick={() => updateTls({ [modeField]: 'upload' })}
-        >
-          <UploadIcon className="mr-2 size-4" />
-          Upload
-        </Button>
-        <Button
-          variant={mode === 'path' ? 'default' : 'outline'}
-          onClick={() => updateTls({ [modeField]: 'path' })}
-        >
-          <File className="mr-2 size-4" />
-          File Path
-        </Button>
-        <Button
-          variant={mode === 'inline' ? 'default' : 'outline'}
-          onClick={() => updateTls({ [modeField]: 'inline' })}
-        >
-          <InlineIcon className="mr-2 size-4" />
-          Paste Inline
-        </Button>
-      </div>
+      <InputMethods field={field} mode={mode} updateTls={updateTls} />
 
       {mode === 'upload' && (
         <div className="flex items-center gap-2">
@@ -215,6 +172,7 @@ function PemInput({ field, tls, updateTls }: TlsInputProps & { field: keyof type
 function JksInput({ tls, updateTls }: TlsInputProps) {
   const { showToast } = useToast();
 
+  const mode = tls.jksInputType ?? (tls.jksPath && !tls.jksContent ? 'path' : 'upload');
   return (
     <div className="space-y-4">
       <h3 className="font-medium">JKS (Java KeyStore) Certificate</h3>
@@ -233,24 +191,9 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
 
         <div className="space-y-2">
           <h4 className="font-medium">JKS File Input</h4>
-          <div className="flex gap-2">
-            <Button
-              variant={tls.jksInputType === 'upload' ? 'default' : 'outline'}
-              onClick={() => updateTls({ jksInputType: 'upload' })}
-            >
-              <Upload className="mr-2 size-4" />
-              Upload JKS
-            </Button>
-            <Button
-              variant={tls.jksInputType === 'path' ? 'default' : 'outline'}
-              onClick={() => updateTls({ jksInputType: 'path' })}
-            >
-              <File className="mr-2 size-4" />
-              File Path
-            </Button>
-          </div>
+          <InputMethods field="jks" mode={mode} updateTls={updateTls} />
 
-          {tls.jksInputType === 'upload' && (
+          {mode === 'upload' && (
             <div className="space-y-2">
               <CertificateUpload
                 binary
@@ -296,7 +239,7 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
             </div>
           )}
 
-          {tls.jksInputType === 'path' && (
+          {mode === 'path' && (
             <div className="space-y-2">
               <Input
                 placeholder="/path/to/keystore.jks"
@@ -317,10 +260,11 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
         </div>
 
         <SensitiveTextField
+          id="tls-passphrase"
           label="Keystore Password"
           placeholder="Enter keystore password"
           value={tls.passphrase || ''}
-          onChange={(e) => updateTls({ passphrase: e.target.value })}
+          onChange={(passphrase) => updateTls({ passphrase })}
           required
           helperText="Password for the JKS keystore (required to extract certificates)"
         />
@@ -345,36 +289,15 @@ function JksInput({ tls, updateTls }: TlsInputProps) {
 function PfxInput({ tls, updateTls }: TlsInputProps) {
   const { showToast } = useToast();
 
+  const mode = tls.pfxInputType ?? (tls.pfxPath && !tls.pfx ? 'path' : 'upload');
   return (
     <div className="space-y-4">
       <h3 className="font-medium">PFX/PKCS#12 Certificate Bundle</h3>
 
       <div className="rounded-lg border border-border p-4 space-y-4">
-        <div className="flex gap-2">
-          <Button
-            variant={tls.pfxInputType === 'upload' ? 'default' : 'outline'}
-            onClick={() => updateTls({ pfxInputType: 'upload' })}
-          >
-            <Upload className="mr-2 size-4" />
-            Upload
-          </Button>
-          <Button
-            variant={tls.pfxInputType === 'path' ? 'default' : 'outline'}
-            onClick={() => updateTls({ pfxInputType: 'path' })}
-          >
-            <File className="mr-2 size-4" />
-            File Path
-          </Button>
-          <Button
-            variant={tls.pfxInputType === 'base64' ? 'default' : 'outline'}
-            onClick={() => updateTls({ pfxInputType: 'base64' })}
-          >
-            <Lock className="mr-2 size-4" />
-            Base64
-          </Button>
-        </div>
+        <InputMethods field="pfx" mode={mode} updateTls={updateTls} />
 
-        {tls.pfxInputType === 'upload' && (
+        {mode === 'upload' && (
           <div className="flex items-center gap-2">
             <CertificateUpload
               binary
@@ -398,7 +321,7 @@ function PfxInput({ tls, updateTls }: TlsInputProps) {
           </div>
         )}
 
-        {tls.pfxInputType === 'path' && (
+        {mode === 'path' && (
           <Input
             placeholder="/path/to/certificate.pfx"
             value={tls.pfxPath || ''}
@@ -411,7 +334,7 @@ function PfxInput({ tls, updateTls }: TlsInputProps) {
           />
         )}
 
-        {tls.pfxInputType === 'base64' && (
+        {mode === 'base64' && (
           <div className="space-y-2">
             <Textarea
               rows={4}
@@ -431,10 +354,11 @@ function PfxInput({ tls, updateTls }: TlsInputProps) {
         )}
 
         <SensitiveTextField
+          id="tls-passphrase"
           label="PFX Passphrase"
           placeholder="Enter passphrase for PFX"
           value={tls.passphrase || ''}
-          onChange={(e) => updateTls({ passphrase: e.target.value })}
+          onChange={(passphrase) => updateTls({ passphrase })}
           helperText="Password for the PFX certificate bundle"
         />
       </div>
@@ -461,6 +385,7 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const tls = selectedTarget.config?.tls;
+  const enabled = !!tls && tls.enabled !== false;
   const type = tls && clientCertificateType(tls);
   const updateTls = (patch: Partial<TlsConfig>) => updateCustomTarget('tls', { ...tls, ...patch });
 
@@ -483,7 +408,7 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
       <div className="flex items-center gap-2">
         <Switch
           id="tls-enabled"
-          checked={!!tls?.enabled}
+          checked={enabled}
           onCheckedChange={(checked) => {
             if (checked) {
               updateTls({
@@ -498,10 +423,10 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
         <Label htmlFor="tls-enabled">Enable TLS configuration</Label>
       </div>
 
-      {tls?.enabled && (
+      {enabled && (
         <div className="mt-6 space-y-8">
           <div className="space-y-2">
-            <Label>Certificate Type</Label>
+            <Label htmlFor="tls-certificate-type">Certificate Type</Label>
             <Select
               value={type}
               onValueChange={(certificateType: NonNullable<TlsConfig['certificateType']>) => {
@@ -521,7 +446,7 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
                 });
               }}
             >
-              <SelectTrigger>
+              <SelectTrigger id="tls-certificate-type">
                 <SelectValue placeholder="Select certificate type" />
               </SelectTrigger>
               <SelectContent>
@@ -554,10 +479,11 @@ const TlsHttpsConfigTab: React.FC<TlsHttpsConfigTabProps> = ({
               <div className="rounded-lg border border-border p-4 space-y-4">
                 <h4 className="font-medium">Private Key Password (Optional)</h4>
                 <SensitiveTextField
+                  id="tls-passphrase"
                   label="Password"
                   placeholder="Enter password for encrypted private key"
                   value={tls.passphrase || ''}
-                  onChange={(e) => updateTls({ passphrase: e.target.value })}
+                  onChange={(passphrase) => updateTls({ passphrase })}
                   helperText="Required only if your private key file is encrypted (e.g., starts with 'BEGIN ENCRYPTED PRIVATE KEY')"
                 />
               </div>

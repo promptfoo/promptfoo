@@ -25,12 +25,22 @@ async function testTarget(user: UserEvent) {
   return JSON.parse(api.mock.lastCall![1]!.body as string).providerOptions.config;
 }
 
-it.each(['formdata', 'urlencoded'])(
-  'omits disabled credentials and the old raw request on Postman %s import',
-  async (mode) => {
+it.each([
+  [
+    'formdata',
+    { request: 'GET / HTTP/1.1\r\nHost: old.test\r\nAuthorization: previous\r\n\r\n' },
+    false,
+  ],
+  ['urlencoded', { url: 'https://example.test:8443/chat' }, false],
+  ['urlencoded', { url: 'https://example.test/previous' }, true],
+] as const)(
+  'imports Postman %s without disabled fields and scopes credentials to the origin',
+  async (mode, previous, sameOrigin) => {
+    const auth = { type: 'bearer', token: 'old-token' };
+    const tls = { rejectUnauthorized: false };
     const { user, select, replace } = renderTarget('http', {
       id: 'http',
-      config: { request: 'GET / HTTP/1.1\r\nHost: old.test\r\nAuthorization: previous\r\n\r\n' },
+      config: { ...previous, auth, tls },
     });
     const request = {
       url: { host: ['example', 'test'], path: ['chat'] },
@@ -63,6 +73,8 @@ it.each(['formdata', 'urlencoded'])(
     const sent = await testTarget(user);
     expect(saved()).toEqual(sent);
     expect(sent.request).toBeUndefined();
+    expect(sent.auth).toEqual(sameOrigin ? auth : undefined);
+    expect(sent.tls).toEqual(sameOrigin ? tls : undefined);
     expect(sent.url).toBe(url);
     expect(sent.method).toBe('PUT');
     expect(sent.headers).toEqual({ 'X-Team': 'blue' });
@@ -399,7 +411,7 @@ it('keeps the configured key until upload and saves an invalid key with a warnin
   await user.click(tab('TLS/HTTPS Config'));
   await user.click(toggle('Enable TLS configuration'));
   const key = within(screen.getByText('Private Key').parentElement!);
-  expect(key.queryByRole('textbox')).toBeNull();
+  expect(key.getByRole('textbox')).toHaveValue('./client.key');
   expect(key.queryByLabelText('Choose Key File')).toBeNull();
   await user.click(key.getByRole('button', { name: 'Upload' }));
   expect(saved().tls).toEqual({ ...tls, enabled: true, keyInputType: 'upload' });

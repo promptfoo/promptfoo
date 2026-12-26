@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 
 import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
@@ -11,11 +11,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@app/components/ui/select';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
-import { Check, Eye, EyeOff, File, Key, Upload, X } from 'lucide-react';
+import { Check, File, Key, Upload, X } from 'lucide-react';
 import { convertStringKeyToPem, validatePrivateKey } from '../../../utils/crypto';
+import { CertificateUpload } from './CertificateUpload';
+import SensitiveTextField from './SensitiveTextField';
 
 import type { HttpProviderOptions } from '../../../types';
 
@@ -63,55 +64,6 @@ function canClearPfxAlias(
     !auth.privateKeyPath;
   return (localPfx || nextType === 'pfx') && !hasReference([target, getParentConfig?.()]);
 }
-
-// Password field with visibility toggle
-const PasswordField: React.FC<{
-  id: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  helperText?: string;
-  required?: boolean;
-}> = ({ id, label, value, onChange, placeholder, helperText, required }) => {
-  const [showValue, setShowValue] = useState(false);
-  const toggleLabel = showValue ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`;
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={id}>
-        {label}
-        {required && <span className="text-destructive"> *</span>}
-      </Label>
-      <div className="relative">
-        <Input
-          id={id}
-          type={showValue ? 'text' : 'password'}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className="pr-10"
-          autoComplete="off"
-        />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-              onClick={() => setShowValue((visible) => !visible)}
-              aria-label={toggleLabel}
-            >
-              {showValue ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{toggleLabel}</TooltipContent>
-        </Tooltip>
-      </div>
-      {helperText && <p className="text-sm text-muted-foreground">{helperText}</p>}
-    </div>
-  );
-};
 
 function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationTabProps) {
   const auth = selectedTarget.config?.auth;
@@ -191,7 +143,7 @@ function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationT
             )}
           </div>
 
-          <PasswordField
+          <SensitiveTextField
             id="client-secret"
             label="Client Secret"
             value={auth.clientSecret || ''}
@@ -214,7 +166,7 @@ function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationT
                 />
               </div>
 
-              <PasswordField
+              <SensitiveTextField
                 id="oauth-password"
                 label="Password"
                 value={auth.password || ''}
@@ -261,7 +213,7 @@ function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationT
             />
           </div>
 
-          <PasswordField
+          <SensitiveTextField
             id="basic-password"
             label="Password"
             value={auth.password || ''}
@@ -276,7 +228,7 @@ function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationT
         <div className="mt-6 space-y-4">
           <p className="font-medium">Bearer Token Authentication Configuration</p>
 
-          <PasswordField
+          <SensitiveTextField
             id="bearer-token"
             label="Token"
             value={auth.token || ''}
@@ -326,7 +278,7 @@ function CredentialFields({ selectedTarget, updateCustomTarget }: AuthorizationT
             </p>
           </div>
 
-          <PasswordField
+          <SensitiveTextField
             id="api-key-value"
             label="API Key Value"
             value={auth.value || ''}
@@ -396,11 +348,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
     });
   }
 
-  async function loadPemKey(fileRead?: ProgressEvent<FileReader>) {
+  async function loadPemKey(content?: string) {
     try {
-      const privateKey = fileRead
-        ? (fileRead.target?.result as string)
-        : await convertStringKeyToPem(selectedTarget.config?.signatureAuth?.privateKey || '');
+      const privateKey =
+        content ??
+        (await convertStringKeyToPem(selectedTarget.config?.signatureAuth?.privateKey || ''));
       updateInlinePem(privateKey);
       await validatePrivateKey(privateKey);
       showToast('Private key validated successfully', 'success');
@@ -591,23 +543,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
             selectedTarget.config?.signatureAuth?.keyInputType === 'upload' && (
               <div className="rounded-lg border border-border p-6 text-center">
-                <input
-                  type="file"
-                  accept=".pem,.key"
-                  style={{ display: 'none' }}
-                  id="private-key-upload"
-                  onClick={(e) => {
-                    (e.target as HTMLInputElement).value = '';
-                  }}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      const reader = new FileReader();
-                      reader.onload = loadPemKey;
-                      reader.readAsText(file);
-                    }
-                  }}
-                />
+                <CertificateUpload id="private-key-upload" accept=".pem,.key" onLoad={loadPemKey} />
                 {selectedTarget.config?.signatureAuth?.privateKey ? (
                   <>
                     <p className="mb-2 text-green-600 dark:text-green-400">
@@ -720,7 +656,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 </p>
               </div>
 
-              <PasswordField
+              <SensitiveTextField
                 id="keystore-password"
                 label="Keystore Password"
                 value={selectedTarget.config?.signatureAuth?.keystorePassword || ''}
@@ -824,7 +760,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     </p>
                   </div>
 
-                  <PasswordField
+                  <SensitiveTextField
                     id="pfx-password"
                     label="PFX Password"
                     value={selectedTarget.config?.signatureAuth?.pfxPassword || ''}

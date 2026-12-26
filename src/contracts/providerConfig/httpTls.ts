@@ -30,6 +30,8 @@ export const HttpTlsFieldsSchema = z.strictObject({
 
 export const HttpTlsInputSchema = z
   .union([
+    HttpTlsFieldsSchema.extend({ jksContent: PresentPath }),
+    HttpTlsFieldsSchema.extend({ jksPath: PresentPath }),
     HttpTlsFieldsSchema.extend({ pfx: PresentPath }),
     HttpTlsFieldsSchema.extend({ pfxPath: PresentPath }),
     HttpTlsFieldsSchema.extend({ cert: PresentCertificate, key: PresentCertificate }),
@@ -44,5 +46,5 @@ export const HttpTlsInputSchema = z
     }),
   ])
   .describe(
-    'Client TLS authentication requires both certificate and key, unless a PFX bundle is supplied',
+    'Client TLS authentication requires both certificate and key, unless a PFX or JKS bundle is supplied',
   );
