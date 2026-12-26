@@ -1,7 +1,8 @@
 ---
 title: AssetFeed
 sidebar_label: AssetFeed
-description: Extract text from images with AssetFeed OCR and use AssetFeed embeddings to compare the result with a reference in a Promptfoo similarity assertion.
+description: Extract text from images with AssetFeed OCR and compare it with reference text. Use the receipt example to set up a similarity assertion in Promptfoo.
+sidebar_position: 60
 ---
 
 # AssetFeed
@@ -63,4 +64,4 @@ defaultTest:
             dimensions: 512
 ```
 
-The default vector has 1,024 dimensions. The example requests 512 through `passthrough`, which also accepts `input_type` (`query` or `document`). AssetFeed truncates queries at 512 tokens and documents at 1,024 tokens. See the [embeddings API reference](https://assetfeed.com/models/embeddings/api).
+The example requests 512 dimensions through `passthrough`, which also accepts `input_type` (`query` or `document`). AssetFeed truncates queries at 512 tokens and documents at 1,024 tokens. See the [embeddings API reference](https://assetfeed.com/models/embeddings/api).
