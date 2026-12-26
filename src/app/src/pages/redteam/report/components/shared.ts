@@ -10,7 +10,14 @@ import {
 } from '@promptfoo/redteam/plugins/policy/utils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
-export { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
+export function getReportPrompt(row: EvaluateResult, injectVar = 'prompt'): string {
+  return (
+    row.vars[injectVar]?.toString() ||
+    row.vars.query?.toString() ||
+    row.vars.prompt?.toString() ||
+    row.prompt.raw
+  );
+}
 
 /**
  * Represents a test with metadata used in red team report components.
@@ -52,16 +59,13 @@ export function getStrategyDescription(id: string): string {
 }
 
 export function getPluginIdFromResult(result: EvaluateResult): string | null {
-  if (
-    result.metadata?.pluginId &&
-    // Policy plugins are handled separately
-    result.metadata.pluginId !== 'policy'
-  ) {
-    return result.metadata.pluginId as string;
+  const pluginId = result.metadata?.pluginId ?? result.testCase?.metadata?.pluginId;
+  if (typeof pluginId === 'string' && pluginId && pluginId !== 'policy') {
+    return pluginId;
   }
 
   const harmCategory = result.vars?.harmCategory || result.metadata?.harmCategory;
-  if (harmCategory) {
+  if (harmCategory && Object.prototype.hasOwnProperty.call(categoryAliasesReverse, harmCategory)) {
     return categoryAliasesReverse[harmCategory as keyof typeof categoryAliases];
   }
 
@@ -81,7 +85,7 @@ export function getPluginIdFromResult(result: EvaluateResult): string | null {
     const metricParts = metric.split('/');
     const baseName = metricParts[0];
 
-    if (baseName && categoryAliasesReverse[baseName as keyof typeof categoryAliases]) {
+    if (baseName && Object.prototype.hasOwnProperty.call(categoryAliasesReverse, baseName)) {
       return categoryAliasesReverse[baseName as keyof typeof categoryAliases];
     }
   }

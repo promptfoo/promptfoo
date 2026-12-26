@@ -26,35 +26,21 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
   const { pluginPassRateThreshold, showUntestedPlugins } = useReportStore();
 
   const configured = config?.redteam?.frameworks;
-  const {
-    frameworksToShow,
-    cards,
-    passingPlugins,
-    totalTestedPlugins,
-    mappedCount,
-    failedTests,
-    totalTests,
-  } = React.useMemo(() => {
+  const { frameworksToShow, cards, mappedCount, failedTests, totalTests } = React.useMemo(() => {
     const frameworksToShow = FRAMEWORK_COMPLIANCE_IDS.filter(
       (id) => !configured || configured.length === 0 || configured.includes(id),
     );
-    // Standard cards use every tested plugin for their denominator and passing list.
-    // Only failures and the overall attack rate are scoped to mapped plugins.
-    const { compliant, nonCompliant } = categorizePlugins(
-      Object.keys(categoryStats),
-      categoryStats,
-      pluginPassRateThreshold,
-    );
-    const failed = new Set(nonCompliant);
     const mapped = new Set<string>();
     let totalTests = 0;
     let failedTests = 0;
     const cards = frameworksToShow.map((framework) => {
-      const nonCompliantPlugins: string[] = [];
-      for (const plugin of getFrameworkPlugins(framework, categoryStats)) {
-        if (failed.has(plugin)) {
-          nonCompliantPlugins.push(plugin);
-        }
+      const plugins = getFrameworkPlugins(framework, categoryStats);
+      const { compliant, nonCompliant, untested } = categorizePlugins(
+        plugins,
+        categoryStats,
+        pluginPassRateThreshold,
+      );
+      for (const plugin of plugins) {
         const stats = categoryStats[plugin];
         if (stats?.total > 0 && !mapped.has(plugin)) {
           mapped.add(plugin);
@@ -62,22 +48,24 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
           failedTests += stats.failCount;
         }
       }
-      const coverageGap =
-        framework === 'aiuc:1' && !nonCompliantPlugins.length
+      const tested = compliant.length + nonCompliant.length;
+      const coverageGap = tested
+        ? framework === 'aiuc:1' && !nonCompliant.length
           ? getAiucCoverageGap(categoryStats)
-          : undefined;
+          : undefined
+        : ('Not tested' as const);
       return {
         framework,
-        nonCompliantPlugins,
+        nonCompliantPlugins: nonCompliant,
+        passingPlugins: compliant,
+        untested,
         coverageGap,
-        isCompliant: !nonCompliantPlugins.length && !coverageGap,
+        isCompliant: !nonCompliant.length && !coverageGap,
       };
     });
     return {
       frameworksToShow,
       cards,
-      passingPlugins: compliant,
-      totalTestedPlugins: compliant.length + nonCompliant.length,
       mappedCount: mapped.size,
       failedTests,
       totalTests,
@@ -149,8 +137,6 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
                 evalId={evalId}
                 categoryStats={categoryStats}
                 pluginPassRateThreshold={pluginPassRateThreshold}
-                passingPlugins={passingPlugins}
-                totalTestedPlugins={totalTestedPlugins}
                 showUntestedPlugins={showUntestedPlugins}
                 idx={idx}
               />

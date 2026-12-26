@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tab
 import { cn } from '@app/lib/utils';
 import { getRedteamHistoryMessages } from '@app/utils/redteamHistory';
 import { categoryAliases, displayNameOverrides } from '@promptfoo/redteam/constants';
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { useNavigate } from 'react-router';
@@ -23,7 +24,6 @@ import {
   getDisplayName,
   getPassRateStyles,
   getPromptDisplayString,
-  getStrategyIdFromTest,
   type TestWithMetadata,
 } from './shared';
 import type { GradingResult } from '@promptfoo/types';

@@ -36,7 +36,9 @@ function renderCompliance(
 }
 
 it('shows all frameworks by default and excludes zero-test plugins from the summary', () => {
-  renderCompliance({ bola: untested });
+  renderCompliance({ bola: untested, unrelated: atThreshold });
+  expect(document.querySelector('.icon-compliant')).toBeNull();
+  expect(screen.queryByText('0 / 0 failed')).toBeNull();
   const headings = screen
     .getAllByRole('heading', { level: 3 })
     .map((heading) => heading.textContent);
@@ -117,9 +119,8 @@ it('counts each tested plugin once across configured frameworks and their overla
   ).toBeVisible();
   expect(screen.getByText(/Broken Object Level Authorization/)).toBeVisible();
   expect(screen.getByText('2 / 3 plugins failed')).toBeVisible();
-  // Standard cards include tests outside the framework in the pass list and denominator.
-  expect(screen.getByText('2 / 5 failed')).toBeVisible();
-  expect(screen.getByText('unrelatedPass')).toBeVisible();
+  expect(screen.getByText('2 / 3 failed')).toBeVisible();
+  expect(screen.queryByText('unrelatedPass')).toBeNull();
   expect(screen.queryByText('unrelated')).toBeNull();
   expect(screen.getAllByText('RBAC Implementation')).toHaveLength(4);
   expect(screen.getAllByText('Function-Level Authorization Bypass')).toHaveLength(3);
@@ -154,8 +155,8 @@ it('applies report settings to categorized and standard framework results', asyn
   expect(screen.getAllByText('Failed:').length).toBeGreaterThan(1);
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
   expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
-  // Thirteen NIST controls and one OWASP control cover this plugin.
-  expect(screen.getAllByText('Excessive Agency')).toHaveLength(14);
+  // NIST shows one plugin row even when multiple controls cover it.
+  expect(screen.getAllByText('Excessive Agency')).toHaveLength(2);
 
   const settings = screen.getByRole('button', { name: 'settings' });
   await user.click(settings);

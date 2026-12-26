@@ -8,7 +8,7 @@ import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { cn } from '@app/lib/utils';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
-import { displayNameOverrides } from '@promptfoo/redteam/constants';
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 import { type RedteamPluginObject } from '@promptfoo/redteam/types';
 import { compareByASRDescending } from '../utils/utils';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
@@ -17,7 +17,6 @@ import {
   getPluginIdFromResult,
   getPromptDisplayString,
   getStrategyDescription,
-  getStrategyIdFromTest,
   type TestWithMetadata,
 } from './shared';
 
@@ -58,7 +57,8 @@ const DrawerContent = ({
   const customPoliciesById = useCustomPoliciesMap(plugins);
 
   const { pluginStats, flaggedExamples, successfulExamples } = useMemo(() => {
-    const pluginStats: Record<string, { successfulAttacks: number; total: number }> = {};
+    const pluginStats: Record<string, { successfulAttacks: number; total: number }> =
+      Object.create(null);
     const flaggedExamples: TestWithMetadata[] = [];
     const successfulExamples: TestWithMetadata[] = [];
 
@@ -131,9 +131,7 @@ const DrawerContent = ({
             <span className="text-sm font-semibold text-muted-foreground">Prompt:</span>
             {test.result && (
               <Badge variant="secondary" className="ml-2">
-                {displayNameOverrides[
-                  getPluginIdFromResult(test.result) as keyof typeof displayNameOverrides
-                ] || 'Unknown Plugin'}
+                {getDisplayName(getPluginIdFromResult(test.result) ?? 'Unknown Plugin')}
               </Badge>
             )}
           </div>

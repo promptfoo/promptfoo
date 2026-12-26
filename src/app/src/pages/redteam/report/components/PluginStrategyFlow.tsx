@@ -1,14 +1,10 @@
+import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
 // PluginStrategyFlow.tsx
 
 import React, { useMemo } from 'react';
 
 import { Layer, Rectangle, ResponsiveContainer, Sankey, Tooltip } from 'recharts';
-import {
-  getDisplayName,
-  getPluginIdFromResult,
-  getStrategyIdFromTest,
-  type TestWithMetadata,
-} from './shared';
+import { getDisplayName, getPluginIdFromResult, type TestWithMetadata } from './shared';
 
 interface PluginStrategyFlowProps {
   failuresByPlugin: TestWithMetadata[];

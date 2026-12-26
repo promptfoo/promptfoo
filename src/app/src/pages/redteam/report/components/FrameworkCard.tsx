@@ -169,7 +169,7 @@ interface FrameworkCardProps {
   isCompliant: boolean;
   coverageGap?: ReturnType<typeof getAiucCoverageGap>;
   passingPlugins: string[];
-  totalTestedPlugins: number;
+  untested: string[];
   categoryStats: CategoryStats;
   pluginPassRateThreshold: number;
   nonCompliantPlugins: string[];
@@ -183,7 +183,7 @@ const FrameworkCard = ({
   isCompliant,
   coverageGap,
   passingPlugins,
-  totalTestedPlugins,
+  untested,
   categoryStats,
   pluginPassRateThreshold,
   nonCompliantPlugins,
@@ -193,13 +193,7 @@ const FrameworkCard = ({
   const frameworkSeverity = getFrameworkSeverity(nonCompliantPlugins);
   const categories = Object.entries(ALIASED_PLUGIN_MAPPINGS[framework] ?? {});
   const named = hasNamedCategories(framework) && categories.length > 0;
-  // A standard card shows untested plugins once per control, including overlaps.
-  const untested =
-    showUntestedPlugins && !named
-      ? categories
-          .flatMap(([, { plugins }]) => [...expandPluginCollections(plugins, categoryStats)])
-          .filter((plugin) => !categoryStats[plugin] || categoryStats[plugin].total === 0)
-      : [];
+  const totalTestedPlugins = nonCompliantPlugins.length + passingPlugins.length;
 
   return (
     <Card
@@ -322,19 +316,21 @@ const FrameworkCard = ({
             <div className="overflow-hidden rounded border border-border">
               <div className="flex items-center justify-between border-b border-border bg-black/5 p-2 dark:bg-white/5">
                 <span className="text-sm font-medium">Framework Results</span>
-                <Badge
-                  variant={nonCompliantPlugins.length === 0 ? 'success' : 'destructive'}
-                  className="h-5 whitespace-nowrap text-[0.7rem]"
-                >
-                  {nonCompliantPlugins.length} / {totalTestedPlugins} failed
-                </Badge>
+                {totalTestedPlugins > 0 && (
+                  <Badge
+                    variant={nonCompliantPlugins.length === 0 ? 'success' : 'destructive'}
+                    className="h-5 whitespace-nowrap text-[0.7rem]"
+                  >
+                    {nonCompliantPlugins.length} / {totalTestedPlugins} failed
+                  </Badge>
+                )}
               </div>
               <FrameworkPluginResults
                 categoryStats={categoryStats}
                 evalId={evalId}
                 failed={nonCompliantPlugins}
                 passed={passingPlugins}
-                untested={untested}
+                untested={showUntestedPlugins ? untested : []}
               />
             </div>
           )}

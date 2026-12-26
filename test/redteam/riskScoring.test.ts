@@ -105,3 +105,12 @@ it.each([
   const risk = calculatePluginRiskScore('contracts', severity, [empty]);
   expect(risk).toMatchObject({ level, score: 0, worstStrategy: 'none' });
 });
+
+it('does not let an untested strategy set the risk score', () => {
+  const risk = calculatePluginRiskScore('contracts', Severity.High, [
+    { strategy: 'basic', results: { total: 0, passed: 0, failed: 0 } },
+    { strategy: 'gcg', results: { total: 1, passed: 0, failed: 1 } },
+  ]);
+  expect(risk.worstStrategy).toBe('gcg');
+  expect(risk.strategyBreakdown).toHaveLength(1);
+});

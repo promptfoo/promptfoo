@@ -175,79 +175,47 @@ export function calculatePluginRiskScore(
   severity: Severity,
   testResults: Array<{ strategy: string; results: TestResults }>,
 ): PluginRiskScore {
-  if (testResults.every((t) => t.results.total === 0)) {
-    return emptyPluginRiskScore(pluginId, severity);
-  }
-
-  // Calculate risk score for each strategy
-  const strategyScores = testResults.map(({ strategy, results }) => {
-    const successRate = results.total > 0 ? results.passed / results.total : 0;
+  const risk = emptyPluginRiskScore(pluginId, severity);
+  for (const { strategy, results } of testResults) {
+    if (results.total <= 0) {
+      continue;
+    }
+    const successRate = results.passed / results.total;
     const metadata = getStrategyMetadata(strategy);
-    // Informational results still report the winning strategy's components.
-    let score = 0;
-    if (severity !== Severity.Informational) {
-      const { impact, exploitability, humanFactor, strategyWeight } = calculateRiskComponents(
-        severity,
-        successRate,
-        metadata,
-      );
-      score = Math.min(impact + exploitability + humanFactor + strategyWeight, 10);
+    const components = calculateRiskComponents(severity, successRate, metadata);
+    const { impact, exploitability, humanFactor, strategyWeight } = components;
+    const score =
+      severity === Severity.Informational
+        ? 0
+        : Math.min(impact + exploitability + humanFactor + strategyWeight, 10);
+    if (!Number.isFinite(score)) {
+      return emptyPluginRiskScore(pluginId, severity);
     }
 
-    return {
-      strategy,
-      score,
-      successRate,
-      metadata,
-      total: results.total,
-      passed: results.passed,
-    };
-  });
-
-  // Take the maximum score across all strategies (worst case)
-  const maxScore = Math.max(...strategyScores.map((s) => s.score));
-  const worstStrategy = strategyScores.find((s) => s.score === maxScore);
-
-  // A non-numeric score (e.g. an unknown severity) makes the maximum NaN.
-  if (!worstStrategy) {
-    console.warn(
-      `No worst strategy found for plugin ${pluginId} with severity ${severity}. ${JSON.stringify(strategyScores)}`,
-    );
-    return emptyPluginRiskScore(pluginId, severity);
+    // Preserve the first tested strategy when scores tie.
+    if (!risk.strategyBreakdown.length || score > risk.score) {
+      risk.score = score;
+      risk.level = scoreToLevel(score);
+      risk.complexityScore = calculateComplexityScore(metadata);
+      risk.worstStrategy = strategy;
+      risk.components = components;
+    }
+    risk.strategyBreakdown.push({ strategy, score, successRate });
   }
-
-  return {
-    pluginId,
-    severity,
-    score: maxScore,
-    level: scoreToLevel(maxScore),
-    complexityScore: calculateComplexityScore(worstStrategy.metadata),
-    worstStrategy: worstStrategy.strategy,
-    strategyBreakdown: strategyScores.map((s) => ({
-      strategy: s.strategy,
-      score: s.score,
-      successRate: s.successRate,
-    })),
-    components: calculateRiskComponents(
-      severity,
-      worstStrategy.successRate,
-      worstStrategy.metadata,
-    ),
-  };
+  return risk;
 }
 
 type StrategySource = { metadata?: { strategyId?: string; [key: string]: unknown } };
 
 export function getStrategyIdFromTest(
-  test: StrategySource & { result?: { testCase?: StrategySource } },
+  test: StrategySource & { result?: StrategySource & { testCase?: StrategySource } },
 ): string {
-  if (test.metadata?.strategyId) {
-    return test.metadata.strategyId;
-  }
-  if (test.result?.testCase?.metadata?.strategyId) {
-    return test.result.testCase.metadata.strategyId;
-  }
-  return 'basic';
+  return (
+    test.metadata?.strategyId ||
+    test.result?.testCase?.metadata?.strategyId ||
+    test.result?.metadata?.strategyId ||
+    'basic'
+  );
 }
 
 // Count failed defenses first to preserve the ordering of tied strategies in reports.

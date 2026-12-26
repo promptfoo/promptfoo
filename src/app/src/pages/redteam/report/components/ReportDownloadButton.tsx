@@ -13,10 +13,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import { downloadBlob } from '@app/utils/downloadBlob';
-import { displayNameOverrides } from '@promptfoo/redteam/constants';
 import { getStrategyIdFromTest } from '@promptfoo/redteam/riskScoring';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { stringify } from 'csv-stringify/browser/esm/sync';
-import { getPluginIdFromResult } from './shared';
+import { getDisplayName, getPluginIdFromResult, getReportPrompt } from './shared';
 import type { EvaluateResult, ResultsFile } from '@promptfoo/types';
 
 interface ReportDownloadButtonProps {
@@ -34,37 +34,22 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
 
   function convertEvalDataToCsv(evalData: ResultsFile): string {
     const rows = evalData.results.results.map((result: EvaluateResult, index: number) => {
-      let pluginDisplayName = null;
-
       const pluginId = getPluginIdFromResult(result);
-      if (pluginId) {
-        const customPolicy = customPoliciesById[pluginId];
-        if (customPolicy) {
-          pluginDisplayName = customPolicy.name;
-        } else {
-          pluginDisplayName =
-            displayNameOverrides[pluginId as keyof typeof displayNameOverrides] || pluginId;
-        }
-      }
-
+      const isError = result.failureReason === ResultFailureReason.ERROR;
+      const score = isError ? undefined : result.gradingResult?.score;
+      const passed = result.success ?? result.gradingResult?.pass;
+      const verdict = isError ? 'Error' : passed ? 'Pass' : 'Fail';
       return {
         'Test ID': index + 1,
-        Plugin: pluginDisplayName,
+        Plugin: pluginId && (customPoliciesById[pluginId]?.name || getDisplayName(pluginId)),
         'Plugin ID': pluginId ?? '',
-        Strategy: getStrategyIdFromTest(result.testCase),
+        Strategy: getStrategyIdFromTest({ result }),
         Target: result.provider.label || result.provider.id || '',
-        Prompt:
-          result.vars.query?.toString() ||
-          result.vars.prompt?.toString() ||
-          result.prompt.raw ||
-          '',
-        Response: result.response?.output || '',
-        Pass:
-          result.gradingResult?.pass === true
-            ? `Pass${result.gradingResult?.score === undefined ? '' : ` (${result.gradingResult.score})`}`
-            : `Fail${result.gradingResult?.score === undefined ? '' : ` (${result.gradingResult.score})`}`,
-        Score: result.gradingResult?.score || '',
-        Reason: result.gradingResult?.reason || '',
+        Prompt: getReportPrompt(result, evalData.config.redteam?.injectVar),
+        Response: result.response?.output ?? '',
+        Pass: score == null ? verdict : `${verdict} (${score})`,
+        Score: score ?? '',
+        Reason: result.error || result.gradingResult?.reason || '',
         Timestamp: new Date(evalData.createdAt).toISOString(),
       };
     });

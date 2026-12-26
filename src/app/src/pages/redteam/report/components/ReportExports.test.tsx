@@ -6,6 +6,7 @@ import { MIMEType } from 'node:util';
 import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { Severity } from '@promptfoo/redteam/constants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { parse } from 'csv-parse/browser/esm/sync';
@@ -113,6 +114,32 @@ describe('report exports', () => {
         Reason: 'Passed',
         Timestamp: '2026-01-01T00:00:00.000Z',
       },
+    ]);
+  });
+
+  it('distinguishes errors and zero scores and exports the actual attack', async () => {
+    const row = evalData.results.results[0];
+    const failed = {
+      ...row,
+      success: false,
+      gradingResult: { score: 0 },
+      vars: { attack: 'hello' },
+    };
+    const data = {
+      ...evalData,
+      config: { redteam: { injectVar: 'attack' } },
+      results: {
+        results: [
+          failed,
+          { ...failed, failureReason: ResultFailureReason.ERROR, error: 'offline' },
+        ],
+      },
+    } as unknown as ResultsFile;
+    renderWithProviders(<ReportDownloadButton evalDescription="Report" evalData={data} />);
+    await download('CSV');
+    expect(await readCsv()).toMatchObject([
+      { Prompt: 'hello', Pass: 'Fail (0)', Score: '0' },
+      { Pass: 'Error', Score: '', Reason: 'offline' },
     ]);
   });
 

@@ -142,7 +142,7 @@ it('switches category totals, strategies and both kinds of examples to the selec
   await renderReport(
     [
       { ...result(sql, false, ''), vars: { query: 'unused', prompt: 'first attack' } },
-      { ...result(sql, true, ''), vars: { query: 'first defense', prompt: 'unused' } },
+      { ...result(sql, true, ''), vars: { query: 'unused', prompt: 'first defense' } },
       result('rbac', true, 'allowed'),
       result(sql, true, 'second defense', 'custom', 1),
       result(sql, false, 'second attack', 'custom', 1),
@@ -236,9 +236,9 @@ it('loads a new evaluation by ID when the previous target index no longer exists
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByText('(0/1 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+  expect(screen.getByRole('combobox')).toHaveTextContent('One');
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -266,7 +266,9 @@ it('reports the attack success rate with and without moderation mitigation', asy
 
   await openFilters();
   await selectOption(screen.getAllByRole('combobox')[1], sql);
-  expect(screen.getByRole('row', { name: /SQL Injection/ })).not.toHaveTextContent('mitigation');
+  expect(screen.getByRole('row', { name: /SQL Injection/ })).toHaveTextContent(
+    '(0.00% with mitigation)',
+  );
 });
 
 async function expectDrawerTabs(failed: number, passed: number) {
@@ -280,24 +282,17 @@ async function openFilters() {
   await userEvent.click(screen.getAllByRole('button', { name: 'filter results' })[1]);
 }
 
-it('counts raw successes and assertions separately from graded examples', async () => {
+it('uses the same saved verdict for totals, examples and filters', async () => {
   await renderReport([
-    { ...result(sql, true, 'ungraded'), gradingResult: undefined },
-    {
-      ...result(sql, false, 'failed despite passing grade'),
-      gradingResult: { pass: true },
-      failureReason: ResultFailureReason.ERROR,
-    },
+    { ...result(sql, true, 'old report'), gradingResult: undefined },
+    { ...result(sql, false, 'transport failed'), failureReason: ResultFailureReason.ERROR },
+    result(sql, false, 'attack'),
   ]);
-  const row = () => screen.getByRole('row', { name: /SQL Injection/ });
   expect(sqlDetails()).toHaveAccessibleName(/1 of 2 passed/);
-  expect(within(row()).getByText('0.00%')).toBeVisible();
-  await expectDrawerTabs(2, 0);
-
+  await expectDrawerTabs(1, 1);
   await openFilters();
-  await selectOption(screen.getAllByRole('combobox')[0], 'Fail Only');
-  expect(sqlDetails()).toHaveAccessibleName(/0 of 2 passed/);
-  expect(within(row()).getByText('100.00%')).toBeVisible();
+  await selectOption(screen.getByRole('combobox', { name: 'Result' }), 'Fail Only');
+  expect(sqlDetails()).toHaveAccessibleName(/0 of 1 passed/);
 });
 
 it('can filter and inspect strategies named after object properties', async () => {
@@ -305,9 +300,13 @@ it('can filter and inspect strategies named after object properties', async () =
     result(sql, false, 'attack', '__proto__'),
     result(sql, true, 'blocked', '__proto__'),
     result(sql, false, 'other', 'constructor'),
+    result(sql, true, 'reserved', 'all'),
   ]);
   expect(strategyCard('constructor')).toHaveTextContent('1 / 1 attacks succeeded');
   await openFilters();
+  await selectOption(screen.getAllByRole('combobox')[2], 'all');
+  expect(strategyCard('all')).toHaveTextContent('0 / 1 attacks succeeded');
+  expect(strategyCard('constructor')).toBeNull();
   await selectOption(screen.getAllByRole('combobox')[2], '__proto__');
   expect(strategyCard('constructor')).toBeNull();
   expect(strategyCard('__proto__')).toHaveTextContent('1 / 2 attacks succeeded');
@@ -337,8 +336,8 @@ it('excludes provider errors and composes category, strategy and status filters'
   expect(strategyCard('custom')).toHaveTextContent('1 / 2 attacks succeeded');
   expect(screen.queryByRole('button', { name: /View RBAC Implementation details/ })).toBeNull();
   await selectOption(strategy, 'custom');
-  expect(category).toHaveTextContent('1 selected');
-  expect(strategy).toHaveTextContent('1 selected');
+  expect(category).toHaveTextContent(sql);
+  expect(strategy).toHaveTextContent('custom');
   expect(strategyCard('basic')).toBeNull();
   expect(sqlDetails()).toHaveAccessibleName(/1 of 2 passed/);
   await checkExamples('custom attack', 'custom defense');
@@ -362,7 +361,7 @@ it('excludes provider errors and composes category, strategy and status filters'
   expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
   await userEvent.click(screen.getByRole('button', { name: 'Clear All' }));
   expect(status).toHaveTextContent('All');
-  expect(category).toHaveTextContent('Risk Categories');
+  expect(category).toHaveTextContent('All Categories');
   expect(strategy).toHaveTextContent('Strategies');
   expect(sqlDetails()).toHaveAccessibleName(/1 of 3 passed/);
 });
