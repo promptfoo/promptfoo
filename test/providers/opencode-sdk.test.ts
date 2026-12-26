@@ -159,11 +159,87 @@ it('sends a prompt to its new session, accounts for tokens, and deletes the sess
     },
   });
   expect(http.create.mock.calls[0][0].body.permission).toEqual([denyAll]);
-  expect(http.history).not.toHaveBeenCalled();
+  expect(http.history).toHaveBeenCalledOnce();
+  expect(http.wait).toHaveBeenCalledOnce();
   const prompt = http.prompt.mock.calls[0][0];
-  expect(prompt.url.pathname).toBe('/session/session-1/message');
-  expect(prompt.body).toEqual({ parts: [textPart('hello')] });
-  expect(http.remove.mock.calls[0][0].url.pathname).toBe('/session/session-1');
+  expect(prompt.url.pathname).toBe('/api/session/session-1/prompt');
+  expect(prompt.body).toEqual({ prompt: { text: 'hello' } });
+  expect(http.wait.mock.calls[0][0].url.pathname).toBe('/api/session/session-1/wait');
+  expect(http.history.mock.calls[0][0].url.pathname).toBe('/api/session/session-1/message');
+  expect(http.remove.mock.calls[0][0].url.pathname).toBe('/api/session/session-1');
+  expect(http.requests.map(({ url }) => url.pathname)).toEqual([
+    '/api/session',
+    '/api/session/session-1/prompt',
+    '/api/session/session-1/wait',
+    '/api/session/session-1/message',
+    '/api/session/session-1',
+  ]);
+});
+
+it('polls /api/model until the selected model appears in a cold Location', async () => {
+  vi.useFakeTimers();
+  try {
+    const workingDir = tempDirectory();
+    http.modelList
+      .mockReturnValueOnce([])
+      .mockReturnValueOnce([{ id: 'other-model', providerID: 'openai' }])
+      .mockReturnValue([{ id: 'reviewer', providerID: 'openai' }]);
+
+    const resultPromise = provider({
+      working_dir: workingDir,
+      provider_id: 'openai',
+      model: 'reviewer',
+    }).callApi('hello');
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await resultPromise;
+
+    expect(result).toMatchObject({ output: 'ok', sessionId: 'session-1' });
+    expect(http.modelList.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(http.requests[0].url.pathname).toBe('/api/model');
+    expect(http.requests[0].url.searchParams.get('location[directory]')).toBe(workingDir);
+    expect(http.create).toHaveBeenCalledOnce();
+    expect(http.create.mock.calls[0][0].body).toMatchObject({
+      model: { id: 'reviewer', providerID: 'openai' },
+      location: { directory: workingDir },
+    });
+    expect(http.requests.some(({ url }) => !url.pathname.startsWith('/api/'))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('builds output, usage, and cost from v2 projected messages after waiting', async () => {
+  http.history.mockReturnValue([
+    {
+      id: 'answer',
+      type: 'assistant',
+      time: { created: 2 },
+      cost: 0.002,
+      tokens: { input: 4, output: 6, reasoning: 1, cache: { read: 2, write: 0 } },
+      content: [
+        { type: 'reasoning', text: 'private' },
+        { type: 'text', text: 'first' },
+        { type: 'text', text: 'last' },
+      ],
+    },
+    { id: 'user', type: 'user', text: 'hello', time: { created: 1 } },
+  ]);
+  const result = await provider().callApi('hello');
+  expect(result).toMatchObject({
+    output: 'first\nlast',
+    cost: 0.002,
+    tokenUsage: {
+      prompt: 4,
+      completion: 6,
+      total: 10,
+      cached: 2,
+      completionDetails: { reasoning: 1, cacheReadInputTokens: 2, cacheCreationInputTokens: 0 },
+    },
+  });
+  const paths = http.requests.map(({ url }) => url.pathname);
+  expect(paths.indexOf('/api/session/session-1/wait')).toBeLessThan(
+    paths.indexOf('/api/session/session-1/message'),
+  );
 });
 
 it('totals basic usage and leaves unreported cost absent', async () => {
@@ -184,11 +260,10 @@ it('applies the prompt model override and gives structured output precedence ove
     variant: 'fast',
     format,
   }).callApi('solve', context({ model: 'new' }));
-  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
-    model: { providerID: 'openai', modelID: 'new' },
-    variant: 'fast',
-    format,
+  expect(http.create.mock.calls[0][0].body).toMatchObject({
+    model: { providerID: 'openai', id: 'new', variant: 'fast' },
   });
+  expect(http.prompt.mock.calls[0][0].body).toMatchObject({ format });
   expect(result.output).toBe('{"answer":42}');
 });
 
@@ -200,7 +275,7 @@ it.each([
   async (text, expected) => {
     http.prompt.mockReturnValue({ parts: [textPart(text)] });
     expect((await provider({ format, model: 'reviewer' }).callApi('solve')).output).toBe(expected);
-    expect(http.prompt.mock.calls[0][0].body.model).toMatchObject({ modelID: 'reviewer' });
+    expect(http.create.mock.calls[0][0].body.model).toMatchObject({ id: 'reviewer' });
   },
 );
 
@@ -259,9 +334,8 @@ it('sends the selected provider key, MCP credentials and agent settings through 
     mcp,
     agent: { custom: { ...agent, maxSteps: 10 } },
   });
-  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+  expect(http.create.mock.calls[0][0].body).toMatchObject({
     agent: 'custom',
-    system: 'check changes',
   });
 });
 
@@ -299,6 +373,22 @@ it.each([
   },
 );
 
+it('forwards model and agent settings when resuming a v2 session', async () => {
+  const result = await provider({
+    baseUrl,
+    session_id: 'resume',
+    provider_id: 'openai',
+    model: 'reviewer',
+    agent: 'build',
+  }).callApi('hello');
+  expect(result.output).toBe('ok');
+  expect(http.prompt.mock.calls[0][0].body).toMatchObject({
+    prompt: { text: 'hello' },
+    model: { providerID: 'openai', modelID: 'reviewer' },
+    agent: 'build',
+  });
+});
+
 it('does not fall back to a package root when public client exports are missing', async () => {
   unavailable.add(sdkV2);
   unavailable.add(sdkV1);
@@ -323,11 +413,19 @@ it('resumes remotely with deny-by-default tools and keeps local credentials priv
   ).callApi('hello');
   expect(result).toMatchObject({ output: 'ok', sessionId: 'external' });
   expect(http.servers).toHaveLength(0);
-  expect(http.requests).toHaveLength(1);
-  const { url, body, headers } = http.requests[0];
-  expect(url.href).toBe(baseUrl + '/session/external/message');
+  expect(http.requests.map(({ url }) => url.pathname)).toEqual([
+    '/api/session/external/prompt',
+    '/api/session/external/wait',
+    '/api/session/external/message',
+  ]);
+  const { body } = http.requests[0];
+  expect(body.prompt).toEqual({ text: 'hello' });
   expect(body.tools).toEqual({ '*': false });
-  expect(headers.has('authorization')).toBe(false);
+  for (const { url, headers } of http.requests) {
+    expect(url.origin).toBe(new URL(baseUrl).origin);
+    expect(url.search).toBe('');
+    expect(headers.has('authorization')).toBe(false);
+  }
 });
 
 describe('v1 fallback', () => {
@@ -451,7 +549,7 @@ describe('tool policy', () => {
       },
     }).callApi('hello');
     expect(http.create.mock.calls[0][0].body.permission).toEqual([denyAll]);
-    expect(http.prompt.mock.calls[0][0].body.agent).toBe('build');
+    expect(http.create.mock.calls[0][0].body.agent).toBe('build');
   });
 
   it('resumes the existing session with each current policy in precedence order', async () => {
@@ -461,7 +559,7 @@ describe('tool policy', () => {
     async function check(config: OpenCodeSDKConfig, expected: Record<string, boolean>) {
       expect((await instance.callApi('resume', context(config))).output).toBe('ok');
       const { body, url } = http.prompt.mock.lastCall![0];
-      expect(url.pathname).toBe('/session/resume/message');
+      expect(url.pathname).toBe('/api/session/resume/prompt');
       expect(Object.entries(body.tools as object)).toEqual(Object.entries(expected));
     }
     await check({ permission: {} }, { '*': false });
@@ -529,21 +627,59 @@ describe('tool policy', () => {
 });
 
 describe('skill attribution', () => {
-  const user = { info: { id: 'user', role: 'user' } };
-  const middle = {
-    info: { id: 'middle', role: 'assistant', parentID: 'user' },
-    parts: [skill('code-standards', 'completed', 'skills/code-standards')],
-  };
-  const answer = {
-    info: { id: 'answer', role: 'assistant', parentID: 'user' },
-    parts: [skill('failed', 'error'), textPart('done')],
-  };
-  const other = { info: { id: 'later' }, parts: [skill('unrelated')] };
-
-  it('attributes intermediate skills only to the current prompt in its configured workspace', async () => {
-    const prior = { info: { id: 'prior' }, parts: [skill('prior')] };
-    http.history.mockReturnValue([prior, user, middle, answer, other]);
-    http.prompt.mockReturnValue(answer);
+  it('attributes v2 skill-tool metadata only to the current prompt in its configured workspace', async () => {
+    http.history.mockReturnValue([
+      {
+        id: 'prior',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          {
+            type: 'tool',
+            name: 'skill',
+            state: {
+              status: 'completed',
+              input: { id: 'prior' },
+              metadata: { name: 'prior', directory: 'skills/prior' },
+            },
+          },
+        ],
+      },
+      { id: 'user', type: 'user', text: 'review', time: { created: 2 } },
+      {
+        id: 'middle',
+        type: 'assistant',
+        time: { created: 3 },
+        content: [
+          {
+            type: 'tool',
+            name: 'skill',
+            state: {
+              status: 'completed',
+              input: { id: 'code-standards' },
+              metadata: { name: 'code-standards', directory: 'skills/code-standards' },
+            },
+          },
+        ],
+      },
+      {
+        id: 'answer',
+        type: 'assistant',
+        time: { created: 4 },
+        content: [
+          {
+            type: 'tool',
+            name: 'skill',
+            state: {
+              status: 'error',
+              input: { id: 'failed' },
+              metadata: { name: 'failed' },
+            },
+          },
+          { type: 'text', text: 'done' },
+        ],
+      },
+    ]);
     const result = await cliState.withBasePath(path.resolve('test'), () =>
       provider({
         working_dir: 'scripts',
@@ -555,35 +691,142 @@ describe('skill attribution', () => {
     expect(result.metadata?.skillCalls).toEqual([
       {
         name: 'code-standards',
-        input: { name: 'code-standards' },
+        input: { id: 'code-standards' },
         path: path.join('skills/code-standards', 'SKILL.md'),
         source: 'tool',
       },
-      { name: 'failed', input: { name: 'failed' }, is_error: true, source: 'tool' },
+      { name: 'failed', input: { id: 'failed' }, is_error: true, source: 'tool' },
     ]);
-    expect(http.requests).toHaveLength(4);
-    for (const { url } of http.requests) {
-      expect(Object.fromEntries(url.searchParams)).toEqual({
-        directory: path.resolve('test/scripts'),
-        workspace: 'review',
-      });
-    }
+    expect(http.requests.map(({ url }) => url.pathname)).toEqual([
+      '/api/session',
+      '/api/session/session-1/prompt',
+      '/api/session/session-1/wait',
+      '/api/session/session-1/message',
+      '/api/session/session-1',
+    ]);
+    expect(http.create.mock.calls[0][0].body.location).toEqual({
+      directory: path.resolve('test/scripts'),
+      workspaceID: 'review',
+    });
   });
 
   it.each([
-    ['no parent ID', { id: 'answer' }, undefined],
-    ['no answer ID', { parentID: 'user' }, undefined],
-    ['missing parent in history', answer.info, [middle, answer]],
-    ['missing answer in history', answer.info, [user, middle, other]],
-    ['unavailable history', answer.info, Response.json({ error: 'missing' }, { status: 503 })],
-  ] as const)('uses only the final response with %s', async (_failure, info, history) => {
-    http.history.mockReturnValue(history);
-    http.prompt.mockReturnValue({ info, parts: [skill('final')] });
-    const result = await provider({ tools: { skill: true } }).callApi('hello');
-    expect(http.history).toHaveBeenCalledTimes(history === undefined ? 0 : 1);
-    expect(result.metadata?.skillCalls).toEqual([
-      { name: 'final', input: { name: 'final' }, source: 'tool' },
+    [
+      'metadata directory',
+      { id: 'review' },
+      { name: 'review', directory: 'skills/review' },
+      undefined,
+    ],
+    [
+      'structured directory',
+      { id: 'review' },
+      undefined,
+      { directory: 'skills/structured', content: 'instructions' },
+    ],
+    ['legacy dir alias', { name: 'review' }, { dir: 'skills/legacy' }, undefined],
+  ] as const)(
+    'normalizes v2 skill tool parts with %s',
+    async (_label, input, stateMetadata, structured) => {
+      http.history.mockReturnValue([
+        { id: 'user', type: 'user', text: 'review', time: { created: 1 } },
+        {
+          id: 'answer',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [
+            { type: 'text', text: 'ok' },
+            {
+              type: 'tool',
+              name: 'skill',
+              state: {
+                status: 'completed',
+                input,
+                ...(stateMetadata ? { metadata: stateMetadata } : {}),
+                ...(structured ? { structured } : {}),
+              },
+            },
+          ],
+        },
+      ]);
+      const result = await provider({ tools: { skill: true } }).callApi('review');
+      expect(result.output).toBe('ok');
+      const expectedDir =
+        (stateMetadata && 'directory' in stateMetadata ? stateMetadata.directory : undefined) ??
+        (stateMetadata && 'dir' in stateMetadata ? stateMetadata.dir : undefined) ??
+        (structured as { directory?: string } | undefined)?.directory;
+      expect(result.metadata?.skillCalls).toEqual([
+        {
+          name: 'review',
+          input,
+          ...(expectedDir ? { path: path.join(expectedDir, 'SKILL.md') } : {}),
+          source: 'tool',
+        },
+      ]);
+    },
+  );
+
+  it('uses only the final assistant message when the admitted prompt is missing from history', async () => {
+    http.history.mockReturnValue([
+      {
+        id: 'middle',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          {
+            type: 'tool',
+            name: 'skill',
+            state: { status: 'completed', input: { id: 'older' }, metadata: { name: 'older' } },
+          },
+        ],
+      },
+      {
+        id: 'answer',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          { type: 'tool', name: 'skill', state: { status: 'completed', input: { id: 'final' } } },
+          { type: 'text', text: 'done' },
+        ],
+      },
     ]);
+    const result = await provider({ tools: { skill: true } }).callApi('hello');
+    expect(http.history).toHaveBeenCalledOnce();
+    expect(result.output).toBe('done');
+    expect(result.metadata?.skillCalls).toEqual([
+      { name: 'final', input: { id: 'final' }, source: 'tool' },
+    ]);
+  });
+
+  it('does not borrow an earlier assistant answer when the admitted turn has none', async () => {
+    http.history.mockReturnValue([
+      { id: 'old-user', type: 'user', text: 'old', time: { created: 1 } },
+      {
+        id: 'old-answer',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          { type: 'text', text: 'old answer' },
+          {
+            type: 'tool',
+            name: 'skill',
+            state: { status: 'completed', input: { id: 'old' }, metadata: { name: 'old' } },
+          },
+        ],
+      },
+      { id: 'user', type: 'user', text: 'hello', time: { created: 3 } },
+    ]);
+    const result = await provider({ tools: { skill: true } }).callApi('hello');
+    expect(result.error).toMatch(/did not include an assistant response/);
+    expect(result.output).toBeUndefined();
+  });
+
+  it('surfaces history read errors because v2 responses come from message history', async () => {
+    http.history.mockReturnValue(
+      Response.json({ message: 'history unavailable' }, { status: 503 }),
+    );
+    const result = await provider({ tools: { skill: true } }).callApi('hello');
+    expect(result.error).toMatch(/history unavailable|503/);
+    expect(result.output).toBeUndefined();
   });
 });
 
@@ -681,12 +924,12 @@ describe('session lifecycle', () => {
     await setImmediate();
     gate.resolve();
     const results = await Promise.all([first, second]);
-    expect(http.history).not.toHaveBeenCalled();
+    expect(http.history).toHaveBeenCalledTimes(2);
     expect(results.map((r) => r.sessionId).sort()).toEqual(['session-1', 'session-2']);
     expect(http.servers).toHaveLength(1);
     expect(http.remove.mock.calls.map(([{ url }]) => url.pathname).sort()).toEqual([
-      '/session/session-1',
-      '/session/session-2',
+      '/api/session/session-1',
+      '/api/session/session-2',
     ]);
   });
 
@@ -701,8 +944,8 @@ describe('session lifecycle', () => {
     expect(http.remove).not.toHaveBeenCalled();
     await instance.cleanup();
     expect(http.remove.mock.calls.map(([{ url }]) => url.pathname).sort()).toEqual([
-      '/session/session-1',
-      '/session/session-2',
+      '/api/session/session-1',
+      '/api/session/session-2',
     ]);
     expect(http.servers[0].kill).toHaveBeenCalled();
   });
@@ -755,7 +998,7 @@ describe('session lifecycle', () => {
     );
     const result = await provider().callApi('hello');
     expect(result.error).toMatch(/Error calling OpenCode SDK: .*JSON/);
-    expect(http.remove.mock.calls[0][0].url.pathname).toBe('/session/session-1');
+    expect(http.remove.mock.calls[0][0].url.pathname).toBe('/api/session/session-1');
   });
 
   it('leaves no temporary directories after successful and invalid calls', async () => {
@@ -835,9 +1078,7 @@ describe('cancellation', () => {
       { abortSignal: controller.signal },
     );
     expect(result.error).toMatch(/aborted/);
-    expect(http.abort.mock.calls[0][0].url.href).toBe(
-      baseUrl + '/session/session-1/abort?workspace=review',
-    );
+    expect(http.abort.mock.calls[0][0].url.href).toBe(baseUrl + '/api/session/session-1/interrupt');
     expect(http.history).not.toHaveBeenCalled();
     expect(http.remove).toHaveBeenCalledOnce();
   });

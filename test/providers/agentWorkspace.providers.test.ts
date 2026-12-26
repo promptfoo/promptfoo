@@ -236,22 +236,30 @@ describe('OpenCode workspace', () => {
     await expect(sdk.callApi(prompt, context())).resolves.toMatchObject({ output: 'ok' });
     await expect(sdk.callApi(prompt, context())).resolves.toMatchObject({ output: 'ok' });
     expect(servers).toHaveLength(1);
-    for (const endpoint of [create, message]) {
-      const directories = endpoint.mock.calls.map(([{ url }]) => url.searchParams.get('directory'));
-      expect(directories).toEqual([workspace.dir, workspace.dir]);
+    expect(
+      create.mock.calls.map(
+        ([{ body }]) => (body.location as { directory?: string } | undefined)?.directory,
+      ),
+    ).toEqual([workspace.dir, workspace.dir]);
+    expect(message).toHaveBeenCalledTimes(2);
+    for (const [{ url }] of message.mock.calls) {
+      expect(url.searchParams.get('directory')).toBeNull();
     }
   });
 
   it('uses the external server even with local Git selectors', async () => {
     mockProcessEnv(selectors(source));
-    const { servers, prompt: message } = interceptOpenCode();
+    const { servers, create, prompt: message } = interceptOpenCode();
     const origin = 'http://localhost:1234';
     await expect(provider({ baseUrl: origin }).callApi(prompt, context())).resolves.toMatchObject({
       output: 'ok',
     });
+    const createCall = create.mock.calls[0][0];
+    expect(createCall.url.origin).toBe(origin);
+    expect(createCall.body.location).toEqual({ directory: workspace.dir });
     const { url } = message.mock.calls[0][0];
     expect(url.origin).toBe(origin);
-    expect(url.searchParams.get('directory')).toBe(workspace.dir);
+    expect(url.searchParams.get('directory')).toBeNull();
     expect(servers).toHaveLength(0);
   });
 });

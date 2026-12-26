@@ -58,6 +58,66 @@ const server = http.createServer(async (request, response) => {
         ...(mode === 'noisy' ? { outputBytes } : {}),
       }),
     );
+  } else if (request.method === 'POST' && request.url === '/api/session') {
+    response.end(JSON.stringify({ data: { id: 'fixture-session' } }));
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/prompt')
+  ) {
+    if (body.includes('fixture error')) {
+      // Exercise the SDK's existing parse-error path.
+      response.end('{');
+    } else {
+      response.end(
+        JSON.stringify({
+          data: {
+            admittedSeq: 1,
+            id: 'fixture-user',
+            sessionID: 'fixture-session',
+            prompt: { text: body },
+            delivery: 'steer',
+            timeCreated: 1,
+          },
+        }),
+      );
+    }
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/wait')
+  ) {
+    response.writeHead(204).end();
+  } else if (
+    request.method === 'POST' &&
+    request.url.includes('/api/session/') &&
+    request.url.endsWith('/interrupt')
+  ) {
+    response.writeHead(204).end();
+  } else if (
+    request.method === 'GET' &&
+    request.url.startsWith('/api/session/') &&
+    request.url.includes('/message')
+  ) {
+    response.end(
+      JSON.stringify({
+        data: [
+          { id: 'fixture-user', type: 'user', text: 'hello fixture', time: { created: 1 } },
+          {
+            id: 'fixture-answer',
+            type: 'assistant',
+            time: { created: 2 },
+            tokens: { input: 3, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+            content: [{ type: 'text', text: 'local SDK fixture response' }],
+          },
+        ],
+        cursor: {},
+      }),
+    );
+  } else if (request.method === 'DELETE' && request.url.startsWith('/api/session/')) {
+    response.writeHead(204).end();
+  } else if (request.method === 'GET' && request.url.startsWith('/api/model')) {
+    response.end(JSON.stringify({ location: { directory: process.cwd() }, data: [] }));
   } else if (
     request.method === 'POST' &&
     request.url.startsWith('/session') &&
