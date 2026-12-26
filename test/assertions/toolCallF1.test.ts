@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
 import { withCacheEnabled } from '../../src/cache';
 import { novaOutputFromMessage } from '../../src/providers/bedrock/util';
+import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
 import { mockHttp } from '../providers/mockHttp';
 
@@ -187,6 +188,38 @@ describe('tool-call-f1', () => {
       const result = await grade(output, 'get_weather');
       expect(result).toMatchObject({ pass: false, score: 0 });
       expect(result.reason).toContain('Called: [(none)]');
+    });
+  });
+
+  describe('legacy OpenAI Chat Completions', () => {
+    const http = mockHttp('OPENAI_');
+
+    it.each([null, 'Checking the weather'])(
+      'scores a function_call with content %j',
+      async (content) => {
+        const message = { role: 'assistant', content, function_call: weather.function };
+        http.mockResolvedValueOnce(
+          Response.json({ choices: [{ message, finish_reason: 'function_call' }] }),
+        );
+        const provider = new OpenAiChatCompletionProvider('gpt-4o-mini', {
+          config: { apiKey: 'test-key' },
+        });
+        const providerResponse = await withCacheEnabled(false, () => provider.callApi('Weather?'));
+        expect(providerResponse).toMatchObject({
+          finishReason: 'tool_calls',
+          output: content ? message : weather.function,
+        });
+        const result = await runAssertion({
+          assertion: { type: 'tool-call-f1', value: ['get_weather'] },
+          test: {},
+          providerResponse,
+        });
+        expect(result).toMatchObject({ pass: true, score: 1 });
+      },
+    );
+
+    it('does not infer a tool call from an ordinary JSON answer with name and arguments', async () => {
+      expect(await grade(weather.function, 'get_weather')).toMatchObject({ pass: false, score: 0 });
     });
   });
 

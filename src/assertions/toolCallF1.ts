@@ -214,7 +214,7 @@ function* extractJsonBlocks(text: string): Generator<unknown> {
  * - Google Live format: { toolCall: { functionCalls: [...] } }
  * - String output: JSON-stringified versions of the above, including mixed text/JSON
  */
-function extractToolNames(output: unknown): Set<string> {
+function extractToolNames(output: unknown, finishReason?: string): Set<string> {
   const names = new Set<string>();
 
   if (output === null || output === undefined) {
@@ -234,7 +234,7 @@ function extractToolNames(output: unknown): Set<string> {
       }
       return names;
     }
-    return extractToolNames(parsed);
+    return extractToolNames(parsed, finishReason);
   }
 
   if (typeof output !== 'object') {
@@ -262,6 +262,24 @@ function extractToolNames(output: unknown): Set<string> {
       }
     }
     return names;
+  }
+
+  // Chat Completions unwraps a legacy function_call when content is empty.
+  // Require the normalized finish reason so ordinary JSON answers with the
+  // same name and arguments fields do not count as calls.
+  if (finishReason === 'tool_calls' && obj.type === undefined) {
+    const call = obj.role === 'assistant' ? obj.function_call : obj;
+    if (
+      call &&
+      typeof call === 'object' &&
+      'name' in call &&
+      typeof call.name === 'string' &&
+      'arguments' in call &&
+      typeof call.arguments === 'string'
+    ) {
+      names.add(call.name);
+      return names;
+    }
   }
 
   // Nova serializes the toolUse payload without a type field.
@@ -373,6 +391,7 @@ function extractToolNames(output: unknown): Set<string> {
 export const handleToolCallF1 = ({
   assertion,
   output,
+  providerResponse,
   renderedValue,
   inverse,
 }: AssertionParams): GradingResult => {
@@ -402,7 +421,7 @@ export const handleToolCallF1 = ({
   const expected = new Set(expectedTools);
   let actual: Set<string>;
   try {
-    actual = extractToolNames(output);
+    actual = extractToolNames(output, providerResponse?.finishReason);
   } catch (error) {
     if (!(error instanceof ToolCallParseError)) {
       throw error;
