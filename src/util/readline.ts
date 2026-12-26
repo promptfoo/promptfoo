@@ -13,32 +13,19 @@ export function createReadlineInterface(): readline.Interface {
 
 /**
  * Prompts the user with a question and returns their answer.
- * Automatically handles cleanup of the readline interface.
+ * Automatically handles cleanup and rejects if input closes before an answer.
  */
 export async function promptUser(question: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let rl: readline.Interface | null = null;
-
-    try {
-      rl = createReadlineInterface();
-
-      // Handle errors
-      rl.on('error', (err) => {
-        rl!.close();
-        reject(err);
-      });
-
-      rl.question(question, (answer) => {
-        rl!.close();
-        resolve(answer);
-      });
-    } catch (err) {
-      if (rl) {
-        rl.close();
-      }
-      reject(err);
-    }
-  });
+  const rl = createReadlineInterface();
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      rl.on('error', reject);
+      rl.once('close', () => reject(new Error('Input closed before an answer was received')));
+      rl.question(question, resolve);
+    });
+  } finally {
+    rl.close();
+  }
 }
 
 /**

@@ -303,4 +303,4 @@ pipeline {
 
 ## Next Steps
 
-For more information on Promptfoo configuration and red team testing, refer to the [red team documentation](/docs/red-team/).
+For details on Promptfoo configuration and red team testing, refer to the [red team documentation](/docs/red-team/).

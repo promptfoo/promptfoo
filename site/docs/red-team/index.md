@@ -13,7 +13,7 @@ As of today, there are multiple inherent security challenges with LLM architectu
 
 Almost every LLM app has potential issues with generation of off-topic, inappropriate, or harmful content that breaches business policies or other guidelines. As architectures become more complex, problems can arise in the form of information leakage and access control (RAG architectures), misuse of connected APIs or databases (in agents), and more.
 
-In order to identify these types of vulnerabilities before they make it to production, we need to generate a wide range of adversarial inputs and evaluate the LLM's responses.
+To identify these types of vulnerabilities before they make it to production, we need to generate a wide range of adversarial inputs and evaluate the LLM's responses.
 
 By systematically probing the LLM application, we can produce a report that quantifies the risk of misuse and provides suggestions for mitigation.
 
