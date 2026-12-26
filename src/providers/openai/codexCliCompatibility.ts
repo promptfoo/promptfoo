@@ -58,8 +58,9 @@ process.once('SIGTERM', timeout);
 process.stdin.once('end', () => finish({ error: 'Codex CLI version check owner disconnected' }));
 process.stdin.once('error', () => finish({ error: 'Codex CLI version check owner channel failed' }));
 const outputFailed = () => finish({ error: 'Could not capture Codex CLI version output' });
-process.stdout.once('error', outputFailed);
-process.stderr.once('error', outputFailed);
+// Buffered writes can report several errors before the direct CLI exits.
+process.stdout.on('error', outputFailed);
+process.stderr.on('error', outputFailed);
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 let deadline = setTimeout(timeout, ${VERSION_PROBE_TIMEOUT_MS});

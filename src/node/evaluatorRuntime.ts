@@ -1,6 +1,6 @@
 import { getProcessEnv, isTemplateProcessEnvDisabled } from '../envars';
 import { JsonlFileWriter } from '../util/exportToFile/writeToFile';
-import { getOutputFileFormat } from '../util/outputFormats';
+import { getJsonlOutputPaths } from '../util/outputFormats';
 import { renderEnvOnlyInObject } from '../util/render';
 import { preserveTracingCredentialReferences } from '../util/sanitizer';
 import { EvalEvaluationStore } from './evaluationStore';
@@ -12,13 +12,6 @@ import type {
 } from '../evaluator/runtime';
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
-
-function getJsonlOutputPaths(outputPath: string | string[] | undefined): string[] {
-  if (Array.isArray(outputPath)) {
-    return outputPath.filter((path) => getOutputFileFormat(path) === 'jsonl');
-  }
-  return outputPath && getOutputFileFormat(outputPath) === 'jsonl' ? [outputPath] : [];
-}
 
 export const nodeEvaluatorRuntime: EvaluatorRuntime<Eval, EvalResult> = {
   resolveRuntimeTestSuite(testSuite) {
