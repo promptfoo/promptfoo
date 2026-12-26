@@ -24,6 +24,8 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
+An inline expression returns its value even when a YAML block scalar (`value: |`) adds a trailing newline. You can also write an explicit `return`.
+
 You may also return a number as the score. This example scales the score up to 1.0 at 20 characters.
 
 ```yaml

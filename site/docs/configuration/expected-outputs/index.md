@@ -142,8 +142,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | model stopped generating for the expected reason                                |
 | [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output has an exact word count or meets finite numeric range bounds             |
 | [javascript](/docs/configuration/expected-outputs/javascript)                                                      | provided Javascript function validates the output                               |
-| [python](/docs/configuration/expected-outputs/python)                                                              | provided Python function validates the output                                   |
-| [ruby](/docs/configuration/expected-outputs/ruby)                                                                  | provided Ruby function validates the output                                     |
+| [python](/docs/configuration/expected-outputs/python)                                                              | Validate output with a Python expression or function                            |
+| [ruby](/docs/configuration/expected-outputs/ruby)                                                                  | Validate output with a Ruby expression or function                              |
 | [webhook](/docs/configuration/expected-outputs/deterministic/#webhook)                                             | Webhook returns a boolean pass and optional score (0–1) within each timeout     |
 | [rouge-l](/docs/configuration/expected-outputs/deterministic/#rouge-l)                                             | Rouge-L (LCS) score is at least the threshold (default 0.75)                    |
 | [rouge-n](/docs/configuration/expected-outputs/deterministic/#rouge-n)                                             | Rouge-N score is above a given threshold (default 0.75)                         |

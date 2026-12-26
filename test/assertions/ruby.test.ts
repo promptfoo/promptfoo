@@ -95,3 +95,15 @@ end`;
     });
   });
 });
+
+it.each(["output == 'yes'\n", "return output == 'yes'\n", "return(output == 'yes')"])(
+  'returns single-line scripts: %j',
+  async (value) => {
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value },
+      test: {},
+      providerResponse: { output: 'yes' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  },
+);
