@@ -7,8 +7,9 @@ describe('Homepage adoption', () => {
     render(<HomepageAdoption />);
 
     expect(
-      screen.getByRole('heading', { name: 'Evaluation activity / Monthly snapshot' }),
+      screen.getByRole('heading', { name: 'Evaluation activity / November 2026' }),
     ).toBeVisible();
+    expect(screen.getByText('/ Through November 2026')).toBeVisible();
     expect(screen.getByText('45.6M')).toBeVisible();
     expect(screen.getByText('1.97M')).toBeVisible();
     expect(screen.getByText('54%')).toBeVisible();

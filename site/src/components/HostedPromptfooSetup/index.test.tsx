@@ -23,9 +23,7 @@ it('distinguishes workspace and API-only access', async () => {
   expect(screen.getByText(/Permissions → Workspace default/)).toBeVisible();
   expect(screen.getByText(/whole workspace/)).toBeVisible();
   expect(screen.getByText(/may cost extra/)).toBeVisible();
-  await user.click(screen.getByRole('button', { name: 'API only' }));
-  expect(screen.getByText(/Skip the ChatGPT workspace setting/)).toBeVisible();
-  expect(screen.queryByText(/Permissions → Workspace default/)).toBeNull();
+  expect(screen.getByText(/Confirm access for each organization and project/)).toBeVisible();
   expect(screen.getByRole('link', { name: 'Sign in with OpenAI' })).toHaveAttribute(
     'href',
     'https://promptfoo.openai.com/',

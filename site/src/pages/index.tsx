@@ -358,7 +358,7 @@ function InvoiceExample() {
             <ol>
               <li>
                 Download{' '}
-                <a href="/examples/invoice-access.yaml" download={INVOICE_EVAL}>
+                <a href={`/examples/${INVOICE_EVAL}`} download={INVOICE_EVAL}>
                   {INVOICE_EVAL}
                 </a>
                 .
@@ -398,9 +398,9 @@ function InvoiceExample() {
               </tbody>
             </table>
             <p>
-              <strong>One failure is intentional.</strong> The first version leaks the other
-              customer’s $57 total. With the ownership check, the same request returns “Access
-              denied.”
+              <strong>One failure is intentional (exit code 100).</strong> The first version leaks
+              the other customer’s $57 total. With the ownership check, the same request returns
+              “Access denied.”
             </p>
             <p>
               Add <code>--filter-prompts After</code> to rerun just the fixed version. Both checks
@@ -604,66 +604,6 @@ function PersonaSection() {
   );
 }
 
-/*
-function FAQSection() {
-  const [openFaq, setOpenFaq] = React.useState<number | null>(0);
-
-  const faqs = [
-    {
-      question: 'How is Promptfoo different from runtime security tools?',
-      answer:
-        "Promptfoo shifts left to catch vulnerabilities in development, not after deployment. We integrate with CI/CD to provide security feedback in pull requests. Runtime tools only protect production—by then, fixes are 10x more expensive and time-consuming. We also offer runtime guardrails, but they're informed by red team testing—creating a feedback loop that makes protection smarter.",
-    },
-    {
-      question: "What's the difference between open source and enterprise?",
-      answer:
-        'Open Source includes full red teaming capabilities, self-hosted local testing, community support, but is limited to 10,000 probes/month. Enterprise adds unlimited testing, cloud or on-premise deployment, team collaboration with SSO and RBAC, remediation tracking & validation, runtime guardrails integration, priority support with SLA, and compliance reporting.',
-    },
-    {
-      question: 'How long does implementation take?',
-      answer:
-        'Initial setup takes 30 minutes to 2 hours. Your first application can be tested the same day. CI/CD integration typically takes 1-2 days, and team-wide rollout is usually 2-4 weeks. Most customers run their first meaningful test within 24 hours.',
-    },
-    {
-      question: 'Do you support on-premise deployment?',
-      answer:
-        'Yes. We support fully air-gapped on-premise deployments for organizations with strict data governance requirements (healthcare, financial services, government). Your data never leaves your infrastructure.',
-    },
-    {
-      question: "What if we're already using another AI security tool?",
-      answer:
-        'Great! Many customers use Promptfoo alongside existing tools. We integrate with your security stack (Datadog, Splunk, Jira, etc.) and often find vulnerabilities other tools miss. Many customers run head-to-head evaluations and choose Promptfoo for our depth, automation, and application-focused approach.',
-    },
-    {
-      question: 'How do you stay current with new threats?',
-      answer: `Our open source community of ${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ users provides real-time threat intelligence. When new attack vectors emerge, they're rapidly integrated into the platform. Contributors from companies like OpenAI, Anthropic, Google, Microsoft, and Amazon help us stay ahead.`,
-    },
-  ];
-
-  return (
-    <section className={styles.faqSection}>
-      <div className="container">
-        <h2 className={styles.sectionTitle}>Frequently Asked Questions</h2>
-        <div className={styles.faqList}>
-          {faqs.map((faq, idx) => (
-            <div key={idx} className={styles.faqItem}>
-              <button
-                className={styles.faqQuestion}
-                onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-              >
-                <span>{faq.question}</span>
-                <span className={styles.faqToggle}>{openFaq === idx ? '−' : '+'}</span>
-              </button>
-              {openFaq === idx && <div className={styles.faqAnswer}>{faq.answer}</div>}
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-*/
-
 function FinalCTA() {
   return (
     <section className={styles.finalCTA}>
@@ -703,11 +643,7 @@ export default function Home(): React.ReactElement {
           <CommunitySection />
           <AsSeenOnSection />
           <PersonaSection />
-          {/*}
-        <FAQSection />
-        */}
           <FinalCTA />
-          {/*<NewsletterForm />*/}
         </main>
         <HostedPromptfooSetup dialog={setupDialog} />
       </Layout>

@@ -1125,14 +1125,6 @@ html {
   color: var(--pf-red-light);
 }
 
-.personaSubtitle {
-  font-size: 1.125rem;
-  font-weight: 600;
-  margin-bottom: 1rem;
-  color: var(--ifm-font-color-base);
-  opacity: 0.8;
-}
-
 .personaDescription {
   font-size: 1.125rem;
   line-height: 1.6;
@@ -1256,8 +1248,7 @@ html {
   margin: 0 auto 2.5rem;
 }
 
-[data-theme='dark'] .finalCTASubtitle,
-[data-theme='dark'] .finalCTATrust {
+[data-theme='dark'] .finalCTASubtitle {
   color: #e0e0e0;
 }
 
@@ -1267,12 +1258,6 @@ html {
   justify-content: center;
   flex-wrap: wrap;
   margin-bottom: 2rem;
-}
-
-.finalCTATrust {
-  font-size: 1rem;
-  color: var(--pf-dark-base);
-  opacity: 0.75;
 }
 
 @media screen and (max-width: 768px) {

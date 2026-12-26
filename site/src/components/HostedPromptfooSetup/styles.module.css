@@ -39,27 +39,6 @@ p.hint {
   font-size: 12px;
 }
 
-.options {
-  display: inline-flex;
-  gap: 2px;
-  margin: 3px 0 9px;
-  padding: 3px;
-  border-radius: 7px;
-  background: var(--ifm-color-emphasis-100);
-  font-size: 13px;
-  font-weight: 570;
-}
-
-.options button {
-  padding: 6px 12px;
-  border-radius: 5px;
-}
-
-.options button[aria-pressed='true'] {
-  background: var(--ifm-background-surface-color);
-  box-shadow: 0 1px 4px #1c20251f;
-}
-
 @media (max-width: 500px) {
   .message {
     min-height: 142px;

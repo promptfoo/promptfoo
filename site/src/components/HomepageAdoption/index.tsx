@@ -6,7 +6,8 @@ import HomepageDialog from '../HomepageDialog';
 import styles from './styles.module.css';
 
 // Refresh the reporting dates, totals, trends and chart descriptions together.
-const trendPeriod = 'December 2025 through November 2026';
+const reportingMonth = 'November 2026';
+const trendPeriod = `December 2025 through ${reportingMonth}`;
 const fortune100Count = 48;
 const tests = 45_557_072;
 const runs = 1_973_415;
@@ -58,7 +59,7 @@ function Methodology() {
         How we count <Info size={15} aria-hidden="true" />
       </button>
       <HomepageDialog dialog={dialog} category="Usage and reach" title="How we count">
-        <h3>Evaluation activity in November 2026 (UTC)</h3>
+        <h3>Evaluation activity in {reportingMonth} (UTC)</h3>
         <p>
           Promptfoo reported {runs.toLocaleString('en-US')} evaluation runs and detected continuous
           integration (CI) for {ciRuns.toLocaleString('en-US')} runs ({ciShare.toFixed(1)}%).
@@ -87,7 +88,7 @@ export default function HomepageAdoption() {
       <div className={styles.adoption}>
         <div className={styles.usage}>
           <h2 className={styles.label}>
-            <b>Evaluation activity</b> <span>/ Monthly snapshot</span>
+            <b>Evaluation activity</b> <span>/ {reportingMonth}</span>
           </h2>
           <div className={styles.metrics}>
             <div>
@@ -119,7 +120,7 @@ export default function HomepageAdoption() {
         <div className={styles.reach}>
           <div className={styles.header}>
             <span className={styles.label}>
-              <b>Company reach</b> <span>/ Cumulative</span>
+              <b>Company reach</b> <span>/ Through {reportingMonth}</span>
             </span>
             <Methodology />
           </div>

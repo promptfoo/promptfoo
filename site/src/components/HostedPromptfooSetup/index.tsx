@@ -14,7 +14,6 @@ export default function HostedPromptfooSetup({
   dialog: React.RefObject<HTMLDialogElement | null>;
 }) {
   const message = useRef<HTMLTextAreaElement>(null);
-  const [apiOnly, setApiOnly] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'manual'>('idle');
 
   useEffect(() => {
@@ -87,24 +86,14 @@ export default function HostedPromptfooSetup({
         Keep API keys out of your message.
       </p>
       <h3>2. Once approved, check your settings</h3>
-      <div className={styles.options} role="group" aria-label="Organization setup">
-        <button type="button" aria-pressed={!apiOnly} onClick={() => setApiOnly(false)}>
-          Linked workspace
-        </button>
-        <button type="button" aria-pressed={apiOnly} onClick={() => setApiOnly(true)}>
-          API only
-        </button>
-      </div>
-      <p aria-live="polite">
-        {apiOnly ? (
-          'Confirm access for each organization and project pair, including the default project if you use it. Skip the ChatGPT workspace setting.'
-        ) : (
-          <>
-            Ask a workspace owner to enable Promptfoo under{' '}
-            <strong>Permissions → Workspace default</strong> in the ChatGPT admin portal and save.
-            This applies to the whole workspace.
-          </>
-        )}
+      <p>
+        <strong>Linked workspace.</strong> Ask an owner to enable Promptfoo under{' '}
+        <strong>Permissions → Workspace default</strong> in ChatGPT and save. This applies to the
+        whole workspace.
+      </p>
+      <p>
+        <strong>API only.</strong> Confirm access for each organization and project pair, including
+        the default project if you use it.
       </p>
       <h3>3. Set up project billing</h3>
       <p>
