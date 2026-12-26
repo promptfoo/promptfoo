@@ -194,17 +194,8 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
   }
 }
 
-export function createBedrockAnthropicMessagesProvider(
-  modelName: string,
-  providerOptions: ProviderOptions & { id?: string } = {},
-): BedrockAnthropicMessagesProvider {
-  const config: Record<string, any> = providerOptions.config ?? {};
-  const region = resolveBedrockMantleRegion(
-    config,
-    providerOptions.env,
-    DEFAULT_BEDROCK_ANTHROPIC_REGION,
-  );
-  if (!config.apiBaseUrl && modelName === 'anthropic.claude-mythos-5' && region !== 'us-east-1') {
+function assertMantleRegion(modelName: string, region: string): void {
+  if (modelName === 'anthropic.claude-mythos-5' && region !== 'us-east-1') {
     throw new Error(
       `Amazon Bedrock model "${modelName}" is only available in us-east-1 through the default ` +
         `Anthropic Messages endpoint. Set config.region or AWS_BEDROCK_REGION to us-east-1, ` +
@@ -213,7 +204,6 @@ export function createBedrockAnthropicMessagesProvider(
   }
 
   if (
-    !config.apiBaseUrl &&
     region === 'us-gov-east-1' &&
     [
       'anthropic.claude-haiku-5-5',
@@ -227,11 +217,7 @@ export function createBedrockAnthropicMessagesProvider(
     );
   }
 
-  // Bare IDs can use in-region Runtime even if Mantle is limited to GovCloud West.
-  const useRuntime = isBedrockRuntimeMessagesModel(modelName, region);
   if (
-    !config.apiBaseUrl &&
-    !useRuntime &&
     [
       'anthropic.claude-fable-5-1',
       'anthropic.claude-haiku-5-5',
@@ -241,13 +227,11 @@ export function createBedrockAnthropicMessagesProvider(
   ) {
     throw new Error(
       `Amazon Bedrock model "${modelName}" uses Mantle only in us-gov-west-1. ` +
-        `In ${region}, choose a supported Runtime profile such as ` +
-        `"bedrock:messages:us.${modelName}" or "bedrock:messages:global.${modelName}".`,
+        `Check the AWS model card for Runtime profiles available in ${region}.`,
     );
   }
 
   if (
-    !config.apiBaseUrl &&
     modelName === 'anthropic.claude-mythos-preview' &&
     !MYTHOS_PREVIEW_MANTLE_REGIONS.has(region)
   ) {
@@ -257,23 +241,33 @@ export function createBedrockAnthropicMessagesProvider(
     );
   }
 
-  if (
-    !config.apiBaseUrl &&
-    modelName === 'anthropic.claude-fable-5' &&
-    !FABLE_MANTLE_REGIONS.has(region)
-  ) {
+  if (modelName === 'anthropic.claude-fable-5' && !FABLE_MANTLE_REGIONS.has(region)) {
     throw new Error(
       `Amazon Bedrock model "${modelName}" is available through the Anthropic Messages ` +
         `endpoint only in us-east-1 and eu-north-1. Set config.region or ` +
         `AWS_BEDROCK_REGION to a supported region.`,
     );
   }
+}
 
+export function createBedrockAnthropicMessagesProvider(
+  modelName: string,
+  providerOptions: ProviderOptions & { id?: string } = {},
+): BedrockAnthropicMessagesProvider {
+  const config: Record<string, any> = providerOptions.config ?? {};
+  const region = resolveBedrockMantleRegion(
+    config,
+    providerOptions.env,
+    DEFAULT_BEDROCK_ANTHROPIC_REGION,
+  );
+  const useRuntime = isBedrockRuntimeMessagesModel(modelName, region);
+  if (!config.apiBaseUrl && !useRuntime) {
+    assertMantleRegion(modelName, region);
+  }
   const apiBaseUrl = config.apiBaseUrl || getBedrockAnthropicBaseUrl(region, useRuntime);
 
-  const resolvedConfig = { ...config, region, apiBaseUrl };
   return new BedrockAnthropicMessagesProvider(modelName, {
     ...providerOptions,
-    config: resolvedConfig,
+    config: { ...config, region, apiBaseUrl },
   });
 }
