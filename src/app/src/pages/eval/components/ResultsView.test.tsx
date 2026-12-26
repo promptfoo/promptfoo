@@ -637,3 +637,19 @@ describe('details', () => {
     expect(useTableStore.getState().author).toBe('new@example.com');
   });
 });
+
+it.each([false, true])('applies variable defaults unless show-all is saved (%s)', (saved) => {
+  const data = table([1]);
+  data.head.vars = ['question', 'context'];
+  data.body[0].vars = ['question value', 'context value'];
+  useTableStore.setState({
+    table: data,
+    config: { ...config, resultsTable: { defaultVisibleVars: ['question'] } },
+  });
+  if (saved) {
+    useResultsViewSettingsStore.getState().setHiddenVarNamesForSchema('["context","question"]', []);
+  }
+  renderView();
+  expect(screen.getByText('question value')).toBeInTheDocument();
+  expect(Boolean(screen.queryByText('context value'))).toBe(saved);
+});

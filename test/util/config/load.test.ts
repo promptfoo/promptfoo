@@ -1040,3 +1040,16 @@ it('isolates an empty runtime scenario list from its authored and saved configs'
   expect(authored.scenarios).toEqual([]);
   expect(config.scenarios).toEqual([]);
 });
+
+it('preserves results table settings in combined config and resolved test suite', async () => {
+  const resultsTable = {
+    defaultVisibleVars: ['question', 'context'],
+    defaultHiddenVars: ['debug'],
+  };
+  const result = await resolveFiles(
+    { ...basic, resultsTable: { defaultHiddenVars: ['debug'] } },
+    { ...basic, resultsTable: { defaultVisibleVars: ['question', 'context'] } },
+  );
+  expect(result.config.resultsTable).toEqual(resultsTable);
+  expect(result.testSuite.resultsTable).toEqual(resultsTable);
+});

@@ -638,6 +638,16 @@ async function prepareCombinedConfig(
     );
   }
 
+  const resultsTable = configs.reduce<UnifiedConfig['resultsTable']>((prev, curr) => {
+    if (!curr.resultsTable) {
+      return prev;
+    }
+    return {
+      ...(prev ?? {}),
+      ...curr.resultsTable,
+    };
+  }, undefined);
+
   let redteam: UnifiedConfig['redteam'] | undefined;
   for (const config of configs) {
     if (config.redteam) {
@@ -870,6 +880,7 @@ async function prepareCombinedConfig(
       }
       return prev;
     }, undefined),
+    ...(resultsTable ? { resultsTable } : {}),
     nunjucksFilters: configs.reduce((prev, curr) => ({ ...prev, ...curr.nunjucksFilters }), {}),
     env: combinedEnv,
     evaluateOptions: configs.reduce((prev, curr) => ({ ...prev, ...curr.evaluateOptions }), {}),
@@ -1079,6 +1090,7 @@ async function resolveLoadedConfig(
       ? false
       : (fileConfig.sharing ?? defaultConfig.sharing),
     derivedMetrics: fileConfig.derivedMetrics || defaultConfig.derivedMetrics,
+    resultsTable: fileConfig.resultsTable || defaultConfig.resultsTable,
     outputPath:
       cmdObj.output ?? (hasOutputPath ? outputPath : (commandLineOptions?.output ?? outputPath)),
     extensions: [
@@ -1313,6 +1325,7 @@ async function resolveLoadedConfig(
     scenarios: parsedScenarios as Scenario[],
     defaultTest,
     derivedMetrics: config.derivedMetrics,
+    ...(config.resultsTable ? { resultsTable: config.resultsTable } : {}),
     nunjucksFilters: await readFilters(
       fileConfig.nunjucksFilters || defaultConfig.nunjucksFilters || {},
       basePath,
