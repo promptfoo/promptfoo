@@ -67,6 +67,15 @@ describe('prompt files', () => {
     writeFileSync(path.join(directory, file), content);
   const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
 
+  it('preserves explicit file errors and strict lookup for decimal suffixes', async () => {
+    await expect(load('file://missing.txt')).rejects.toThrow(/ENOENT/);
+    await expect(load('file://v1.20')).rejects.toThrow(/no prompts/i);
+    await expect(load('missing.txt')).rejects.toThrow(/ENOENT/);
+    await cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, async () => {
+      await expect(load('Summarize changes in 1.20')).rejects.toThrow(/ENOENT/);
+    });
+  });
+
   it('reads literal prompt paths even when the filename or directory looks like a glob', async () => {
     const literal = 'draft-{1..100}';
     for (const name of [literal, 'draft-1']) {

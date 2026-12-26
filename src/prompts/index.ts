@@ -72,8 +72,18 @@ async function processPromptFile(
       // File is executable
       return await processExecutableFile(filePath, prompt, functionName, labelPath);
     }
-  } catch (_e) {
-    // File doesn't exist or can't be accessed, fall through
+  } catch (error) {
+    // The path heuristic also matches decimal text such as "Score 1.20".
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'ENOENT' &&
+      prompt.raw &&
+      !prompt.raw.startsWith('file://') &&
+      /\d\.\d+$/.test(prompt.raw)
+    ) {
+      return processString(prompt);
+    }
   }
   return [];
 }
@@ -163,17 +173,6 @@ async function processPrompt(
     }
     logger.debug(`Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`);
     return processString(prompt);
-  }
-
-  if (!prompt.raw.startsWith('file://')) {
-    try {
-      await stat(filePath);
-    } catch {
-      logger.debug(
-        `Attempted to load file at "${prompt.raw}", but no file found. Using raw string.`,
-      );
-      return processString(prompt);
-    }
   }
 
   return processPromptFile(filePath, prompt, extension, functionName, labelPath);
