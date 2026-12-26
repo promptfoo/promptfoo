@@ -15,6 +15,11 @@ import {
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import {
+  extractRateLimitErrorCode,
+  isHardQuotaCode,
+  isTransientRateLimitCode,
+} from '../../util/fetch/errors';
+import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
@@ -103,18 +108,27 @@ async function finalMessageWithStreamedStopDetails(
     : finalMessage;
 }
 
-function initialStreamThrottle(err: APIError, error: string): ProviderResponse {
-  // Anthropic reports both temporary and spend limits under this type.
-  if (err.errorCode?.endsWith('_spend_limit_reached') || error.includes('Quota exceeded:')) {
-    return { error, metadata: { rateLimitKind: 'quota' } };
+function initialThrottle(err: APIError, error: string): ProviderResponse {
+  // Reject gateway codes that contradict the type, including numeric HTTP errors.
+  const gateway = (err.error as { error?: { code?: unknown } } | undefined)?.error?.code;
+  for (const code of [err.errorCode, extractRateLimitErrorCode(err.error), gateway]) {
+    if (code == null || code === '429' || code === 429 || code === 'ramp_limit_exceeded') {
+      continue;
+    }
+    if (
+      typeof code === 'string' &&
+      (isHardQuotaCode(code) || code.endsWith('_spend_limit_reached'))
+    ) {
+      return { error, metadata: { rateLimitKind: 'quota' } };
+    }
+    if (typeof code !== 'string' || !isTransientRateLimitCode(code)) {
+      return { error, metadata: { rateLimitRetryable: false } };
+    }
   }
-  // A gateway can supply a conflicting code (e.g. insufficient_quota).
-  // Only opt in to replay when the refusal is unambiguous.
-  const code = (err.error as { error?: { code?: unknown } } | undefined)?.error?.code;
-  if (typeof code === 'string' && !code.startsWith('rate_limit') && code !== '429') {
-    return { error, metadata: { rateLimitRetryable: false } };
-  }
-  return { error, metadata: { rateLimitKind: 'rate_limit' } };
+  return {
+    error,
+    metadata: { rateLimitKind: error.includes('Quota exceeded:') ? 'quota' : 'rate_limit' },
+  };
 }
 
 /** The request parameters as sent, which can differ from the config (defaults, dropped params). */
@@ -1336,27 +1350,21 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }
         : response;
     } catch (err) {
-      logger.error(
-        `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.apiMessage && err.type) {
-        const status = err.status ? `, status ${err.status}` : '';
-        error = `API call error: ${err.apiMessage}${status}, type ${err.type}`;
-      }
-      const lastResponse = responses[responses.length - 1];
-      // HTTP 200 opens an SSE stream. An explicit throttle before message_start
-      // rejects the first turn, whereas a broken stream leaves billing unknown.
-      if (
-        accepted &&
-        shouldStream &&
-        !streamStarted &&
-        !lastResponse &&
-        err instanceof APIError &&
-        err.type === 'rate_limit_error' &&
-        err.headers?.get('x-should-retry') !== 'false'
-      ) {
-        return initialStreamThrottle(err, error);
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`Anthropic Messages API call error: ${message}`);
+      let error = `API call error: ${message}`;
+      const lastResponse = responses.at(-1);
+      const api = err instanceof APIError ? err : undefined;
+      const veto = api?.headers?.get('x-should-retry') === 'false';
+      if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
+        const status = api.status ? `, status ${api.status}` : '';
+        error = `API call error: ${api.apiMessage}${status}, type ${api.type}`;
+        // HTTP 200 opens the stream. A refusal before message_start can
+        // still reject the first turn, just like an initial HTTP 429.
+        const refused = accepted ? shouldStream && !streamStarted : api.status === 429;
+        if (!veto && !lastResponse && refused && api.type === 'rate_limit_error') {
+          return initialThrottle(api, error);
+        }
       }
       if (accepted) {
         error += ' An accepted Messages request may already have been billed.';
@@ -1364,7 +1372,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       return {
         error,
         // A scheduler retry would repeat all completed turns and tool calls too.
-        ...((accepted || lastResponse) && { metadata: { rateLimitRetryable: false } }),
+        ...((accepted || lastResponse || veto) && { metadata: { rateLimitRetryable: false } }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

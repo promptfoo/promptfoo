@@ -267,6 +267,25 @@ describe('scheduler recovery outside provider transport retries', () => {
       retry: false,
     },
     { reason: 'gateway throttle', message: 'Slow down', code: 'rate_limit_exceeded', retry: true },
+    {
+      reason: 'gateway throttle alias',
+      message: 'Slow down',
+      code: 'too_many_requests',
+      retry: true,
+    },
+    {
+      reason: 'billing detail',
+      message: 'Slow down',
+      detail: 'billing_hard_limit_reached',
+      retry: false,
+    },
+    {
+      reason: 'invalid gateway code',
+      message: 'Slow down',
+      code: 'rate_limit_disabled',
+      retry: false,
+    },
+    { reason: 'payment required', message: 'Slow down', code: 402, retry: false },
     { reason: 'ramp limit', message: 'Slow down', detail: 'ramp_limit_exceeded', retry: true },
     {
       reason: 'spend limit',
@@ -315,12 +334,32 @@ describe('scheduler recovery outside provider transport retries', () => {
     expect(result.error).toContain('may already have been billed');
   });
 
-  it('preserves malformed Anthropic stream errors without replay', async () => {
-    reply(event('error', { message: 'Rate limit exceeded' }));
-    const result = await call('anthropic:messages:claude-sonnet-4-6', { stream: true });
+  it.each([{ message: 'Rate limit exceeded' }, { error: { type: 'rate_limit_error' } }])(
+    'does not replay malformed Anthropic stream errors',
+    async (body) => {
+      reply(event('error', body), streamed(textResponse('unexpected')));
+      const result = await call('anthropic:messages:claude-sonnet-4-6', { stream: true });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(result.error).toContain(body.message ?? 'may already have been billed');
+      expect(result.metadata?.rateLimitRetryable).toBe(false);
+    },
+  );
+
+  it('honors the Anthropic retry veto before acceptance too', async () => {
+    reply(
+      Response.json(
+        { error: { type: 'rate_limit_error', message: 'Rate limit exceeded' } },
+        {
+          status: 429,
+          headers: { 'x-should-retry': 'false' },
+        },
+      ),
+      textResponse('unexpected'),
+    );
+    const result = await call('anthropic:messages:claude-sonnet-4-6');
     expect(fetch).toHaveBeenCalledOnce();
     expect(result.error).toContain('Rate limit exceeded');
-    expect(result.metadata?.rateLimitRetryable).toBe(false);
+    expect(result.error).not.toContain('billed');
   });
 
   it('returns the reply from a new Assistant run after polling reports a throttle', async () => {
