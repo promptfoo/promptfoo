@@ -1427,6 +1427,80 @@ describe('maxErrors fail-fast', () => {
     ]);
   });
 
+  it('does not append cancelled concurrent rows after the error limit', async () => {
+    const slow = createDeferred<ProviderResponse>();
+    let calls = 0;
+    const provider = createMockProvider({
+      callApi: async () => (++calls === 1 ? slow.promise : failure),
+    });
+    const record = new Eval({});
+    const suite = { ...singleStep(provider), tests: [{}, {}, {}, {}, {}] };
+    const stopped = createDeferred<void>();
+    const progress = vi.fn((completed: number) => {
+      if (completed === 2) {
+        stopped.resolve();
+      }
+    });
+    const pending = evaluate(suite, record, {
+      maxConcurrency: 2,
+      maxErrors: 2,
+      progressCallback: progress,
+    });
+    await stopped.promise;
+    slow.resolve({ output: 'late' });
+    await pending;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(calls).toBe(3);
+    expect(progress).toHaveBeenCalledTimes(2);
+    expect(record.results).toHaveLength(2);
+    expect(record.results.every((row) => row.error?.includes(failure.error))).toBe(true);
+  });
+
+  it('waits for already graded rows before finalizing at the error limit', async () => {
+    const saving = createDeferred<void>();
+    const release = createDeferred<void>();
+    const errorSaved = createDeferred<void>();
+    const afterAll = vi.fn();
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      afterEach: async ({ result }: { result: EvaluateResult }) => {
+        if (result.success) {
+          saving.resolve();
+          await release.promise;
+        }
+      },
+      afterAll,
+    });
+    const provider = createMockProvider({
+      callApi: async (_prompt, context) => {
+        if (context?.vars.first) {
+          return { output: 'ok' };
+        }
+        await saving.promise;
+        return failure;
+      },
+    });
+    const suite = {
+      ...singleStep(provider),
+      tests: [{ vars: { first: 'yes' } }, {}, {}],
+      extensions: ['file://cleanup.js:afterEach', 'file://cleanup.js:afterAll'],
+    };
+    const record = new Eval({});
+    const pending = evaluate(suite, record, {
+      maxConcurrency: 2,
+      maxErrors: 1,
+      progressCallback: () => errorSaved.resolve(),
+    });
+    await errorSaved.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const finalizedEarly = afterAll.mock.calls.length;
+    release.resolve();
+    await pending;
+    expect(finalizedEarly).toBe(0);
+    expect(afterAll).toHaveBeenCalledOnce();
+    expect(provider.callApi).toHaveBeenCalledTimes(2);
+    expect(record.results).toHaveLength(2);
+  });
+
   it('counts step timeouts toward the limit', async () => {
     useEvaluationTimers();
     const provider = createMockProvider({

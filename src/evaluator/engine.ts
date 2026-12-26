@@ -2323,7 +2323,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const outcome = rowOutcome(row);
     this.stats[outcome]++;
 
-    // In-flight rows still contribute to totals after the limit is reached.
+    // Record only the first streak that stops this evaluation.
     const controller = context.maxErrorsAbortController;
     if (controller && !controller.signal.aborted) {
       context.consecutiveErrors = outcome === 'errors' ? context.consecutiveErrors + 1 : 0;
@@ -2533,7 +2533,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
   ) {
     for (const row of rows) {
-      if (shouldSkipStaleRows?.()) {
+      if (shouldSkipStaleRows?.() || context.maxErrorsAbortController?.signal.aborted) {
         return;
       }
 
@@ -2708,6 +2708,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     } catch (error) {
       if (!completedWork.deadlineReached) {
         throw error;
+      }
+      if (context.maxErrorsAbortController?.signal.aborted) {
+        return;
       }
       await this.addEvalStepTimeoutResult(
         evalStepWithSignal,
@@ -3066,8 +3069,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     prompts: CompletedPrompt[];
   }) {
     let lastPromptsFlush = 0;
+    // Throwing from a new iteration ends forEachOfLimit before active rows
+    // finish persisting. Exhaust the iterator instead and drain those writes.
+    const limitSignal = processingContext.maxErrorsAbortController?.signal;
+    function* pendingSteps() {
+      for (const step of concurrentRunEvalOptions) {
+        if (limitSignal?.aborted) {
+          return;
+        }
+        yield step;
+      }
+    }
     await async.forEachOfLimit(
-      concurrentRunEvalOptions,
+      limitSignal ? pendingSteps() : concurrentRunEvalOptions,
       processingContext.concurrency,
       async (evalStep) => {
         checkAbort();

@@ -216,6 +216,8 @@ promptfoo eval --max-errors 3
 
 Only ERROR results count toward this limit. Successful rows and assertion failures reset the consecutive-error count. Set the value to `0` to disable the limit.
 
+When tests run concurrently, the evaluator counts results in completion order. At the limit it stops starting tests and signals cancellation to active providers. The saved evaluation includes results that had already reached grading completion. Cancelled calls that return later do not add errors to the partial results.
+
 ## `promptfoo optimize`
 
 Improve one configured prompt against one configured provider. The optimizer runs a baseline eval, proposes prompt candidates from observed failures and prior scores, evaluates those candidates, and prints the strongest prompt it found.
