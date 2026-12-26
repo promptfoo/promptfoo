@@ -442,6 +442,12 @@ it.each([
   },
 );
 
+it('lets local declarations in a statement body shadow injected parameters', async () => {
+  const streamResponse = `const context = JSON.parse(data.data);
+    return [{ output: context.text }, true];`;
+  expect(await fromPeer({ streamResponse }, '{"text":"answer"}')).toEqual({ output: 'answer' });
+});
+
 it('keeps multiline statements with a nested callback as a function body', async () => {
   const streamResponse = `(accumulator.output ??= []).push(
     ...JSON.parse(data.data).map((part) => part.text));

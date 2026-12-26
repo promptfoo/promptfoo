@@ -195,7 +195,8 @@ export async function createStreamResponse(
         if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
           throw error;
         }
-        return new Function(...params, source);
+        // Keep local declarations in a separate scope from the injected parameters.
+        return new Function(...params, `{\n${source}\n}`);
       }
     };
     let compiled: Function | undefined;
