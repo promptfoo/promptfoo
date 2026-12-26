@@ -39,7 +39,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       if (!url.searchParams.has('coupon')) {
         return;
       }
-      const code = url.searchParams.get('coupon')?.trim().toUpperCase();
+      const code = url.searchParams
+        .getAll('coupon')
+        .find((value) => value.trim())
+        ?.trim()
+        .toUpperCase();
       if (code) {
         setCouponCode(code);
         storage.setItem(COUPON_STORAGE_KEY, code);

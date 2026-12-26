@@ -16,6 +16,7 @@ afterEach(() => {
 });
 
 it.each([
+  ['/store?coupon=%20&coupon=save10', '/store'],
   ['/store?coupon=save10#size-guide', '/store#size-guide'],
   ['/store?coupon=save10&utm_source=mail#size-guide', '/store?utm_source=mail#size-guide'],
 ])('shows the coupon and preserves the original history entry at %s', async (entry, remaining) => {

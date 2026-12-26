@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import CloseIcon from '@mui/icons-material/Close';
+import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import CircularProgress from '@mui/material/CircularProgress';
@@ -23,40 +24,21 @@ import {
   stripHtml,
 } from './useFourthwall';
 
-import type { FourthwallAttributeValue } from './types';
+import type { FourthwallAttributeValue, FourthwallProduct } from './types';
 
-function SingleProductModal() {
-  const {
-    selectedProduct: catalogItem,
-    closeProductModal,
-    addToCart,
-    isLoading,
-  } = useCartContext();
-  const selectedProduct = catalogItem?.type === 'PRODUCT' ? catalogItem : null;
-
+function SingleProductModal({ selectedProduct }: { selectedProduct: FourthwallProduct }) {
+  const { closeProductModal, addToCart, isLoading } = useCartContext();
+  const [error, setError] = useState<string | null>(null);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
-  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
-  const [isAdding, setIsAdding] = useState(false);
+  const [selectedVariantId, setSelectedVariantId] = useState(selectedProduct.variants[0]?.id ?? '');
 
   // Touch swipe handling
   const touchStartX = useRef<number | null>(null);
   const touchEndX = useRef<number | null>(null);
 
-  const isOpen = selectedProduct !== null;
-
-  // Reset state when product changes
-  useEffect(() => {
-    if (selectedProduct) {
-      setCurrentImageIndex(0);
-      setSelectedVariantId(selectedProduct.variants[0]?.id || '');
-    }
-  }, [selectedProduct]);
-
   // Get unique attribute options (e.g., sizes, colors)
   // Skip 'description' as it's not a selectable attribute
   const attributeOptions = useMemo(() => {
-    if (!selectedProduct) return {};
-
     const options: Record<string, { name: string; swatch?: string }[]> = {};
 
     selectedProduct.variants.forEach((variant) => {
@@ -83,12 +65,11 @@ function SingleProductModal() {
 
   // Current selected variant
   const selectedVariant = useMemo(() => {
-    return selectedProduct?.variants.find((v) => v.id === selectedVariantId);
+    return selectedProduct.variants.find((v) => v.id === selectedVariantId);
   }, [selectedProduct, selectedVariantId]);
 
   // Images to show (variant-specific or product-level)
   const images = useMemo(() => {
-    if (!selectedProduct) return [];
     // If variant has images, use those; otherwise use product images
     if (selectedVariant?.images && selectedVariant.images.length > 0) {
       return selectedVariant.images;
@@ -106,8 +87,6 @@ function SingleProductModal() {
 
   // Handle keyboard navigation
   useEffect(() => {
-    if (!isOpen) return;
-
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') {
         handlePrevImage();
@@ -120,7 +99,7 @@ function SingleProductModal() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, handlePrevImage, handleNextImage, closeProductModal]);
+  }, [handlePrevImage, handleNextImage, closeProductModal]);
 
   // Touch swipe handlers for image carousel
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
@@ -152,24 +131,22 @@ function SingleProductModal() {
     touchEndX.current = null;
   }, [handleNextImage, handlePrevImage]);
 
+  const canAdd =
+    selectedProduct.state.type === 'AVAILABLE' &&
+    selectedVariant &&
+    isInStock(selectedVariant.stock);
   const handleAddToCart = async () => {
-    if (!selectedVariantId) return;
-
-    setIsAdding(true);
+    setError(null);
     try {
-      await addToCart(selectedVariantId, 1);
+      await addToCart(selectedVariantId);
       closeProductModal();
-    } catch {
-      // Keep the product modal open when adding fails.
-    } finally {
-      setIsAdding(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to add item. Please try again.');
     }
   };
 
   // Find variant by selected attributes (comparing by name string)
   const handleAttributeChange = (attributeName: string, newValue: string) => {
-    if (!selectedProduct) return;
-
     // Build a map of current attribute names
     const currentAttrNames: Record<string, string> = {};
     if (selectedVariant) {
@@ -201,14 +178,12 @@ function SingleProductModal() {
     }
   };
 
-  if (!selectedProduct) return null;
-
   const hasMultipleImages = images.length > 1;
   const hasVariants = selectedProduct.variants.length > 1;
 
   return (
     <Dialog
-      open={isOpen}
+      open
       onClose={closeProductModal}
       maxWidth={false}
       slotProps={{
@@ -451,21 +426,16 @@ function SingleProductModal() {
             )}
           </Box>
 
-          {/* Stock status */}
-          {selectedVariant && !isInStock(selectedVariant.stock) && (
-            <Typography variant="body2" sx={{ color: 'error.main', mb: 2 }}>
-              Out of stock
-            </Typography>
+          {error && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {error}
+            </Alert>
           )}
-
-          {/* Add to cart button */}
           <Button
             variant="contained"
             size="large"
             onClick={handleAddToCart}
-            disabled={
-              !selectedVariant || !isInStock(selectedVariant.stock) || isAdding || isLoading
-            }
+            disabled={!canAdd || isLoading}
             sx={{
               mt: 'auto',
               py: { xs: 1.75, sm: 1.5 },
@@ -481,9 +451,9 @@ function SingleProductModal() {
               '&:disabled': { backgroundColor: 'var(--ifm-color-emphasis-300)' },
             }}
           >
-            {isAdding ? (
+            {isLoading ? (
               <CircularProgress size={24} sx={{ color: 'var(--ifm-button-color, #fff)' }} />
-            ) : selectedVariant && isInStock(selectedVariant.stock) ? (
+            ) : canAdd ? (
               'Add to Cart'
             ) : (
               'Out of Stock'
@@ -497,9 +467,10 @@ function SingleProductModal() {
 
 export function ProductModal() {
   const { selectedProduct } = useCartContext();
-  return selectedProduct?.type === 'BUNDLE' ? (
+  if (!selectedProduct) return null;
+  return selectedProduct.type === 'BUNDLE' ? (
     <BundleModal key={selectedProduct.id} bundle={selectedProduct} />
   ) : (
-    <SingleProductModal />
+    <SingleProductModal key={selectedProduct.id} selectedProduct={selectedProduct} />
   );
 }

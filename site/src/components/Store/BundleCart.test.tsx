@@ -146,6 +146,16 @@ it('adds to a saved cart and removes the chosen bundle while preserving its inde
   expect(await cartButton(1)).toBeVisible();
 });
 
+it('shows individual add errors in the open modal and opens the drawer after retry', async () => {
+  renderStore({ products, replies: [failure(), standalone] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  await userEvent.click(button('Add to Cart'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  await userEvent.click(button('Add to Cart'));
+  expect(button('Checkout')).toBeEnabled();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('retains the chosen size and the saved cart for a retry after a failed addition', async () => {
   const { post } = renderStore({ products, cart: standalone, replies: [failure(), mixed] });
   await chooseLarge();
@@ -158,6 +168,13 @@ it('retains the chosen size and the saved cart for a retry after a failed additi
 });
 
 const soldOut = { type: 'SOLD_OUT' } as const;
+
+it('blocks a sold-out product even if its variant shows stock', async () => {
+  renderStore({ products: [{ ...shirt, state: soldOut }] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  expect(button('Out of Stock')).toBeDisabled();
+});
+
 it.each([
   ['bundle', { ...bundle, state: soldOut }],
   ['sticker', { ...bundle, offers: [shirt, { ...sticker, state: soldOut }] }],

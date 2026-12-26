@@ -182,9 +182,6 @@ export function useCart() {
         });
         setCart(updatedCart);
         return updatedCart;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to add to cart');
-        throw err;
       } finally {
         setIsLoading(false);
       }
