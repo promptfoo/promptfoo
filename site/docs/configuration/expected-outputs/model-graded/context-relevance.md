@@ -9,7 +9,7 @@ Measures what fraction of retrieved context is minimally needed to answer the qu
 
 **Use when**: You want to check if your retrieval is returning too much irrelevant content.
 
-**How it works**: Extracts only the sentences absolutely required to answer the query. Score = required sentences / total sentences.
+**How it works**: The grader quotes the text needed to answer the query. The score is the fraction of context units selected. If several quotes identify the same unique unit, it counts once.
 
 :::warning
 This metric finds the MINIMUM needed, not all relevant content. A low score might mean good retrieval (found answer plus supporting context) or bad retrieval (lots of irrelevant content).
@@ -51,7 +51,7 @@ tests:
 
 ### Array context
 
-Context can be provided as an array of chunks:
+For an array of chunks, each nonempty chunk is one unit. For example, two quotes from one of four chunks give a score of 0.25 if both quotes identify that chunk alone.
 
 ```yaml
 tests:
