@@ -78,6 +78,7 @@ describe('runEval', () => {
   );
 
   it('keeps positional vars scoped to rendering and the target provider (#9370)', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
     const provider = createMockProvider();
     const result = await runRow({
       provider,
@@ -98,6 +99,9 @@ describe('runEval', () => {
       },
     });
 
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('reserved'), {
+      collidingReservedVars: ['__evalId', '__evalStepId', '__repeatIndex'],
+    });
     const [input, context] = provider.callApi.mock.calls[0];
     expect(input).toBe('eval-1 test-3-prompt-4-repeat-2 2');
     expect(context?.vars).toMatchObject({
@@ -112,6 +116,40 @@ describe('runEval', () => {
       response: { output: 'Test output' },
       gradingResult: { pass: true },
     });
+  });
+
+  it('warns when an eval ID is rendered but removed from grading without a runtime ID', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const provider = createMockProvider();
+    const result = await runRow({
+      provider,
+      prompt: toPrompt('{{__evalId}}'),
+      test: {
+        vars: { __evalId: 'supplied', keep: 'yes' },
+        assert: [
+          {
+            type: 'javascript',
+            value: "!('__evalId' in context.vars) && context.vars.keep === 'yes'",
+          },
+        ],
+      },
+    });
+    expect(provider.callApi.mock.calls[0][0]).toBe('supplied');
+    expect(provider.callApi.mock.calls[0][1]?.vars).toMatchObject({ __evalId: 'supplied' });
+    expect(result.vars).toEqual({ keep: 'yes' });
+    expect(result.gradingResult?.pass).toBe(true);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('removed'), {
+      collidingReservedVars: ['__evalId'],
+    });
+  });
+
+  it('warns on a reserved register without logging its value', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    await runRow({ registers: { __evalStepId: 'private stored value' } });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('reserved'), {
+      collidingReservedVars: ['__evalStepId'],
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private stored value');
   });
 
   it.each([
