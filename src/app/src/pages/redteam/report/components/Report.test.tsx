@@ -93,7 +93,11 @@ async function renderReport(
 ) {
   serveReport('scan', results, prompts, tokenUsage);
   renderWithProviders(report());
-  await screen.findByRole('heading', { name: 'Attack Methods' });
+  if (results.length) {
+    await screen.findByRole('heading', { name: 'Attack Methods' });
+  } else {
+    await screen.findByText('No graded tests for this target.');
+  }
 }
 
 async function selectOption(control: HTMLElement, name: string) {
