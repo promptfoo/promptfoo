@@ -61,17 +61,16 @@ export class TokenUsageTracker {
       tokenUsage = undefined;
     }
     const key = providerId + classSuffix;
-    const current = this.providersMap.get(key)?.usage ?? createEmptyTokenUsage();
-    const updated = { ...current };
+    const usage = this.providersMap.get(key)?.usage ?? createEmptyTokenUsage();
     const accounting = createEmptyTokenUsage();
     accumulateResponseTokenUsage(accounting, { cached: response.cached, tokenUsage });
-    accumulateTokenUsage(updated, {
+    accumulateTokenUsage(usage, {
       ...(accounting.incurredTokenUsage ?? accounting),
       cached: accounting.cached,
     });
     // Only the evaluator knows the class suffix. A URL can itself end in parentheses.
     const safeId = sanitizeProviderIdForLog(providerId);
-    this.providersMap.set(key, { label: safeId.split(' (', 1)[0], usage: updated });
+    this.providersMap.set(key, { label: safeId.split(' (', 1)[0], usage });
     logger.debug(
       `Tracked response usage for ${safeId}${classSuffix}: total=${tokenUsage?.total ?? 0}, cached=${tokenUsage?.cached ?? 0}`,
     );

@@ -841,9 +841,6 @@ function normalizeCachedTargetResponse(response: ProviderResponse): ProviderResp
 }
 
 function trackProviderUsage(provider: ApiProvider, response: ProviderResponse) {
-  if (!response.tokenUsage) {
-    return;
-  }
   const providerId = provider.id();
   const classSuffix = provider.constructor?.name ? ` (${provider.constructor.name})` : '';
   TokenUsageTracker.getInstance().trackResponseUsage(providerId, response, classSuffix);
@@ -1245,14 +1242,15 @@ export async function runEvalInternal(
             ...getTraceLinkage(executionTraceContext, evalId),
           };
 
-          if (!row.metadata.sessionIds && !row.metadata.sessionId) {
+          if (
+            !row.metadata.sessionIds &&
+            (row.metadata.sessionId == null || row.metadata.sessionId === '')
+          ) {
             row.metadata.sessionId = getSessionId(response, { vars: row.vars });
           }
 
           trackProviderUsage(provider, response);
-          if (response.tokenUsage) {
-            accumulateResponseTokenUsage(row.tokenUsage, response);
-          }
+          accumulateResponseTokenUsage(row.tokenUsage, response);
           // A failed transform can leave sensitive output and metadata unprocessed.
           const {
             cached,

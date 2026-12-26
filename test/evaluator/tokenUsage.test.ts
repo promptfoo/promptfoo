@@ -99,6 +99,14 @@ describe('evaluator token usage', () => {
     await runDbMigrations();
   });
 
+  it('counts a response without token counts equally in live rows and persisted summaries', async () => {
+    const response = { output: 'Response' };
+    const [row] = await runTarget(response, { assert: [contains] });
+    const expected = { total: 0, numRequests: 1, assertions: zero };
+    expect(row.tokenUsage).toMatchObject(expected);
+    await expectUsage(await check(response, [contains]), expected);
+  });
+
   it('records both costs of a mixed-cache target without charging for the deterministic check', async () => {
     const incurred = { total: 60, prompt: 40, completion: 20, numRequests: 1 };
     const tokens = {

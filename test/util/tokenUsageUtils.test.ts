@@ -347,6 +347,16 @@ describe('tokenUsageUtils', () => {
     });
   });
 
+  it('respects explicit fresh strategy grading even alongside avoided tokens', () => {
+    const usage = createEmptyTokenUsage();
+    accumulateGradingResponseTokenUsage(usage, {
+      cached: false,
+      tokenUsage: { total: 5, cached: 10, numRequests: 0 },
+    });
+    expect(usage.assertions).toMatchObject({ total: 5, numRequests: 1 });
+    expect(usage.incurredTokenUsage).toBeUndefined();
+  });
+
   describe('accumulateGradingRequest', () => {
     it('preserves cumulative requests and token totals', () => {
       const assertions = createEmptyAssertions();

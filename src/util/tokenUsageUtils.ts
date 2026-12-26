@@ -246,8 +246,7 @@ export function accumulateGradingResponseTokenUsage(
   const reportedTotal = getTokenUsageTotal(response.tokenUsage);
   const cachedTokens = response.tokenUsage?.cached ?? 0;
   const cachedResponse =
-    response.cached === true ||
-    (response.tokenUsage?.numRequests === 0 && reportedTotal <= cachedTokens);
+    response.cached ?? (response.tokenUsage?.numRequests === 0 && reportedTotal <= cachedTokens);
 
   const logicalUsage = {
     ...response.tokenUsage,
@@ -312,21 +311,16 @@ export function accumulateGradingTokenUsage(
     fresh: cachedResponse || options?.fresh,
   });
 
-  const incurredAssertions = createEmptyAssertions();
-  if (!cachedResponse) {
-    accumulateGradingRequest(
-      incurredAssertions,
-      tokensUsed?.incurredTokenUsage ?? tokensUsed,
-      options,
-    );
+  // Without a split, accumulateTokenUsage mirrors logical work into any existing incurred view.
+  const usage: TokenUsage = { assertions: logicalAssertions };
+  if (cachedResponse || tokensUsed?.incurredTokenUsage) {
+    const assertions = createEmptyAssertions();
+    if (!cachedResponse) {
+      accumulateGradingRequest(assertions, tokensUsed?.incurredTokenUsage, options);
+    }
+    usage.incurredTokenUsage = { assertions };
   }
-
-  accumulateTokenUsage(target, {
-    assertions: logicalAssertions,
-    ...((target.incurredTokenUsage || tokensUsed?.incurredTokenUsage || cachedResponse) && {
-      incurredTokenUsage: { assertions: incurredAssertions },
-    }),
-  });
+  accumulateTokenUsage(target, usage);
 }
 
 /**
