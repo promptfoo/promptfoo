@@ -432,6 +432,12 @@ describe('package manifests', () => {
     expect(protectedNodeRule('.github/workflows/promptfoo-code-scan.yml')).toBeDefined();
   });
 
+  it('keeps root production dependencies in sync with the lockfile', () => {
+    const { packages } = readPackageJson<PackageLockManifest<PackageManifest>>('package-lock.json');
+    expect(packages[''].dependencies).toEqual(packageJson.dependencies);
+    expect(packages[''].optionalDependencies).toEqual(packageJson.optionalDependencies);
+  });
+
   it('keeps private npm registry endpoints out of the published lockfile', () => {
     const packageLock =
       readPackageJson<PackageLockManifest<{ resolved?: string }>>('package-lock.json');
