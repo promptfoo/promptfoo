@@ -986,7 +986,7 @@ const expectedSdkErrors = {
     install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
   },
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -1048,7 +1048,7 @@ for (const result of results) {
     installConsumerPackages(
       'install supported coding SDKs',
       [
-        '@openai/codex-sdk@^0.172.0',
+        '@openai/codex-sdk@^0.178.0',
         '@anthropic-ai/claude-agent-sdk@^0.3.273',
         '@opencode-ai/sdk@1.19.6',
       ],

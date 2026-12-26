@@ -18,9 +18,7 @@ export default defineConfig({
     pool: 'forks',
     isolate: true,
     restoreMocks: true,
-    sequence: {
-      shuffle: true,
-    },
+    sequence: { shuffle: true },
     // CSS processing for MUI components
     css: true,
     // Memory and timeout settings
