@@ -8,7 +8,7 @@ To copy the example into another project:
 npx promptfoo@latest init --example openai-audio-transcription
 ```
 
-Run `npx promptfoo eval` from the generated example directory. The commands below use the local build from the Promptfoo repository root.
+In the generated directory, replace `sample-audio.mp3` with the [original recording](https://github.com/promptfoo/promptfoo/raw/main/examples/openai-audio-transcription/sample-audio.mp3) if your CLI downloads it as text. Set `OPENAI_API_KEY` and run `npx promptfoo eval` there. The commands below use the local build from the Promptfoo repository root.
 
 ## Run the example
 
