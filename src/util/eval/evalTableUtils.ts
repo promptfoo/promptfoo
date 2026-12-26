@@ -1,4 +1,5 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
+import { getStripFlags, sanitizeResultInputs } from '../../models/evalResult';
 import { ResultFailureReason } from '../../types/index';
 
 import type Eval from '../../models/eval';
@@ -296,7 +297,7 @@ function batchToStreamRows(
           return value === undefined ? '' : String(value);
         }),
         outputs: new Array(numPrompts).fill(null),
-        test: { description: result.testCase?.description },
+        test: result.testCase ?? {},
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
@@ -363,6 +364,14 @@ export function buildCsvHeaders(
   return headers;
 }
 
+// Stored attack variables can retain encodings verified against their metadata.
+// Reapply input redaction before exporting those variables without their provenance.
+function redactCsvVars(row: EvaluateTableRow, varNames: string[]): string[] {
+  const vars = Object.fromEntries(varNames.map((name, i) => [name, row.vars[i]]));
+  const safe = sanitizeResultInputs({ vars, testCase: { metadata: row.test.metadata } }, true);
+  return varNames.map((name) => safe.vars[name]);
+}
+
 /**
  * Convert a single table row to CSV row values.
  *
@@ -374,6 +383,7 @@ export function buildCsvHeaders(
 export function tableRowToCsvValues(
   row: EvaluateTableRow,
   options: {
+    redactVarNames?: string[];
     hasDescriptions?: boolean;
     isRedteam?: boolean;
     namedScoreNamesByPrompt?: string[][];
@@ -381,7 +391,7 @@ export function tableRowToCsvValues(
 ): (string | number | boolean)[] {
   const rowValues: (string | number | boolean)[] = [
     ...(options.hasDescriptions ? [row.test.description || ''] : []),
-    ...row.vars,
+    ...(options.redactVarNames ? redactCsvVars(row, options.redactVarNames) : row.vars),
     ...row.outputs.flatMap((output, outputIndex) => {
       const namedScoreNames = options.namedScoreNamesByPrompt?.[outputIndex] || [];
       if (!output) {
@@ -522,11 +532,18 @@ export function evalTableToCsv(
   table: { head: { prompts: Prompt[]; vars: string[] }; body: EvaluateTableRow[] },
   options: EvalTableCsvOptions = {},
 ): string {
-  const { env, isRedteam = false } = options;
+  const { env } = options;
+  const { shouldStripMetadata } = getStripFlags(env);
+  const isRedteam = options.isRedteam && !shouldStripMetadata;
   const hasDescriptions = table.body.some((row) => row.test.description);
 
   const namedScoreNamesByPrompt = collectNamedScoreNamesByPrompt(table);
-  const columnOptions = { hasDescriptions, isRedteam, namedScoreNamesByPrompt };
+  const columnOptions = {
+    hasDescriptions,
+    isRedteam,
+    namedScoreNamesByPrompt,
+    redactVarNames: shouldStripMetadata ? table.head.vars : undefined,
+  };
   const headers = buildCsvHeaders(table.head.vars, table.head.prompts, columnOptions);
   const csvRows = [headers, ...table.body.map((row) => tableRowToCsvValues(row, columnOptions))];
 
@@ -745,8 +762,10 @@ export interface StreamCsvOptions {
  * @param options - Streaming options including the write callback
  */
 export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Promise<void> {
-  const { isRedteam = false, write } = options;
+  const { write } = options;
   const env = eval_.config?.env;
+  const { shouldStripMetadata } = getStripFlags(env);
+  const isRedteam = options.isRedteam && !shouldStripMetadata;
   const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
@@ -795,6 +814,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
     const csvRows = rows.map((row) =>
       tableRowToCsvValues(row as unknown as EvaluateTableRow, {
+        redactVarNames: shouldStripMetadata ? varNames : undefined,
         hasDescriptions,
         isRedteam,
         namedScoreNamesByPrompt,

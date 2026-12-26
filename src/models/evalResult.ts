@@ -562,6 +562,7 @@ export {
   projectTracesForOutput,
   sanitizeProvider,
   sanitizeResultForJsonlArtifact,
+  sanitizeResultInputs,
   stripRepeatLinkageFromMetadata,
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,
