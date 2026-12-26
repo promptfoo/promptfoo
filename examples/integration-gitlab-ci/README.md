@@ -9,7 +9,7 @@ It is the GitLab counterpart of
 
 ## Usage
 
-The folder ships a runnable config, so you can try the example locally first:
+Set `OPENAI_API_KEY` locally to try the included config. The eval makes two paid model requests.
 
 ```bash
 npx promptfoo@latest init --example integration-gitlab-ci
@@ -29,7 +29,7 @@ eval-my-prompts:
     PROMPTFOO_CONFIG: promptfooconfig.yaml
     PROMPTFOO_PASS_RATE_THRESHOLD: '90'
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
       changes:
         # Track the config and anything it loads; adjust to your layout.
         - promptfooconfig.yaml
@@ -62,28 +62,22 @@ include:
 | `PROMPTFOO_FAILED_TEST_EXIT_CODE` | `1`                    | Exit code used when the threshold is not met.                                   |
 | `PROMPTFOO_SHARE`                 | `false`                | `true` uploads results and prints a promptfoo.app share link.                   |
 
-Provider credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AZURE_*`, …) come
-from the project's CI/CD variables as usual — the template does not read them.
+Store provider keys in masked, protected GitLab CI/CD variables. The example
+runs on protected branches because a config can load code that reads any job
+variable. Keep GitLab API tokens out of this job. Review the config and all
+included files before running them with credentials.
 
-Do not put API-scoped GitLab tokens in this job: a promptfoo config can load
-custom providers that execute code, so treat every variable available here as
-reachable by the config under evaluation.
+For merge requests, use a credential-free config with the `echo` provider or
+follow GitLab's [protected resource rules](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners).
+Fork merge request pipelines cannot use the parent project's protected variables.
 
-The same applies to provider keys. A **protected** key is not available in merge
-request pipelines, so the job shows up as failed or skipped there; an
-**unprotected** key is readable by the config being evaluated, which matters if
-untested branches can be pushed by people you would not give the key to. Mark
-the keys protected when only trusted refs should receive them, or keep the
-`merge_request_event` rule and accept that anyone who can push a branch can read
-them - GitLab gives no way to have both.
-
-For self-signed or internal CA certificates, set `PROMPTFOO_INSECURE_SSL=true`
-in the extending job.
+For an internal CA, set `NODE_EXTRA_CA_CERTS` to the path of its PEM certificate
+before starting the CLI.
 
 ## Prerequisites
 
 - A GitLab repository with runners available
-- LLM provider keys configured as CI/CD variables (masked, and protected if only trusted refs should receive them - see above)
+- Provider credentials for the models in your config
 - A [supported Node.js runtime](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) — the template uses Node 24
 
 ## Expected results
