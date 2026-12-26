@@ -384,4 +384,11 @@ it('loads the raster pipeline with current models and checks for retired IDs bef
   const [raster, vector] = fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)));
   expect(raster).toMatchObject({ model: 'gpt-image-2.6-flare', size: '1024x1024', n: 1 });
   expect(vector).toMatchObject({ model: 'arrow-2.5', image: { base64: 'aGk=' } });
+
+  fetch.mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'aGk=' }] }));
+  fetch.mockResolvedValueOnce(new Response('Rate limit exceeded', { status: 429 }));
+  expect(await pipeline.callApi('another icon')).toMatchObject({
+    error: expect.stringContaining('429'),
+    metadata: { rateLimitRetryable: false },
+  });
 });

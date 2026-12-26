@@ -59,6 +59,8 @@ class GptImageToQuiverPipeline {
       vectorized = await this.vectorize(rasterB64);
     } catch (err) {
       return {
+        // Replaying the pipeline would generate and bill a second raster.
+        metadata: { rateLimitRetryable: false },
         error: `QuiverAI vectorize step failed: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
