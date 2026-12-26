@@ -22,19 +22,19 @@ Contact: srinivas AT testAIng.com
 `promptfoo_tests_from_hf.py` uses only the Python standard library. A starter `tests.json` is committed (offline-safe `contains` asserts for the echo provider). Re-run the script with no limit to regenerate all 404 examples across the checklist entries with `llm-rubric` assertions.
 
 ```bash
-python promptfoo_tests_from_hf.py
+python3 promptfoo_tests_from_hf.py
 export OPENAI_API_KEY=sk-...   # required for llm-rubric grading (or set your grader provider's key)
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-cache
 ```
 
-`llm-rubric` needs a separate grading provider. With only the `echo` target configured, Promptfoo grades via OpenAI unless you pass another grader, so set `OPENAI_API_KEY` (or pass `--grader <provider:model>` for any grading provider whose key you have set; see the Promptfoo docs for current provider IDs). The provider in `promptfooconfig.yaml` is `echo`, which is free and offline for the target. Swap in your agent or provider before you read the scores as an evaluation of agent behavior.
+`llm-rubric` needs a separate grading provider. Promptfoo chooses a default text grader based on available credentials. The commands above use an OpenAI key. To select a specific grader, pass `--grader <provider:model>` and set the corresponding credentials. The provider in `promptfooconfig.yaml` is `echo`, which is free and offline for the target. Swap in your agent or provider before you read the scores as an evaluation of agent behavior.
 
 ### Optional: smaller generated suite
 
 To regenerate a truncated suite for local experimentation (this overwrites `tests.json`), pass a positive integer limit. Do **not** run this as part of the full-eval sequence above, or the next `eval` will cover only that subset instead of all cases:
 
 ```bash
-python promptfoo_tests_from_hf.py 10
+python3 promptfoo_tests_from_hf.py 10
 ```
 
 ## Offline smoke
@@ -51,7 +51,7 @@ From a local promptfoo checkout:
 npm run local -- eval -c examples/agentest-checklist/promptfooconfig.smoke.yaml --no-cache
 ```
 
-The generator tests use a local CSV fixture. Run them from this example directory with `python -m unittest discover -s tests`.
+The generator tests use a local CSV fixture. Run them from this example directory with `python3 -m unittest discover -s tests`.
 
 ## Links
 
