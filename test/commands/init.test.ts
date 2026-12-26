@@ -230,6 +230,13 @@ it('uses a selected catalog name literally and resets refs after a failed legacy
   ]);
 });
 
+it('points Vercel users to the SDK installation instructions', async () => {
+  directory('integration-vercel/ai-gateway', [config, 'README.md']);
+  await run('vercel-ai-gateway');
+  expect(logs('info')).toContain('README.md');
+  expect(logs('info')).not.toContain('promptfoo eval');
+});
+
 it('reports a post-download instruction failure without offering another download', async () => {
   directory('config-js', [config]);
   const failure = new Error('Cannot display instructions');
