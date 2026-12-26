@@ -5,8 +5,8 @@ description: LiteLLM provider example - unified interface for multiple LLMs
 # interface to 400+ LLMs through a proxy server.
 #
 # REQUIREMENTS:
-# 1. LiteLLM proxy server must be running (use ./start-proxy.sh)
-# 2. Set API keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_AI_API_KEY
+# 1. LiteLLM proxy server must be running (use bash ./start-proxy.sh)
+# 2. Set LITELLM_API_KEY to the proxy key. Configure upstream keys on the proxy.
 
 env:
   LITELLM_API_BASE: http://127.0.0.1:4000
