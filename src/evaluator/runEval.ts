@@ -56,7 +56,7 @@ import type {
   ScoringFunction,
   Vars,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { InternalEvaluateOptions, InternalRunEvalOptions } from '../types/internal';
 import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
 export const CONVERSATION_VAR_NAME = '_conversation';
@@ -1432,13 +1432,14 @@ export async function runEvalInternal(
     repeatIndex,
     conversations,
     registers,
+    registerHandoffs,
     isRedteam,
     abortSignal,
     deferGrading,
     evalId,
     providerCallQueue,
     rateLimitRegistry,
-  }: RunEvalOptions,
+  }: InternalRunEvalOptions,
   orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
     evaluationPersisted?: boolean;
     completedWork?: CompletedRunWork;
@@ -1643,7 +1644,11 @@ export async function runEvalInternal(
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            const name = test.options.storeOutputAs;
+            registers[name] = ret.response.output;
+            for (const target of registerHandoffs ?? []) {
+              target[name] = ret.response.output;
+            }
           }
 
           return [ret];

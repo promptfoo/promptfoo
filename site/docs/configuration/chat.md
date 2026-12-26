@@ -332,6 +332,10 @@ tests:
 
 This creates `favoriteFruit` and `reason` vars on-the-go, as the chatbot answers questions.
 
+Each provider and prompt column uses its own stored answer. If a `providers` or `prompts` filter excludes a column from a test, that column receives the last answer the test stored. This lets one provider pass an answer to another.
+
+Set `storeOutputAs` in the test configuration or a [`beforeAll` hook](/docs/configuration/reference/#beforeall). Setting it only in `beforeEach` can leave columns sharing a value. Stored values last for the current run. Resuming or retrying skips completed turns without restoring their values.
+
 ### Manipulating outputs with `transform`
 
 Outputs can be modified before storage using the `transform` property:

@@ -1,5 +1,5 @@
 import type { EventSource } from './eventSource';
-import type { EvaluateOptions } from './index';
+import type { EvalRegisters, EvaluateOptions, RunEvalOptions } from './index';
 import type { TokenUsage } from './shared';
 
 /**
@@ -15,4 +15,9 @@ export type InternalEvaluateOptions = EvaluateOptions & {
   restorePromptColumns?: boolean;
   generationEventId?: string;
   generationTokenUsage?: TokenUsage;
+};
+
+/** Routing assigns storage destinations after it knows which columns run each row. */
+export type InternalRunEvalOptions = RunEvalOptions & {
+  registerHandoffs?: EvalRegisters[];
 };
