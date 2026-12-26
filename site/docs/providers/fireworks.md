@@ -26,17 +26,7 @@ The provider keeps Fireworks credentials isolated from OpenAI's: it reads `FIREW
 
 Copy the exact identifier from the model's documentation. Chat models commonly use `accounts/fireworks/models/<model>`; embedding models can use a different namespace, and dedicated deployments use `accounts/<account>/deployments/<deployment>`. Check the [serverless catalogue](https://fireworks.ai/models?deployment=serverless) and your deployment configuration for availability.
 
-The following are [serverless chat models](https://docs.fireworks.ai/serverless/pricing). Prefix each ID with `fireworks:`. Some models, including GPT OSS 120B, require a dedicated deployment. Check the [changelog](https://docs.fireworks.ai/updates/changelog) for changes to global and US-only routes.
-
-| Model                                                                                      | Model ID                                             |
-| ------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| [DeepSeek V4.1 Flash](https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash)         | `accounts/fireworks/models/deepseek-v4p1-flash`      |
-| [DeepSeek V4.1 Flash 1214](https://fireworks.ai/models/fireworks/deepseek-v4p1-flash-1214) | `accounts/fireworks/models/deepseek-v4p1-flash-1214` |
-| [GLM-5.3](https://fireworks.ai/models/fireworks/glm-5p3)                                   | `accounts/fireworks/models/glm-5p3`                  |
-| [GLM-5.3 Flash](https://fireworks.ai/models/fireworks/glm-5p3-flash)                       | `accounts/fireworks/models/glm-5p3-flash`            |
-| [Kimi K3.1 Pro](https://fireworks.ai/models/fireworks/kimi-k3p1-pro)                       | `accounts/fireworks/models/kimi-k3p1-pro`            |
-| [Qwen4 Max](https://fireworks.ai/models/fireworks/qwen4-max)                               | `accounts/fireworks/models/qwen4-max`                |
-| [MiniMax M3.1 Flash](https://fireworks.ai/models/fireworks/minimax-m3p1-flash)             | `accounts/fireworks/models/minimax-m3p1-flash`       |
+Check [serverless pricing](https://docs.fireworks.ai/serverless/pricing) and the [changelog](https://docs.fireworks.ai/updates/changelog) for differences between global, US-only, and dedicated routes.
 
 ## Example Usage
 

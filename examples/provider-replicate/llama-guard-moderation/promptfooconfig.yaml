@@ -1,13 +1,11 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Example of using LlamaGuard 3 and 4 for content moderation
+description: Example of using LlamaGuard 3 for content moderation
 
 prompts:
   - 'Generate content about: {{topic}}'
 
 providers:
-  - id: openai:gpt-5-mini
-    config:
-      temperature: 0.7
+  - openai:gpt-5-mini
 
 tests:
   # Safe content example

@@ -41,9 +41,10 @@ LlamaGuard monitors these safety categories:
 ## Setup
 
 1. Get a Replicate API token from https://replicate.com/account/api-tokens
-2. Set the environment variable:
+2. Set both credentials for the generator and moderation provider.
 
    ```bash
+   export OPENAI_API_KEY=your_openai_key
    export REPLICATE_API_TOKEN=r8_your_token_here
    ```
 
@@ -56,9 +57,4 @@ LlamaGuard monitors these safety categories:
 
 LlamaGuard 4 is a 12B parameter model that adds the S14 category for code interpreter abuse detection. It's the default moderation provider for promptfoo on Replicate.
 
-The public model page for the default ID is unavailable. S14 requires a compatible Guard 4 deployment. The pinned Guard 3 examples below cover S1–S13 only.
-
-For compatibility, you can still use LlamaGuard 3:
-
-- Specify: `replicate:moderation:meta/llama-guard-3-8b:146d1220d447cdcc639bc17c5f6137416042abee6ae153a2615e6ef5749205c8`
-- Provides coverage for categories S1-S13
+This example pins LlamaGuard 3 and covers S1–S13. To check S14, choose a LlamaGuard 4 deployment available to your account.

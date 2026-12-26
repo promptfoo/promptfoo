@@ -72,18 +72,6 @@ config:
 
 ## Current Serverless Models
 
-Together AI's serverless catalog changes frequently. These selected current chat model IDs are
-useful starting points:
-
-| Model ID                               | Context (tokens) |
-| -------------------------------------- | ---------------: |
-| `moonshotai/Kimi-K3.1-Pro`             |        1,048,576 |
-| `deepseek-ai/DeepSeek-V4.1-Flash-1214` |        1,000,000 |
-| `thinkingmachines/Inkling-2-Small`     |        1,048,576 |
-| `zai-org/GLM-5.3-Flash`                |        1,048,575 |
-| `MiniMaxAI/MiniMax-M3.1-Flash`         |        1,048,576 |
-| `Qwen/Qwen3.5-9B`                      |          262,144 |
-
 <a id="llama-4-models"></a>
 <a id="mixtral-models"></a>
 <a id="vision-models"></a>
@@ -92,7 +80,7 @@ useful starting points:
 Check Together AI's [recommended models](https://docs.together.ai/docs/inference/recommended-models),
 [live serverless catalog](https://docs.together.ai/docs/serverless/models), and
 [deprecation history](https://docs.together.ai/docs/deprecations) before pinning a model in a
-long-lived configuration. Some models removed from serverless, such as Llama 3.3 70B and GPT OSS 120B, can still be deployed on dedicated endpoints.
+long-lived configuration. For a dedicated deployment, use the endpoint ID assigned to your account.
 
 ## Example Configuration
 
