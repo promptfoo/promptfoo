@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { statSync, utimesSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled } from '../../../../src/cache';
@@ -27,6 +28,34 @@ describe('ElevenLabs transcript cache', () => {
       config: { apiKey: 'secret', ...config },
     }).callApi(file);
   }
+
+  it('shares a recording across absolute and config-relative paths but not across projects', async () => {
+    const second = audioFile(path.basename(file), 'other recording');
+    for (const recording of [file, second]) {
+      utimesSync(recording, 123, 123);
+      const provider = new ElevenLabsSTTProvider('elevenlabs:stt', {
+        config: { apiKey: 'secret', basePath: path.dirname(recording) },
+      });
+      expect(await provider.callApi(path.basename(recording))).toMatchObject({
+        output: text,
+        cached: false,
+      });
+      expect(await provider.callApi(recording)).toMatchObject({ output: text, cached: true });
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not store a transcript under the replacement file if the path changes during upload', async () => {
+    send.mockImplementationOnce(async () => {
+      writeFileSync(file, 'new speech');
+      utimesSync(file, 123, 123);
+      return Response.json({ text: 'original' });
+    });
+    expect((await transcribe()).output).toBe('original');
+    expect(await transcribe()).toMatchObject({ output: text, cached: false });
+    expect(await transcribe()).toMatchObject({ output: text, cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 
   it('replays the full response only for the requested WER settings and reference', async () => {
     const ungraded = await transcribe({ referenceText: text });

@@ -8,6 +8,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import logger from '../../../logger';
+import { resolveAudioPath } from '../audioPath';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
 
@@ -94,7 +95,7 @@ export class ElevenLabsAlignmentProvider implements ApiProvider {
     });
 
     try {
-      const audioBuffer = await fs.readFile(path.resolve(this.config.basePath || '.', audioFile));
+      const audioBuffer = await fs.readFile(resolveAudioPath(audioFile, this.config.basePath));
       const response = await this.client.upload<AlignmentResponse>(
         '/forced-alignment',
         audioBuffer,

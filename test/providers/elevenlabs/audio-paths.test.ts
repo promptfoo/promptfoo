@@ -1,67 +1,72 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ElevenLabsAlignmentProvider } from '../../../src/providers/elevenlabs/alignment';
-import { ElevenLabsClient } from '../../../src/providers/elevenlabs/client';
 import { ElevenLabsIsolationProvider } from '../../../src/providers/elevenlabs/isolation';
 import { ElevenLabsSTTProvider } from '../../../src/providers/elevenlabs/stt';
+import { mockHttp } from '../mockHttp';
+import { audioFile, context } from './fixtures';
 
-vi.mock('../../../src/providers/elevenlabs/client');
-vi.mock('../../../src/cache', () => ({ isCacheEnabled: () => false }));
-
-let directory: string;
-beforeEach(async () => {
-  vi.resetAllMocks();
-  directory = await mkdtemp(path.join(os.tmpdir(), 'elevenlabs-paths-'));
-  await writeFile(path.join(directory, 'fixture.wav'), Buffer.from('audio fixture'));
-  vi.mocked(ElevenLabsClient.prototype.upload).mockImplementation(async (endpoint) =>
-    endpoint === '/audio-isolation'
-      ? Buffer.from('isolated audio')
-      : {
-          text: 'Hello',
-          words: [{ text: 'Hello', start: 0, end: 1 }],
-        },
-  );
-});
-afterEach(async () => {
-  await rm(directory, { recursive: true, force: true });
-});
+const send = mockHttp('ELEVENLABS_');
 
 describe.each([
   ['STT', ElevenLabsSTTProvider],
   ['alignment', ElevenLabsAlignmentProvider],
   ['isolation', ElevenLabsIsolationProvider],
 ] as const)('%s audio paths', (_name, Provider) => {
+  async function upload(directory: string, input: string) {
+    const provider = new Provider('elevenlabs:test', {
+      config: { apiKey: 'fixture-key', basePath: directory, cache: false },
+    });
+    send.mockImplementation(async (request) =>
+      request.url.endsWith('/audio-isolation')
+        ? new Response('isolated audio')
+        : Response.json({ text: 'Hello', words: [{ text: 'Hello', start: 0, end: 1 }] }),
+    );
+    const response = await provider.callApi('Hello', context({ audioFile: input }));
+    expect(response.error).toBeUndefined();
+    const data = await send.mock.calls[0][0].formData();
+    const part = data.get('file') ?? data.get('audio');
+    expect(part).toMatchObject({ name: 'fixture.wav' });
+    return part instanceof File && part.text();
+  }
+
   it.each(['relative', 'absolute'] as const)(
-    'loads %s audio from the config directory',
+    'uploads the correct recording for %s input',
     async (mode) => {
-      const provider = new Provider('elevenlabs:test', {
-        config: { apiKey: 'fixture-key', basePath: directory },
-      });
-      const audioFile = mode === 'relative' ? 'fixture.wav' : path.join(directory, 'fixture.wav');
-      const response = await provider.callApi('Hello', {
-        prompt: { raw: 'Hello', label: 'Hello' },
-        vars: { audioFile },
-      });
-      expect(response.error).toBeUndefined();
-      expect(vi.mocked(ElevenLabsClient.prototype.upload).mock.calls[0].slice(1, 3)).toEqual([
-        Buffer.from('audio fixture'),
-        'fixture.wav',
-      ]);
+      const file = audioFile('fixture.wav');
+      const input = mode === 'relative' ? path.basename(file) : file;
+      expect(await upload(path.dirname(file), input)).toBe('speech');
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'follows a link before resolving its parent for the upload',
+    async () => {
+      const directory = path.dirname(audioFile('fixture.wav'));
+      await mkdir(path.join(directory, 'album', 'part'), { recursive: true });
+      await symlink('album/part', path.join(directory, 'latest'));
+      await writeFile(path.join(directory, 'album', 'fixture.wav'), 'linked recording');
+      for (const prefix of ['', `${directory}/`]) {
+        send.mockClear();
+        expect(await upload(directory, `${prefix}latest/../fixture.wav`)).toBe('linked recording');
+      }
     },
   );
 
   it('reports missing audio without uploading', async () => {
     const provider = new Provider('elevenlabs:test', {
-      config: { apiKey: 'fixture-key', basePath: directory },
+      config: { apiKey: 'fixture-key', basePath: path.dirname(audioFile()) },
     });
-    const response = await provider.callApi('Hello', {
-      prompt: { raw: 'Hello', label: 'Hello' },
-      vars: { audioFile: 'missing.wav' },
-    });
+    const response = await provider.callApi('Hello', context({ audioFile: 'missing.wav' }));
     expect(response.error).toContain('ENOENT');
-    expect(ElevenLabsClient.prototype.upload).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') {
+      for (const invalid of ['missing/../voice.mp3', 'voice.mp3/']) {
+        const result = await provider.callApi('Hello', context({ audioFile: invalid }));
+        expect(result.error).toBeDefined();
+      }
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 });
