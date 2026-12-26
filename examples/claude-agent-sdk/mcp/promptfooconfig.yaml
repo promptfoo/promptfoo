@@ -14,7 +14,7 @@ providers:
         servers:
           - name: weather
             command: npx
-            args: ['-y', '@h1deya/mcp-server-weather']
+            args: ['--yes', '--ignore-scripts', '@h1deya/mcp-server-weather@0.1.3']
       # Allow required MCP tools
       # Could also use just 'mcp__weather' to allow all tools from the server
       append_allowed_tools:
