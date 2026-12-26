@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check a meeting date with Gemini Transcribe Live
+
+prompts:
+  - '[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/pcm;rate=8000","data":"{{pcm}}"}}]}]'
+
+providers:
+  - google:live:gemini-transcribe-live-1
+
+tests:
+  - vars:
+      pcm: file://meeting.txt
+    assert:
+      - type: icontains
+        transform: output.text
+        value: Tuesday
