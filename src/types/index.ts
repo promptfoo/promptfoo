@@ -368,6 +368,7 @@ export type PromptMetrics = z.infer<typeof PromptMetricsSchema>;
 export const CompletedPromptSchema = PromptSchema.extend({
   provider: z.string(),
   metrics: PromptMetricsSchema.optional(),
+  plannedTests: z.number().optional(),
 });
 
 export type CompletedPrompt = z.infer<typeof CompletedPromptSchema>;

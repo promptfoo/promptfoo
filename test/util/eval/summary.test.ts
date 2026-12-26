@@ -47,6 +47,70 @@ it('explains an aborted scan after an authentication failure', () => {
   expect(output).toContain('Check your target configuration and credentials');
 });
 
+describe('incomplete red team scans', () => {
+  it.each([
+    { redteamRetryMode: 'default', retry: 'promptfoo retry eval-123 --no-share' },
+    { redteamRetryMode: 'remote', retry: 'promptfoo retry eval-123 --remote --no-share' },
+  ])(
+    'reports graded rates and retries (remote $redteamRetryMode)',
+    ({ redteamRetryMode, retry }) => {
+      const output = summary({
+        isRedteam: true,
+        redteamRetryMode,
+        writeToDatabase: true,
+        failures: 1,
+        errors: 2,
+      });
+      expect(output).toContain('Red team incomplete');
+      expect(output).toContain('2 of 4 tests graded');
+      expect(output).toContain('1 passed (50.00%)');
+      expect(output).toContain('1 failed (50.00%)');
+      expect(output).toContain(retry);
+    },
+  );
+
+  it.each([
+    { writeToDatabase: true, redteamRetryMode: undefined },
+    { writeToDatabase: false },
+    { writeToDatabase: true, evalId: 'eval-1 && exit' },
+    { writeToDatabase: true, evalId: '--help' },
+    { writeToDatabase: true, evalId: undefined },
+  ])('omits unsafe and unsaved retry commands for %j', (options) => {
+    const output = summary({
+      redteamRetryMode: 'default',
+      ...options,
+      isRedteam: true,
+      successes: 0,
+      errors: 1,
+    });
+    expect(output).toContain('No tests received a verdict');
+    expect(output).not.toContain('Red team complete');
+    expect(output).not.toContain('promptfoo retry');
+  });
+
+  it('flags missing generation coverage without suggesting a retry of graded rows', () => {
+    const generation = {
+      failedPlugins: [{ pluginId: 'policy', requested: 2 }],
+      emptyContexts: ['guest', 'staff'],
+    };
+    const output = summary({ isRedteam: true, generation });
+    expect(output).toContain('Red team incomplete');
+    expect(output).toContain('No tests generated for 1 plugin request and 2 contexts.');
+    expect(output).not.toContain('promptfoo retry');
+  });
+
+  it('prioritizes a stopped scan over a retry suggestion', () => {
+    const output = summary({
+      isRedteam: true,
+      writeToDatabase: true,
+      errors: 1,
+      targetErrorStatus: 403,
+    });
+    expect(output).toContain('Red team aborted');
+    expect(output).not.toContain('promptfoo retry');
+  });
+});
+
 describe('token usage', () => {
   it('labels provider and grader usage separately in regular evals', () => {
     const output = summary({

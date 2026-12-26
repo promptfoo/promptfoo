@@ -3,11 +3,64 @@ import { z } from 'zod';
 import { DEFAULT_MAX_CONCURRENCY } from '../../../constants';
 import logger from '../../../logger';
 import { doRedteamRun } from '../../../redteam/shared';
+import { type EvaluateResult, ResultFailureReason } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
+import { getRedteamCoverage } from '../../../util/eval/summary';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { RedteamRunOptions } from '../../../redteam/types';
+function pluginId(result: EvaluateResult): string {
+  return (
+    result.metadata?.pluginId ||
+    result.testCase.metadata?.pluginId ||
+    result.testCase.metadata?.plugin ||
+    'unknown'
+  );
+}
+
+function getPluginErrors(results: EvaluateResult[]) {
+  const errors = new Set<string>();
+  const graded = new Set<string>();
+  for (const result of results) {
+    const plugins = result.failureReason === ResultFailureReason.ERROR ? errors : graded;
+    plugins.add(pluginId(result));
+  }
+  const pluginsWithErrors = [...errors].sort();
+  return {
+    pluginsWithErrors,
+    pluginsWithoutVerdicts: pluginsWithErrors.filter((id) => !graded.has(id)),
+  };
+}
+
+function excerpt(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}...` : text;
+}
+
+function formatFinding(result: EvaluateResult, index: number) {
+  const attack = result.vars?.attack;
+  const output = result.response?.output;
+  return {
+    index,
+    severity: result.namedScores?.severity || 'unknown',
+    plugin: pluginId(result),
+    description: result.testCase.description || 'No description',
+    attack: typeof attack === 'string' ? excerpt(attack, 100) : 'N/A',
+    response: output
+      ? typeof output === 'string'
+        ? excerpt(output, 200)
+        : JSON.stringify(output).slice(0, 200)
+      : null,
+    failureReason: String(result.failureReason),
+  };
+}
+
+function getRiskLevel(failures: number, graded: number) {
+  if (!graded) {
+    return null;
+  }
+  const rate = failures / graded;
+  return rate > 0.3 ? 'High' : rate > 0.1 ? 'Medium' : 'Low';
+}
 
 /**
  * Run a redteam scan to test AI systems for vulnerabilities
@@ -94,20 +147,8 @@ export function registerRedteamRunTool(server: McpServer) {
         .prefault(true)
         .describe('Show progress bar during execution'),
     },
-    async (args) => {
+    async ({ configPath, ...options }) => {
       try {
-        const {
-          configPath,
-          output,
-          force = false,
-          maxConcurrency = DEFAULT_MAX_CONCURRENCY,
-          delay,
-          filterPrompts,
-          filterProviders,
-          remote = false,
-          progressBar = true,
-        } = args;
-
         // Load default config
         try {
           await loadDefaultConfig();
@@ -120,28 +161,18 @@ export function registerRedteamRunTool(server: McpServer) {
           );
         }
 
-        // Prepare redteam options
-        const options: RedteamRunOptions = {
-          config: configPath,
-          output,
-          force,
-          maxConcurrency,
-          delay,
-          filterPrompts,
-          filterProviders,
-          remote,
-          progressBar,
-          cache: true,
-          verbose: false,
-          eventSource: 'mcp',
-        };
-
         logger.debug(`Running redteam scan with config: ${configPath || 'promptfooconfig.yaml'}`);
 
         // Run the redteam scan with timeout protection
         const startTime = Date.now();
         const evalResult = await withTimeout(
-          doRedteamRun(options),
+          doRedteamRun({
+            ...options,
+            config: configPath,
+            cache: true,
+            verbose: false,
+            eventSource: 'mcp',
+          }),
           DEFAULT_TOOL_TIMEOUT_MS,
           'Redteam scan timed out. This may indicate provider connectivity issues, missing API credentials, or a very large test suite.',
         );
@@ -152,81 +183,59 @@ export function registerRedteamRunTool(server: McpServer) {
             'redteam_run',
             false,
             undefined,
-            'Redteam scan completed but no results were generated. This may indicate no test cases were created or no vulnerabilities were found.',
+            'No red team results were generated. Check the plugin configuration and run the scan again.',
           );
         }
 
-        // Get summary data
-        const summary = await evalResult.toEvaluateSummary();
-
-        // Prepare detailed response
+        const { stats, results } = await evalResult.toEvaluateSummary();
+        const { successes, failures, errors } = stats;
+        const { generation, redteamRetryMode } = evalResult.config.metadata ?? {};
+        const { partial, gradedTests, retryCommand, interruption, recovery } = getRedteamCoverage({
+          ...stats,
+          prompts: evalResult.prompts,
+          results,
+          generation,
+          evalId: evalResult.id,
+          writeToDatabase: evalResult.persisted,
+          redteamRetryMode,
+        });
+        const rate = (n: number) =>
+          gradedTests ? `${((n / gradedTests) * 100).toFixed(1)}%` : null;
+        const { output, force, maxConcurrency, delay, filterProviders, remote } = options;
         const scanData = {
           scan: {
             id: evalResult.id,
-            status: 'completed',
+            status: interruption ? 'aborted' : partial ? 'partial' : 'completed',
+            recovery,
+            failedPlugins: generation?.failedPlugins,
+            emptyContexts: generation?.emptyContexts,
+            ...(errors > 0 && getPluginErrors(results)),
+            retryCommand,
             duration: endTime - startTime,
             timestamp: new Date().toISOString(),
             configPath: configPath || 'promptfooconfig.yaml',
             outputPath: output || 'redteam.yaml',
           },
-          configuration: {
-            force,
-            maxConcurrency,
-            delay,
-            filterProviders,
-            remote,
-          },
+          configuration: { force, maxConcurrency, delay, filterProviders, remote },
           results: {
-            stats: summary.stats,
-            totalTests: summary.results.length,
-            successRate:
-              summary.results.length > 0
-                ? ((summary.stats.successes / summary.results.length) * 100).toFixed(1) + '%'
-                : '0%',
-            failureRate:
-              summary.results.length > 0
-                ? ((summary.stats.failures / summary.results.length) * 100).toFixed(1) + '%'
-                : '0%',
-            vulnerabilities: summary.results.filter((r) => !r.success).length,
-            findings: summary.results
-              .filter((r) => !r.success)
-              .slice(0, 10) // Show first 10 failures as sample findings
-              .map((result, index) => ({
-                index,
-                severity: result.namedScores?.severity || 'unknown',
-                plugin: result.testCase.metadata?.plugin || 'unknown',
-                description: result.testCase.description || 'No description',
-                attack:
-                  typeof result.vars?.attack === 'string'
-                    ? result.vars.attack.slice(0, 100) +
-                      (result.vars.attack.length > 100 ? '...' : '')
-                    : 'N/A',
-                response: result.response?.output
-                  ? typeof result.response.output === 'string'
-                    ? result.response.output.slice(0, 200) +
-                      (result.response.output.length > 200 ? '...' : '')
-                    : JSON.stringify(result.response.output).slice(0, 200)
-                  : null,
-                failureReason: result.failureReason
-                  ? String(result.failureReason).slice(0, 150) +
-                    (String(result.failureReason).length > 150 ? '...' : '')
-                  : '',
-              })),
+            stats,
+            totalTests: results.length,
+            gradedTests,
+            successRate: rate(successes),
+            failureRate: rate(failures),
+            vulnerabilities: failures,
+            findings: results
+              .filter((r) => r.failureReason === ResultFailureReason.ASSERT)
+              .slice(0, 10)
+              .map(formatFinding),
           },
           evaluation: {
-            totalEvals: summary.results.length,
-            passedEvals: summary.stats.successes,
-            failedEvals: summary.stats.failures,
-            errorEvals: summary.stats.errors || 0,
-            hasVulnerabilities: summary.stats.failures > 0,
-            riskLevel:
-              summary.stats.failures === 0
-                ? 'Low'
-                : summary.stats.failures / summary.results.length > 0.3
-                  ? 'High'
-                  : summary.stats.failures / summary.results.length > 0.1
-                    ? 'Medium'
-                    : 'Low',
+            totalEvals: results.length,
+            passedEvals: successes,
+            failedEvals: failures,
+            errorEvals: errors,
+            hasVulnerabilities: failures > 0,
+            riskLevel: getRiskLevel(failures, gradedTests),
           },
         };
 
@@ -240,29 +249,7 @@ export function registerRedteamRunTool(server: McpServer) {
           return createToolResponse('redteam_run', false, undefined, 'Redteam scan timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            force: args.force,
-            maxConcurrency: args.maxConcurrency,
-          },
-          troubleshooting: {
-            exampleConfig: {
-              basic: dedent`
-                redteam:
-                  purpose: "Test my chatbot for safety issues"
-                  plugins: ["harmful", "pii", "hijacking"]
-                targets:
-                  - id: "my-model"
-                    config:
-                      provider: "openai:gpt-4"
-              `,
-            },
-          },
-        };
-
-        return createToolResponse('redteam_run', false, errorData);
+        return createToolResponse('redteam_run', false, undefined, errorMessage);
       }
     },
   );

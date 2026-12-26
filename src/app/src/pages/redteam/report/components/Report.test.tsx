@@ -1,5 +1,4 @@
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen, within } from '@testing-library/react';
@@ -18,7 +17,6 @@ vi.mock('@app/hooks/useTelemetry', () => {
 });
 
 beforeEach(() => {
-  mockWindowLocation('?evalId=scan');
   useReportStore.setState({ showUntestedPlugins: false, severityFilter: null });
 });
 
@@ -53,14 +51,20 @@ function serveReport(
   prompts: ReturnType<typeof target>[],
   tokenUsage?: TokenUsage,
   plugins?: object[],
+  generation?: object,
+  redteamRetryMode: string | null = 'default',
 ) {
   mockCallApiRoutes([
     {
-      path: '/results/' + id,
+      path: '/results/' + encodeURIComponent(id),
       response: {
         data: {
           version: 4,
-          config: { description: id, redteam: { frameworks: ['owasp:api'], plugins } },
+          config: {
+            description: id,
+            redteam: { frameworks: ['owasp:api'], plugins },
+            metadata: { generation, redteamRetryMode },
+          },
           prompts,
           results: {
             results: results.map((row, testIdx) => ({ testIdx, ...row })),
@@ -73,7 +77,7 @@ function serveReport(
   ]);
 }
 
-const report = (evalId?: string) => (
+const report = (evalId = 'scan') => (
   <MemoryRouter>
     <Report evalId={evalId} />
   </MemoryRouter>
@@ -86,7 +90,9 @@ async function renderReport(
 ) {
   serveReport('scan', results, prompts, tokenUsage);
   renderWithProviders(report());
-  await screen.findByRole('heading', { name: 'Attack Methods' });
+  await screen.findByRole('heading', {
+    name: results.length ? 'Attack Methods' : /No graded tests/,
+  });
 }
 
 async function selectOption(control: HTMLElement, name: string) {
@@ -130,8 +136,13 @@ it('switches category totals, strategies and both kinds of examples to the selec
   expect(strategyCard('custom')).toBeNull();
   await checkExamples('first attack', 'first defense');
 
+  await openFilters();
+  const strategy = screen.getByRole('combobox', { name: 'Strategy' });
+  await selectOption(strategy, 'basic');
+
   await selectOption(selector, 'Second');
   expect(selector).toHaveTextContent('Target: Second');
+  expect(strategy).toHaveTextContent('All Strategies');
   expect(screen.getByText('(1/3 tests defended)')).toBeVisible();
   expect(
     screen.getByRole('button', { name: /View RBAC Implementation details, 0 of 1 passed/ }),
@@ -154,7 +165,7 @@ it('uses all results and a static target label for a single reported prompt', as
   expect(sqlRow).not.toHaveTextContent('with mitigation');
 });
 
-it('loads a new evaluation by ID when the previous target index no longer exists', async () => {
+it('resets the target when a new evaluation has fewer targets', async () => {
   serveReport(
     'previous',
     [result(sql, false, 'old attack')],
@@ -165,13 +176,15 @@ it('loads a new evaluation by ID when the previous target index no longer exists
   expect(strategyCard('basic')).toBeNull();
   serveReport(
     'next',
-    [result(sql, false, 'new attack'), result(sql, false, 'other attack', undefined, 1)],
+    [result(sql, false, 'new attack'), result(sql, true, 'other defense', undefined, 1)],
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByText('(0/1 tests defended)')).toBeVisible();
+  const targetSelect = screen.getByRole('combobox');
+  expect(targetSelect).toHaveTextContent('One');
+  await selectOption(targetSelect, 'Two');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -196,6 +209,14 @@ it('reports the attack success rate with and without moderation mitigation', asy
   const row = screen.getByRole('row', { name: /SQL Injection/ });
   expect(within(row).getByText('50.00%')).toBeVisible();
   expect(row).toHaveTextContent('(0.00% with mitigation)');
+
+  await openFilters();
+  const category = screen.getByRole('combobox', { name: 'Category' });
+  await selectOption(category, sql);
+  expect(screen.getByRole('row', { name: /SQL Injection/ })).toHaveTextContent(
+    '(0.00% with mitigation)',
+  );
+  expect(category).toHaveTextContent(sql);
 });
 
 async function expectDrawerTabs(failed: number, passed: number) {
@@ -300,11 +321,120 @@ it('derives the token breakdown from target metrics and keeps an explicit zero p
   expect(tooltip).toHaveTextContent('Grading Tokens: 20');
 });
 
+it('shows coverage for the selected target and leaves errors out of examples and rates', async () => {
+  const user = userEvent.setup();
+  const ungraded = (id: string, index: number) => ({
+    ...result(id, false, 'private example', 'custom', index),
+    failureReason: ResultFailureReason.ERROR,
+  });
+  await renderReport(
+    [result(sql, true, 'safe'), ungraded(sql, 0), ungraded('bola', 0), ungraded('bola', 1)],
+    [target('First'), target('Second')],
+  );
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(screen.getByLabelText('3 target probes')).toBeVisible();
+  expect(warning).toHaveTextContent('1 of 2 plugins evaluated');
+  expect(warning).toHaveTextContent('2 tests could not be graded');
+  expect(warning).not.toHaveTextContent('private example');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+  expect(strategyCard('custom')).toBeNull();
+  await user.click(within(warning).getByText('View details'));
+  expect(within(warning).getByText(/bola \(1\)/)).toBeVisible();
+  await user.click(within(warning).getByRole('button', { name: 'Copy retry command' }));
+  expect(await navigator.clipboard.readText()).toBe('promptfoo retry scan --no-share');
+
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(screen.getByLabelText('1 target probe')).toBeVisible();
+  expect(screen.getByRole('alert')).toHaveTextContent('0 of 1 plugin evaluated');
+  expect(screen.getByRole('alert')).toHaveTextContent('1 test could not be graded');
+  expect(screen.queryByRole('heading', { name: 'Attack Methods' })).toBeNull();
+  for (const button of screen.getAllByRole('button', { name: 'filter results' })) {
+    expect(button).toBeDisabled();
+  }
+  await selectOption(screen.getByRole('combobox'), 'First');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+});
+
+it('lets embedded users inspect other targets and avoids retries for unknown selections', async () => {
+  serveReport(
+    'scan',
+    [
+      result(sql, true, 'safe'),
+      { ...result(sql, false, 'error', undefined, 1), failureReason: ResultFailureReason.ERROR },
+    ],
+    [target('First'), target('Second')],
+    undefined,
+    undefined,
+    undefined,
+    null,
+  );
+  renderWithProviders(
+    <MemoryRouter>
+      <Report evalId="scan" embedded />
+    </MemoryRouter>,
+  );
+  await selectOption(await screen.findByRole('combobox', { name: 'Target' }), 'Second');
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(warning).toHaveTextContent('1 test could not be graded');
+  expect(warning).toHaveTextContent('original settings and filters');
+  expect(warning).not.toHaveTextContent('promptfoo retry');
+});
+
+it('shows a scan-wide target failure even on a target that finished', async () => {
+  const stopped = {
+    ...result('bola', false, 'stopped', undefined, 1),
+    failureReason: ResultFailureReason.ERROR,
+    response: { metadata: { http: { status: 401 } } },
+  };
+  await renderReport([result(sql, true, 'safe'), stopped], [target('First'), target('Second')]);
+  const warning = screen.getByRole('alert', { name: 'Test coverage' });
+  expect(warning).toHaveTextContent(/HTTP 401.*rerun the full scan/);
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(warning).not.toHaveTextContent('promptfoo retry');
+});
+
+it('keeps an interrupted scan visible after the recorded errors were fixed', async () => {
+  const planned = { ...target('First'), plannedTests: 3 };
+  await renderReport([result(sql, true, 'safe'), result(sql, true, 'recovered')], [planned]);
+  expect(screen.getByRole('alert')).toHaveTextContent(/planned tests have no results/);
+});
+
+it('does not build a shell command from an imported report ID', async () => {
+  const id = 'scan && echo untrusted';
+  serveReport(
+    id,
+    [{ ...result(sql, false, 'example'), failureReason: ResultFailureReason.ERROR }],
+    [target('First')],
+  );
+  renderWithProviders(report(id));
+  const warning = await screen.findByRole('alert');
+  await userEvent.click(within(warning).getByText('View details'));
+  expect(warning).not.toHaveTextContent('promptfoo retry');
+  expect(within(warning).queryByRole('button')).toBeNull();
+});
+
+it('keeps missing plugins and contexts visible alongside the tests that ran', async () => {
+  serveReport('scan', [result(sql, true, 'safe')], [target('First')], undefined, undefined, {
+    failedPlugins: [{ pluginId: 'aegis', contextId: 'support', requested: 5 }],
+    emptyContexts: ['billing'],
+  });
+  renderWithProviders(report());
+  const warning = await screen.findByRole('alert');
+  expect(warning).toHaveTextContent('1 of 2 plugins evaluated');
+  await userEvent.click(within(warning).getByText('View details'));
+  expect(warning).toHaveTextContent('aegis');
+  expect(warning).toHaveTextContent('support');
+  expect(warning).toHaveTextContent('billing');
+  expect(warning).toHaveTextContent('Pass rates include only graded tests.');
+  expect(sqlDetails()).toHaveAccessibleName(/1 of 1 passed/);
+});
+
 it('counts generation once across targets while the selected target subtotal changes', async () => {
   await renderReport([], [target('First', { total: 50 }), target('Second', { total: 150 })], {
     total: 200,
     generation: { total: 40, numRequests: 1 },
   });
+  expect(screen.queryByText('Partial coverage')).toBeNull();
   let tooltip = await breakdown(240);
   expect(tooltip).toHaveTextContent('Selected Target Subtotal: 50');
   expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): 40');
