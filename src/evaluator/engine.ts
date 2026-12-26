@@ -1737,12 +1737,22 @@ async function filterCompletedResumeSteps(
       ? await store.readErrorIndexRows()
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
-          .map((row) => store.toEvaluateResult(row));
-    const errors = new Set<string>();
+          .map((row) => ({
+            id: store.toEvaluateResult(row).id,
+            testIdx: row.testIdx,
+            promptIdx: row.promptIdx,
+            expansionId: row.testCase.metadata?.__promptfoo?.expansionId,
+          }));
+    // A prior retry may have saved replacements before cleanup failed.
+    const completed = await store.readCompletedIndexPairs({ excludeErrors: true });
+    const errors = new Map<string, string | null | undefined>();
     let selectedRows = 0;
     for (const row of errorRows) {
       if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
-        errors.add(getResultIndexKey(row));
+        const key = getResultIndexKey(row);
+        if (!completed.has(key)) {
+          errors.set(key, row.expansionId);
+        }
         selectedRows++;
       }
     }
@@ -1750,14 +1760,15 @@ async function filterCompletedResumeSteps(
       !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
       'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
     );
-    // A previous retry may have committed replacements before cleanup failed.
-    const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
-    for (const key of errors) {
-      if (completedPairs.has(key)) {
-        errors.delete(key);
-      }
-    }
-    const pending = runEvalOptions.filter((step) => errors.delete(getResultIndexKey(step)));
+    const pending = runEvalOptions.filter((step) => {
+      const key = getResultIndexKey(step);
+      const saved = errors.get(key);
+      invariant(
+        saved == null || saved === step.test.metadata?.__promptfoo?.expansionId,
+        'Cannot retry because the variable expansion changed. Existing errors were preserved.',
+      );
+      return errors.delete(key);
+    });
     invariant(
       errors.size === 0,
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',

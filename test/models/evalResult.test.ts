@@ -430,7 +430,7 @@ it('scopes result lookup and resume indices by evaluation, with a separate key f
   );
   expect(await EvalResult.getCompletedIndexPairs('unknown')).toEqual(new Set());
   expect(await EvalResult.getErrorIndexRows('scope')).toEqual([
-    { id: expect.any(String), testIdx: 3, promptIdx: 1 },
+    { id: expect.any(String), testIdx: 3, promptIdx: 1, expansionId: null },
   ]);
   expect(await EvalResult.getErrorIndexRows('sibling')).toEqual([]);
   const rows = await EvalResult.findManyByEvalId('scope', { testIdx: 0 });
