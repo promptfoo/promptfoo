@@ -960,7 +960,7 @@ export function sanitizeEncodedInputs(
       continue;
     }
     if (sensitive) {
-      safe.prompt[field] = text.replaceAll(payload, REDACTED);
+      safe.prompt[field] = text.split(payload).join(REDACTED);
     } else if (matched) {
       safe.prompt[field] = restorePromptText(text, source.prompt[field], payload);
     }

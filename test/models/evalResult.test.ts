@@ -837,6 +837,19 @@ it('keeps base64 prompts redacted when originalText embeds a credential, includi
   expect(JSON.stringify(exported)).not.toContain(encodedWithKey);
 });
 
+it('masks every embedded copy of a short credential-bearing payload', () => {
+  const originalText = 'password=dummy';
+  const payload = Buffer.from(originalText).toString('base64');
+  const result = sanitizeResultForJsonlArtifact(
+    createEvaluateResult({
+      testCase: { vars: { prompt: payload }, metadata: { strategyId: 'base64', originalText } },
+      prompt: { raw: `First ${payload}, then ${payload}`, label: '{{prompt}}' },
+    }),
+  );
+  expect(result.prompt.raw).toBe('First [REDACTED], then [REDACTED]');
+  expect(result.testCase.vars?.prompt).toBe('[REDACTED]');
+});
+
 it('fails closed on encoded prompts across JSONL and DB export whenever PROMPTFOO_STRIP_METADATA is enabled', async () => {
   // Build synthetic test token at runtime to avoid triggering GitHub secret scanning / push protection rules.
   const syntheticGithubToken = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_');
