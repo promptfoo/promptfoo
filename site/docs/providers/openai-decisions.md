@@ -70,15 +70,21 @@ npx promptfoo@latest eval --no-cache -o results.json
 | `maxRetries`                                       | HTTP retry limit. Set to `0` to disable retries.                                                                                |
 | `cost`, `inputCost`, `outputCost`                  | Optional per-token prices. Set `cost` for a flat rate, or both `inputCost` and `outputCost`, to enable a cost estimate.         |
 
-Other services that implement the same `/v1/decisions` endpoint work through `apiBaseUrl`, as a provider or as the grader. For example, [Nace's Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions) works as a cheap, consistent `llm-rubric` grader: it bills input tokens only, and repeated runs grade the same output with the same probability. Use the entry below as a provider, or as `defaultTest.options.provider` to grade:
+To call another service that implements `/v1/decisions`, set `apiBaseUrl` and name its API key environment variable. For example, export `NACE_API_KEY` and use [Nace Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions) to check a support ticket.
 
 ```yaml
 providers:
-  - id: openai:decisions:drex-max-v2
+  - id: openai:decisions:drex-max-v2.5
     config:
       apiBaseUrl: https://console.nace.ai/v1
       apiKeyEnvar: NACE_API_KEY
+      questions:
+        - type: predicate
+          name: duplicate_charge
+          instructions: The customer reports more than one charge for the same purchase.
 ```
+
+For `llm-rubric`, put the same `id` and `config` under `defaultTest.options.provider` and omit `questions`. Promptfoo builds the grading question from the rubric.
 
 For gateway-only authentication through a custom `Authorization` header or URL userinfo, set both `apiKeyRequired: false` and `useDefaultApiKey: false`. This skips the OpenAI API-key check and disables ambient `OPENAI_API_KEY` fallback; explicitly configured keys are still honored.
 
