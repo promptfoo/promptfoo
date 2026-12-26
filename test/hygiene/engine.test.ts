@@ -1,40 +1,27 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { expect, it, onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from '../util/utils';
-import {
-  createDiagnostic,
-  createHygieneFile,
-  discoverTestFiles,
-  formatDiagnostic,
-  scanHygieneFiles,
-  sortDiagnostics,
-  toPosixRelativePath,
-} from './engine';
+import { expect, it } from 'vitest';
+import { useTempDir } from '../util/utils';
+import * as engine from './engine';
 
 it('streams sorted tests past relative and absolute exclusions and disappearing paths', () => {
-  const rootDir = createTempDir();
-  onTestFinished(() => removeTempDir(rootDir));
+  const rootDir = useTempDir();
   const gone = path.join(rootDir, 'gone');
   const replaced = path.join(rootDir, 'replaced');
   mkdirSync(replaced);
   mkdirSync(gone);
   mkdirSync(path.join(rootDir, 'nested'));
   const files = ['nested/a.test.ts', 'nested/b.spec.ts', 'z.test.tsx'];
-  for (const file of [
-    ...files,
-    'missing.test.ts',
-    'omit.test.ts',
-    'nested/skip.spec.ts',
-    'helper.ts',
-  ]) {
+  const nestedFile = 'nested/skip.spec.ts';
+
+  for (const file of [...files, 'missing.test.ts', 'omit.test.ts', nestedFile, 'helper.ts']) {
     writeFileSync(path.join(rootDir, file), 'badCall();');
   }
   const events: string[] = [];
-  const summary = scanHygieneFiles({
+  const summary = engine.scanHygieneFiles({
     rootDir,
-    excludeFiles: [path.join(rootDir, 'omit.test.ts'), 'nested/skip.spec.ts'],
+    excludeFiles: [path.join(rootDir, 'omit.test.ts'), nestedFile],
     readDirectory(dir) {
       const entries = readdirSync(dir, { withFileTypes: true });
       if (dir === rootDir) {
@@ -47,7 +34,7 @@ it('streams sorted tests past relative and absolute exclusions and disappearing 
     },
     readFile(file) {
       const source = readFileSync(file, 'utf8');
-      events.push(`read ${toPosixRelativePath(rootDir, file)}`);
+      events.push(`read ${engine.toPosixRelativePath(rootDir, file)}`);
       return source;
     },
     scanFile({ file, sourceFile }) {
@@ -56,19 +43,14 @@ it('streams sorted tests past relative and absolute exclusions and disappearing 
     },
   });
   expect(events).toEqual(files.flatMap((file) => [`read ${file}`, `scan ${file}`]));
-  expect(summary).toEqual({
-    discoveredFiles: 6,
-    excludedFiles: 2,
-    missingFiles: 1,
-    scannedFiles: 3,
-  });
+  const expected = { discoveredFiles: 6, excludedFiles: 2, missingFiles: 1, scannedFiles: 3 };
+  expect(summary).toEqual(expected);
 });
 
 it('surfaces missing scan roots and permission failures inside the corpus', () => {
-  const rootDir = createTempDir();
-  onTestFinished(() => removeTempDir(rootDir));
+  const rootDir = useTempDir();
   const child = path.join(rootDir, 'child');
-  expect(() => discoverTestFiles(child)).toThrow('ENOENT');
+  expect(() => engine.discoverTestFiles(child)).toThrow('ENOENT');
   mkdirSync(child);
   writeFileSync(path.join(child, 'a.test.ts'), 'badCall();');
   const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
@@ -76,14 +58,14 @@ it('surfaces missing scan roots and permission failures inside the corpus', () =
     throw denied;
   }
   expect(() =>
-    discoverTestFiles(rootDir, {
+    engine.discoverTestFiles(rootDir, {
       readDirectory: (dir) =>
         dir === child ? unreadable() : readdirSync(dir, { withFileTypes: true }),
     }),
   ).toThrow(denied);
-  expect(() => scanHygieneFiles({ rootDir, readFile: unreadable, scanFile: () => {} })).toThrow(
-    denied,
-  );
+  expect(() =>
+    engine.scanHygieneFiles({ rootDir, readFile: unreadable, scanFile: () => {} }),
+  ).toThrow(denied);
 });
 
 it('includes symlinked test files without following directory symlinks', () => {
@@ -96,32 +78,30 @@ it('includes symlinked test files without following directory symlinks', () => {
       isDirectory: () => false,
     }));
   };
-  expect(discoverTestFiles(root, { readDirectory })).toEqual([path.join(root, 'linked.test.ts')]);
+  const files = engine.discoverTestFiles(root, { readDirectory });
+  expect(files).toEqual([path.join(root, 'linked.test.ts')]);
 });
 
 it('formats a source location after a non-BMP character and CRLF with a concise snippet', () => {
   const source = '// 😀 café\r\n  badCall();';
-  const file = createHygieneFile({ file: 'nested\\fixture.test.ts', source });
+  const file = engine.createHygieneFile({ file: 'nested\\fixture.test.ts', source });
   const diagnostic = (start: number, snippet?: string) =>
-    createDiagnostic(file, { start, snippet, ruleId: 'bad', message: 'avoid' });
-  expect(formatDiagnostic(diagnostic(14))).toBe(
-    'nested/fixture.test.ts:2:3 [bad] avoid: badCall();',
-  );
+    engine.createDiagnostic(file, { start, snippet, ruleId: 'bad', message: 'avoid' });
+  const actual = engine.formatDiagnostic(diagnostic(14));
+  expect(actual).toBe('nested/fixture.test.ts:2:3 [bad] avoid: badCall();');
   expect(diagnostic(-1)).toMatchObject({ line: 1, column: 1, snippet: '// 😀 café' });
-  const blank = createHygieneFile({ file: 'a', source: '\nnext();' });
-  expect(formatDiagnostic(createDiagnostic(blank, { start: 0, ruleId: 'x', message: 'msg' }))).toBe(
-    'a:1:1 [x] msg',
-  );
+  const blank = engine.createHygieneFile({ file: 'a', source: '\nnext();' });
+  const options = { start: 0, ruleId: 'x', message: 'msg' };
+  expect(engine.formatDiagnostic(engine.createDiagnostic(blank, options))).toBe('a:1:1 [x] msg');
   expect(diagnostic(100)).toMatchObject({ line: 2, column: 13 });
   expect(diagnostic(14, ' badCall(\n   "x"\n ); ').snippet).toBe('badCall( "x" );');
   expect(diagnostic(14, 'x'.repeat(130)).snippet).toBe(`${'x'.repeat(117)}...`);
 });
 
-it('normalizes a Windows path relative to the scan root', () => {
-  expect(toPosixRelativePath('C:\\repo', 'C:\\repo\\tests\\x.spec.ts', path.win32)).toBe(
+it('normalizes a Windows path relative to the scan root', () =>
+  expect(engine.toPosixRelativePath('C:\\repo', 'C:\\repo\\tests\\x.spec.ts', path.win32)).toBe(
     'tests/x.spec.ts',
-  );
-});
+  ));
 
 it('orders diagnostics by source position then rule without mutating the scan', () => {
   const diagnostic = (file: string, line: number, column: number, ruleId = 'rule') => ({
@@ -139,5 +119,5 @@ it('orders diagnostics by source position then rule without mutating the scan', 
     diagnostic('a', 2, 5, 'a'),
     diagnostic('z', 1, 1),
   ];
-  expect(sortDiagnostics(Object.freeze([...expected].reverse()))).toEqual(expected);
+  expect(engine.sortDiagnostics(Object.freeze([...expected].reverse()))).toEqual(expected);
 });

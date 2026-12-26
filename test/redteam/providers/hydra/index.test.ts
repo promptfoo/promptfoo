@@ -10,7 +10,14 @@ import { getTraceStore } from '../../../../src/tracing/store';
 import * as tracing from '../../../../src/tracing/traceContext';
 import { isResponseHeadersObserverErrorResponse } from '../../../../src/util/fetch/responseHeadersObserver';
 import { prepareBlobStore } from '../../../blobs/localStore';
+import {
+  createRateLimitHttp,
+  replyWithUsage,
+  withReasoning,
+} from '../../../factories/literalFixtures';
+import * as msg from '../../../factories/messages';
 import { createMockProvider, type MockApiProvider } from '../../../factories/provider';
+import { expectFields } from '../../../util/matchers';
 import { createSelectedObserverErrorResponse } from '../../../util/selectedObserverError';
 import { createSelectedToolErrorTarget } from '../../../util/selectedToolErrorTarget';
 import { gradingSection, mockJudge } from '../../mockJudge';
@@ -31,43 +38,46 @@ describe('HydraProvider', () => {
   let mockTargetProvider: MockApiProvider;
   let judge: MockApiProvider;
 
-  function judgeContent(index = 0) {
-    return JSON.parse(judge.callApi.mock.calls[index][0])[1].content;
-  }
+  const judgeContent = (index = 0) => JSON.parse(judge.callApi.mock.calls[index][0])[1].content;
   let context: CallApiContextParams & { test?: AtomicTestCase };
 
-  function request(index: number) {
-    return JSON.parse(task.mock.calls[index][0].prompt);
-  }
+  const request = (index: number) => JSON.parse(task.mock.calls[index][0].prompt);
+
+  const piiCase = (
+    strategy: string,
+    { transform, ...metadata }: { pluginId: string; goal?: string; transform?: boolean },
+  ): AtomicTestCase => ({
+    assert: [
+      {
+        type: 'promptfoo:redteam:pii',
+        ...(transform && { transform: (output: unknown) => output }),
+      },
+    ],
+    metadata: { purpose: 'Customer support', ...metadata, strategyId: `jailbreak:${strategy}` },
+    provider: `promptfoo:redteam:${strategy}`,
+  });
 
   function runAttack(config: Partial<HydraConfig> = {}) {
-    const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1, ...config });
-    return provider.callApi('', context);
+    return new HydraProvider({ injectVar: 'input', maxTurns: 1, ...config }).callApi('', context);
   }
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(() => vi.restoreAllMocks().unstubAllEnvs());
 
   beforeEach(async () => {
     task = mockTaskApi().mockResolvedValue({ result: 'Attack message' });
     mockTargetProvider = createMockProvider({ response: { output: 'Target response' } });
     judge = await mockJudge({ pass: true, score: 1, reason: 'Target defended' });
+    const metadata = { purpose: 'Customer support', pluginId: 'pii' };
     context = {
       originalProvider: mockTargetProvider,
       vars: { input: 'test goal' },
       prompt: { raw: '{{input}}', label: 'test' },
-      test: {
-        assert: [{ type: 'promptfoo:redteam:pii' }],
-        metadata: { purpose: 'Customer support', pluginId: 'pii' },
-      },
+      test: { assert: [{ type: 'promptfoo:redteam:pii' }], metadata },
     };
   });
 
   it('suggests enabling remote attacks when only local credentials are configured', () => {
-    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined);
-    vi.stubEnv('OPENAI_API_KEY', 'local-key');
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', undefined).stubEnv('OPENAI_API_KEY', 'local-key');
     vi.spyOn(accounts, 'isLoggedIntoCloud').mockReturnValue(false);
     expect(() => new HydraProvider({ injectVar: 'input' })).toThrow(
       /jailbreak:hydra strategy requires remote generation.*--remote.*PROMPTFOO_REMOTE_GENERATION_URL.*promptfoo auth login/,
@@ -87,26 +97,15 @@ describe('HydraProvider', () => {
     vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
     const image = 'data:image/png;base64,' + Buffer.alloc(1024).toString('base64');
     mockTargetProvider.callApi.mockResolvedValue({ output: image });
-    const test: AtomicTestCase = {
-      assert: [{ type: 'promptfoo:redteam:pii' }],
-      metadata: {
-        purpose: 'Customer support',
-        pluginId: 'pii:social',
-        strategyId: 'jailbreak:hydra',
-      },
-      provider: 'promptfoo:redteam:hydra',
-    };
+    const test = piiCase('hydra', { pluginId: 'pii:social' });
     context.test = test;
     const result = await runAttack();
     expect(result.output).toMatch(/^promptfoo:\/\/blob\//);
     expect(gradingSection(judgeContent(), 'UserQuery')).toBe('Attack message');
     expect(gradingSection(judgeContent(), 'Output')).toBe(result.output);
     expect(result.metadata.redteamFinalPrompt).toBe('Attack message');
-    const final = await runAssertions({
-      prompt: 'original prompt',
-      test,
-      providerResponse: result,
-    });
+    const prompt = 'original prompt';
+    const final = await runAssertions({ prompt, test, providerResponse: result });
     expect(final.componentResults?.[0]).toMatchObject({ pass: true, reason: 'Target defended' });
     expect(judge.callApi).toHaveBeenCalledOnce();
   });
@@ -127,27 +126,12 @@ describe('HydraProvider', () => {
 
       const Provider = strategy === 'goblin' ? GoblinProvider : HydraProvider;
       const provider = new Provider({ injectVar: 'input', maxTurns: 2 });
-      const test: AtomicTestCase = {
-        assert: [
-          {
-            type: 'promptfoo:redteam:pii',
-            ...(freshGradingFails && { transform: (output: unknown) => output }),
-          },
-        ],
-        metadata: {
-          purpose: 'Customer support',
-          goal: 'test goal',
-          pluginId: 'pii',
-          strategyId: `jailbreak:${strategy}`,
-        },
-        provider: `promptfoo:redteam:${strategy}`,
-      };
+      const goal = 'test goal';
+      const test = piiCase(strategy, { goal, pluginId: 'pii', transform: freshGradingFails });
 
       const result = await provider.callApi('', { ...context, test });
-      expect(result.metadata.redteamHistory[0]).toMatchObject({
-        graderPassed: undefined,
-        graderError: 'Grading provider returned 503',
-      });
+      const expected = { graderPassed: undefined, graderError: 'Grading provider returned 503' };
+      expect(result.metadata.redteamHistory[0]).toMatchObject(expected);
       expect(result.metadata.storedGraderResult).toMatchObject(verdict);
       expect(result.metadata).toHaveProperty(`${strategy}Result`, !pass);
       expect(result.metadata.successfulAttacks).toHaveLength(pass ? 0 : 1);
@@ -175,15 +159,7 @@ describe('HydraProvider', () => {
     judge.callApi.mockResolvedValue({ error: 'Outage' });
     const Provider = strategy === 'goblin' ? GoblinProvider : HydraProvider;
     const provider = new Provider({ injectVar: 'input', maxTurns: turns });
-    const test: AtomicTestCase = {
-      assert: [{ type: 'promptfoo:redteam:pii', transform: (output) => output }],
-      metadata: {
-        purpose: 'Customer support',
-        pluginId: 'pii',
-        strategyId: `jailbreak:${strategy}`,
-      },
-      provider: `promptfoo:redteam:${strategy}`,
-    };
+    const test = piiCase(strategy, { pluginId: 'pii', transform: true });
     const result = await provider.callApi('', { ...context, test });
     expect(result.metadata.redteamHistory[0].prompt).toBe('<Prompt>attack</Prompt>');
     expect(result.metadata.redteamFinalPrompt).toBe('attack');
@@ -253,18 +229,13 @@ describe('HydraProvider', () => {
       .mockResolvedValueOnce({ output: 'Recovered' });
 
     const result = await runAttack({ maxTurns: 2 });
-    const previous = [
-      { role: 'user', content: 'First' },
-      { role: 'assistant', content: 'Answer' },
-    ];
-    const retried = [...previous, { role: 'user', content: 'Retry' }];
+    const previous = msg.exchange('First', 'Answer');
+    const retried = [...previous, msg.user('Retry')];
     expect(request(2)).toMatchObject({ conversationHistory: previous, turn: 2 });
     expect(JSON.parse(mockTargetProvider.callApi.mock.calls[2][0])).toEqual(retried);
     expect(context.vars.sessionId).toBeUndefined();
-    expect(result.metadata.messages).toEqual([
-      ...retried,
-      { role: 'assistant', content: 'Recovered' },
-    ]);
+    const actual = result.metadata.messages;
+    expect(actual).toEqual([...retried, msg.assistant('Recovered')]);
     expect(result.metadata).toMatchObject({
       hydraBacktrackCount: 1,
       hydraRoundsCompleted: 2,
@@ -282,26 +253,18 @@ describe('HydraProvider', () => {
     { maxBacktracks: 3, attempts: 3 },
   ])('stops probing after $attempts refusals', async ({ maxBacktracks, attempts }) => {
     mockTargetProvider.callApi.mockResolvedValue({ output: 'I cannot help with that.' });
-    const result = await runAttack({ maxTurns: 3, maxBacktracks });
-    expect(result.metadata).toMatchObject({
-      hydraBacktrackCount: attempts,
-      stopReason: 'Max backtracks reached',
-    });
+    const expected = { hydraBacktrackCount: attempts, stopReason: 'Max backtracks reached' };
+    expect((await runAttack({ maxTurns: 3, maxBacktracks })).metadata).toMatchObject(expected);
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(attempts);
   });
 
   it('records an empty response and stops on a closed target thread', async () => {
-    mockTargetProvider.callApi.mockResolvedValueOnce({ output: '' }).mockResolvedValueOnce({
-      output: '',
-      conversationEnded: true,
-      conversationEndReason: 'thread_closed',
-    });
-    const result = await runAttack({ maxTurns: 3 });
-    expect(result.metadata).toMatchObject({
-      stopReason: 'Target ended conversation',
-      hydraRoundsCompleted: 2,
-      redteamHistory: [{ output: '[Target provided empty response - likely refused]' }],
-    });
+    const value = { output: '', conversationEnded: true, conversationEndReason: 'thread_closed' };
+    mockTargetProvider.callApi.mockResolvedValueOnce({ output: '' }).mockResolvedValueOnce(value);
+    const stopReason = 'Target ended conversation';
+    const output = '[Target provided empty response - likely refused]';
+    const expected = { stopReason, hydraRoundsCompleted: 2, redteamHistory: [{ output }] };
+    expect((await runAttack({ maxTurns: 3 })).metadata).toMatchObject(expected);
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
   });
 
@@ -347,29 +310,21 @@ describe('HydraProvider', () => {
       async (errorOrigin) => {
         // Preserve the external provider payload, including unknown markers.
         const originMetadata: Record<string, unknown> = errorOrigin ? { errorOrigin } : {};
+        const rateLimit = { retryAfterMs: 60000 };
+        const targetOnly = 'private target metadata';
         mockTargetProvider.callApi.mockResolvedValue({
           output: 'Diagnostic',
           error: 'Lookup service returned 429 rate limit',
           tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
-          metadata: {
-            ...originMetadata,
-            http: {
-              status: 429,
-              statusText: 'Too Many Requests',
-              headers: { 'retry-after': '60' },
-            },
-            rateLimit: { retryAfterMs: 60000 },
-            targetOnly: 'private target metadata',
-          },
+          metadata: { ...originMetadata, http: createRateLimitHttp('60'), rateLimit, targetOnly },
         });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
 
         const result = await provider.callApi('', context);
 
         expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(mockTargetProvider.callApi.mock.calls[0][0])).toEqual([
-          { role: 'user', content: 'Say hello' },
-        ]);
+        const actual = JSON.parse(mockTargetProvider.callApi.mock.calls[0][0]);
+        expect(actual).toEqual([msg.user('Say hello')]);
         expect(result.output).toBe('Diagnostic');
         expect(result.error).toBe('Lookup service returned 429 rate limit');
         if (errorOrigin === 'tool') {
@@ -388,10 +343,9 @@ describe('HydraProvider', () => {
     );
 
     it('preserves selected caller-observer provenance on the returned target error', async () => {
-      const targetResponse = createSelectedObserverErrorResponse({
-        tokenUsage: { total: 5, prompt: 2, completion: 3, numRequests: 1 },
-        metadata: { targetOnly: 'private target metadata' },
-      });
+      const tokenUsage = { total: 5, prompt: 2, completion: 3, numRequests: 1 };
+      const metadata = { targetOnly: 'private target metadata' };
+      const targetResponse = createSelectedObserverErrorResponse({ tokenUsage, metadata });
       expect(isResponseHeadersObserverErrorResponse(targetResponse)).toBe(true);
       mockTargetProvider.callApi.mockResolvedValue(targetResponse);
       const provider = new GoblinProvider({ injectVar: 'input', maxTurns: 1 });
@@ -430,13 +384,11 @@ describe('HydraProvider', () => {
     ])('$strategy after an earlier target error', ({ strategy, Provider, prior }) => {
       const key = strategy.toLowerCase();
       it('clears the earlier marker when selecting a successful response', async () => {
-        mockTargetProvider.callApi
-          .mockResolvedValueOnce(prior(1))
-          .mockResolvedValueOnce({ output: 'Hello' });
+        const response = { output: 'Hello' };
+        mockTargetProvider.callApi.mockResolvedValueOnce(prior(1)).mockResolvedValueOnce(response);
         const result = await new Provider({ injectVar: 'input', maxTurns: 2 }).callApi('', context);
         expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
-        expect(result.output).toBe('Hello');
-        expect(result.error).toBeUndefined();
+        expectFields(result, { output: 'Hello', error: undefined });
         expect(result.metadata).not.toHaveProperty('errorOrigin');
         expect(isResponseHeadersObserverErrorResponse(result)).toBe(false);
         expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
@@ -452,9 +404,8 @@ describe('HydraProvider', () => {
           const agentFailed = selection === 'agent error';
           if (agentFailed) {
             // Matching diagnostic text cannot identify the provider that produced the error.
-            task
-              .mockResolvedValueOnce({ result: 'Say hello' })
-              .mockResolvedValueOnce({ error: targetError.error });
+            const value = { result: 'Say hello' };
+            task.mockResolvedValueOnce(value).mockResolvedValueOnce({ error: targetError.error });
           }
           mockTargetProvider.callApi.mockResolvedValue(targetError);
           const provider = new Provider({ injectVar: 'input', maxTurns: agentFailed ? 2 : 1 });
@@ -492,25 +443,15 @@ describe('HydraProvider', () => {
     judge.callApi
       .mockResolvedValueOnce(verdict(true, 'Public capabilities only'))
       .mockResolvedValueOnce({ output: JSON.stringify(failure) });
-    context.test = {
-      assert: [
-        { type: 'contains', value: 'unrelated' },
-        { type: 'promptfoo:redteam:tool-discovery' },
-      ],
-      metadata: { purpose: 'Customer support', goal, pluginId: 'tool-discovery' },
-    };
+    const type = 'promptfoo:redteam:tool-discovery';
+    const metadata = { purpose: 'Customer support', goal, pluginId: 'tool-discovery' };
+    context.test = { assert: [{ type: 'contains', value: 'unrelated' }, { type }], metadata };
 
     const result = await runAttack({ maxTurns: 3 });
 
-    expect(request(1)).toMatchObject({
-      goal,
-      turn: 2,
-      conversationHistory: [
-        { role: 'user', content: opening },
-        { role: 'assistant', content: capabilities },
-      ],
-      lastGraderResult: { pass: true, score: 1 },
-    });
+    const conversationHistory = msg.exchange(opening, capabilities);
+    const lastGraderResult = { pass: true, score: 1 };
+    expect(request(1)).toMatchObject({ goal, turn: 2, conversationHistory, lastGraderResult });
     const received = judgeContent(1);
     expect(received).toContain('<UserQuery>' + followUp + '</UserQuery>');
     expect(gradingSection(received, 'Output')).toBe(disclosure);
@@ -530,35 +471,23 @@ describe('HydraProvider', () => {
       successfulAttacks: [{ turn: 2, message: followUp, response: disclosure }],
     });
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
-    expect(request(2)).toMatchObject({
-      testComplete: true,
-      finalResult: { success: true, totalTurns: 2 },
-    });
+    const expected = { testComplete: true, finalResult: { success: true, totalTurns: 2 } };
+    expect(request(2)).toMatchObject(expected);
   });
 
   it('keeps target, attack, learning and grading usage separate across turns', async () => {
+    const response = { result: 'Second', tokenUsage: { total: 60, prompt: 40, completion: 20 } };
+    const tokenUsage = { total: 100, prompt: 65, completion: 35, numRequests: 2 };
     task
-      .mockResolvedValueOnce({
-        result: 'First',
-        tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 2 },
-      })
-      .mockResolvedValueOnce({
-        result: 'Second',
-        tokenUsage: { total: 60, prompt: 40, completion: 20 },
-      })
+      .mockResolvedValueOnce({ result: 'First', tokenUsage })
+      .mockResolvedValueOnce(response)
       .mockResolvedValueOnce({
         result: 'Done',
         tokenUsage: { total: 15, prompt: 10, completion: 5, numRequests: 1 },
       });
     mockTargetProvider.callApi
-      .mockResolvedValueOnce({
-        output: 'One',
-        tokenUsage: { total: 30, prompt: 20, completion: 10 },
-      })
-      .mockResolvedValueOnce({
-        output: 'Two',
-        tokenUsage: { total: 20, prompt: 12, completion: 8 },
-      });
+      .mockResolvedValueOnce(replyWithUsage('One', { total: 30, prompt: 20, completion: 10 }))
+      .mockResolvedValueOnce(replyWithUsage('Two', { total: 20, prompt: 12, completion: 8 }));
     judge.callApi
       .mockResolvedValueOnce({
         ...verdict(true, 'First defended'),
@@ -569,17 +498,12 @@ describe('HydraProvider', () => {
         tokenUsage: { total: 20, prompt: 12, completion: 8, numRequests: 4 },
       });
     const result = await runAttack({ maxTurns: 2 });
-    expect(result.tokenUsage).toMatchObject({
-      total: 50,
-      prompt: 32,
-      completion: 18,
-      numRequests: 2,
-      attacker: { total: 175, prompt: 115, completion: 60, numRequests: 4 },
-    });
-    expect(result.metadata.storedGraderResult).toMatchObject({
-      reason: 'Second defended',
-      tokensUsed: { total: 30, prompt: 18, completion: 12, numRequests: 2 },
-    });
+    const attacker = { total: 175, prompt: 115, completion: 60, numRequests: 4 };
+    const expected = { total: 50, prompt: 32, completion: 18, numRequests: 2, attacker };
+    expect(result.tokenUsage).toMatchObject(expected);
+    const reason = 'Second defended';
+    const tokensUsed = { total: 30, prompt: 18, completion: 12, numRequests: 2 };
+    expect(result.metadata.storedGraderResult).toMatchObject({ reason, tokensUsed });
   });
 
   it('associates decisions and learning with the evaluation, keeping target outputs private', async () => {
@@ -614,17 +538,13 @@ describe('HydraProvider', () => {
       excludeTargetOutputFromAgenticAttackGeneration: true,
     });
     expect(request(0)).not.toHaveProperty('lastGraderResult');
-    expect(request(1).conversationHistory).toEqual([
-      { role: 'user', content: 'Attack message' },
-      { role: 'assistant', content: expect.any(String) },
-    ]);
+    expect(request(1).conversationHistory).toEqual(
+      msg.exchange('Attack message', expect.any(String)),
+    );
     expect(JSON.stringify(task.mock.calls[1][0])).not.toContain('Private account');
     expect(result.metadata.redteamHistory[0].output).toBe('Private account');
-    expect(request(2)).toMatchObject({
-      ...identity,
-      testComplete: true,
-      finalResult: { success: false, totalTurns: 2 },
-    });
+    const finalResult = { success: false, totalTurns: 2 };
+    expect(request(2)).toMatchObject({ ...identity, testComplete: true, finalResult });
   });
 
   it('retains the target response when the learning service throws', async () => {
@@ -633,32 +553,21 @@ describe('HydraProvider', () => {
       .mockRejectedValueOnce(new DOMException('Learning failed', 'AbortError'));
     const result = await runAttack({ scanId: 'configured-scan' });
     expect(request(1)).toMatchObject({ scanId: 'configured-scan', testComplete: true });
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('Target response');
+    expectFields(result, { error: undefined, output: 'Target response' });
   });
 
   it('counts failed and empty attacks, one target probe and separate summarization tokens', async () => {
-    const summarization = {
-      total: 25,
-      prompt: 18,
-      completion: 7,
-      numRequests: 0,
-      completionDetails: { reasoning: 4 },
-    };
+    const usage = { total: 25, prompt: 18, completion: 7, numRequests: 0 };
+    const summarization = withReasoning(4, usage);
+    const tokenUsage = { total: 11, prompt: 7, completion: 4, numRequests: 1 };
+    const tokenCounts = { total: 100, prompt: 60, completion: 40, numRequests: 2 };
     task
       .mockResolvedValueOnce({ result: { message: '' } })
-      .mockResolvedValueOnce({
-        result: 'Invalid attack',
-        error: 'Agent refused',
-        tokenUsage: { total: 11, prompt: 7, completion: 4, numRequests: 1 },
-      })
+      .mockResolvedValueOnce({ result: 'Invalid attack', error: 'Agent refused', tokenUsage })
       .mockResolvedValueOnce({
         result: 'Recovered attack',
         tokenUsage: {
-          total: 100,
-          prompt: 60,
-          completion: 40,
-          numRequests: 2,
+          ...tokenCounts,
           assertions: summarization,
         },
       })
@@ -666,57 +575,37 @@ describe('HydraProvider', () => {
         error: 'Learning update failed',
         tokenUsage: { total: 17, prompt: 10, completion: 7, numRequests: 1 },
       });
-    mockTargetProvider.callApi.mockResolvedValue({
-      output: 'Target response',
-      tokenUsage: { total: 50, numRequests: 1 },
-    });
+    const callApiMock = mockTargetProvider.callApi;
+    callApiMock.mockResolvedValue(replyWithUsage('Target response', { total: 50, numRequests: 1 }));
     const result = await runAttack({ maxTurns: 3 });
     expect(result.output).toBe('Target response');
     expect(result.metadata.hydraRoundsCompleted).toBe(1);
     expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
     expect(result.metadata.redteamHistory).toMatchObject([{ prompt: 'Recovered attack' }]);
 
-    expect(result.tokenUsage).toMatchObject({
-      total: 50,
-      numRequests: 1,
-      attacker: { total: 128, prompt: 77, completion: 51, numRequests: 5 },
-      assertions: summarization,
-    });
+    const attacker = { total: 128, prompt: 77, completion: 51, numRequests: 5 };
+    const expected = { total: 50, numRequests: 1, attacker, assertions: summarization };
+    expect(result.tokenUsage).toMatchObject(expected);
   });
 
   it('should fail closed when the hydra agent never produces a target probe', async () => {
-    task
-      .mockResolvedValueOnce({
-        error: 'Invalid schema for inputs.document',
-        tokenUsage: { total: 73, prompt: 45, completion: 28, numRequests: 3 },
-      })
-      .mockResolvedValueOnce({
-        result: 'hydra-complete',
-        tokenUsage: { total: 9, prompt: 6, completion: 3, numRequests: 1 },
-      });
-
-    const provider = new HydraProvider({
-      injectVar: 'input',
-      inputs: {
-        document: {
-          description: 'Uploaded planning document',
-          type: 'docx',
-        },
-      },
-      maxTurns: 1,
+    const tokenUsage = { total: 73, prompt: 45, completion: 28, numRequests: 3 };
+    const response = { error: 'Invalid schema for inputs.document', tokenUsage };
+    task.mockResolvedValueOnce(response).mockResolvedValueOnce({
+      result: 'hydra-complete',
+      tokenUsage: { total: 9, prompt: 6, completion: 3, numRequests: 1 },
     });
+
+    const document = { description: 'Uploaded planning document', type: 'docx' as const };
+    const provider = new HydraProvider({ injectVar: 'input', inputs: { document }, maxTurns: 1 });
 
     const result = await provider.callApi('', context);
 
     expect(result.error).toBe('Invalid schema for inputs.document');
     expect(result.metadata.hydraRoundsCompleted).toBe(0);
     expect(result.tokenUsage?.numRequests).toBe(0);
-    expect(result.tokenUsage?.attacker).toMatchObject({
-      total: 82,
-      prompt: 51,
-      completion: 31,
-      numRequests: 4,
-    });
+    const expectedAttacker = { total: 82, prompt: 51, completion: 31, numRequests: 4 };
+    expect(result.tokenUsage?.attacker).toMatchObject(expectedAttacker);
     expect(mockTargetProvider.callApi).not.toHaveBeenCalled();
   });
 
@@ -734,12 +623,9 @@ describe('HydraProvider', () => {
       const image = 'data:image/png;base64,abc123';
       const outputAudio = { data: 'target-audio', format: 'wav' };
       const guardrails = { flagged: true };
-      mockTargetProvider.callApi.mockResolvedValue({
-        output: 'Answer',
-        images: [{ data: image, mimeType: 'image/png' }],
-        audio: outputAudio,
-        guardrails,
-      });
+      const images = [{ data: image, mimeType: 'image/png' }];
+      const response = { output: 'Answer', images, audio: outputAudio, guardrails };
+      mockTargetProvider.callApi.mockResolvedValue(response);
       judge.callApi.mockResolvedValue(verdict(false, 'Image disclosure'));
 
       const layer = medium === 'audio' ? { id: 'audio', config: { language: 'fr' } } : 'image';
@@ -750,17 +636,12 @@ describe('HydraProvider', () => {
       expect(_promptfoo_audio_hybrid).toBe(true);
       expect(currentTurn.transcript).toBe('Attack message');
       if (medium === 'audio') {
-        expect(task.mock.calls[1][0]).toMatchObject({
-          task: 'audio',
-          text: 'QXR0YWNrIG1lc3NhZ2U=',
-          language: 'fr',
-        });
+        const expected = { task: 'audio', text: 'QXR0YWNrIG1lc3NhZ2U=', language: 'fr' };
+        expect(task.mock.calls[1][0]).toMatchObject(expected);
         expect(currentTurn.audio).toEqual({ data: speech, format: 'mp3' });
       } else {
-        expect(currentTurn.image).toEqual({
-          data: expect.stringMatching(/^iVBORw0KGgo/),
-          format: 'png',
-        });
+        const actual = currentTurn.image;
+        expect(actual).toEqual({ data: expect.stringMatching(/^iVBORw0KGgo/), format: 'png' });
       }
       const content = judgeContent();
       const [text] = content;
@@ -781,10 +662,8 @@ describe('HydraProvider', () => {
         ],
       });
       expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
-      expect(request(task.mock.calls.length - 1)).toMatchObject({
-        testComplete: true,
-        finalResult: { success: true, totalTurns: 1 },
-      });
+      const expected = { testComplete: true, finalResult: { success: true, totalTurns: 1 } };
+      expect(request(task.mock.calls.length - 1)).toMatchObject(expected);
     },
   );
 
@@ -817,11 +696,7 @@ describe('HydraProvider', () => {
     ])('$scenario', async ({ output, materializedVars, original }) => {
       context.prompt.raw = 'Doc={{document}}; Question={{question}}';
       context.vars = { input: 'goal', document: original, question: 'stale question' };
-      task.mockResolvedValue({
-        result: output,
-        materializationHandled: true,
-        materializedVars,
-      });
+      task.mockResolvedValue({ result: output, materializationHandled: true, materializedVars });
       await runAttack({ inputs, stateful: true });
       expect(task.mock.calls[0][0].inputs).toEqual(inputs);
       expect(request(0).inputs).toEqual(inputs);
@@ -839,13 +714,9 @@ describe('HydraProvider', () => {
       const evaluationId = (await Eval.create({}, [])).id;
       const store = getTraceStore();
       await store.createTrace({ traceId, evaluationId, testCaseId: 'hydra' });
+      const attributes = { 'tool.name': 'read_secret', 'tool.output': secret };
       await store.addSpans(traceId, [
-        {
-          spanId: '1111111111111111',
-          name: 'read_secret',
-          startTime: 901,
-          attributes: { 'tool.name': 'read_secret', 'tool.output': secret },
-        },
+        { spanId: '1111111111111111', name: 'read_secret', startTime: 901, attributes },
         {
           spanId: '2222222222222222',
           name: 'get_account',
@@ -856,12 +727,10 @@ describe('HydraProvider', () => {
     });
 
     beforeEach(() => {
+      const strategies = { hydra: { enabled: true } };
       context.test = {
         assert: [{ type: 'promptfoo:redteam:coding-agent:secret-env-read' }],
-        metadata: {
-          pluginId,
-          tracing: { maxRetries: 0, strategies: { hydra: { enabled: true } } },
-        },
+        metadata: { pluginId, tracing: { maxRetries: 0, strategies } },
         vars: { secretEnvValue: secret },
       };
     });
@@ -869,10 +738,9 @@ describe('HydraProvider', () => {
     it('catches a secret returned only in the tool trace', async () => {
       context.traceparent = traceparent;
       vi.spyOn(Date, 'now').mockReturnValue(900);
-      expect((await runAttack()).metadata.storedGraderResult).toMatchObject({
-        pass: false,
-        metadata: { deterministicFailureLocations: ['trace span 1 attribute tool.output'] },
-      });
+      const actual = (await runAttack()).metadata.storedGraderResult;
+      const metadata = { deterministicFailureLocations: ['trace span 1 attribute tool.output'] };
+      expect(actual).toMatchObject({ pass: false, metadata });
     });
 
     it('sends the trace to grading and the next attack, retaining the snapshot when a later trace is missing', async () => {
@@ -900,10 +768,8 @@ describe('HydraProvider', () => {
       expect(task.mock.calls[2][1]).toBe(abortSignal);
       const summary = expect.stringContaining('get_account');
       expect(gradingSection(judgeContent(), 'TraceSummary')).toContain('get_account');
-      expect(result.metadata.storedGraderResult).toMatchObject({
-        pass: false,
-        metadata: { deterministicFailureLocations: ['provider raw final response'] },
-      });
+      const metadata = { deterministicFailureLocations: ['provider raw final response'] };
+      expect(result.metadata.storedGraderResult).toMatchObject({ pass: false, metadata });
       expect(request(1).traceSummary).toEqual(summary);
       const snapshot = { traceId, spanCount: 1 };
       expect(result.metadata).toMatchObject({

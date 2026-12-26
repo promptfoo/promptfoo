@@ -2,7 +2,8 @@ import { ClientSecretCredential } from '@azure/identity';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
-import { createDeferred } from '../../util/utils';
+import { errorContaining } from '../../factories/partialMatches';
+import { expectCalledOnce, expectNoCalls, expectSubstrings } from '../../util/matchers';
 import { withoutCache } from '../openai/shared';
 import {
   agent,
@@ -35,14 +36,10 @@ describe('Foundry client lifecycle', () => {
   beforeEach(() => {
     principals.mockReset();
   });
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(() => vi.unstubAllEnvs().restoreAllMocks().useRealTimers());
 
   it('shares pending lookup even when its first caller cancels', async () => {
-    const pending = createDeferred<Response>();
+    const pending = Promise.withResolvers<Response>();
     lookup.mockReturnValueOnce(pending.promise);
     const p = provider();
     const controller = new AbortController();
@@ -72,11 +69,9 @@ describe('Foundry client lifecycle', () => {
   });
 
   it('shares a failed lookup and keeps the project credential for a fresh lookup', async () => {
-    lookup
-      .mockResolvedValueOnce(missing())
-      .mockResolvedValueOnce(
-        Response.json({ error: { message: 'listing forbidden' } }, { status: 403 }),
-      );
+    const body = { error: { message: 'listing forbidden' } };
+    const options = { status: 403 };
+    lookup.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json(body, options));
     const p = provider();
     for (const result of await Promise.all([p.callApi('one'), p.callApi('two')])) {
       expect(result.error).toContain('listing forbidden');
@@ -103,50 +98,38 @@ describe('Foundry client lifecycle', () => {
     const pending = provider().callApi('hello');
     await vi.runAllTimersAsync();
     const result = await pending;
-    expect(result.metadata).toMatchObject({
-      rateLimitKind: kind,
-      http: { status: 429, headers: { 'retry-after': '2' } },
-    });
+    const http = { status: 429, headers: { 'retry-after': '2' } };
+    expect(result.metadata).toMatchObject({ rateLimitKind: kind, http });
     expect(result.error).toContain(code);
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it.each([agent.name, agent.id])(
-    'resolves %s on a later page after a failed lookup',
-    async (name) => {
-      const decoy = { ...agent, id: 'other_id', name: 'other-agent' };
-      lookup
-        .mockResolvedValueOnce(missing())
-        .mockResolvedValueOnce(Response.json({ data: [decoy] }))
-        .mockResolvedValueOnce(missing())
-        .mockResolvedValueOnce(Response.json({ data: [decoy], last_id: decoy.id, has_more: true }))
-        .mockResolvedValueOnce(Response.json({ data: [agent], has_more: false }));
-      const p = provider({}, name);
-      const missingAgent = await p.callApi('missing');
-      expect(missingAgent.error).toContain(name);
-      expect(missingAgent.error).toContain('was not found');
-      expect(missingAgent.error).toContain('azure:foundry-agent:<agent-name>');
-      expect(respond).not.toHaveBeenCalled();
-      expect(await Promise.all([p.callApi('one'), p.callApi('two')])).toMatchObject([
-        success,
-        success,
-      ]);
-      const list = projectUrl + '/agents';
-      const get = list + '/' + name;
-      expect(lookup.mock.calls.map(([req]) => req.url.split('?')[0])).toEqual([
-        get,
-        list,
-        get,
-        list,
-        list,
-      ]);
-      expect(new URL(lookup.mock.calls[4][0].url).searchParams.get('after')).toBe(decoy.id);
-      for (const [body] of respond.mock.calls) {
-        expect(body.agent_reference).toEqual({ type: 'agent_reference', name: agent.name });
-        expect(body).not.toHaveProperty('agent');
-      }
-    },
-  );
+  const names = [agent.name, agent.id];
+  it.each(names)('resolves %s on a later page after a failed lookup', async (name) => {
+    const decoy = { ...agent, id: 'other_id', name: 'other-agent' };
+    lookup
+      .mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(Response.json({ data: [decoy] }))
+      .mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(Response.json({ data: [decoy], last_id: decoy.id, has_more: true }))
+      .mockResolvedValueOnce(Response.json({ data: [agent], has_more: false }));
+    const p = provider({}, name);
+    const missingAgent = await p.callApi('missing');
+    expect(missingAgent.error).toContain(name);
+    expectSubstrings(() => missingAgent.error, 'was not found', 'azure:foundry-agent:<agent-name>');
+    expect(respond).not.toHaveBeenCalled();
+    const actual = await Promise.all([p.callApi('one'), p.callApi('two')]);
+    expect(actual).toMatchObject([success, success]);
+    const list = projectUrl + '/agents';
+    const get = list + '/' + name;
+    const expected = [get, list, get, list, list];
+    expect(lookup.mock.calls.map(([req]) => req.url.split('?')[0])).toEqual(expected);
+    expect(new URL(lookup.mock.calls[4][0].url).searchParams.get('after')).toBe(decoy.id);
+    for (const [body] of respond.mock.calls) {
+      expect(body.agent_reference).toEqual({ type: 'agent_reference', name: agent.name });
+      expect(body).not.toHaveProperty('agent');
+    }
+  });
 
   it('returns a failed refresh of a near-expiry model token and recovers on the next call', async () => {
     vi.useFakeTimers();
@@ -160,10 +143,8 @@ describe('Foundry client lifecycle', () => {
     await vi.advanceTimersByTimeAsync(3000);
     getToken.mockResolvedValue(token('recovered'));
     expect(await p.callApi('third')).toMatchObject(success);
-    expect(respond.mock.calls.map(([, req]) => req.headers.get('authorization'))).toEqual([
-      'Bearer short-lived',
-      'Bearer recovered',
-    ]);
+    const expected = ['Bearer short-lived', 'Bearer recovered'];
+    expect(respond.mock.calls.map(([, req]) => req.headers.get('authorization'))).toEqual(expected);
     expect(lookup).toHaveBeenCalledOnce();
   });
 
@@ -222,12 +203,10 @@ describe('Foundry client lifecycle', () => {
       expect(principals).toHaveBeenCalledWith(tenant, 'client-' + tenant, 'fixture-' + tenant, {
         authorityHost: azureAuthorityHost,
       });
-      expect(lookup.mock.lastCall![0].headers.get('authorization')).toBe(
-        'Bearer principal-' + index,
-      );
-      expect(respond.mock.lastCall![1].headers.get('authorization')).toBe(
-        'Bearer principal-' + index,
-      );
+      const actual = lookup.mock.lastCall![0].headers.get('authorization');
+      expect(actual).toBe('Bearer principal-' + index);
+      const name = 'authorization';
+      expect(respond.mock.lastCall![1].headers.get(name)).toBe('Bearer principal-' + index);
     }
     expect(getToken).not.toHaveBeenCalled();
   });
@@ -247,16 +226,10 @@ describe('Foundry client lifecycle', () => {
 
   it('rejects an explicit secret when the host restricts Azure credential discovery to its CLI', async () => {
     vi.stubEnv('AZURE_TOKEN_CREDENTIALS', 'AzureCliCredential');
-    const p = provider({
-      azureTenantId: 'tenant',
-      azureClientId: 'client',
-      azureClientSecret: 'secret',
-    });
-    expect(await p.callApi('hello')).toMatchObject({
-      error: expect.stringContaining('AZURE_TOKEN_CREDENTIALS'),
-    });
-    expect(getToken).not.toHaveBeenCalled();
-    expect(lookup).not.toHaveBeenCalled();
+    const azureTenantId = 'tenant';
+    const p = provider({ azureTenantId, azureClientId: 'client', azureClientSecret: 'secret' });
+    expect(await p.callApi('hello')).toMatchObject(errorContaining('AZURE_TOKEN_CREDENTIALS'));
+    expectNoCalls(getToken, lookup);
   });
 
   it('shares a project client initialization failure and retries the project', async () => {
@@ -283,7 +256,6 @@ describe('Foundry client lifecycle', () => {
     const p = provider();
     expect((await p.callApi('hello')).error).toContain('temporary client failure');
     expect(await p.callApi('recovered')).toMatchObject(success);
-    expect(lookup).toHaveBeenCalledOnce();
-    expect(respond).toHaveBeenCalledOnce();
+    expectCalledOnce(lookup, respond);
   });
 });

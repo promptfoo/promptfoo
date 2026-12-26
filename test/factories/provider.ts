@@ -16,14 +16,7 @@ export type MockProviderOptions = Omit<Partial<ApiProvider>, 'callApi' | 'cleanu
 };
 
 export function createTokenUsage(overrides: TokenUsage = {}): TokenUsage {
-  return {
-    total: 10,
-    prompt: 5,
-    completion: 5,
-    cached: 0,
-    numRequests: 1,
-    ...overrides,
-  };
+  return { total: 10, prompt: 5, completion: 5, cached: 0, numRequests: 1, ...overrides };
 }
 
 /**
@@ -36,11 +29,7 @@ export function createTokenUsage(overrides: TokenUsage = {}): TokenUsage {
 export function createProviderResponse(
   overrides: Partial<ProviderResponse> = {},
 ): ProviderResponse {
-  return {
-    output: 'Test output',
-    tokenUsage: createTokenUsage(),
-    ...overrides,
-  };
+  return { output: 'Test output', tokenUsage: createTokenUsage(), ...overrides };
 }
 
 function resolveIdImpl(id: string | (() => string) = 'test-provider'): () => string {
@@ -83,4 +72,18 @@ export function gradingProvidersByRole<T>(provider: (role: string) => T) {
     config: { prompts: ['map config'] },
     application: { text: { prompts: ['application payload'] } },
   };
+}
+
+export function queueResponses(provider: MockApiProvider, ...responses: ProviderResponse[]) {
+  for (const response of responses) {
+    provider.callApi.mockResolvedValueOnce(response);
+  }
+}
+
+export function providerWithCall(callApi: ApiProvider['callApi'], id?: string) {
+  return createMockProvider({ id, callApi });
+}
+
+export function providerReturning(response: ProviderResponse, id?: string) {
+  return createMockProvider({ id, response });
 }

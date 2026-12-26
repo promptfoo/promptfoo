@@ -1,14 +1,13 @@
-import { aroundEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { FishAudioTtsProvider } from '../../src/providers/fishAudio';
 import { encodePcmToWav } from '../../src/providers/pcm';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { checkProviderApiKeys } from '../../src/util/provider';
-import { mockHttp } from './mockHttp';
+import { expectHeaders, mockHttp } from './mockHttp';
 import { holdRequest, withCompletedCache } from './openai/shared';
 
-const http = mockHttp('FISH_');
-aroundEach(withCompletedCache);
+const http = mockHttp('FISH_', withCompletedCache);
 const id = 'fish-audio:tts:s3-pro';
 const mp3 = Uint8Array.from([0xff, 0xfb, 0x90, 0x64, 0, 0x80, 0x01]);
 const wav = new Uint8Array(encodePcmToWav(Buffer.alloc(24), 44100));
@@ -17,17 +16,14 @@ const prompt = { raw: 'Hello', label: 'speech' };
 
 it('sends the exact text and model header to Fish Audio and preserves the MP3 bytes', async () => {
   http.mockResolvedValueOnce(new Response(mp3));
-  const api = await loadApiProvider(id, {
-    env: { FISH_API_KEY: 'suite-key' },
-    options: { env: { FISH_API_KEY: 'provider-key' } },
-  });
+  const options = { env: { FISH_API_KEY: 'provider-key' } };
+  const api = await loadApiProvider(id, { env: { FISH_API_KEY: 'suite-key' }, options });
   const result = await api.callApi('Hi 🐟');
   const [request] = http.mock.calls[0];
   expect(request.method).toBe('POST');
   expect(request.url).toBe('https://api.fish.audio/v1/tts');
   expect(request.redirect).toBe('error');
-  expect(request.headers.get('authorization')).toBe('Bearer provider-key');
-  expect(request.headers.get('model')).toBe('s3-pro');
+  expectHeaders(request.headers, { authorization: 'Bearer provider-key', model: 's3-pro' });
   expect(request.headers.get('content-type')).toBe('application/json');
   expect(await request.json()).toEqual({ text: 'Hi 🐟', format: 'mp3' });
   expect(result).toMatchObject({
@@ -40,26 +36,19 @@ it('sends the exact text and model header to Fish Audio and preserves the MP3 by
 });
 
 it('uses prompt-level WAV settings and bypasses caching for a private voice', async () => {
-  const api = new FishAudioTtsProvider({
-    config: { apiKey: 'explicit', reference_id: 'voice-id' },
-  });
+  const config = { config: { apiKey: 'explicit', reference_id: 'voice-id' } };
+  const api = new FishAudioTtsProvider(config);
   for (let index = 0; index < 2; index++) {
     http.mockResolvedValueOnce(new Response(wav));
-    const result = await api.callApi('Hello', {
-      vars: {},
-      prompt: { ...prompt, config: { format: 'wav' } },
-    });
-    expect(result).toMatchObject({
+    const config = { format: 'wav' };
+    expect(await api.callApi('Hello', { vars: {}, prompt: { ...prompt, config } })).toMatchObject({
       cached: false,
       audio: { format: 'wav', data: Buffer.from(wav).toString('base64') },
     });
   }
   expect(http).toHaveBeenCalledTimes(2);
-  expect(await http.mock.calls[0][0].json()).toEqual({
-    text: 'Hello',
-    format: 'wav',
-    reference_id: 'voice-id',
-  });
+  const expected = { text: 'Hello', format: 'wav', reference_id: 'voice-id' };
+  expect(await http.mock.calls[0][0].json()).toEqual(expected);
 });
 
 it('honors bustCache on reads and writes, and isolates audio formats', async () => {
@@ -82,10 +71,8 @@ it('reports missing keys before evaluation and respects an explicit credential s
   const api = await loadApiProvider(id);
   expect(checkProviderApiKeys([api]).get('FISH_API_KEY')).toEqual([id]);
   await expect(api.callApi('Hello')).rejects.toThrow('FISH_API_KEY');
-  const alternate = new FishAudioTtsProvider({
-    env: { FISH_API_KEY: 'do-not-use' },
-    config: { apiKeyEnvar: 'FISH_ALT_KEY' },
-  });
+  const config = { apiKeyEnvar: 'FISH_ALT_KEY' };
+  const alternate = new FishAudioTtsProvider({ env: { FISH_API_KEY: 'do-not-use' }, config });
   await expect(alternate.callApi('Hello')).rejects.toThrow('FISH_ALT_KEY');
   expect(http).not.toHaveBeenCalled();
 });
@@ -102,21 +89,18 @@ it.each([
   expect(http).not.toHaveBeenCalled();
 });
 
-it.each([null, '{"message":"failed"}', wav])(
-  'rejects empty or mismatched MP3 responses',
-  async (data) => {
-    const api = provider();
-    http.mockResolvedValueOnce(new Response(data)).mockResolvedValueOnce(new Response(mp3));
-    expect(await api.callApi('Hello')).toEqual({ error: 'Fish Audio returned invalid mp3 audio.' });
-    expect((await api.callApi('Hello')).cached).toBe(false);
-  },
-);
+const dataCases = [null, '{"message":"failed"}', wav];
+it.each(dataCases)('rejects empty or mismatched MP3 responses', async (data) => {
+  const api = provider();
+  http.mockResolvedValueOnce(new Response(data)).mockResolvedValueOnce(new Response(mp3));
+  expect(await api.callApi('Hello')).toEqual({ error: 'Fish Audio returned invalid mp3 audio.' });
+  expect((await api.callApi('Hello')).cached).toBe(false);
+});
 
 it('reports HTTP failures without echoing sensitive error content', async () => {
   http.mockResolvedValueOnce(Response.json({ detail: 'private text' }, { status: 402 }));
-  expect(await provider().callApi('Hello')).toEqual({
-    error: 'Fish Audio speech request failed (HTTP 402).',
-  });
+  const actual = await provider().callApi('Hello');
+  expect(actual).toEqual({ error: 'Fish Audio speech request failed (HTTP 402).' });
 });
 
 it('preserves structured rate limit information when retries are exhausted', async () => {
@@ -132,8 +116,7 @@ it.each([
   ['TimeoutError', 'Fish Audio speech request timed out.'],
 ])('reports a safe error for %s', async (message, error) => {
   http.mockRejectedValueOnce(new Error(message));
-  const result = await withFetchRetryContext(0, () => provider().callApi('Hello'));
-  expect(result).toEqual({ error });
+  expect(await withFetchRetryContext(0, () => provider().callApi('Hello'))).toEqual({ error });
 });
 
 it('forwards cancellation to the HTTP request', async () => {
