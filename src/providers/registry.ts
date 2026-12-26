@@ -352,6 +352,7 @@ function configuredProviderFactory(
 }
 
 function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): ProviderFactory {
+  const origin = `https://api.${gateway}.com`;
   const routes = new Map(
     Object.entries({
       chat: OpenAiChatCompletionProvider,
@@ -373,13 +374,24 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
           `Use ${gateway}:${type || 'chat'}:<model> with a model ID from the catalog.`,
         );
       }
+      const apiBaseUrl = config?.apiBaseUrl || `${origin}/v1`;
+      const endpoint = resolveOpenAiApiUrl({ apiHost: config?.apiHost, apiBaseUrl });
+      // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
+      const apiKeyEnvar =
+        config?.apiKeyEnvar || (URL.parse(endpoint)?.origin === origin ? key : undefined);
+      if (!apiKeyEnvar && !config?.apiKey && config?.apiKeyRequired !== false) {
+        throw new Error(
+          `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,
+        );
+      }
       return new (Provider ?? OpenAiChatCompletionProvider)(model, {
         id: id ?? (type === 'responses' ? path : undefined),
         env: env ?? context.env,
         config: {
           ...config,
-          apiBaseUrl: config?.apiBaseUrl || `https://api.${gateway}.com/v1`,
-          apiKeyEnvar: config?.apiKeyEnvar || key,
+          apiBaseUrl,
+          apiKeyEnvar,
+          useDefaultApiKey: false,
           // Do not send an unrelated OPENAI_ORGANIZATION to a gateway.
           organization: config?.organization ?? '',
         },
