@@ -244,9 +244,11 @@ type WindowsSnapshotStatus =
   | 'observed-processes'
   | 'observed-absence';
 
-function stopWindowsSnapshot(utility: ChildProcess): boolean {
+function stopWindowsSnapshot(utility: ChildProcess): boolean | null {
   try {
     return utility.kill('SIGKILL');
+  } catch {
+    return null;
   } finally {
     // Cancelled output is discarded. Release our pipe handles so they cannot
     // delay child close after exit; pipe disposal alone never proves exit.
@@ -318,14 +320,9 @@ async function reconcileWindowsTree(owned: number[]) {
     utility.stderr?.resume();
     utilityTerminal = await bounded(closed, 2000);
     if (!utilityTerminal) {
-      let stopFailed = false;
-      try {
-        stopAccepted = stopWindowsSnapshot(utility);
-      } catch {
-        stopFailed = true;
-      }
+      stopAccepted = stopWindowsSnapshot(utility);
       utilityTerminal = await bounded(closed, 250);
-      return outcome(stopFailed ? 'stop-error' : 'timeout');
+      return outcome(stopAccepted === null ? 'stop-error' : 'timeout');
     }
     if (spawnFailed) {
       return outcome('spawn-error');
@@ -363,11 +360,7 @@ async function reconcileWindowsTree(owned: number[]) {
     return outcome(remaining.length ? 'observed-processes' : 'observed-absence', remaining);
   } catch {
     if (utility && !utilityTerminal) {
-      try {
-        stopAccepted = stopWindowsSnapshot(utility);
-      } catch {
-        /* Retain terminal uncertainty. */
-      }
+      stopAccepted = stopWindowsSnapshot(utility);
       utilityTerminal = closed ? await bounded(closed, 250) : false;
     }
     return outcome('operation-error');
@@ -553,19 +546,8 @@ export async function superviseNoisyOpenCode(
   await report(
     JSON.stringify({
       ...summary,
-      windowsSnapshot: ancestry && {
-        status: ancestry.status,
-        elapsedMs: ancestry.elapsedMs,
-        exitCode: ancestry.exitCode,
-        signalCode: ancestry.signalCode,
-        stopAccepted: ancestry.stopAccepted,
-        exitAtMs: ancestry.exitAtMs,
-        closeAtMs: ancestry.closeAtMs,
-        stdoutClosed: ancestry.stdoutClosed,
-        stderrClosed: ancestry.stderrClosed,
-        utilityPid: ancestry.utilityPid,
-        utilityTerminal: ancestry.utilityTerminal,
-      },
+      // Keep diagnostics in sync with supervisor.json but bound the reported PID list.
+      windowsSnapshot: ancestry && { ...ancestry, remaining: undefined },
       remaining: remaining.slice(0, 16),
       remainingCount: remaining.length,
     }),
