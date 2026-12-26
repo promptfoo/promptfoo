@@ -260,6 +260,8 @@ export interface OpenCodeSDKConfig {
    * Falls back to provider-specific environment variables
    */
   apiKey?: string;
+  /** Require a key visible to Promptfoo before starting the eval. */
+  apiKeyRequired?: boolean;
 
   /**
    * LLM provider ID (e.g., 'anthropic', 'openai', 'google', 'ollama')
@@ -886,6 +888,19 @@ function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfi
   }
 }
 
+function credentialNames(config: OpenCodeSDKConfig) {
+  switch (config.provider_id?.toLowerCase()) {
+    case 'anthropic':
+      return ['ANTHROPIC_API_KEY'] as const;
+    case 'openai':
+      return ['OPENAI_API_KEY'] as const;
+    case 'google':
+      return ['GOOGLE_API_KEY'] as const;
+    default:
+      return ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'] as const;
+  }
+}
+
 export class OpenCodeSDKProvider implements ApiProvider {
   config: OpenCodeSDKConfig;
   env?: EnvOverrides;
@@ -913,7 +928,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
     } = {},
   ) {
     const { config, env, id } = options;
-    this.config = config ?? {};
+    // OpenCode can use stored credentials. When preflight is requested, name a
+    // credential we actually check instead of suggesting OPENCODE_API_KEY.
+    this.config = {
+      ...config,
+      apiKeyRequired: config?.apiKeyRequired === true,
+      ...(config?.apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
+    };
     this.env = env;
     this.providerId = id ?? this.providerId;
   }
@@ -943,25 +964,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
     }
 
-    // Check provider-specific env vars based on provider_id
-    const providerId = config?.provider_id?.toLowerCase();
-    if (providerId === 'anthropic') {
-      return env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
+    for (const name of credentialNames(config)) {
+      const key = env?.[name] || getEnvString(name);
+      if (key) {
+        return key;
+      }
     }
-    if (providerId === 'openai') {
-      return env?.OPENAI_API_KEY || getEnvString('OPENAI_API_KEY');
-    }
-    if (providerId === 'google') {
-      return env?.GOOGLE_API_KEY || getEnvString('GOOGLE_API_KEY');
-    }
-
-    // Fall back to common env vars
-    return (
-      env?.ANTHROPIC_API_KEY ||
-      getEnvString('ANTHROPIC_API_KEY') ||
-      env?.OPENAI_API_KEY ||
-      getEnvString('OPENAI_API_KEY')
-    );
+    return undefined;
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {

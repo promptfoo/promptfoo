@@ -10,6 +10,7 @@ import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { interceptOpenCode } from './opencodeFixture';
 
@@ -863,6 +864,24 @@ describe('cancellation', () => {
   });
 });
 describe('environment and credential selection', () => {
+  it('lets OpenCode resolve model access locally or on an existing server', () => {
+    const instances = [
+      provider(),
+      provider({ provider_id: 'opencode', model: 'guest-model' }),
+      provider({ provider_id: 'openai', model: 'saved-login' }),
+      provider({ baseUrl }),
+    ];
+    expect(checkProviderApiKeys(instances).size).toBe(0);
+  });
+
+  it('still checks the local key when explicitly required', () => {
+    const config = { provider_id: 'anthropic', apiKeyRequired: true };
+    expect(checkProviderApiKeys([provider(config)])).toEqual(
+      new Map([['ANTHROPIC_API_KEY', ['opencode:sdk']]]),
+    );
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: 'key' })]).size).toBe(0);
+  });
+
   it.each([
     ['openai', 'OPENAI_API_KEY'],
     ['anthropic', 'ANTHROPIC_API_KEY'],
