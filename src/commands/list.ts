@@ -18,6 +18,9 @@ function writeJson(records: unknown[]): void {
   process.stdout.write(`${JSON.stringify(records, null, 2)}\n`);
 }
 
+// A generated eval ID takes 31 characters plus one space of padding on each side.
+const EVAL_ID_COLUMN_WIDTH = 33;
+
 export function listCommand(program: Command) {
   const listCommand = program.command('list').description('List various resources');
 
@@ -69,7 +72,7 @@ export function listCommand(program: Command) {
         });
 
       const columnWidths = {
-        'eval id': 32,
+        'eval id': EVAL_ID_COLUMN_WIDTH,
         description: 25,
         prompts: 10,
         vars: 12,
@@ -124,7 +127,7 @@ export function listCommand(program: Command) {
         'prompt id': 12,
         raw: 30,
         evals: 8,
-        'recent eval': 30,
+        'recent eval': EVAL_ID_COLUMN_WIDTH,
       };
 
       logger.info(wrapTable(tableData, columnWidths) as string);
@@ -186,7 +189,7 @@ export function listCommand(program: Command) {
         'best prompt': 15,
         evals: 8,
         prompts: 10,
-        'recent eval': 30,
+        'recent eval': EVAL_ID_COLUMN_WIDTH,
       };
 
       logger.info(wrapTable(tableData, columnWidths) as string);
