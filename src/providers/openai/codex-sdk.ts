@@ -193,6 +193,7 @@ type CodexPromptInput = string | CodexPromptInputItem[];
 
 interface CodexStreamingState {
   items: any[];
+  finalResponse: string;
   usage: any;
   turnCompleted: boolean;
   lastStreamError?: string;
@@ -606,7 +607,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.175.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.179.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -1176,6 +1177,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private createCodexStreamingState(prompt: CodexPromptInput): CodexStreamingState {
     return {
       items: [],
+      finalResponse: '',
       usage: undefined,
       turnCompleted: false,
       lastStreamError: undefined,
@@ -1213,7 +1215,27 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         this.handleStreamingItemUpdated(event, state, skillRootPrefixes);
         return;
       case 'turn.completed':
-        state.usage = event.usage;
+        // SDK 0.178 can complete multiple descendant turns in one run. Aggregate
+        // their usage while keeping each turn span's own usage below.
+        if (event.usage) {
+          if (state.usage) {
+            for (const field of [
+              'input_tokens',
+              'cached_input_tokens',
+              'cache_write_input_tokens',
+              'output_tokens',
+              'reasoning_output_tokens',
+            ]) {
+              const tokens = event.usage[field];
+              if (typeof tokens === 'number') {
+                state.usage[field] =
+                  (typeof state.usage[field] === 'number' ? state.usage[field] : 0) + tokens;
+              }
+            }
+          } else {
+            state.usage = { ...event.usage };
+          }
+        }
         state.turnCompleted = true;
         if (!state.activeTurnSpan) {
           // Some Codex SDK streams emit `turn.completed` without a prior
@@ -1249,6 +1271,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       case 'thread.started':
         return;
       case 'turn.started':
+        // Match Thread.run(): a descendant turn replaces the previous final
+        // response, including when it completes without an agent message.
+        state.finalResponse = '';
+        state.turnCompleted = false;
+        state.lastStreamError = undefined;
         this.startTurnSpan(state, tracer, eventTime);
         return;
       default:
@@ -1431,6 +1458,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     }
 
     if (item.type === 'agent_message' && typeof item.text === 'string') {
+      state.finalResponse = item.text;
       state.conversationMessages.push({
         role: 'assistant',
         content: this.sanitizeTraceText(item.text, 'Codex agent message trace event') ?? '',
@@ -1502,7 +1530,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private isStreamingItemError(item: any): boolean {
     return (
       item.status === 'failed' ||
-      item.type === 'error' ||
+      (item.type === 'error' && item.severity !== 'warning') ||
       // The SDK sends `error: null` on successful items.
       item.error != null ||
       (item.type === 'command_execution' &&
@@ -1543,12 +1571,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     reasoningTexts: string[];
     conversationMessages: Array<{ role: string; content: string }>;
   } {
-    const agentMessages = state.items.filter((item) => item.type === 'agent_message');
-    const finalAgentMessage = [...agentMessages]
-      .reverse()
-      .find((item) => typeof item.text === 'string');
     return {
-      finalResponse: finalAgentMessage?.text ?? '',
+      finalResponse: state.finalResponse,
       items: state.items,
       usage: state.usage,
       reasoningTexts: state.reasoningTexts,
