@@ -13,11 +13,10 @@
 import { isBlobStorageEnabled } from '../blobs/extractor';
 import { type BlobRef, storeBlob } from '../blobs/index';
 import { fetchWithCache } from '../cache';
+import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { fetchWithProxy, sleepWithAbort } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
-import { sleep, sleepWithAbort } from '../util/time';
-import { resolveProviderApiKey } from './credentials';
-import { fetchWithProviderProxy } from './fetch';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -85,7 +84,10 @@ export class ModelsLabImageProvider implements ApiProvider {
   ) {
     const { config, id, env } = options;
     this.modelName = modelName;
-    this.apiKey = resolveProviderApiKey(config, env, ['MODELSLAB_API_KEY']);
+    this.apiKey =
+      config?.apiKey ||
+      getProviderEnvString(env, 'MODELSLAB_API_KEY') ||
+      getEnvString('MODELSLAB_API_KEY');
     const { apiKey: _apiKey, ...restConfig } = config ?? {};
     this.config = restConfig;
     this.id = id ? () => id : this.id;
@@ -147,7 +149,7 @@ export class ModelsLabImageProvider implements ApiProvider {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(requestBody),
-          ...(signal && { signal }),
+          signal,
         },
         getRequestTimeoutMs(),
         'json',
@@ -219,7 +221,8 @@ export class ModelsLabImageProvider implements ApiProvider {
     }
 
     try {
-      const response = await fetchWithProviderProxy(imageUrl, signal ? { signal } : undefined);
+      const response = await fetchWithProxy(imageUrl, { signal });
+      signal?.throwIfAborted();
       if (!response.ok) {
         logger.warn('[ModelsLab] Failed to download image for blob storage', {
           url: imageUrl,
@@ -256,11 +259,7 @@ export class ModelsLabImageProvider implements ApiProvider {
     const fetchUrl = `${MODELSLAB_BASE_URL}/images/fetch/${requestId}`;
 
     for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-      if (signal) {
-        await sleepWithAbort(POLL_INTERVAL_MS, signal);
-      } else {
-        await sleep(POLL_INTERVAL_MS);
-      }
+      await sleepWithAbort(POLL_INTERVAL_MS, signal);
 
       try {
         const pollResponse = await fetchWithCache(
@@ -269,7 +268,7 @@ export class ModelsLabImageProvider implements ApiProvider {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ key: this.apiKey }),
-            ...(signal && { signal }),
+            signal,
           },
           getRequestTimeoutMs(),
           'json',
