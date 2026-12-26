@@ -930,6 +930,8 @@ describe('Bedrock InvokeModel', () => {
       const response = { ...chatResponse('Hi'), usage };
       const config = { region: 'us-east-1' };
       expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const native = { ...response, usage: { inputTokens: 2, outputTokens: 3 } };
+      expect((await invoke(model, native, config)).cost).toBeCloseTo(5.5e-6, 12);
       const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
       for (const counters of [cached, { usage: cached }]) {
         const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
@@ -938,7 +940,10 @@ describe('Bedrock InvokeModel', () => {
       }
       for (const overrides of [
         { service_tier: 'priority' },
+        { cached_tokens: 1 },
         { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        { usage: { ...usage, input_tokens_details: { cached_tokens: 1 } } },
+        { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
         { usage: { ...usage, cache_write_input_tokens: 1 } },
         { usage: { completion_tokens: 3 } },
         { usage: { ...usage, prompt_tokens: ' ' } },

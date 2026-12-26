@@ -675,25 +675,40 @@ export function addConfigParam(
 }
 
 function getInvokeCacheTokens(usage: any) {
-  const details = usage?.prompt_tokens_details;
+  const details =
+    usage?.prompt_tokens_details ?? usage?.input_tokens_details ?? usage?.input_token_details;
   return {
     read: coerceStrToNum(
-      details?.cached_tokens ?? usage?.cached_tokens ?? usage?.cache_read_input_tokens,
+      details?.cached_tokens ??
+        usage?.cached_tokens ??
+        usage?.cache_read_input_tokens ??
+        usage?.cacheReadInputTokens,
     ),
     write: coerceStrToNum(
       details?.cache_write_tokens ??
         usage?.cache_write_input_tokens ??
-        usage?.cache_creation_input_tokens,
+        usage?.cache_creation_input_tokens ??
+        usage?.cacheWriteInputTokens,
     ),
   };
 }
 
-function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): TokenUsage {
-  // Mistral and Llama can return counters directly on the response.
-  const usage = responseJson?.usage ?? responseJson;
-  const prompt = coerceStrToNum(usage?.prompt_tokens ?? usage?.prompt_token_count);
-  const completion = coerceStrToNum(usage?.completion_tokens ?? usage?.generation_token_count);
-  const reasoning = coerceStrToNum(usage?.completion_tokens_details?.reasoning_tokens);
+function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
+  // Native Llama and Mistral responses can report counters outside usage.
+  const usage = response?.usage ? { ...response, ...response.usage } : response;
+  const prompt = coerceStrToNum(
+    usage?.inputTokens ?? usage?.input_tokens ?? usage?.prompt_tokens ?? usage?.prompt_token_count,
+  );
+  const completion = coerceStrToNum(
+    usage?.outputTokens ??
+      usage?.output_tokens ??
+      usage?.completion_tokens ??
+      usage?.generation_token_count,
+  );
+  const reasoning = coerceStrToNum(
+    usage?.completion_tokens_details?.reasoning_tokens ??
+      usage?.output_tokens_details?.reasoning_tokens,
+  );
   const { read: cacheReadInputTokens, write: cacheCreationInputTokens } =
     getInvokeCacheTokens(usage);
   const completionDetails: NonNullable<TokenUsage['completionDetails']> = {};
@@ -710,7 +725,7 @@ function getOpenAiCompatibleTokenUsage(responseJson: any, _promptText: string): 
     prompt,
     completion,
     total:
-      coerceStrToNum(usage?.total_tokens) ??
+      coerceStrToNum(usage?.totalTokens ?? usage?.total_tokens) ??
       (prompt !== undefined && completion !== undefined ? prompt + completion : undefined),
     numRequests: 1,
     ...(Object.keys(completionDetails).length > 0 ? { completionDetails } : {}),
@@ -747,7 +762,7 @@ const BEDROCK_MISTRAL_CHAT_MODEL = {
     }
     return undefined;
   },
-  tokenUsage: getOpenAiCompatibleTokenUsage,
+  tokenUsage: getInvokeTokenUsage,
 } satisfies IBedrockModel;
 
 const BEDROCK_DEEPSEEK_CHAT_MODEL = {
@@ -788,7 +803,7 @@ const BEDROCK_DEEPSEEK_CHAT_MODEL = {
     }
     return responseJson.choices?.[0]?.message?.content;
   },
-  tokenUsage: getOpenAiCompatibleTokenUsage,
+  tokenUsage: getInvokeTokenUsage,
 } satisfies IBedrockModel;
 
 export const LlamaVersion = {
@@ -1179,7 +1194,7 @@ export const getLlamaModelHandler = (version: LlamaVersion) => {
       return params;
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.generation,
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   };
 };
 
@@ -1231,7 +1246,7 @@ export const BEDROCK_MODEL = {
       }
       return responseJson.choices?.[0]?.message?.content;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   AMAZON_NOVA: {
     params: async (
@@ -1573,7 +1588,7 @@ export const BEDROCK_MODEL = {
       return { inputText: prompt, textGenerationConfig };
     },
     output: (_config: BedrockOptions, responseJson: any) => responseJson?.results?.[0]?.outputText,
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   LLAMA2: getLlamaModelHandler(LlamaVersion.V2),
   LLAMA3: getLlamaModelHandler(LlamaVersion.V3),
@@ -1713,7 +1728,7 @@ ${prompt}
 
       return undefined;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   MISTRAL: {
     params: async (
@@ -1753,7 +1768,7 @@ ${prompt}
       }
       return responseJson.outputs[0]?.text;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   MISTRAL_CHAT: BEDROCK_MISTRAL_CHAT_MODEL,
   MISTRAL_LARGE_2407: BEDROCK_MISTRAL_CHAT_MODEL,
@@ -1837,7 +1852,7 @@ ${prompt}
       // block, fall back to the original content so the whole response is never silently dropped.
       return answer.trim() === '' ? content : answer;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   QWEN: {
     params: async (
@@ -1936,7 +1951,7 @@ ${prompt}
 
       return responseJson.choices?.[0]?.message?.content;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
   /**
    * Shared handler for newer Bedrock model families that speak the OpenAI Chat Completions
@@ -2065,7 +2080,7 @@ ${prompt}
 
       return content;
     },
-    tokenUsage: getOpenAiCompatibleTokenUsage,
+    tokenUsage: getInvokeTokenUsage,
   },
 };
 
@@ -2701,62 +2716,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       const body = await response.body.transformToString();
       const output = JSON.parse(body);
 
-      let tokenUsage: Partial<TokenUsage> = {};
-      if (model.tokenUsage) {
-        tokenUsage = model.tokenUsage(output, prompt);
-        logger.debug(`Token usage from model handler: ${JSON.stringify(tokenUsage)}`);
-      } else {
-        // Get token counts, converting strings to numbers
-        const promptTokens =
-          output.usage?.inputTokens ??
-          output.usage?.input_tokens ??
-          output.usage?.prompt_tokens ??
-          output.prompt_tokens ??
-          output.prompt_token_count;
-        const completionTokens =
-          output.usage?.outputTokens ??
-          output.usage?.output_tokens ??
-          output.usage?.completion_tokens ??
-          output.completion_tokens ??
-          output.generation_token_count;
-
-        const promptTokensNum = coerceStrToNum(promptTokens);
-        const completionTokensNum = coerceStrToNum(completionTokens);
-
-        // Get total tokens from API or calculate it
-        const totalTokens =
-          coerceStrToNum(
-            output.usage?.totalTokens ?? output.usage?.total_tokens ?? output.total_tokens,
-          ) ??
-          (promptTokensNum !== undefined && completionTokensNum !== undefined
-            ? promptTokensNum + completionTokensNum
-            : undefined);
-
-        tokenUsage = {
-          prompt: promptTokensNum,
-          completion: completionTokensNum,
-          total: totalTokens,
-          numRequests: 1,
-        };
-
-        // If we couldn't extract any token counts but have a response, track usage for metrics
-        if (
-          tokenUsage.prompt === undefined &&
-          tokenUsage.completion === undefined &&
-          tokenUsage.total === undefined &&
-          output
-        ) {
-          logger.debug(
-            `No explicit token counts found for ${this.modelName}, tracking request count only`,
-          );
-        } else {
-          logger.debug(`Extracted token usage: ${JSON.stringify(tokenUsage)}`);
-        }
-      }
-
-      if (!tokenUsage.numRequests) {
-        tokenUsage.numRequests = 1;
-      }
+      const tokenUsage = (model.tokenUsage ?? getInvokeTokenUsage)(output, prompt);
+      tokenUsage.numRequests ||= 1;
+      logger.debug(`Token usage: ${JSON.stringify(tokenUsage)}`);
 
       const billable = getBillableInvokeTokens(
         model,
