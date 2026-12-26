@@ -2600,9 +2600,6 @@
         },
         {
           "type": "string"
-        },
-        {
-          "type": "string"
         }
       ]
     },

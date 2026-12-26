@@ -154,26 +154,22 @@ export const strategyIdSchema = z.union([
       });
     }
   }),
-  z.string().refine(
-    (value) => {
+  // One refinement, not one per accepted form: when several union members fail a
+  // refinement, Zod reports only "Invalid input" and the message below is never shown.
+  z.string().superRefine((value, ctx) => {
+    if (
       // Allow 'multilingual' for backward compatibility
-      if (value === 'multilingual') {
-        return true;
-      }
-      return value.startsWith('file://') && isJavascriptFile(value);
-    },
-    {
-      message: `Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
-    },
-  ),
-  z.string().refine(
-    (value) => {
-      return isCustomStrategy(value);
-    },
-    {
-      message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-    },
-  ),
+      value === 'multilingual' ||
+      isCustomStrategy(value) ||
+      (value.startsWith('file://') && isJavascriptFile(value))
+    ) {
+      return;
+    }
+    ctx.addIssue({
+      code: 'custom',
+      message: `Invalid strategy id "${value}". Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
+    });
+  }),
 ]);
 /**
  * Schema for individual redteam strategies

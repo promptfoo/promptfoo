@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   ALIASED_PLUGINS,
   ALL_PLUGINS,
@@ -372,6 +373,9 @@ describe('strategy validation and normalization', () => {
     expect(result.error?.message).toMatch(
       /Custom strategies must start with file:\/\/.*\.js or \.ts.*built-in strategies.*jailbreak/,
     );
+    // What `promptfoo validate` prints: the message has to reach the top-level issue.
+    const id = typeof strategy === 'string' ? strategy : strategy.id;
+    expect(z.prettifyError(result.error!)).toContain(`Invalid strategy id "${id}"`);
   });
 
   it('deduplicates layers by label or, without a label, by steps (#6472)', () => {
