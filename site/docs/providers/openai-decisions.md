@@ -70,6 +70,22 @@ npx promptfoo@latest eval --no-cache -o results.json
 | `maxRetries`                                       | HTTP retry limit. Set to `0` to disable retries.                                                                                |
 | `cost`, `inputCost`, `outputCost`                  | Optional per-token prices. Set `cost` for a flat rate, or both `inputCost` and `outputCost`, to enable a cost estimate.         |
 
+To call another service that implements `/v1/decisions`, set `apiBaseUrl` and name its API key environment variable. For example, export `NACE_API_KEY` and use [Nace Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions) to check a support ticket.
+
+```yaml
+providers:
+  - id: openai:decisions:drex-max-v2.5
+    config:
+      apiBaseUrl: https://console.nace.ai/v1
+      apiKeyEnvar: NACE_API_KEY
+      questions:
+        - type: predicate
+          name: duplicate_charge
+          instructions: The customer reports more than one charge for the same purchase.
+```
+
+For `llm-rubric`, put the same `id` and `config` under `defaultTest.options.provider` and omit `questions`. Promptfoo builds the grading question from the rubric.
+
 For gateway-only authentication through a custom `Authorization` header or URL userinfo, set both `apiKeyRequired: false` and `useDefaultApiKey: false`. This skips the OpenAI API-key check and disables ambient `OPENAI_API_KEY` fallback; explicitly configured keys are still honored.
 
 The rendered prompt becomes the request's `input`. Send plain text or a JSON array of messages and tool calls. User messages accept text, hosted HTTP(S) images, base64 image data URLs, and `input_json` parts whose `data` is an object or an array of objects. System and developer messages accept text. Assistant messages accept output text or refusals. Function and custom tool outputs must follow a matching call with the same `call_id`.
