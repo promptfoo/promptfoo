@@ -159,6 +159,8 @@ plugins:
       graderExamples: Array<object> # Example outputs with pass/fail scores
 ```
 
+A top-level plugin `config` value can reference a file with `file://`. Promptfoo parses `.yaml` and `.yml` as YAML and `.json` as JSON, including files with a leading UTF-8 byte order mark. Other extensions, including `.csv`, supply plain text.
+
 #### Customizing Grading Behavior
 
 You can customize how test outputs are graded using two complementary configuration options.

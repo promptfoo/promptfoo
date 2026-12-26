@@ -1009,17 +1009,29 @@ describe('file-based generation', () => {
       yaml: file('config.yaml', 'nested: yaml'),
       json: file('config.json', '{"nested":"json"}'),
       text: file('config.txt', 'nested: unchanged\n'),
+      csv: file('config.csv', 'column\nvalue\n'),
       value: 'literal',
     };
     expect(resolvePluginConfig(config)).toEqual({
       yaml: { nested: 'yaml' },
       json: { nested: 'json' },
       text: 'nested: unchanged\n',
+      csv: 'column\nvalue\n',
       value: 'literal',
     });
     expect(resolvePluginConfig(undefined)).toEqual({});
     const invalidJson = file('invalid.json', 'nested: yaml');
     expect(() => resolvePluginConfig({ input: invalidJson })).toThrow();
+  });
+
+  it('parses .yml config values as YAML', () => {
+    const input = file('config.yml', 'nested: yml');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'yml' } });
+  });
+
+  it('parses JSON config values saved with a byte order mark', () => {
+    const input = file('config.json', '\uFEFF{"nested":"json"}');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'json' } });
   });
 
   it('reports the missing config path', () => {
