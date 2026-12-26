@@ -383,7 +383,7 @@ describe('usage accounting', () => {
     const client = provider({
       ...get,
       tokenEstimation,
-      transformResponse: () => ({ output: 'ok', tokenUsage }),
+      transformResponse: () => ({ output: 'ok', tokenUsage: structuredClone(tokenUsage) }),
     });
     expect((await call(client)).tokenUsage).toEqual(tokenUsage);
   });
