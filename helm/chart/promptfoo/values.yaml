@@ -7,17 +7,19 @@ replicaCount: 1
 image:
   repository: ghcr.io/promptfoo/promptfoo
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
-  tag: v1.0.0
+  # The 0.128.0 image omits npm, npx, and the OpenCode SDK. If your providers need
+  # them, build a custom image (https://www.promptfoo.dev/docs/usage/self-hosting/).
+  # Keep the default image immutable. Set a tag or tag@sha256:digest to override it.
+  tag: 'latest@sha256:cf261cd2912945dc28626f512a09de8e2e0f60481c4655cccc70e56ede27421a'
 
-imagePullSecrets:
-  - name: <yourcred>
+imagePullSecrets: []
 nameOverride: ''
 fullnameOverride: ''
 
 serviceAccount:
   # Specifies whether a service account should be created
   create: true
+  automount: false
   annotations: {}
   # The name of the service account to use.
   # If not set and create is true, a name is generated using the fullname template
@@ -26,16 +28,16 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
-podSecurityContext: {}
-# fsGroup: 2000
+podSecurityContext:
+  fsGroup: 101
+  seccompProfile:
+    type: RuntimeDefault
 
-securityContext: {}
-# capabilities:
-#   drop:
-#   - ALL
-# readOnlyRootFilesystem: true
-# runAsNonRoot: true
-# runAsUser: 1000
+# Use the non-root user from the image. Its numeric UID varies by Alpine release.
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
 
 service:
   type: ClusterIP
@@ -50,6 +52,15 @@ resources:
   requests:
     cpu: 100m
     memory: 128Mi
+
+# Allow initialization to finish before liveness checks can restart the server.
+# Set startupProbe to null to disable it.
+startupProbe:
+  httpGet:
+    path: /health
+    port: http
+  periodSeconds: 5
+  failureThreshold: 30
 
 livenessProbe:
   httpGet:
