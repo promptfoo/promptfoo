@@ -58,6 +58,7 @@ export type OpenAIBillingUsage = {
   imageOutputTokens: number;
 };
 
+const GPT_6_3_ASTRA_MODELS = new Set(['gpt-6.3-astra', 'gpt-6.3-astra-healthcare']);
 const GPT_6_2_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
 const BACKGROUND_WINDOW_MODELS = new Set([
   'gpt-6.3-astra',
@@ -89,7 +90,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.4) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.1) },
@@ -218,7 +219,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: ['gpt-6.2-astra', 'gpt-6.3-astra'], rates: perMillion(0.8) },
+  { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
   { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], rates: perMillion(0.2) },
@@ -276,7 +277,7 @@ const FLEX_SUPPORTED_TEXT_MODELS = new Set([
 
 const FAST_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
-    models: ['gpt-6.2-astra', 'gpt-6.3-astra'],
+    models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS],
     rates: {
       input: perMillion(16),
       cachedInput: perMillion(0.8),
@@ -671,7 +672,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
-  'gpt-6.3-astra',
+  ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
   'gpt-6-sol',
@@ -940,6 +941,10 @@ function getBedrockTextRates(
   if (!endpoint && !hasBedrockBillingMarker && options.provider !== 'bedrock') {
     return undefined;
   }
+  // First-party Healthcare rates don't apply to AWS endpoints, including namespaced wire IDs.
+  if (modelName.endsWith('-healthcare')) {
+    return null;
+  }
   const modelId = modelName.replace(/^bedrock:/, '');
   // Generic OpenAI clients send Bedrock's wire model ID. Only interpret its
   // namespace and inference profile on the corresponding AWS service endpoint.
@@ -948,7 +953,8 @@ function getBedrockTextRates(
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
-  if (billingModelName === 'gpt-6.3-astra' || HEALTHCARE_BASE_MODELS.has(billingModelName)) {
+  // No Bedrock rates are published for GPT-6.3 Astra.
+  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -1090,7 +1096,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
   // Summarized Codex usage omits the endpoint, region, and effective Bedrock service tier.
   if (
     modelName.startsWith('openai.') &&
-    (['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.3-astra'].includes(billingModelName) ||
+    (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
+      GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
       GPT_6_2_MODELS.has(billingModelName) ||
       HEALTHCARE_BASE_MODELS.has(billingModelName))
   ) {
