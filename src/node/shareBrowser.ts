@@ -4,7 +4,6 @@ import { createServer, type IncomingMessage } from 'node:http';
 
 import opener from 'opener';
 import { HOSTED_ORIGIN } from '../globalConfig/hosted';
-import logger from '../logger';
 
 const CALLBACK = '/promptfoo/callback';
 const MAX_BODY = 32 * 1024;
@@ -51,7 +50,7 @@ async function readForm(req: IncomingMessage) {
 }
 
 /** Receive one encrypted browser response on an OS-assigned IPv4 loopback port. */
-export async function requestShareLogin(): Promise<string> {
+export async function requestShareLogin(onStatus: (message: string) => void): Promise<string> {
   const pair = createECDH('prime256v1');
   const publicKey = pair.generateKeys().toString('base64url');
   const state = randomBytes(32).toString('base64url');
@@ -114,7 +113,7 @@ export async function requestShareLogin(): Promise<string> {
         }
       });
 
-      logger.info(
+      onStatus(
         `Opening ${HOSTED_ORIGIN} to authorize sharing. Match request ${state.slice(0, 8)} in your browser. If the page only offers Generate CLI Token, press Ctrl+C, run its login command, then retry this share.`,
       );
       opener(url.href, {}, (error) => {

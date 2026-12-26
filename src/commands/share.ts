@@ -2,7 +2,6 @@ import confirm from '@inquirer/confirm';
 import { AbortPromptError, ExitPromptError } from '@inquirer/core';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { getEnvBool } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import Eval from '../models/eval';
@@ -26,11 +25,6 @@ import type { Command } from 'commander';
 export { notCloudEnabledShareInstructions };
 
 export async function prepareSavedShare(evaluation: Eval, allowBrowser = false) {
-  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
-    throw new Error(
-      'Failed to create shareable URL: sharing is disabled by PROMPTFOO_DISABLE_SHARING.',
-    );
-  }
   const { defaultConfig } = await loadDefaultConfig();
   // Validate both destinations before replacing anything. A boolean is not a destination.
   await ensureShareLogin(evaluation, defaultConfig, allowBrowser);

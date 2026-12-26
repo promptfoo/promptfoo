@@ -91,7 +91,7 @@ async function verifyOrRenew(existing: string | undefined, canPrompt: boolean) {
     throw new Error('Promptfoo login expired. Sign in again before sharing.');
   }
   const { requestShareLogin } = await import('./shareBrowser');
-  const newToken = await requestShareLogin();
+  const newToken = await requestShareLogin((message) => logger.info(message));
   const identity = await checkLogin(newToken);
   if (!identity) {
     throw new Error('The browser credential was rejected. Sign in again.');
@@ -105,6 +105,9 @@ export async function ensureShareLogin(
   currentConfig?: Eval['config'],
   allowBrowser = false,
 ): Promise<string | undefined> {
+  if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
+    throw new Error('Sharing is disabled by PROMPTFOO_DISABLE_SHARING.');
+  }
   const existing = cloudConfig.getApiKey();
   const canPrompt =
     allowBrowser &&
@@ -153,19 +156,20 @@ export async function ensureShareLogin(
   }
 
   const project = projectLabel(identity);
-  if (newToken) {
-    // A local process can forge HTTP headers. Confirm each new destination in the terminal.
-    if (!previousOrg || !previousTeam || account?.email !== user.email) {
-      const approved = await confirm({
-        message: `Save this login and share with ${project}? Confirm only if it matches your browser.`,
-        default: false,
-      });
-      if (!approved) {
-        throw new Error('Sharing cancelled. No login was saved.');
-      }
-    }
-    cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
-    logger.info('Promptfoo sign-in complete.');
+  if (!newToken) {
+    return project;
   }
+  // A local process can forge HTTP headers. Confirm each new destination in the terminal.
+  if (!previousOrg || !previousTeam || account?.email !== user.email) {
+    const approved = await confirm({
+      message: `Save this login and share with ${project}? Confirm only if it matches your browser.`,
+      default: false,
+    });
+    if (!approved) {
+      throw new Error('Sharing cancelled. No login was saved.');
+    }
+  }
+  cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
+  logger.info('Promptfoo sign-in complete.');
   return project;
 }

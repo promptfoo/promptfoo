@@ -22,7 +22,7 @@ async function begin() {
       return { unref: vi.fn() } as unknown as ReturnType<typeof opener>;
     });
   });
-  const result = requestShareLogin();
+  const result = requestShareLogin((message) => logger.info(message));
   const url = await opened;
   expect(url.origin + url.pathname).toBe('https://promptfoo.openai.com/welcome');
   const port = Number(url.searchParams.get('cliPort'));
