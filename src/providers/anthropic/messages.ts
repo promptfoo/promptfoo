@@ -1215,6 +1215,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         return response;
       }
       accepted = true;
+      // Streams are never replayed by the SDK, but the scheduler still needs the veto.
+      if (shouldStream || response.headers.get('x-should-retry') === 'false') {
+        return response;
+      }
       // Fetch headers are immutable. Pass the same unread body to the SDK with a
       // retry veto so a broken connection or body timeout can't replay a paid turn.
       const guarded = new Response(response.body, response);
@@ -1228,9 +1232,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(signal && { signal }),
         ...this.traceRequestOptions(span, !!context?.traceparent),
       };
-      if (!shouldStream) {
-        requestOptions.middleware = [...(requestOptions.middleware ?? []), preventResend];
-      }
+      requestOptions.middleware = [...(requestOptions.middleware ?? []), preventResend];
       const initialMessage = await this.sendMessage(
         params,
         requestOptions,

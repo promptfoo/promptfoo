@@ -541,7 +541,9 @@ describe('Anthropic Messages SDK transport', () => {
       expect(options?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(options?.signal?.aborted).toBe(true);
-      expect((await pending).error).toContain('streamIdleTimeout');
+      const result = await pending;
+      expect(result.error).toContain('streamIdleTimeout');
+      expect(result.metadata?.rateLimitRetryable).toBe(false);
       expect(fetchSpy).toHaveBeenCalledOnce();
       expect(JSON.parse(options?.body as string)).not.toHaveProperty('streamIdleTimeout');
     } finally {
@@ -604,7 +606,8 @@ describe('Anthropic Messages SDK transport', () => {
       );
       expect(chatSpan?.attributes['anthropic.request.id']).toBe(`req_local_${failStreamAt}`);
       if (failStreamAt === 1) {
-        expect(result.error).toBeDefined();
+        expect(result.error).toContain('may already have been billed');
+        expect(result.metadata?.rateLimitRetryable).toBe(false);
         expect(chatSpan?.status.code).toBe(SpanStatusCode.ERROR);
       } else {
         expect(result.output).toBe('pong');

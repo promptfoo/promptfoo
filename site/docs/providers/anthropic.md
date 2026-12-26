@@ -234,8 +234,8 @@ prompts:
 
 ### Messages retries
 
-The request timeout covers reading the non-streaming Messages response body. If the body
-read fails or times out after HTTP 2xx, Promptfoo won't resend the request. It may already
+If a Messages response fails or times out after HTTP 2xx, Promptfoo won't replay the call.
+This applies to both streaming and non-streaming responses, since the request may already
 have been billed. The SDK can still retry connection failures before response headers arrive
 and transient HTTP errors.
 
