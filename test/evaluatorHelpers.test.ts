@@ -17,6 +17,7 @@ import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
 import { evaluateSuite, toPrompt } from './evaluator/helpers';
 import { createEvaluateResult } from './factories/eval';
 import { createMockProvider } from './factories/provider';
+import { spyOnCompile } from './util/nunjucksCompile';
 import { mockProcessEnv, removeTempDir } from './util/utils';
 import type { Environment } from 'nunjucks';
 
@@ -577,7 +578,7 @@ it.each(['Alice', 'notes\\draft', 'first line\nsecond line'])(
 
 it('should compile template once and reuse across multiple rows', async () => {
   clearPromptTemplateCache();
-  const compileSpy = vi.spyOn(nunjucks.Template.prototype as any, '_compile');
+  const compileSpy = spyOnCompile();
   try {
     const prompt = toPrompt('Hello {{ name }}, question: {{ q }}');
     const r1 = await renderPrompt(prompt, { name: 'Alice', q: '1+1' });
@@ -608,7 +609,7 @@ it('does not reuse the loader environment for statement templates', async () => 
 
 it('should differentiate template cache by custom nunjucks filters', async () => {
   clearPromptTemplateCache();
-  const compileSpy = vi.spyOn(nunjucks.Template.prototype as any, '_compile');
+  const compileSpy = spyOnCompile();
   try {
     const prompt = toPrompt('{{ text | customFilter }}');
     const filters1 = { customFilter: (s: string) => s.toUpperCase() };
@@ -665,6 +666,27 @@ it('does not rerun a throwing filter on a cached template render', async () => {
   }
 });
 
+it('does not retry a failing filter after a nested render', async () => {
+  const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: 'true' });
+  const nested = vi.fn((text: string) => {
+    void renderPrompt(toPrompt('inner'), {});
+    return text;
+  });
+  const fail = vi.fn(() => {
+    throw new Error('outer failure');
+  });
+  try {
+    const prompt = toPrompt('{{ text | nested | fail }}');
+    await expect(renderPrompt(prompt, { text: 'x' }, { nested, fail })).rejects.toThrow(
+      'outer failure',
+    );
+    expect(fail).toHaveBeenCalledTimes(1);
+  } finally {
+    restoreEnv();
+    clearPromptTemplateCache();
+  }
+});
+
 it('should not share a cache key between filtered and filterless templates', async () => {
   clearPromptTemplateCache();
   try {
@@ -685,8 +707,8 @@ it('should pass env in this.ctx to custom filters on the cached path', async () 
   vi.stubEnv('PF_CTX_ENV_TEST', 'from-env');
   try {
     const filters = {
-      fromEnv: function (this: any, _s: string) {
-        return this.ctx.env.PF_CTX_ENV_TEST;
+      fromEnv: function (this: { ctx: { env: Record<string, string | undefined> } }, _s: string) {
+        return this.ctx.env.PF_CTX_ENV_TEST ?? '';
       },
     };
     const rendered = await renderPrompt(toPrompt('{{ text | fromEnv }}'), { text: 'x' }, filters);
@@ -699,7 +721,7 @@ it('should pass env in this.ctx to custom filters on the cached path', async () 
 
 it('should not cache row variable values', async () => {
   clearPromptTemplateCache();
-  const compileSpy = vi.spyOn(nunjucks.Template.prototype as any, '_compile');
+  const compileSpy = spyOnCompile();
   try {
     const prompt = toPrompt('Data: {{ data }}');
     const row = { data: '{"k": 1}' };

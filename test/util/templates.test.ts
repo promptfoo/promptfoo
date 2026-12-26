@@ -1,4 +1,3 @@
-import nunjucks from 'nunjucks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getEnvString, getProcessEnv } from '../../src/envars';
@@ -9,6 +8,7 @@ import {
   getNunjucksEngine,
   templateReferencesVariable,
 } from '../../src/util/templates';
+import { spyOnCompile } from './nunjucksCompile';
 
 it('collects distinct variables across prompts in discovery order', () => {
   const prompts = [
@@ -197,7 +197,7 @@ it.each([
 
 it('should return plain strings without template tags directly without compiling', () => {
   const engine = getNunjucksEngine();
-  const compileSpy = vi.spyOn(nunjucks.Template.prototype as any, '_compile');
+  const compileSpy = spyOnCompile();
   try {
     expect(engine.renderString('accuracy', { foo: 'bar' })).toBe('accuracy');
     expect(engine.renderString('plain text metric', {})).toBe('plain text metric');
@@ -228,7 +228,7 @@ it('delivers plain-string callbacks asynchronously like templated strings', asyn
 
 it('should compile and render templates when tags are present', () => {
   const engine = getNunjucksEngine();
-  const compileSpy = vi.spyOn(nunjucks.Template.prototype as any, '_compile');
+  const compileSpy = spyOnCompile();
   try {
     expect(engine.renderString('Hello {{ name }}', { name: 'World' })).toBe('Hello World');
     expect(compileSpy).toHaveBeenCalled();

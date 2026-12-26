@@ -594,6 +594,7 @@ export async function renderPrompt(
     return heliconeResult;
   }
   // Render prompt
+  const previousFilterState = activeFilterState;
   activeFilterState = filterState;
   try {
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
@@ -640,6 +641,8 @@ export async function renderPrompt(
     // strip Nunjucks Tags, which breaks using raw (https://mozilla.github.io/nunjucks/templating.html#raw) e.g.
     // {% raw %}{{some_string}}{% endraw %} -> {{some_string}} -> ''
     return renderTemplateString(basePrompt, renderedVars, getNunjucks, nunjucksFilters);
+  } finally {
+    activeFilterState = previousFilterState;
   }
 }
 
