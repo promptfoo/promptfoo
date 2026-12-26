@@ -1,7 +1,7 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ToastContext } from '@app/contexts/ToastContextDef';
 import { useStore } from '@app/stores/evalConfig';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import TestCasesSection from './TestCasesSection';
@@ -288,11 +288,16 @@ describe('test case upload', () => {
   }
 
   it('does not overwrite a new draft with a late import', async () => {
-    const { showToast } = renderCases([original]);
-    fireEvent.change(uploadInput(), {
-      target: { files: [new File(['- description: Late'], 'test.yaml')] },
+    const { user, showToast } = renderCases([original]);
+    const read = FileReader.prototype.readAsText;
+    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementationOnce(function (
+      this: FileReader,
+      file,
+    ) {
+      read.call(this, file);
+      useStore.getState().setConfig({ tests: [] });
     });
-    act(() => useStore.getState().setConfig({ tests: [] }));
+    await user.upload(uploadInput(), new File(['- description: Late'], 'test.yaml'));
     await waitFor(() =>
       expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/draft changed/), 'warning'),
     );

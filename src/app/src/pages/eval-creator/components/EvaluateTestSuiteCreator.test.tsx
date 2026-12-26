@@ -2,7 +2,7 @@ import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ToastContext } from '@app/contexts/ToastContextDef';
 import { DEFAULT_CONFIG, useStore } from '@app/stores/evalConfig';
 import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -233,12 +233,16 @@ providers:
   });
 
   it('replaces the previous draft with the latest upload without inheriting credentials', async () => {
-    const { showToast } = await renderCreator();
+    const { user, showToast } = await renderCreator();
+    // Keep the first read pending until the next upload cancels it.
+    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementationOnce(() => {});
+    const abort = vi.spyOn(FileReader.prototype, 'abort');
     act(() => useStore.getState().setConfig({ env: { OPENAI_API_KEY: 'old' }, tests: [{}] }));
     for (const yaml of ['providers: [first]', 'providers: [echo]']) {
-      fireEvent.change(input(), { target: { files: [new File([yaml], 'config.yaml')] } });
+      await user.upload(input(), new File([yaml], 'config.yaml'));
     }
     await waitFor(() => expect(config()).toEqual({ providers: ['echo'] }));
+    expect(abort).toHaveBeenCalledOnce();
     expect(showToast).toHaveBeenCalledOnce();
   });
 
