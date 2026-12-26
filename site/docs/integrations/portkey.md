@@ -39,9 +39,9 @@ Example:
 
 ```yaml
 providers:
-  id: portkey:gpt-5.6
-  config:
-    portkeyProvider: openai
+  - id: portkey:gpt-5.6
+    config:
+      portkeyProvider: openai
 ```
 
 ### Credentials
@@ -72,18 +72,18 @@ More complex portkey configurations are also supported.
 
 ```yaml
 providers:
-  id: portkey:gpt-5.6
-  config:
-    # Can alternatively set environment variable, e.g. PORTKEY_API_KEY
-    portkeyApiKey: xxx
+  - id: portkey:gpt-5.6
+    config:
+      # Can alternatively set environment variable, e.g. PORTKEY_API_KEY
+      portkeyApiKey: xxx
 
-    # Other configuration options
-    portkeyVirtualKey: xxx
-    portkeyMetadata:
-      team: xxx
-    portkeyConfig: xxx
-    portkeyProvider: xxx
-    portkeyApiBaseUrl: xxx
+      # Other configuration options
+      portkeyVirtualKey: xxx
+      portkeyMetadata:
+        team: xxx
+      portkeyConfig: xxx
+      portkeyProvider: xxx
+      portkeyApiBaseUrl: xxx
 ```
 
 ## Portkey MCP Gateway

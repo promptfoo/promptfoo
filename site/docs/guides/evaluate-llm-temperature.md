@@ -107,14 +107,14 @@ There are many other [assertion types](/docs/configuration/expected-outputs). Fo
 
 ```yaml
 tests:
-  vars:
-    message: Generate a list of potential risks for a space mission.
-  assert:
-    - type: icontains-all
-      value:
-        - 'radiation'
-        - 'isolation'
-        - 'environment'
+  - vars:
+      message: Generate a list of potential risks for a space mission.
+    assert:
+      - type: icontains-all
+        value:
+          - 'radiation'
+          - 'isolation'
+          - 'environment'
 ```
 
 After the evaluation is complete, you can use the web viewer to review the outputs and compare the performance at different temperatures:

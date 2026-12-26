@@ -161,9 +161,10 @@ providers:
   - openai:gpt-5-mini
 
 tests:
-  # ...
-  assert:
-    - type: perplexity
+  - vars:
+      # ...
+    assert:
+      - type: perplexity
 ```
 
 The evaluation will output the perplexity scores of each model, and you can get a feel for what scores you're comfortable with. Keep in mind that different models and domains may require different thresholds for optimal performance.
