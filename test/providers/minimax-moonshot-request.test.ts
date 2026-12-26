@@ -394,6 +394,8 @@ describe('MiniMax requests', () => {
   it.each([
     ['MiniMax-M3', { inputCost: 0.01, outputCost: 0.02, cacheReadCost: 0.001 }, 1.64],
     ['MiniMax-M3', { cost: 0.01, cacheReadCost: 0 }, 1.1],
+    ['MiniMax-M3', { cost: 0 }, 0],
+    ['MiniMax-M3', { cost: 0.01 }, 1.5],
     ['private', { inputCost: 0.01, outputCost: 0.02, cacheReadCost: 0.001 }, 1.64],
     ['private', { inputCost: 0.01, outputCost: 0.02 }, 2],
     ['private', { cost: 0.0001, cacheReadCost: 0 }, 0.011],

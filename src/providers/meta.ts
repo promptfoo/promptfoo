@@ -3,6 +3,7 @@ import { getAnthropicEnvHeaderSuppressions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
+import { getOpenAICacheReadInputTokens } from './openai/util';
 import { serializeProvider } from './serialization';
 import { calculateCachedTokenCost, tokenRates } from './shared';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -388,7 +389,7 @@ class MetaProvider extends OpenAiChatCompletionProvider {
       config,
       usage?.prompt_tokens,
       usage?.completion_tokens,
-      usage?.prompt_tokens_details?.cached_tokens,
+      getOpenAICacheReadInputTokens(usage),
     );
     // A passthrough model may have a known price in the base provider.
     return cost ?? super.calculateResponseCost(data, config, cached);
@@ -488,7 +489,7 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
       config as MetaConfig,
       usage?.input_tokens,
       usage?.output_tokens,
-      usage?.input_tokens_details?.cached_tokens,
+      getOpenAICacheReadInputTokens(usage),
     );
     return cost === undefined
       ? super.applyBilling(result, data, config, cached)

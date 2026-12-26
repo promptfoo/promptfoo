@@ -1,7 +1,7 @@
 import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { prepareOpenAiReasoningEffort } from './openai/prepare';
-import { getOpenAICompletionTokenDetails } from './openai/util';
+import { getOpenAICacheReadInputTokens } from './openai/util';
 import { serializeProvider } from './serialization';
 import { calculateCachedTokenCost, tokenRates } from './shared';
 
@@ -94,8 +94,12 @@ export function calculateMiniMaxCost(
 
   return calculateCachedTokenCost(
     rates && { input: rates.input * multiplier, output: rates.output * multiplier },
-    // MiniMax keeps its published cache rate even with a custom input price.
-    { ...config, cacheReadCost: config.cacheReadCost ?? (rates && rates.cachedInput * multiplier) },
+    // A flat price covers all tokens. An input-only override keeps the published cache rate.
+    {
+      ...config,
+      cacheReadCost:
+        config.cacheReadCost ?? config.cost ?? (rates && rates.cachedInput * multiplier),
+    },
     promptTokens,
     completionTokens,
     cachedTokens,
@@ -215,7 +219,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       },
       data.usage?.prompt_tokens,
       data.usage?.completion_tokens,
-      getOpenAICompletionTokenDetails(data.usage ?? {})?.cacheReadInputTokens,
+      getOpenAICacheReadInputTokens(data.usage),
     );
   }
 }

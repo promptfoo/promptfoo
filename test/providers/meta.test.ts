@@ -405,6 +405,22 @@ describe.each([
     },
   );
 
+  it('uses the same cache counters for cost and reported usage', async () => {
+    const counts =
+      mode === 'chat'
+        ? { prompt_tokens: 1000, completion_tokens: 500 }
+        : { input_tokens: 1000, output_tokens: 500 };
+    http.mockResolvedValueOnce(
+      Response.json({
+        ...payloads['/v1' + endpoint],
+        usage: { ...counts, total_tokens: 1500, cached_tokens: 400 },
+      }),
+    );
+    const { result } = await send(path);
+    expect(result.tokenUsage).toMatchObject(usage);
+    expect(result.cost).toBeCloseTo(standardCost, 12);
+  });
+
   it('applies a custom cache rate even with a complete price override', async () => {
     const { result } = await send(path, { cost: 2e-6, cacheReadCost: 0 });
     expect(result.cost).toBeCloseTo(0.0022, 12);
