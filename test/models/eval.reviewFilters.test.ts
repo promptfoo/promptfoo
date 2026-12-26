@@ -79,7 +79,6 @@ beforeAll(async () => {
   ]);
 });
 
-// Additional filters select an independent SQL implementation in getTablePage.
 describe.each([
   { name: 'all sources', filters: undefined, count: 5, tail: [8, 9, 10] },
   { name: 'the review source', filters: sourceFilter, count: 4, tail: [9, 10] },

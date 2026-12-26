@@ -15,7 +15,7 @@ interface ScannedFilesDialogProps {
   open: boolean;
   onClose: () => void;
   scanResults: ScanResult | null;
-  paths: ScanPath[];
+  paths: Pick<ScanPath, 'path' | 'type'>[];
 }
 
 export default function ScannedFilesDialog({

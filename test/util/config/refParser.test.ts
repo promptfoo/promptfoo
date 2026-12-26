@@ -37,6 +37,63 @@ it('resolves own properties and rejects inherited properties on the same object'
   });
 });
 
+it('restores inline schemas when references replace both kinds of function', async () => {
+  const functions = [{ $ref: '#/defs/f', parameters: { $ref: '#/defs/a' } }];
+  const tools = [
+    { type: 'web_search' },
+    { type: 'function', function: { $ref: '#/defs/g', parameters: { $ref: '#/defs/b' } } },
+  ];
+  const config = await dereferenceConfig({
+    defs: { f: { name: 'f' }, g: { name: 'g' }, a: {}, b: {} },
+    providers: ['echo', { id: 'openai:gpt-4o', config: { functions, tools } }],
+    prompts: [],
+    tests: [],
+  } as UnifiedConfig);
+
+  expect(config.providers).toEqual([
+    'echo',
+    {
+      id: 'openai:gpt-4o',
+      config: {
+        functions: [{ name: 'f', parameters: { $ref: '#/defs/a' } }],
+        tools: [
+          { type: 'web_search' },
+          { type: 'function', function: { name: 'g', parameters: { $ref: '#/defs/b' } } },
+        ],
+      },
+    },
+  ]);
+});
+
+it('rejects a reference that drops inline tools and the configured endpoint', async () => {
+  const config = {
+    defaults: null,
+    providers: [
+      {
+        id: 'openai:chat:gpt-5',
+        config: {
+          $ref: '#/defaults',
+          apiBaseUrl: 'https://local.invalid/v1',
+          tools: [{ type: 'function', function: { name: 'f', parameters: {} } }],
+        },
+      },
+    ],
+    prompts: [],
+    tests: [],
+  } as UnifiedConfig;
+  await expect(dereferenceConfig(config)).rejects.toThrow(TypeError);
+});
+
+it('rejects a null provider reference even when there are no inline tools to restore', async () => {
+  const config = {
+    defaults: null,
+    providers: ['echo', { $ref: '#/defaults' }],
+    prompts: [],
+    tests: [],
+  } as unknown as UnifiedConfig;
+  await expect(dereferenceConfig(config)).rejects.toThrow(TypeError);
+});
+
 const publicIp = '93.184.216.34';
 const local = { address: '127.0.0.1', family: 4 };
 const blocked = () => {

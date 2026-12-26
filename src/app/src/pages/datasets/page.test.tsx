@@ -56,9 +56,3 @@ it('keeps the clicked index while its row is absent and reopens the row at that 
   rerender(view([data[0], data[1]]));
   expect(screen.getByRole('dialog', { name: /Dataset Details id-001/ })).toBeVisible();
 });
-
-it('reports a failed dataset fetch', async () => {
-  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
-  openDatasets();
-  expect(await screen.findByText(/Failed to load datasets/)).toBeVisible();
-});

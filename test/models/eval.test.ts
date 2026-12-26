@@ -1098,16 +1098,17 @@ describe('evaluator', () => {
         { metadata: { pluginId: 'harmful:hate', severity: 'low' } },
         { metadata: { pluginId: 'custom-plugin', strategyId: '' } },
         { metadata: { severity: 'high' } },
+        { metadata: { pluginId: 'harmful' } },
       ]);
       const filter = (type: string, operator: string, value: string) => ({
         filters: [JSON.stringify({ type, operator, value })],
       });
-      await expectPage(evaluation, filter('plugin', 'equals', 'harmful'), [0, 1]);
+      await expectPage(evaluation, filter('plugin', 'equals', 'harmful'), [0, 1, 4]);
       await expectPage(evaluation, filter('plugin', 'not_equals', 'harmful'), [2, 3]);
       await expectPage(evaluation, filter('plugin', 'equals', 'harmful:hate'), [1]);
-      await expectPage(evaluation, filter('plugin', 'not_equals', 'harmful:hate'), [0, 2, 3]);
+      await expectPage(evaluation, filter('plugin', 'not_equals', 'harmful:hate'), [0, 2, 3, 4]);
       await expectPage(evaluation, filter('strategy', 'equals', 'jailbreak'), [0]);
-      await expectPage(evaluation, filter('strategy', 'equals', 'basic'), [1, 2, 3]);
+      await expectPage(evaluation, filter('strategy', 'equals', 'basic'), [1, 2, 3, 4]);
       await expectPage(evaluation, filter('severity', 'equals', 'low'), [1]);
     });
 
@@ -1314,9 +1315,17 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filters, searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
       await expectPage(evaluation, { filters, searchQuery: '[101,202,303]' }, [1]);
       await expectPage(evaluation, { filters, searchQuery: 'absent' }, []);
-      // The plain page currently searches responses.
+      // Removing a redundant filter must leave both the page and its metrics unchanged.
+      expect(await evaluation.getFilteredMetrics({ searchQuery: 'needle' })).toMatchObject([
+        { testPassCount: 8 },
+      ]);
+      await expectPage(
+        evaluation,
+        { filters: [], searchQuery: 'needle' },
+        [0, 1, 2, 3, 4, 5, 6, 7],
+      );
       await expectPage(evaluation, { searchQuery: 'answer needle' }, [2]);
-      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, []);
+      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, [1]);
     });
 
     it('sorts legacy backfilled vars before appending metadata-only sessionId', async () => {

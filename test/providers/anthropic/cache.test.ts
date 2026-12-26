@@ -89,6 +89,18 @@ describe.each([
     expect((await ask()).output).toBe('reply 2');
   });
 
+  it('does not reuse an unlabeled reply when the cache was cleared during the request', async () => {
+    const provider = new Provider(model);
+    const reply = send.getMockImplementation()!;
+    send.mockImplementationOnce(async (request) => {
+      await clearCache();
+      return reply(request);
+    });
+    expect((await provider.callApi(prompt)).output).toBe('reply 1');
+    expect((await provider.callApi(prompt)).output).toBe('reply 2');
+    expect(await provider.callApi(prompt)).toMatchObject({ output: 'reply 2', cached: true });
+  });
+
   it('expires an unlabeled reply after one second and keeps the replacement indefinitely at TTL zero', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
     mockProcessEnv({ PROMPTFOO_CACHE_TTL: '1' });

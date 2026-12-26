@@ -23,17 +23,7 @@ import {
 } from '../scheduler/providerCallExecutionContext';
 import { generateSpanId, generateTraceparent } from '../tracing/evaluatorTracing';
 import { getTraceStore } from '../tracing/store';
-import {
-  type ApiProvider,
-  type Assertion,
-  type AssertionType,
-  type AssertionValue,
-  type AtomicTestCase,
-  type CallApiContextParams,
-  type GradingResult,
-  type TraceData,
-  type VarValue,
-} from '../types/index';
+import { MODEL_GRADED_ASSERTION_TYPES } from '../types/modelGrading';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
@@ -108,13 +98,24 @@ import { handleWordCount } from './wordCount';
 import { handleIsXml } from './xml';
 
 import type {
+  ApiProvider,
+  Assertion,
   AssertionOrSet,
   AssertionParams,
+  AssertionType,
+  AssertionValue,
   AssertionValueFunctionContext,
+  AtomicTestCase,
   BaseAssertionTypes,
+  CallApiContextParams,
+  GradingResult,
   ProviderResponse,
   ScoringFunction,
+  TraceData,
+  VarValue,
 } from '../types/index';
+
+export { MODEL_GRADED_ASSERTION_TYPES };
 
 const DEFAULT_ASSERTIONS_MAX_CONCURRENCY = 3;
 const DEFAULT_TRACE_FETCH_MAX_ATTEMPTS = 6;
@@ -123,20 +124,6 @@ const DEFAULT_TRACE_FETCH_STABLE_POLLS = 2;
 const MAX_TRACE_FETCH_MAX_ATTEMPTS = 30;
 const MAX_TRACE_FETCH_RETRY_DELAY_MS = 5000;
 const MAX_TRACE_FETCH_STABLE_POLLS = 10;
-
-export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
-  'agent-rubric',
-  'answer-relevance',
-  'context-faithfulness',
-  'context-recall',
-  'context-relevance',
-  'factuality',
-  'llm-rubric',
-  'model-graded-closedqa',
-  'model-graded-factuality',
-  'search-rubric',
-  'trajectory:goal-success',
-]);
 
 const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'javascript',

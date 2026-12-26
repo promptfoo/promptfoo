@@ -170,7 +170,7 @@ it.each([
   expect(result.stdout).not.toContain('readable');
 });
 
-async function follow() {
+async function follow(stopSignal: 'SIGINT' | 'SIGTERM' = 'SIGINT') {
   save(debug, 'before\n');
   const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
   vi.spyOn(fs, 'watch').mockReturnValue(watcher as unknown as fs.FSWatcher);
@@ -179,11 +179,11 @@ async function follow() {
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const previous = new Set(process.listeners('SIGINT'));
+  const previous = new Set(process.listeners(stopSignal));
   const following = run('--follow', '--no-color', debug);
-  const signal = () => process.listeners('SIGINT').find((handler) => !previous.has(handler));
+  const signal = () => process.listeners(stopSignal).find((handler) => !previous.has(handler));
   async function stop() {
-    signal()?.('SIGINT');
+    signal()?.(stopSignal);
     await vi.advanceTimersByTimeAsync(100);
     return following;
   }
@@ -229,4 +229,17 @@ it('continues following after a transient read failure without dropping the miss
   await vi.advanceTimersByTimeAsync(100);
   await vi.waitFor(() => expect(output).toHaveBeenCalledExactlyOnceWith('one\ntwo\n'));
   await stop();
+});
+
+it('releases both signal handlers on SIGTERM after a watcher error', async () => {
+  const interrupt = process.listeners('SIGINT');
+  const terminate = process.listeners('SIGTERM');
+  const { watcher, stop } = await follow('SIGTERM');
+  watcher.emit('error', new Error('watch failed'));
+  expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('watch failed'));
+  expect((await stop()).code).toBe(0);
+  expect(process.listeners('SIGINT')).toEqual(interrupt);
+  expect(process.listeners('SIGTERM')).toEqual(terminate);
+  expect(watcher.close).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
 });

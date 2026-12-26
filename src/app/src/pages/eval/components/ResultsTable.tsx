@@ -296,18 +296,12 @@ function renderMediaVariableCell({
   output,
   mediaMetadata,
   value,
-  lightboxOpen,
-  lightboxImage,
   maxTextLength,
-  toggleLightbox,
 }: {
   output: EvaluateTableOutput | null;
   mediaMetadata?: { path: string; type: string; format?: string };
   value: string | object;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
   maxTextLength: number;
-  toggleLightbox?: (url?: string) => void;
 }): React.ReactNode | null {
   if (!output || !mediaMetadata || typeof value !== 'string') {
     return null;
@@ -343,15 +337,8 @@ function renderMediaVariableCell({
         />
         Your browser does not support the video element.
       </video>
-    ) : mediaType === 'image' && imageSrc && toggleLightbox ? (
-      renderImageCellContent({
-        imgSrc: imageSrc,
-        lightboxOpen,
-        lightboxImage,
-        maxTextLength,
-        toggleLightbox,
-        alt: 'Input image',
-      })
+    ) : mediaType === 'image' && imageSrc ? (
+      <InputImage imgSrc={imageSrc} maxTextLength={maxTextLength} alt="Input image" />
     ) : null;
 
   if (!mediaElement) {
@@ -449,18 +436,12 @@ function renderVariableCell({
   injectVarName,
   maxTextLength,
   renderMarkdown,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   info: CellContext<EvaluateTableRow, string>;
   varName: string;
   injectVarName: string;
   maxTextLength: number;
   renderMarkdown: boolean;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   const row = info.row.original;
   let value = getVariableCellValue({
@@ -478,10 +459,7 @@ function renderVariableCell({
     output,
     mediaMetadata: fileMetadata?.[varName],
     value,
-    lightboxOpen,
-    lightboxImage,
     maxTextLength,
-    toggleLightbox,
   });
 
   if (mediaCell) {
@@ -1299,23 +1277,33 @@ function getImageSourceForCell({
   return typeof imageValue === 'string' ? resolveImageSource(imageValue) : undefined;
 }
 
-function renderImageCellContent({
+const InputImageContext = React.createContext<[string | null, (src: string | null) => void] | null>(
+  null,
+);
+
+function ResultsTableBody({ children }: { children: React.ReactNode }) {
+  const lightbox = React.useState<string | null>(null);
+  return (
+    <InputImageContext value={lightbox}>
+      <tbody>{children}</tbody>
+    </InputImageContext>
+  );
+}
+
+function InputImage({
   imgSrc,
   originalImageText,
   alt = 'Base64 encoded image',
-  lightboxOpen,
-  lightboxImage,
   maxTextLength,
-  toggleLightbox,
 }: {
   imgSrc: string;
   originalImageText?: string;
   alt?: string;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
   maxTextLength: number;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
+  const lightbox = React.use(InputImageContext);
+  invariant(lightbox, 'Input images must be rendered inside the results table body');
+  const [selectedImage, selectImage] = lightbox;
   return (
     <>
       <img
@@ -1328,12 +1316,12 @@ function renderImageCellContent({
           objectFit: 'contain',
           cursor: 'pointer',
         }}
-        onClick={() => toggleLightbox(imgSrc)}
+        onClick={() => selectImage(selectedImage ? null : imgSrc)}
       />
-      {lightboxOpen && lightboxImage === imgSrc && (
-        <div className="lightbox" onClick={() => toggleLightbox()}>
+      {selectedImage === imgSrc && (
+        <div className="lightbox" onClick={() => selectImage(null)}>
           <img
-            src={lightboxImage}
+            src={imgSrc}
             alt="Lightbox"
             style={{
               maxWidth: '90%',
@@ -1360,9 +1348,6 @@ function renderResultsTableCell({
   injectVarName,
   shouldDrawColBorder,
   maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   cell: Cell<EvaluateTableRow, unknown>;
   row: Row<EvaluateTableRow>;
@@ -1370,9 +1355,6 @@ function renderResultsTableCell({
   injectVarName: string;
   shouldDrawColBorder: boolean;
   maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }): React.ReactNode {
   const columnId = cell.column.id;
   const isMetadataCol = isMetadataColumn(columnId);
@@ -1388,21 +1370,15 @@ function renderResultsTableCell({
     injectVarName,
   });
   const imgSrc = renderedImgSrc || rawImgSrc;
-  const cellContent = imgSrc
-    ? renderImageCellContent({
-        imgSrc,
-        originalImageText: getOriginalImageText({
-          columnId,
-          row,
-          headVars,
-          injectVarName,
-        }),
-        lightboxOpen,
-        lightboxImage,
-        maxTextLength,
-        toggleLightbox,
-      })
-    : renderedCellContent;
+  const cellContent = imgSrc ? (
+    <InputImage
+      imgSrc={imgSrc}
+      originalImageText={getOriginalImageText({ columnId, row, headVars, injectVarName })}
+      maxTextLength={maxTextLength}
+    />
+  ) : (
+    renderedCellContent
+  );
 
   return (
     <td
@@ -1427,18 +1403,12 @@ function ResultsTableBodyRow({
   headVars,
   injectVarName,
   maxTextLength,
-  lightboxOpen,
-  lightboxImage,
-  toggleLightbox,
 }: {
   row: Row<EvaluateTableRow>;
   pageSize: number;
   headVars: string[];
   injectVarName: string;
   maxTextLength: number;
-  lightboxOpen: boolean;
-  lightboxImage: string | null;
-  toggleLightbox: (url?: string) => void;
 }) {
   let colBorderDrawn = false;
 
@@ -1457,9 +1427,6 @@ function ResultsTableBodyRow({
           injectVarName,
           shouldDrawColBorder,
           maxTextLength,
-          lightboxOpen,
-          lightboxImage,
-          toggleLightbox,
         });
       })}
     </tr>
@@ -1645,8 +1612,6 @@ function ResultsTable({
     [head.prompts, columnVisibility],
   );
 
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
-  const [lightboxImage, setLightboxImage] = React.useState<string | null>(null);
   const [pagination, setPagination] = React.useState<{ pageIndex: number; pageSize: number }>({
     pageIndex: 0,
     // Eval's initial table request always uses a limit of 50, even when the
@@ -1667,11 +1632,6 @@ function ResultsTable({
       return prev.pageIndex > lastPageIndex ? { ...prev, pageIndex: lastPageIndex } : prev;
     });
   }, [filteredResultsCount]);
-
-  const toggleLightbox = (url?: string) => {
-    setLightboxImage(url || null);
-    setLightboxOpen(!lightboxOpen);
-  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
@@ -1947,7 +1907,6 @@ function ResultsTable({
 
   const columnHelper = React.useMemo(() => createColumnHelper<EvaluateTableRow>(), []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const variableColumns = React.useMemo(() => {
     if (head.vars.length > 0) {
       return [
@@ -1967,9 +1926,6 @@ function ResultsTable({
                   injectVarName,
                   maxTextLength,
                   renderMarkdown,
-                  lightboxOpen,
-                  lightboxImage,
-                  toggleLightbox,
                 }),
               size: variableColumnSizes[idx],
             }),
@@ -1978,17 +1934,7 @@ function ResultsTable({
       ];
     }
     return [];
-  }, [
-    columnHelper,
-    head,
-    head.vars,
-    maxTextLength,
-    renderMarkdown,
-    lightboxOpen,
-    lightboxImage,
-    injectVarName,
-    variableColumnSizes,
-  ]);
+  }, [columnHelper, head.vars, maxTextLength, renderMarkdown, injectVarName, variableColumnSizes]);
 
   // Extract transformDisplayVars from output metadata (used by per-turn layer transforms like indirect-web-pwn)
   const transformDisplayVarsColumns = React.useMemo(() => {
@@ -2424,7 +2370,7 @@ function ResultsTable({
           }}
         >
           <ResultsTableColumnGroup reactTable={reactTable} />
-          <tbody>
+          <ResultsTableBody>
             {reactTable.getRowModel().rows.map((row) => (
               <ResultsTableBodyRow
                 key={row.id}
@@ -2433,12 +2379,9 @@ function ResultsTable({
                 headVars={head.vars}
                 injectVarName={injectVarName}
                 maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
               />
             ))}
-          </tbody>
+          </ResultsTableBody>
         </table>
       </div>
       <div className="pagination sticky bottom-0 z-10 flex w-screen shrink-0 flex-col items-stretch gap-3 border-t border-border bg-background px-4 py-2 shadow-lg -mx-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">

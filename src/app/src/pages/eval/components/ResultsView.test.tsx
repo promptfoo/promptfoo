@@ -637,3 +637,14 @@ describe('details', () => {
     expect(useTableStore.getState().author).toBe('new@example.com');
   });
 });
+
+it('labels field-only filters and omits drafts missing a field', () => {
+  const { addFilter } = useTableStore.getState();
+  addFilter({ type: 'metadata', operator: 'exists', field: 'owner', value: '' });
+  addFilter({ type: 'metric', operator: 'is_defined', field: 'recall', value: '' });
+  addFilter({ type: 'metadata', operator: 'equals', value: 'unfinished' });
+  renderView();
+  expect(screen.getByText('Metadata: owner')).toBeVisible();
+  expect(screen.getByText('Metric: recall')).toBeVisible();
+  expect(screen.queryByTitle('unfinished')).not.toBeInTheDocument();
+});

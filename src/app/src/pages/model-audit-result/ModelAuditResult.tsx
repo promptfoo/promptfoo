@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
-import { Card, CardContent } from '@app/components/ui/card';
 import {
   Dialog,
   DialogContent,
@@ -23,12 +22,9 @@ import { Spinner } from '@app/components/ui/spinner';
 import { MODEL_AUDIT_ROUTES } from '@app/constants/routes';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router';
 import { ResultPageSkeleton } from '../model-audit/components/ModelAuditSkeleton';
-import ResultsTab from '../model-audit/components/ResultsTab';
-import ScannedFilesDialog from '../model-audit/components/ScannedFilesDialog';
+import { SavedScanResults } from '../model-audit/components/ResultsTab';
 import ScanResultHeader from '../model-audit/components/ScanResultHeader';
-import { useSeverityCounts } from '../model-audit/hooks';
 import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
-import { getCheckSummary } from '../model-audit/utils';
 
 import type { HistoricalScan } from '../model-audit/stores';
 
@@ -118,8 +114,6 @@ export default function ModelAuditResult() {
     URL.revokeObjectURL(url);
   }, [scan]);
 
-  const severityCounts = useSeverityCounts(scan?.results?.issues);
-
   if (isLoading) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 py-8">
@@ -195,46 +189,18 @@ export default function ModelAuditResult() {
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
       <ScanResultHeader
         name={scan.name || 'Model Security Scan'}
-        modelPath={scan.modelPath}
-        createdAt={new Date(scan.createdAt).toISOString()}
+        scan={scan}
         author={scan.author ?? undefined}
-        severityCounts={severityCounts}
-        isClean={scan.results && getCheckSummary(scan.results, scan).allPassed}
         topBar={topBar}
       />
 
       {/* Main Content */}
       <div className="container max-w-7xl mx-auto px-4 py-8">
-        <Card className="bg-white dark:bg-zinc-900">
-          <CardContent className="pt-6">
-            {scan.results && (
-              <ResultsTab
-                scanResults={scan.results}
-                onShowFilesDialog={() => setShowFilesDialog(true)}
-                totalChecks={scan.totalChecks}
-                passedChecks={scan.passedChecks}
-                failedChecks={scan.failedChecks}
-                hasErrors={scan.hasErrors}
-              />
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Scanned Files Dialog */}
-        {scan.results && (
-          <ScannedFilesDialog
-            open={showFilesDialog}
-            onClose={() => setShowFilesDialog(false)}
-            scanResults={scan.results}
-            paths={((scan.metadata?.originalPaths as string[] | undefined) ?? []).map(
-              (p: string) => ({
-                path: p,
-                type: p.endsWith('/') ? ('directory' as const) : ('file' as const),
-                name: p.split('/').filter(Boolean).pop() || p,
-              }),
-            )}
-          />
-        )}
+        <SavedScanResults
+          scan={scan}
+          showFilesDialog={showFilesDialog}
+          setShowFilesDialog={setShowFilesDialog}
+        />
 
         {/* Delete Confirmation Dialog */}
         <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

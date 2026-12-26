@@ -132,12 +132,16 @@ it.each([
   ['empty', 0],
   ['short', 23],
   ['denied', -1],
+  ['network failure', -2],
 ] as const)('fills the gap after a %s prefetch', async (_name, count) => {
   let interrupted = false;
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
     if (offset === 100 && !interrupted) {
       interrupted = true;
+      if (count === -2) {
+        throw new Error('Connection lost');
+      }
       return count < 0 ? error(403) : page(360, offset, count);
     }
     return page(360, offset, length);
@@ -224,4 +228,16 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
         '&tag=full+set',
     ),
   );
+});
+
+it('does not retry a bounded request with a smaller page on 422', async () => {
+  fetch.mockResolvedValueOnce(error(422));
+  await expect(run('', 100)).rejects.toThrow('Denied');
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('accepts an empty bounded response even when more rows exist', async () => {
+  fetch.mockResolvedValueOnce(page(300, 0, 0));
+  expect(await run('', 100)).toEqual([]);
+  expect(fetch).toHaveBeenCalledOnce();
 });

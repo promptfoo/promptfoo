@@ -128,6 +128,7 @@ it('downloads the full results of the opened scan as JSON', async () => {
   const { user } = openViewer(detail);
   await user.click(await screen.findByRole('button', { name: 'Actions' }));
   expect(document.querySelector('.lucide-circle-check-big')).toBeInTheDocument();
+  expect(screen.getByText('Info').parentElement).toHaveTextContent(/^2\s*Info$/);
   await user.click(screen.getByRole('menuitem', { name: 'Download JSON' }));
   expect(files).toMatchObject([{ name: 'model-audit-scan-12.json' }]);
   const { blob, url } = files[0];

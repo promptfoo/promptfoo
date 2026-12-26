@@ -39,15 +39,10 @@ import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
   ConfigResolutionError,
   logConfigResolutionError,
-  renderConfigEnvTemplates,
   resolveConfigs,
 } from '../util/config/load';
-import {
-  filterProviders,
-  getPersistedProviderFilterOptions,
-  getProviderFilterRegexError,
-} from '../util/eval/filterProviders';
-import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
+import { filterProviders } from '../util/eval/filterProviders';
+import { filterTests } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -64,7 +59,12 @@ import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
-import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
+import {
+  deleteErrorResults,
+  getErrorResultIds,
+  recalculatePromptMetrics,
+  resolveReplayConfigs,
+} from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
@@ -143,45 +143,6 @@ function runtimeTagsForEval(
   };
 
   return Object.keys(tags).length > 0 ? tags : undefined;
-}
-
-async function resolveReplayConfigs(
-  evalRecord: Eval,
-  action: 'resuming' | 'retrying errors for',
-): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
-  const providerFilterOptions = getPersistedProviderFilterOptions(
-    evalRecord.runtimeOptions?.providerFilter,
-  );
-  const providerFilter = providerFilterOptions.filterProviders;
-
-  // Validate the stored pattern up front so a regex failure is attributed to the filter,
-  // while unrelated resolution errors (missing prompt files, provider load failures)
-  // propagate unchanged with their original class and stack.
-  const regexError = providerFilter ? getProviderFilterRegexError(providerFilter) : undefined;
-  if (providerFilter && regexError) {
-    throw new ConfigResolutionError(
-      `Could not apply stored provider filter "${providerFilter}" while ${action} evaluation ${evalRecord.id}: ${regexError}. The evaluation was not changed.`,
-    );
-  }
-
-  let replayConfig = evalRecord.config;
-  if (replayConfig.tracing?.provider) {
-    const renderedReplayConfig = renderConfigEnvTemplates(replayConfig);
-    replayConfig = {
-      ...replayConfig,
-      ...(renderedReplayConfig.env && { env: renderedReplayConfig.env }),
-      tracing: renderedReplayConfig.tracing,
-    };
-  }
-
-  const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestSelection(configs.testSuite, evalRecord.runtimeOptions);
-  // The original run filtered twice: raw configs in resolveConfigs, then instantiated
-  // providers by live id()/label below in doEval. Replay both stages so the resumed
-  // provider set matches the original even when an instantiated id or label diverges
-  // from its raw config reference.
-  configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
-  return configs;
 }
 
 // Compatibility export for existing source consumers.
@@ -420,11 +381,6 @@ async function doEvalWithEnv(
     initialization?: boolean,
   ) => {
     const startTime = Date.now();
-    let config: Partial<UnifiedConfig>;
-    let testSuite: TestSuite;
-    let _basePath: string | undefined;
-    let commandLineOptions: Record<string, any> | undefined;
-    let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
     telemetry.record('command_used', {
       name: 'eval - started',
       watch: Boolean(cmdObj.watch),
@@ -532,13 +488,6 @@ async function doEvalWithEnv(
         });
       }
       logger.info(chalk.cyan(`Resuming evaluation ${resumeEval.id}...`));
-      // Use the saved config as our base to ensure identical test ordering
-      ({
-        config,
-        testSuite,
-        basePath: _basePath,
-        commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'resuming'));
     } else if (retryErrors) {
       // Check if --no-write is set with --retry-errors
       if (cmdObj.write === false) {
@@ -573,25 +522,16 @@ async function doEvalWithEnv(
         `🔄 Running evaluation with resume mode to retry ${retryErrorResultIds.length} test cases...`,
       );
 
-      // Set up for resume mode
       resumeEval = latestEval;
-
-      // Use the saved config as our base to ensure identical test ordering
-      ({
-        config,
-        testSuite,
-        basePath: _basePath,
-        commandLineOptions,
-      } = await resolveReplayConfigs(resumeEval, 'retrying errors for'));
-    } else {
-      ({
-        config,
-        testSuite,
-        basePath: _basePath,
-        commandLineOptions,
-        testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
     }
+
+    const replayAction = retryErrors ? 'retrying errors for' : 'resuming';
+    const resolved = resumeEval
+      ? await resolveReplayConfigs(resumeEval, replayAction)
+      : await resolveConfigs(cmdObj, defaultConfig);
+    let { config } = resolved;
+    const { testSuite, basePath, commandLineOptions } = resolved;
+    const testSources = resumeEval ? undefined : resolved.testSources;
 
     // Clean up the providers this run loaded once no evaluation is using them.
     await providerRegistry.cleanupWhenIdle(testSuite.providers, evaluateOptions.abortSignal);
@@ -603,27 +543,21 @@ async function doEvalWithEnv(
     }
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
-    cliState.basePath = _basePath;
+    cliState.basePath = basePath;
     if (commandLineOptions?.safeMode) {
       cliState.safeMode = true;
     }
 
-    const describeReplayAction = (isRetryErrors: boolean | undefined) =>
-      isRetryErrors ? 'retrying errors for' : 'resuming';
-
-    const persistedProviderFilterOptions = resumeEval
-      ? getPersistedProviderFilterOptions(resumeEval.runtimeOptions?.providerFilter)
-      : {};
-    const persistedProviderFilter = persistedProviderFilterOptions.filterProviders;
+    const persistedProviderFilter = resumeEval?.runtimeOptions?.providerFilter ?? undefined;
     const cliProviderFilter = cmdObj.filterProviders || cmdObj.filterTargets;
     if (resumeEval && cliProviderFilter && cliProviderFilter !== persistedProviderFilter) {
       logger.warn(
-        `Ignoring --filter-providers/--filter-targets "${cliProviderFilter}": ${describeReplayAction(retryErrors)} evaluation ${resumeEval.id} with stored provider filter ${persistedProviderFilter ? `"${persistedProviderFilter}"` : '(none)'} to preserve test indices.`,
+        `Ignoring --filter-providers/--filter-targets "${cliProviderFilter}": ${replayAction} evaluation ${resumeEval.id} with stored provider filter ${persistedProviderFilter ? `"${persistedProviderFilter}"` : '(none)'} to preserve test indices.`,
       );
     }
     if (resumeEval && persistedProviderFilter && testSuite.providers.length === 0) {
       return failEvalRun(
-        `Stored provider filter "${persistedProviderFilter}" matched no providers while ${describeReplayAction(retryErrors)} evaluation ${resumeEval.id}. The evaluation was not changed.`,
+        `Stored provider filter "${persistedProviderFilter}" matched no providers while ${replayAction} evaluation ${resumeEval.id}. The evaluation was not changed.`,
         isCliInvocation,
       );
     }

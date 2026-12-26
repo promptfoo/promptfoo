@@ -3,6 +3,13 @@ import { createHash, randomUUID } from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { context as otelContext, type Span } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import {
+  getCache,
+  getCacheClearGeneration,
+  getCacheTtlMs,
+  getScopedCacheKey,
+  isCacheEnabled,
+} from '../../cache';
 import { type EnvVarKey, getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
@@ -176,6 +183,13 @@ function getAnthropicCustomHeaderOverrides(
     ...getAnthropicEnvHeaderSuppressions(env),
     ...parseAnthropicCustomHeaders(customHeaders),
   };
+}
+
+interface ResponseCacheEntry {
+  cache: Cache;
+  cacheKey: string;
+  ephemeralCacheKey: string;
+  clearGeneration: number;
 }
 
 const ANTHROPIC_CACHE_HASH_CONTEXT = 'promptfoo:anthropic:cache-key:v1';
@@ -478,12 +492,6 @@ export class AnthropicGenericProvider implements ApiProvider {
     return this.config?.apiBaseUrl || (envUrl === '' ? 'https://api.anthropic.com' : envUrl);
   }
 
-  protected getCacheIdentityHash(): string {
-    return hashAnthropicCacheValue({
-      apiBaseUrl: this.getApiBaseUrl(),
-    });
-  }
-
   protected hasCustomHeaders(): boolean {
     const customHeaders =
       getScopedCustomHeaders(this.env) ?? getEnvString('ANTHROPIC_CUSTOM_HEADERS');
@@ -493,22 +501,42 @@ export class AnthropicGenericProvider implements ApiProvider {
     );
   }
 
-  protected getCacheNamespace(): string {
+  protected get responseCache(): Cache {
+    return getCache();
+  }
+
+  protected isResponseCacheEnabled(): boolean {
+    return isCacheEnabled() && !this.hasCustomHeaders();
+  }
+
+  protected responseCacheEntry(
+    cache: Cache,
+    api: 'completion' | 'messages',
+    params: unknown,
+  ): ResponseCacheEntry {
+    const identity = hashAnthropicCacheValue({ apiBaseUrl: this.getApiBaseUrl() });
     // Provider aliases are stable, non-secret tenant namespaces. Credentials
-    // must never contribute a persistent cache fingerprint. An unlabeled
-    // provider can safely reuse responses only within its own process lifetime.
-    return hashAnthropicCacheValue({
+    // must never contribute a persistent cache fingerprint.
+    const namespace = hashAnthropicCacheValue({
       providerId: this.id(),
       providerLabel: this.label || this.ephemeralCacheNamespace,
     });
+    const cacheKey = `anthropic:${api}:${this.modelName}:${identity}:${namespace}:${hashAnthropicCacheValue(params)}`;
+    // A clear during the request must invalidate its unlabeled reply, too.
+    return {
+      cache,
+      cacheKey,
+      ephemeralCacheKey: getScopedCacheKey(cacheKey),
+      clearGeneration: getCacheClearGeneration(),
+    };
   }
 
-  protected async getCachedResponse(
-    cache: Cache,
-    cacheKey: string,
-    ephemeralCacheKey: string,
-    clearGeneration: number,
-  ): Promise<string | undefined> {
+  protected async getCachedResponse({
+    cache,
+    cacheKey,
+    ephemeralCacheKey,
+    clearGeneration,
+  }: ResponseCacheEntry): Promise<string | undefined> {
     if (this.label) {
       return cache.get<string | undefined>(cacheKey);
     }
@@ -526,13 +554,11 @@ export class AnthropicGenericProvider implements ApiProvider {
   }
 
   protected async setCachedResponse(
-    cache: Cache,
-    cacheKey: string,
-    ephemeralCacheKey: string,
-    clearGeneration: number,
-    ttlMs: number,
-    response: string,
+    { cache, cacheKey, ephemeralCacheKey, clearGeneration }: ResponseCacheEntry,
+    value: unknown,
   ): Promise<void> {
+    const ttlMs = getCacheTtlMs();
+    const response = JSON.stringify(value);
     if (this.label) {
       await cache.set(cacheKey, response);
       return;

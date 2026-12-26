@@ -59,6 +59,26 @@ describe('filter options from the table response', () => {
     },
   );
 
+  it('lists unique sorted policy IDs and preserves legacy numbering and the last supplied name', async () => {
+    const id = '68be85b0-1327-42d5-8f87-31ba3eefba27';
+    const plugins = [
+      { id: 'policy', config: { policy: { id, name: 'Old' } } },
+      'pii',
+      { id: 'policy' },
+      { id: 'policy', config: { policy: 'Do not recommend stocks.' } },
+      { id: 'policy', config: { policy: { id, name: 'New' } } },
+      { id: 'policy', config: { policy: { id: '000000000abc' } } },
+    ];
+    respondWithTable({ config: { redteam: { plugins } } });
+    await state().fetchEvalData('redteam');
+    expect(state().filters.options.policy).toEqual(['000000000abc', '588fc13b4b7b', id]);
+    expect(state().filters.policyIdToNameMap).toStrictEqual({
+      '000000000abc': undefined,
+      '588fc13b4b7b': 'Custom Policy 3',
+      [id]: 'New',
+    });
+  });
+
   it('discards red team, metric and metadata options when switching to a regular eval', async () => {
     respondWithTable({
       config: { redteam: { plugins: ['pii'] } },
@@ -74,6 +94,8 @@ describe('filter options from the table response', () => {
     const { options } = state().filters;
     expect(options.strategy).toBeUndefined();
     expect(options.plugin).toBeUndefined();
+    expect(options.policy).toBeUndefined();
+    expect(state().filters.policyIdToNameMap).toEqual({});
     expect(options.severity).toBeUndefined();
     expect(options.metric).toEqual([]);
     expect(state().metadataKeys).toEqual([]);

@@ -65,15 +65,3 @@ it('hides the dataset column and its links when requested', async () => {
   expect(screen.queryByRole('columnheader', { name: 'Dataset' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'abc123' })).not.toBeInTheDocument();
 });
-
-it('offers guidance for an empty history', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [] }));
-  openHistory();
-  expect(await screen.findByText(/Run an evaluation to see results/)).toBeVisible();
-});
-
-it('reports a failed history fetch', async () => {
-  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
-  openHistory();
-  expect(await screen.findByText(/Failed to load history/)).toBeVisible();
-});

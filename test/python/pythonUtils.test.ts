@@ -116,6 +116,16 @@ describe('Windows Python discovery', () => {
     },
   );
 
+  it('passes the Python 3 selector as a launcher argument when the default fails', async () => {
+    availableCommands({ [`py -3 ${locate}`]: python });
+    expect(await getSysExecutable()).toBe(python);
+    expect(probe).toHaveBeenLastCalledWith(
+      'py',
+      ['-3', '-c', 'import sys; print(sys.executable)'],
+      expect.objectContaining({ timeout: 2500 }),
+    );
+  });
+
   it('tries python directly after an empty where result and absent launcher', async () => {
     availableCommands({ 'where python': '', 'python --version': version });
     expect(await getSysExecutable()).toBe('python');

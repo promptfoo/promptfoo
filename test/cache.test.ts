@@ -224,6 +224,24 @@ describe('Cloud cache isolation', () => {
     vi.unstubAllEnvs();
   });
 
+  it('preserves combined header values in cache keys when adding Cloud defaults', () => {
+    cloudConfig.setApiKey('short-a');
+    const headers = { 'X-Example': 'a', 'x-example': '' };
+    expect(getHeadersForCacheKey(task, { headers })).toContainEqual([
+      'x-example',
+      new Headers(headers).get('x-example'),
+    ]);
+  });
+
+  it('isolates tokens when the custom header name is __proto__', () => {
+    cloudConfig.setAuthHeaderName('__proto__');
+    cloudConfig.setApiKey('short-a');
+    const first = getHeadersForCacheKey(task, {});
+    expect(JSON.stringify(first)).not.toContain('short-a');
+    cloudConfig.setApiKey('short-b');
+    expect(getHeadersForCacheKey(task, {})).not.toEqual(first);
+  });
+
   it('isolates the effective token, auth header name and current task team', async () => {
     cloudConfig.setApiKey('short-a');
     cloudConfig.setCurrentOrganization('org');

@@ -94,7 +94,8 @@ function serializeSpan(
   };
 }
 
-function computeDepth(
+/** Depth in the supplied span set, or Infinity for a cyclic parent chain. */
+export function computeSpanDepth(
   span: SpanData,
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
@@ -536,7 +537,7 @@ export class TraceStore {
       let spans = Array.from(spanMap.values());
 
       if (maxDepth !== undefined) {
-        spans = spans.filter((span) => computeDepth(span, spanMap, depthCache) < maxDepth);
+        spans = spans.filter((span) => computeSpanDepth(span, spanMap, depthCache) < maxDepth);
       }
 
       if (maxSpans !== undefined) {

@@ -79,7 +79,6 @@ export function shareCommand(program: Command) {
           showAuth: boolean;
         } & Command,
       ) => {
-        let isEval = false;
         let eval_: Eval | undefined | null = null;
         let audit: ModelAudit | undefined | null = null;
 
@@ -94,7 +93,6 @@ export function shareCommand(program: Command) {
             }
           } else {
             // Assume it's an eval ID (could be eval- prefix or other format)
-            isEval = true;
             eval_ = await Eval.findById(id);
             if (!eval_) {
               logger.error(`Could not find eval with ID ${chalk.bold(id)}.`);
@@ -119,22 +117,14 @@ export function shareCommand(program: Command) {
           const auditTime = latestAudit?.createdAt || 0;
 
           if (evalTime > auditTime) {
-            isEval = true;
             eval_ = latestEval;
           } else {
             audit = latestAudit;
           }
         }
 
-        // Now show what we're sharing
-        if (isEval && eval_) {
-          logger.info(`Sharing eval ${eval_!.id}`);
-        } else if (audit) {
-          logger.info(`Sharing model audit ${audit!.id}`);
-        }
-
-        // Handle evaluation sharing (prioritized since evals are more important)
-        if (isEval && eval_) {
+        if (eval_) {
+          logger.info(`Sharing eval ${eval_.id}`);
           try {
             const { defaultConfig: currentConfig } = await loadDefaultConfig();
             if (currentConfig && currentConfig.sharing) {
@@ -217,6 +207,8 @@ export function shareCommand(program: Command) {
           process.exitCode = 1;
           return;
         }
+
+        logger.info(`Sharing model audit ${audit.id}`);
 
         // Validate that the user has authenticated with Cloud for model audit sharing.
         if (!isModelAuditSharingEnabled()) {

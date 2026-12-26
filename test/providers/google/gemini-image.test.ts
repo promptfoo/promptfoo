@@ -707,6 +707,14 @@ describe('raw image overrides', () => {
     },
   );
 
+  it('reads a non-enumerable prompt instruction before copying passthrough fields', async () => {
+    const instruction = { parts: [{ text: 'Use the prompt instructions' }] };
+    const passthrough = Object.defineProperty({}, 'system_instruction', { value: instruction });
+    const provider = await load({ systemInstruction: 'Provider' });
+    await provider.callApi('Draw', context({ passthrough }));
+    expect((await body()).systemInstruction).toEqual(instruction);
+  });
+
   it('sends and prices the raw generation config, replacing unsupported defaults', async () => {
     const generationConfig = { responseModalities: ['IMAGE'], imageConfig: { imageSize: '4K' } };
     const provider = await load({

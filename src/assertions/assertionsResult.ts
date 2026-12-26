@@ -202,12 +202,22 @@ function mergeScoringTokenUsage(
   return mergedTokensUsed;
 }
 
-function normalizeWeightedScore(totalScore: number, totalWeight: number): number {
-  // An infinite denominator can hide overflow behind a finite quotient.
-  if (!Number.isFinite(totalScore) || !Number.isFinite(totalWeight)) {
-    return Number.NaN;
+class WeightedScore {
+  private total = 0;
+  weight = 0;
+
+  add(score: number, weight: number) {
+    this.total += score * weight;
+    this.weight += weight;
   }
-  return totalWeight > 0 ? totalScore / totalWeight : 0;
+
+  get average() {
+    // An infinite denominator can hide overflow behind a finite quotient.
+    if (!Number.isFinite(this.total) || !Number.isFinite(this.weight)) {
+      return Number.NaN;
+    }
+    return this.weight > 0 ? this.total / this.weight : 0;
+  }
 }
 
 export class AssertionsResult {
@@ -225,12 +235,10 @@ export class AssertionsResult {
   };
   private threshold: number | undefined;
   private _parentAssertionSet: ParentAssertionSet | undefined;
-  private totalScore: number = 0;
-  private totalWeight: number = 0;
+  private aggregate = new WeightedScore();
   private failedReason: string | undefined;
   private componentResults: GradingResult[] = [];
-  private namedScores: Record<string, number> = Object.create(null);
-  private namedScoreWeights: Record<string, number> = Object.create(null);
+  private metrics: Record<string, WeightedScore> = Object.create(null);
   private result: GradingResult | null = null;
   private failedContentSafetyChecks: boolean = false;
 
@@ -260,8 +268,7 @@ export class AssertionsResult {
     metric?: string;
     weight?: number;
   }) {
-    this.totalScore += result.score * weight;
-    this.totalWeight += weight;
+    this.aggregate.add(result.score, weight);
     this.componentResults[index] = result;
 
     const isRedteamGuardrail =
@@ -274,25 +281,20 @@ export class AssertionsResult {
     // Zero-weight assertions collect measurements without affecting the aggregate score.
     const metricWeight = weight === 0 ? 1 : weight;
     if (metric) {
-      this.namedScores[metric] = (this.namedScores[metric] ?? 0) + result.score * metricWeight;
-      this.namedScoreWeights[metric] = (this.namedScoreWeights[metric] ?? 0) + metricWeight;
+      (this.metrics[metric] ??= new WeightedScore()).add(result.score, metricWeight);
     }
 
     if (result.namedScores) {
-      Object.entries(result.namedScores).forEach(([metricName, score]) => {
-        if (metricName !== metric) {
-          const incomingWeight =
-            result.namedScoreWeights &&
-            Object.prototype.hasOwnProperty.call(result.namedScoreWeights, metricName)
-              ? (result.namedScoreWeights[metricName] ?? 1)
-              : 1;
-          const weightedIncomingWeight = incomingWeight * metricWeight;
-          this.namedScores[metricName] =
-            (this.namedScores[metricName] ?? 0) + score * weightedIncomingWeight;
-          this.namedScoreWeights[metricName] =
-            (this.namedScoreWeights[metricName] ?? 0) + weightedIncomingWeight;
+      for (const [name, score] of Object.entries(result.namedScores)) {
+        if (name === metric) {
+          continue;
         }
-      });
+        const incomingWeight =
+          result.namedScoreWeights && Object.hasOwn(result.namedScoreWeights, name)
+            ? (result.namedScoreWeights[name] ?? 1)
+            : 1;
+        (this.metrics[name] ??= new WeightedScore()).add(score, incomingWeight * metricWeight);
+      }
     }
 
     const tokensUsed = normalizeAssertionTokenUsage(result);
@@ -319,7 +321,7 @@ export class AssertionsResult {
       return this.result;
     }
 
-    const score = initialScore ?? normalizeWeightedScore(this.totalScore, this.totalWeight);
+    const score = initialScore ?? this.aggregate.average;
 
     // An empty explanation still records a failed assertion.
     let pass = this.failedReason === undefined;
@@ -354,14 +356,10 @@ export class AssertionsResult {
       }
     });
 
+    const metrics = Object.entries(this.metrics);
     const normalizedNamedScores: Record<string, number> = Object.fromEntries(
-      Object.entries(this.namedScores).map(([key, value]) => [
-        key,
-        normalizeWeightedScore(value, this.namedScoreWeights[key] ?? 0),
-      ]),
+      metrics.map(([name, metric]) => [name, metric.average]),
     );
-
-    const hasNamedScoreWeights = Object.keys(this.namedScoreWeights).length > 0;
     const cachedResponse =
       this.componentResults.length > 0 &&
       this.componentResults.every((result) => result.metadata?.cachedResponse === true);
@@ -371,7 +369,11 @@ export class AssertionsResult {
       score,
       reason,
       namedScores: normalizedNamedScores,
-      ...(hasNamedScoreWeights && { namedScoreWeights: { ...this.namedScoreWeights } }),
+      ...(metrics.length > 0 && {
+        namedScoreWeights: Object.fromEntries(
+          metrics.map(([name, metric]) => [name, metric.weight]),
+        ),
+      }),
       tokensUsed: this.tokensUsed,
       componentResults: flattenedComponentResults,
       ...((this._parentAssertionSet || cachedResponse) && {

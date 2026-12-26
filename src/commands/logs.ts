@@ -140,10 +140,6 @@ async function printLogContent(logPath: string, options: PrintOptions): Promise<
   logger.info(output);
 }
 
-// Track active watchers for cleanup
-let activeWatcher: fsSync.FSWatcher | null = null;
-let cleanupHandler: (() => void) | null = null;
-
 /**
  * Follows a log file in real-time (like tail -f)
  */
@@ -172,7 +168,6 @@ async function followLogFile(logPath: string, noColor: boolean): Promise<void> {
 
   // Create watcher with debouncing to handle rapid file changes
   const watcher = fsSync.watch(logPath);
-  activeWatcher = watcher;
 
   const handleChange = debounce(async () => {
     try {
@@ -212,38 +207,20 @@ async function followLogFile(logPath: string, noColor: boolean): Promise<void> {
     logger.warn(`File watcher error: ${error}`);
   });
 
-  // Cleanup function
-  const cleanup = () => {
-    handleChange.clear();
-    if (activeWatcher) {
-      activeWatcher.close();
-      activeWatcher = null;
-    }
-    if (cleanupHandler) {
-      process.removeListener('SIGINT', cleanupHandler);
-      process.removeListener('SIGTERM', cleanupHandler);
-      cleanupHandler = null;
-    }
-  };
-
-  cleanupHandler = () => {
-    cleanup();
-    process.exitCode = 0;
-  };
-
-  // Register cleanup handlers
-  process.once('SIGINT', cleanupHandler);
-  process.once('SIGTERM', cleanupHandler);
-
-  // Keep process alive until interrupted
   await new Promise<void>((resolve) => {
-    // This promise resolves when cleanup is called
-    const checkInterval = setInterval(() => {
-      if (!activeWatcher) {
-        clearInterval(checkInterval);
-        resolve();
-      }
-    }, 100);
+    // A failed watcher can release its handle. Keep waiting for a signal even then.
+    const keepAlive = setInterval(() => {}, 60_000);
+    const stop = () => {
+      clearInterval(keepAlive);
+      handleChange.clear();
+      watcher.close();
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+      process.exitCode = 0;
+      resolve();
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
   });
 }
 
