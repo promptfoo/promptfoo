@@ -8,12 +8,13 @@ import IntegrationInstructionsIcon from '@mui/icons-material/IntegrationInstruct
 import SearchIcon from '@mui/icons-material/Search';
 import SecurityIcon from '@mui/icons-material/Security';
 import TerminalIcon from '@mui/icons-material/Terminal';
-import { BenefitItem } from '@site/src/components/BenefitItem';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
 import ProofBannerSection from '../components/CodeScanProofBanner';
 import VulnerabilityTypesSection from '../components/CodeScanVulnerabilities';
-import { ProductCTA, ProductHeader } from '../components/ProductLanding';
+import { ScannerHeader } from '../components/ScannerHeader';
+import { BenefitItem } from '../components/SolutionCards';
+import { Benefits, FinalCTA } from '../components/SolutionSections';
 import styles from './landing-page.module.css';
 
 function IntegrationOptionsSection() {
@@ -58,7 +59,7 @@ function IntegrationOptionsSection() {
               <li>Findings posted as PR comments</li>
               <li>Suggested fixes inline</li>
               <li>Severity-based blocking</li>
-              <li>Easy GitHub integration</li>
+              <li>GitHub integration</li>
             </ul>
             <div className={styles.capabilityDetails}>
               <Link
@@ -145,55 +146,6 @@ function SeeItInActionSection() {
   );
 }
 
-function BenefitsSection() {
-  return (
-    <section className={styles.benefitsSection}>
-      <div className="container">
-        <h2 className={styles.sectionTitle}>Security that scales with AI adoption</h2>
-        <p className={styles.sectionSubtitle}>
-          Find vulnerabilities where fixes are 10x faster and cheaper—without slowing down
-          development
-        </p>
-        <div className={styles.benefitsList}>
-          <BenefitItem
-            styles={styles}
-            icon={<SearchIcon className={styles.benefitIcon} />}
-            title="Deep data flow analysis"
-          >
-            AI agents trace how user inputs flow through your code to LLM prompts, catching subtle
-            vulnerabilities that span multiple files and modules—not just surface-level pattern
-            matching.
-          </BenefitItem>
-          <BenefitItem
-            styles={styles}
-            icon={<SecurityIcon className={styles.benefitIcon} />}
-            title="LLM-specific detection"
-          >
-            Purpose-built for AI security risks that general SAST tools miss. High signal, low
-            noise—no alert fatigue from irrelevant findings.
-          </BenefitItem>
-          <BenefitItem
-            styles={styles}
-            icon={<IntegrationInstructionsIcon className={styles.benefitIcon} />}
-            title="Embedded in developer workflow"
-          >
-            Security feedback in the IDE and PR comments with actionable remediation. Developers fix
-            issues without context switching or separate dashboards.
-          </BenefitItem>
-          <BenefitItem
-            styles={styles}
-            icon={<CodeIcon className={styles.benefitIcon} />}
-            title="Complete development coverage"
-          >
-            From the first line of code to deployment. IDE catches issues immediately, PR review
-            prevents merges, CI/CD ensures nothing slips through.
-          </BenefitItem>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function CodeScanning(): React.ReactElement {
   return (
     <Layout
@@ -205,11 +157,19 @@ export default function CodeScanning(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <ProductHeader
+        <ScannerHeader
           title="Secure AI code in development"
           subtitle="Find LLM vulnerabilities in your IDE and CI/CD - before they reach production"
-          image={{ src: '/img/code-scanning-hero.svg', alt: 'LLM Security Code Scanning' }}
-        />
+          src="/img/code-scanning-hero.svg"
+          alt="LLM Security Code Scanning"
+        >
+          <Link
+            className={clsx('button button--primary button--lg', styles.buttonPrimary)}
+            to="/contact/"
+          >
+            Request Demo
+          </Link>
+        </ScannerHeader>
         <main className={styles.mainContent}>
           <IntegrationOptionsSection />
           <SeeItInActionSection />
@@ -217,11 +177,36 @@ export default function CodeScanning(): React.ReactElement {
             Purpose-built for AI security risks that general SAST tools overlook
           </VulnerabilityTypesSection>
           <ProofBannerSection />
-          <BenefitsSection />
-          <ProductCTA
+          <Benefits
+            title="Security that scales with AI adoption"
+            subtitle="Find vulnerabilities where fixes are 10x faster and cheaper—without slowing down development"
+          >
+            <BenefitItem icon={SearchIcon} title="Deep data flow analysis">
+              AI agents trace how user inputs flow through your code to LLM prompts, catching subtle
+              vulnerabilities that span multiple files and modules—not just surface-level pattern
+              matching.
+            </BenefitItem>
+            <BenefitItem icon={SecurityIcon} title="LLM-specific detection">
+              Purpose-built for AI security risks that general SAST tools miss. High signal, low
+              noise—no alert fatigue from irrelevant findings.
+            </BenefitItem>
+            <BenefitItem icon={IntegrationInstructionsIcon} title="Embedded in developer workflow">
+              Security feedback in the IDE and PR comments with actionable remediation. Developers
+              fix issues without context switching or separate dashboards.
+            </BenefitItem>
+            <BenefitItem icon={CodeIcon} title="Complete development coverage">
+              From the first line of code to deployment. IDE catches issues immediately, PR review
+              prevents merges, CI/CD ensures nothing slips through.
+            </BenefitItem>
+          </Benefits>
+          <FinalCTA
             title="Secure AI development from day one"
             subtitle="Get complete coverage across your development workflow—IDE, pull requests, and CI/CD."
-          />
+          >
+            <Link className="button button--primary button--lg" to="/contact/">
+              Request Demo
+            </Link>
+          </FinalCTA>
         </main>
       </div>
     </Layout>

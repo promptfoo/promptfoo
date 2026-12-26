@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
 
 import Link from '@docusaurus/Link';
-import EventFooter from '@site/src/components/Events/EventFooter';
-import EventHead from '@site/src/components/Events/EventHead';
+import { EventHead } from '@site/src/components/Events/EventHead';
 import {
-  CalendarIcon as EventCalendarIcon,
-  LocationIcon,
-} from '@site/src/components/Events/EventIcons';
-import layout from '@site/src/components/Events/EventLayout.module.css';
+  EventDetails,
+  EventFooter,
+  EventStat,
+  SectionHeader,
+} from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import page from '../../components/Events/EventPage.module.css';
 import { SITE_CONSTANTS } from '../../constants';
 import styles from './bsides-seattle-2026.module.css';
 
@@ -101,36 +102,27 @@ export default function BSidesSeattle2026(): React.ReactElement {
           )}
           <div className={styles.bannerContent}>
             <div className={styles.badge}>
-              <span className={layout.badgeIcon}>☕</span>
+              <span className={page.badgeIcon}>☕</span>
               BSides Seattle 2026
             </div>
-            <h1 className={layout.heroTitle}>
-              Red Teaming for AI <span className={styles.highlight}>in the PNW</span>
+            <h1 className={page.heroTitle}>
+              Red Teaming for AI <span className={page.highlight}>in the PNW</span>
             </h1>
           </div>
         </section>
 
         {/* Hero Content */}
         <section className={styles.heroContent}>
-          <div className={layout.container}>
-            <p className={layout.heroSubtitle}>
+          <div className={page.container}>
+            <p className={page.heroSubtitle}>
               Promptfoo engineers ran live demos of AI red teaming: prompt injection, jailbreaks,
               and data exfiltration against real-world LLM apps. People brought their use cases and
               left with a testing plan they could run in CI.
             </p>
 
-            <div className={layout.eventDetails}>
-              <div className={layout.detail}>
-                <EventCalendarIcon className={styles.icon} />
-                <span>{EVENT_DATE_DISPLAY}</span>
-              </div>
-              <div className={layout.detail}>
-                <LocationIcon className={styles.icon} />
-                <span>{EVENT_LOCATION}</span>
-              </div>
-            </div>
+            <EventDetails date={EVENT_DATE_DISPLAY} location={EVENT_LOCATION} />
 
-            <div className={layout.heroCtas}>
+            <div className={page.heroCtas}>
               <Link to="/contact" className={styles.primaryCta}>
                 Book a Demo
               </Link>
@@ -153,11 +145,11 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* What to Expect Section */}
         <section className={styles.spiritSection} id="learn-more">
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>What to Expect</h2>
-              <p className={styles.sectionSubtitle}>Open-Source, Developer-First AI Red Teaming</p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="What to Expect"
+              subtitle="Open-Source, Developer-First AI Red Teaming"
+            />
             <div className={styles.spiritGrid}>
               <Link to="/docs/red-team/" className={styles.spiritCard}>
                 <div className={styles.cardIconSvg}>
@@ -202,13 +194,11 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* Missed us in Seattle Section */}
         <section className={styles.sharedSection}>
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>Missed us in Seattle?</h2>
-              <p className={styles.sectionSubtitle}>
-                We still run the same walkthrough, tailored to your stack.
-              </p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="Missed us in Seattle?"
+              subtitle="We still run the same walkthrough, tailored to your stack."
+            />
             <div className={styles.sharedGrid}>
               <div className={styles.sharedCard}>
                 <div className={styles.cardIconSvg}>
@@ -246,34 +236,27 @@ export default function BSidesSeattle2026(): React.ReactElement {
 
         {/* Stats Section */}
         <section className={styles.statsSection}>
-          <div className={layout.container}>
-            <div className={layout.statsGrid}>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</div>
-                <div className={layout.statLabel}>Developers</div>
-              </div>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>{SITE_CONSTANTS.FORTUNE_500_COUNT}</div>
-                <div className={layout.statLabel}>Fortune 500</div>
-              </div>
-              <div className={layout.stat}>
-                <div className={styles.statNumberText}>Open Source</div>
-                <div className={layout.statLabel}>MIT Licensed</div>
-              </div>
+          <div className={page.container}>
+            <div className={page.statsGrid}>
+              <EventStat label="Developers">{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</EventStat>
+              <EventStat label="Fortune 500">{SITE_CONSTANTS.FORTUNE_500_COUNT}</EventStat>
+              <EventStat label="MIT Licensed" valueClassName={styles.statNumberText}>
+                Open Source
+              </EventStat>
             </div>
           </div>
         </section>
 
         {/* Final CTA */}
         <section className={styles.ctaSection}>
-          <div className={layout.container}>
+          <div className={page.container}>
             <div className={styles.ctaContent}>
-              <h2 className={layout.ctaTitle}>Thanks, Seattle</h2>
-              <p className={layout.ctaText}>
+              <h2 className={page.ctaTitle}>Thanks, Seattle</h2>
+              <p className={page.ctaText}>
                 Good turnout, sharp questions, and plenty of rain. Join our community to keep the
                 conversation going and hear where we show up next.
               </p>
-              <div className={layout.ctaButtons}>
+              <div className={page.ctaButtons}>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"
@@ -290,7 +273,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
           </div>
         </section>
 
-        <EventFooter />
+        <EventFooter className={styles.footerNav} />
       </main>
     </Layout>
   );

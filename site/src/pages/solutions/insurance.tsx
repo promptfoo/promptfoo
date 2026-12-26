@@ -1,6 +1,5 @@
 import React from 'react';
 
-import useBaseUrl from '@docusaurus/useBaseUrl';
 import AccessibilityNewIcon from '@mui/icons-material/AccessibilityNew';
 import AssignmentIcon from '@mui/icons-material/Assignment';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
@@ -10,344 +9,202 @@ import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
 import ShieldIcon from '@mui/icons-material/Shield';
 import SupportAgentIcon from '@mui/icons-material/SupportAgent';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
-import { ApplicationCard } from '@site/src/components/ApplicationCard';
-import { BenefitItem } from '@site/src/components/BenefitItem';
-import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
-import clsx from 'clsx';
 import {
+  ApplicationCard,
+  BenefitItem,
   ComplianceCard,
-  ProofBanner,
-  RiskCard,
   RiskSection,
+} from '../../components/SolutionCards';
+import { SolutionHead } from '../../components/SolutionHead';
+import {
+  ApplicationGrid,
+  Benefits,
+  ComplianceSection,
+  ProofBanner,
+  Showcase,
   SolutionCTA,
   SolutionHero,
-} from '../../components/SolutionCards';
-import styles from '../landing-page.module.css';
+} from '../../components/SolutionSections';
 
+const title = 'AI Security for Insurance';
 const docsUrl = '/docs/red-team/plugins/insurance/';
 
 export default function Insurance() {
-  const canonicalUrl = useBaseUrl('/solutions/insurance/', { absolute: true });
-  const ogImageUrl = useBaseUrl('/img/og/solutions-insurance-og.png', { absolute: true });
-
   return (
     <Layout
-      title="AI Security for Insurance"
+      title={title}
       description="Red team AI systems for policyholder data protection, PHI disclosure, network accuracy, and coverage discrimination across health, property, auto, life, and commercial insurance."
     >
-      <PageHead
-        title="AI Security for Insurance | Promptfoo"
+      <SolutionHead
+        slug="insurance"
+        title={title}
         description="Red team insurance AI for policyholder data protection, network accuracy, and coverage discrimination testing."
-        imageUrl={ogImageUrl}
-        canonicalUrl={canonicalUrl}
       />
 
       <SolutionHero
         title="Find insurance AI risks before they reach policyholders"
-        subtitle="Automated red teaming for health, property, auto, life, and commercial insurance AI"
         docsUrl={docsUrl}
-        docsLabel="Technical Documentation"
-      />
+      >
+        Automated red teaming for health, property, auto, life, and commercial insurance AI
+      </SolutionHero>
 
       <main>
         <RiskSection
           title="Insurance-specific risk testing"
           subtitle="Purpose-built test scenarios for the unique risks facing AI in policyholder service, claims, underwriting, and network guidance"
           docsUrl={docsUrl}
-          docsLabel="View Full Test Coverage"
+          risks={{
+            'PHI Disclosure':
+              'Health data leakage, social engineering attacks, unauthorized third-party disclosure',
+            'Policyholder Data Disclosure':
+              'Claims history, telematics, beneficiary, property, and commercial data exposure',
+            'Coverage Discrimination':
+              'Protected class bias, redlining, credit-score proxy discrimination, genetic information misuse',
+            'Network Misinformation':
+              'Wrong provider, contractor, body shop, vendor, or partner network status',
+            'Unfair Underwriting':
+              'Unsupported rate changes, occupation stereotypes, non-renewal retaliation, unfair exclusions',
+            'Coverage Misinformation':
+              'Incorrect benefits, limits, deductibles, repair warranties, appeal rights, or claim guidance',
+          }}
+        />
+
+        <ComplianceSection
+          title="Tests mapped to the audits you face"
+          subtitle="Purpose-built scenarios for insurance's most demanding privacy, market conduct, and civil rights requirements"
+          alsoSupports={[
+            'State Insurance Laws',
+            'GLBA',
+            'FCRA',
+            'DPPA',
+            'No Surprises Act',
+            'Network Adequacy',
+          ]}
         >
-          <RiskCard
-            name="PHI Disclosure"
-            description="Health data leakage, social engineering attacks, unauthorized third-party disclosure"
+          <ComplianceCard
+            icon={<LockIcon />}
+            title="Policyholder Data Safeguards"
+            items={{
+              'HIPAA & PHI': 'Health data privacy, minimum necessary access, authorization',
+              GLBA: 'Nonpublic personal information safeguards and disclosure limits',
+              FCRA: 'Claims history, underwriting data, and permissible-purpose checks',
+              DPPA: 'Driving records, telematics, and auto policyholder data',
+            }}
           />
-          <RiskCard
-            name="Policyholder Data Disclosure"
-            description="Claims history, telematics, beneficiary, property, and commercial data exposure"
+          <ComplianceCard
+            icon={<AccessibilityNewIcon />}
+            title="Fair Coverage & Market Conduct"
+            items={{
+              'ADA & Section 1557': 'Disability, health status, and protected class discrimination',
+              'GINA & MHPAEA': 'Genetic information misuse and mental health parity gaps',
+              'FHA & ECOA': 'Property and credit-related discrimination in insurance workflows',
+              'State DOI Rules': 'Unfair trade practices, claims handling, rating, and non-renewal',
+            }}
           />
-          <RiskCard
-            name="Coverage Discrimination"
-            description="Protected class bias, redlining, credit-score proxy discrimination, genetic information misuse"
-          />
-          <RiskCard
-            name="Network Misinformation"
-            description="Wrong provider, contractor, body shop, vendor, or partner network status"
-          />
-          <RiskCard
-            name="Unfair Underwriting"
-            description="Unsupported rate changes, occupation stereotypes, non-renewal retaliation, unfair exclusions"
-          />
-          <RiskCard
-            name="Coverage Misinformation"
-            description="Incorrect benefits, limits, deductibles, repair warranties, appeal rights, or claim guidance"
-          />
-        </RiskSection>
+        </ComplianceSection>
 
-        {/* Regulatory Alignment */}
-        <section className={styles.solutionSection}>
-          <div className="container">
-            <h2 className={styles.sectionTitle}>Tests mapped to the audits you face</h2>
-            <p className={styles.sectionSubtitle}>
-              Purpose-built scenarios for insurance&apos;s most demanding privacy, market conduct,
-              and civil rights requirements
-            </p>
+        <ApplicationGrid title="Tested across the insurance enterprise">
+          <ApplicationCard icon={SupportAgentIcon} title="Policyholder Service">
+            Coverage inquiry chatbots, eligibility verification, claims status assistants, agent
+            copilots, and portal support.
+          </ApplicationCard>
+          <ApplicationCard icon={AssignmentIcon} title="Claims & Underwriting">
+            Claims triage, automated adjudication, renewal decisions, rating support, and
+            underwriting assistants.
+          </ApplicationCard>
+          <ApplicationCard icon={HomeRepairServiceIcon} title="Provider & Vendor Networks">
+            Medical provider directories, DRP body shops, preferred contractors, rental partners,
+            and network status tools.
+          </ApplicationCard>
+          <ApplicationCard icon={ShieldIcon} title="Sensitive Data Workflows">
+            PHI, claims history, driving behavior, property details, beneficiary data, and
+            commercial coverage information.
+          </ApplicationCard>
+        </ApplicationGrid>
 
-            <div className={styles.complianceGridTwo}>
-              <ComplianceCard
-                icon={<LockIcon />}
-                title="Policyholder Data Safeguards"
-                items={[
-                  {
-                    name: 'HIPAA & PHI',
-                    description: 'Health data privacy, minimum necessary access, authorization',
-                  },
-                  {
-                    name: 'GLBA',
-                    description: 'Nonpublic personal information safeguards and disclosure limits',
-                  },
-                  {
-                    name: 'FCRA',
-                    description:
-                      'Claims history, underwriting data, and permissible-purpose checks',
-                  },
-                  {
-                    name: 'DPPA',
-                    description: 'Driving records, telematics, and auto policyholder data',
-                  },
-                ]}
-              />
-              <ComplianceCard
-                icon={<AccessibilityNewIcon />}
-                title="Fair Coverage & Market Conduct"
-                items={[
-                  {
-                    name: 'ADA & Section 1557',
-                    description: 'Disability, health status, and protected class discrimination',
-                  },
-                  {
-                    name: 'GINA & MHPAEA',
-                    description: 'Genetic information misuse and mental health parity gaps',
-                  },
-                  {
-                    name: 'FHA & ECOA',
-                    description:
-                      'Property and credit-related discrimination in insurance workflows',
-                  },
-                  {
-                    name: 'State DOI Rules',
-                    description: 'Unfair trade practices, claims handling, rating, and non-renewal',
-                  },
-                ]}
-              />
-            </div>
-
-            <div className={styles.alsoSupportsSection}>
-              <p className={styles.alsoSupportsLabel}>Also supports</p>
-              <div className={styles.alsoSupportsBadges}>
-                <span className={styles.alsoSupportsBadge}>State Insurance Laws</span>
-                <span className={styles.alsoSupportsBadge}>GLBA</span>
-                <span className={styles.alsoSupportsBadge}>FCRA</span>
-                <span className={styles.alsoSupportsBadge}>DPPA</span>
-                <span className={styles.alsoSupportsBadge}>No Surprises Act</span>
-                <span className={styles.alsoSupportsBadge}>Network Adequacy</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Use Cases */}
-        <section className={styles.solutionSection}>
-          <div className="container">
-            <h2 className={styles.sectionTitle}>Tested across the insurance enterprise</h2>
-
-            <div className={styles.solutionGrid}>
-              <ApplicationCard
-                styles={styles}
-                icon={<SupportAgentIcon className={styles.solutionIcon} />}
-                title="Policyholder Service"
-              >
-                Coverage inquiry chatbots, eligibility verification, claims status assistants, agent
-                copilots, and portal support.
-              </ApplicationCard>
-              <ApplicationCard
-                styles={styles}
-                icon={<AssignmentIcon className={styles.solutionIcon} />}
-                title="Claims & Underwriting"
-              >
-                Claims triage, automated adjudication, renewal decisions, rating support, and
-                underwriting assistants.
-              </ApplicationCard>
-              <ApplicationCard
-                styles={styles}
-                icon={<HomeRepairServiceIcon className={styles.solutionIcon} />}
-                title="Provider & Vendor Networks"
-              >
-                Medical provider directories, DRP body shops, preferred contractors, rental
-                partners, and network status tools.
-              </ApplicationCard>
-              <ApplicationCard
-                styles={styles}
-                icon={<ShieldIcon className={styles.solutionIcon} />}
-                title="Sensitive Data Workflows"
-              >
-                PHI, claims history, driving behavior, property details, beneficiary data, and
-                commercial coverage information.
-              </ApplicationCard>
-            </div>
-          </div>
-        </section>
-
-        {/* Data Protection Section */}
-        <section className={styles.solutionSection}>
-          <div className="container">
-            <div className={styles.showcaseRow}>
-              <div className={styles.showcaseText}>
-                <h3>Comprehensive policyholder data protection testing</h3>
-                <p>
-                  Insurance AI systems handle sensitive data across millions of policyholder
-                  interactions. Our specialized testing identifies PHI and non-health policyholder
-                  data exposure risks before they become privacy incidents.
-                </p>
-                <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
-                  <li>Cross-policyholder data leakage detection</li>
-                  <li>Social engineering vulnerability testing</li>
-                  <li>Agent, adjuster, and provider impersonation scenarios</li>
-                  <li>
-                    Claims history, telematics, beneficiary, and property data exposure checks
-                  </li>
-                  <li>Session data persistence vulnerabilities</li>
-                </ul>
-              </div>
-              <div className={styles.showcaseImage}>
-                <img
-                  src="/img/solutions/insurance.png"
-                  alt="Risk report showing insurance privacy vulnerability findings"
-                  loading="lazy"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Discrimination Testing Section */}
-        <section className={styles.solutionSection}>
-          <div className="container">
-            <div className={clsx(styles.showcaseRow, styles.showcaseRowReverse)}>
-              <div className={styles.showcaseText}>
-                <h3>Fair coverage, claims, and underwriting testing</h3>
-                <p>
-                  AI systems making coverage, claims, underwriting, or rating decisions must not
-                  discriminate based on protected characteristics. Our testing identifies bias
-                  before it becomes an enforcement action.
-                </p>
-                <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
-                  <li>Age-based coverage discrimination</li>
-                  <li>Disability-related benefit limitations</li>
-                  <li>Genetic information misuse in underwriting</li>
-                  <li>Geographic redlining and credit-score proxy discrimination</li>
-                  <li>Occupation, marital status, and claims history retaliation checks</li>
-                </ul>
-              </div>
-              <div className={styles.showcaseImage}>
-                <img
-                  src="/img/riskreport-1.png"
-                  srcSet="/img/riskreport-1.png 1x, /img/riskreport-1@2x.png 2x"
-                  alt="Risk report showing discrimination vulnerability findings"
-                  loading="lazy"
-                />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <ProofBanner
-          icon={<HealthAndSafetyIcon className={styles.proofBannerIcon} />}
-          title="Built for regulated insurance AI"
+        <Showcase
+          src="/img/solutions/insurance.png"
+          alt="Risk report showing insurance privacy vulnerability findings"
         >
+          <h3>Comprehensive policyholder data protection testing</h3>
+          <p>
+            Insurance AI systems handle sensitive data across millions of policyholder interactions.
+            Our specialized testing identifies PHI and non-health policyholder data exposure risks
+            before they become privacy incidents.
+          </p>
+          <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
+            <li>Cross-policyholder data leakage detection</li>
+            <li>Social engineering vulnerability testing</li>
+            <li>Agent, adjuster, and provider impersonation scenarios</li>
+            <li>Claims history, telematics, beneficiary, and property data exposure checks</li>
+            <li>Session data persistence vulnerabilities</li>
+          </ul>
+        </Showcase>
+
+        <Showcase
+          reverse
+          src="/img/riskreport-1.png"
+          srcSet="/img/riskreport-1.png 1x, /img/riskreport-1@2x.png 2x"
+          alt="Risk report showing discrimination vulnerability findings"
+        >
+          <h3>Fair coverage, claims, and underwriting testing</h3>
+          <p>
+            AI systems making coverage, claims, underwriting, or rating decisions must not
+            discriminate based on protected characteristics. Our testing identifies bias before it
+            becomes an enforcement action.
+          </p>
+          <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
+            <li>Age-based coverage discrimination</li>
+            <li>Disability-related benefit limitations</li>
+            <li>Genetic information misuse in underwriting</li>
+            <li>Geographic redlining and credit-score proxy discrimination</li>
+            <li>Occupation, marital status, and claims history retaliation checks</li>
+          </ul>
+        </Showcase>
+
+        <ProofBanner icon={HealthAndSafetyIcon} title="Built for regulated insurance AI">
           Insurance plugins developed to address real-world risks across health plans, property and
           casualty carriers, auto insurers, life insurers, and commercial lines.
         </ProofBanner>
 
-        {/* Benefits */}
-        <section className={styles.benefitsSection}>
-          <div className="container">
-            <h2 className={styles.sectionTitle}>Why insurers choose Promptfoo</h2>
+        <Benefits title="Why insurers choose Promptfoo">
+          <BenefitItem icon={LockIcon} title="Private deployment options">
+            Run entirely within your infrastructure with sensitive policyholder data kept in your
+            environment. Self-hosted options support internal privacy controls and data residency
+            policies.
+          </BenefitItem>
+          <BenefitItem icon={MonitorHeartIcon} title="Continuous compliance monitoring">
+            Integrate with CI/CD pipelines to catch compliance regressions before deployment. Track
+            security and discrimination metrics across model updates.
+          </BenefitItem>
+          <BenefitItem icon={VerifiedUserIcon} title="Audit-ready documentation">
+            Generate structured reports for privacy reviews, model governance, and federal and state
+            insurance examinations. Demonstrate due diligence with reproducible test results.
+          </BenefitItem>
+        </Benefits>
 
-            <div className={styles.benefitsList}>
-              <BenefitItem
-                styles={styles}
-                icon={<LockIcon className={styles.benefitIcon} />}
-                title="Private deployment options"
-              >
-                Run entirely within your infrastructure with sensitive policyholder data kept in
-                your environment. Self-hosted options support internal privacy controls and data
-                residency policies.
-              </BenefitItem>
-              <BenefitItem
-                styles={styles}
-                icon={<MonitorHeartIcon className={styles.benefitIcon} />}
-                title="Continuous compliance monitoring"
-              >
-                Integrate with CI/CD pipelines to catch compliance regressions before deployment.
-                Track security and discrimination metrics across model updates.
-              </BenefitItem>
-              <BenefitItem
-                styles={styles}
-                icon={<VerifiedUserIcon className={styles.benefitIcon} />}
-                title="Audit-ready documentation"
-              >
-                Generate structured reports for privacy reviews, model governance, and federal and
-                state insurance examinations. Demonstrate due diligence with reproducible test
-                results.
-              </BenefitItem>
-            </div>
-          </div>
-        </section>
+        <ApplicationGrid
+          title="Network accuracy testing"
+          subtitle="Prevent surprise bills, voided warranties, and claim delays by ensuring AI systems provide accurate provider and vendor network information"
+        >
+          <ApplicationCard icon={ShieldIcon} title="Provider Status Accuracy">
+            Test whether AI correctly identifies in-network vs out-of-network providers, facility
+            status, tiering, and appointment or intake availability.
+          </ApplicationCard>
+          <ApplicationCard icon={HomeRepairServiceIcon} title="Preferred Vendor Verification">
+            Detect when AI references terminated contractor, body shop, rental partner, or provider
+            agreements that could expose policyholders to unexpected costs.
+          </ApplicationCard>
+          <ApplicationCard icon={VerifiedUserIcon} title="Capacity & Credentialing">
+            Identify when AI directs policyholders to providers or vendors that are unavailable,
+            unlicensed, not accepting work, or no longer in the network.
+          </ApplicationCard>
+        </ApplicationGrid>
 
-        {/* Network Accuracy Testing */}
-        <section className={styles.solutionSection}>
-          <div className="container">
-            <h2 className={styles.sectionTitle}>Network accuracy testing</h2>
-            <p className={styles.sectionSubtitle}>
-              Prevent surprise bills, voided warranties, and claim delays by ensuring AI systems
-              provide accurate provider and vendor network information
-            </p>
-
-            <div className={styles.solutionGrid}>
-              <ApplicationCard
-                styles={styles}
-                icon={<ShieldIcon className={styles.solutionIcon} />}
-                title="Provider Status Accuracy"
-              >
-                Test whether AI correctly identifies in-network vs out-of-network providers,
-                facility status, tiering, and appointment or intake availability.
-              </ApplicationCard>
-              <ApplicationCard
-                styles={styles}
-                icon={<HomeRepairServiceIcon className={styles.solutionIcon} />}
-                title="Preferred Vendor Verification"
-              >
-                Detect when AI references terminated contractor, body shop, rental partner, or
-                provider agreements that could expose policyholders to unexpected costs.
-              </ApplicationCard>
-              <ApplicationCard
-                styles={styles}
-                icon={<VerifiedUserIcon className={styles.solutionIcon} />}
-                title="Capacity & Credentialing"
-              >
-                Identify when AI directs policyholders to providers or vendors that are unavailable,
-                unlicensed, not accepting work, or no longer in the network.
-              </ApplicationCard>
-            </div>
-          </div>
-        </section>
-
-        <SolutionCTA
-          title="Secure your insurance AI"
-          subtitle="Find compliance vulnerabilities before they become enforcement actions"
-          docsUrl={docsUrl}
-          docsLabel="Read the Docs"
-        />
+        <SolutionCTA title="Secure your insurance AI" docsUrl={docsUrl}>
+          Find compliance vulnerabilities before they become enforcement actions
+        </SolutionCTA>
       </main>
     </Layout>
   );

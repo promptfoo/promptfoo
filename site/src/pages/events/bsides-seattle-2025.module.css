@@ -2,29 +2,18 @@
 /* Color Palette: Forest green (#228B22), slate gray (#475569), coffee brown (#6F4E37) */
 
 .bsidesPage {
-  --event-footer-border: rgba(34, 139, 34, 0.1);
-  --event-footer-hover: #22c55e;
+  --event-surface: 15, 23, 42;
+  --event-overlay-opacity: 0.3;
+  --event-accent: 34, 139, 34;
+  --event-badge-text: #86efac;
+  --event-card-width: 280px;
+  --event-stat-gradient: linear-gradient(135deg, #22c55e 0%, #6f4e37 100%);
+  --event-highlight: linear-gradient(135deg, #6f4e37 0%, #8b7355 100%);
+  --event-icon: #22c55e;
+  --event-panel: linear-gradient(135deg, rgba(34, 139, 34, 0.08) 0%, rgba(111, 78, 55, 0.08) 100%);
+  --event-subtitle-width: 600px;
   background: #0f172a;
   min-height: 100vh;
-}
-
-/* Hero Banner */
-.bannerOverlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(180deg, rgba(15, 23, 42, 0.3) 0%, rgba(15, 23, 42, 0.7) 100%);
-}
-
-.bannerContent {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  padding: 3rem;
-  background: linear-gradient(0deg, rgba(15, 23, 42, 0.95) 0%, transparent 100%);
 }
 
 /* Rain Effect */
@@ -54,51 +43,20 @@
   }
 }
 
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(34, 139, 34, 0.2);
-  border: 1px solid rgba(34, 139, 34, 0.4);
-  color: #86efac;
-  border-radius: 100px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  margin-bottom: 1rem;
-}
-
-.highlight {
-  background: linear-gradient(135deg, #6f4e37 0%, #8b7355 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* Hero Content Section */
-.heroContent {
-  padding: 3rem 0;
-  text-align: center;
-  border-bottom: 1px solid rgba(34, 139, 34, 0.1);
-}
-
-.icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  stroke-width: 2;
-  color: #22c55e;
-}
-
-.primaryCta {
+.primaryCta,
+.secondaryCta {
   padding: 0.875rem 2rem;
-  background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
-  color: white;
   font-weight: 600;
   border-radius: 8px;
   text-decoration: none;
   transition: all 0.3s ease;
-  border: none;
   cursor: pointer;
+}
+
+.primaryCta {
+  background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
+  color: white;
+  border: none;
 }
 
 .primaryCta:hover {
@@ -108,15 +66,9 @@
 }
 
 .secondaryCta {
-  padding: 0.875rem 2rem;
   background: transparent;
   color: #86efac;
-  font-weight: 600;
-  border-radius: 8px;
-  text-decoration: none;
   border: 1px solid rgba(34, 139, 34, 0.4);
-  transition: all 0.3s ease;
-  cursor: pointer;
 }
 
 .secondaryCta:hover {
@@ -136,77 +88,9 @@
   background: rgba(34, 139, 34, 0.02);
 }
 
-.sectionSubtitle {
-  font-size: 1.1rem;
-  color: #94a3b8;
-  max-width: 600px;
-  margin: 0 auto;
-}
-
-/* Spirit/Shared Grid */
-.spiritGrid,
-.sharedGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 1.5rem;
-}
-
-.spiritCard,
-.sharedCard {
-  background: rgba(15, 23, 42, 0.6);
-  border: 1px solid rgba(34, 139, 34, 0.15);
-  border-radius: 12px;
-  padding: 1.5rem;
-  transition: all 0.3s ease;
-}
-
-.spiritCard:hover,
-.sharedCard:hover {
-  border-color: rgba(34, 139, 34, 0.3);
-  transform: translateY(-2px);
-}
-
-.spiritCard h3,
-.sharedCard h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: #f1f5f9;
-  margin-bottom: 0.5rem;
-}
-
-.spiritCard p,
-.sharedCard p {
-  font-size: 0.9rem;
-  color: #94a3b8;
-  line-height: 1.6;
-  margin: 0;
-}
-
 /* Stats Section */
 .statsSection {
   background: rgba(34, 139, 34, 0.05);
-}
-
-.statNumber {
-  font-size: 2.5rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, #22c55e 0%, #6f4e37 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  line-height: 1;
-  margin-bottom: 0.5rem;
-}
-
-/* CTA Section */
-.ctaContent {
-  max-width: 600px;
-  margin: 0 auto;
-  text-align: center;
-  background: linear-gradient(135deg, rgba(34, 139, 34, 0.08) 0%, rgba(111, 78, 55, 0.08) 100%);
-  border: 1px solid rgba(34, 139, 34, 0.2);
-  border-radius: 16px;
-  padding: 3rem 2rem;
 }
 
 /* Reduced Motion */
@@ -218,19 +102,11 @@
 
 /* Responsive */
 @media (max-width: 768px) {
-  .bannerContent {
-    padding: 2rem 1.5rem;
-  }
-
   .primaryCta,
   .secondaryCta {
     width: 100%;
     max-width: 280px;
     text-align: center;
-  }
-
-  .ctaContent {
-    padding: 2rem 1.5rem;
   }
 
   .spiritSection,

@@ -1,18 +1,15 @@
 import React from 'react';
 
 import Link from '@docusaurus/Link';
-import EventDateAndLocation from './EventDateAndLocation';
-import { ChevronRightIcon } from './EventIcons';
+import { formatEventDate, formatEventLocation } from '../../data/events';
+import { CardIcon } from './EventIcons';
 import styles from './FeaturedEvent.module.css';
 
 import type { Event } from '../../data/events';
 
-interface FeaturedEventProps {
-  event: Event;
-}
-
-export default function FeaturedEvent({ event }: FeaturedEventProps): React.ReactElement {
-  const externalUrl = event.registrationUrl || event.meetingUrl;
+export default function FeaturedEvent({ event }: { event: Event }): React.ReactElement {
+  const hasExistingPage = Boolean(event.customPageUrl);
+  const eventUrl = event.customPageUrl || `/events/${event.slug}`;
 
   return (
     <section className={styles.featured}>
@@ -23,23 +20,19 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
           <h2 className={styles.title}>{event.name}</h2>
 
           <div className={styles.meta}>
-            <EventDateAndLocation
-              event={event}
-              itemClassName={styles.metaItem}
-              iconClassName={styles.icon}
-            />
+            <div className={styles.metaItem}>
+              <CardIcon name="calendar" className={styles.icon} />
+              <span>{formatEventDate(event.startDate, event.endDate)}</span>
+            </div>
+
+            <div className={styles.metaItem}>
+              <CardIcon name="location" className={styles.icon} />
+              <span>{formatEventLocation(event.location)}</span>
+            </div>
 
             {event.booth && (
               <div className={styles.metaItem}>
-                <svg
-                  className={styles.icon}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                </svg>
+                <CardIcon name="building" className={styles.icon} />
                 <span>{event.booth}</span>
               </div>
             )}
@@ -48,25 +41,35 @@ export default function FeaturedEvent({ event }: FeaturedEventProps): React.Reac
           <p className={styles.description}>{event.fullDescription || event.description}</p>
 
           <div className={styles.buttons}>
-            {event.customPageUrl ? (
-              <Link to={event.customPageUrl} className={styles.primaryButton}>
+            {hasExistingPage ? (
+              <Link to={eventUrl} className={styles.primaryButton}>
                 View event details
-                <ChevronRightIcon className={styles.buttonIcon} />
+                <CardIcon name="next" className={styles.buttonIcon} />
               </Link>
-            ) : externalUrl ? (
+            ) : event.registrationUrl ? (
               <a
-                href={externalUrl}
+                href={event.registrationUrl}
                 className={styles.primaryButton}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {event.registrationUrl ? 'Register now' : 'Book a meeting'}
-                <ChevronRightIcon className={styles.buttonIcon} />
+                Register now
+                <CardIcon name="next" className={styles.buttonIcon} />
+              </a>
+            ) : event.meetingUrl ? (
+              <a
+                href={event.meetingUrl}
+                className={styles.primaryButton}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Book a meeting
+                <CardIcon name="next" className={styles.buttonIcon} />
               </a>
             ) : (
               <Link to="/contact" className={styles.primaryButton}>
                 Get in touch
-                <ChevronRightIcon className={styles.buttonIcon} />
+                <CardIcon name="next" className={styles.buttonIcon} />
               </Link>
             )}
           </div>

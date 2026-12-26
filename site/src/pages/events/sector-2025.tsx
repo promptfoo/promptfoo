@@ -1,12 +1,19 @@
 import React from 'react';
 
 import Link from '@docusaurus/Link';
-import EventFooter from '@site/src/components/Events/EventFooter';
-import EventHead from '@site/src/components/Events/EventHead';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
-import layout from '@site/src/components/Events/EventLayout.module.css';
+import { EventHead } from '@site/src/components/Events/EventHead';
+import { DetailIcon } from '@site/src/components/Events/EventIcons';
+import {
+  EventBanner,
+  EventCard,
+  EventDetails,
+  EventFooter,
+  EventStat,
+  SectionHeader,
+} from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import page from '../../components/Events/EventPage.module.css';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './sector-2025.module.css';
 
@@ -26,60 +33,42 @@ export default function SecTor2025(): React.ReactElement {
       />
 
       <main className={styles.sectorPage}>
-        {/* Hero Banner */}
-        <section className={layout.heroBanner}>
-          <img src="/img/events/sector-2025.jpg" alt="SecTor 2025" className={layout.bannerImage} />
-          <div className={styles.bannerOverlay} />
-          <div className={styles.bannerContent}>
-            <div className={styles.badge}>
-              <span className={layout.badgeIcon}>🍁</span>
-              SecTor 2025 • Toronto
-            </div>
-            <h1 className={layout.heroTitle}>
-              North of the Border <span className={styles.highlight}>Security</span>
-            </h1>
-          </div>
-        </section>
+        <EventBanner
+          image="/img/events/sector-2025.jpg"
+          alt="SecTor 2025"
+          icon="🍁"
+          badge="SecTor 2025 • Toronto"
+        >
+          North of the Border <span className={page.highlight}>Security</span>
+        </EventBanner>
 
         {/* Hero Content */}
-        <section className={styles.heroContent}>
-          <div className={layout.container}>
-            <p className={layout.heroSubtitle}>
+        <section className={page.heroContent}>
+          <div className={page.container}>
+            <p className={page.heroSubtitle}>
               Canada's largest IT security conference. We brought open-source AI security tools to
               the Arsenal and connected with enterprise security teams across the country.
             </p>
 
-            <div className={layout.eventDetails}>
-              <div className={layout.detail}>
-                <CalendarIcon className={styles.icon} />
-                <span>September 30 - October 2, 2025</span>
-              </div>
-              <div className={layout.detail}>
-                <LocationIcon className={styles.icon} />
-                <span>Metro Toronto Convention Centre</span>
-              </div>
-              <div className={layout.detail}>
-                <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-                  />
-                </svg>
+            <EventDetails
+              date="September 30 - October 2, 2025"
+              location="Metro Toronto Convention Centre"
+            >
+              <div className={page.detail}>
+                <DetailIcon name="shield" className={page.icon} />
                 <span>Arsenal Listing</span>
               </div>
-            </div>
+            </EventDetails>
 
-            <div className={layout.heroCtas}>
+            <div className={page.heroCtas}>
               <a
                 href="#arsenal"
-                className={styles.primaryCta}
+                className={page.primaryCta}
                 onClick={(e) => handleSmoothScroll(e, '#arsenal')}
               >
                 See the Arsenal
               </a>
-              <Link to="/docs/red-team/" className={styles.secondaryCta}>
+              <Link to="/docs/red-team/" className={page.secondaryCta}>
                 Try Promptfoo
               </Link>
             </div>
@@ -88,14 +77,11 @@ export default function SecTor2025(): React.ReactElement {
 
         {/* Arsenal Section */}
         <section id="arsenal" className={styles.arsenalSection}>
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>Arsenal Showcase</h2>
-              <p className={styles.sectionSubtitle}>
-                Promptfoo was selected for the SecTor Arsenal, showcasing open-source security tools
-                to Canada's enterprise security community.
-              </p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="Arsenal Showcase"
+              subtitle="Promptfoo was selected for the SecTor Arsenal, showcasing open-source security tools to Canada's enterprise security community."
+            />
             <div className={styles.arsenalCard}>
               <div className={styles.arsenalBadge}>SecTor Arsenal 2025</div>
               <h3 className={styles.arsenalTitle}>Promptfoo: Open-Source LLM Red Teaming</h3>
@@ -133,10 +119,8 @@ export default function SecTor2025(): React.ReactElement {
 
         {/* Why SecTor Section */}
         <section className={styles.whySection}>
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>Why SecTor</h2>
-            </div>
+          <div className={page.container}>
+            <SectionHeader title="Why SecTor" />
             <div className={styles.whyGrid}>
               <div className={styles.whyCard}>
                 <div className={styles.whyEmoji}>🇨🇦</div>
@@ -168,77 +152,45 @@ export default function SecTor2025(): React.ReactElement {
 
         {/* Conversations Section */}
         <section className={styles.conversationsSection}>
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>Key Conversations</h2>
-            </div>
-            <div className={styles.conversationsGrid}>
-              <div className={styles.conversationCard}>
-                <div className={styles.conversationIcon}>🏦</div>
-                <h3>Financial Services</h3>
-                <p>
-                  Discussions with major Canadian banks about securing customer-facing AI assistants
-                  and internal LLM tools under strict regulatory requirements.
-                </p>
-              </div>
-              <div className={styles.conversationCard}>
-                <div className={styles.conversationIcon}>🏛️</div>
-                <h3>Government</h3>
-                <p>
-                  Federal and provincial teams exploring how to safely deploy AI while meeting
-                  Canadian privacy regulations and security standards.
-                </p>
-              </div>
-              <div className={styles.conversationCard}>
-                <div className={styles.conversationIcon}>🏥</div>
-                <h3>Healthcare</h3>
-                <p>
-                  Healthcare organizations interested in AI assistants for patient communication
-                  while protecting sensitive health information.
-                </p>
-              </div>
-              <div className={styles.conversationCard}>
-                <div className={styles.conversationIcon}>⚡</div>
-                <h3>Critical Infrastructure</h3>
-                <p>
-                  Energy and utilities companies evaluating AI for operational efficiency while
-                  maintaining strict security controls.
-                </p>
-              </div>
+          <div className={page.container}>
+            <SectionHeader title="Key Conversations" />
+            <div className={page.cardGrid}>
+              <EventCard icon="🏦" title="Financial Services">
+                Discussions with major Canadian banks about securing customer-facing AI assistants
+                and internal LLM tools under strict regulatory requirements.
+              </EventCard>
+              <EventCard icon="🏛️" title="Government">
+                Federal and provincial teams exploring how to safely deploy AI while meeting
+                Canadian privacy regulations and security standards.
+              </EventCard>
+              <EventCard icon="🏥" title="Healthcare">
+                Healthcare organizations interested in AI assistants for patient communication while
+                protecting sensitive health information.
+              </EventCard>
+              <EventCard icon="⚡" title="Critical Infrastructure">
+                Energy and utilities companies evaluating AI for operational efficiency while
+                maintaining strict security controls.
+              </EventCard>
             </div>
           </div>
         </section>
 
         {/* Stats Section */}
         <section className={styles.statsSection}>
-          <div className={layout.container}>
-            <div className={layout.statsGrid}>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>3</div>
-                <div className={layout.statLabel}>Days</div>
-              </div>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>Toronto</div>
-                <div className={layout.statLabel}>Location</div>
-              </div>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>Oct 1–2</div>
-                <div className={layout.statLabel}>Arsenal Lab</div>
-              </div>
-              <div className={layout.stat}>
-                <div className={styles.statNumber}>MTCC</div>
-                <div className={layout.statLabel}>Venue</div>
-              </div>
+          <div className={page.container}>
+            <div className={page.statsGrid}>
+              <EventStat label="Days">3</EventStat>
+              <EventStat label="Location">Toronto</EventStat>
+              <EventStat label="Arsenal Lab">Oct 1–2</EventStat>
+              <EventStat label="Venue">MTCC</EventStat>
             </div>
           </div>
         </section>
 
         {/* Common Themes */}
         <section className={styles.themesSection}>
-          <div className={layout.container}>
-            <div className={layout.sectionHeader}>
-              <h2 className={layout.sectionTitle}>Common Themes</h2>
-            </div>
+          <div className={page.container}>
+            <SectionHeader title="Common Themes" />
             <div className={styles.themesGrid}>
               <blockquote className={styles.themeQuote}>
                 <p>
@@ -267,19 +219,19 @@ export default function SecTor2025(): React.ReactElement {
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={layout.container}>
-            <div className={styles.ctaContent}>
+          <div className={page.container}>
+            <div className={page.ctaContent}>
               <div className={styles.ctaMaple}>🍁</div>
-              <h2 className={layout.ctaTitle}>Merci • Thank You</h2>
-              <p className={layout.ctaText}>
+              <h2 className={page.ctaTitle}>Merci • Thank You</h2>
+              <p className={page.ctaText}>
                 Thanks to the SecTor team and everyone who stopped by the Arsenal. We're excited to
                 continue working with the Canadian security community.
               </p>
-              <div className={layout.ctaButtons}>
-                <Link to="/docs/red-team/quickstart/" className={styles.primaryCta}>
+              <div className={page.ctaButtons}>
+                <Link to="/docs/red-team/quickstart/" className={page.primaryCta}>
                   Get Started
                 </Link>
-                <Link to="https://discord.gg/gHPS9jjfbs" className={styles.secondaryCta}>
+                <Link to="https://discord.gg/gHPS9jjfbs" className={page.secondaryCta}>
                   Join Discord
                 </Link>
               </div>

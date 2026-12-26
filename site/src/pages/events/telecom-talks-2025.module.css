@@ -2,96 +2,23 @@
 /* Color Palette: Electric cyan (#00D4FF), deep navy (#0A1628), signal green (#00FF88) */
 
 .telecomPage {
-  --event-footer-border: rgba(0, 212, 255, 0.1);
-  --event-footer-hover: #00d4ff;
+  --event-surface: 10, 22, 40;
+  --event-accent: 0, 212, 255;
+  --event-badge-text: #67e8f9;
+  --event-card-background: rgba(10, 22, 40, 0.6);
+  --event-card-align: center;
+  --event-stat-gradient: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
+  --event-stat-font: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  --event-highlight: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
+  --event-icon: #00d4ff;
+  --event-button: linear-gradient(135deg, #00d4ff 0%, #00b4d8 100%);
+  --event-button-text: #0a1628;
+  --event-button-weight: 700;
+  --event-secondary-text: #67e8f9;
+  --event-panel: linear-gradient(135deg, rgba(0, 212, 255, 0.08) 0%, rgba(0, 255, 136, 0.05) 100%);
+  --event-subtitle-width: 600px;
   background: #0a1628;
   min-height: 100vh;
-}
-
-/* Hero Banner */
-.bannerOverlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(180deg, rgba(10, 22, 40, 0.4) 0%, rgba(10, 22, 40, 0.7) 100%);
-}
-
-.bannerContent {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  padding: 3rem;
-  background: linear-gradient(0deg, rgba(10, 22, 40, 0.95) 0%, transparent 100%);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(0, 212, 255, 0.2);
-  border: 1px solid rgba(0, 212, 255, 0.4);
-  color: #67e8f9;
-  border-radius: 100px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  margin-bottom: 1rem;
-}
-
-.highlight {
-  background: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* Hero Content Section */
-.heroContent {
-  padding: 3rem 0;
-  text-align: center;
-  border-bottom: 1px solid rgba(0, 212, 255, 0.1);
-}
-
-.icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  stroke-width: 2;
-  color: #00d4ff;
-}
-
-.primaryCta {
-  padding: 0.875rem 2rem;
-  background: linear-gradient(135deg, #00d4ff 0%, #00b4d8 100%);
-  color: #0a1628;
-  font-weight: 700;
-  border-radius: 8px;
-  text-decoration: none;
-  transition: all 0.3s ease;
-}
-
-.primaryCta:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 30px rgba(0, 212, 255, 0.4);
-  color: #0a1628;
-}
-
-.secondaryCta {
-  padding: 0.875rem 2rem;
-  background: transparent;
-  color: #67e8f9;
-  font-weight: 600;
-  border-radius: 8px;
-  text-decoration: none;
-  border: 1px solid rgba(0, 212, 255, 0.4);
-  transition: all 0.3s ease;
-}
-
-.secondaryCta:hover {
-  background: rgba(0, 212, 255, 0.1);
-  color: white;
 }
 
 /* Terminal Section */
@@ -204,13 +131,6 @@
   background: rgba(0, 212, 255, 0.02);
 }
 
-.sectionSubtitle {
-  font-size: 1.1rem;
-  color: #94a3b8;
-  max-width: 600px;
-  margin: 0 auto;
-}
-
 /* Session Card */
 .sessionCard {
   background: linear-gradient(135deg, rgba(0, 212, 255, 0.1) 0%, rgba(0, 255, 136, 0.05) 100%);
@@ -320,45 +240,6 @@
   background: rgba(0, 212, 255, 0.02);
 }
 
-.challengesGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 1.5rem;
-}
-
-.challengeCard {
-  background: rgba(10, 22, 40, 0.6);
-  border: 1px solid rgba(0, 212, 255, 0.15);
-  border-radius: 12px;
-  padding: 1.5rem;
-  text-align: center;
-  transition: all 0.3s ease;
-}
-
-.challengeCard:hover {
-  border-color: rgba(0, 212, 255, 0.3);
-  transform: translateY(-2px);
-}
-
-.challengeIcon {
-  font-size: 2rem;
-  margin-bottom: 1rem;
-}
-
-.challengeCard h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: #f1f5f9;
-  margin-bottom: 0.5rem;
-}
-
-.challengeCard p {
-  font-size: 0.9rem;
-  color: #94a3b8;
-  line-height: 1.6;
-  margin: 0;
-}
-
 /* Discussions List */
 .discussionsList {
   display: flex;
@@ -413,42 +294,8 @@
   border-bottom: 1px solid rgba(0, 212, 255, 0.15);
 }
 
-.statNumber {
-  font-size: 2.5rem;
-  font-weight: 800;
-  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-  background: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  line-height: 1;
-  margin-bottom: 0.5rem;
-}
-
-/* CTA Section */
-.ctaContent {
-  max-width: 600px;
-  margin: 0 auto;
-  text-align: center;
-  background: linear-gradient(135deg, rgba(0, 212, 255, 0.08) 0%, rgba(0, 255, 136, 0.05) 100%);
-  border: 1px solid rgba(0, 212, 255, 0.2);
-  border-radius: 16px;
-  padding: 3rem 2rem;
-}
-
 /* Responsive */
 @media (max-width: 768px) {
-  .bannerContent {
-    padding: 2rem 1.5rem;
-  }
-
-  .primaryCta,
-  .secondaryCta {
-    width: 100%;
-    max-width: 280px;
-    text-align: center;
-  }
-
   .terminalBody {
     padding: 1rem;
     font-size: 0.75rem;
@@ -481,10 +328,6 @@
     flex-direction: column;
     gap: 1rem;
     padding: 1.5rem;
-  }
-
-  .ctaContent {
-    padding: 2rem 1.5rem;
   }
 
   .terminalSection,

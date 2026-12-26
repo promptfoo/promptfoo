@@ -2,96 +2,23 @@
 /* Color Palette: Deep purple (#7C3AED), Electric blue (#3B82F6), Neural pink (#EC4899) */
 
 .summitPage {
-  --event-footer-border: rgba(124, 58, 237, 0.1);
-  --event-footer-hover: #7c3aed;
+  --event-surface: 10, 10, 26;
+  --event-accent: 124, 58, 237;
+  --event-badge-text: #e9d5ff;
+  --event-card-background: rgba(15, 15, 46, 0.6);
+  --event-stat-gradient: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+  --event-highlight: linear-gradient(135deg, #7c3aed 0%, #3b82f6 50%, #ec4899 100%);
+  --event-icon: #7c3aed;
+  --event-button: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+  --event-secondary-text: #c4b5fd;
+  --event-panel: linear-gradient(
+    135deg,
+    rgba(124, 58, 237, 0.08) 0%,
+    rgba(59, 130, 246, 0.08) 100%
+  );
+  --event-subtitle-width: 600px;
   background: #0a0a1a;
   min-height: 100vh;
-}
-
-/* Hero Banner */
-.bannerOverlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(180deg, rgba(10, 10, 26, 0.4) 0%, rgba(10, 10, 26, 0.7) 100%);
-}
-
-.bannerContent {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  padding: 3rem;
-  background: linear-gradient(0deg, rgba(10, 10, 26, 0.95) 0%, transparent 100%);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  background: rgba(124, 58, 237, 0.2);
-  border: 1px solid rgba(124, 58, 237, 0.4);
-  color: #e9d5ff;
-  border-radius: 100px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  margin-bottom: 1rem;
-}
-
-.highlight {
-  background: linear-gradient(135deg, #7c3aed 0%, #3b82f6 50%, #ec4899 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* Hero Content Section */
-.heroContent {
-  padding: 3rem 0;
-  text-align: center;
-  border-bottom: 1px solid rgba(124, 58, 237, 0.1);
-}
-
-.icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  stroke-width: 2;
-  color: #7c3aed;
-}
-
-.primaryCta {
-  padding: 0.875rem 2rem;
-  background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
-  color: white;
-  font-weight: 600;
-  border-radius: 8px;
-  text-decoration: none;
-  transition: all 0.3s ease;
-}
-
-.primaryCta:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 30px rgba(124, 58, 237, 0.4);
-  color: white;
-}
-
-.secondaryCta {
-  padding: 0.875rem 2rem;
-  background: transparent;
-  color: #c4b5fd;
-  font-weight: 600;
-  border-radius: 8px;
-  text-decoration: none;
-  border: 1px solid rgba(124, 58, 237, 0.4);
-  transition: all 0.3s ease;
-}
-
-.secondaryCta:hover {
-  background: rgba(124, 58, 237, 0.1);
-  color: white;
 }
 
 /* Sections */
@@ -105,13 +32,6 @@
 
 .speakerSection {
   background: rgba(124, 58, 237, 0.02);
-}
-
-.sectionSubtitle {
-  font-size: 1.1rem;
-  color: #94a3b8;
-  max-width: 600px;
-  margin: 0 auto;
 }
 
 /* Speaker Card */
@@ -180,40 +100,6 @@
   font-weight: 600;
 }
 
-/* Themes Grid */
-.themesGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 1.5rem;
-}
-
-.themeCard {
-  background: rgba(15, 15, 46, 0.6);
-  border: 1px solid rgba(124, 58, 237, 0.15);
-  border-radius: 12px;
-  padding: 1.5rem;
-  transition: all 0.3s ease;
-}
-
-.themeCard:hover {
-  border-color: rgba(124, 58, 237, 0.3);
-  transform: translateY(-2px);
-}
-
-.themeCard h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: #f1f5f9;
-  margin-bottom: 0.5rem;
-}
-
-.themeCard p {
-  font-size: 0.9rem;
-  color: #94a3b8;
-  line-height: 1.6;
-  margin: 0;
-}
-
 /* Research Grid */
 .researchSection {
   background: rgba(59, 130, 246, 0.02);
@@ -275,45 +161,8 @@
   border-bottom: 1px solid rgba(124, 58, 237, 0.15);
 }
 
-.statNumber {
-  font-size: 2.5rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  line-height: 1;
-  margin-bottom: 0.5rem;
-}
-
-/* CTA Section */
-.ctaContent {
-  max-width: 600px;
-  margin: 0 auto;
-  text-align: center;
-  background: linear-gradient(135deg, rgba(124, 58, 237, 0.08) 0%, rgba(59, 130, 246, 0.08) 100%);
-  border: 1px solid rgba(124, 58, 237, 0.2);
-  border-radius: 16px;
-  padding: 3rem 2rem;
-}
-
 /* Responsive */
 @media (max-width: 768px) {
-  .bannerContent {
-    padding: 2rem 1.5rem;
-  }
-
-  .primaryCta,
-  .secondaryCta {
-    width: 100%;
-    max-width: 280px;
-    text-align: center;
-  }
-
-  .ctaContent {
-    padding: 2rem 1.5rem;
-  }
-
   .speakerSection,
   .themesSection,
   .researchSection,

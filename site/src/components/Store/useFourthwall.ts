@@ -69,10 +69,7 @@ async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> 
 
   const response = await fetch(url.toString(), {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options?.headers,
-    },
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
   });
 
   if (!response.ok) {
@@ -309,10 +306,9 @@ export function useCart() {
 
 // Format price for display (Fourthwall returns value in dollars, not cents)
 export function formatPrice(money: { value: number; currency: string }): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: money.currency,
-  }).format(money.value);
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency: money.currency }).format(
+    money.value,
+  );
 }
 
 /** Strip product description HTML after the product modal opens in the browser. */
@@ -340,10 +336,7 @@ export function isInStock(stock: { type: string; quantity?: number; inStock?: nu
 
 // Get display name from attribute value (handles both string and object formats)
 export function getAttributeName(attr: FourthwallAttributeValue): string {
-  if (typeof attr === 'string') {
-    return attr;
-  }
-  return attr.name;
+  return typeof attr === 'string' ? attr : attr.name;
 }
 
 // Get swatch color if available (for color attributes)

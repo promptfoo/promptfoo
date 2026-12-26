@@ -1,17 +1,13 @@
 import React from 'react';
 
 import Link from '@docusaurus/Link';
+import { formatEventDate, formatEventLocation } from '../../data/events';
 import styles from './EventCard.module.css';
-import EventDateAndLocation from './EventDateAndLocation';
-import { ChevronRightIcon } from './EventIcons';
+import { CardIcon } from './EventIcons';
 
 import type { Event } from '../../data/events';
 
-interface EventCardProps {
-  event: Event;
-}
-
-export default function EventCard({ event }: EventCardProps): React.ReactElement {
+export default function EventCard({ event }: { event: Event }): React.ReactElement {
   // All events are linkable - either to their custom page or the events listing with hash
   const eventUrl = event.customPageUrl || `/events#${event.id}`;
 
@@ -38,18 +34,22 @@ export default function EventCard({ event }: EventCardProps): React.ReactElement
         <h3 className={styles.name}>{event.shortName}</h3>
 
         <div className={styles.meta}>
-          <EventDateAndLocation
-            event={event}
-            itemClassName={styles.metaItem}
-            iconClassName={styles.icon}
-          />
+          <div className={styles.metaItem}>
+            <CardIcon name="calendar" className={styles.icon} />
+            <span>{formatEventDate(event.startDate, event.endDate)}</span>
+          </div>
+
+          <div className={styles.metaItem}>
+            <CardIcon name="location" className={styles.icon} />
+            <span>{formatEventLocation(event.location)}</span>
+          </div>
         </div>
 
         <p className={styles.description}>{event.description}</p>
 
         <span className={styles.cta}>
           View event
-          <ChevronRightIcon className={styles.ctaIcon} />
+          <CardIcon name="next" className={styles.ctaIcon} />
         </span>
       </div>
     </>

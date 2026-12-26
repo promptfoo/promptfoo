@@ -9,10 +9,10 @@ import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
 import SecurityIcon from '@mui/icons-material/Security';
 import ShieldIcon from '@mui/icons-material/Shield';
 import Layout from '@theme/Layout';
-import { ProductCTA, ProductHeader } from '../components/ProductLanding';
+import { LandingPageHeader } from '../components/LandingPageHeader';
+import { ProductCallToAction } from '../components/ProductCallToAction';
+import { BenefitItem, FeatureItem } from '../components/SolutionCards';
 import styles from './landing-page.module.css';
-
-const docsUrl = '/docs/model-audit/';
 
 function ComprehensiveApproachSection() {
   return (
@@ -39,7 +39,7 @@ function ComprehensiveApproachSection() {
               <p>
                 <strong>Supported:</strong> PyTorch, TensorFlow, Keras, Pickle, JSON/YAML
               </p>
-              <Link to={docsUrl} className="button button--secondary button--sm">
+              <Link to="/docs/model-audit/" className="button button--secondary button--sm">
                 Learn More
               </Link>
             </div>
@@ -111,30 +111,24 @@ function ComplianceFrameworksSection() {
           Built-in support for major security and compliance frameworks
         </p>
         <div className={styles.features}>
-          <div className={styles.featureItem}>
-            <h3>OWASP Top 10 for LLMs</h3>
-            <p>Map vulnerabilities directly to the OWASP Top 10 for Large Language Models.</p>
-          </div>
-          <div className={styles.featureItem}>
-            <h3>NIST AI RMF</h3>
-            <p>Ensure compliance with the NIST AI Risk Management Framework requirements.</p>
-          </div>
-          <div className={styles.featureItem}>
-            <h3>EU AI Act</h3>
-            <p>Prepare for compliance with the European Union's AI regulations.</p>
-          </div>
-          <div className={styles.featureItem}>
-            <h3>MITRE ATLAS</h3>
-            <p>Check against the MITRE ATLAS framework for AI threat landscapes.</p>
-          </div>
-          <div className={styles.featureItem}>
-            <h3>Regulatory Alignment</h3>
-            <p>Introduce regulatory requirements specific to your industry.</p>
-          </div>
-          <div className={styles.featureItem}>
-            <h3>Custom Policies</h3>
-            <p>Create custom compliance policies for your industry or organization.</p>
-          </div>
+          <FeatureItem title="OWASP Top 10 for LLMs">
+            Map vulnerabilities directly to the OWASP Top 10 for Large Language Models.
+          </FeatureItem>
+          <FeatureItem title="NIST AI RMF">
+            Ensure compliance with the NIST AI Risk Management Framework requirements.
+          </FeatureItem>
+          <FeatureItem title="EU AI Act">
+            Prepare for compliance with the European Union's AI regulations.
+          </FeatureItem>
+          <FeatureItem title="MITRE ATLAS">
+            Check against the MITRE ATLAS framework for AI threat landscapes.
+          </FeatureItem>
+          <FeatureItem title="Regulatory Alignment">
+            Introduce regulatory requirements specific to your industry.
+          </FeatureItem>
+          <FeatureItem title="Custom Policies">
+            Create custom compliance policies for your industry or organization.
+          </FeatureItem>
         </div>
       </div>
     </section>
@@ -188,46 +182,22 @@ function BenefitsSection() {
           Complete lifecycle protection with seamless integration and compliance mapping
         </p>
         <div className={styles.benefitsList}>
-          <div className={styles.benefitItem}>
-            <ShieldIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Complete AI lifecycle protection</h3>
-              <p>
-                The only platform that secures models from development through deployment with a
-                seamless, integrated security workflow.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <AssessmentIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Universal compliance mapping</h3>
-              <p>
-                Automatically map security findings to any framework (OWASP, NIST, EU AI Act, MITRE)
-                or create custom policies for your organization.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <IntegrationInstructionsIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Enterprise-ready integration</h3>
-              <p>
-                Seamlessly fits into your existing AI pipeline with CI/CD support, API integration,
-                and team collaboration features.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <MonitorHeartIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>AI model risk intelligence</h3>
-              <p>
-                Compare security across models, track improvement over time, and make data-driven
-                decisions about your AI ecosystem.
-              </p>
-            </div>
-          </div>
+          <BenefitItem icon={ShieldIcon} title="Complete AI lifecycle protection">
+            The only platform that secures models from development through deployment with a
+            seamless, integrated security workflow.
+          </BenefitItem>
+          <BenefitItem icon={AssessmentIcon} title="Universal compliance mapping">
+            Automatically map security findings to any framework (OWASP, NIST, EU AI Act, MITRE) or
+            create custom policies for your organization.
+          </BenefitItem>
+          <BenefitItem icon={IntegrationInstructionsIcon} title="Enterprise-ready integration">
+            Seamlessly fits into your existing AI pipeline with CI/CD support, API integration, and
+            team collaboration features.
+          </BenefitItem>
+          <BenefitItem icon={MonitorHeartIcon} title="AI model risk intelligence">
+            Compare security across models, track improvement over time, and make data-driven
+            decisions about your AI ecosystem.
+          </BenefitItem>
         </div>
       </div>
     </section>
@@ -266,10 +236,12 @@ export default function ModelSecurity(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <ProductHeader
+        <LandingPageHeader
+          styles={styles}
           title="Complete AI model security"
           subtitle="End-to-end protection from model files to deployed instances"
-          docs={{ to: docsUrl, label: 'Try Model Scanner' }}
+          demoLabel="Request Demo"
+          secondary={{ to: '/docs/model-audit/', label: 'Try Model Scanner' }}
           image={{ src: '/img/model-ranking-framed.png', alt: 'Model Security Reports' }}
         />
         <main className={styles.mainContent}>
@@ -278,12 +250,15 @@ export default function ModelSecurity(): React.ReactElement {
           <SecurityAssessmentSection />
           <ComparisonSection />
           <BenefitsSection />
-          <ProductCTA
+          <ProductCallToAction
+            styles={styles}
             title="Get complete AI model security coverage"
-            subtitle="Protect your entire AI pipeline with comprehensive security from model files to deployed instances."
+            secondary={{ to: '/docs/model-audit/', label: 'Try Model Scanner Free' }}
             trust="✓ File-level scanning • ✓ Behavioral testing • ✓ Framework compliance"
-            docs={{ to: docsUrl, label: 'Try Model Scanner Free' }}
-          />
+          >
+            Protect your entire AI pipeline with comprehensive security from model files to deployed
+            instances.
+          </ProductCallToAction>
         </main>
       </div>
     </Layout>

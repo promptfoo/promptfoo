@@ -2,8 +2,11 @@
 /* Color Palette: Forest green (#228B22), evergreen (#2d5a3d), coffee brown (#6F4E37), moss (#8fbc8f) */
 
 .bsidesPage {
-  --event-footer-border: rgba(45, 90, 61, 0.15);
-  --event-footer-hover: #8fbc8f;
+  --event-stat-gradient: linear-gradient(135deg, #8fbc8f 0%, #6f4e37 100%);
+  --event-highlight: linear-gradient(135deg, #8fbc8f 0%, #6f8f6f 100%);
+  --event-icon: #6f8f6f;
+  --event-subtitle-width: 600px;
+  --event-back-hover: #8fbc8f;
   background: #0c1419;
   min-height: 100vh;
 }
@@ -91,26 +94,12 @@
   margin-bottom: 1rem;
 }
 
-.highlight {
-  background: linear-gradient(135deg, #8fbc8f 0%, #6f8f6f 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
 /* Hero Content Section */
 .heroContent {
   position: relative;
   padding: 3rem 0;
   text-align: center;
   border-bottom: 1px solid rgba(45, 90, 61, 0.2);
-}
-
-.icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  stroke-width: 2;
-  color: #6f8f6f;
 }
 
 .primaryCta {
@@ -197,13 +186,6 @@
   background: rgba(45, 90, 61, 0.03);
 }
 
-.sectionSubtitle {
-  font-size: 1.1rem;
-  color: #94a3b8;
-  max-width: 600px;
-  margin: 0 auto;
-}
-
 /* Spirit/Shared Grid */
 .spiritGrid,
 .sharedGrid {
@@ -263,17 +245,6 @@
   background: linear-gradient(135deg, rgba(45, 90, 61, 0.06) 0%, rgba(111, 78, 55, 0.04) 100%);
 }
 
-.statNumber {
-  font-size: 2.5rem;
-  font-weight: 800;
-  background: linear-gradient(135deg, #8fbc8f 0%, #6f4e37 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  line-height: 1;
-  margin-bottom: 0.5rem;
-}
-
 .statNumberText {
   font-size: 1.75rem;
   font-weight: 700;
@@ -296,6 +267,12 @@
   padding: 3rem 2rem;
 }
 
+/* Footer Navigation */
+.footerNav {
+  padding: 2rem 0 3rem;
+  border-top: 1px solid rgba(45, 90, 61, 0.15);
+}
+
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   .raindrop {
@@ -309,7 +286,8 @@
     height: 360px;
   }
 
-  .bannerContent {
+  .bannerContent,
+  .ctaContent {
     padding: 2rem 1.5rem;
   }
 
@@ -318,10 +296,6 @@
     width: 100%;
     max-width: 280px;
     text-align: center;
-  }
-
-  .ctaContent {
-    padding: 2rem 1.5rem;
   }
 
   .spiritSection,

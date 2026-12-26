@@ -6,7 +6,9 @@ import SecurityUpdateGoodIcon from '@mui/icons-material/SecurityUpdateGood';
 import ShieldIcon from '@mui/icons-material/Shield';
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser';
 import Layout from '@theme/Layout';
-import { ProductCTA, ProductHeader } from '../components/ProductLanding';
+import { LandingPageHeader } from '../components/LandingPageHeader';
+import { ProductCallToAction } from '../components/ProductCallToAction';
+import { BenefitItem } from '../components/SolutionCards';
 import styles from './landing-page.module.css';
 
 function BenefitsSection() {
@@ -18,46 +20,22 @@ function BenefitsSection() {
           Move beyond static rules to guardrails that evolve with emerging threats
         </p>
         <div className={styles.benefitsList}>
-          <div className={styles.benefitItem}>
-            <ShieldIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Self-improving protection</h3>
-              <p>
-                Unlike static guardrails, our system continuously learns from red team findings,
-                becoming more effective against new and evolving threats over time.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <SecurityUpdateGoodIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Validate any guardrail system</h3>
-              <p>
-                Use our red teaming capabilities to test and improve third-party guardrails you
-                already have in place, providing an independent verification layer.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <AccountBalanceIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Fast, flexible deployment</h3>
-              <p>
-                Implement in minutes with minimal code changes, on cloud or on-premises, supporting
-                all major LLM providers and custom models.
-              </p>
-            </div>
-          </div>
-          <div className={styles.benefitItem}>
-            <VerifiedUserIcon className={styles.benefitIcon} />
-            <div className={styles.benefitContent}>
-              <h3>Data-driven improvement</h3>
-              <p>
-                Our system uses actual attack data to refine defenses, creating a feedback loop that
-                makes your guardrails stronger with every attempted breach.
-              </p>
-            </div>
-          </div>
+          <BenefitItem icon={ShieldIcon} title="Self-improving protection">
+            Unlike static guardrails, our system continuously learns from red team findings,
+            becoming more effective against new and evolving threats over time.
+          </BenefitItem>
+          <BenefitItem icon={SecurityUpdateGoodIcon} title="Validate any guardrail system">
+            Use our red teaming capabilities to test and improve third-party guardrails you already
+            have in place, providing an independent verification layer.
+          </BenefitItem>
+          <BenefitItem icon={AccountBalanceIcon} title="Fast, flexible deployment">
+            Implement in minutes with minimal code changes, on cloud or on-premises, supporting all
+            major LLM providers and custom models.
+          </BenefitItem>
+          <BenefitItem icon={VerifiedUserIcon} title="Data-driven improvement">
+            Our system uses actual attack data to refine defenses, creating a feedback loop that
+            makes your guardrails stronger with every attempted breach.
+          </BenefitItem>
         </div>
       </div>
     </section>
@@ -118,21 +96,34 @@ export default function Guardrails(): React.ReactElement {
         <meta name="twitter:card" content="summary_large_image" />
       </Head>
       <div className={styles.pageContainer}>
-        <ProductHeader
+        <LandingPageHeader
+          styles={styles}
           title="AI Guardrails that learn & adapt"
           subtitle="Self-improving protection powered by continuous red teaming feedback"
-          contactLabel="Request a Demo"
+          demoLabel="Request a Demo"
+          secondary={null}
           image={{ src: '/img/guardrails-framed.png', alt: 'AI Guardrails' }}
-        />
+        >
+          {/*
+        <h2>Guardrails that evolve with emerging threats</h2>
+        <p>
+          Break free from static guardrails with our adaptive system that learns from red team
+          findings and real-world attacks.
+        </p>
+        */}
+        </LandingPageHeader>
         <main className={styles.mainContent}>
           <ActionOrientedSection />
           <ContinuousMonitoringSection />
           <BenefitsSection />
-          <ProductCTA
+          <ProductCallToAction
+            styles={styles}
             title="Upgrade to guardrails that learn and adapt"
-            subtitle="Join leading enterprises using adaptive AI guardrails to stay ahead of emerging threats."
+            secondary={null}
             trust="✓ Self-improving • ✓ Third-party validation • ✓ Cloud or on-premise"
-          />
+          >
+            Join leading enterprises using adaptive AI guardrails to stay ahead of emerging threats.
+          </ProductCallToAction>
         </main>
       </div>
     </Layout>

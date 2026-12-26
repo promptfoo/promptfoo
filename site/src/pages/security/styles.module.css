@@ -63,14 +63,6 @@
   background-color: #004494;
 }
 
-.buttonSecondary {
-  background-color: var(--secondary-color);
-}
-
-.buttonSecondary:hover {
-  background-color: #138496;
-}
-
 .hero {
   padding-top: 4rem;
   background-color: var(--background-color);
@@ -484,16 +476,23 @@
   color: var(--text-color);
 }
 
+[data-theme='dark'] .statItem,
+[data-theme='dark'] .faqItem,
+[data-theme='dark'] .featureContent {
+  background-color: var(--card-background);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 4px 6px var(--card-shadow);
+}
+
 [data-theme='dark'] .featureItem {
   border: 1px solid var(--border-color);
   background-color: var(--card-background);
 }
 
 [data-theme='dark'] .featureContent {
-  background-color: transparent;
-  border: none;
-  box-shadow: none;
   color: var(--text-color);
+  padding: 2rem;
+  border-radius: 8px;
 }
 
 [data-theme='dark'] .featureContent a,
@@ -550,12 +549,6 @@
   background-color: var(--background-color);
 }
 
-[data-theme='dark'] .statItem {
-  background-color: var(--card-background);
-  border: 1px solid var(--border-color);
-  box-shadow: 0 4px 6px var(--card-shadow);
-}
-
 [data-theme='dark'] .statDescription {
   color: var(--text-secondary);
 }
@@ -564,38 +557,23 @@
   color: var(--text-color);
 }
 
-[data-theme='dark'] .statNumber {
-  color: var(--primary-color);
-}
-
+[data-theme='dark'] .statNumber,
 [data-theme='dark'] .statIcon {
   color: var(--primary-color);
-}
-
-[data-theme='dark'] .featureContent {
-  background-color: var(--card-background);
-  border-radius: 8px;
-  padding: 2rem;
 }
 
 [data-theme='dark'] .featureContent p {
   color: var(--text-color);
 }
 
-[data-theme='dark'] .featureContent a {
+[data-theme='dark'] .featureContent a,
+[data-theme='dark'] .featureContent h3,
+[data-theme='dark'] .featureInfoLink {
   color: var(--primary-color);
 }
 
 [data-theme='dark'] .featureContent a:hover {
   color: var(--hover-color);
-}
-
-[data-theme='dark'] .featureContent h3 {
-  color: var(--primary-color);
-}
-
-[data-theme='dark'] .featureInfoLink {
-  color: var(--primary-color);
 }
 
 [data-theme='dark'] .featureInfoLink:hover {
@@ -605,12 +583,6 @@
 
 [data-theme='dark'] .faqSection {
   background-color: var(--background-color);
-}
-
-[data-theme='dark'] .faqItem {
-  background-color: var(--card-background);
-  border: 1px solid var(--border-color);
-  box-shadow: 0 4px 6px var(--card-shadow);
 }
 
 [data-theme='dark'] .faqQuestion {
@@ -631,13 +603,6 @@
 
 [data-theme='dark'] .featuresSummary {
   color: var(--text-color);
-}
-
-[data-theme='dark'] .featureContent {
-  background-color: var(--card-background);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 4px 6px var(--card-shadow);
 }
 
 [data-theme='dark'] .whyPromptfooSection {

@@ -2,7 +2,6 @@ import React from 'react';
 
 import Link from '@docusaurus/Link';
 import { useColorMode } from '@docusaurus/theme-common';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
@@ -17,9 +16,9 @@ import Select from '@mui/material/Select';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import PageHead from '@site/src/components/PageHead';
 import Layout from '@theme/Layout';
 import { Turnstile } from 'react-turnstile';
+import PageMetadata from '../components/PageMetadata';
 import styles from './contact.module.css';
 
 const testimonials = [
@@ -232,12 +231,7 @@ function Contact(): React.ReactElement {
                     variant="contained"
                     size="large"
                     endIcon={<ArrowForwardIcon />}
-                    sx={{
-                      px: 4,
-                      py: 1.5,
-                      textTransform: 'none',
-                      fontWeight: 600,
-                    }}
+                    sx={{ px: 4, py: 1.5, textTransform: 'none', fontWeight: 600 }}
                   >
                     Contact sales
                   </Button>
@@ -381,20 +375,12 @@ function Contact(): React.ReactElement {
 }
 
 export default function Page(): React.ReactElement {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    'Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance.';
 
   return (
-    <Layout
-      title="Contact Enterprise Sales"
-      description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-    >
-      <PageHead
-        title="Contact Promptfoo"
-        description="Contact Promptfoo about enterprise AI security solutions, red teaming, guardrails, and compliance."
-        imageUrl={`${siteUrl}/img/og/contact-og.png`}
-        canonicalUrl={`${siteUrl}/contact`}
-      />
+    <Layout title="Contact Enterprise Sales" description={description}>
+      <PageMetadata slug="contact" title="Contact Promptfoo" description={description} />
       <Contact />
     </Layout>
   );
