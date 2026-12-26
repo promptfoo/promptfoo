@@ -46,6 +46,71 @@ function isShallowClone(): boolean {
   return result.stdout.trim() === 'true';
 }
 
+describe('Docker image workflow', () => {
+  const docker = yaml.load(readRepoFile('.github/workflows/docker.yml')) as ReleasePleaseWorkflow;
+  const source = docker.jobs?.test;
+  const native = docker.jobs?.['test-native'];
+  const publish = docker.jobs?.['build-docker-and-push-digests'];
+
+  it('resolves the source once regardless of push title and gates publishing on both native tests', () => {
+    const matrix = {
+      platforms: [
+        { platform: 'linux/amd64', runner: 'ubuntu-latest', 'digest-suffix': 'linux-amd64' },
+        { platform: 'linux/arm64', runner: 'ubuntu-24.04-arm', 'digest-suffix': 'linux-arm64' },
+      ],
+    };
+    expect(docker).toMatchObject({
+      env: {
+        SOURCE_REF:
+          "${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}",
+      },
+    });
+    expect(source).toMatchObject({
+      if: "github.event_name != 'release' || github.event.release.author.type != 'Bot'",
+      outputs: { sha: '${{ steps.source.outputs.sha }}' },
+      permissions: { contents: 'read' },
+    });
+    expect(source).not.toHaveProperty('strategy.matrix');
+    expect(native).toMatchObject({ needs: ['test'], strategy: { 'fail-fast': false, matrix } });
+    expect(native?.outputs).toBeUndefined();
+    expect(publish).toMatchObject({
+      if: "(github.event_name != 'pull_request')",
+      needs: ['test', 'test-native'],
+      strategy: { matrix },
+    });
+    for (const job of [native, publish]) {
+      expect(job?.steps?.find((step) => step.name === 'Checkout repository')?.with).toEqual({
+        ref: '${{ needs.test.outputs.sha }}',
+        'persist-credentials': false,
+      });
+      expect(job?.steps?.find((step) => step.name === 'Verify source commit')?.env).toEqual({
+        EXPECTED_SHA: '${{ needs.test.outputs.sha }}',
+      });
+    }
+  });
+
+  it('runs both runtime profiles on each platform but produces the inventory only once', () => {
+    const steps = native?.steps ?? [];
+    for (const tag of ['official', 'custom']) {
+      const build = steps.find((step) => step.with?.tags === `local-test-image:${tag}`);
+      expect(build?.with).toMatchObject({
+        platforms: '${{ matrix.platforms.platform }}',
+        load: true,
+        push: false,
+      });
+      expect(build?.with?.['build-args']).toContain('GIT_SHA=${{ needs.test.outputs.sha }}');
+    }
+    for (const name of [
+      'Inventory the official runtime image',
+      'Save Docker dependency inventory',
+    ]) {
+      expect(steps.find((step) => step.name === name)).toMatchObject({
+        if: "matrix.platforms.platform == 'linux/amd64'",
+      });
+    }
+  });
+});
+
 // Regression coverage for ccf46b849 ("ci(release): harden release-please history scan").
 // Without these bounds, release-please re-scans the full git history on every run and
 // either times out or emits a giant changelog when something perturbs the prior tag.
