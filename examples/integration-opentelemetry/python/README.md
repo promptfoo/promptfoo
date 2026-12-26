@@ -2,7 +2,7 @@
 
 This example demonstrates how to use OpenTelemetry with Python to trace the internal operations of your LLM providers during Promptfoo evaluations. It uses the **protobuf format** for trace export, which is the default and most efficient format for the Python OpenTelemetry SDK.
 
-Requires Python 3.10+ and Node.js >=22.22.0.
+Requires Python 3.10+ and a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support).
 
 ## Quick Start
 
@@ -191,9 +191,9 @@ Click on any test result to see the "Trace Timeline" section.
 
 | Package                                  | Version  | Purpose                       |
 | ---------------------------------------- | -------- | ----------------------------- |
-| `opentelemetry-api`                      | >=1.44.0 | Core tracing API              |
-| `opentelemetry-sdk`                      | >=1.44.0 | SDK implementation            |
-| `opentelemetry-exporter-otlp-proto-http` | >=1.44.0 | OTLP HTTP exporter (protobuf) |
+| `opentelemetry-api`                      | >=1.45.2 | Core tracing API              |
+| `opentelemetry-sdk`                      | >=1.45.2 | SDK implementation            |
+| `opentelemetry-exporter-otlp-proto-http` | >=1.45.2 | OTLP HTTP exporter (protobuf) |
 
 ## Troubleshooting
 
