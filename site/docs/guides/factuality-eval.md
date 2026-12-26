@@ -160,7 +160,7 @@ tests:
 
 ## Evaluating On External Datasets
 
-For comprehensive evaluation, you can run factuality tests against external datasets like TruthfulQA, which we covered in the Quick Start section.
+You can also run factuality tests against external datasets such as TruthfulQA, shown in the Quick Start section.
 
 ### Creating Your Own Dataset Integration
 
@@ -176,7 +176,7 @@ tests: file://your_dataset_loader.ts:generate_tests
 
 ## Crafting Effective Reference Answers
 
-The quality of your reference answers is crucial for accurate factuality evaluation. Here are specific guidelines:
+Factuality scores depend on the reference answers. Choose references that meet these criteria:
 
 ### What makes a good reference answer?
 
@@ -207,7 +207,7 @@ The quality of your reference answers is crucial for accurate factuality evaluat
 
 ### Selecting the Grading Provider
 
-By default, promptfoo uses `gpt-5` for grading. To specify a different grading model:
+Promptfoo selects the factuality grader using your configured credentials. To choose a model for the suite, set `defaultTest.options.provider`. See the [grader selection guide](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
 
 ```yaml
 defaultTest:
@@ -257,7 +257,7 @@ By default, promptfoo uses a simple binary scoring system:
 
 - Decrease `superset` if you're concerned about models adding potentially incorrect information
 - Reduce `differButFactual` if precision in wording is important for your application
-- Adjust `subset` downward if comprehensive answers are required
+- Adjust `subset` downward if complete answers are required
 
 A score of 0 means fail, while any positive score is considered passing. The score values can be used for ranking and comparing model outputs.
 
@@ -315,7 +315,7 @@ The factuality checker supports two response formats:
 
 When setting up factuality evaluations:
 
-1. **Choose reference answers carefully**: They should be accurate, clear, and comprehensive
+1. **Choose reference answers carefully**: They should be accurate, clear, and complete
 2. **Consider multiple providers**: Different models may excel at different types of factual knowledge
 3. **Customize scoring weights**: Adjust based on your application's tolerance for different types of factual issues
 4. **Use a strong grader**: More capable models generally provide more reliable factuality assessments
@@ -323,6 +323,6 @@ When setting up factuality evaluations:
 
 ## See Also
 
-- [Model-graded metrics](/docs/configuration/expected-outputs/model-graded) for more evaluation options
+- [Model-graded metrics](/docs/configuration/expected-outputs/model-graded)
 - [Factuality assertion reference](/docs/configuration/expected-outputs/model-graded/factuality)
 - [TruthfulQA example on GitHub](https://github.com/promptfoo/promptfoo/tree/main/examples/huggingface/dataset-factuality) - Complete code for the TruthfulQA factuality evaluation example

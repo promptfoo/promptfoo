@@ -20,12 +20,13 @@ concurrency:
 env:
   VITE_TELEMETRY_DISABLED: 1
   NPM_CONFIG_AUDIT: 'false'
+  # Keep required check names stable. Packed builds use the CI minimum
+  # for each major. Unit tests also cover the latest Node 24 and 26.
+  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.15.1"}'
 jobs:
-  # Linux jobs pin ubuntu-24.04 rather than ubuntu-latest. The ubuntu-26.04 image has no Python
-  # 3.9 build, and the pinned ruby/setup-ruby release does not recognize it.
   ci-config:
     name: CI Config
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       test-matrix: ${{ steps.set-matrix.outputs.test-matrix }}
@@ -38,9 +39,9 @@ jobs:
         run: |
           # Shared entries: all Linux versions + one Windows Node version (sharded)
           base_entries='
-            {"node":"22.22","os":"ubuntu-24.04","shard":""},
-            {"node":"24.x","os":"ubuntu-24.04","shard":""},
-            {"node":"26.x","os":"ubuntu-24.04","shard":""},
+            {"node":"22.22","os":"ubuntu-latest","shard":""},
+            {"node":"24.x","os":"ubuntu-latest","shard":""},
+            {"node":"26.x","os":"ubuntu-latest","shard":""},
             {"node":"22.22","os":"windows-2025-vs2026","shard":1},
             {"node":"22.22","os":"windows-2025-vs2026","shard":2},
             {"node":"22.22","os":"windows-2025-vs2026","shard":3}
@@ -79,10 +80,6 @@ jobs:
     # Cold-cache Node 26 installs can approach 20m before the test phase starts, so leave room for the test body.
     timeout-minutes: 40
     runs-on: ${{ matrix.os }}
-    permissions: &test-reporting-permissions
-      contents: read
-      checks: write
-      id-token: write # Required for OIDC authentication with Codecov
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.ci-config.outputs.test-matrix) }}
@@ -99,9 +96,9 @@ jobs:
       - name: Use Node ${{ matrix.node }}
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          # Keep the matrix label at 22.22 for stable check names, but install exactly
-          # 22.22.0 so this lane tests the engines floor itself rather than latest 22.22.x.
-          node-version: ${{ matrix.node == '22.22' && '22.22.0' || matrix.node }}
+          # Exclude older cached versions while testing the latest Node 24 and 26.
+          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || format('^{0}', fromJSON(env.NODE_FLOORS)[matrix.node]) }}
+          check-latest: ${{ matrix.node != '22.22' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -113,24 +110,28 @@ jobs:
         with: &python-3-14-8
           python-version: 3.14.8
 
-      # Ruby 4.0.1 is not yet available on Windows via setup-ruby, use 4.0.0 on Windows
-      - name: Use Ruby
-        uses: ruby/setup-ruby@4c56a21280b36d862b5fc31348f463d60bdc55d5 # v1
+      - &use-ruby
+        name: Use Ruby
+        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
         with:
-          ruby-version: ${{ startsWith(matrix.os, 'windows-') && '4.0.0' || '4.0.1' }}
+          ruby-version: '4.0.9'
 
       # Cache node_modules to speed up installs (especially on Windows where npm ci is slow)
-      # Key includes OS and Node version since native modules are platform/version specific
+      # Include copied local dependency bytes as well as platform and locked registry inputs.
       - name: Cache node_modules
         id: cache-node-modules
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'vendor/rimraf-compat/**') }}
 
       - &use-npm-11
         name: Use npm 11
-        run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
+        # Node 22.22.2's bundled npm still loads its own files during an upgrade (npm/cli#9152).
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/npm-cli" --ignore-scripts npm@11.12.0 --registry=https://registry.npmjs.org/
+          printf '%s\n' "$RUNNER_TEMP/npm-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Install Dependencies${{ matrix.node == '26.x' && ' (Node 26)' || '' }}
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -141,28 +142,33 @@ jobs:
           ${{ matrix.node == '26.x' && 'npm rebuild better-sqlite3' || '' }}
 
       - name: Test
-        # Treat a post-run forks-worker crash (all tests already passed, then the
-        # worker dies on teardown -> "Worker exited unexpectedly") as non-fatal in
-        # CI. Real test/assertion failures still fail; see vitest.config.ts.
-        env:
-          PROMPTFOO_IGNORE_UNHANDLED_TEST_ERRORS: 'true'
-        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ matrix.os == 'ubuntu-24.04' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
+        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/evaluator/explicitRuntime.test.ts --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts --exclude=test/scripts/migrationDiagnostics.test.ts' || '' }}
+        # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
+        shell: bash
 
       - name: Test process fixtures without parallel workers
-        # Cold npm and Python processes can miss deadlines when competing
+        shell: bash
+        # Cold Node, npm, Python, and PowerShell processes can miss deadlines when competing
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
-        run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
+        run: npm run test -- test/evaluator/explicitRuntime.test.ts test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts test/scripts/migrationDiagnostics.test.ts --maxWorkers=1
+
+      - name: Test real filesystem MCP integration
+        shell: bash
+        # Linux runs this in the integration job. Also cover Windows Node 24 on
+        # PRs and main, plus the existing macOS Node 24 main lane.
+        if: matrix.node == '24.x' && ((runner.os == 'Windows' && matrix.shard == 1) || runner.os == 'macOS')
+        run: npm run test:integration -- test/codeScans/mcp/filesystem.integration.test.ts --maxWorkers=1 --reporter=verbose
 
       - name: Run built agent skill examples
-        if: matrix.os != 'ubuntu-24.04' && (!matrix.shard || matrix.shard == '1')
+        if: runner.os != 'Linux' && (!matrix.shard || matrix.shard == '1')
         run: |
           npx tsdown
           npm run postbuild
           npm run test:smoke -- test/smoke/agent-skill-examples.test.ts
 
       - name: Check Backend Coverage Ratchets
-        if: matrix.os == 'ubuntu-24.04' && matrix.node == '22.22' && !matrix.shard
+        if: runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard
         env:
           COVERAGE_BASE: ${{ inputs.coverage_base }}
         run: |
@@ -172,22 +178,15 @@ jobs:
           fi
           npm run test:coverage:ratchet -- "${args[@]}"
 
-      - name: Upload Backend Coverage to Codecov
-        if: matrix.os == 'ubuntu-24.04' && matrix.node == '22.22' && !matrix.shard
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
+      - name: Save backend coverage for Codecov
+        if: runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./coverage/coverage-final.json
-          flags: backend
-          name: backend-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
-          use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
-          version: v11.2.8
+          name: coverage-backend
+          path: ./coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
 
   build:
     needs: ci-config
@@ -196,7 +195,7 @@ jobs:
       PROMPTFOO_POSTHOG_KEY: ${{ secrets.PROMPTFOO_POSTHOG_KEY }}
     # Cold-cache Node 26 installs can approach 20m before the build phase starts on GitHub-hosted runners.
     timeout-minutes: 30
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       matrix: ${{ fromJSON(needs.ci-config.outputs.build-matrix) }}
 
@@ -211,9 +210,7 @@ jobs:
         name: Use Node ${{ matrix.node }}
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          # Keep the matrix label at 22.22 for stable check names, but install exactly
-          # 22.22.0 so this lane tests the engines floor itself rather than latest 22.22.x.
-          node-version: ${{ matrix.node == '22.22' && '22.22.0' || matrix.node }}
+          node-version: ${{ fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
           cache: 'npm'
 
       - *use-npm-11
@@ -284,7 +281,7 @@ jobs:
     needs: ci-config
     name: Isolated Contracts on Node ${{ matrix.node }}
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
@@ -299,7 +296,7 @@ jobs:
       - name: Use Node ${{ matrix.node }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: ${{ matrix.node == '22.22' && '22.22.0' || matrix.node }}
+          node-version: *test-node-version
 
       - name: Test Isolated Contracts
         # The script uses only Node builtins; no root dependency install or build secrets needed.
@@ -310,7 +307,7 @@ jobs:
   # validate the same immutable upload without waiting for any other build lane.
   package-build:
     name: Prepare package on Node ${{ matrix.node }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: *read-only-permissions
     env:
@@ -341,7 +338,7 @@ jobs:
     name: Build on Node ${{ matrix.node }}
     needs: package-build
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions: *read-only-permissions
     strategy:
@@ -362,10 +359,7 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: *python-3-14-8
 
-      - name: Use Ruby for installed wrapper acceptance
-        uses: ruby/setup-ruby@4c56a21280b36d862b5fc31348f463d60bdc55d5 # v1
-        with: &ruby-4-0-1
-          ruby-version: '4.0.1'
+      - *use-ruby
 
       - name: Use Go for installed wrapper acceptance
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -429,7 +423,7 @@ jobs:
         with: *no-persisted-credentials
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '22.22.0'
+          node-version: &min-node-version ${{ fromJSON(env.NODE_FLOORS)['22.22'] }}
       - *use-npm-11
       - *download-platform-package
       - name: Prepare isolated artifact tooling
@@ -451,7 +445,7 @@ jobs:
   style-check:
     name: Style Check
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - *checkout-repo-read-only
 
@@ -472,8 +466,22 @@ jobs:
       # Madge's TypeScript peer dependency differs from the repository's compiler.
       - name: Install CI tools
         run: |
-          npm install --prefix "$RUNNER_TEMP/promptfoo-ci-tools" --ignore-scripts \
+          mkdir "$RUNNER_TEMP/promptfoo-ci-tools"
+          cd "$RUNNER_TEMP/promptfoo-ci-tools"
+          npm install --prefix . --ignore-scripts --min-release-age=10 --registry=https://registry.npmjs.org/ \
             check-dependency-version-consistency@6.0.0 madge@8.0.0 lockfile-lint@5.0.1
+
+      - name: Validate lockfile origins and integrity
+        run: |
+          projection=$(node scripts/prepareLockfileLint.mjs "$GITHUB_WORKSPACE" "$RUNNER_TEMP")
+          # A generated, non-permissive config prevents inherited tool exclusions.
+          cd "$(dirname "$projection")"
+          for lock in "$projection" "$GITHUB_WORKSPACE/code-scan-action/package-lock.json"; do
+            test -f "$lock"
+            test -s "$lock"
+            "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/lockfile-lint" \
+              --path "$lock" --allowed-hosts npm --validate-https --validate-integrity
+          done
 
       - name: Install Dependencies
         # Static checks do not need browser downloads or native addon builds.
@@ -504,23 +512,29 @@ jobs:
         run: |
           npm run knip -- --no-progress --reporter github-actions
 
-      - name: Validate lockfile integrity
-        run: |
-          "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/lockfile-lint" --path package-lock.json --allowed-hosts npm --validate-https
-
   shell-format:
     name: Shell Format Check
     timeout-minutes: 5
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Install shfmt 3.12.0
+        timeout-minutes: 3
         run: |
-          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
-            --header 'Accept: application/octet-stream' \
-            https://api.github.com/repos/mvdan/sh/releases/assets/270490140 \
-            --output "$RUNNER_TEMP/shfmt"
+          # Either public endpoint for the pinned asset can fail on its own: the download
+          # host with a 5xx, the unauthenticated API with a 403. Try both; the checksum
+          # decides whether the result is usable.
+          for url in \
+            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 \
+            https://api.github.com/repos/mvdan/sh/releases/assets/270490140; do
+            if curl --fail --location --retry 3 --retry-max-time 30 \
+              --connect-timeout 15 --max-time 60 \
+              --header 'Accept: application/octet-stream' \
+              --output "$RUNNER_TEMP/shfmt" "$url"; then
+              break
+            fi
+          done
           printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
 
@@ -547,7 +561,7 @@ jobs:
   assets:
     name: Generate Assets
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - *checkout-repo-read-only
 
@@ -587,21 +601,26 @@ jobs:
   python:
     name: Check Python
     timeout-minutes: 5
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: [3.9, 3.14]
+        python-version: ['3.9', '3.14']
     steps:
       - *checkout-repo-read-only
 
+      # setup-python has no CPython 3.9 build for Ubuntu 26.04. uv can install it independently of the runner image.
       - name: Use Python ${{ matrix.python-version }}
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version: '0.13.8'
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/python-venv
+          enable-cache: false
 
       - name: Install Dependencies
         run: |
-          pip install ruff==0.15.1
+          uv pip install ruff==0.15.1
 
       - name: Check Formatting
         run: |
@@ -616,7 +635,7 @@ jobs:
   docs:
     name: Build Docs
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - *checkout-repo-read-only
 
@@ -652,7 +671,7 @@ jobs:
   sbom-comparison:
     name: Compare shipped dependency inventories
     needs: [build, package-acceptance, docs]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -720,7 +739,7 @@ jobs:
   code-scan-action:
     name: Code Scan Action
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - *checkout-repo-read-only
 
@@ -751,12 +770,9 @@ jobs:
   site-tests:
     name: Site tests
     timeout-minutes: 10
-    runs-on: ubuntu-24.04
-    permissions: *test-reporting-permissions # Required for OIDC authentication with Codecov
+    runs-on: ubuntu-latest
     steps:
-      - &checkout-repo
-        name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -777,28 +793,20 @@ jobs:
       - name: Verify site coverage report exists
         run: test -s ./site/coverage/coverage-final.json
 
-      - name: Upload Site Coverage to Codecov
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
+      - name: Save site coverage for Codecov
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./site/coverage/coverage-final.json
-          flags: site
-          name: site-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
-          use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
-          version: v11.2.8
+          name: coverage-site
+          path: site/coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
 
   webui:
     name: webui tests
     # Allow slow browser system dependency downloads before browser and coverage tests.
     timeout-minutes: 20
-    runs-on: ubuntu-24.04
-    permissions: *test-reporting-permissions # Required for OIDC authentication with Codecov
+    runs-on: ubuntu-latest
     steps:
       - *checkout-two-commits
 
@@ -835,25 +843,53 @@ jobs:
           fi
           npm run test:coverage:ratchet -- "${args[@]}"
 
-      - name: Upload Frontend Coverage to Codecov
-        # Authentication can fail before fail_ci_if_error applies; uploads are informational.
+      - name: Save frontend coverage for Codecov
         continue-on-error: true
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          files: ./src/app/coverage/coverage-final.json
-          flags: frontend
-          name: frontend-coverage
-          # Codecov upload is informational (coverage is gated in-repo, not by
-          # Codecov); keep it non-blocking so Codecov infra outages can't fail main.
-          fail_ci_if_error: false
+          name: coverage-frontend
+          path: src/app/coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 1
+
+  codecov:
+    name: Report ${{ matrix.report }} coverage
+    needs: [test, site-tests, webui]
+    # Keep reporting informational and allow uploads from successful lanes.
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        report: [backend, frontend, site]
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Codecov needs Git metadata. Keep project code and tools out of the OIDC job.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: /README.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-${{ matrix.report }}
+          path: ${{ runner.temp }}/coverage
+      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          files: ${{ runner.temp }}/coverage/coverage-final.json
+          disable_search: true
+          plugins: noop
+          flags: ${{ matrix.report }}
+          name: ${{ matrix.report }}-coverage
           use_oidc: true
-          # Pin the CLI version too: the action SHA pins the wrapper, but the CLI
-          # binary it downloads is otherwise unpinned (action default is latest).
           version: v11.2.8
 
   integration-tests:
     name: Run Integration Tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - *checkout-repo-read-only
@@ -867,10 +903,7 @@ jobs:
 
       - *use-python-3-14
 
-      - &use-ruby
-        name: Use Ruby
-        uses: ruby/setup-ruby@4c56a21280b36d862b5fc31348f463d60bdc55d5 # v1
-        with: *ruby-4-0-1
+      - *use-ruby
 
       - name: Install Dependencies
         run: |
@@ -881,10 +914,10 @@ jobs:
 
   smoke-tests:
     name: Run Smoke Tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       # Keep real unsupported and minimum-supported runtimes available while
       # installing dependencies, building, and running Vitest on the repo Node.
@@ -899,7 +932,7 @@ jobs:
       - name: Set up minimum supported Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '22.22.0'
+          node-version: *min-node-version
 
       - name: Record minimum supported Node executable
         run: echo "PROMPTFOO_MIN_NODE_BIN=$(node -p process.execPath)" >> "$GITHUB_ENV"
@@ -926,11 +959,11 @@ jobs:
   share-test:
     name: Share Test
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1017,10 +1050,10 @@ jobs:
 
   redteam:
     name: Redteam (Production API)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1038,11 +1071,11 @@ jobs:
   redteam-staging:
     name: Redteam (Staging API)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - *use-node
 
@@ -1071,29 +1104,34 @@ jobs:
 
   actionlint:
     name: GitHub Actions Lint
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: *read-only-permissions
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Install and run actionlint
         run: |
-          bash <(curl -s https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
 
   ruby:
     name: Check Ruby
     timeout-minutes: 5
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         ruby-version: ['3.0', '3.4']
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Use Ruby ${{ matrix.ruby-version }}
-        uses: ruby/setup-ruby@4c56a21280b36d862b5fc31348f463d60bdc55d5 # v1
+        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
 
@@ -1131,10 +1169,10 @@ jobs:
 
   golang:
     name: Go Tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - *checkout-repo
+      - *checkout-repo-read-only
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6

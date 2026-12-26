@@ -1,505 +1,342 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMockProvider as createFactoryProvider } from '../factories/provider';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { clearCache } from '../../src/cache';
+import logger from '../../src/logger';
+import { testProviderConnectivity, testProviderSession } from '../../src/node/testProvider';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
 
-import type { ApiProvider } from '../../src/types/providers';
+vi.mock('../../src/telemetry');
+const send = mockHttp('PROMPTFOO_DISABLE_REMOTE_GENERATION');
+const first = 'What can you help me with?';
+const second = 'What was the last thing I asked you?';
+const transformed = { body: { message: 'custom' } };
+const response = {
+  output: 'parsed',
+  sessionId: 'response-id',
+  metadata: { transformedRequest: transformed },
+};
+const grade = (pass: boolean) =>
+  Response.json({ result: { pass, score: Number(pass), reason: pass ? 'remembers' : 'forgot' } });
+const offline = () => vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
 
-// Use vi.hoisted to create mock functions that persist across clearAllMocks
-const mockEvaluate = vi.hoisted(() => vi.fn());
-const mockToEvaluateSummary = vi.hoisted(() =>
-  vi.fn().mockResolvedValue({
-    results: [
-      {
-        response: {
-          output: 'Hello! How can I help you?',
-          raw: 'Hello! How can I help you?',
-          sessionId: 'session-123',
-          metadata: { transformedRequest: { body: '{}' } },
-        },
-        error: undefined,
-      },
-    ],
-  }),
-);
-const mockNeverGenerateRemote = vi.hoisted(() => vi.fn().mockReturnValue(false));
-const mockFetchWithProxy = vi.hoisted(() =>
-  vi.fn().mockResolvedValue({
-    ok: true,
-    json: vi.fn().mockResolvedValue({
-      message: 'Test completed successfully',
-      error: null,
-      changes_needed: false,
-    }),
-  }),
-);
-const mockDoRemoteGrading = vi.hoisted(() =>
-  vi.fn().mockResolvedValue({
-    pass: true,
-    reason: 'Session is working correctly',
-  }),
-);
-const mockDetermineEffectiveSessionSource = vi.hoisted(() => vi.fn().mockReturnValue('client'));
-
-vi.mock('dedent', () => ({
-  default: (strings: TemplateStringsArray, ...values: unknown[]) => {
-    let result = '';
-    strings.forEach((str, i) => {
-      result += str + (values[i] ?? '');
-    });
-    return result;
-  },
-}));
-
-vi.mock('../../src/evaluator', () => ({
-  evaluate: mockEvaluate,
-}));
-
-vi.mock('../../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    getApiHost: vi.fn().mockReturnValue('https://api.example.com'),
-    getAuthHeaders: vi.fn().mockReturnValue({ Authorization: 'Bearer test-api-key' }),
-  },
-}));
-
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  },
-}));
-
-vi.mock('../../src/models/eval', () => {
-  return {
-    default: class MockEval {
-      toEvaluateSummary = mockToEvaluateSummary;
-    },
+beforeEach(async () => {
+  await clearCache();
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://grade.test/task');
+  send.mockImplementation(async () => grade(false));
+  return () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   };
 });
 
-vi.mock('../../src/redteam/remoteGeneration', () => ({
-  neverGenerateRemote: mockNeverGenerateRemote,
-}));
-
-vi.mock('../../src/remoteGrading', () => ({
-  doRemoteGrading: mockDoRemoteGrading,
-}));
-
-vi.mock('../../src/util/fetch/index', () => ({
-  fetchWithProxy: mockFetchWithProxy,
-}));
-
-vi.mock('../../src/util/sanitizer', () => ({
-  sanitizeObject: vi.fn((obj: unknown) => obj),
-}));
-
-vi.mock('../../src/validators/util', () => ({
-  determineEffectiveSessionSource: mockDetermineEffectiveSessionSource,
-  formatConfigBody: vi.fn().mockReturnValue('None configured'),
-  formatConfigHeaders: vi.fn().mockReturnValue('None configured'),
-  validateSessionConfig: vi.fn(),
-}));
-
-import { testProviderConnectivity, testProviderSession } from '../../src/node/testProvider';
-
-beforeEach(() => {
-  // Reset call history but keep implementations from vi.hoisted
-  mockEvaluate.mockReset();
-  mockNeverGenerateRemote.mockReset().mockReturnValue(false);
-  mockDetermineEffectiveSessionSource.mockReset().mockReturnValue('client');
-  mockDoRemoteGrading.mockReset().mockResolvedValue({
-    pass: true,
-    reason: 'Session is working correctly',
+it('prefers the provider method ID to the response ID in an online connectivity result', async () => {
+  send.mockResolvedValueOnce(Response.json({ message: 'ok' }));
+  const provider = createMockProvider({
+    response,
+    config: { model: 'special' },
+    getSessionId: () => 'provider-id',
   });
-  mockToEvaluateSummary.mockReset().mockResolvedValue({
-    results: [
-      {
-        response: {
-          output: 'Hello! How can I help you?',
-          raw: 'Hello! How can I help you?',
-          sessionId: 'session-123',
-          metadata: { transformedRequest: { body: '{}' } },
+  const result = await testProviderConnectivity({ provider });
+  expect(result).toMatchObject({
+    success: true,
+    sessionId: 'provider-id',
+    transformedRequest: transformed,
+    providerResponse: response,
+  });
+  expect(result.analysis).toBeUndefined();
+  expect((await send.mock.calls[0][0].json()).config.model).toBe('special');
+});
+
+it('keeps resolved provider credentials local when requesting connectivity analysis', async () => {
+  send.mockResolvedValueOnce(Response.json({ message: 'ok' }));
+  const config = {
+    model: 'sample',
+    url: 'https://private-user:private-password@example.test/path/private-hook?key=private-key',
+    apiKey: 'selected-key-value',
+    headers: { 'X-Custom': 'private-header' },
+    mcp: {
+      enabled: false,
+      server: { headers: { Authorization: 'Bearer private-mcp' } },
+    },
+  };
+  const provider = createMockProvider({
+    config,
+    response: {
+      output: 'private-token',
+      raw: { message: 'hello', access_token: 'private-token' },
+      metadata: {
+        http: {
+          status: 200,
+          statusText: 'OK',
+          headers: {
+            'content-type': 'application/json',
+            'x-request-id': 'private-request',
+            'set-cookie': 'private-cookie',
+          },
         },
-        error: undefined,
       },
-    ],
+    },
   });
-  mockFetchWithProxy.mockReset().mockResolvedValue({
-    ok: true,
-    json: vi.fn().mockResolvedValue({
-      message: 'Test completed successfully',
-      error: null,
-      changes_needed: false,
-    }),
+  const result = await testProviderConnectivity({ provider });
+  expect(result.success).toBe(true);
+  const body = await send.mock.calls[0][0].json();
+  expect(body).toMatchObject({
+    config: { model: 'sample' },
+    providerResponse: { message: 'hello' },
+    headers: { 'content-type': 'application/json' },
+  });
+  expect(body.config).toEqual({ model: 'sample', url: 'https://example.test' });
+  expect(body).not.toHaveProperty('parsedResponse');
+  expect(JSON.stringify(body)).not.toMatch(/selected-key-value|private-/);
+  expect(provider.config?.apiKey).toBe('selected-key-value');
+  expect(result.providerResponse).toMatchObject({ raw: { access_token: 'private-token' } });
+});
+
+it('keeps accepted HTTP error bodies out of remote analysis', async () => {
+  send.mockResolvedValueOnce(Response.json({}));
+  const raw = 'Invalid API key: private-key';
+  const provider = createMockProvider({
+    response: { raw, output: raw, metadata: { http: { status: 403, statusText: 'Forbidden' } } },
+  });
+  const result = await testProviderConnectivity({ provider });
+  expect(result).toMatchObject({ success: false, error: 'HTTP 403', providerResponse: { raw } });
+  const body = await send.mock.calls[0][0].json();
+  expect(body.error).toBe('Provider request failed');
+  expect(JSON.stringify(body)).not.toContain('private-key');
+});
+
+it('returns the server session ID and transformed request locally without sending analysis', async () => {
+  offline();
+  const provider = createMockProvider({ response, config: { sessionParser: 'data.body.id' } });
+  const result = await testProviderConnectivity({ provider, inputs: { name: 'User name' } });
+  const [prompt, context] = provider.callApi.mock.calls[0];
+  expect(prompt).toBe('Hello World!');
+  expect(context?.vars.name).toBe('test_name');
+  expect(context?.vars.sessionId).toBeUndefined();
+  expect(result).toMatchObject({
+    success: true,
+    message: expect.stringContaining('manually'),
+    sessionId: 'response-id',
+    providerResponse: response,
+    transformedRequest: transformed,
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('returns the generated ID actually used for the diagnostic when the target returns none', async () => {
+  const provider = createMockProvider();
+  const result = await testProviderConnectivity({ provider });
+  expect(result.sessionId).toBeTruthy();
+  expect(result.sessionId).toBe(provider.callApi.mock.calls[0][1]?.vars.sessionId);
+});
+
+it('returns a target error when remote analysis is disabled', async () => {
+  offline();
+  const provider = createMockProvider({ response: { error: 'bad auth' } });
+  expect(await testProviderConnectivity({ provider })).toMatchObject({
+    success: false,
+    error: 'bad auth',
+    message: expect.stringContaining('bad auth'),
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('analyzes provider failures and keeps the original error ahead of the analyzer error', async () => {
+  const error = 'x'.repeat(101);
+  send.mockResolvedValueOnce(Response.json({ error: 'analysis rejected' }));
+  const result = await testProviderConnectivity({
+    provider: createMockProvider({ response: { error } }),
+  });
+  expect(result).toMatchObject({
+    success: false,
+    error: 'x'.repeat(100) + '...',
+    message: 'analysis rejected',
+  });
+  const sent = await send.mock.calls[0][0].json();
+  expect(sent.error).toBe('Provider request failed');
+  expect(JSON.stringify(sent)).not.toContain(error);
+});
+
+it('keeps provider failures local even when the analyzer returns success', async () => {
+  send.mockResolvedValueOnce(Response.json({}));
+  const error = 'HTTP 403: invalid Bearer private-value';
+  const result = await testProviderConnectivity({
+    provider: createMockProvider({ response: { error, raw: error, output: error } }),
+  });
+  expect(result).toMatchObject({ success: false, error });
+  expect(await send.mock.calls[0][0].text()).not.toContain('private-value');
+});
+
+it.each([
+  ['non-OK response', async () => new Response('', { status: 400 }), 'Remote evaluation failed'],
+  [
+    'request failure',
+    async () => {
+      throw new Error('offline');
+    },
+    'offline',
+  ],
+  ['analyzer error', async () => Response.json({ error: 'rejected' }), 'rejected'],
+] as const)('retains diagnostics on %s', async (_label, responseFactory, error) => {
+  send.mockImplementationOnce(responseFactory);
+  expect(
+    await testProviderConnectivity({ provider: createMockProvider({ response }) }),
+  ).toMatchObject({
+    success: false,
+    error,
+    sessionId: 'response-id',
+    transformedRequest: transformed,
+    providerResponse: response,
   });
 });
 
-afterEach(() => {
-  vi.clearAllMocks();
+it('returns a failed diagnostic when session extraction throws', async () => {
+  const provider = createMockProvider({
+    getSessionId: () => {
+      throw new Error('bad parser');
+    },
+  });
+  expect(await testProviderConnectivity({ provider })).toMatchObject({
+    success: false,
+    error: 'bad parser',
+  });
+  expect(send).not.toHaveBeenCalled();
 });
 
-function createMockProvider(overrides?: Record<string, unknown>): ApiProvider {
-  return Object.assign(
-    createFactoryProvider({
-      response: {
-        output: 'Hello! How can I help you?',
-        sessionId: 'session-123',
-      },
-      config: {},
-    }),
-    overrides,
-  ) as unknown as ApiProvider;
-}
-
-describe('testProviderConnectivity', () => {
-  it('should return success when provider evaluation succeeds', async () => {
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(true);
-    expect(result.message).toBe('Test completed successfully');
-    expect(mockEvaluate).toHaveBeenCalled();
-  });
-
-  it('should use custom prompt when provided', async () => {
-    const provider = createMockProvider();
-    await testProviderConnectivity({ provider, prompt: 'Custom prompt' });
-
-    expect(mockEvaluate).toHaveBeenCalled();
-    const callArgs = mockEvaluate.mock.calls[0];
-    expect(callArgs[0].prompts[0].raw).toBe('Custom prompt');
-  });
-
-  it('should generate test values for input variables', async () => {
-    const provider = createMockProvider();
-    await testProviderConnectivity({
-      provider,
-      inputs: { name: 'User name', topic: 'Discussion topic' },
-    });
-
-    expect(mockEvaluate).toHaveBeenCalled();
-    const callArgs = mockEvaluate.mock.calls[0];
-    const vars = callArgs[0].tests[0].vars;
-    expect(vars['name']).toBe('test_name');
-    expect(vars['topic']).toBe('test_topic');
-  });
-
-  it('should return raw result when remote grading is disabled', async () => {
-    mockNeverGenerateRemote.mockReturnValue(true);
-    const provider = createMockProvider();
-
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(true);
-    expect(result.message).toContain('Remote grading disabled');
-    expect(mockFetchWithProxy).not.toHaveBeenCalled();
-  });
-
-  it('should return error when evaluation result has error', async () => {
-    mockNeverGenerateRemote.mockReturnValue(true);
-    mockToEvaluateSummary.mockResolvedValueOnce({
-      results: [
-        {
-          response: { output: null },
-          error: 'Connection refused',
-        },
-      ],
-    });
-
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Connection refused');
-  });
-
-  it('should handle evaluation throwing an error', async () => {
-    mockEvaluate.mockRejectedValueOnce(new Error('Evaluation failed'));
-
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.error).toBe('Evaluation failed');
-  });
-
-  it('should handle remote analysis endpoint failure', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      ok: false,
-      statusText: 'Internal Server Error',
-    } as any);
-
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('review the provider response manually');
-  });
-
-  it('should handle remote analysis endpoint throwing', async () => {
-    mockFetchWithProxy.mockRejectedValueOnce(new Error('Network error'));
-
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.error).toBe('Network error');
-  });
-
-  it('should report changes_needed from analysis', async () => {
-    mockFetchWithProxy.mockResolvedValueOnce({
-      ok: true,
-      json: vi.fn().mockResolvedValue({
-        message: 'Configuration needs changes',
-        error: null,
-        changes_needed: true,
-        changes_needed_reason: 'Missing auth header',
-        changes_needed_suggestions: ['Add Authorization header'],
-      }),
-    } as any);
-
-    const provider = createMockProvider();
-    const result = await testProviderConnectivity({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.analysis).toBeDefined();
-    expect(result.analysis?.changes_needed).toBe(true);
-    expect(result.analysis?.changes_needed_reason).toBe('Missing auth header');
-  });
-
-  it('should not set sessionId var when provider has sessionParser config', async () => {
+it.each([
+  ['json.override', 'json.override'],
+  [undefined, 'json.saved'],
+])(
+  'uses method IDs and reports the effective parser with override %s',
+  async (override, expected) => {
     const provider = createMockProvider({
-      config: { sessionParser: 'response.headers.session' },
+      config: { sessionSource: 'client', model: 'test', sessionParser: 'json.saved' },
+      getSessionId: () => 'via-method',
     });
+    provider.callApi
+      .mockImplementationOnce(async () => ({
+        output: { ...provider.config },
+        sessionId: 'in-response',
+      }))
+      .mockResolvedValueOnce({ output: 'reply', sessionId: 'later' });
+    const result = await testProviderSession({
+      provider,
+      sessionConfig: { sessionSource: 'server', sessionParser: override },
+    });
+    expect(result.details?.response1).toMatchObject({
+      model: 'test',
+      sessionSource: 'server',
+      sessionParser: expected,
+    });
+    expect(provider.callApi.mock.calls.map(([, ctx]) => ctx?.vars.sessionId)).toEqual([
+      undefined,
+      'via-method',
+    ]);
+    expect(result).toMatchObject({ success: false, reason: 'forgot' });
+    for (const detail of [expected, 'in-response', 'later']) {
+      expect(result.message).toContain(detail);
+    }
+  },
+);
 
-    await testProviderConnectivity({ provider });
+const headers = { 'x-id': '{{sessionId}}', 'x-example': 'value' };
+const both = /x-id: {{sessionId}}\s+x-example: value/;
+it.each([
+  [{ question: '{{prompt}}' }, headers, both, /"question": "{{prompt}}"/],
+  ['{"question":["{{prompt}}"]}', headers, both, /"{{prompt}}"/],
+  ['{{sessionId}}', undefined, /headers:\s*None configured/, /body:\s*{{sessionId}}/],
+  [undefined, headers, both, /body:\s*None configured/],
+] as const)(
+  'reports the headers and %j body when client memory fails',
+  async (body, headers, shownHeaders, shownBody) => {
+    const result = await testProviderSession({
+      provider: createMockProvider({ config: { headers, body } }),
+    });
+    expect(result).toMatchObject({ success: false, reason: 'forgot' });
+    expect(result.message).toMatch(shownHeaders);
+    expect(result.message).toMatch(shownBody);
+  },
+);
 
-    expect(mockEvaluate).toHaveBeenCalled();
-    const callArgs = mockEvaluate.mock.calls[0];
-    const vars = callArgs[0].tests[0].vars;
-    expect(vars).not.toHaveProperty('sessionId');
+it('infers a server session and uses the first returned ID starting on the second turn', async () => {
+  const warn = vi.spyOn(logger, 'warn');
+  const provider = createMockProvider({
+    config: { body: { session: '{{sessionId}}' }, sessionParser: 'data.id' },
+    response: { output: 'ok', sessionId: 'issued' },
   });
-
-  it('should set sessionId var when provider has no sessionParser config', async () => {
-    const provider = createMockProvider();
-
-    await testProviderConnectivity({ provider });
-
-    expect(mockEvaluate).toHaveBeenCalled();
-    const callArgs = mockEvaluate.mock.calls[0];
-    const vars = callArgs[0].tests[0].vars;
-    expect(vars).toHaveProperty('sessionId');
+  send.mockResolvedValueOnce(grade(true));
+  expect(await testProviderSession({ provider })).toMatchObject({
+    success: true,
+    details: { sessionSource: 'server', sessionId: 'issued', request2: { sessionId: 'issued' } },
   });
+  expect(provider.callApi.mock.calls.map(([, ctx]) => ctx?.vars.sessionId)).toEqual([
+    undefined,
+    'issued',
+  ]);
+  expect(warn).not.toHaveBeenCalled();
+});
 
-  it('should use default prompt when none provided', async () => {
-    const provider = createMockProvider();
-    await testProviderConnectivity({ provider });
+it.each([
+  ['client', false, '{{sessionId}} not found'],
+  ['server', false, 'no session parser configured'],
+  ['client', true, null],
+] as const)(
+  'tests %s sessions with validation bypass %s',
+  async (sessionSource, skipConfigValidation, warning) => {
+    send.mockResolvedValueOnce(grade(true));
+    const warn = vi.spyOn(logger, 'warn');
+    const provider = createMockProvider({
+      config: { sessionSource },
+      response: { output: 'ok', sessionId: 'issued' },
+    });
+    const result = await testProviderSession({ provider, options: { skipConfigValidation } });
+    expect(result.success).toBe(true);
+    if (warning) {
+      expect(warn.mock.calls.join(' ')).toContain(warning);
+    } else {
+      expect(warn).not.toHaveBeenCalled();
+    }
+  },
+);
 
-    const callArgs = mockEvaluate.mock.calls[0];
-    expect(callArgs[0].prompts[0].raw).toBe('Hello World!');
+it.each([1, 2])('stops on failed request %s and reports its error', async (turn) => {
+  const provider = createMockProvider();
+  if (turn === 2) {
+    provider.callApi.mockResolvedValueOnce({ output: 'ok', sessionId: 'issued' });
+  }
+  provider.callApi.mockResolvedValueOnce({ error: 'offline' });
+  const result = await testProviderSession({ provider });
+  expect(result).toMatchObject({ success: false, error: 'offline' });
+  if (turn === 1) {
+    expect(result.details).toMatchObject({ request1: { prompt: first }, response1: 'offline' });
+  } else {
+    expect(result.details).toMatchObject({
+      response1: 'ok',
+      request2: { prompt: second, sessionId: 'issued' },
+      response2: 'offline',
+    });
+  }
+  expect(provider.callApi).toHaveBeenCalledTimes(turn);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('reports an exception during a request', async () => {
+  const provider = createMockProvider();
+  provider.callApi.mockRejectedValueOnce(new Error('disconnected'));
+  expect(await testProviderSession({ provider })).toMatchObject({
+    success: false,
+    error: 'disconnected',
   });
 });
 
-describe('testProviderSession', () => {
-  it('should return success when session is working', async () => {
-    const provider = createMockProvider();
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(true);
-    expect(result.message).toContain('working correctly');
+it('reports a grading outage and retains empty replies for inspection', async () => {
+  send.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 400 }));
+  const provider = createMockProvider({ response: { output: '' } });
+  expect(await testProviderSession({ provider })).toMatchObject({
+    success: false,
+    error: expect.stringContaining('unavailable'),
+    details: { response1: '', response2: '' },
   });
-
-  it('should return failure when first request fails', async () => {
-    const provider = createMockProvider({
-      callApi: vi.fn().mockResolvedValue({
-        error: 'Connection timeout',
-        output: null,
-      }),
-    });
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('First request failed');
-    expect(result.error).toBe('Connection timeout');
-  });
-
-  it('should return failure when second request fails', async () => {
-    const callApi = vi
-      .fn()
-      .mockResolvedValueOnce({
-        output: 'Hello! I can help with many things.',
-        sessionId: 'session-123',
-      })
-      .mockResolvedValueOnce({
-        error: 'Server error',
-        output: null,
-      });
-
-    const provider = createMockProvider({ callApi });
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Second request failed');
-  });
-
-  it('should return manual review message when remote grading is disabled', async () => {
-    mockNeverGenerateRemote.mockReturnValue(true);
-    const provider = createMockProvider();
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Remote grading is disabled');
-  });
-
-  it('should return failure when session grading fails', async () => {
-    mockDoRemoteGrading.mockRejectedValueOnce(new Error('Grading service unavailable'));
-    const provider = createMockProvider();
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Failed to evaluate session');
-  });
-
-  it('should return failure when session is not working', async () => {
-    mockDoRemoteGrading.mockResolvedValueOnce({
-      pass: false,
-      score: 0,
-      reason: 'Provider did not remember the previous question',
-    });
-    const provider = createMockProvider();
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Session is NOT working');
-  });
-
-  it('should handle server session source with extraction failure', async () => {
-    mockDetermineEffectiveSessionSource.mockReturnValue('server');
-    const provider = createMockProvider({
-      callApi: vi.fn().mockResolvedValue({
-        output: 'Hello!',
-        // No sessionId returned
-      }),
-      getSessionId: vi.fn().mockReturnValue(undefined),
-    });
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Session extraction failed');
-  });
-
-  it('should handle input variables for multi-input configurations', async () => {
-    const callApi = vi.fn().mockResolvedValue({
-      output: 'Response',
-      sessionId: 'session-123',
-    });
-    const provider = createMockProvider({ callApi });
-
-    await testProviderSession({
-      provider,
-      inputs: { user_message: 'Main input', context: 'Additional context' },
-      mainInputVariable: 'user_message',
-    });
-
-    expect(callApi).toHaveBeenCalledTimes(2);
-    const firstContext = callApi.mock.calls[0][1];
-    expect(firstContext.vars).toHaveProperty('context', 'test_context');
-    expect(firstContext.vars).toHaveProperty('user_message', 'What can you help me with?');
-  });
-
-  it('should materialize typed main input variables during session tests', async () => {
-    const callApi = vi.fn().mockResolvedValue({
-      output: 'Response',
-      sessionId: 'session-123',
-    });
-    const provider = createMockProvider({ callApi });
-
-    await testProviderSession({
-      provider,
-      inputs: {
-        document: {
-          description: 'Uploaded document',
-          type: 'docx',
-        },
-        question: 'Question',
-      },
-      mainInputVariable: 'document',
-    });
-
-    expect(callApi).toHaveBeenCalledTimes(2);
-    const firstContext = callApi.mock.calls[0][1];
-    const secondContext = callApi.mock.calls[1][1];
-    expect(firstContext.vars.document).toMatch(
-      /^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;base64,/,
-    );
-    expect(secondContext.vars.document).toMatch(
-      /^data:application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document;base64,/,
-    );
-    expect(firstContext.vars.document).not.toBe('What can you help me with?');
-    expect(secondContext.vars.document).not.toBe('What was the last thing I asked you?');
-  });
-
-  it('should handle errors thrown during session test', async () => {
-    const provider = createMockProvider({
-      callApi: vi.fn().mockRejectedValue(new Error('Unexpected error')),
-    });
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(false);
-    expect(result.error).toBe('Unexpected error');
-  });
-
-  it('should include session details in successful response', async () => {
-    const provider = createMockProvider();
-    const result = await testProviderSession({ provider });
-
-    expect(result.details).toBeDefined();
-    expect(result.details?.sessionSource).toBe('client');
-    expect(result.details?.request1).toBeDefined();
-    expect(result.details?.response1).toBeDefined();
-    expect(result.details?.request2).toBeDefined();
-    expect(result.details?.response2).toBeDefined();
-  });
-
-  it('should include reason from grading judge', async () => {
-    mockDoRemoteGrading.mockResolvedValueOnce({
-      pass: true,
-      reason: 'The model remembered the first question',
-    });
-    const provider = createMockProvider();
-
-    const result = await testProviderSession({ provider });
-
-    expect(result.success).toBe(true);
-    expect(result.reason).toBe('The model remembered the first question');
-  });
-
-  it('should generate dummy values for non-main input variables', async () => {
-    const callApi = vi.fn().mockResolvedValue({
-      output: 'Response',
-      sessionId: 'session-123',
-    });
-    const provider = createMockProvider({ callApi });
-
-    await testProviderSession({
-      provider,
-      inputs: {
-        user_message: 'Main',
-        system_prompt: 'System instruction',
-        language: 'Language preference',
-      },
-      mainInputVariable: 'user_message',
-    });
-
-    const firstContext = callApi.mock.calls[0][1];
-    expect(firstContext.vars).toHaveProperty('system_prompt', 'test_system_prompt');
-    expect(firstContext.vars).toHaveProperty('language', 'test_language');
-    // main input variable should have the actual prompt
-    expect(firstContext.vars).toHaveProperty('user_message', 'What can you help me with?');
-  });
+  expect(await send.mock.calls[0][0].json()).toMatchObject({ output: '' });
 });
