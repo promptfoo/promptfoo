@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Evaluate Python code comprehension with Amazon Ergo-1.0
+
+prompts:
+  - |
+    What does this Python program print? Reply with only the printed line.
+
+    def remember(name, seen=[]):
+        seen.append(name)
+        return seen
+
+    saved = remember("build")
+    remember("test")
+    print(" ".join(saved))
+
+# Use global.amazon.ergo-1.0 for global inference.
+providers:
+  - id: bedrock:us.amazon.ergo-1.0
+    label: InvokeModel
+    config:
+      region: us-east-1
+      max_tokens: 8192
+      showThinking: false
+
+  - id: bedrock:converse:us.amazon.ergo-1.0
+    label: Converse
+    config:
+      region: us-east-1
+      maxTokens: 8192
+      reasoning_effort: medium
+      showThinking: false
+
+  - id: bedrock:runtime:chat:us.amazon.ergo-1.0
+    label: Runtime Chat Completions
+    config:
+      region: us-east-1
+      max_completion_tokens: 8192
+      reasoning_effort: medium
+      showThinking: false
+
+  - id: bedrock:runtime:responses:us.amazon.ergo-1.0
+    label: Runtime Responses
+    config:
+      region: us-east-1
+      max_output_tokens: 8192
+      reasoning:
+        effort: medium
+      passthrough:
+        store: false
+
+tests:
+  - description: Both calls share the default list
+    assert:
+      - type: equals
+        value: build test
