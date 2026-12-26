@@ -1,15 +1,11 @@
 ---
 sidebar_position: 8
-description: 'Identify and block prompt injection attacks using advanced model-based classification for enhanced security protection'
+description: 'Grade a response against a question using the Pi Labs scoring model.'
 ---
 
 # Pi Scorer
 
-`pi` is an alternative approach to model grading that uses a dedicated scoring model instead of the "LLM as a judge" technique. It can evaluate input and output pairs against criteria.
-
-:::note
-**Important**: Unlike `llm-rubric` which works with your existing providers, Pi requires a separate external API key from Pi Labs.
-:::
+The `pi` assertion sends the prompt, provider output, and a grading question to Pi Labs. Its scoring model returns a numeric score for the question.
 
 ## Alternative Approach
 
@@ -57,14 +53,7 @@ This assertion will use the Pi scorer to grade the output based on the specified
 
 ## How it works
 
-Under the hood, the `pi` assertion uses the `withpi` SDK to evaluate the output based on the criteria you provide.
-
-Compared to LLM as a judge:
-
-- The inputs of the eval are the same: `llm_input` and `llm_output`
-- Pi does not need a system prompt, and is pretrained to score
-- Pi always generates the same score, when given the same input
-- Pi requires a separate API key (see Prerequisites section)
+Promptfoo sends the prompt, the provider output, and the grading question to Pi. It uses the overall score for the assertion and records the per-question scores as named metrics.
 
 ## Threshold Support
 
@@ -80,6 +69,19 @@ assert:
 :::info
 The default threshold is `0.5` if not specified.
 :::
+
+## Negation with `not-pi`
+
+`not-pi` reverses the verdict and reports the complementary score (`1 - score` for scores between 0 and 1). An unavailable scorer or invalid response is a grading error for either assertion.
+
+For example, use a negated question to reject insults. At a threshold of `0.5`, a Pi score of `0.8` fails this check and contributes a score of `0.2`.
+
+```yaml
+assert:
+  - type: not-pi
+    value: Does the response insult the reader?
+    threshold: 0.5
+```
 
 ## Metrics Brainstorming
 
