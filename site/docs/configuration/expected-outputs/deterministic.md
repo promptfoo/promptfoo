@@ -1852,6 +1852,9 @@ Any provider that returns `finishReason` can use this assertion. Promptfoo trims
 | `tool_calls`     | `function_call`, `tool_use`, `tool-calls`                          |
 | `content_filter` | `refusal`, `content-filter`                                        |
 
+Custom providers should return a string or omit `finishReason`. A missing or blank reason fails `finish-reason` and passes `not-finish-reason`.
+For compatibility, Promptfoo treats `null`, `false`, and `0` as missing. Other non-string values cause a grading error for both assertions.
+
 #### Advanced Usage
 
 **With variables:**
