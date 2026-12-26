@@ -1,12 +1,12 @@
-import { aroundEach, expect, it } from 'vitest';
+import { afterEach, aroundEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
-import { HYPERBOLIC_CHAT_MODELS } from '../../../src/providers/hyperbolic/chat';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
 const send = mockHttp('HYPERBOLIC_');
 aroundEach(withCompletedCache);
-const deepseek = 'deepseek-ai/DeepSeek-R1';
+afterEach(() => vi.unstubAllEnvs());
+const deepseek = 'deepseek-v4.1-flash';
 const usage = { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 };
 const choices = [{ message: { content: 'answer' }, finish_reason: 'stop' }];
 
@@ -29,24 +29,17 @@ it('serializes the selected model and redacts its inline credential', async () =
   expect(JSON.parse(json)).toMatchObject({
     provider: 'hyperbolic',
     model: deepseek,
-    config: { temperature: 0, apiKeyEnvar: 'HYPERBOLIC_API_KEY' },
+    config: { temperature: 0, apiBaseUrl: 'https://api.hyperbolic.ai/inference/v1' },
   });
 });
 
 const details = { reasoning: 100, acceptedPrediction: 50, rejectedPrediction: 25 };
 const zero = { reasoning: 0, acceptedPrediction: 0, rejectedPrediction: 0 };
 
-it('keeps mutable prices independent across model aliases', () => {
-  const costs = HYPERBOLIC_CHAT_MODELS.map(({ cost }) => cost);
-  expect(new Set(costs).size).toBe(costs.length);
-});
-
 it.each([
-  [deepseek, undefined, 84, 0.00159, details],
-  ['deepseek-ai/DeepSeek-R1-Zero', undefined, 84, 0.00159, zero],
-  ['qwen/QwQ-32B', undefined, 84, 0.00045, undefined],
-  ['qwen/QwQ-32B-Preview', undefined, 84, 0.00045, undefined],
-  ['meta-llama/Llama-3.1-70B', 42, undefined, 0.00055, undefined],
+  [deepseek, 42, undefined, 0.0009, details],
+  ['glm-5.3-flash', 42, undefined, 0.0004, zero],
+  ['kimi-k3', 42, undefined, 0.0105, undefined],
 ] as const)(
   'sends the supported token limit and charges the model rate for %s',
   async (model, limit, completionLimit, cost, counts) => {
@@ -73,7 +66,7 @@ it.each([
     expect(result.tokenUsage?.completionDetails).toEqual(counts);
     expect(result).not.toHaveProperty('raw');
     const [request] = send.mock.calls[0];
-    expect(request.url).toBe('https://api.hyperbolic.xyz/v1/chat/completions');
+    expect(request.url).toBe('https://api.hyperbolic.ai/inference/v1/chat/completions');
     expect(request.headers.get('authorization')).toBe('Bearer provider-key');
     const body = await request.json();
     expect(body.model).toBe(model);
@@ -83,19 +76,21 @@ it.each([
 );
 
 it.each([
-  [{}, 0.00159],
+  [{}, 0.0009],
   [{ cost: 0.001 }, 1.5],
   [{ inputCost: 0.001, outputCost: 0.003 }, 2.5],
   [{ cost: 0.02, inputCost: 0, outputCost: 0.003 }, 1.5],
-] as const)('prices the alias DeepSeek-R1 with overrides %j', async (config, cost) => {
+] as const)('prices DeepSeek with overrides %j', async (config, cost) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage }));
-  const result = await (await load('DeepSeek-R1', config)).callApi('explain');
+  const result = await (await load(deepseek, config)).callApi('explain');
   expect(result.cost).toBeCloseTo(cost, 12);
 });
 
 it.each([
   ['unknown-model', usage],
   [deepseek, { completion_tokens: 500 }],
+  [deepseek, { ...usage, prompt_tokens: -1 }],
+  [deepseek, { ...usage, prompt_tokens_details: { cached_tokens: 1001 } }],
 ] as const)('returns the answer without a price for %s with usage %j', async (model, reported) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage: reported }));
   const result = await (await load(model)).callApi('explain');
@@ -107,4 +102,58 @@ it('returns the transport error to the caller', async () => {
   send.mockRejectedValueOnce(new Error('backend unavailable'));
   const result = await (await load(deepseek, { maxRetries: 0 })).callApi('explain');
   expect(result.error).toContain('backend unavailable');
+});
+
+it('prices cache hits using the requested model and replays locally for free', async () => {
+  send.mockResolvedValueOnce(
+    Response.json({
+      choices,
+      usage: { ...usage, prompt_tokens_details: { cached_tokens: 400 } },
+    }),
+  );
+  const provider = await load(deepseek, { passthrough: { model: 'glm-5.3-flash' } });
+  expect((await provider.callApi('hello')).cost).toBeCloseTo(0.000352, 12);
+  expect(await provider.callApi('hello')).toMatchObject({ cached: true, cost: 0 });
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [deepseek, undefined],
+  ['private:model', 0.01],
+] as const)(
+  'preserves a custom base URL and uses only configured rates for %s',
+  async (model, cost) => {
+    send.mockResolvedValueOnce(Response.json({ choices, usage }));
+    const provider = await load(model, {
+      apiBaseUrl: 'https://custom.example/v1',
+      cost,
+      apiKey: 'custom-key',
+    });
+    expect((await provider.callApi('hello')).cost).toBe(cost === undefined ? undefined : 15);
+    expect(send.mock.calls[0][0].url).toBe('https://custom.example/v1/chat/completions');
+    expect(send.mock.calls[0][0].headers.get('authorization')).toBe('Bearer custom-key');
+  },
+);
+
+it.each([
+  { apiHost: 'custom.example' },
+  { apiBaseUrl: 'https://custom.example/v1' },
+  { apiBaseUrl: 'https://custom.example/v1', apiKeyEnvar: 'MISSING_KEY' },
+  { apiKeyEnvar: 'MISSING_KEY' },
+])('does not fall back to ambient credentials for %j', async (config) => {
+  vi.stubEnv('OPENAI_API_KEY', 'openai-key');
+  vi.stubEnv('HYPERBOLIC_API_KEY', 'hosted-key');
+  vi.stubEnv('MISSING_KEY', undefined);
+  const provider = await load(deepseek, config);
+  await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('rejects the retired inference host before sending an explicit key', async () => {
+  const provider = await load(deepseek, {
+    apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
+    apiKey: 'test',
+  });
+  await expect(provider.callApi('hello')).rejects.toThrow('retired');
+  expect(send).not.toHaveBeenCalled();
 });

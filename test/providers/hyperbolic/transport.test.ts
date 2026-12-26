@@ -15,13 +15,19 @@ afterEach(() => vi.restoreAllMocks());
 describe.each([
   [
     'audio',
-    () => new HyperbolicAudioProvider('Melo-TTS', { config: { apiKey: 'fixture' } }),
+    () =>
+      new HyperbolicAudioProvider('Melo-TTS', {
+        config: { apiKey: 'fixture', apiBaseUrl: 'https://custom.example/v1' },
+      }),
     { audio: 'YXVkaW8=' },
     'Invalid JSON response from API',
   ],
   [
     'image',
-    () => new HyperbolicImageProvider('SDXL1.0-base', { config: { apiKey: 'fixture' } }),
+    () =>
+      new HyperbolicImageProvider('SDXL1.0-base', {
+        config: { apiKey: 'fixture', apiBaseUrl: 'https://custom.example/v1' },
+      }),
     { images: [{ image: 'aW1hZ2U=' }] },
     'No images returned from API',
   ],
@@ -101,29 +107,44 @@ describe.each([
 describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credentials', (Provider) => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('requires explicit credentials for a custom endpoint', async () => {
+    vi.stubEnv('HYPERBOLIC_API_KEY', 'hosted-key');
+    const provider = new Provider('model', { config: { apiBaseUrl: 'https://custom.example' } });
+    await expect(provider.callApi('hello')).rejects.toThrow('config.apiKeyEnvar');
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['explicit', 'scoped', 'named', 'default', 'explicit'],
     [undefined, 'scoped', 'named', 'default', 'scoped'],
     [undefined, undefined, 'named', 'default', 'named'],
-    [undefined, undefined, undefined, 'default', 'default'],
-    [undefined, undefined, undefined, undefined, 'ambient'],
+    [undefined, undefined, undefined, 'default', undefined],
+    [undefined, undefined, undefined, undefined, undefined],
     ['', 'scoped', 'named', 'default', ''],
     [undefined, '', 'named', 'default', ''],
     [undefined, undefined, '', 'default', ''],
-    [undefined, undefined, undefined, '', ''],
+    [undefined, undefined, undefined, '', undefined],
   ])(
     'resolves key %j, named %j/%j and default %j',
     async (apiKey, scoped, named, fallback, expected) => {
       vi.stubEnv('HYPERBOLIC_API_KEY', 'ambient');
       vi.stubEnv('CUSTOM_HYPERBOLIC_KEY', named);
       const provider = new Provider('model', {
-        config: { apiKey, apiKeyEnvar: 'CUSTOM_HYPERBOLIC_KEY' },
+        config: {
+          apiKey,
+          apiKeyEnvar: 'CUSTOM_HYPERBOLIC_KEY',
+          apiBaseUrl: 'https://custom.example/v1',
+        },
         env: { CUSTOM_HYPERBOLIC_KEY: scoped, HYPERBOLIC_API_KEY: fallback },
       });
 
       expect(provider.getApiKey()).toBe(expected);
+      expect(JSON.parse(JSON.stringify(provider))).not.toHaveProperty('env');
+      if (apiKey) {
+        expect(JSON.stringify(provider)).not.toContain(apiKey);
+      }
       if (!expected) {
-        await expect(provider.callApi('hello')).rejects.toThrow('Hyperbolic API key is not set');
+        await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
         expect(fetchWithCache).not.toHaveBeenCalled();
         return;
       }
@@ -137,3 +158,21 @@ describe.each([HyperbolicAudioProvider, HyperbolicImageProvider])('%s credential
     },
   );
 });
+
+it.each([
+  undefined,
+  'https://API.HYPERBOLIC.XYZ:443/v1/',
+  'https://api.hyperbolic.ai/inference/v1',
+])(
+  'fails with migration guidance before dispatching hosted media requests to %s',
+  async (apiBaseUrl) => {
+    const options = { config: { apiBaseUrl } };
+    for (const provider of [
+      new HyperbolicAudioProvider('Melo-TTS', options),
+      new HyperbolicImageProvider('SDXL1.0-base', options),
+    ]) {
+      await expect(provider.callApi('hello')).rejects.toThrow('Hyperbolic no longer hosts');
+    }
+    expect(fetchWithCache).not.toHaveBeenCalled();
+  },
+);

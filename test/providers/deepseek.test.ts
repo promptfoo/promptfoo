@@ -336,7 +336,7 @@ describe('completed model callback billing', () => {
   const custom = { inputCost: 2e-6, outputCost: 3e-6 };
   const cases = [
     { route: 'deepseek:deepseek-chat', cost: 1.12e-6, cached: 0, config: {} },
-    { route: 'hyperbolic:deepseek-ai/DeepSeek-R1', cost: 7.54e-6, cached: undefined, config: {} },
+    { route: 'hyperbolic:deepseek-v4.1-flash', cost: 4.2e-6, cached: 0, config: {} },
     { route: 'meta:chat:muse-spark-1.3', cost: 15.25e-6, cached: undefined, config: {} },
     {
       route: 'fireworks:accounts/fireworks/models/llama-v3p3-70b-instruct',
@@ -489,7 +489,7 @@ describe('completed model callback billing', () => {
     });
     const result = await zero.run('tool error');
     expect(result.tokenUsage?.total).toBe(0);
-    expectCost(result.cost, item.route.startsWith('hyperbolic:') ? undefined : 0);
+    expectCost(result.cost, 0);
 
     const missing = await setup(item, { usage: null });
     expect((await missing.run('tool error')).cost).toBeUndefined();
@@ -506,7 +506,7 @@ describe('completed model callback billing', () => {
       config: { cost: 99e-6, inputCost: 1e-6, outputCost: 4e-6 },
       promptConfig: { inputCost: 0, outputCost: 0 },
     });
-    expectCost((await run('tool error')).cost, item.route.startsWith('hyperbolic:') ? 14e-6 : 0);
+    expectCost((await run('tool error')).cost, 0);
   });
 
   it.each(cases)(

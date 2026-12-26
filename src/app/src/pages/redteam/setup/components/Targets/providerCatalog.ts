@@ -460,7 +460,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Hyperbolic',
     description: 'Fast open model inference',
     tag: 'providers',
-    defaultId: 'hyperbolic:meta-llama/Meta-Llama-3.1-70B-Instruct',
+    defaultId: 'hyperbolic:glm-5.3-flash',
     editor: 'custom',
   },
   {

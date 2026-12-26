@@ -9,33 +9,42 @@ aroundEach(withCompletedCache);
 function load(model = '', config: Record<string, unknown> = {}) {
   return loadApiProvider(model ? `hyperbolic:image:${model}` : 'hyperbolic:image', {
     env: { HYPERBOLIC_API_KEY: 'suite-key' },
-    options: { env: { HYPERBOLIC_API_KEY: 'provider-key' }, config },
+    options: {
+      env: { HYPERBOLIC_API_KEY: 'provider-key' },
+      config: {
+        apiBaseUrl: 'https://custom.example/v1',
+        apiKeyEnvar: 'HYPERBOLIC_API_KEY',
+        ...config,
+      },
+    },
   });
 }
 
 it('requires an image credential before dispatch', async () => {
-  const provider = await loadApiProvider('hyperbolic:image');
-  await expect(provider.callApi('a cat')).rejects.toThrow('HYPERBOLIC_API_KEY');
+  const provider = await loadApiProvider('hyperbolic:image', {
+    options: { config: { apiBaseUrl: 'https://custom.example/v1' } },
+  });
+  await expect(provider.callApi('a cat')).rejects.toThrow('config.apiKeyEnvar');
   expect(send).not.toHaveBeenCalled();
 });
 
 it.each([
-  ['', 'SDXL1.0-base', 0.01, '/9j/', 'image/jpeg'],
-  ['sdxl', 'SDXL1.0-base', 0.01, 'UklGRg==', 'image/webp'],
-  ['org/model:q4', 'org/model:q4', 0.01, 'AA==', 'image/jpeg'],
+  ['', 'SDXL1.0-base', '/9j/', 'image/jpeg'],
+  ['sdxl', 'SDXL1.0-base', 'UklGRg==', 'image/webp'],
+  ['org/model:q4', 'org/model:q4', 'AA==', 'image/jpeg'],
 ] as const)(
-  'sends and prices %s and displays a %s image',
-  async (model, apiModel, cost, image, mime) => {
+  'sends %s as %s without assuming hosted pricing',
+  async (model, apiModel, image, mime) => {
     send.mockResolvedValueOnce(Response.json({ images: [{ image }] }));
     const provider = await load(model);
     expect(provider.id()).toBe(`hyperbolic:image:${model || apiModel}`);
     expect(await provider.callApi('a cat')).toMatchObject({
       output: `data:${mime};base64,${image}`,
-      cost,
+      cost: undefined,
       cached: false,
     });
     const [request] = send.mock.calls[0];
-    expect(request.url).toBe('https://api.hyperbolic.xyz/v1/image/generation');
+    expect(request.url).toBe('https://custom.example/v1/image/generation');
     expect(request.headers.get('authorization')).toBe('Bearer provider-key');
     expect(await request.json()).toMatchObject({ model_name: apiModel, prompt: 'a cat' });
   },
@@ -49,6 +58,7 @@ it.each([
   const provider = await load('flux-dev', {
     apiKey: 'explicit-key',
     seed: 23,
+    cost: 0.1,
     enable_refiner: true,
   });
   expect(provider.id()).toBe('hyperbolic:image:flux-dev');
@@ -57,7 +67,7 @@ it.each([
   expect(first).toMatchObject({
     output: 'data:' + mime + ';base64,' + image,
     cached: false,
-    cost: 0.025,
+    cost: 0.1,
   });
   const replay = await provider.callApi('a cat', {
     prompt: { ...prompt, config: { ...prompt.config, response_format: 'b64_json' } },

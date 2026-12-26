@@ -1,17 +1,27 @@
 import { fetchWithCache } from '../../cache';
-import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { resolveConfiguredApiKey } from '../credentials';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
 
-export function getHyperbolicApiKey(provider: Parameters<typeof resolveConfiguredApiKey>[0]) {
-  return (
-    resolveConfiguredApiKey(provider) ??
-    getProviderEnvString(provider.env, 'HYPERBOLIC_API_KEY') ??
-    getEnvString('HYPERBOLIC_API_KEY')
-  );
+export function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') {
+    end--;
+  }
+  return url.slice(0, end);
+}
+
+export function getHyperbolicMediaUrl(apiBaseUrl?: string): string {
+  if (
+    !apiBaseUrl ||
+    ['api.hyperbolic.xyz', 'api.hyperbolic.ai'].includes(new URL(apiBaseUrl).hostname)
+  ) {
+    throw new Error(
+      'Hyperbolic no longer hosts image generation or text-to-speech. Choose another provider or set config.apiBaseUrl to a compatible custom endpoint.',
+    );
+  }
+  return trimTrailingSlashes(apiBaseUrl);
 }
 
 type JsonResult<T> =
@@ -39,7 +49,7 @@ export async function requestHyperbolicJson<T>(
       },
       getRequestTimeoutMs(),
       'json',
-      context?.bustCache ?? context?.debug ?? false,
+      shouldBustProviderCache(context),
     );
     signal?.throwIfAborted();
     if (status < 200 || status >= 300) {
