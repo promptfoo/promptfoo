@@ -24,7 +24,12 @@ import {
   makeNoulOrScoreQuestion,
   resolveDecisionThreshold,
 } from './decisionGrading';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -245,7 +250,7 @@ export class TypeSafeProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const config: TypeSafeConfig = { ...this.config, ...context?.prompt?.config };
-    const bustCache = context?.bustCache ?? context?.debug;
+    const bustCache = shouldBustProviderCache(context);
     const abortSignal = options?.abortSignal;
     const label = context?.prompt?.label;
 
@@ -384,8 +389,7 @@ export class TypeSafeProvider implements ApiProvider {
         `${baseUrl}/v1/systemone`,
         {
           method: 'POST',
-          // Report redirects without forwarding the uploaded images or retrying the request.
-          ...(assets && { redirect: 'manual' as const }),
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
             ...(assets && { 'TypeSafe-Danger-Zone-Images': 'true' }),
@@ -452,22 +456,30 @@ export class TypeSafeProvider implements ApiProvider {
       return malformed();
     }
 
-    const { input_tokens: prompt = 0, output_tokens: completion = 0 } = body.usage ?? {};
-    const total = prompt + completion;
+    const prompt = tokenCount(body.usage?.input_tokens);
+    const completion = tokenCount(body.usage?.output_tokens);
+    const total =
+      prompt !== undefined && completion !== undefined
+        ? tokenCount(prompt + completion)
+        : undefined;
     const inputCost = inputCostPerToken(body.model ?? this.modelName, baseUrl, headers.date);
     return {
       answers,
       malformed,
-      response: {
+      response: withResponseCacheMetadata(
+        {
+          latencyMs,
+          tokenUsage: { total, prompt, completion, numRequests: 1 },
+          cost: prompt === undefined || inputCost === undefined ? undefined : prompt * inputCost,
+          // The versioned model that answered; `jev-latest` is an alias that moves.
+          metadata: { typesafe: { model: body.model, ...(requestId && { requestId }) } },
+        },
         cached,
-        latencyMs,
-        tokenUsage: cached
-          ? { cached: total, total }
-          : { total, prompt, completion, numRequests: 1 },
-        cost: inputCost === undefined ? undefined : prompt * inputCost,
-        // The versioned model that answered; `jev-latest` is an alias that moves.
-        metadata: { typesafe: { model: body.model, ...(requestId && { requestId }) } },
-      },
+      ),
     };
   }
+}
+
+function tokenCount(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }

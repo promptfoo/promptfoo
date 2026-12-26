@@ -144,7 +144,7 @@ describe('llm-rubric', () => {
     expect(await call({ debug: true, bustCache: false })).toEqual({
       ...live,
       cached: true,
-      tokenUsage: { cached: 1_020, total: 1_020 },
+      tokenUsage: { ...live.tokenUsage, cached: 1_020, numRequests: 0, incurredTokenUsage: {} },
     });
     expect(send).toHaveBeenCalledTimes(3);
   });
@@ -175,16 +175,24 @@ describe('llm-rubric', () => {
 
     answer(noul(0.8));
     await provider.callApi('rendered', rubric);
+    expect(send.mock.calls[1][1]?.redirect).toBe('manual');
     expect(lastBody()).not.toHaveProperty('assets');
     expect(send.mock.calls[1][1]?.headers).not.toHaveProperty('TypeSafe-Danger-Zone-Images');
   });
 
-  it('leaves unpriced models unbilled and defaults absent usage to zero', async () => {
-    reply({ model: 'jev-9.0.0', answers: { grade: noul(0.9) } });
-    const result = await grade();
-    expect(result.cost).toBeUndefined();
-    expect(result.tokenUsage).toEqual({ total: 0, prompt: 0, completion: 0, numRequests: 1 });
-  });
+  it.each([
+    ['jev-9.0.0', usage, 1000],
+    ['jev-1.16.0', undefined, undefined],
+    ['jev-1.16.0', { input_tokens: -1 }, undefined],
+  ] as const)(
+    'leaves unknown rates or invalid counts unpriced for %s',
+    async (model, counts, prompt) => {
+      reply({ model, answers: { grade: noul(0.9) }, usage: counts });
+      const result = await grade();
+      expect(result.cost).toBeUndefined();
+      expect(result.tokenUsage).toMatchObject({ prompt, numRequests: 1 });
+    },
+  );
 
   it('normalizes Score answers against the ordered levels and names the nearest level', async () => {
     answer(score(1.43));
