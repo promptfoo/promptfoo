@@ -1,18 +1,39 @@
-/**
- * Utility for translating Promptfoo ModelAudit options to CLI arguments.
- */
+import { spawn } from 'child_process';
 
 import { z } from 'zod';
 
-// ModelAudit 0.2.56+ uses an inherited OpenAI key to send scan findings for triage.
-export function getModelAuditDelegationEnv(parentEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...parentEnv, PROMPTFOO_DELEGATED: 'true' };
+export interface ModelAuditExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** The CLI and server own cancellation. Both must drain output before interpreting the exit. */
+export function startModelAudit(args: string[], captureOutput = true) {
+  // ModelAudit can send scan findings for triage when it inherits an OpenAI key.
+  const env: NodeJS.ProcessEnv = { ...process.env, PROMPTFOO_DELEGATED: 'true' };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === 'OPENAI_API_KEY') {
       delete env[key];
     }
   }
-  return env;
+  const child = spawn('modelaudit', args, captureOutput ? { env } : { env, stdio: 'inherit' });
+  const result = new Promise<ModelAuditExit>((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.once('close', (code, signal) =>
+      resolve({ code, signal: signal ?? null, stdout, stderr }),
+    );
+  });
+  return { child, result };
 }
 
 const ModelAuditCliOptionsSchema = z.object({

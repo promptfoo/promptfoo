@@ -10,7 +10,7 @@ import {
   savedScan,
   setDraft,
 } from '@app/tests/modelAudit';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@app/utils/api');
@@ -44,6 +44,21 @@ it('ignores a slow result after navigating to a different scan', async () => {
   expect(screen.queryByText('Weights')).not.toBeInTheDocument();
 });
 
+it('leaves Files closed when another scan loads after navigation', async () => {
+  mockCallApiRoutes([
+    { path, response: savedScan({ metadata: { paths: ['/models/cli.pkl'] } }) },
+    { path: '/model-audit/scans/other', response: savedScan({ id: 'other', name: 'Second' }) },
+  ]);
+  const { user, router } = openViewer(detail);
+  await user.click(await screen.findByRole('button', { name: 'Files' }));
+  expect(screen.getByRole('dialog', { name: 'Scanned Files' })).toHaveTextContent(
+    '/models/cli.pkl',
+  );
+  await act(() => router.navigate('/model-audit/other'));
+  expect(await screen.findByText('Second')).toBeVisible();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
 it.each([
   [404, 'Scan not found'],
   [503, 'Failed to fetch scan'],
@@ -74,7 +89,7 @@ it('renders saved counts and attributes the findings to the scanned file', async
       total_checks: 3,
       passed_checks: 1,
       failed_checks: 1,
-      scannedFilesList: [file, '/models/config.yaml'],
+      scannedFilesList: [file, '/models/head'],
       issues: [
         { severity: 'error', message: 'Unsafe deserialization', location: file + ' (pos 0)' },
         { severity: 'critical', message: 'Code execution', details: { files: [file] } },
@@ -105,10 +120,11 @@ it('renders saved counts and attributes the findings to the scanned file', async
   await user.click(button('Files'));
   const dialog = within(screen.getByRole('dialog', { name: 'Scanned Files' }));
   expect(dialog.getByText(file).parentElement).toHaveTextContent(/2 critical, 1 warning/);
-  expect(dialog.getByText('/models/config.yaml').parentElement).not.toHaveTextContent('critical');
+  expect(dialog.getByText('/models/head').parentElement).not.toHaveTextContent('critical');
   expect(dialog.queryByText('/models/')).not.toBeInTheDocument();
   await user.keyboard('{Escape}');
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  await waitFor(() => expect(button('Files')).toHaveFocus());
 });
 
 it('downloads the full results of the opened scan as JSON', async () => {

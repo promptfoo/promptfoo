@@ -19,11 +19,6 @@ import type {
 } from '../../types/codeScan';
 import type { Config } from '../config/schema';
 
-// Capacity error detection and retry configuration
-const CAPACITY_ERROR_MESSAGE = 'Server at capacity';
-const MCP_REQUEST_TIMEOUT_ERROR_MESSAGE = 'MCP error -32001: Request timed out';
-const MAX_CAPACITY_ATTEMPTS = 7;
-const MAX_MCP_TIMEOUT_ATTEMPTS = 2;
 const BASE_DELAY_MS = 1000;
 
 /** Connect the hosted code scanner using the credentials selected by the runner. */
@@ -164,60 +159,50 @@ export async function executeScanRequestWithRetry(
 ): Promise<ScanResponse> {
   const { spinner } = options;
 
-  const attemptsByPolicy = new Map<string, number>();
+  // A mixed sequence consumes independent retry budgets within this scan.
+  const policies = [
+    {
+      message: 'Server at capacity',
+      attempts: 0,
+      maxAttempts: 7,
+      status: 'Server busy',
+      waitStatus: 'Server busy',
+    },
+    {
+      message: 'MCP error -32001: Request timed out',
+      attempts: 0,
+      maxAttempts: 2,
+      status: 'Code scan timed out waiting for repository access',
+      waitStatus: 'Repository access timed out',
+    },
+  ];
 
   while (true) {
     try {
       return await executeScanRequest(client, request, options);
     } catch (error) {
-      const getRetryPolicy = () => {
-        if (error instanceof Error && error.message.includes(CAPACITY_ERROR_MESSAGE)) {
-          return {
-            key: 'capacity',
-            maxAttempts: MAX_CAPACITY_ATTEMPTS,
-            status: 'Server busy',
-            waitStatus: 'Server busy',
-          };
-        }
-
-        if (error instanceof Error && error.message.includes(MCP_REQUEST_TIMEOUT_ERROR_MESSAGE)) {
-          return {
-            key: 'mcp_timeout',
-            maxAttempts: MAX_MCP_TIMEOUT_ATTEMPTS,
-            status: 'Code scan timed out waiting for repository access',
-            waitStatus: 'Repository access timed out',
-          };
-        }
-
-        return undefined;
-      };
-
-      const retryPolicy = getRetryPolicy();
-
-      // Only retry known transient scanner errors, not other failures.
-      if (!retryPolicy) {
+      const policy = policies.find(
+        ({ message }) => error instanceof Error && error.message.includes(message),
+      );
+      if (!policy) {
         throw error;
       }
-
-      // Track attempts per error type so mixed error sequences respect each policy's budget.
-      const policyAttempts = (attemptsByPolicy.get(retryPolicy.key) ?? 0) + 1;
-      attemptsByPolicy.set(retryPolicy.key, policyAttempts);
-
-      if (policyAttempts >= retryPolicy.maxAttempts) {
+      policy.attempts++;
+      if (policy.attempts >= policy.maxAttempts) {
         throw error;
       }
 
       // Exponential backoff with jitter: base * 2^(per-policy attempt) * (0.7 to 1.3)
-      const delay = BASE_DELAY_MS * Math.pow(2, policyAttempts - 1) * (0.7 + 0.6 * Math.random());
+      const delay = BASE_DELAY_MS * Math.pow(2, policy.attempts - 1) * (0.7 + 0.6 * Math.random());
 
       logger.debug(
-        `${retryPolicy.status}, retrying in ${Math.round(delay / 1000)}s (attempt ${policyAttempts}/${retryPolicy.maxAttempts})`,
+        `${policy.status}, retrying in ${Math.round(delay / 1000)}s (attempt ${policy.attempts}/${policy.maxAttempts})`,
       );
 
       // Update spinner during retry wait (abort-aware)
       if (spinner) {
         const originalText = spinner.text;
-        spinner.text = `${retryPolicy.waitStatus}, retrying in ${Math.round(delay / 1000)}s...`;
+        spinner.text = `${policy.waitStatus}, retrying in ${Math.round(delay / 1000)}s...`;
         await sleepWithAbort(delay, options.abortController.signal);
         spinner.text = originalText;
       } else {

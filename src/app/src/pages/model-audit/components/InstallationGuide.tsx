@@ -1,5 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
-
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
 import { Card, CardContent } from '@app/components/ui/card';
@@ -10,6 +8,7 @@ import {
   WarningIcon,
 } from '@app/components/ui/icons';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
+import { useCopyFeedback } from '@app/hooks/useCopyFeedback';
 
 interface InstallationGuideProps {
   onRetryCheck: () => void;
@@ -22,27 +21,13 @@ export default function InstallationGuide({
   isChecking,
   error,
 }: InstallationGuideProps) {
-  const [copied, setCopied] = useState(false);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const [copied, showCopied] = useCopyFeedback(2000);
   const installCommand = 'pip install modelaudit';
-
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(installCommand);
-      setCopied(true);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-      timeoutRef.current = setTimeout(() => setCopied(false), 2000);
+      showCopied();
     } catch (err) {
       console.error('Failed to copy:', err);
     }

@@ -545,6 +545,59 @@ function buildGeneralCommentBody(comment: Comment): string {
   return location ? `**${location}**\n\n${body}` : body;
 }
 
+async function postFallbackComments(
+  { githubToken, minimumSeverity }: ActionInputs,
+  context: PullRequestContext,
+  { comments, review }: ScanResponse,
+): Promise<void> {
+  core.info('📝 Server could not post comments - posting as fallback...');
+
+  try {
+    const octokit = github.getOctokit(githubToken);
+    const prepared = prepareComments(comments, review, minimumSeverity);
+    const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
+      githubToken,
+      context,
+      prepared.lineComments,
+    );
+
+    const count = lineComments.length;
+    if (count > 0 || prepared.reviewBody) {
+      core.info(
+        `📌 Posting PR review${count > 0 ? ` with ${count} line-specific comments` : ''}...`,
+      );
+      await octokit.rest.pulls.createReview({
+        owner: context.owner,
+        repo: context.repo,
+        pull_number: context.number,
+        event: 'COMMENT',
+        body: prepared.reviewBody || undefined,
+        comments: count > 0 ? lineComments.map(toReviewComment) : undefined,
+      });
+      core.info('✅ PR review posted successfully');
+    }
+
+    const generalComments = [...prepared.generalComments, ...invalidLineComments];
+    if (generalComments.length > 0) {
+      core.info(`💬 Posting ${generalComments.length} general comments...`);
+      for (const comment of generalComments) {
+        await octokit.rest.issues.createComment({
+          owner: context.owner,
+          repo: context.repo,
+          issue_number: context.number,
+          body: buildGeneralCommentBody(comment),
+        });
+      }
+      core.info('✅ General comments posted successfully');
+    }
+
+    core.info('✅ All comments posted to PR by action');
+  } catch (error) {
+    core.error(`Failed to post comments: ${formatError(error)}`);
+    core.warning('Comments could not be posted to PR');
+  }
+}
+
 async function run(): Promise<void> {
   try {
     await runCodeScan();
@@ -788,75 +841,7 @@ async function runCodeScan(): Promise<void> {
       }
 
       if ((hasPrFindings || review) && commentsPosted === false) {
-        const githubToken = inputs.githubToken;
-        const minimumSeverity = inputs.minimumSeverity;
-        async function postFallbackComments(): Promise<void> {
-          core.info('📝 Server could not post comments - posting as fallback...');
-
-          try {
-            const octokit = github.getOctokit(githubToken);
-            const {
-              lineComments: preparedLineComments,
-              generalComments,
-              reviewBody,
-            } = prepareComments(comments, review, minimumSeverity);
-            const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
-              githubToken,
-              context,
-              preparedLineComments,
-            );
-
-            async function postReview(): Promise<void> {
-              if (lineComments.length === 0 && !reviewBody) {
-                return;
-              }
-
-              core.info(
-                `📌 Posting PR review${lineComments.length > 0 ? ` with ${lineComments.length} line-specific comments` : ''}...`,
-              );
-
-              await octokit.rest.pulls.createReview({
-                owner: context.owner,
-                repo: context.repo,
-                pull_number: context.number,
-                event: 'COMMENT',
-                body: reviewBody || undefined,
-                comments: lineComments.length > 0 ? lineComments.map(toReviewComment) : undefined,
-              });
-
-              core.info('✅ PR review posted successfully');
-            }
-
-            await postReview();
-            async function postGeneralComments(generalComments: Comment[]): Promise<void> {
-              if (generalComments.length === 0) {
-                return;
-              }
-
-              core.info(`💬 Posting ${generalComments.length} general comments...`);
-
-              for (const comment of generalComments) {
-                await octokit.rest.issues.createComment({
-                  owner: context.owner,
-                  repo: context.repo,
-                  issue_number: context.number,
-                  body: buildGeneralCommentBody(comment),
-                });
-              }
-
-              core.info('✅ General comments posted successfully');
-            }
-
-            await postGeneralComments([...generalComments, ...invalidLineComments]);
-
-            core.info('✅ All comments posted to PR by action');
-          } catch (error) {
-            core.error(`Failed to post comments: ${formatError(error)}`);
-            core.warning('Comments could not be posted to PR');
-          }
-        }
-
-        await postFallbackComments();
+        await postFallbackComments(inputs, context, scanResponse);
         return;
       }
 

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { loadConfigOrDefault } from '../../../src/codeScan/config/loader';
+import { loadScanConfig } from '../../../src/codeScan/config/loader';
 import { ConfigLoadError } from '../../../src/types/codeScan';
 
 let dir: string;
@@ -16,12 +16,12 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 it('applies independent defaults to absent paths and empty YAML objects', () => {
   const expected = { minimumSeverity: 'medium', diffsOnly: false };
-  const config = loadConfigOrDefault();
+  const config = loadScanConfig({});
   expect(config).toEqual(expected);
   config.diffsOnly = true;
-  expect(loadConfigOrDefault('')).toEqual(expected);
+  expect(loadScanConfig({ config: '' })).toEqual(expected);
   writeFileSync(file, '{}');
-  expect(loadConfigOrDefault(file)).toEqual(expected);
+  expect(loadScanConfig({ config: file })).toEqual(expected);
 });
 
 it('prefers the primary severity and resolves absolute guidance paths', () => {
@@ -31,10 +31,19 @@ it('prefers the primary severity and resolves absolute guidance paths', () => {
     file,
     `minSeverity: low\nminimumSeverity: critical\ndiffsOnly: true\nguidanceFile: ${JSON.stringify(guidance)}`,
   );
-  expect(loadConfigOrDefault(file)).toMatchObject({
+  expect(loadScanConfig({ config: file })).toMatchObject({
     minimumSeverity: 'low',
     diffsOnly: true,
     guidance: 'review tools',
+  });
+});
+
+it('applies explicit false and normalizes the preferred CLI severity over YAML', () => {
+  writeFileSync(file, 'diffsOnly: true\nminSeverity: low');
+  const options = { diffsOnly: false, minSeverity: ' HIGH ', minimumSeverity: 'critical' };
+  expect(loadScanConfig({ config: file, ...options })).toMatchObject({
+    diffsOnly: false,
+    minimumSeverity: 'high',
   });
 });
 
@@ -49,6 +58,6 @@ it.each([
   if (content) {
     writeFileSync(file, content);
   }
-  expect(() => loadConfigOrDefault(file)).toThrow(ConfigLoadError);
-  expect(() => loadConfigOrDefault(file)).toThrow(message);
+  expect(() => loadScanConfig({ config: file })).toThrow(ConfigLoadError);
+  expect(() => loadScanConfig({ config: file, guidance: 'override' })).toThrow(message);
 });

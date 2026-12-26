@@ -1,6 +1,10 @@
-import type { ModelAuditCheck } from '@promptfoo/types/modelAudit';
-
-import type { ModelAuditScanResults } from '../../../../types/modelAudit';
+import type {
+  ModelAuditCheck,
+  ModelAuditIssue,
+  ModelAuditScanConfig,
+  ModelAuditScannerInfo,
+  ModelAuditScanResults,
+} from '@promptfoo/types/modelAudit';
 
 /**
  * Represents a path to be scanned.
@@ -31,44 +35,21 @@ export interface InstallationStatus {
   cwd: string | null;
 }
 
-export interface ScanOptions {
+type ScannerOptions = ModelAuditScanConfig['options'];
+
+export interface ScanOptions extends ScannerOptions {
   blacklist: string[];
   timeout: number;
-  maxSize?: string; // Replaced maxFileSize/maxTotalSize with single maxSize option
-  verbose?: boolean; // Optional since we handle this automatically in the server
-  format?: 'text' | 'json' | 'sarif';
-  strict?: boolean;
-  dryRun?: boolean;
-  cache?: boolean;
-  quiet?: boolean;
-  progress?: boolean;
-  sbom?: string;
-  output?: string;
-  scanners?: string[];
-  excludeScanner?: string[];
   author?: string;
 }
 
-export interface ScannerCatalogEntry {
-  id: string;
-  class: string;
-  description: string;
-  extensions: string[];
-  dependencies: string[];
-}
+export type ScannerCatalogEntry = ModelAuditScannerInfo;
 
-export interface ScanIssue {
-  // Note: modelaudit scanner can output both 'critical' and 'error' severity.
-  // Both are treated as critical/error level issues in the UI.
-  severity: 'error' | 'critical' | 'warning' | 'info' | 'debug';
-  message: string;
-  location?: string;
-  why?: string;
+export interface ScanIssue extends ModelAuditIssue {
   details?: Record<string, unknown> & {
     path?: string;
     files?: string[];
   };
-  timestamp?: number;
 }
 
 export type ScanCheck = ModelAuditCheck;
