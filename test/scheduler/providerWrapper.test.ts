@@ -350,6 +350,12 @@ function nested(ms: string) {
 const overflow = '9'.repeat(400);
 it.each([
   ['nested milliseconds', nested('24'), 24],
+  ['milliseconds with a suffix', nested('12ms'), 12],
+  [
+    'legacy seconds when the millisecond hint is a numeric zero',
+    { error: '429', metadata: { headers: { 'Retry-After-MS': 0, 'Retry-After': '3' } } },
+    3000,
+  ],
   ['nested seconds after overflow', nested(overflow), 30000],
   [
     'immediate retry',

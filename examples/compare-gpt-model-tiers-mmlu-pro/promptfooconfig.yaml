@@ -15,15 +15,15 @@ prompts:
     Think through the problem briefly, then provide your final answer in the format "Therefore, the answer is A."
 
 providers:
-  - id: openai:chat:gpt-5.4
+  - id: openai:gpt-5.4
     config:
-      max_completion_tokens: 1200
-  - id: openai:chat:gpt-5.4-mini
+      max_output_tokens: 1200
+  - id: openai:gpt-5.4-mini
     config:
-      max_completion_tokens: 1200
-  - id: openai:chat:gpt-5.4-nano
+      max_output_tokens: 1200
+  - id: openai:gpt-5.4-nano
     config:
-      max_completion_tokens: 1200
+      max_output_tokens: 1200
 
 defaultTest:
   assert:
