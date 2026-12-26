@@ -11,6 +11,7 @@ import {
 } from '../../../../src/cache';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import { mockHttp } from '../../mockHttp';
+import { context } from '../fixtures';
 
 import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
 
@@ -31,6 +32,48 @@ describe('ElevenLabs synthesis cache', () => {
   afterEach(() => {
     vi.useRealTimers();
     initiallyEnabled ? enableCache() : disableCache();
+  });
+
+  it('sends dictionary locators and separates cached versions', async () => {
+    for (const [id, version] of [
+      ['one', 'v1'],
+      ['one', 'v2'],
+      ['two', 'v2'],
+    ]) {
+      const config = { pronunciationDictionaryId: id, pronunciationDictionaryVersionId: version };
+      expect(await synthesize(config)).toMatchObject({ cached: false });
+      expect(await send.mock.lastCall![0].json()).toMatchObject({
+        pronunciation_dictionary_locators: [
+          { pronunciation_dictionary_id: id, version_id: version },
+        ],
+      });
+      expect(await synthesize(config)).toMatchObject({ cached: true });
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('reuses generated dictionary rules across IDs, but isolates different rules', async () => {
+    let uploads = 0;
+    send.mockImplementation(async (request) =>
+      request.url.includes('add-from-file')
+        ? Response.json({ id: 'd' + ++uploads, version_id: 'v1' })
+        : new Response('speech'),
+    );
+    const rule = { word: 'API', pronunciation: 'ay pee eye' };
+    expect(await synthesize({ pronunciationRules: [rule] })).toMatchObject({ cached: false });
+    expect(await send.mock.lastCall![0].json()).toMatchObject({
+      pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: 'd1', version_id: 'v1' }],
+    });
+    expect(
+      await synthesize({
+        pronunciationRules: [{ pronunciation: rule.pronunciation, word: rule.word }],
+      }),
+    ).toMatchObject({ cached: true });
+    expect(
+      await synthesize({ pronunciationRules: [{ ...rule, pronunciation: 'interface' }] }),
+    ).toMatchObject({ cached: false });
+    expect(uploads).toBe(3);
+    expect(send).toHaveBeenCalledTimes(5);
   });
 
   it('reuses speech across providers and reports cached tokens without a second charge', async () => {
@@ -69,6 +112,20 @@ describe('ElevenLabs synthesis cache', () => {
     expect(cached).toMatchObject({ cached: true, audio: primed.audio });
     expect(await synthesize()).toMatchObject({ cached: true, audio: primed.audio });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps custom gateways and cache-busting calls out of the shared cache', async () => {
+    const original = await synthesize();
+    send.mockImplementation(async () => new Response('other speech'));
+    expect((await synthesize({ baseUrl: 'https://example.org/tts' })).cached).toBe(false);
+    const provider = new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
+      config: { apiKey: 'secret' },
+    });
+    expect((await provider.callApi('Hello', { ...context({}), bustCache: true })).cached).toBe(
+      false,
+    );
+    expect(await synthesize()).toMatchObject({ cached: true, audio: original.audio });
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('honors provider cache false inside an enabled scope', async () => {
