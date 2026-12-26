@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { runInstalledBinVersion } from '../../scripts/testPackageArtifact';
+import { runInstalledBin } from '../../scripts/testPackageArtifact';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const platform = process.platform;
@@ -27,7 +27,7 @@ it.each(['promptfoo', 'pf'] as const)(
     const consumer = path.join(root, '%PATH% & (package test)');
     const configDir = path.join(root, 'config');
     const bin = path.join(consumer, 'node_modules', '.bin', name);
-    const version = () => runInstalledBinVersion(consumer, configDir, name);
+    const version = () => runInstalledBin(consumer, configDir, name, ['--version']);
     expect(version).toThrow(`Missing installed ${name} bin`);
 
     fs.mkdirSync(path.dirname(bin), { recursive: true });
@@ -46,11 +46,13 @@ it.each(['promptfoo', 'pf'] as const)(
       expect(args).toContain('/d');
       expect(args).toContain(`.\\node_modules\\.bin\\${name}.cmd`);
     }
+    const listEvals = () => runInstalledBin(consumer, configDir, name, ['list', 'evals']);
+    expect(JSON.parse(listEvals()).args.slice(-2)).toEqual(['list', 'evals']);
     fs.writeFileSync(
       bin,
       `#!/usr/bin/env node\nconsole.error(${JSON.stringify(diagnostic)}); process.exit(7);`,
     );
-    expect(version).toThrow(
+    expect(listEvals).toThrow(
       expect.objectContaining({
         cause: expect.objectContaining({ status: 7 }),
         message: expect.stringContaining(diagnostic),

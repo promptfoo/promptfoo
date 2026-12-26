@@ -26,6 +26,7 @@ import { setupRetryCommand } from './commands/retry';
 import { shareCommand } from './commands/share';
 import { showCommand } from './commands/show';
 import { validateCommand } from './commands/validate';
+import { VERSION } from './commands/version';
 import { viewCommand } from './commands/view';
 import { EmailValidationError } from './globalConfig/accounts';
 import logger, { initializeRunLogging } from './logger';
@@ -48,7 +49,6 @@ import { loadDefaultConfig } from './util/config/default';
 import { ConfigResolutionError, logConfigResolutionError } from './util/config/load';
 import { printErrorInformation } from './util/errors/index';
 import { formatLibsqlBindingErrorMessage } from './util/libsqlBindingErrors';
-import { VERSION } from './version';
 
 async function main() {
   const argv = process.argv.slice(2);
