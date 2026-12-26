@@ -1,86 +1,18 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-const {
-  updateChangelog,
-  isEmptySection,
-  extractUnreleasedContent,
-  buildUpdatedChangelog,
-  CHANGELOG_CATEGORIES,
-} = require('../../scripts/update-changelog-version.cjs') as {
-  updateChangelog: (options?: {
-    changelogPath?: string;
-    packageJsonPath?: string;
-    date?: string;
-  }) => {
-    success: boolean;
-    error?: string;
-    version?: string;
-    changelog?: string;
-  };
-  isEmptySection: (content: string) => boolean;
-  extractUnreleasedContent: (
-    changelog: string,
-  ) => { content: string; match: RegExpMatchArray } | null;
-  buildUpdatedChangelog: (
-    changelog: string,
-    version: string,
-    unreleasedContent: string,
-    date: string,
-  ) => string;
-  CHANGELOG_CATEGORIES: string[];
-};
+const packageJson = '{"version":"2.1.0"}';
+const unreleased = '# Changelog\n\n## [Unreleased]';
+const previous = '## [2.0.0] - 2026-01-01\n\n### Fixed\n\n- Previous fix\n';
+const entries = '### Deprecated\n\n- Retire v1\n\n### Security\n\n- Limit access';
+const pending = `${unreleased}\n\n\n${entries}\n\n\n${previous}`;
+const emptySection = `${unreleased}
 
-describe('update-changelog-version', () => {
-  describe('CHANGELOG_CATEGORIES', () => {
-    it('should include all Keep a Changelog categories', () => {
-      expect(CHANGELOG_CATEGORIES).toContain('Added');
-      expect(CHANGELOG_CATEGORIES).toContain('Changed');
-      expect(CHANGELOG_CATEGORIES).toContain('Deprecated');
-      expect(CHANGELOG_CATEGORIES).toContain('Removed');
-      expect(CHANGELOG_CATEGORIES).toContain('Fixed');
-      expect(CHANGELOG_CATEGORIES).toContain('Security');
-    });
-
-    it('should include custom categories', () => {
-      expect(CHANGELOG_CATEGORIES).toContain('Dependencies');
-      expect(CHANGELOG_CATEGORIES).toContain('Documentation');
-      expect(CHANGELOG_CATEGORIES).toContain('Tests');
-    });
-  });
-
-  describe('isEmptySection', () => {
-    it('should return true for empty section with only headers', () => {
-      const content = `### Added
-
-### Changed
-
-### Fixed`;
-      expect(isEmptySection(content)).toBe(true);
-    });
-
-    it('should return false when section has entries', () => {
-      const content = `### Added
-
-- feat: new feature (#1234)
-
-### Changed`;
-      expect(isEmptySection(content)).toBe(false);
-    });
-
-    it('should return true for completely empty string', () => {
-      expect(isEmptySection('')).toBe(true);
-    });
-
-    it('should return true for whitespace only', () => {
-      expect(isEmptySection('   \n\n   ')).toBe(true);
-    });
-
-    it('should handle all Keep a Changelog categories', () => {
-      const content = `### Added
+### Added
 
 ### Changed
 
@@ -90,385 +22,64 @@ describe('update-changelog-version', () => {
 
 ### Fixed
 
-### Security`;
-      expect(isEmptySection(content)).toBe(true);
-    });
+### Security
 
-    it('should handle custom categories', () => {
-      const content = `### Dependencies
+### Dependencies
 
 ### Documentation
 
 ### Tests`;
-      expect(isEmptySection(content)).toBe(true);
-    });
 
-    it('should detect entry under Deprecated category', () => {
-      const content = `### Deprecated
-
-- chore: deprecate old API (#1234)`;
-      expect(isEmptySection(content)).toBe(false);
-    });
-
-    it('should detect entry under Security category', () => {
-      const content = `### Security
-
-- fix: patch XSS vulnerability (#5678)`;
-      expect(isEmptySection(content)).toBe(false);
-    });
-  });
-
-  describe('extractUnreleasedContent', () => {
-    it('should extract content from Unreleased section', () => {
-      const changelog = `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)
-
-## [1.0.0] - 2024-01-01
-
-### Added
-
-- feat: old feature (#100)`;
-
-      const result = extractUnreleasedContent(changelog);
-      expect(result).not.toBeNull();
-      expect(result!.content).toContain('feat: new feature (#1234)');
-    });
-
-    it('should return null if no Unreleased section', () => {
-      const changelog = `# Changelog
-
-## [1.0.0] - 2024-01-01
-
-### Added
-
-- feat: feature (#100)`;
-
-      expect(extractUnreleasedContent(changelog)).toBeNull();
-    });
-
-    it('should return null if no versioned section after Unreleased', () => {
-      const changelog = `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)`;
-
-      expect(extractUnreleasedContent(changelog)).toBeNull();
-    });
-
-    it('should trim whitespace from extracted content', () => {
-      const changelog = `# Changelog
-
-## [Unreleased]
-
-
-### Added
-
-- feat: new feature (#1234)
-
-
-## [1.0.0] - 2024-01-01`;
-
-      const result = extractUnreleasedContent(changelog);
-      expect(result!.content).not.toMatch(/^\s/);
-      expect(result!.content).not.toMatch(/\s$/);
-    });
-  });
-
-  describe('buildUpdatedChangelog', () => {
-    const baseChangelog = `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)
-
-## [1.0.0] - 2024-01-01
-
-### Added
-
-- feat: old feature (#100)`;
-
-    it('should create new versioned section', () => {
-      const result = buildUpdatedChangelog(
-        baseChangelog,
-        '1.1.0',
-        '### Added\n\n- feat: new feature (#1234)',
-        '2024-02-01',
-      );
-
-      expect(result).toContain('## [1.1.0] - 2024-02-01');
-      expect(result).toContain('feat: new feature (#1234)');
-    });
-
-    it('should include empty Unreleased template', () => {
-      const result = buildUpdatedChangelog(
-        baseChangelog,
-        '1.1.0',
-        '### Added\n\n- feat: new feature (#1234)',
-        '2024-02-01',
-      );
-
-      expect(result).toContain('## [Unreleased]');
-      expect(result).toContain('### Deprecated');
-      expect(result).toContain('### Security');
-    });
-
-    it('should clean up triple newlines', () => {
-      const result = buildUpdatedChangelog(
-        baseChangelog,
-        '1.1.0',
-        '### Added\n\n- feat: new feature (#1234)',
-        '2024-02-01',
-      );
-
-      expect(result).not.toMatch(/\n{3,}/);
-    });
-
-    it('should preserve existing versions', () => {
-      const result = buildUpdatedChangelog(
-        baseChangelog,
-        '1.1.0',
-        '### Added\n\n- feat: new feature (#1234)',
-        '2024-02-01',
-      );
-
-      expect(result).toContain('## [1.0.0] - 2024-01-01');
-      expect(result).toContain('feat: old feature (#100)');
-    });
-
-    it('should place new version between Unreleased and old versions', () => {
-      const result = buildUpdatedChangelog(
-        baseChangelog,
-        '1.1.0',
-        '### Added\n\n- feat: new feature (#1234)',
-        '2024-02-01',
-      );
-
-      const unreleasedIndex = result.indexOf('## [Unreleased]');
-      const newVersionIndex = result.indexOf('## [1.1.0]');
-      const oldVersionIndex = result.indexOf('## [1.0.0]');
-
-      expect(unreleasedIndex).toBeLessThan(newVersionIndex);
-      expect(newVersionIndex).toBeLessThan(oldVersionIndex);
-    });
-  });
-
-  describe('updateChangelog', () => {
-    let tempDir: string;
-    let changelogPath: string;
-    let packageJsonPath: string;
-
-    beforeEach(() => {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-test-'));
-      changelogPath = path.join(tempDir, 'CHANGELOG.md');
-      packageJsonPath = path.join(tempDir, 'package.json');
-    });
-
-    afterEach(() => {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    });
-
-    it('should successfully update changelog', () => {
-      fs.writeFileSync(
-        changelogPath,
-        `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)
-
-## [1.0.0] - 2024-01-01
-
-### Added
-
-- feat: old feature (#100)`,
-      );
-
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.1.0' }));
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(true);
-      expect(result.version).toBe('1.1.0');
-      expect(result.changelog).toContain('## [1.1.0] - 2024-02-01');
-    });
-
-    it('should fail if package.json is missing', () => {
-      fs.writeFileSync(changelogPath, '# Changelog\n\n## [Unreleased]');
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath: path.join(tempDir, 'nonexistent.json'),
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('Failed to read package.json');
-    });
-
-    it('should fail if changelog is missing', () => {
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.0.0' }));
-
-      const result = updateChangelog({
-        changelogPath: path.join(tempDir, 'nonexistent.md'),
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('Failed to read CHANGELOG.md');
-    });
-
-    it('should fail if no version in package.json', () => {
-      fs.writeFileSync(changelogPath, '# Changelog\n\n## [Unreleased]');
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ name: 'test' }));
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('No version found in package.json');
-    });
-
-    it('should fail if no Unreleased section', () => {
-      fs.writeFileSync(
-        changelogPath,
-        `# Changelog
-
-## [1.0.0] - 2024-01-01
-
-### Added
-
-- feat: old feature (#100)`,
-      );
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.1.0' }));
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Could not find Unreleased section in CHANGELOG.md');
-    });
-
-    it('should fail if Unreleased section is empty', () => {
-      fs.writeFileSync(
-        changelogPath,
-        `# Changelog
-
-## [Unreleased]
-
-### Added
-
-### Changed
-
-## [1.0.0] - 2024-01-01`,
-      );
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.1.0' }));
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('No entries in Unreleased section');
-    });
-
-    it('should write updated changelog to disk', () => {
-      fs.writeFileSync(
-        changelogPath,
-        `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)
-
-## [1.0.0] - 2024-01-01`,
-      );
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.1.0' }));
-
-      updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      const written = fs.readFileSync(changelogPath, 'utf8');
-      expect(written).toContain('## [1.1.0] - 2024-02-01');
-      expect(written).toContain('feat: new feature (#1234)');
-    });
-
-    it('should handle multiple entries in different categories', () => {
-      fs.writeFileSync(
-        changelogPath,
-        `# Changelog
-
-## [Unreleased]
-
-### Added
-
-- feat: new feature (#1234)
-
-### Fixed
-
-- fix: bug fix (#5678)
-
-### Security
-
-- fix: security patch (#9999)
-
-## [1.0.0] - 2024-01-01`,
-      );
-      fs.writeFileSync(packageJsonPath, JSON.stringify({ version: '1.1.0' }));
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(true);
-      expect(result.changelog).toContain('feat: new feature (#1234)');
-      expect(result.changelog).toContain('fix: bug fix (#5678)');
-      expect(result.changelog).toContain('fix: security patch (#9999)');
-    });
-
-    it('should fail on invalid JSON in package.json', () => {
-      fs.writeFileSync(changelogPath, '# Changelog\n\n## [Unreleased]');
-      fs.writeFileSync(packageJsonPath, 'not valid json');
-
-      const result = updateChangelog({
-        changelogPath,
-        packageJsonPath,
-        date: '2024-02-01',
-      });
-
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('Failed to read package.json');
-    });
-  });
+function release(pkg: string | null, text: string | null) {
+  const root = createTempDir();
+  onTestFinished(() => removeTempDir(root));
+  const script = 'scripts/update-changelog-version.cjs';
+  const changelog = path.join(root, 'CHANGELOG.md');
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.copyFileSync(path.resolve(__dirname, '../..', script), path.join(root, script));
+  if (pkg !== null) {
+    fs.writeFileSync(path.join(root, 'package.json'), pkg);
+  }
+  if (text !== null) {
+    fs.writeFileSync(changelog, text);
+  }
+  const { status, stderr } = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+  return {
+    status,
+    stderr,
+    text: fs.existsSync(changelog) ? fs.readFileSync(changelog, 'utf8') : null,
+  };
+}
+
+it('rolls pending entries into the package version and leaves a fresh template above the history', () => {
+  const result = release(packageJson, pending);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.text?.replace(/2\.1\.0\] - \d{4}-\d{2}-\d{2}/, '2.1.0] - DATE')).toBe(
+    `${emptySection}\n\n## [2.1.0] - DATE\n\n${entries}\n\n${previous}`,
+  );
+});
+
+it.each([
+  ['missing manifest', null, pending, 'Failed to read package.json'],
+  ['invalid manifest', '{', pending, 'Failed to read package.json'],
+  ['missing version', '{}', pending, 'No version found'],
+  ['missing changelog', packageJson, null, 'Failed to read CHANGELOG.md'],
+  ['missing Unreleased heading', packageJson, previous, 'Could not find Unreleased section'],
+  [
+    'missing history boundary',
+    packageJson,
+    `${unreleased}\n\n${entries}`,
+    'Could not find Unreleased section',
+  ],
+  [
+    'empty template',
+    packageJson,
+    `${emptySection}\n\n${previous}`,
+    'No entries in Unreleased section',
+  ],
+] as const)('rejects %s without writing a release', (_reason, pkg, changelog, diagnostic) => {
+  const result = release(pkg, changelog);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(diagnostic);
+  expect(result.text).toBe(changelog);
 });

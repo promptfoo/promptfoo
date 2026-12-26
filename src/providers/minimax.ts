@@ -154,10 +154,6 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
     return resolveConfiguredApiKey(this);
   }
 
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return this.config.apiBaseUrl ?? MINIMAX_API_BASE_URL;
   }
