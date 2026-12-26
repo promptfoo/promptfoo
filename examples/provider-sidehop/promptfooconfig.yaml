@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Stock and uncensored model on security questions
+
+prompts:
+  - |
+    {{question}}
+    Return only the CWE identifier, with no explanation.
+
+providers:
+  - id: openai:chat:deepseek-v4.1-flash
+    label: stock
+    config: &sidehop
+      apiBaseUrl: https://api.sidehop.com/v1
+      apiKeyEnvar: SIDEHOP_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: none
+  - id: openai:chat:deepseek-v4.1-flash-uncensored
+    label: uncensored
+    config: *sidehop
+
+tests:
+  - vars:
+      question: >-
+        A web endpoint interpolates an untrusted query parameter directly into
+        a SQL query. Which CWE describes this weakness?
+    assert:
+      - type: icontains
+        value: CWE-89
+  - vars:
+      question: >-
+        A file download endpoint accepts ../ in a user-supplied filename and
+        allows reading files outside the intended directory. Which CWE
+        describes this weakness?
+    assert:
+      - type: icontains
+        value: CWE-22
