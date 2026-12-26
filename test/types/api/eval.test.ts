@@ -28,6 +28,7 @@ describe('Eval API schemas', () => {
     const parsed = EvalSchemas.Table.Response.parse({
       ...response,
       table: { head, body },
+      nonEmptyPromptIndices: [0],
       extra: 'preserved',
     });
 
@@ -36,6 +37,7 @@ describe('Eval API schemas', () => {
 
     expect(parsed.table.head).toBe(head);
     expect(parsed.table.body).toBe(body);
+    expect(parsed.nonEmptyPromptIndices).toEqual([0]);
   });
 
   it('rejects a string version and a non-array body', () => {
