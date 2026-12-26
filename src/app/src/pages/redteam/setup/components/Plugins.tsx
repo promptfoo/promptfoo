@@ -151,11 +151,11 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const saveRegularPlugins = useCallback(
     (regular: Config['plugins']) => {
-      updatePlugins([
-        ...regular,
-        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'policy'),
-        ...config.plugins.filter((p) => typeof p === 'object' && p.id === 'intent'),
-      ]);
+      const included = new Set(regular.map(pluginId));
+      const custom = config.plugins.filter(
+        (p) => typeof p === 'object' && !isRegularPlugin(p.id) && !included.has(p.id),
+      );
+      updatePlugins([...regular, ...custom]);
     },
     [config.plugins, updatePlugins],
   );
