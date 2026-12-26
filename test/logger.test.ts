@@ -62,6 +62,20 @@ it('prints to stdout at the selected level and suppresses less severe messages',
   expect(() => setLogLevel('verbose')).toThrow(/invalid log level/i);
 });
 
+it('reserves stdout before CLI startup without losing the selected log level', async () => {
+  const { default: logger, routeConsoleToStderr, setLogLevel } = await import('../src/logger');
+  setLogLevel('warn');
+  routeConsoleToStderr();
+  routeConsoleToStderr();
+  logger.info('hidden');
+  logger.warn('visible');
+  setLogLevel('error');
+  expect(logger.level).toBe('error');
+  logger.error('failed');
+  expect(stdout.read()).toBeNull();
+  expect(lines(stderr)).toEqual(['visible', 'failed']);
+});
+
 it('leaves machine-readable stdout clear even for verbose logging', async () => {
   vi.stubEnv('PROMPTFOO_LOG_TO_STDERR', 'true');
   vi.stubEnv('LOG_LEVEL', 'debug');

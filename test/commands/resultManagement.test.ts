@@ -11,9 +11,7 @@ import { getDb } from '../../src/database/index';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import * as tableOutput from '../../src/table';
 import * as database from '../../src/util/database';
-import * as cliUtils from '../../src/util/index';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -128,20 +126,44 @@ it.each([
   },
 );
 
-async function listJson(resource: string) {
-  const wrapTable = vi.spyOn(tableOutput, 'wrapTable');
-  const printBorder = vi.spyOn(cliUtils, 'printBorder');
-  const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+async function listJson(resource: string, ...args: string[]): Promise<unknown> {
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((_text, _encoding, done) => {
+    done?.(null);
+    return true;
+  });
   try {
-    expect((await ok('list', resource, '--json')).lines).toEqual([]);
-    expect(wrapTable).not.toHaveBeenCalled();
-    expect(printBorder).not.toHaveBeenCalled();
+    expect((await ok('list', resource, '--json', ...args)).lines).toEqual([]);
     expect(stdout).toHaveBeenCalledOnce();
     return JSON.parse(String(stdout.mock.calls[0][0]));
   } finally {
     stdout.mockRestore();
   }
 }
+
+it.each([
+  ['evals', true],
+  ['prompts', false],
+  ['datasets', true],
+] as const)('waits for a slow pipe before completing list %s --json', async (resource, ready) => {
+  let flushed = false;
+  vi.spyOn(process.stdout, 'write').mockImplementationOnce((_text, _encoding, done) => {
+    setImmediate(() => {
+      flushed = true;
+      done?.(null);
+    });
+    return ready;
+  });
+  await ok('list', resource, '--json');
+  expect(flushed).toBe(true);
+});
+
+it('propagates a failed JSON write', async () => {
+  vi.spyOn(process.stdout, 'write').mockImplementationOnce((_text, _encoding, done) => {
+    done?.(new Error('pipe closed'));
+    return false;
+  });
+  await expect(run('list', 'evals', '--json')).rejects.toThrow('pipe closed');
+});
 
 it('outputs full eval metadata as JSON, oldest first', async () => {
   const newer = 'eval-newer-' + 'long-description-'.repeat(10);
@@ -160,6 +182,19 @@ it('outputs prompt metadata as JSON without shortening IDs or text', async () =>
   }
   expect(await listJson('prompts')).toEqual([
     { id: id(raw), raw, evalCount: 3, recentEvalId: 'full-eval-id' },
+  ]);
+});
+
+it('limits evals before grouping and keeps the dataset prompt order when the last scores best', async () => {
+  await seed();
+  expect(await listJson('datasets', '-n', '1')).toEqual([
+    {
+      id: oslo,
+      bestPromptId: better,
+      evalCount: 1,
+      promptIds: [first, better],
+      recentEvalId: 'eval-b',
+    },
   ]);
 });
 

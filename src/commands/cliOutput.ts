@@ -7,6 +7,12 @@ export function configureCliOutput(argv: readonly string[]): void {
     return;
   }
 
+  if (requestsListJsonOutput(argv)) {
+    Object.assign(process.env, { PROMPTFOO_LOG_TO_STDERR: 'true' });
+  }
+}
+
+export function requestsListJsonOutput(argv: readonly string[]): boolean {
   const positionals: string[] = [];
   let json = false;
   for (let i = 0; i < argv.length; i++) {
@@ -14,7 +20,8 @@ export function configureCliOutput(argv: readonly string[]): void {
     if (arg === '--') {
       break;
     }
-    if (arg === '--env-file' || arg === '--env-path' || arg === '-n') {
+    // Commander also accepts grouped flags such as -vn 2.
+    if (arg === '--env-file' || arg === '--env-path' || /^-v*n$/.test(arg)) {
       i++;
     } else if (arg === '--json') {
       json = true;
@@ -23,11 +30,7 @@ export function configureCliOutput(argv: readonly string[]): void {
     }
   }
 
-  if (
-    json &&
-    positionals[0] === 'list' &&
-    ['evals', 'prompts', 'datasets'].includes(positionals[1])
-  ) {
-    Object.assign(process.env, { PROMPTFOO_LOG_TO_STDERR: 'true' });
-  }
+  return (
+    json && positionals[0] === 'list' && ['evals', 'prompts', 'datasets'].includes(positionals[1])
+  );
 }

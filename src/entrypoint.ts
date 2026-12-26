@@ -8,7 +8,6 @@
  * that cause cryptic syntax errors on unsupported Node.js versions. By checking the version first,
  * we can provide a helpful error message instead.
  */
-import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { configureCliOutput } from './commands/cliOutput';
@@ -150,14 +149,9 @@ if (!isBun && !isDeno) {
   }
 }
 
-// Only mutate global state when this file is the actual CLI entry point. Test runners
-// that import this module (e.g. to exercise version checks) keep `process.argv` from the
-// runner itself, which would otherwise leak `LOG_LEVEL=error` into the test process.
-const entryUrl = fileURLToPath(import.meta.url);
-const invokedAsCli =
-  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === entryUrl;
-
-if (invokedAsCli) {
+// npm links the CLI binary, so argv[1] may be a symlink to this module.
+// Importing the module from another entry point must leave logging alone.
+if (import.meta.main) {
   configureCliOutput(process.argv.slice(2));
 }
 

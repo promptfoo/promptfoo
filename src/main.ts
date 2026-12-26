@@ -3,6 +3,7 @@ import cliState from './cliState';
 import { codeScansCommand } from './codeScan/index';
 import { authCommand } from './commands/auth';
 import { cacheCommand } from './commands/cache';
+import { requestsListJsonOutput } from './commands/cliOutput';
 import { configCommand } from './commands/config';
 import { debugCommand } from './commands/debug';
 import { deleteCommand } from './commands/delete';
@@ -28,7 +29,7 @@ import { showCommand } from './commands/show';
 import { validateCommand } from './commands/validate';
 import { viewCommand } from './commands/view';
 import { EmailValidationError } from './globalConfig/accounts';
-import logger, { initializeRunLogging } from './logger';
+import logger, { initializeRunLogging, routeConsoleToStderr } from './logger';
 import {
   addCommonOptionsRecursively,
   isMainModule,
@@ -52,6 +53,10 @@ import { VERSION } from './version';
 
 async function main() {
   const argv = process.argv.slice(2);
+  const listJson = requestsListJsonOutput(argv);
+  if (listJson) {
+    routeConsoleToStderr();
+  }
   setupEnvFilesFromArgv(argv);
   initializeRunLogging();
 
@@ -63,7 +68,8 @@ async function main() {
   await checkForUpdates();
   await runDbMigrations({ suppressBindingErrorLogging: true });
 
-  const skipDefaultConfigLoading = shouldSkipDefaultConfigLoading(argv);
+  // Listing stored records needs no project config. An executable config can write to stdout.
+  const skipDefaultConfigLoading = listJson || shouldSkipDefaultConfigLoading(argv);
   const { defaultConfig, defaultConfigPath } = skipDefaultConfigLoading
     ? { defaultConfig: {}, defaultConfigPath: undefined }
     : await loadDefaultConfig();
