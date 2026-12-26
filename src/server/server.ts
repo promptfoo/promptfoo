@@ -34,8 +34,13 @@ import {
   readResult,
 } from '../util/database';
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
-import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
-import { csrfProtection } from './middleware/csrfProtection';
+import {
+  BrowserBehavior,
+  BrowserBehaviorNames,
+  getViewerSettings,
+  openBrowser,
+} from '../util/server';
+import { createViewerOriginPolicy, csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -116,12 +121,30 @@ export function findStaticDir(): string {
   return standardPath;
 }
 
-export function createApp() {
+function getServerSettings() {
+  const { host, policy, strict, allowlist } = getViewerSettings();
+  return { host, policy, origins: strict ? createViewerOriginPolicy(allowlist) : undefined };
+}
+
+export function createApp(settings = getServerSettings()) {
   const app = express();
 
   const staticDir = findStaticDir();
 
-  app.use(cors());
+  const viewerOrigins = settings.origins;
+  if (viewerOrigins) {
+    app.use((req, res, next) => {
+      const origins = viewerOrigins(req.headers, req.socket.localPort);
+      if (!origins) {
+        res.vary('Origin');
+        sendError(res, 403, 'Viewer origin or host not allowed');
+        return;
+      }
+      cors({ origin: origins, credentials: false })(req, res, next);
+    });
+  } else {
+    app.use(cors());
+  }
   app.use(csrfProtection);
   app.use(compression());
   app.use(express.json({ limit: REQUEST_SIZE_LIMIT }));
@@ -134,6 +157,9 @@ export function createApp() {
   });
 
   app.get('/health', (_req, res) => {
+    if (settings.policy) {
+      res.set('x-promptfoo-viewer-policy', settings.policy);
+    }
     // Health probes must never 500 from a self-imposed schema check.
     res.status(200).json({ status: 'OK', version: VERSION });
   });
@@ -378,13 +404,29 @@ export async function startServer(
   port = getDefaultPort(),
   browserBehavior: BrowserBehavior = BrowserBehavior.ASK,
 ): Promise<void> {
-  const app = createApp();
+  const settings = getServerSettings();
+  const { host, origins: viewerOrigins } = settings;
+  const app = createApp(settings);
 
   const httpServer = http.createServer(app);
+  function listeningPort() {
+    const address = httpServer.address();
+    return address && typeof address !== 'string' ? address.port : undefined;
+  }
   const io = new SocketIOServer(httpServer, {
-    cors: {
-      origin: '*',
-    },
+    // Engine.IO runs this middleware on every polling request and upgrade.
+    // Returning an error rejects the handshake itself, including WebSockets
+    // where browsers do not enforce CORS response headers.
+    cors: viewerOrigins
+      ? (req, callback) => {
+          const origins = viewerOrigins(req.headers, listeningPort());
+          if (!origins) {
+            callback(new Error('Viewer origin or host not allowed'));
+            return;
+          }
+          callback(null, { origin: origins, credentials: false });
+        }
+      : { origin: '*' },
   });
 
   await runDbMigrations();
@@ -454,8 +496,15 @@ export async function startServer(
   });
 
   io.on('connection', async (socket) => {
-    const latestEval = await Eval.latest();
-    socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
+    try {
+      const latestEval = await Eval.latest();
+      socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
+    } catch (error) {
+      logger.warn('Failed to read the latest eval for a viewer connection', { error });
+      // An unscoped refresh lets the viewer load /api/results. Unlike null,
+      // it preserves the current table if the database is still unavailable.
+      socket.emit('init', {});
+    }
   });
 
   // Return a Promise that only resolves when the server shuts down
@@ -564,13 +613,14 @@ export async function startServer(
     };
 
     httpServer.once('error', handleStartupError);
-    httpServer.listen(port, () => {
+    httpServer.listen({ port, host }, () => {
       httpServer.removeListener('error', handleStartupError);
       httpServer.on('error', handleRuntimeError);
 
-      const url = `http://localhost:${port}`;
+      const boundPort = listeningPort() ?? port;
+      const url = `http://${host ?? 'localhost'}:${boundPort}`;
       logger.info(`Server running at ${url} and monitoring for new evals.`);
-      openBrowser(browserBehavior, port).catch((error) => {
+      openBrowser(browserBehavior, boundPort).catch((error) => {
         logger.error(
           `Failed to handle browser behavior (${BrowserBehaviorNames[browserBehavior]}): ${error instanceof Error ? error.message : error}`,
         );

@@ -16,7 +16,7 @@ export function evalSetupCommand(program: Command) {
       async (
         directory: string | undefined,
         cmdObj: {
-          port: number;
+          port: string;
           apiBaseUrl?: string;
           envPath?: string;
         } & Command,
@@ -28,13 +28,14 @@ export function evalSetupCommand(program: Command) {
           setConfigDirectoryPath(directory);
         }
 
-        const isRunning = await checkServerRunning();
+        const port = Number(cmdObj.port);
+        const isRunning = await checkServerRunning(port);
         const browserBehavior = BrowserBehavior.OPEN_TO_EVAL_SETUP;
 
         if (isRunning) {
-          await openBrowser(browserBehavior);
+          await openBrowser(browserBehavior, port);
         } else {
-          await startServer(cmdObj.port, browserBehavior);
+          await startServer(port, browserBehavior);
         }
       },
     );

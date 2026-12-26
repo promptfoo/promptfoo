@@ -63,6 +63,17 @@ it('probes the configured port silently and reuses only an OK viewer of this ver
   expect(probe.mock.calls[1][0]).toBe('http://localhost:9000/health');
 });
 
+it('uses the loopback address for both viewer discovery and browser launch when requested', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_VIEWER_LOOPBACK: 'true' }));
+  const probe = vi
+    .spyOn(fetchModule, 'fetchWithProxy')
+    .mockResolvedValueOnce(Response.json({ status: 'OK', version: VERSION }));
+  await expect(checkServerRunning(9000)).rejects.toThrow('Restart the viewer');
+  expect(probe.mock.calls[0][0]).toBe('http://127.0.0.1:9000/health');
+  await openBrowser(BrowserBehavior.OPEN_TO_REPORT, 9000);
+  expect(urls()).toEqual(['http://127.0.0.1:9000/report']);
+});
+
 const boundary = '2024-03-01T10:00:00Z';
 it('includes the version boundary across timezones and caches a decision independently per feature', async () => {
   const probe = vi

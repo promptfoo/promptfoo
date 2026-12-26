@@ -1,8 +1,10 @@
+import { hash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 import chalk from 'chalk';
 import opener from 'opener';
 import { getDefaultPort, VERSION } from '../constants';
+import { getEnvBool, getEnvString } from '../envars';
 import logger from '../logger';
 import { getRemoteVersionUrl } from '../redteam/remoteGeneration';
 import { fetchWithProxy } from './fetch/index';
@@ -122,27 +124,50 @@ export async function checkServerFeatureSupport(
   return supported;
 }
 
+export function getViewerSettings() {
+  const host = getEnvBool('PROMPTFOO_VIEWER_LOOPBACK') ? '127.0.0.1' : undefined;
+  const strict = getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS');
+  const allowlist = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .sort();
+  // Let discovery match the running policy without publishing the allowlist.
+  const policy =
+    host || strict ? hash('sha256', JSON.stringify([host, strict, allowlist])) : undefined;
+  return { host, strict, allowlist, policy };
+}
+
 export async function checkServerRunning(port = getDefaultPort()): Promise<boolean> {
   logger.debug(`Checking for existing server on port ${port}...`);
+  const { host, policy } = getViewerSettings();
   try {
-    const response = await fetchWithProxy(`http://localhost:${port}/health`, {
+    const response = await fetchWithProxy(`http://${host ?? 'localhost'}:${port}/health`, {
       headers: {
         'x-promptfoo-silent': 'true',
       },
     });
     const data = await response.json();
-    return data.status === 'OK' && data.version === VERSION;
+    if (data.status !== 'OK' || data.version !== VERSION) {
+      return false;
+    }
+    if (!policy || response.headers.get('x-promptfoo-viewer-policy') === policy) {
+      return true;
+    }
   } catch (err) {
     logger.debug(`No existing server found - this is expected on first startup. ${String(err)}`);
     return false;
   }
+  throw new Error(
+    `Restart the viewer on port ${port} with the requested binding and trusted origins, or choose another port.`,
+  );
 }
 
 export async function openBrowser(
   browserBehavior: BrowserBehavior,
   port = getDefaultPort(),
 ): Promise<void> {
-  const baseUrl = `http://localhost:${port}`;
+  const baseUrl = `http://${getViewerSettings().host ?? 'localhost'}:${port}`;
   let url = baseUrl;
   if (browserBehavior === BrowserBehavior.OPEN_TO_REPORT) {
     url = `${baseUrl}/report`;
