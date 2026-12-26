@@ -182,6 +182,21 @@ async function expectRedacted(
   }
 }
 
+it.each([undefined, 0.5])('scores standalone select-best with threshold %s', async (threshold) => {
+  const { test, start } = comparison();
+  test.threshold = threshold;
+  const record = await start();
+  expect((await rows(record)).sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+    { success: true, score: 1, gradingResult: { pass: true, score: 1 } },
+    { success: false, score: 0, gradingResult: { pass: false, score: 0 } },
+  ]);
+  expect((await Eval.findById(record.id))?.prompts.map((p) => p.metrics)).toMatchObject([
+    { score: 1, testPassCount: 1 },
+    { score: 0, testFailCount: 1 },
+  ]);
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 0 });
+});
+
 it.each([0, 10000])(
   'uses first-column criteria and credentials even if the next hook replaces them (%d ms)',
   async (timeoutMs) => {
