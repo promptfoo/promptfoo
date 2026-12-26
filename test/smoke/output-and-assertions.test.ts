@@ -24,6 +24,14 @@ import { CLI_PATH, runCli } from './runCli';
 const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-assertions');
 
+function evalJson(config: string, output = config, args: string[] = []) {
+  const configPath = path.join(FIXTURES_DIR, 'configs', `${config}.yaml`);
+  const outputPath = path.join(OUTPUT_DIR, `${output}-output.json`);
+  const { exitCode } = runCli(['eval', '-c', configPath, ...args, '-o', outputPath, '--no-cache']);
+  expect(exitCode).toBe(0);
+  return JSON.parse(fs.readFileSync(outputPath, 'utf-8'));
+}
+
 describe('Output and Assertion Variants Smoke Tests', () => {
   beforeAll(() => {
     // Verify the built binary exists
@@ -44,15 +52,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.8 contains-all Assertion', () => {
     it('5.1.8 - contains-all requires all values present', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/contains-all-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'contains-all-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('contains-all-assertion', 'contains-all');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -60,15 +60,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.9 contains-any Assertion', () => {
     it('5.1.9 - contains-any requires at least one value present', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/contains-any-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'contains-any-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('contains-any-assertion', 'contains-any');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -76,15 +68,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.9b Quoted Comma Parsing in Contains Assertions', () => {
     it('5.1.9b - quoted commas are preserved in contains-any, contains-all, icontains-any, icontains-all', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/contains-quoted-commas.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'contains-quoted-commas-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('contains-quoted-commas');
       const results = parsed.results.results;
 
       // All 4 tests should pass (quoted comma values match the echo output)
@@ -97,15 +81,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.10 levenshtein Assertion', () => {
     it('5.1.10 - levenshtein checks edit distance', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/levenshtein-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'levenshtein-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('levenshtein-assertion', 'levenshtein');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -113,15 +89,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.11 cost Assertion', () => {
     it('5.1.11 - cost assertion checks cost threshold', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/cost-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'cost-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('cost-assertion', 'cost');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -129,15 +97,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.12 latency Assertion', () => {
     it('5.1.12 - latency assertion checks response time', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/latency-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'latency-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('latency-assertion', 'latency');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -145,15 +105,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.1.7b contains-json with JSON Schema', () => {
     it('5.1.7b - contains-json validates against JSON Schema', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/json-schema-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'json-schema-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('json-schema-assertion', 'json-schema');
 
       expect(parsed.results.results[0].success).toBe(true);
       // Should have 2 assertions (is-json and contains-json with schema)
@@ -163,15 +115,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('5.2.1b Inline JavaScript Assertion', () => {
     it('5.2.1b - inline JavaScript expression evaluates correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/inline-js-assertion.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'inline-js-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('inline-js-assertion', 'inline-js');
 
       expect(parsed.results.results[0].success).toBe(true);
     });
@@ -179,15 +123,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('7.1.2 Provider Label', () => {
     it('7.1.2 - provider label appears in output', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/provider-label.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'provider-label-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('provider-label');
 
       // Check that the custom label appears in the output
       expect(parsed.results.prompts[0].provider).toContain('My Custom Echo Provider');
@@ -196,15 +132,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('2.1.2 YAML Anchors', () => {
     it('2.1.2 - YAML anchors and aliases work correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/yaml-anchors.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'yaml-anchors-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('yaml-anchors');
 
       // Should have 2 test results (Alice and Bob)
       expect(parsed.results.results.length).toBe(2);
@@ -216,15 +144,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('4.3.5 JSON Chat Format Prompt', () => {
     it('4.3.5 - JSON chat format prompt loads correctly', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/json-prompt.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'json-prompt-output.json');
-
-      const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('json-prompt');
 
       expect(parsed.results.results[0].success).toBe(true);
       // Verify the chat format was parsed (output should contain ChatTest)
@@ -234,24 +154,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('1.4.6b Repeat Flag Count', () => {
     it('1.4.6b - --repeat flag produces correct number of results', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/simple-repeat.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'repeat-count-output.json');
-
-      const { exitCode } = runCli([
-        'eval',
-        '-c',
-        configPath,
-        '--repeat',
-        '3',
-        '-o',
-        outputPath,
-        '--no-cache',
-      ]);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('simple-repeat', 'repeat-count', ['--repeat', '3']);
 
       // With 1 test and repeat=3, should have 3 results
       expect(parsed.results.results.length).toBe(3);
@@ -289,24 +192,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('1.11.1b Description in Output', () => {
     it('1.11.1b - description appears in JSON output', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'description-output.json');
-
-      const { exitCode } = runCli([
-        'eval',
-        '-c',
-        configPath,
-        '--description',
-        'Test run description',
-        '-o',
-        outputPath,
-        '--no-cache',
-      ]);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('basic', 'description', ['--description', 'Test run description']);
 
       // Description should appear in config
       expect(parsed.config.description).toContain('Test run description');
@@ -315,24 +201,7 @@ describe('Output and Assertion Variants Smoke Tests', () => {
 
   describe('1.4.5b Max Concurrency', () => {
     it('1.4.5b - --max-concurrency 1 runs tests sequentially', () => {
-      const configPath = path.join(FIXTURES_DIR, 'configs/multi-test.yaml');
-      const outputPath = path.join(OUTPUT_DIR, 'max-concurrency-output.json');
-
-      const { exitCode } = runCli([
-        'eval',
-        '-c',
-        configPath,
-        '--max-concurrency',
-        '1',
-        '-o',
-        outputPath,
-        '--no-cache',
-      ]);
-
-      expect(exitCode).toBe(0);
-
-      const content = fs.readFileSync(outputPath, 'utf-8');
-      const parsed = JSON.parse(content);
+      const parsed = evalJson('multi-test', 'max-concurrency', ['--max-concurrency', '1']);
 
       // All 5 tests should complete
       expect(parsed.results.results.length).toBe(5);
