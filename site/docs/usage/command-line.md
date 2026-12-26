@@ -294,8 +294,13 @@ List various resources like evals, prompts, and datasets.
 
 | Option       | Description                                                     |
 | ------------ | --------------------------------------------------------------- |
-| `-n`         | Show the first n records, sorted by descending date of creation |
+| `-n`         | Use the n most recent evals before grouping prompts or datasets |
 | `--ids-only` | Show only IDs without descriptions                              |
+| `--json`     | Output full IDs and metadata as JSON (not with `--ids-only`)    |
+
+For scripting, use `promptfoo list evals --json`, `promptfoo list prompts --json`, or `promptfoo list datasets --json`. JSON output includes full IDs instead of shortened table values.
+
+The eval table and JSON output show the selected evals oldest first. `promptfoo list prompts -n 1 --json` lists all prompts in the latest eval. Its `evalCount` counts each use of a prompt across providers, so one eval with two providers can count twice.
 
 ## `promptfoo logs`
 

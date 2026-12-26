@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process';
+import { symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { minVersion } from 'semver';
 import { expect, it } from 'vitest';
 import { engines } from '../package.json';
-import { spoofedNodeVersionEnv } from './util/utils';
+import { configureCliOutput } from '../src/commands/cliOutput';
+import { createTempDir, mockProcessEnv, removeTempDir, spoofedNodeVersionEnv } from './util/utils';
 
 const src = path.resolve(__dirname, '../src');
 const mainUrl = pathToFileURL(path.join(src, 'main.ts')).href;
@@ -37,7 +39,7 @@ function launch(entry: string, version: string, args: string[] = [], runtime?: '
   const hook = `data:text/javascript,${encodeURIComponent(preload)}`;
   const result = spawnSync(
     process.execPath,
-    ['--import', 'tsx', '--import', hook, path.join(src, entry), ...args],
+    ['--import', 'tsx', '--import', hook, path.resolve(src, entry), ...args],
     {
       encoding: 'utf8',
       env: { ...process.env, ...spoofedNodeVersionEnv(version), LOG_LEVEL: 'debug' },
@@ -51,6 +53,23 @@ function launch(entry: string, version: string, args: string[] = [], runtime?: '
 }
 
 const shipped = 'entrypoint.ts';
+it('reserves stdout for list JSON through a linked installation', () => {
+  const dir = createTempDir();
+  try {
+    const link = path.join(dir, 'linked package');
+    symlinkSync(src, link, 'junction');
+    const { status, stdout, stderr } = launch(path.join(link, shipped), process.version, [
+      'list',
+      'evals',
+      '--json',
+    ]);
+    expect(status, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual([path.join(src, 'main.js'), 'debug', 'true']);
+  } finally {
+    removeTempDir(dir);
+  }
+});
+
 it.each(unsupported)('rejects Node.js %s before loading the CLI', (version) => {
   const { status, stdout, stderr } = launch(shipped, version);
   expect(status, stderr).toBe(1);
@@ -91,6 +110,27 @@ const launchers = [
   ['localEntrypoint.ts', 'main.ts'],
 ];
 
+it.each([
+  ['code-scans run . --json', 'error', 'true'],
+  ['--env-file settings.env list evals -n 1 --json', 'debug', 'true'],
+  ['list datasets --verbose --json', 'debug', 'true'],
+  ['list prompts --env-path --json', 'debug', undefined],
+  ['list prompts -vn --json', 'debug', undefined],
+  ['list prompts -vvn 1 --json', 'debug', 'true'],
+  ['list evals -- --json', 'debug', undefined],
+  ['list unknown --json', 'debug', undefined],
+  ['eval --json', 'debug', undefined],
+] as const)('configures early logging for %s', (args, level, redirect) => {
+  const restore = mockProcessEnv({ LOG_LEVEL: 'debug', PROMPTFOO_LOG_TO_STDERR: undefined });
+  try {
+    configureCliOutput(args.split(' '));
+    expect(process.env.LOG_LEVEL).toBe(level);
+    expect(process.env.PROMPTFOO_LOG_TO_STDERR).toBe(redirect);
+  } finally {
+    restore();
+  }
+});
+
 it.each(launchers)(
   '%s reserves stdout before loading the CLI for a structured scan',
   (entry, cli) => {
@@ -117,3 +157,18 @@ it.each(launchers)(
     expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', null]);
   },
 );
+
+for (const [entry, cli] of launchers) {
+  it.each(['evals', 'prompts', 'datasets'])(
+    `${entry} reserves stdout for list %s --json without changing the log level`,
+    (kind) => {
+      const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [
+        'list',
+        kind,
+        '--json',
+      ]);
+      expect(status, stderr).toBe(0);
+      expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', 'true']);
+    },
+  );
+}
