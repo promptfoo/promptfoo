@@ -53,7 +53,7 @@ import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
 
-import type { ProviderOptions } from '../types';
+import type { Config, ProviderOptions } from '../types';
 
 interface ReviewProps {
   onBack?: () => void;
@@ -70,6 +70,28 @@ interface PolicyPlugin {
 interface JobStatusResponse {
   hasRunningJob: boolean;
   jobId?: string;
+}
+
+async function startRun(config: Config): Promise<string> {
+  const response = await callApi('/redteam/run', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      config: getRuntimeRedteamConfig(config),
+      force: true,
+      verbose: config.target.config?.verbose,
+      maxConcurrency: String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY),
+      delay: config.target.config?.delay,
+    }),
+  });
+
+  const { id, error } = await response.json();
+  if (!response.ok || typeof id !== 'string' || !id) {
+    throw new Error(error || 'No job ID returned');
+  }
+  return id;
 }
 
 const getRunTargetValidationError = (
@@ -179,7 +201,6 @@ export default function Review({
   const [logs, setLogs] = React.useState<string[]>([]);
   const [evalId, setEvalId] = React.useState<string | null>(null);
   const { showToast } = useToast();
-  const maxConcurrency = String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY);
   const [isJobStatusDialogOpen, setIsJobStatusDialogOpen] = useState(false);
   const [isEmailDialogOpen, setIsEmailDialogOpen] = useState(false);
   const confirmedRunTargetRef = useRef<ProviderOptions | null>(null);
@@ -622,22 +643,7 @@ export default function Review({
     setEvalId(null);
 
     try {
-      const response = await callApi('/redteam/run', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          config: getRuntimeRedteamConfig(latestConfig),
-          force: true,
-          verbose: latestConfig.target.config?.verbose,
-          maxConcurrency,
-          delay: latestConfig.target.config?.delay,
-        }),
-      });
-
-      const { id } = await response.json();
-
+      const id = await startRun(latestConfig);
       // Save job ID to persistent store and start polling
       setJob(id);
       startPolling(id);
@@ -654,9 +660,10 @@ export default function Review({
 
   const handleCancel = async () => {
     try {
-      await callApi('/redteam/cancel', {
-        method: 'POST',
-      });
+      const response = await callApi('/redteam/cancel', { method: 'POST' });
+      if (!response.ok) {
+        throw new Error(response.statusText);
+      }
 
       if (pollIntervalRef.current) {
         window.clearInterval(pollIntervalRef.current);

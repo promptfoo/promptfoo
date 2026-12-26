@@ -166,14 +166,15 @@ it('counts duplicate selections and resets disabled cards while preserving hidde
 
 it('shows the first matching settings while validating every imported strategy', async () => {
   const custom = { id: 'custom', config: { strategyText: 'Probe privacy' } };
-  const { user } = setup({ strategies: [custom, 'custom'] });
+  const other = { id: 'custom', config: { strategyText: 'Probe accuracy' } };
+  const { user } = setup({ strategies: [custom, other, 'custom'] });
   await user.click(advanced());
   expect(button('Next')).toBeDisabled();
   expect(button(/Generate an example test case using the Custom/)).toBeEnabled();
   await user.click(button('Configure Custom'));
   expect(screen.getByRole('textbox')).toHaveValue('Probe privacy');
   await user.click(button('Save'));
-  expect(state().config.strategies).toEqual([custom, custom]);
+  expect(state().config.strategies).toEqual([custom, other, custom]);
   expect(button('Next')).toBeEnabled();
 });
 

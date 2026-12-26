@@ -46,39 +46,17 @@ export const applicationDefinitionToPurpose = (
   return sections.join('\n\n');
 };
 
-/**
- * Default empty ApplicationDefinition for fallback cases
- */
-const DEFAULT_APPLICATION_DEFINITION: ApplicationDefinition = {
-  purpose: '',
-  features: '',
-  hasAccessTo: '',
-  doesNotHaveAccessTo: '',
-  userTypes: '',
-  securityRequirements: '',
-  exampleIdentifiers: '',
-  industry: '',
-  sensitiveDataTypes: '',
-  criticalActions: '',
-  forbiddenTopics: '',
-  competitors: '',
-  redteamUser: '',
-  accessToData: '',
-  forbiddenData: '',
-  accessToActions: '',
-  forbiddenActions: '',
-  connectedSystems: '',
-  attackConstraints: '',
-};
-
 // Prefer the fenced format exported by the editor, then try plain headings.
 const SECTION_PATTERNS = [
-  /([A-Za-z][A-Za-z0-9\s/']+?):\s*\n```\n([\s\S]*?)\n```/g,
-  /([A-Za-z][A-Za-z0-9\s/']+?):\s*\n([^\n][\s\S]*?)(?=\n[A-Za-z][A-Za-z0-9\s/']+?:\s*\n|$)/g,
+  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n```\n([\s\S]*?)\n```/g,
+  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n([^\n][\s\S]*?)(?=\n[A-Za-z][A-Za-z0-9 /']+?:\s*\n|$)/g,
 ];
 
 export function purposeToApplicationDefinition(purpose?: string): ApplicationDefinition {
-  const result = { ...DEFAULT_APPLICATION_DEFINITION };
+  const result: ApplicationDefinition = {};
+  for (const field of Object.values(SECTION_MAPPINGS)) {
+    result[field] = '';
+  }
   const text = typeof purpose === 'string' ? purpose.replace(/\r\n/g, '\n').trim() : '';
   if (!text) {
     return result;
@@ -88,7 +66,7 @@ export function purposeToApplicationDefinition(purpose?: string): ApplicationDef
     let recognized = false;
     for (const [, title, content] of text.matchAll(pattern)) {
       const field = SECTION_MAPPINGS[title.trim()];
-      if (field) {
+      if (typeof field === 'string') {
         result[field] = content.trim();
         recognized = true;
       }

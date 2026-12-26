@@ -20,8 +20,9 @@ function edit(plugins?: Config['plugins']) {
   if (plugins) {
     useRedTeamConfig.getState().updateConfig('plugins', plugins);
   }
-  render(<CustomIntentPluginSection />);
+  const { unmount } = render(<CustomIntentPluginSection />);
   return {
+    unmount,
     user: userEvent.setup({ advanceTimers: timers.advanceBy }),
     settle() {
       act(() => {
@@ -192,4 +193,18 @@ it('drops a pending first intent when the config resets to the same empty list',
   settle();
   expect(stored()).toEqual([]);
   expect(screen.getByText(/edits were not saved. Reopen Custom Intents/)).toBeVisible();
+});
+
+it('flushes the last edit when leaving the tab before the debounce expires', async () => {
+  const { user, unmount } = edit([{ ...plugin(['First']), numTests: 7 }]);
+  await user.type(fields()[0], ' edit');
+  unmount();
+  expect(stored()).toEqual([{ ...plugin(['First edit']), numTests: 7 }]);
+});
+
+it('rejects malformed nested intents before previewing JSON', async () => {
+  const { user } = edit();
+  await user.upload(screen.getByLabelText('Upload File'), new File(['[["step",{}]]'], 'bad.json'));
+  expect(await screen.findByText(/Invalid JSON file/)).toBeVisible();
+  expect(stored()).toEqual([]);
 });

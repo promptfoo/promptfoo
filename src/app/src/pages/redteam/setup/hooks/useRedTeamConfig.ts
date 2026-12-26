@@ -1374,7 +1374,6 @@ interface RedTeamConfigState {
   config: Config;
   providerType: string | undefined; // UI state, not persisted in config
   updateConfig: <K extends keyof Config>(section: K, value: Config[K]) => void;
-  updatePlugins: (plugins: Config['plugins']) => void;
   setFullConfig: (config: Config) => void;
   resetConfig: () => void;
   updateApplicationDefinition: (section: keyof ApplicationDefinition, value: string) => void;
@@ -1481,38 +1480,6 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
               [section]: value,
             },
           };
-        });
-        finishNonObjectTargetRecovery?.();
-      },
-      updatePlugins: (plugins) => {
-        const finishNonObjectTargetRecovery = prepareNonObjectTargetRecovery(get().config.target);
-        set((state) => {
-          // Retained entries are complete. Merging them by ID would mix overrides
-          // between separate instances of the same plugin.
-          const retained = new Set(state.config.plugins);
-          const merged = plugins.map((plugin) => {
-            if (typeof plugin === 'string' || !plugin.config || retained.has(plugin)) {
-              return plugin;
-            }
-
-            const previous = state.config.plugins.find(
-              (p) => typeof p === 'object' && p.id === plugin.id,
-            );
-            if (!previous || typeof previous === 'string') {
-              return plugin;
-            }
-            return {
-              ...previous,
-              ...plugin,
-              config: { ...previous.config, ...plugin.config },
-            };
-          });
-
-          // A partial update can merge back to the current value.
-          if (JSON.stringify(merged) === JSON.stringify(state.config.plugins)) {
-            return state;
-          }
-          return { config: { ...state.config, plugins: merged } };
         });
         finishNonObjectTargetRecovery?.();
       },

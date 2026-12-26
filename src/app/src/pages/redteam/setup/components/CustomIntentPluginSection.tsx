@@ -17,6 +17,7 @@ import { cn } from '@app/lib/utils';
 import { CloudUpload, Eye, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useDebouncedCallback } from 'use-debounce';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { readPluginCsv } from '../utils/plugins';
 import type { RedteamPlugin, RedteamPluginObject } from '@promptfoo/redteam/types';
 
 const EXAMPLE_INTENTS = [
@@ -89,19 +90,18 @@ export default function CustomIntentSection() {
       const updated = nonEmpty.length
         ? { ...original, id: 'intent', config: { ...original?.config, intent: nonEmpty } }
         : undefined;
+      if (JSON.stringify(updated) === JSON.stringify(plugin)) {
+        return;
+      }
       const nextPlugins = [...plugins];
-      if (plugin) {
-        nextPlugins.splice(index, 1);
-      }
-      if (updated) {
-        // Keep the edited block before later imported intents.
-        const position = nextPlugins.some(isIntentPlugin) ? index : nextPlugins.length;
-        nextPlugins.splice(position, 0, updated);
-      }
-      if (JSON.stringify(nextPlugins) !== JSON.stringify(plugins)) {
-        editedPlugin.current = updated;
-        latest.updateConfig('plugins', nextPlugins);
-      }
+      // Replace in place, or insert a new draft before the next imported block.
+      nextPlugins.splice(
+        index < 0 ? plugins.length : index,
+        plugin ? 1 : 0,
+        ...(updated ? [updated] : []),
+      );
+      editedPlugin.current = updated;
+      latest.updateConfig('plugins', nextPlugins);
     },
     DEBOUNCE_MS,
     { flushOnExit: true },
@@ -159,8 +159,15 @@ export default function CustomIntentSection() {
     if (filename.endsWith('.json')) {
       try {
         const parsed = JSON.parse(text);
-        if (!Array.isArray(parsed)) {
-          throw new Error('JSON file must contain an array of intents');
+        const isText = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+        if (
+          !Array.isArray(parsed) ||
+          !parsed.every(
+            (item) =>
+              isText(item) || (Array.isArray(item) && item.length > 0 && item.every(isText)),
+          )
+        ) {
+          throw new Error('Expected an array of nonblank strings or sequences of strings');
         }
         return parsed;
       } catch (error) {
@@ -170,22 +177,7 @@ export default function CustomIntentSection() {
       }
     } else if (filename.endsWith('.csv')) {
       try {
-        const { parse } = await import('csv-parse/browser/esm/sync');
-        const records = parse(text, {
-          skip_empty_lines: true,
-          columns: true,
-        }) as Array<Record<string, unknown>>;
-
-        // Get the first column header name for more reliable parsing
-        const headers = Object.keys(records[0] || {});
-        if (headers.length === 0) {
-          throw new Error('CSV file must have at least one column');
-        }
-        const firstColumn = headers[0];
-
-        return records
-          .map((record) => record[firstColumn] as string)
-          .filter((intent: string) => intent?.trim() !== '');
+        return await readPluginCsv(text);
       } catch (error) {
         throw new Error(
           `Invalid CSV file: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -333,6 +325,7 @@ export default function CustomIntentSection() {
                 <div className="flex-1">
                   <Textarea
                     value={isArrayIntent ? intent.join(' → ') : intent}
+                    onBlur={() => saveIntents.flush()}
                     onChange={
                       isArrayIntent ? undefined : (e) => editIntent(actualIndex, e.target.value)
                     }

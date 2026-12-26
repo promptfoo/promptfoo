@@ -106,7 +106,7 @@ const DESCRIPTIONS_BY_TAB: Record<string, React.ReactNode> = {
 };
 
 export default function Plugins({ onNext, onBack }: PluginsProps) {
-  const { config, updatePlugins, updateConfig } = useRedTeamConfig();
+  const { config, updateConfig } = useRedTeamConfig();
   const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
   const { recordEvent } = useTelemetry();
   const {
@@ -163,9 +163,9 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       const custom = ['policy', 'intent'].flatMap((id) =>
         included.has(id) ? [] : config.plugins.filter((p) => typeof p === 'object' && p.id === id),
       );
-      updatePlugins([...regular, ...custom]);
+      updateConfig('plugins', [...regular, ...custom]);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, updateConfig],
   );
 
   const handlePluginToggle = useCallback(
@@ -198,11 +198,9 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      const index = editIndex.get(plugin as Plugin);
-      if (index === undefined) {
-        return;
-      }
       const plugins = [...config.plugins];
+      // Preview can open settings before the plugin is selected.
+      const index = editIndex.get(plugin as Plugin) ?? plugins.length;
       const entry = plugins[index];
       plugins[index] = {
         ...(typeof entry === 'object' ? entry : { id: plugin }),

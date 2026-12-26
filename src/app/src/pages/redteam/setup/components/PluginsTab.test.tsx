@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 
 it('disables Next immediately when the last intent is cleared', async () => {
-  const user = renderPlugins([intent]);
+  const user = renderPlugins([{ id: 'intent', config: { intent: ['Find contacts'] } }]);
   await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
   await user.clear(screen.getByDisplayValue('Find contacts'));
   expect(next()).toBeDisabled();
@@ -181,7 +181,7 @@ it('reports missing required fields on any instance in selection order', async (
   const blank = { id: extraction.id, config: { systemPrompt: ' \t ' } };
   const injection = {
     id: 'indirect-prompt-injection',
-    config: { graderGuidance: 'Keep this override' },
+    config: { graderGuidance: 'Not a variable' },
   };
   const user = renderPlugins([extraction, injection, blank, extraction.id]);
   expect(next()).toBeDisabled();
@@ -217,6 +217,29 @@ describe('editing plugin selections', () => {
     expect(selected()).toEqual([counted, configured, second, 'sql-injection', policy, intent]);
     await user.click(screen.getByText('Minimal Test'));
     expect(selected()).toEqual([configured, second, counted, policy, intent]);
+  });
+
+  it('clears guidance on the displayed instance without changing sibling overrides', async () => {
+    const id = 'prompt-extraction';
+    const first = { id, numTests: 2, config: { systemPrompt: 'first' } };
+    const config = { systemPrompt: 'last', targetUrls: [] };
+    const second = { id, severity: 'high', config: { ...config, graderGuidance: 'remove' } };
+    const user = renderPlugins([first, second]);
+    await user.click(within(row(id)!).getByRole('button', { name: /^Configure/ }));
+    await user.clear(screen.getByDisplayValue('remove'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(selected()).toEqual([first, { ...second, config }]);
+    expect(next()).toBeEnabled();
+    mockCallApiRoutes([
+      { method: 'POST', path: '/redteam/generate-test', response: { prompt: 'Preview' } },
+      {
+        method: 'POST',
+        path: '/providers/test',
+        response: { providerResponse: { output: 'Reply' } },
+      },
+    ]);
+    await user.click(within(row(id)!).getByRole('button', { name: /Generate a test case/ }));
+    expect(await screen.findByText('Reply')).toBeVisible();
   });
 
   it('replaces the regular selection with a preset, retaining overrides and custom plugins', async () => {
@@ -548,7 +571,12 @@ describe('custom policies', () => {
   });
 
   it('rejects duplicate text after a rename but lets a policy keep its own text', async () => {
-    const user = await openPolicies([named({ ...namedPolicy, id: '' }), policy]);
+    const overrides = { numTests: 8, severity: 'low' };
+    const other = { ...policy, numTests: 4, config: { ...policy.config, language: 'fr' } };
+    const user = await openPolicies([
+      { ...overrides, ...named({ ...namedPolicy, id: '' }) },
+      other,
+    ]);
     await user.click(await screen.findByRole('button', { name: 'Edit policy 1' }));
     const text = screen.getByLabelText('Policy Text');
     const save = screen.getByRole('button', { name: 'Save' });
@@ -564,17 +592,14 @@ describe('custom policies', () => {
     await user.click(save);
     await screen.findByRole('row', { name: /Refunds updated/ });
     expect(selected()).toEqual([
-      named({ ...namedPolicy, id: '06b67e080cf0', name: 'Refunds updated' }),
-      policy,
+      { ...overrides, ...named({ ...namedPolicy, id: '06b67e080cf0', name: 'Refunds updated' }) },
+      other,
     ]);
   });
 
-  it('keeps the replacement policy editable when the old inline policy finishes hashing', async () => {
-    const digest = deferred<ArrayBuffer>();
-    vi.spyOn(crypto.subtle, 'digest').mockReturnValueOnce(digest.promise);
+  it('keeps an imported replacement policy editable', async () => {
     const user = await openPolicies([policy]);
     act(() => state().updateConfig('plugins', [named({ ...namedPolicy, text: '  ' })]));
-    await act(async () => digest.resolve(new ArrayBuffer(32)));
     expect(screen.queryByText(policy.config.policy)).not.toBeInTheDocument();
     expect(next()).toBeDisabled();
     const row = within(await screen.findByRole('row', { name: /Refunds/ }));
@@ -620,6 +645,18 @@ describe('custom policies', () => {
 
   const csv = (text: string) => new File([text], 'policies.csv', { type: 'text/csv' });
 
+  it('does not overwrite a new configuration when a CSV finishes reading late', async () => {
+    const user = await openPolicies([policy]);
+    const file = csv('rule\nImported');
+    const pending = deferred<string>();
+    vi.spyOn(file, 'text').mockReturnValue(pending.promise);
+    await user.upload(screen.getByLabelText('Upload CSV'), file);
+    act(() => state().updateConfig('plugins', [second]));
+    pending.resolve('rule\nImported');
+    await waitFor(() => expect(screen.getByLabelText('Upload CSV')).toBeEnabled());
+    expect(selected()).toEqual([second]);
+  });
+
   it('imports policies from the first column and previews the chosen row with saved wizard settings', async () => {
     const user = await openPolicies(['bola', policy]);
     act(() =>
@@ -630,9 +667,7 @@ describe('custom policies', () => {
         applicationDefinition: { purpose: 'Resolve billing questions' },
       }),
     );
-    const file = csv(
-      'rule,category\n"Keep names, addresses private",data\n ,skip\nVerify refunds,money',
-    );
+    const file = csv('rule,1\n"Keep names, addresses private",data\n ,skip\nVerify refunds,money');
     const pending = deferred<void>();
     const read = file.text.bind(file);
     vi.spyOn(file, 'text').mockImplementation(() => pending.promise.then(read));

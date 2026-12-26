@@ -48,7 +48,6 @@ import {
 } from 'lucide-react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useSearchParams } from 'react-router';
-import { requiresPluginConfig } from '../constants';
 import PluginConfigDialog from './PluginConfigDialog';
 import PresetCard from './PresetCard';
 import {
@@ -312,7 +311,7 @@ export default function PluginsTab({
 
   const handleGenerateTestCase = useCallback(
     async (plugin: Plugin) => {
-      if (requiresPluginConfig(plugin)) {
+      if (needsPluginConfiguration(plugin, pluginConfig)) {
         setSelectedConfigPlugin(plugin);
       } else {
         await generateTestCase(
