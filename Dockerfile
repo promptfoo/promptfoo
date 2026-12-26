@@ -56,8 +56,9 @@ COPY vendor/rimraf-compat ./vendor/rimraf-compat
 # npm omits packages declared as both dev and optional dependencies with --omit=dev.
 # Remove this stage's dev declarations to retain those SDKs. Keep the lockfile
 # unchanged and copy the original manifest from the builder into the final image.
+# Make Sharp a required peer in this stage so npm ci installs the locked version.
 RUN --mount=type=cache,target=/root/.npm \
-    npm pkg delete devDependencies && \
+    npm pkg delete devDependencies peerDependenciesMeta.sharp && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 

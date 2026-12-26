@@ -196,7 +196,7 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+        return args.join(' ') !== 'delete devDependencies peerDependenciesMeta.sharp';
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';
@@ -611,6 +611,7 @@ describe('package manifests', () => {
       'npm ci',
       'npm ci --ignore-scripts --no-ignore-scripts',
       'npm ci --ignore-scripts=false',
+      'npm pkg set optionalDependencies.sharp=latest',
       'npm rebuild esbuild',
       'npm rebuild ./node_modules/*',
       'npm --silent install',
@@ -659,7 +660,7 @@ describe('package manifests', () => {
 
   it('lets consumers omit separately installed features', () => {
     const sitePackageJson = readPackageJson<PackageManifest>('site/package.json');
-    for (const dependency of ['@azure/msal-node', mcpSdk, 'hono', 'read-excel-file', 'sharp']) {
+    for (const dependency of ['@azure/msal-node', mcpSdk, 'hono', 'read-excel-file']) {
       expect(packageJson.optionalDependencies, dependency).toHaveProperty(dependency);
       expect(packageJson.dependencies, dependency).not.toHaveProperty(dependency);
     }
@@ -673,7 +674,10 @@ describe('package manifests', () => {
       (packageJson as PackageManifest).acceptDependencies,
     ].forEach((extra) => expect(extra ?? {}).not.toHaveProperty(msal));
 
-    expect(packageJson.devDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.dependencies).not.toHaveProperty('sharp');
+    expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.peerDependencies.sharp).toBe('*');
+    expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');
