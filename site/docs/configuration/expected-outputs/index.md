@@ -126,8 +126,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [icontains](/docs/configuration/expected-outputs/deterministic/#contains)                                          | output contains a string or number as text, case insensitive                    |
 | [regex](/docs/configuration/expected-outputs/deterministic/#regex)                                                 | output matches regex                                                            |
 | [starts-with](/docs/configuration/expected-outputs/deterministic/#starts-with)                                     | output starts with a string or number as text                                   |
-| [contains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                   | output contains any of the listed substrings                                    |
-| [contains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                   | output contains all list of substrings                                          |
+| [contains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                   | output contains any of the valid nonempty list values                           |
+| [contains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                   | output contains all of the valid nonempty list values                           |
 | [icontains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                  | output contains any of the listed substrings, case insensitive                  |
 | [icontains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                  | output contains all list of substrings, case insensitive                        |
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
