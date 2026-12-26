@@ -81,6 +81,10 @@ Each config schema also exports a matching `*InputJsonSchema` for JSON Schema co
 
 On OpenAI's API, `openai:<model>` defaults to Responses for text generation, including GPT-4o, GPT-4.1, o-series, GPT-5, and GPT-6 models. To choose the API explicitly, use `openai:responses:<model>` or `openai:chat:<model>`. See [migrating older configurations](#migrating-older-configurations) for Chat-specific settings and output formats.
 
+`openai:chat:chat-latest` and `openai:responses:chat-latest` use [OpenAI's current ChatGPT Instant alias](https://developers.openai.com/api/docs/models/chat-latest). Its underlying snapshot can change; use a dated model for stable eval baselines.
+
+[Published Standard pricing](https://developers.openai.com/api/docs/pricing) is $5 input, $0.50 cached input, and $30 output per million tokens, including image-input tokens. Other service tiers remain unpriced unless you configure explicit costs.
+
 | Task                                   | Provider ID                                | Guide                                                                    |
 | -------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
 | Text prompts, vision, and tool calling | `openai:<model>`                           | [Responses API](#responses-api)                                          |
@@ -344,6 +348,8 @@ GPT-6.2 Astra and Sol support US data residency on Ultrafast. GPT-6.1 Sol Ultraf
 
 <Link id="using-with-azure" />
 
+For Promptfoo Enterprise On-Prem, see [tracking OpenAI spend by team](/docs/enterprise/teams/#track-openai-spend-by-team-on-prem) for team credentials, generation and grading overrides, and project alerts.
+
 The default base URL is `https://api.openai.com/v1`. On a third-party gateway, shorthand IDs such as `openai:gpt-4.1-mini` and unknown model names select Chat Completions. GPT-5.6 and newer GPT models default to Responses there. Use `openai:responses:<model>` or `openai:chat:<model>` to match your gateway's endpoint. Set `apiBaseUrl` for the gateway and `apiKeyEnvar` to select its credential.
 
 ```yaml
@@ -356,6 +362,16 @@ providers:
 ```
 
 Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
+
+Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
+
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+
+For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
 
 For a gateway's `/completions` endpoint, use `openai:completion:<model>` with the same `apiBaseUrl`. Set `config.passthrough.logprobs: 0` to return sampled-token log probabilities for the [`perplexity` and `perplexity-score` assertions](/docs/configuration/expected-outputs/deterministic/#perplexity).
 
@@ -385,6 +401,8 @@ The FedRAMP host (`gov.api.openai.com`) and OpenAI regional hosts (`us`, `eu`, `
 Provider `env` overrides take precedence over the corresponding process environment variables. For [Azure OpenAI](/docs/providers/azure/), use the Azure provider and its deployment-specific configuration.
 
 For a runnable starting point, see the [`openai-compatible-gateway`](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway) example. [vLLM](/docs/providers/vllm/), [Llamafile](/docs/providers/llamafile/), and [LiteLLM](/docs/providers/litellm/) document setups for those servers.
+
+For [Tinker Serving](https://tinker-docs.thinkingmachines.ai/tinker/serving/quickstart/), set `apiBaseUrl: https://serving.thinkingmachines.dev/prod/oai/api/v1` and `apiKeyEnvar: TINKER_API_KEY`. Copy the entire [serving ID](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/#serving-beta) after `openai:chat:`, including any colons. For example, Inkling 2 Small uses `openai:chat:thinkingmachines/Inkling-2-Small:peft:262144:serving`.
 
 <details>
 <summary>Base URL precedence and attribution headers</summary>
