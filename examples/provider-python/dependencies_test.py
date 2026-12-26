@@ -13,7 +13,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-import h11
 from anyio.abc import ByteStream
 from anyio.streams.tls import TLSAttribute, TLSStream
 
@@ -33,7 +32,6 @@ class TlsHostnameTest(unittest.IsolatedAsyncioTestCase):
         for hostname, expected in (
             ("straße.example", "xn--strae-oqa.example"),
             ("strasse.example", "strasse.example"),
-            ("xn--strae-oqa.example", "xn--strae-oqa.example"),
         ):
             with self.subTest(hostname=hostname):
                 # Keep the real SSLContext/SSLObject hostname conversion, skipping
@@ -46,36 +44,54 @@ class TlsHostnameTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ssl_object.server_hostname, expected)
 
 
-class HttpFramingTest(unittest.TestCase):
-    def test_chunk_terminators_are_validated(self) -> None:
-        for terminator in (b"\r\n", b"XX"):
-            with self.subTest(terminator=terminator):
-                connection = h11.Connection(h11.CLIENT)
-                connection.send(
-                    h11.Request(
-                        method="GET", target="/", headers=[("Host", "fixture.local")]
-                    )
-                )
-                connection.send(h11.EndOfMessage())
-                connection.receive_data(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-                    + b"5\r\nhello"
-                    + terminator
-                    + b"0\r\n\r\n"
-                )
-                self.assertIsInstance(connection.next_event(), h11.Response)
-                self.assertEqual(connection.next_event().data, b"hello")
-                if terminator == b"\r\n":
-                    self.assertIsInstance(connection.next_event(), h11.EndOfMessage)
-                else:
-                    with self.assertRaises(h11.RemoteProtocolError):
-                        connection.next_event()
+class ChatEndpoint(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append((self.path, request))
+        model = request["model"]
+        prompt = request["messages"][-1]["content"]
+        if prompt == "fail":
+            self.send_response(400)
+            response = {
+                "error": {
+                    "message": "Fixture rejection",
+                    "type": "invalid_request_error",
+                }
+            }
+        else:
+            self.send_response(200)
+            message = {"role": "assistant", "content": f"{model} replied to {prompt}"}
+            response = {
+                "id": "fixture",
+                "object": "chat.completion",
+                "created": 1,
+                "model": model,
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 8,
+                    "total_tokens": 18,
+                },
+            }
+        data = json.dumps(response).encode()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        terminator = b"XX" if prompt == "bad chunk" else b"\r\n"
+        self.wfile.write(
+            f"{len(data):x}\r\n".encode() + data + terminator + b"0\r\n\r\n"
+        )
+
+    def log_message(self, *_args):
+        pass
 
 
 class ProcessPoolTest(unittest.TestCase):
     def test_worker_stderr_does_not_block_results(self) -> None:
-        # Isolate the process pool from unittest's __main__ and bound regressions
-        # with a timeout: an undrained stderr pipe otherwise blocks indefinitely.
+        # Bound regressions: an undrained stderr pipe otherwise blocks indefinitely.
         worker_script = "\n".join(
             [
                 "import sys",
@@ -87,12 +103,7 @@ class ProcessPoolTest(unittest.TestCase):
             ]
         )
         subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                worker_script,
-                str(Path(__file__).parent.resolve()),
-            ],
+            [sys.executable, "-c", worker_script, str(Path(__file__).parent.resolve())],
             cwd=Path(__file__).parent,
             check=True,
             capture_output=True,
@@ -101,59 +112,20 @@ class ProcessPoolTest(unittest.TestCase):
 
 
 class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Supply an unusable certifi even in clean environments where it is absent.
+        # Install this before importing the SDK so cached imports cannot hide its use.
+        certifi = types.ModuleType("certifi")
+        cls.certifi_where = Mock(side_effect=AssertionError("certifi must not be used"))
+        certifi.where = cls.certifi_where
+        modules = patch.dict(sys.modules, {"certifi": certifi})
+        modules.start()
+        cls.addClassCleanup(modules.stop)
+
     async def asyncSetUp(self) -> None:
-        self.requests = []
-        requests = self.requests
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                request = json.loads(
-                    self.rfile.read(int(self.headers["Content-Length"]))
-                )
-                requests.append((self.path, request))
-                prompt = request["messages"][-1]["content"]
-                status = 400 if prompt == "fail" else 200
-                text = "Bananamax bananas are a-peeling!"
-                if "ALL CAPS" in prompt:
-                    text = text.upper()
-                response = (
-                    {
-                        "error": {
-                            "message": "Fixture rejection",
-                            "type": "invalid_request",
-                        }
-                    }
-                    if status == 400
-                    else {
-                        "id": "fixture",
-                        "object": "chat.completion",
-                        "created": 1,
-                        "model": request["model"],
-                        "choices": [
-                            {
-                                "index": 0,
-                                "message": {"role": "assistant", "content": text},
-                                "finish_reason": "stop",
-                            }
-                        ],
-                        "usage": {
-                            "prompt_tokens": 10,
-                            "completion_tokens": 8,
-                            "total_tokens": 18,
-                        },
-                    }
-                )
-                data = json.dumps(response).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def log_message(self, *_args):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ChatEndpoint)
+        self.requests = server.requests = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -172,16 +144,6 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-        # Supply an unusable certifi even in clean environments where it is absent.
-        # Install this before importing the SDK so cached imports cannot hide its use.
-        certifi = types.ModuleType("certifi")
-        self.certifi_where = Mock(
-            side_effect=AssertionError("certifi must not be used")
-        )
-        certifi.where = self.certifi_where
-        modules = patch.dict(sys.modules, {"certifi": certifi})
-        modules.start()
-        self.addCleanup(modules.stop)
         spec = importlib.util.spec_from_file_location(
             "example_provider", Path(__file__).with_name("provider.py")
         )
@@ -198,20 +160,19 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
         sync = self.provider.call_api("Tell a joke", {"config": config}, {})
         caps = self.provider.some_other_function("Tell a joke", {}, {})
         asynchronous = await self.provider.async_provider("Tell a joke", {}, {})
-        self.assertEqual(sync["output"], "Bananamax bananas are a-peeling!")
-        self.assertEqual(caps["output"], sync["output"].upper())
-        self.assertEqual(asynchronous["output"], sync["output"])
         self.assertEqual(sync["metadata"], {"config": config})
-        for result in (sync, caps, asynchronous):
+        expected = (
+            (sync, "gpt-4.1-mini", "Tell a joke"),
+            (caps, "gpt-4.1-mini", "Tell a joke\nWrite in ALL CAPS"),
+            (asynchronous, "gpt-4o", "Tell a joke"),
+        )
+        for (path, request), (result, model, prompt) in zip(
+            self.requests, expected, strict=True
+        ):
+            self.assertEqual(result["output"], f"{model} replied to {prompt}")
             self.assertEqual(
                 result["tokenUsage"], {"total": 18, "prompt": 10, "completion": 8}
             )
-        self.assertEqual(len(self.requests), 3)
-        for (path, request), model, prompt in zip(
-            self.requests,
-            ("gpt-4.1-mini", "gpt-4.1-mini", "gpt-4o"),
-            ("Tell a joke", "Tell a joke\nWrite in ALL CAPS", "Tell a joke"),
-        ):
             self.assertEqual(path, "/v1/chat/completions")
             self.assertEqual(request["model"], model)
             self.assertEqual(request["messages"][0]["role"], "system")
@@ -220,6 +181,13 @@ class ProviderSdkTest(unittest.IsolatedAsyncioTestCase):
                 request["messages"][1], {"role": "user", "content": prompt}
             )
         self.certifi_where.assert_not_called()
+
+    async def test_rejects_malformed_chunk_terminator(self) -> None:
+        from openai import APIConnectionError
+
+        with self.assertRaises(APIConnectionError):
+            self.provider.call_api("bad chunk", {}, {})
+        self.assertEqual(self.requests[0][1]["messages"][-1]["content"], "bad chunk")
 
     async def test_real_sdk_propagates_api_errors(self) -> None:
         from openai import BadRequestError

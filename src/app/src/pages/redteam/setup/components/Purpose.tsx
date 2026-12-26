@@ -16,7 +16,7 @@ import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
 import { formatToolsAsJSDocs } from '@app/utils/discovery';
 import { type TargetPurposeDiscoveryResult } from '@promptfoo/redteam/commands/discover';
-import { AlertTriangle, CheckCircle, ChevronDown, Info, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle, ChevronDown, Info } from 'lucide-react';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
 import PageWrapper from './PageWrapper';
@@ -70,7 +70,6 @@ function DiscoveryResult({
           </p>
         </div>
         <Button size="sm" onClick={handleApply} disabled={applied}>
-          <Sparkles className="mr-2 size-3.5" />
           Apply
         </Button>
       </div>
@@ -310,119 +309,100 @@ export default function Purpose({ onNext, onBack }: PromptsProps) {
             <div className="space-y-8">
               {/* Auto-Discover Target Details */}
               {!discoveryResult && (
-                <div className="relative overflow-hidden rounded-xl border border-primary/20 bg-linear-to-br from-primary/5 via-background to-background p-6 shadow-sm">
-                  {/* Subtle decorative element */}
-                  <div className="absolute -right-8 -top-8 size-32 rounded-full bg-primary/5 blur-2xl" />
-
-                  <div className="relative space-y-4">
-                    <div className="flex items-center gap-3">
-                      <div className="flex size-9 items-center justify-center rounded-lg bg-primary/10">
-                        <Sparkles className="size-5 text-primary" />
-                      </div>
-                      <div>
-                        <h2 className="text-base font-semibold tracking-tight">Auto-Discovery</h2>
-                        <p className="text-xs text-muted-foreground">
-                          1-click detection of your target's capabilities
-                        </p>
-                      </div>
-                    </div>
-
-                    <p className="text-[13px] leading-relaxed text-muted-foreground">
-                      Automatically analyze your target to discover its purpose, tools, and
-                      limitations.{' '}
-                      <a
-                        href="https://promptfoo.dev/docs/red-team/discovery"
-                        target="_blank"
-                        className="text-primary/80 underline underline-offset-2 hover:text-primary"
-                      >
-                        Learn more
-                      </a>
-                    </p>
-
-                    <Button
-                      disabled={
-                        !hasTargetConfigured ||
-                        Boolean(targetConfigError) ||
-                        apiHealthStatus !== 'connected' ||
-                        !!discoveryError ||
-                        !!discoveryResult ||
-                        isDiscovering
-                      }
-                      onClick={handleTargetPurposeDiscovery}
-                      className="w-37.5"
+                <div className="space-y-3 border-b border-border pb-6">
+                  <h2 className="text-base font-semibold">Discover target details</h2>
+                  <p className="text-sm text-muted-foreground">
+                    Promptfoo queries your target to suggest its purpose, tools, and limitations.{' '}
+                    <a
+                      href="https://promptfoo.dev/docs/red-team/discovery"
+                      target="_blank"
+                      className="text-primary/80 underline underline-offset-2 hover:text-primary"
                     >
-                      {isDiscovering ? 'Discovering...' : 'Discover'}
-                    </Button>
+                      Learn more
+                    </a>
+                  </p>
 
-                    {isDiscovering && showSlowDiscoveryMessage && (
-                      <Alert variant="info">
-                        <Info className="size-4" />
-                        <AlertContent>
-                          <AlertDescription>
-                            Discovery is taking a little while. This is normal for complex
-                            applications.
-                          </AlertDescription>
-                        </AlertContent>
-                      </Alert>
-                    )}
-                    {!hasTargetConfigured && (
-                      <Alert variant="warning">
-                        <AlertTriangle className="size-4" />
-                        <AlertContent>
-                          <AlertDescription>
-                            You must configure a target to run auto-discovery.
-                          </AlertDescription>
-                        </AlertContent>
-                      </Alert>
-                    )}
-                    {hasTargetConfigured && ['blocked', 'disabled'].includes(apiHealthStatus) && (
+                  <Button
+                    disabled={
+                      !hasTargetConfigured ||
+                      Boolean(targetConfigError) ||
+                      apiHealthStatus !== 'connected' ||
+                      !!discoveryError ||
+                      !!discoveryResult ||
+                      isDiscovering
+                    }
+                    onClick={handleTargetPurposeDiscovery}
+                  >
+                    {isDiscovering ? 'Discovering...' : 'Discover'}
+                  </Button>
+
+                  {isDiscovering && showSlowDiscoveryMessage && (
+                    <Alert variant="info">
+                      <Info className="size-4" />
+                      <AlertContent>
+                        <AlertDescription>
+                          Discovery is taking a little while. This is normal for complex
+                          applications.
+                        </AlertDescription>
+                      </AlertContent>
+                    </Alert>
+                  )}
+                  {!hasTargetConfigured && (
+                    <Alert variant="warning">
+                      <AlertTriangle className="size-4" />
+                      <AlertContent>
+                        <AlertDescription>
+                          You must configure a target to run auto-discovery.
+                        </AlertDescription>
+                      </AlertContent>
+                    </Alert>
+                  )}
+                  {hasTargetConfigured && ['blocked', 'disabled'].includes(apiHealthStatus) && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="size-4" />
+                      <AlertContent>
+                        <AlertDescription>
+                          Cannot connect to Promptfoo API. Auto-discovery requires a healthy API
+                          connection.
+                        </AlertDescription>
+                      </AlertContent>
+                    </Alert>
+                  )}
+                  {targetConfigError && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="size-4" />
+                      <AlertContent>
+                        <AlertDescription>{targetConfigError}</AlertDescription>
+                      </AlertContent>
+                    </Alert>
+                  )}
+                  {discoveryError && !targetConfigError && (
+                    <>
                       <Alert variant="destructive">
                         <AlertTriangle className="size-4" />
                         <AlertContent>
-                          <AlertDescription>
-                            Cannot connect to Promptfoo API. Auto-discovery requires a healthy API
-                            connection.
-                          </AlertDescription>
+                          <AlertDescription>{discoveryError}</AlertDescription>
                         </AlertContent>
                       </Alert>
-                    )}
-                    {targetConfigError && (
-                      <Alert variant="destructive">
-                        <AlertTriangle className="size-4" />
-                        <AlertContent>
-                          <AlertDescription>{targetConfigError}</AlertDescription>
-                        </AlertContent>
-                      </Alert>
-                    )}
-                    {discoveryError && !targetConfigError && (
-                      <>
-                        <Alert variant="destructive">
-                          <AlertTriangle className="size-4" />
-                          <AlertContent>
-                            <AlertDescription>{discoveryError}</AlertDescription>
-                          </AlertContent>
-                        </Alert>
-                        <div className="rounded-lg border border-border bg-background/80 p-4">
-                          <p className="mb-3 text-[13px] text-muted-foreground">
-                            To re-attempt discovery from your terminal:
+                      <div className="rounded-lg border border-border bg-background/80 p-4">
+                        <p className="mb-3 text-[13px] text-muted-foreground">
+                          To re-attempt discovery from your terminal:
+                        </p>
+                        <div className="space-y-1.5 text-[13px] text-muted-foreground">
+                          <p>
+                            <span className="font-medium text-foreground">1.</span> Save Config and
+                            export as YAML
                           </p>
-                          <div className="space-y-1.5 text-[13px] text-muted-foreground">
-                            <p>
-                              <span className="font-medium text-foreground">1.</span> Save Config
-                              and export as YAML
-                            </p>
-                            <p>
-                              <span className="font-medium text-foreground">2.</span> Run the
-                              command:
-                            </p>
-                          </div>
-                          <Code className="mt-2">
-                            promptfoo redteam discover -c redteam-config.yaml
-                          </Code>
+                          <p>
+                            <span className="font-medium text-foreground">2.</span> Run the command:
+                          </p>
                         </div>
-                      </>
-                    )}
-                  </div>
+                        <Code className="mt-2">
+                          promptfoo redteam discover -c redteam-config.yaml
+                        </Code>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 

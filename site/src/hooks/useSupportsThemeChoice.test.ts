@@ -1,10 +1,9 @@
-import { useLocation } from '@docusaurus/router';
-import { renderHook } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
-import { useSupportsThemeChoice } from './useSupportsThemeChoice';
+import { createElement } from 'react';
 
-vi.mock('@docusaurus/router', () => ({ useLocation: vi.fn() }));
-afterEach(() => vi.resetAllMocks());
+import * as router from '@docusaurus/router';
+import { render, screen } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import NavbarColorModeToggle from '../theme/Navbar/ColorModeToggle';
 
 it.each([
   ['/docs', true],
@@ -20,7 +19,10 @@ it.each([
   ['/store/other', false],
   ['/blog/ai-security', false],
   ['/', false],
-] as const)('allows theme choice on %s: %s', (pathname, expected) => {
-  vi.mocked(useLocation).mockReturnValue({ pathname } as ReturnType<typeof useLocation>);
-  expect(renderHook(useSupportsThemeChoice).result.current).toBe(expected);
+] as const)('shows the theme toggle on %s: %s', (pathname, expected) => {
+  vi.spyOn(router, 'useLocation').mockReturnValue({ pathname } as ReturnType<
+    typeof router.useLocation
+  >);
+  render(createElement(NavbarColorModeToggle));
+  expect(screen.queryByRole('button', { name: /theme/i }) !== null).toBe(expected);
 });
