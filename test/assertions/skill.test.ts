@@ -12,11 +12,11 @@ const skills: SkillCallEntry[] = [
   { name: check, source: 'tool' },
 ];
 
-function grade(assertion: Assertion, skillCalls = skills) {
+function grade(assertion: Assertion, skillCalls = skills, attemptedSkillCalls?: SkillCallEntry[]) {
   return runAssertion({
     assertion,
     test: {},
-    providerResponse: { output: 'Done', metadata: { skillCalls } },
+    providerResponse: { output: 'Done', metadata: { skillCalls, attemptedSkillCalls } },
   });
 }
 
@@ -61,15 +61,75 @@ describe(type, () => {
     expect((await grade({ type: inverse, value: 'missing' })).pass).toBe(true);
     expect(await grade({ type: inverse, value: ['missing', token] })).toMatchObject({
       pass: false,
-      reason: expect.stringContaining('Forbidden skill(s) were used: token-skill'),
+      reason: expect.stringContaining('Forbidden skill(s) were used or attempted: token-skill'),
     });
+  });
+
+  it.each([
+    { value: token },
+    { value: [token] },
+    { value: { name: token, max: 0 } },
+    { value: { pattern: 'token-*' } },
+  ])(
+    'checks failed and attempted calls for $value without counting them as successes',
+    async ({ value }) => {
+      const call = { name: token, source: 'tool' } as const;
+      const error = { ...call, is_error: true };
+      for (const [confirmed, attempts] of [
+        [[error], []],
+        [[], [error]],
+        [[], [call]],
+      ] as const) {
+        const result = await grade({ type: inverse, value }, [...confirmed], [...attempts]);
+        expect(result).toMatchObject({ pass: false, score: 0 });
+        expect(result.reason).toContain('used or attempted');
+        expect(result.reason).toContain('token-skill (tool)');
+      }
+    },
+  );
+
+  it('keeps successful evidence alongside unrelated attempts', async () => {
+    const attempted = { name: 'other', source: 'tool', is_error: true } as const;
+    expect(await grade({ type: inverse, value: token }, skills, [attempted])).toMatchObject({
+      pass: false,
+      reason: expect.stringContaining('Forbidden skill(s) were used or attempted: token-skill'),
+    });
+  });
+
+  it('does not satisfy positive checks with attempted-only evidence', async () => {
+    const result = await grade({ type, value: token }, [], skills);
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('Missing required skill(s): token-skill'),
+    });
+  });
+
+  it('reports overlapping evidence once without collapsing successful counts', async () => {
+    const call = { name: 'lookup', source: 'tool' } as const;
+    const calls = [call, call];
+    const attempts = [{ ...call }];
+    const list = await grade({ type: inverse, value: call.name }, calls, attempts);
+    expect(list.reason).toBe(
+      'Forbidden skill(s) were used or attempted: lookup. Actual skills: lookup (tool)',
+    );
+    const count = await grade({ type: inverse, value: { name: call.name } }, calls, attempts);
+    expect(count.reason).toBe(
+      'Forbidden skill "lookup" was used or attempted. Matches: lookup (tool)',
+    );
+    const required = await grade(
+      { type, value: { name: call.name, min: 2, max: 2 } },
+      calls,
+      attempts,
+    );
+    expect(required).toMatchObject({ pass: true, score: 1 });
   });
 
   it.each([{}, { max: 0 }])('forbids any matching call with bounds %j', async (bounds) => {
     const assertion = { type: inverse, value: { pattern: 'token-*', ...bounds } } as const;
     expect(await grade(assertion)).toMatchObject({
       pass: false,
-      reason: expect.stringContaining('Forbidden skill "token-*" was used 1 time(s)'),
+      reason: expect.stringContaining('Forbidden skill "token-*" was used or attempted.'),
     });
     expect(await grade(assertion, [skills[1]])).toMatchObject({
       pass: true,
