@@ -23,8 +23,3 @@ export function ellipsize(str: string, maxLen: number): string {
 export function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
-
-/**
- * Full stop characters stripped from the end of a word before scorers match words:
- * ASCII, ideographic (CJK) and fullwidth.
- */

@@ -136,6 +136,12 @@ describe('METEOR matching', () => {
     expect((await score('北京 .', '北京 。')).score).toBeCloseTo(oneWord, 12);
   });
 
+  it('ignores surrounding whitespace and full-stop tokens across references', async () => {
+    const result = await score('  北京 。 今天．\n', ['other', '北京 今天']);
+    expect(result.score).toBeCloseTo(15 / 16, 12);
+    expect((await score('。 ．', '.')).score).toBe(0);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 

@@ -247,18 +247,9 @@ async function calculateSingleMeteorScore(
   return (1 - penalty) * fmean;
 }
 
-// Strip ASCII (.), ideographic (。) and fullwidth (．) full stops from the end of a word, as GLEU
-// does, so that a sentence that ends in 。 still matches its reference.
-/**
- * Splits text into the words METEOR matches: whitespace-delimited, with trailing full stops
- * stripped. A word that was nothing but full stops is left out, so that two of them cannot match
- * each other and earn a chunk that holds no word.
- */
+// Unlike GLEU, METEOR must not match empty tokens left by punctuation or whitespace.
 function splitIntoWords(text: string): string[] {
-  return text
-    .split(/\s+/)
-    .map(stripTrailingFullStops)
-    .filter((word) => word.length > 0);
+  return text.split(/\s+/).map(stripTrailingFullStops).filter(Boolean);
 }
 
 async function calculateMeteorScore(
@@ -272,15 +263,10 @@ async function calculateMeteorScore(
     throw new Error('Invalid inputs');
   }
 
+  const candidateWords = splitIntoWords(candidate);
   const scores = await Promise.all(
     references.map((reference) =>
-      calculateSingleMeteorScore(
-        splitIntoWords(reference),
-        splitIntoWords(candidate),
-        alpha,
-        beta,
-        gamma,
-      ),
+      calculateSingleMeteorScore(splitIntoWords(reference), candidateWords, alpha, beta, gamma),
     ),
   );
 
