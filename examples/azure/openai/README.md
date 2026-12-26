@@ -13,22 +13,21 @@ cd azure/openai
 
 This example requires the following environment variables:
 
-- `AZURE_API_KEY` - Your Azure OpenAI API key
-- `AZURE_OPENAI_API_KEY` - Alternative environment variable for your Azure OpenAI API key
+- `AZURE_API_HOST` - Your resource hostname, such as `your-org.openai.azure.com`
+- `AZURE_API_KEY` or `AZURE_OPENAI_API_KEY` - Your Azure OpenAI API key
 
 You can set these in a `.env` file or directly in your environment.
 
 ## Prerequisites
 
 1. An Azure account with access to Azure OpenAI Service
-2. Responses-capable deployments for your chosen eval. The text example uses `gpt-5.1` and a `text-embedding-3-large` deployment. The vision example uses `gpt-5`.
+2. A GPT-6 Luna deployment for both text and vision. The text example also uses a text-embedding-3-large deployment.
 3. Your Azure OpenAI endpoint URL
 
 ## Setup Instructions
 
-1. Update the `apiHost` in the configuration files to your Azure OpenAI endpoint
-2. Set `AZURE_API_KEY` in your environment
-3. Replace the names after `azure:responses:` and `azure:embeddings:` with your Azure deployment names. Set `modelName` to the underlying model if you choose a different text or vision model.
+1. Set the environment variables above.
+2. Replace the names after `azure:responses:` and `azure:embeddings:` with your Azure deployment names. Set `modelName` to the underlying model if you choose a different text or vision model. Remove `reasoning_effort` if that model does not support `none`.
 
 ## Available Examples
 
