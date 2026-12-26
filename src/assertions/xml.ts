@@ -590,6 +590,38 @@ export function containsXml(
   return { isValid: false, reason: 'No valid XML content found matching the requirements' };
 }
 
+function requiredElementPaths(value: unknown): string[] | undefined {
+  if (value == null) {
+    return undefined;
+  }
+  let paths: unknown[];
+  if (typeof value === 'string') {
+    paths = value.split(',');
+  } else if (Array.isArray(value)) {
+    paths = value;
+  } else if (typeof value === 'object' && Object.keys(value).length === 0) {
+    return undefined;
+  } else if (
+    typeof value === 'object' &&
+    'requiredElements' in value &&
+    Array.isArray(value.requiredElements)
+  ) {
+    paths = value.requiredElements;
+  } else {
+    throw new Error('xml assertion must contain a string, array value, or no value');
+  }
+
+  return paths.map((element) => {
+    // Older lists can contain numeric entries. Avoid coercing arbitrary objects.
+    const path =
+      typeof element === 'string' || Number.isFinite(element) ? String(element).trim() : '';
+    if (path.split('.').some((segment) => !segment.trim())) {
+      throw new Error('xml assertion required elements must be non-blank dot-separated paths');
+    }
+    return path;
+  });
+}
+
 export const handleIsXml = ({
   assertion,
   renderedValue,
@@ -597,26 +629,9 @@ export const handleIsXml = ({
   inverse,
   baseType,
 }: AssertionParams): GradingResult => {
-  let requiredElements: string[] | undefined;
-  if (typeof renderedValue === 'string') {
-    requiredElements = renderedValue.split(',').map((el) => el.trim());
-  } else if (Array.isArray(renderedValue) && renderedValue.length > 0) {
-    requiredElements = renderedValue.map((element: { toString(): string }) => element.toString());
-  } else if (
-    renderedValue !== null &&
-    typeof renderedValue === 'object' &&
-    Object.keys(renderedValue).length > 0
-  ) {
-    if ('requiredElements' in renderedValue && Array.isArray(renderedValue.requiredElements)) {
-      requiredElements = renderedValue.requiredElements.map((el) => el.toString());
-    } else {
-      throw new Error('xml assertion must contain a string, array value, or no value');
-    }
-  }
-
   const result = (baseType === 'is-xml' ? validateXml : containsXml)(
     outputString,
-    requiredElements,
+    requiredElementPaths(renderedValue),
   );
   const pass = result.isValid !== inverse;
   return {

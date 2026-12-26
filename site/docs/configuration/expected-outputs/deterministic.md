@@ -521,6 +521,8 @@ assert:
 
 This will pass for non-XML content and XML outside Promptfoo's supported `is-xml` subset, and fail for supported well-formed XML content.
 
+For both `is-xml` and `contains-xml`, omit `value` to skip element checks. Each required path must contain nonblank names separated by dots. A blank template result, a trailing comma, or a path such as `root..item` is a configuration error.
+
 Note: The `is-xml` assertion requires the entire output to be a supported well-formed XML document. For checking XML content within a larger text, use the `contains-xml` assertion.
 
 `is-xml` rejects documents with a DTD internal subset because Promptfoo cannot safely validate the subset's declarations and entity replacement text. External resources are not loaded during validation.
