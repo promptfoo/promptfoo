@@ -1,13 +1,13 @@
 import { z } from 'zod';
-import { type Inputs, InputsSchema } from '../types/shared';
+import { getInputType, type Inputs, InputsSchema, normalizeInputDefinition } from '../types/shared';
 import { type FrameworkComplianceId, type Plugin, Severity, SeveritySchema } from './constants';
 import { isValidPolicyId } from './plugins/policy/validators';
 
 import type { EventSource } from '../types/eventSource';
 import type { ApiProvider, ProviderOptions, RemoteGenerationContext } from '../types/providers';
 
-// Re-export Inputs from shared to maintain backwards compatibility
-export { type Inputs, InputsSchema };
+// Keep red-team input handling on the shared schema and normalization rules.
+export { getInputType, type Inputs, InputsSchema, normalizeInputDefinition };
 
 // Modifiers are used to modify the behavior of the plugin.
 // They let the user specify additional instructions for the plugin,
