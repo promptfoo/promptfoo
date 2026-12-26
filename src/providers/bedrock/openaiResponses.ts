@@ -1,6 +1,7 @@
 import logger from '../../logger';
 import { getBedrockBillingEndpoint } from '../openai/billing';
 import { OpenAiResponsesProvider } from '../openai/responses';
+import { isBedrockGemma4Model } from './gemma';
 import {
   assertBedrockHttpConfig,
   getBedrockMantleOrigin,
@@ -17,6 +18,7 @@ import {
   getBedrockModelRouteError,
   isBedrockGptOssResponsesModel,
   isBedrockGrokModel,
+  isBedrockMantleResponsesModel,
   isBedrockOpenAiResponsesModel,
 } from './routing';
 import { BedrockTokenProvider } from './tokenProvider';
@@ -123,7 +125,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
         providerOptions.env,
         isBedrockGrokModel(modelName)
           ? DEFAULT_BEDROCK_GROK_REGION
-          : isBedrockGptOssResponsesModel(modelName)
+          : isBedrockGptOssResponsesModel(modelName) || isBedrockGemma4Model(modelName)
             ? DEFAULT_BEDROCK_MANTLE_RESPONSES_REGION
             : getDefaultBedrockOpenAiRegion(modelName),
       );
@@ -227,6 +229,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     }
     if (
       isBedrockOpenAiResponsesModel(model) !== isBedrockOpenAiResponsesModel(this.modelName) ||
+      isBedrockGemma4Model(model) !== isBedrockGemma4Model(this.modelName) ||
       isBedrockGrokModel(model) !== isBedrockGrokModel(this.modelName) ||
       isBedrockGptOssResponsesModel(model) !== isBedrockGptOssResponsesModel(this.modelName)
     ) {
@@ -234,11 +237,14 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
         `Bedrock model ${model} cannot use the ${this.modelName} Responses provider. Configure a separate provider using bedrock:responses:${model}.`,
       );
     }
-    if (isBedrockOpenAiResponsesModel(model) && model !== this.modelName) {
+    if (
+      isBedrockGemma4Model(model) ||
+      (isBedrockOpenAiResponsesModel(model) && model !== this.modelName)
+    ) {
       const url = new URL(this.getApiUrl());
       if (getMantleEndpointRegion(url) && url.pathname.replace(/\/+$/, '') !== '/openai/v1') {
         throw new Error(
-          `Bedrock model ${model} requires the /openai/v1 Mantle endpoint. Configure a separate provider using bedrock:responses:${model}, or set the frontier provider's apiBaseUrl to the /openai/v1 endpoint.`,
+          `Bedrock model ${model} requires the /openai/v1 Mantle endpoint. Configure a separate provider using bedrock:responses:${model}, or set apiBaseUrl to the /openai/v1 endpoint.`,
         );
       }
     }
@@ -264,7 +270,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
       return result;
     }
     if (
-      isBedrockGptOssResponsesModel(model) &&
+      (isBedrockGptOssResponsesModel(model) || isBedrockGemma4Model(model)) &&
       (serviceTier === 'flex' || serviceTier === 'priority')
     ) {
       return result;
@@ -320,8 +326,8 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
   }
 }
 
-/** Both GPT OSS and Grok accept temperature and top_p alongside reasoning effort on Mantle. */
-abstract class BedrockReasoningResponsesProvider extends BedrockOpenAiResponsesProvider {
+/** Gemma 4, GPT OSS and Grok accept temperature and top_p alongside reasoning effort on Mantle. */
+class BedrockReasoningResponsesProvider extends BedrockOpenAiResponsesProvider {
   protected override isReasoningModel(): boolean {
     return true;
   }
@@ -420,10 +426,9 @@ function getBedrockResponsesBaseUrl(
     }
   }
 
-  const useOpenAiPath =
-    (modelName.startsWith('openai.') && !isBedrockGptOssResponsesModel(modelName)) ||
-    isBedrockGrokModel(modelName);
-  return useOpenAiPath ? getBedrockMantleBaseUrl(region) : getBedrockMantleResponsesBaseUrl(region);
+  return isBedrockMantleResponsesModel(modelName)
+    ? getBedrockMantleBaseUrl(region)
+    : getBedrockMantleResponsesBaseUrl(region);
 }
 
 export function createBedrockOpenAiResponsesProvider(
@@ -433,8 +438,11 @@ export function createBedrockOpenAiResponsesProvider(
   if (isBedrockGptOssResponsesModel(modelName)) {
     return new BedrockGptOssResponsesProvider(modelName, providerOptions);
   }
-  if (isBedrockGrokModel(modelName)) {
-    return new BedrockGrokResponsesProvider(modelName, {
+  if (isBedrockGemma4Model(modelName) || isBedrockGrokModel(modelName)) {
+    const Provider = isBedrockGrokModel(modelName)
+      ? BedrockGrokResponsesProvider
+      : BedrockReasoningResponsesProvider;
+    return new Provider(modelName, {
       ...providerOptions,
       config: { ...providerOptions.config, omitDefaults: true },
     });
@@ -444,6 +452,6 @@ export function createBedrockOpenAiResponsesProvider(
   }
   throw new Error(
     `Amazon Bedrock model "${modelName}" is not a supported Mantle Responses model. ` +
-      'Use a bare OpenAI frontier or Grok ID, or a GPT OSS Mantle ID such as openai.gpt-oss-120b (without -1:0).',
+      'Use a bare OpenAI frontier, Gemma 4 or Grok ID, or a GPT OSS Mantle ID such as openai.gpt-oss-120b (without -1:0).',
   );
 }
