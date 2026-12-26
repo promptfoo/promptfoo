@@ -746,7 +746,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
 ### Step 4: Run and measure agreement
 
 ```bash
-npx promptfoo eval -c eval/promptfooconfig.yaml -o results.json --no-cache
+npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=golden -o results.json --no-cache
 npx promptfoo view
 ```
 
