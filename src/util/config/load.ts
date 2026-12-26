@@ -5,7 +5,7 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { escape as escapeGlob, globSync } from 'glob/raw';
+import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
@@ -495,8 +495,7 @@ export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig
 
 function expandConfigPath(configPath: string): string[] {
   // Only the selector can contain glob patterns. The working directory is literal.
-  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
-  return globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
+  return globSync(configPath, { absolute: true, windowsPathsNoEscape: true });
 }
 
 async function readPromptReferenceSources(configPaths: string[]): Promise<PromptReferenceSource[]> {
