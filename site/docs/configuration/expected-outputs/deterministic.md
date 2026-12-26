@@ -842,6 +842,8 @@ tests:
 
 In `partial` mode, object properties are matched recursively as a subset. In `exact` mode, the entire argument payload must match exactly.
 
+If the span records only token counts, a MIME type, or an input schema, the assertion reports missing arguments. See [traced workflows](/docs/tracing/#4-assert-on-traced-workflows) for recognized fields.
+
 #### Tolerating default arguments {#trajectory-tool-args-match-defaults}
 
 Use `defaults` when an agent may or may not include arguments whose values match the tool's documented defaults (for example, pagination parameters that the API would fill in anyway). Before matching, any actual argument whose value equals its declared default is stripped from the payload.
