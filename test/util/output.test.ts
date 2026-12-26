@@ -28,8 +28,18 @@ import {
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from './evalDb';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from './utils';
+import type { Page } from 'playwright';
 
 vi.mock('../../src/googleSheets', () => ({ writeCsvToGoogleSheet: vi.fn() }));
+
+const playwright = vi.hoisted(() => ({
+  launch: vi.fn(),
+  newPage: vi.fn(),
+  setContent: vi.fn<Page['setContent']>(),
+  pdf: vi.fn(),
+  close: vi.fn(),
+}));
+vi.mock('playwright', () => ({ chromium: { launch: playwright.launch } }));
 
 let dir: string;
 const file = (ext: string) => path.join(dir, 'report.' + ext);
@@ -907,7 +917,10 @@ it('completes every destination before reporting a write failure', async () => {
   let settled = false;
   const writes = writeMultipleOutputs([file('invalid'), file('json')], record, null);
   const rejected = expect(writes).rejects.toMatchObject({
-    message: 'One or more output writes failed',
+    // Writers put actionable guidance in their messages, so it has to reach the CLI user.
+    message: expect.stringMatching(
+      /^One or more output writes failed:\n.*Unsupported output file format invalid/,
+    ),
     errors: [{ message: expect.stringContaining('Unsupported output file format invalid') }],
   });
   writes.catch(() => {
@@ -1050,4 +1063,110 @@ it('ignores missing, negative and nonfinite legacy latency when summing JUnit su
   const suites = junit(await createJunitXml(record));
   expect(suites.testsuite['@_time']).toBe('2');
   expect(suites['@_time']).toBe('2');
+});
+
+it('keeps the print overrides that stop PDF exports from clipping rows, columns and errors', () => {
+  const template = fs.readFileSync(path.resolve(__dirname, '../../src/tableOutput.html'), 'utf8');
+  // Print overrides win on source order at equal specificity, so they must follow the base rules.
+  const printIndex = template.indexOf('@media print');
+  expect(printIndex).toBeGreaterThan(-1);
+  const base = template.slice(0, printIndex);
+  const print = template.slice(printIndex);
+  for (const rule of ['.table-shell {', 'min-width: 920px;', '.detail-button {', '.toolbar {']) {
+    expect(base).toContain(rule);
+  }
+  expect(print).toMatch(/\.table-shell\s*\{[^}]*max-height:\s*none;/);
+  expect(print).toMatch(/\.table-shell\s*\{[^}]*overflow:\s*visible;/);
+  expect(print).toMatch(/table\s*\{[^}]*table-layout:\s*fixed;/);
+  expect(print).toMatch(/\.page\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  expect(print).toMatch(/tr\s*\{[^}]*break-inside:\s*avoid;/);
+
+  // Both rules match on both classes so the later `.output-section` rule cannot reveal the
+  // error copy on screen, where the detail drawer already shows it.
+  expect(base).toMatch(/\.output-section\.output-error-print\s*\{\s*display:\s*none;/);
+  expect(print).toMatch(/\.output-section\.output-error-print\s*\{\s*display:\s*block;/);
+});
+
+async function pdfRecord(result: Partial<EvaluateResult> = {}) {
+  for (const mock of Object.values(playwright)) {
+    mock.mockReset();
+  }
+  playwright.launch.mockResolvedValue({ newPage: playwright.newPage, close: playwright.close });
+  playwright.newPage.mockResolvedValue({
+    setContent: playwright.setContent,
+    pdf: playwright.pdf,
+  });
+  const record = new Eval(
+    { description: 'PDF report' },
+    { prompts: [createCompletedPrompt('Prompt')], vars: ['input'] },
+  );
+  const vars = { input: 'one' };
+  await add(record, {
+    vars,
+    testCase: { vars },
+    response: { output: 'Passing output' },
+    ...result,
+  });
+  return record;
+}
+
+it('renders the HTML report to PDF through Playwright', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+  await writeOutput(file('pdf'), await pdfRecord(), null);
+
+  expect(playwright.launch).toHaveBeenCalledWith({ headless: true });
+  const html = playwright.setContent.mock.calls[0][0];
+  expect(html).toContain('PDF report');
+  expect(html).toContain('Passing output');
+  expect(playwright.pdf).toHaveBeenCalledTimes(1);
+  expect(playwright.pdf).toHaveBeenCalledWith(
+    expect.objectContaining({ path: file('pdf'), format: 'A4', printBackground: true }),
+  );
+  expect(playwright.close).toHaveBeenCalledTimes(1);
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('PDF report is'));
+});
+
+it('warns before rendering a very large PDF report', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+  const record = await pdfRecord({ response: { output: 'x'.repeat(11 * 1024 * 1024) } });
+  await writeOutput(file('pdf'), record, null);
+
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/PDF report is \d+\.\d MB of HTML/));
+  expect(playwright.pdf).toHaveBeenCalledTimes(1);
+});
+
+it('includes escaped row errors in the HTML handed to the PDF renderer', async () => {
+  const record = await pdfRecord({
+    success: false,
+    failureReason: ResultFailureReason.ERROR,
+    score: 0,
+    response: { output: '' },
+    error: 'provider exploded <img src=x>',
+    gradingResult: undefined,
+  });
+  await writeOutput(file('pdf'), record, null);
+
+  const html = playwright.setContent.mock.calls[0][0];
+  expect(html).toContain('<div class="output-section output-error-print">');
+  expect(html).toContain('provider exploded &lt;img src=x&gt;');
+  expect(html).not.toContain('provider exploded <img src=x>');
+  expect(playwright.pdf).toHaveBeenCalledTimes(1);
+});
+
+it('explains how to install Chromium when the PDF renderer cannot launch', async () => {
+  const record = await pdfRecord();
+  playwright.launch.mockRejectedValue(new Error("Executable doesn't exist at /path/to/chromium"));
+  await expect(writeOutput(file('pdf'), record, null)).rejects.toThrow(
+    'npx playwright install chromium',
+  );
+});
+
+it('closes the browser and suggests HTML when PDF rendering fails', async () => {
+  const record = await pdfRecord({ response: { output: 'こんにちは' } });
+  playwright.pdf.mockRejectedValue(new Error('render failed'));
+  const write = writeOutput(file('pdf'), record, null);
+  await expect(write).rejects.toThrow(/render failed[\s\S]*--output report\.html/);
+  const html = playwright.setContent.mock.calls[0][0];
+  await expect(write).rejects.toThrow(`${Buffer.byteLength(html)} bytes of HTML`);
+  expect(playwright.close).toHaveBeenCalledTimes(1);
 });
