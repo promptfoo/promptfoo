@@ -192,6 +192,25 @@ export class GoogleAuthManager {
     );
   }
 
+  /** Prefer explicit OAuth credentials over a scoped or ambient ADC filename. */
+  static getScopedOAuthOptions(config: GoogleAuthConfig, env?: EnvOverrides): OAuthClientOptions {
+    const { credentials, googleAuthOptions, scopes } = config;
+    const explicitAuth =
+      credentials ||
+      googleAuthOptions?.credentials ||
+      googleAuthOptions?.keyFile ||
+      googleAuthOptions?.keyFilename ||
+      googleAuthOptions?.authClient ||
+      googleAuthOptions?.apiKey;
+    const keyFilename =
+      config.keyFilename ?? (explicitAuth ? undefined : GoogleAuthManager.getAdcFilename(env));
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      throw new Error('Vertex credential file path is empty.');
+    }
+
+    return { credentials, googleAuthOptions, keyFilename, scopes };
+  }
+
   private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
 
   /**

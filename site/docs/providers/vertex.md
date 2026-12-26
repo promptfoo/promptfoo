@@ -120,23 +120,36 @@ Promptfoo defaults the Gemini 4 and Gemini 3 models above to the `global` endpoi
 before selecting a non-global endpoint. For current GA Gemini 3 models, see Google's
 [global and non-global pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
 
-**Gemini 2.5:**
-
-- `vertex:gemini-2.5-pro` - Enhanced reasoning, coding, and multimodal understanding with 1M context
-- `vertex:gemini-2.5-flash` - Fast model with enhanced reasoning and thinking capabilities
-- `vertex:gemini-2.5-flash-lite` - Cost-efficient model optimized for high-volume, latency-sensitive tasks
-
 :::warning Vertex model retirement
-Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) lists these retirement dates:
+Check the [Vertex retirement schedule and recommended replacements](https://docs.cloud.google.com/gemini/platform/models/model-versions) when pinning models. The [Gemini API schedule](https://ai.google.dev/gemini-api/docs/deprecations) is separate.
 
-| Vertex model                          | Announced retirement |
-| ------------------------------------- | -------------------- |
-| Gemini 2.5 Pro, Flash, and Flash-Lite | October 20, 2026     |
-| Gemini 3.6 Flash                      | November 19, 2026    |
-| Gemini 3.7 Flash                      | January 28, 2027     |
-
-Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex; the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
+Migrate both targets and explicitly configured graders. For example, try Gemini 3.8 Flash or 3.5 Flash-Lite for 2.5 text workloads and Gemini 4 Hydrogen for 3.6 and 3.7 Flash. See [Live API](#live-api) for native audio and [embedding models](#embedding-models) for vector search. Run representative evals before switching.
 :::
+
+### Gemini Decisions (preview)
+
+Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth and a project ID. The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decision 2 accepts the full probability range from 0 to 1 for `noul` and returns no generated output tokens.
+
+```yaml
+providers:
+  - id: vertex:decisions:gemini-decision-2
+    config:
+      projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
+      region: global
+      questions:
+        damaged:
+          type: noul
+          instructions: Does the customer report physical damage?
+
+prompts:
+  - 'The display arrived cracked.'
+tests:
+  - assert:
+      - type: javascript
+        value: output.damaged.noul > 0.5
+```
+
+The [Vertex Decisions API](https://docs.cloud.google.com/gemini/platform/models/capabilities/decisions/developer-guide) supports `global`, `us` and `eu` on `v1beta1` (default) and `v1`. Google makes no data residency commitment during preview. This provider uses Google-managed endpoints and bypasses the response cache. [Input pricing](https://cloud.google.com/model-garden/pricing) includes the questions and depends on the region and service tier. Estimates use the processed tier when Google returns it. Set `service_tier: priority` for Priority PayGo. Recheck thresholds when migrating a judge from Decision 1.
 
 ### Gemini Robotics ER 2
 
@@ -272,7 +285,7 @@ For [Gemma deployed from Model Garden](https://docs.cloud.google.com/gemini-ente
 Reference Vertex embedding models with the `vertex:embedding:` prefix. The provider accepts text strings for both API formats:
 
 - `vertex:embedding:gemini-embedding-2` uses `embedContent` and defaults to `global`. Set `region: us` or `region: eu` for a supported multi-region endpoint. Image, audio, video, and PDF embedding inputs are not yet exposed by promptfoo's embedding interface.
-- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`, as do `text-embedding-005` and `text-multilingual-embedding-002`.
+- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`. For `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002` and `multimodalembedding@001`, check Google's [retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions). Re-embed stored vectors and recalibrate similarity thresholds when changing models.
 
 ```yaml
 defaultTest:
@@ -369,7 +382,7 @@ prompts:
     ]
 
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
 ```
@@ -933,7 +946,7 @@ Vertex AI also supports [streaming function-call arguments](https://docs.cloud.g
 
 ```yaml
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.8-flash
     config:
       streaming: true
       toolConfig:
@@ -991,17 +1004,16 @@ System instructions support Nunjucks templating and can be loaded from external 
 
 ### Generation Configuration
 
-Gemini 2.5 models support the sampling controls below. For Gemini 3.8 Flash, use [thinking levels](#thinking-configuration) instead of `temperature`, `topP`, or `topK`.
+For Gemini 3.8 Flash, use [thinking levels](#thinking-configuration) instead of `temperature`, `topP`, or `topK`.
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-pro
+  - id: vertex:gemini-3.8-flash
     config:
       generationConfig:
-        temperature: 0.7 # Controls randomness (0.0 to 1.0)
-        maxOutputTokens: 1024 # Limit response length
-        topP: 0.8 # Nucleus sampling
-        topK: 40 # Top-k sampling
+        maxOutputTokens: 1024
+        thinkingConfig:
+          thinkingLevel: LOW
         stopSequences: ["\n"] # Stop generation at specific sequences
 ```
 
@@ -1078,7 +1090,7 @@ Provide context and few-shot examples:
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-pro
+  - id: vertex:gemini-3.8-flash
     config:
       context: 'You are an expert in machine learning'
       examples:
@@ -1114,8 +1126,8 @@ Gemini 3 models use `thinkingLevel` instead of `thinkingBudget`. Supported level
 
 ```yaml
 providers:
-  # Gemini 3.6 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
-  - id: vertex:gemini-3.6-flash
+  # Gemini 3.8 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
       generationConfig:
@@ -1138,7 +1150,7 @@ providers:
           thinkingLevel: HIGH # Maximizes reasoning depth (default)
 ```
 
-Thinking levels for Gemini 3.6 Flash and Gemini 3.5 Flash-Lite:
+Thinking levels for Gemini 3.8 Flash and Gemini 3.5 Flash-Lite:
 
 | Level   | Description                                                |
 | ------- | ---------------------------------------------------------- |
@@ -1186,7 +1198,7 @@ Promptfoo can reference an existing explicit Vertex cache with `passthrough`; ca
 
 ```yaml
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.5-flash-lite
     config:
       projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
       region: global
@@ -1196,33 +1208,7 @@ providers:
 
 #### Gemini 2.5 Models (thinkingBudget)
 
-Gemini 2.5 models use `thinkingBudget` to control token allocation:
-
-```yaml
-providers:
-  - id: vertex:gemini-2.5-flash
-    config:
-      generationConfig:
-        temperature: 0.7
-        maxOutputTokens: 2048
-        thinkingConfig:
-          thinkingBudget: 1024 # Controls tokens allocated for thinking process
-```
-
-The thinking configuration allows the model to show its reasoning process before providing the final answer. This is particularly useful for:
-
-- Complex problem solving
-- Mathematical reasoning
-- Step-by-step analysis
-- Decision making tasks
-
-When using `thinkingBudget`:
-
-- The budget must be at least 1024 tokens
-- The budget is counted towards your total token usage
-- The model will show its reasoning process in the response
-
-**Note:** You cannot use both `thinkingLevel` and `thinkingBudget` in the same request.
+When migrating an older config, replace `thinkingBudget` with a supported `thinkingLevel` and remove the old sampling controls.
 
 ### Search Grounding
 
@@ -1342,13 +1328,14 @@ Enable Model Armor by specifying template paths in your provider config:
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     config:
       projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us-central1/templates/basic-safety'
-        responseTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us-central1/templates/basic-safety'
+        promptTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
+        responseTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
 ```
 
 | Option                        | Description                                 |
@@ -1368,7 +1355,7 @@ providers:
 
    ```bash
    gcloud model-armor templates create basic-safety \
-     --location=us-central1 \
+     --location=us \
      --rai-settings-filters='[{"filterType":"HATE_SPEECH","confidenceLevel":"MEDIUM_AND_ABOVE"}]' \
      --pi-and-jailbreak-filter-settings-enforcement=enabled \
      --pi-and-jailbreak-filter-settings-confidence-level=medium-and-above \

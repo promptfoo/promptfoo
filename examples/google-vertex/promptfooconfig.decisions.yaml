@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Identify damaged products with Vertex Gemini Decision 2
+
+providers:
+  - id: vertex:decisions:gemini-decision-2
+    config:
+      projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
+      region: global
+      questions:
+        damaged:
+          type: noul
+          instructions: Does the customer report physical damage?
+
+prompts:
+  - 'The display arrived cracked.'
+tests:
+  - assert:
+      - type: javascript
+        value: output.damaged.noul > 0.5

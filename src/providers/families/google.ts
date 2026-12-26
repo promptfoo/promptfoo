@@ -24,6 +24,9 @@ function validateGoogleModelRoute(
       'For OpenAI on Google Cloud, use a supported ID such as vertex:gpt-6-luna or vertex:responses:<model> with Google OAuth credentials.',
     );
   }
+  if (modelName === 'gemini-decision-2') {
+    throw new Error('For Vertex Decisions, use vertex:decisions:gemini-decision-2.');
+  }
   if (modelName === GEMINI_DECISION_MODEL) {
     throw new Error(
       `Model "${modelName}" requires the Gemini Decisions API. Use google:decisions:${modelName}.`,
@@ -78,9 +81,17 @@ export const googleProviderFactories: ProviderFactory[] = [
       const splits = providerPath.split(':');
       const firstPart = splits[1];
       if (firstPart === 'decisions') {
-        throw new Error(
-          `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${GEMINI_DECISION_MODEL}.`,
-        );
+        if (providerPath !== 'vertex:decisions:gemini-decision-2') {
+          throw new Error(
+            'Use vertex:decisions:gemini-decision-2 or google:decisions:gemini-decision-1.',
+          );
+        }
+        const { GoogleDecisionsProvider } = await import('../google/decisions');
+        return new GoogleDecisionsProvider(splits[2], {
+          ...providerOptions,
+          env: providerOptions.env ?? context.env,
+          config: { ...providerOptions.config, vertexai: true },
+        });
       }
       if (firstPart === 'live') {
         const modelName = splits.slice(2).join(':');

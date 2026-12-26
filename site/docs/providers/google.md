@@ -275,15 +275,15 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | `google:gemini-4-carbon`       | `vertex:gemini-4-carbon`                    | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-neon`         | `vertex:gemini-4-neon`                      | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-hydrogen`     | `vertex:gemini-4-hydrogen`                  | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-4-argon`        | `vertex:gemini-4-argon`                     | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.8-flash`      | `vertex:gemini-3.8-flash`                   | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-3.6-flash`      | `vertex:gemini-3.6-flash`                   | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.5-flash-lite` | `vertex:gemini-3.5-flash-lite`              | Vertex supports `global`, `us`, and `eu` |
 | `GOOGLE_API_KEY`               | `GOOGLE_CLOUD_PROJECT` + auth               | Vertex uses Google Cloud authentication  |
 | Simple API key                 | Multiple auth methods                       | Vertex supports ADC, service accounts    |
 | Global endpoint                | Global, regional, or multi-region endpoints | Availability depends on the model        |
 
-Example migration:
+The Gemini API routes existing Argon requests to Carbon. Use `vertex:gemini-4-carbon` to keep that model when migrating. For Vertex 3.6 and 3.7 Flash, Google recommends `vertex:gemini-4-hydrogen`. See the [Vertex retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions).
+
+To migrate a Flash eval, change the provider prefix and authentication settings.
 
 ```yaml
 # Before (Google AI Studio)
@@ -425,9 +425,7 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:live:gemini-3.8-live` - Gemini 3.8 Live for low-latency voice dialogue
 - `google:live:gemini-3.8-live-extended-thinking` - Gemini 3.8 Live with background reasoning and asynchronous tools
 - `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding
-- `google:gemini-2.5-pro` - Gemini 2.5 Pro model with enhanced reasoning, coding, and multimodal understanding
-- `google:gemini-2.5-flash` - Gemini 2.5 Flash model with enhanced reasoning and thinking capabilities
-- `google:gemini-2.5-flash-lite` - Cost-efficient Gemini 2.5 model optimized for high-volume, latency-sensitive tasks
+- `google:gemini-2.5-flash-lite` - Available only with prior Gemini 2.5 usage. For new projects, use `google:gemini-3.5-flash-lite`.
 - `google:gemini-3.8-flash-tts` and `google:gemini-3.8-flash-lite-tts` - [Text-to-speech generation](#text-to-speech)
 - `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release
 - `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release
@@ -520,7 +518,7 @@ For Vertex AI, including the allowlisted Carbon, Neon, and Argon Cyber Permissiv
 
 ### Text-to-speech
 
-Use `google:gemini-3.8-flash-tts` or `google:gemini-3.8-flash-lite-tts` for speech generation. Both default to audio output with the Kore voice. Unary responses return WAV audio unchanged in `providerResponse.audio`; streamed PCM is assembled into WAV. Use `config.streaming: true` to select `streamGenerateContent`.
+Use `google:gemini-3.8-flash-tts` or `google:gemini-3.8-flash-lite-tts` for speech generation. Google lists January 30, 2027 as the [earliest shutdown date](https://aistudio.google.com/docs/deprecations) for the 2.5 and 3.1 TTS previews. The 3.8 models default to audio output with the Kore voice. Unary responses return WAV audio unchanged in `providerResponse.audio`; streamed PCM is assembled into WAV. Use `config.streaming: true` to select `streamGenerateContent`.
 
 Gemini 3.8 TTS reads text verbatim. Put delivery instructions in native Gemini `speechMetadata` parts instead of asking the model to "say cheerfully" in the transcript:
 
@@ -559,9 +557,11 @@ See Google's [embedding guide](https://ai.google.dev/gemini-api/docs/embeddings)
 
 The `google:image:` prefix selects the legacy Imagen prediction API. For a new image eval, use a [Gemini native image generation model](#gemini-native-image-generation-models).
 
+Move `gemini-2.5-flash-image` evaluations to `google:gemini-3.1-flash-lite-image`. Check the [Gemini API retirement schedule](https://ai.google.dev/gemini-api/docs/deprecations).
+
 #### Imagen 4 Models {#imagen-4-models-available-in-both-google-ai-studio-and-vertex-ai}
 
-Google retired Imagen 4. To migrate an existing config, replace the entire Imagen provider ID with `google:gemini-nano-banana-2.1`. Gemini uses `generateContent`, returns image content parts and accepts different generation controls. [Google's Imagen migration guide](https://ai.google.dev/gemini-api/docs/imagen)
+Google retired Imagen 4. To migrate an existing config, replace the entire Imagen provider ID with `google:gemini-nano-banana-3`. Gemini uses `generateContent`, returns image content parts and accepts different generation controls. [Google's Imagen migration guide](https://ai.google.dev/gemini-api/docs/imagen)
 
 #### Imagen 3 Models (Vertex AI only)
 
@@ -616,7 +616,7 @@ Set options such as `language_codes` under `config.passthrough.generation_config
 
 ### Video Generation Models (Gemini Omni Flash)
 
-Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `vertex:gemini-omni-1.1-flash-preview`. [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
+Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `gemini-omni-flash-preview` and lists the retirement date for [`gemini-omni-1.1-flash-preview`](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash). [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
 
 ```yaml
 providers:
@@ -818,7 +818,7 @@ prompts:
     ]
 
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
 ```
 
 ### Safety Settings
@@ -920,7 +920,7 @@ Set `service_tier` to select standard, Flex, or Priority inference. Promptfoo in
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       service_tier: priority # standard, flex, or priority
       generationConfig:
@@ -935,7 +935,7 @@ Promptfoo can reference an existing explicit cache with `passthrough`; cache cre
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       passthrough:
         cachedContent: cachedContents/example-cache
@@ -999,7 +999,7 @@ For the Gemini API replacement, see [Gemini 3.5 Flash-Lite](#gemini-35-flash-lit
 
 ### Gemini 2.5 Flash-Lite
 
-Cost-efficient and fast model for high-volume, latency-sensitive tasks:
+The [Gemini API lifecycle](https://aistudio.google.com/docs/deprecations) restricts this model to projects with prior Gemini 2.5 usage. For new projects use [Gemini 3.5 Flash-Lite](#gemini-35-flash-lite).
 
 ```yaml
 providers:
@@ -1038,7 +1038,7 @@ OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - functionDeclarations:
@@ -1256,11 +1256,11 @@ For more details, see the [Google AI Studio documentation on URL Context](https:
 
 ### File Search
 
-Both new models support retrieval against an existing Gemini File Search store. Promptfoo forwards the store name and optional metadata filter; create and populate the store using the Gemini API before running an eval.
+Gemini 3.8 Flash can retrieve documents from a File Search store. Create and populate the store using the Gemini API before running an eval. Promptfoo forwards the store name and optional metadata filter.
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - fileSearch:
@@ -1273,7 +1273,7 @@ See Google's [File Search guide](https://ai.google.dev/gemini-api/docs/generate-
 
 ### Computer Use (Preview)
 
-Gemini 3.8 Flash is Google's recommended model for the preview Computer Use tool; Gemini 3.7 Flash and 3.5 Flash-Lite also support it. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
+Use Gemini 3.8 Flash or 3.5 Flash-Lite for the preview Computer Use tool. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
 
 ```yaml
 providers:
