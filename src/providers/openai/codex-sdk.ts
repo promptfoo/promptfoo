@@ -606,7 +606,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.175.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.178.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
