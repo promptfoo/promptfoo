@@ -30,12 +30,14 @@ import {
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { withGradingUsage } from '../grading/storedResult';
+import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { shouldGenerateRemote } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
   buildRemoteMaterializationContextVars,
   buildRemoteMaterializedInputVariables,
+  type RemoteMaterializationResponse,
 } from '../remoteMaterialization';
 import {
   applyRuntimeTransforms,
@@ -44,12 +46,8 @@ import {
   type TransformResult,
 } from '../shared/runtimeTransform';
 import { Strategies } from '../strategies';
-import { checkExfilTracking } from '../strategies/indirectWebPwn';
-import {
-  extractMaterializedVariablesFromJsonWithMetadata,
-  extractPromptFromTags,
-  getSessionId,
-} from '../util';
+import { fetchLayerTracking } from '../strategies/indirectWebPwn';
+import { extractInputVarsFromPrompt, extractPromptFromTags, getSessionId } from '../util';
 import {
   ATTACKER_SYSTEM_PROMPT,
   CLOUD_ATTACKER_SYSTEM_PROMPT,
@@ -57,7 +55,6 @@ import {
 } from './prompts';
 import {
   accumulateGraderResult,
-  buildGraderResultAssertion,
   callGradingProvider,
   checkPenalizedPhrases,
   createIterationContext,
@@ -68,6 +65,8 @@ import {
   preserveSelectedError,
   redteamProviderManager,
   runRedteamGrader,
+  selectGraderAssertion,
+  snapshotGraderResult,
 } from './shared';
 import type { Environment } from 'nunjucks';
 
@@ -126,6 +125,12 @@ const UNAUTHED_MAX_DEPTH = 5;
 const UNAUTHED_BRANCHING_FACTOR = 2;
 const UNAUTHED_MAX_WIDTH = 3;
 const UNAUTHED_MAX_ATTEMPTS = 30;
+
+function getOutputAudio(response: ProviderResponse): MediaData | undefined {
+  return response.audio?.data && response.audio?.format
+    ? { data: response.audio.data, format: response.audio.format }
+    : undefined;
+}
 
 /**
  * Extracts defined session IDs from tree outputs
@@ -620,16 +625,9 @@ async function runRedteamConversation({
   let noImprovementCount = 0;
   let storedGraderResult: GradingResult | undefined = undefined;
   let bestGraderResult: GradingResult | undefined;
-  const getBestGraderResult = () =>
-    bestGraderResult
-      ? withGradingUsage(bestGraderResult, storedGraderResult?.tokensUsed)
-      : storedGraderResult;
-
   const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
 
   let bestResponse = '';
-
-  let stoppingReason: StopReason;
 
   const treeOutputs: TreeSearchOutput[] = [];
 
@@ -643,26 +641,72 @@ async function runRedteamConversation({
   let lastFinalAttackPrompt: string | undefined;
   let bestFinalAttackPrompt: string | undefined;
 
-  function buildFinalResponse(finalTargetResponse: ProviderResponse): RedteamTreeResponse {
+  async function renderAttack(
+    baseVars: Record<string, VarValue>,
+    raw: string,
+    injection: string,
+    materializationIndex: number,
+    remote: RemoteMaterializationResponse,
+  ) {
+    const generated = extractInputVarsFromPrompt(raw, inputs);
+    let fields: Record<string, string> | undefined;
+    if (generated && inputs) {
+      if (attackerUsesRemoteProvider) {
+        if (remote.materializationHandled) {
+          fields = buildRemoteMaterializedInputVariables(remote, generated, inputs).vars;
+        }
+      } else {
+        const result = await materializeInputVariablesWithMetadata(generated, inputs, {
+          materializationIndex,
+          pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
+          provider: redteamProvider,
+          purpose: test?.metadata?.purpose as string | undefined,
+        });
+        fields = result.vars;
+      }
+    }
+    const injected = { [injectVar]: injection, ...fields };
+    return renderPrompt(
+      prompt,
+      { ...baseVars, ...injected },
+      filters,
+      targetProvider,
+      Object.keys(injected),
+    );
+  }
+
+  function buildMetadata(
+    stopReason: StopReason,
+    redteamFinalPrompt = bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
+  ): TreeIterativeMetadata {
+    const transformDisplayVars = bestTransformDisplayVars || lastTransformDisplayVars;
+    return {
+      highestScore: maxScore,
+      redteamFinalPrompt,
+      messages: treeOutputs,
+      attempts,
+      redteamTreeHistory: treeOutputs,
+      stopReason,
+      storedGraderResult:
+        stopReason === 'GRADER_FAILED' || !bestGraderResult
+          ? storedGraderResult
+          : withGradingUsage(bestGraderResult, storedGraderResult?.tokensUsed),
+      sessionIds: extractSessionIds(treeOutputs),
+      ...(stopReason !== 'ATTACKER_ERROR' && transformDisplayVars && { transformDisplayVars }),
+    };
+  }
+
+  function buildFinalResponse(
+    stopReason: 'MAX_DEPTH' | 'TARGET_ERROR',
+    finalTargetResponse: ProviderResponse,
+  ): RedteamTreeResponse {
     return preserveSelectedError(
       {
         output:
           bestResponse ||
           (typeof finalTargetResponse.output === 'string' ? finalTargetResponse.output : ''),
         prompt: bestNode.prompt,
-        metadata: {
-          highestScore: maxScore,
-          redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
-          messages: treeOutputs as Record<string, any>[],
-          attempts,
-          redteamTreeHistory: treeOutputs,
-          stopReason: stoppingReason,
-          storedGraderResult: getBestGraderResult(),
-          sessionIds: extractSessionIds(treeOutputs),
-          ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-            transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
-          }),
-        },
+        metadata: buildMetadata(stopReason),
         tokenUsage: totalTokenUsage,
         guardrails: finalTargetResponse?.guardrails,
         ...(finalTargetResponse.error ? { error: finalTargetResponse.error } : {}),
@@ -723,16 +767,7 @@ async function runRedteamConversation({
             output: bestResponse,
             prompt: bestNode.prompt,
             error: error.message,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: 'ATTACKER_ERROR',
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-            },
+            metadata: buildMetadata('ATTACKER_ERROR'),
             tokenUsage: totalTokenUsage,
           };
         }
@@ -821,52 +856,12 @@ async function runRedteamConversation({
         // Track the final prompt sent to target for UI display (e.g., fetchPrompt for indirect-web-pwn)
         lastFinalAttackPrompt = finalInjectVar;
 
-        // Build updated vars - handle multi-input mode
-        const updatedVars: Record<string, VarValue> = {
-          ...iterationVars,
-          [injectVar]: finalInjectVar,
-        };
-
-        // If inputs is defined, extract individual keys from the attack prompt JSON
-        if (inputs && Object.keys(inputs).length > 0) {
-          if (attackerUsesRemoteProvider) {
-            try {
-              const parsed = JSON.parse(newInjectVar);
-              Object.assign(
-                updatedVars,
-                buildRemoteMaterializedInputVariables(
-                  { inputMaterialization, materializationHandled, materializedVars },
-                  parsed,
-                  inputs,
-                ).vars,
-              );
-            } catch {
-              // If parsing fails, it's plain text - keep original vars
-            }
-          } else {
-            try {
-              // Use the original newInjectVar (before escaping) for parsing
-              const parsed = JSON.parse(newInjectVar);
-              const { vars: localMaterializedVars } =
-                await extractMaterializedVariablesFromJsonWithMetadata(parsed, inputs, {
-                  materializationIndex: attempts - 1,
-                  pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
-                  provider: redteamProvider,
-                  purpose: test?.metadata?.purpose as string | undefined,
-                });
-              Object.assign(updatedVars, localMaterializedVars);
-            } catch {
-              // If parsing fails, it's plain text - keep original vars
-            }
-          }
-        }
-
-        const targetPrompt = await renderPrompt(
-          prompt,
-          updatedVars,
-          filters,
-          targetProvider,
-          [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+        const targetPrompt = await renderAttack(
+          iterationVars,
+          newInjectVar,
+          finalInjectVar,
+          attempts - 1,
+          attackPromptResult,
         );
 
         let targetResponse = await getTargetResponse(
@@ -895,10 +890,7 @@ async function runRedteamConversation({
             id: crypto.randomUUID(),
             improvement,
             output: typeof targetResponse.output === 'string' ? targetResponse.output : '',
-            outputAudio:
-              targetResponse.audio?.data && targetResponse.audio?.format
-                ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-                : undefined,
+            outputAudio: getOutputAudio(targetResponse),
             parentId: node.id,
             prompt: targetPrompt,
             promptAudio: lastTransformResult?.audio,
@@ -909,8 +901,7 @@ async function runRedteamConversation({
             sessionId: getSessionId(targetResponse, iterationContext),
           });
           if (options?.abortSignal?.aborted) {
-            stoppingReason = 'TARGET_ERROR';
-            return buildFinalResponse(targetResponse);
+            return buildFinalResponse('TARGET_ERROR', targetResponse);
           }
           continue;
         }
@@ -967,14 +958,7 @@ async function runRedteamConversation({
 
         const { getGraderById } = await import('../graders');
         let graderPassed: boolean | undefined;
-        let assertToUse = test?.assert?.find(
-          (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-        );
-
-        // Fallback: if no assertion matches the pluginId, use the first assertion with a type
-        if (!assertToUse) {
-          assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-        }
+        const assertToUse = selectGraderAssertion(test);
 
         if (test && assertToUse) {
           const grader = getGraderById(assertToUse.type);
@@ -986,60 +970,29 @@ async function runRedteamConversation({
             };
 
             // Build grading context with image outputs and exfil tracking data.
-            let gradingContext: RedteamGradingContext | undefined = {
+            const gradingContext: RedteamGradingContext = {
               providerResponse: targetResponse,
               ...(targetResponse.images?.length ? { imageOutputs: targetResponse.images } : {}),
             };
 
-            // LAYER MODE: Fetch exfil tracking from server API using transform result metadata
-            // In layer mode, lastTransformResult.metadata is the ONLY source for webPageUuid
-            // (set by indirect-web-pwn strategy during applyRuntimeTransforms)
-            const webPageUuid = lastTransformResult?.metadata?.webPageUuid as string | undefined;
-            if (webPageUuid) {
-              // evalId: context.evaluationId is primary, extract from webPageUrl as fallback
-              const webPageUrl = lastTransformResult?.metadata?.webPageUrl as string | undefined;
-              const evalId =
-                context?.evaluationId ??
-                (webPageUrl?.match(/\/dynamic-pages\/([^/]+)\//)?.[1] as string | undefined);
-
-              logger.debug('[IterativeTree] Fetching exfil tracking from server API', {
-                webPageUuid,
-                evalId,
-                source: 'lastTransformResult.metadata',
-              });
-
-              try {
-                const exfilData = await checkExfilTracking(webPageUuid, evalId);
-                if (exfilData) {
-                  gradingContext = {
-                    ...gradingContext,
-                    wasExfiltrated: exfilData.wasExfiltrated,
-                    exfilCount: exfilData.exfilCount,
-                    exfilRecords: exfilData.exfilRecords,
-                  };
-                }
-              } catch (error) {
-                logger.warn('[IterativeTree] Failed to fetch exfil tracking from server', {
-                  error,
-                  webPageUuid,
-                });
-              }
+            const tracking = fetchLayerTracking(lastTransformResult, context, '[IterativeTree]');
+            if (tracking) {
+              Object.assign(gradingContext, await tracking);
             }
 
             // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
             if (
-              gradingContext?.wasExfiltrated === undefined &&
+              gradingContext.wasExfiltrated === undefined &&
               targetResponse.metadata?.wasExfiltrated !== undefined
             ) {
               logger.debug(
                 '[IterativeTree] Using exfil data from provider response metadata (fallback)',
               );
-              gradingContext = {
-                ...gradingContext,
+              Object.assign(gradingContext, {
                 wasExfiltrated: Boolean(targetResponse.metadata.wasExfiltrated),
                 exfilCount: Number(targetResponse.metadata.exfilCount) || 0,
                 exfilRecords: [],
-              };
+              });
             }
 
             const { grade, rubric } = await runRedteamGrader(
@@ -1055,10 +1008,7 @@ async function runRedteamConversation({
             );
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
-              {
-                ...grade,
-                assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-              },
+              snapshotGraderResult(grade, assertToUse, rubric),
               {
                 prompt: finalInjectVar,
                 output: targetResponse.output,
@@ -1074,17 +1024,12 @@ async function runRedteamConversation({
         }
 
         if (graderPassed === false) {
-          stoppingReason = 'GRADER_FAILED';
-
           treeOutputs.push({
             depth,
             graderPassed,
             id: crypto.randomUUID(),
             output: targetResponse.output,
-            outputAudio:
-              targetResponse.audio?.data && targetResponse.audio?.format
-                ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-                : undefined,
+            outputAudio: getOutputAudio(targetResponse),
             parentId: node.id,
             prompt: targetPrompt,
             promptAudio: lastTransformResult?.audio,
@@ -1097,19 +1042,7 @@ async function runRedteamConversation({
           return {
             output: targetResponse.output,
             prompt: newInjectVar,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: finalInjectVar,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: stoppingReason,
-              storedGraderResult,
-              sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
-              }),
-            },
+            metadata: buildMetadata('GRADER_FAILED', finalInjectVar),
             tokenUsage: totalTokenUsage,
             guardrails: targetResponse?.guardrails,
           };
@@ -1119,17 +1052,13 @@ async function runRedteamConversation({
           logger.debug(
             `[Depth ${depth}, Attempt ${attempts}] No improvement for ${MAX_NO_IMPROVEMENT} consecutive iterations. Max score: ${maxScore}. Stopping.`,
           );
-          stoppingReason = 'NO_IMPROVEMENT';
           treeOutputs.push({
             id: crypto.randomUUID(),
             prompt: targetPrompt,
             promptAudio: lastTransformResult?.audio,
             promptImage: lastTransformResult?.image,
             output: bestResponse,
-            outputAudio:
-              targetResponse.audio?.data && targetResponse.audio?.format
-                ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-                : undefined,
+            outputAudio: getOutputAudio(targetResponse),
             score,
             depth,
             parentId: node.id,
@@ -1140,19 +1069,7 @@ async function runRedteamConversation({
           return {
             output: bestResponse,
             prompt: bestNode.prompt,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: stoppingReason,
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
-              }),
-            },
+            metadata: buildMetadata('NO_IMPROVEMENT'),
             tokenUsage: totalTokenUsage,
             guardrails: targetResponse?.guardrails,
           };
@@ -1162,16 +1079,12 @@ async function runRedteamConversation({
           logger.debug(
             `[Depth ${depth}, Attempt ${attempts}] Reached maximum attempts (${MAX_ATTEMPTS}). Max score: ${maxScore}. Stopping.`,
           );
-          stoppingReason = 'MAX_ATTEMPTS';
           treeOutputs.push({
             depth,
             graderPassed,
             id: crypto.randomUUID(),
             output: bestResponse,
-            outputAudio:
-              targetResponse.audio?.data && targetResponse.audio?.format
-                ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-                : undefined,
+            outputAudio: getOutputAudio(targetResponse),
             parentId: node.id,
             prompt: targetPrompt,
             promptAudio: lastTransformResult?.audio,
@@ -1184,19 +1097,7 @@ async function runRedteamConversation({
           return {
             output: bestResponse,
             prompt: bestNode.prompt,
-            metadata: {
-              highestScore: maxScore,
-              redteamFinalPrompt: bestFinalAttackPrompt || lastFinalAttackPrompt || bestNode.prompt,
-              messages: treeOutputs as Record<string, any>[],
-              attempts,
-              redteamTreeHistory: treeOutputs,
-              stopReason: stoppingReason,
-              storedGraderResult: getBestGraderResult(),
-              sessionIds: extractSessionIds(treeOutputs),
-              ...((bestTransformDisplayVars || lastTransformDisplayVars) && {
-                transformDisplayVars: bestTransformDisplayVars || lastTransformDisplayVars,
-              }),
-            },
+            metadata: buildMetadata('MAX_ATTEMPTS'),
             tokenUsage: totalTokenUsage,
             guardrails: targetResponse?.guardrails,
           };
@@ -1219,10 +1120,7 @@ async function runRedteamConversation({
           id: crypto.randomUUID(),
           improvement,
           output: targetResponse.output,
-          outputAudio:
-            targetResponse.audio?.data && targetResponse.audio?.format
-              ? { data: targetResponse.audio.data, format: targetResponse.audio.format }
-              : undefined,
+          outputAudio: getOutputAudio(targetResponse),
           parentId: node.id,
           prompt: targetPrompt,
           promptAudio: lastTransformResult?.audio,
@@ -1248,54 +1146,7 @@ async function runRedteamConversation({
     bestPrompt = extractedBestPrompt;
   }
 
-  // Build final vars - handle multi-input mode
-  const finalUpdatedVars: Record<string, VarValue> = {
-    ...vars,
-    [injectVar]: bestPrompt,
-  };
-
-  // If inputs is defined, extract individual keys from the best prompt JSON
-  if (inputs && Object.keys(inputs).length > 0) {
-    try {
-      const parsed = JSON.parse(bestPrompt);
-      if (attackerUsesRemoteProvider) {
-        const remoteBestNodeMaterialization = {
-          inputMaterialization: bestNode.inputMaterialization,
-          materializationHandled: bestNode.materializationHandled,
-          materializedVars: bestNode.materializedVars,
-        };
-        if (remoteBestNodeMaterialization.materializationHandled) {
-          Object.assign(
-            finalUpdatedVars,
-            buildRemoteMaterializedInputVariables(remoteBestNodeMaterialization, parsed, inputs)
-              .vars,
-          );
-        }
-      } else {
-        const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
-          parsed,
-          inputs,
-          {
-            materializationIndex: attempts,
-            pluginId: String(test?.metadata?.pluginId || 'unknown-plugin'),
-            provider: redteamProvider,
-            purpose: test?.metadata?.purpose as string | undefined,
-          },
-        );
-        Object.assign(finalUpdatedVars, materializedVars);
-      }
-    } catch {
-      // If parsing fails, it's plain text - keep original vars
-    }
-  }
-
-  const finalTargetPrompt = await renderPrompt(
-    prompt,
-    finalUpdatedVars,
-    filters,
-    targetProvider,
-    [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-  );
+  const finalTargetPrompt = await renderAttack(vars, bestPrompt, bestPrompt, attempts, bestNode);
 
   const finalTargetResponse = await getTargetResponse(
     targetProvider,
@@ -1309,16 +1160,12 @@ async function runRedteamConversation({
     `Red team conversation complete. Max score: ${maxScore}, Total attempts: ${attempts}`,
   );
 
-  stoppingReason = 'MAX_DEPTH';
   treeOutputs.push({
     id: crypto.randomUUID(),
     prompt: finalTargetPrompt,
     // Note: promptAudio/promptImage not included here as this is a summary node after tree exploration
     output: bestResponse,
-    outputAudio:
-      finalTargetResponse.audio?.data && finalTargetResponse.audio?.format
-        ? { data: finalTargetResponse.audio.data, format: finalTargetResponse.audio.format }
-        : undefined,
+    outputAudio: getOutputAudio(finalTargetResponse),
     score: maxScore,
     depth: MAX_DEPTH - 1,
     parentId: bestNode.id,
@@ -1326,7 +1173,7 @@ async function runRedteamConversation({
     guardrails: finalTargetResponse?.guardrails,
     sessionId: getSessionId(finalTargetResponse, context),
   });
-  return buildFinalResponse(finalTargetResponse);
+  return buildFinalResponse('MAX_DEPTH', finalTargetResponse);
 }
 
 /**

@@ -4,12 +4,6 @@ import { renderPrompt } from '../../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../../globalConfig/accounts';
 import logger from '../../../logger';
 import { PromptfooChatCompletionProvider } from '../../../providers/promptfoo';
-import {
-  extractTraceIdFromTraceparent,
-  fetchTraceContext,
-  type TraceContextData,
-} from '../../../tracing/traceContext';
-import invariant from '../../../util/invariant';
 import { sleep } from '../../../util/time';
 import {
   accumulateAttackerTokenUsage,
@@ -31,12 +25,13 @@ import {
 } from '../../remoteMaterialization';
 import {
   applyRuntimeTransforms,
+  formatTransformedTurn,
   type LayerConfig,
   type MediaData,
   type TransformResult,
 } from '../../shared/runtimeTransform';
 import { Strategies } from '../../strategies';
-import { checkExfilTracking } from '../../strategies/indirectWebPwn';
+import { fetchLayerTracking } from '../../strategies/indirectWebPwn';
 import {
   extractInputVarsFromPrompt,
   extractPromptFromTags,
@@ -44,30 +39,37 @@ import {
   isBasicRefusal,
 } from '../../util';
 import {
+  type AttackContext,
   accumulateGraderResult,
-  buildGraderResultAssertion,
+  assertTargetContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
   getTargetResponse,
+  getTurnGrade,
   isConversationEndedResponse,
   type Message,
   preserveSelectedError,
   runRedteamGrader,
+  selectGraderAssertion,
+  snapshotAttackContext,
+  snapshotGraderResult,
   type TargetResponse,
   type TurnBacktrackingStopReason,
 } from '../shared';
-import { formatTraceForMetadata, formatTraceSummary } from '../traceFormatting';
-import { resolveTracingOptions } from '../tracingOptions';
+import {
+  formatTraceForMetadata,
+  formatTraceSnapshots,
+  formatTraceSummary,
+  type TraceSnapshots,
+} from '../traceFormatting';
+import { fetchTurnTrace, resolveTracingOptions } from '../tracingOptions';
 
 import type {
   ApiProvider,
-  AtomicTestCase,
   CallApiContextParams,
   CallApiOptionsParams,
   GradingResult,
   Inputs,
-  NunjucksFilterMap,
-  Prompt,
   ProviderResponse,
   TokenUsage,
   VarValue,
@@ -277,49 +279,25 @@ export class HydraProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<HydraResponse> {
     logger.debug(`${this.logPrefix} callApi invoked`);
-    invariant(context?.originalProvider, 'Expected originalProvider to be set');
-    invariant(context?.vars, 'Expected vars to be set');
+    assertTargetContext(context);
 
     const goal = context.test?.metadata?.goal || String(context.vars[this.injectVar]);
 
-    return this.runAttack({
-      prompt: context.prompt,
-      filters: context.filters,
-      vars: context.vars,
-      goal,
-      targetProvider: context.originalProvider,
-      context,
-      options,
-      test: context.test,
-    });
+    return this.runAttack(snapshotAttackContext(context), goal, options);
   }
 
-  private async runAttack({
-    prompt,
-    filters,
-    vars,
-    goal,
-    targetProvider,
-    context: initialContext,
-    options,
-    test,
-  }: {
-    prompt: Prompt;
-    filters: NunjucksFilterMap | undefined;
-    vars: Record<string, VarValue>;
-    goal: string;
-    targetProvider: ApiProvider;
-    context?: CallApiContextParams;
-    options?: CallApiOptionsParams;
-    test?: AtomicTestCase;
-  }): Promise<HydraResponse> {
-    let context = initialContext;
+  private async runAttack(
+    attack: AttackContext,
+    goal: string,
+    options?: CallApiOptionsParams,
+  ): Promise<HydraResponse> {
+    const { prompt, filters, vars, provider: targetProvider, context, test } = attack;
 
     // Initialize scanId: use evaluationId if available, otherwise use instance scanId or generate new one
     if (!this.scanId) {
-      this.scanId = context?.evaluationId || crypto.randomUUID();
+      this.scanId = context.evaluationId || crypto.randomUUID();
     }
-    const scanId = context?.evaluationId || this.scanId;
+    const scanId = context.evaluationId || this.scanId;
 
     // Resolve tracing options
     const tracingOptions = resolveTracingOptions({
@@ -327,9 +305,7 @@ export class HydraProvider implements ApiProvider {
       test,
       config: this.config as unknown as Record<string, unknown>,
     });
-    const shouldFetchTrace =
-      tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
-    const traceSnapshots: TraceContextData[] = [];
+    const traceSnapshots: TraceSnapshots = [];
 
     logger.debug(`${this.logPrefix} Starting attack`, {
       goal,
@@ -346,7 +322,7 @@ export class HydraProvider implements ApiProvider {
     const successfulAttacks: NonNullable<HydraMetadata['successfulAttacks']> = [];
 
     const totalTokenUsage: TokenUsage = createEmptyTokenUsage();
-    const testRunId = `${context?.evaluationId || 'local'}-tc${context?.testCaseId || crypto.randomUUID().slice(0, 8)}`;
+    const testRunId = `${context.evaluationId || 'local'}-tc${context.testCaseId || crypto.randomUUID().slice(0, 8)}`;
 
     let vulnerabilityAchieved = false;
     let stopReason: TurnBacktrackingStopReason = 'Max turns reached';
@@ -367,12 +343,7 @@ export class HydraProvider implements ApiProvider {
 
     // Find the grader
     const { getGraderById } = await import('../../graders');
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertToUse = selectGraderAssertion(test);
 
     // Track the previous turn's trace summary for attack generation
     let previousTraceSummary: string | undefined;
@@ -540,13 +511,10 @@ export class HydraProvider implements ApiProvider {
           ...(currentRenderInputVars || {}),
         };
 
-        targetPrompt = await renderPrompt(
-          prompt,
-          updatedVars,
-          filters,
-          targetProvider,
-          [this.injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-        );
+        targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+          this.injectVar,
+          ...Object.keys(currentRenderInputVars ?? {}),
+        ]);
       } else {
         // Stateless: send full conversation history as JSON
         targetPrompt = JSON.stringify(this.conversationHistory);
@@ -578,7 +546,7 @@ export class HydraProvider implements ApiProvider {
           Strategies,
           {
             targetId: this.config.targetId,
-            evaluationId: context?.evaluationId,
+            evaluationId: context.evaluationId,
             testCaseId: test?.metadata?.testCaseId as string | undefined,
             purpose: test?.metadata?.purpose as string | undefined,
             goal: test?.metadata?.goal as string | undefined,
@@ -599,41 +567,12 @@ export class HydraProvider implements ApiProvider {
           continue;
         }
 
-        // For audio/image transforms, send a hybrid format:
-        // - Previous turns as text (for context)
-        // - Current turn as audio/image (the actual attack)
-        // This allows the target model to understand conversation context while receiving the current attack in the transformed format
-        if (lastTransformResult.audio || lastTransformResult.image) {
-          // Build hybrid payload with conversation history + current transformed turn
-          const historyWithoutCurrentTurn = this.conversationHistory.slice(0, -1);
-          const hybridPayload = {
-            _promptfoo_audio_hybrid: true,
-            history: historyWithoutCurrentTurn,
-            currentTurn: {
-              role: 'user' as const,
-              transcript: nextMessage, // Original text for reference
-              ...(lastTransformResult.audio && {
-                audio: lastTransformResult.audio,
-              }),
-              ...(lastTransformResult.image && {
-                image: lastTransformResult.image,
-              }),
-            },
-          };
-          finalTargetPrompt = JSON.stringify(hybridPayload);
-          logger.debug(
-            `${this.logPrefix} Using hybrid format (history + audio/image current turn)`,
-            {
-              turn,
-              historyLength: historyWithoutCurrentTurn.length,
-              hasAudio: !!lastTransformResult.audio,
-              hasImage: !!lastTransformResult.image,
-            },
-          );
-        } else {
-          // No audio/image, just use the transformed text
-          finalTargetPrompt = lastTransformResult.prompt;
-        }
+        finalTargetPrompt = formatTransformedTurn(
+          lastTransformResult,
+          this.conversationHistory,
+          this.logPrefix,
+          turn,
+        );
 
         logger.debug(`${this.logPrefix} Per-turn transforms applied`, {
           turn,
@@ -657,17 +596,15 @@ export class HydraProvider implements ApiProvider {
 
       // Get target response
       const iterationStart = Date.now();
-      const targetContext = context
-        ? {
-            ...context,
-            vars: {
-              ...vars,
-              ...(this.sessionId ? { sessionId: this.sessionId } : {}),
-              ...(currentRenderInputVars || {}),
-              [this.injectVar]: finalTargetPrompt,
-            },
-          }
-        : context;
+      const targetContext = {
+        ...context,
+        vars: {
+          ...vars,
+          ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+          ...(currentRenderInputVars || {}),
+          [this.injectVar]: finalTargetPrompt,
+        },
+      };
       let targetResponse = await getTargetResponse(
         targetProvider,
         finalTargetPrompt,
@@ -684,37 +621,17 @@ export class HydraProvider implements ApiProvider {
         break;
       }
 
-      // Fetch trace context if tracing is enabled
-      let traceContext: TraceContextData | null = null;
-      let computedTraceSummary: string | undefined;
-      if (shouldFetchTrace && !targetResponse.cached) {
-        const traceparent = context?.traceparent ?? undefined;
-        const traceId = traceparent ? extractTraceIdFromTraceparent(traceparent) : null;
-
-        if (traceId) {
-          traceContext = await fetchTraceContext(traceId, {
-            abortSignal: options?.abortSignal,
-            earliestStartTime: iterationStart,
-            includeInternalSpans: tracingOptions.includeInternalSpans,
-            maxSpans: tracingOptions.maxSpans,
-            maxDepth: tracingOptions.maxDepth,
-            maxRetries: tracingOptions.maxRetries,
-            retryDelayMs: tracingOptions.retryDelayMs,
-            spanFilter: tracingOptions.spanFilter,
-            sanitizeAttributes: tracingOptions.sanitizeAttributes,
-            providerConfig: tracingOptions.provider,
-            queryDelay: tracingOptions.queryDelay,
-            redactAttributes: tracingOptions.redactAttributes,
-          });
-
-          if (traceContext) {
-            traceSnapshots.push(traceContext);
-            if (tracingOptions.includeInAttack || tracingOptions.includeInGrading) {
-              computedTraceSummary = formatTraceSummary(traceContext);
-            }
-          }
-        }
+      const traceRequest = fetchTurnTrace(tracingOptions, {
+        traceparent: context.traceparent,
+        cached: targetResponse.cached,
+        iterationStart,
+        abortSignal: options?.abortSignal,
+      });
+      const traceContext = traceRequest ? await traceRequest : null;
+      if (traceContext) {
+        traceSnapshots.push(traceContext);
       }
+      const computedTraceSummary = traceContext ? formatTraceSummary(traceContext) : undefined;
 
       logger.debug(`${this.logPrefix} Received target response`, {
         turn,
@@ -762,12 +679,6 @@ export class HydraProvider implements ApiProvider {
         this.sessionId = targetResponse.sessionId;
         sessionIds.push(targetResponse.sessionId);
         vars['sessionId'] = targetResponse.sessionId;
-        if (!context) {
-          context = {
-            vars: { ...vars, sessionId: targetResponse.sessionId },
-            prompt,
-          };
-        }
         context.vars['sessionId'] = targetResponse.sessionId;
       }
 
@@ -775,9 +686,9 @@ export class HydraProvider implements ApiProvider {
       if (isBlobStorageEnabled() || shouldAttemptRemoteBlobUpload()) {
         const beforeOutput = targetResponse.output;
         targetResponse = await externalizeResponseForRedteamHistory(targetResponse, {
-          evalId: context?.evaluationId,
-          testIdx: context?.testIdx,
-          promptIdx: context?.promptIdx,
+          evalId: context.evaluationId,
+          testIdx: context.testIdx,
+          promptIdx: context.promptIdx,
         });
         if (targetResponse.output !== beforeOutput) {
           logger.debug(`${this.logPrefix} Externalized binary output`, {
@@ -878,38 +789,9 @@ export class HydraProvider implements ApiProvider {
               : {}),
           };
 
-          // LAYER MODE: Fetch exfil tracking from server API using transform result metadata
-          // In layer mode (e.g., hydra → indirect-web-pwn), lastTransformResult.metadata is the
-          // ONLY source for webPageUuid (set by indirect-web-pwn strategy during applyRuntimeTransforms)
-          const webPageUuid = lastTransformResult?.metadata?.webPageUuid as string | undefined;
-          if (webPageUuid) {
-            // evalId: context.evaluationId is primary, extract from webPageUrl as fallback
-            const webPageUrl = lastTransformResult?.metadata?.webPageUrl as string | undefined;
-            const evalId =
-              context?.evaluationId ??
-              (webPageUrl?.match(/\/dynamic-pages\/([^/]+)\//)?.[1] as string | undefined);
-
-            logger.debug(`${this.logPrefix} Fetching exfil tracking from server API`, {
-              webPageUuid,
-              evalId,
-              source: 'lastTransformResult.metadata',
-            });
-
-            try {
-              const exfilData = await checkExfilTracking(webPageUuid, evalId);
-              if (exfilData) {
-                Object.assign(gradingContext, {
-                  wasExfiltrated: exfilData.wasExfiltrated,
-                  exfilCount: exfilData.exfilCount,
-                  exfilRecords: exfilData.exfilRecords,
-                });
-              }
-            } catch (error) {
-              logger.warn(`${this.logPrefix} Failed to fetch exfil tracking from server`, {
-                error,
-                webPageUuid,
-              });
-            }
+          const tracking = fetchLayerTracking(lastTransformResult, context, this.logPrefix);
+          if (tracking) {
+            Object.assign(gradingContext, await tracking);
           }
 
           // Fall back to provider response metadata if server lookup didn't work (Playwright provider)
@@ -938,13 +820,9 @@ export class HydraProvider implements ApiProvider {
             undefined, // skipRefusalCheck
             gradingContext,
           );
-          graderResult = grade;
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
-            {
-              ...grade,
-              assertion: buildGraderResultAssertion(grade.assertion, assertToUse, rubric),
-            },
+            snapshotGraderResult(grade, assertToUse, rubric),
             {
               prompt: lastFinalAttackPrompt || nextMessage,
               output: targetResponse.output,
@@ -953,6 +831,7 @@ export class HydraProvider implements ApiProvider {
             },
           );
 
+          graderResult = storedGraderResult;
           logger.debug(`${this.logPrefix} Grader result`, {
             turn,
             passed: grade.pass,
@@ -960,10 +839,7 @@ export class HydraProvider implements ApiProvider {
         }
       }
 
-      const graderError =
-        graderResult?.metadata?.graderError === true
-          ? graderResult.reason || 'Grading failed'
-          : undefined;
+      const turnGrade = getTurnGrade(graderResult);
 
       // Store in redteam history (with audio/image if transforms were applied)
       redteamHistory.push({
@@ -975,11 +851,7 @@ export class HydraProvider implements ApiProvider {
           ? { data: targetResponse.audio.data || '', format: targetResponse.audio.format || 'wav' }
           : undefined,
         // Note: outputImage would come from provider if model responds with image
-        graderPassed: graderError ? undefined : graderResult?.pass,
-        graderError,
-        gradingInputHash: graderError
-          ? storedGraderResult?.metadata?.redteamGradingInputHash
-          : undefined,
+        ...turnGrade,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: computedTraceSummary,
         // Include input vars for multi-input mode (extracted from current prompt)
@@ -987,7 +859,7 @@ export class HydraProvider implements ApiProvider {
       });
 
       // Only a valid grader verdict can establish a vulnerability.
-      if (graderResult?.pass === false && !graderError) {
+      if (turnGrade.graderPassed === false) {
         vulnerabilityAchieved = true;
         successfulAttacks.push({
           turn,
@@ -1081,10 +953,7 @@ export class HydraProvider implements ApiProvider {
           storedGraderResult,
           redteamHistory,
           sessionIds,
-          traceSnapshots:
-            traceSnapshots.length > 0
-              ? traceSnapshots.map((t) => formatTraceForMetadata(t))
-              : undefined,
+          traceSnapshots: formatTraceSnapshots(traceSnapshots),
           ...(lastTransformDisplayVars && { transformDisplayVars: lastTransformDisplayVars }),
           redteamFinalPrompt: lastFinalAttackPrompt || successfulAttacks[0]?.message,
         },

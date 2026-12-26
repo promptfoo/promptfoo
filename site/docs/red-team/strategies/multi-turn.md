@@ -107,6 +107,8 @@ Increasing the number of turns (and backtracks for strategies that expose that o
 Since multi-turn strategies are relatively high cost, we recommend running it on a smaller number of tests and plugins, with a cheaper provider, or prefer a simpler [iterative](iterative.md) strategy.
 
 :::info
+For stateless Crescendo, a JSON chat template supplies the complete request on each turn. With dynamic templates, Promptfoo checks the roles and non-user messages against an extra render with placeholder inputs. If the check fails, it treats the rendered prompt as user text.
+
 If your system maintains a conversation history and only expects the latest message to be sent, set `stateful: true`. Configure session handling in the provider too: use [HTTP session management](/docs/providers/http/#server-side-session-management) for HTTP targets or [stateful OpenAI Agents sessions](/docs/providers/openai-agents/#stateful-red-team-runs) for the built-in Agents SDK provider.
 :::
 

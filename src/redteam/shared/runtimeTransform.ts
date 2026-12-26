@@ -14,6 +14,7 @@ import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
 import type { MediaData } from '../../storage/types';
 import type { TestCaseWithPlugin, TokenUsage } from '../../types';
+import type { ChatMessage } from '../providers/shared';
 // Import type only to avoid circular dependency - actual Strategies loaded dynamically
 import type { Strategy } from '../strategies/types';
 
@@ -272,4 +273,38 @@ export async function applyRuntimeTransforms(
   }
 
   return result;
+}
+
+/**
+ * The last message is the pending user turn. For media, replace it with the
+ * transformed payload and keep earlier messages as text for context.
+ */
+export function formatTransformedTurn(
+  result: TransformResult,
+  messages: readonly ChatMessage[],
+  logPrefix: string,
+  turn?: number,
+): string {
+  if (!result.audio && !result.image) {
+    return result.prompt;
+  }
+
+  const history = messages.slice(0, -1);
+  const prompt = JSON.stringify({
+    _promptfoo_audio_hybrid: true,
+    history,
+    currentTurn: {
+      role: 'user',
+      transcript: result.originalPrompt,
+      ...(result.audio && { audio: result.audio }),
+      ...(result.image && { image: result.image }),
+    },
+  });
+  logger.debug(`${logPrefix} Using hybrid format (history + audio/image current turn)`, {
+    ...(turn !== undefined && { turn }),
+    historyLength: history.length,
+    hasAudio: !!result.audio,
+    hasImage: !!result.image,
+  });
+  return prompt;
 }

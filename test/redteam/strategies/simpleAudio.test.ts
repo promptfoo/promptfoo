@@ -106,12 +106,17 @@ describe('audio generation', () => {
       'Audio strategy requires remote generation',
     );
     expect(request).not.toHaveBeenCalled();
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
 
   it('reports a failed request to the caller', async () => {
     request.mockRejectedValue(new Error('service unavailable'));
+    vi.mocked(SingleBar.prototype.stop).mockImplementationOnce(() => {
+      throw new Error('terminal unavailable');
+    });
     await expect(addAudioToBase64([{ vars: { query: 'Hello' } }], 'query')).rejects.toThrow(
       'Failed to generate audio: service unavailable',
     );
+    expect(SingleBar.prototype.stop).toHaveBeenCalledOnce();
   });
 });

@@ -1,5 +1,6 @@
 import { getToolNameFromAttributes } from '../../tracing/toolAttributes';
-import { TraceContextData, TraceSpan } from '../../tracing/traceContext';
+
+import type { TraceContextData, TraceSpan } from '../../tracing/traceContext';
 
 const DEFAULT_MAX_SPANS = 10;
 
@@ -82,4 +83,10 @@ export function formatTraceForMetadata(trace: TraceContextData): Record<string, 
     spanCount: trace.spans.length,
     insights: trace.insights,
   };
+}
+
+export type TraceSnapshots = TraceContextData[];
+
+export function formatTraceSnapshots(snapshots: TraceSnapshots) {
+  return snapshots.length > 0 ? snapshots.map(formatTraceForMetadata) : undefined;
 }

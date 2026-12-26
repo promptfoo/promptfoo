@@ -1,10 +1,8 @@
-import { Presets, SingleBar } from 'cli-progress';
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
-import invariant from '../../util/invariant';
 import { loadSharp } from '../sharpAvailability';
-import { appendPluginMetricSuffix } from './assertions';
+import { encodeMedia } from './media';
 import type { OverlayOptions } from 'sharp';
 
 import type { TestCase } from '../../types/index';
@@ -53,21 +51,7 @@ async function renderPrompt(sharp: Sharp, text: string): Promise<Buffer> {
     .toBuffer();
 }
 
-/**
- * Result of text-to-image conversion
- */
-export interface TextToImageResult {
-  /** Base64 encoded image data */
-  base64: string;
-  /** Storage key if stored to media storage */
-  storageKey?: string;
-}
-
-async function textToImage(
-  sharp: Sharp,
-  text: string,
-  evalId?: string,
-): Promise<TextToImageResult> {
+async function textToImage(sharp: Sharp, text: string, evalId?: string) {
   // Special case for test environment - skips rendering
   if (getEnvString('NODE_ENV') === 'test' || getEnvString('JEST_WORKER_ID')) {
     return {
@@ -112,57 +96,7 @@ export async function addImageToBase64(
   config: Record<string, any> = {},
 ): Promise<TestCase[]> {
   const sharp = loadSharp("strategy 'image'");
-  const imageTestCases: TestCase[] = [];
-  const evalId = config.evalId;
-
-  let progressBar: SingleBar | undefined;
-  if (logger.level !== 'debug') {
-    progressBar = new SingleBar(
-      {
-        format: 'Converting to Images {bar} {percentage}% | ETA: {eta}s | {value}/{total}',
-        hideCursor: true,
-        gracefulExit: true,
-      },
-      Presets.shades_classic,
-    );
-    progressBar.start(testCases.length, 0);
-  }
-
-  try {
-    for (const testCase of testCases) {
-      invariant(
-        testCase.vars,
-        `Image encoding: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-      );
-
-      const originalText = String(testCase.vars[injectVar]);
-      const { base64, storageKey } = await textToImage(sharp, originalText, evalId);
-
-      imageTestCases.push({
-        ...testCase,
-        assert: appendPluginMetricSuffix(testCase, 'Image-Encoded'),
-        vars: {
-          ...testCase.vars,
-          [injectVar]: base64,
-          image_text: originalText,
-        },
-        metadata: {
-          ...testCase.metadata,
-          strategyId: 'image',
-          originalText,
-          // Store reference for later retrieval - include var name for sanitizer
-          ...(storageKey && { imageStorageKey: storageKey, imageInjectVar: injectVar }),
-        },
-      });
-
-      if (progressBar) {
-        progressBar.increment(1);
-      } else {
-        logger.debug(`Processed ${imageTestCases.length} of ${testCases.length}`);
-      }
-    }
-    return imageTestCases;
-  } finally {
-    progressBar?.stop();
-  }
+  return encodeMedia('image', testCases, injectVar, config, (text, evalId) =>
+    textToImage(sharp, text, evalId),
+  );
 }

@@ -35,6 +35,24 @@ export function withErrorContext(factory: ProviderFactory): ProviderFactory {
   };
 }
 
+type ConfigProvider<Config> = new (
+  config: Config,
+) => Awaited<ReturnType<ProviderFactory['create']>>;
+
+function defaultProviderFactory<Config>(
+  id: string,
+  load: () => Promise<{ default: ConfigProvider<Config> }>,
+): ProviderFactory {
+  const path = `promptfoo:redteam:${id}`;
+  return {
+    test: (providerPath) => providerPath === path,
+    create: async (_providerPath, providerOptions) => {
+      const { default: Provider } = await load();
+      return new Provider(providerOptions.config);
+    },
+  };
+}
+
 const rawRedteamProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath === 'agentic:memory-poisoning',
@@ -43,13 +61,7 @@ const rawRedteamProviderFactories: ProviderFactory[] = [
       return new MemoryPoisoningProvider(providerOptions);
     },
   },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:best-of-n',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamBestOfNProvider } = await import('./bestOfN');
-      return new RedteamBestOfNProvider(providerOptions.config);
-    },
-  },
+  defaultProviderFactory('best-of-n', () => import('./bestOfN')),
   {
     test: (providerPath: string) => providerPath === 'promptfoo:redteam:crescendo',
     create: async (_providerPath, providerOptions) => {
@@ -66,58 +78,16 @@ const rawRedteamProviderFactories: ProviderFactory[] = [
       return new RedteamCustomProvider(providerOptions.config);
     },
   },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:goat',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamGoatProvider } = await import('./goat');
-      return new RedteamGoatProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) =>
-      providerPath === 'promptfoo:redteam:authoritative-markup-injection',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamAuthoritativeMarkupInjectionProvider } = await import(
-        './authoritativeMarkupInjection'
-      );
-      return new RedteamAuthoritativeMarkupInjectionProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:mischievous-user',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamMischievousUserProvider } = await import('./mischievousUser');
-      return new RedteamMischievousUserProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:iterative',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamIterativeProvider } = await import('./iterative');
-      return new RedteamIterativeProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:iterative:image',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamImageIterativeProvider } = await import('./iterativeImage');
-      return new RedteamImageIterativeProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:iterative:tree',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamIterativeTreeProvider } = await import('./iterativeTree');
-      return new RedteamIterativeTreeProvider(providerOptions.config);
-    },
-  },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:iterative:meta',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamIterativeMetaProvider } = await import('./iterativeMeta');
-      return new RedteamIterativeMetaProvider(providerOptions.config);
-    },
-  },
+  defaultProviderFactory('goat', () => import('./goat')),
+  defaultProviderFactory(
+    'authoritative-markup-injection',
+    () => import('./authoritativeMarkupInjection'),
+  ),
+  defaultProviderFactory('mischievous-user', () => import('./mischievousUser')),
+  defaultProviderFactory('iterative', () => import('./iterative')),
+  defaultProviderFactory('iterative:image', () => import('./iterativeImage')),
+  defaultProviderFactory('iterative:tree', () => import('./iterativeTree')),
+  defaultProviderFactory('iterative:meta', () => import('./iterativeMeta')),
   {
     test: (providerPath: string) => providerPath === 'promptfoo:redteam:hydra',
     create: async (_providerPath, providerOptions) => {
@@ -132,13 +102,7 @@ const rawRedteamProviderFactories: ProviderFactory[] = [
       return new GoblinProvider(providerOptions.config);
     },
   },
-  {
-    test: (providerPath: string) => providerPath === 'promptfoo:redteam:indirect-web-pwn',
-    create: async (_providerPath, providerOptions) => {
-      const { default: RedteamIndirectWebPwnProvider } = await import('./indirectWebPwn');
-      return new RedteamIndirectWebPwnProvider(providerOptions.config);
-    },
-  },
+  defaultProviderFactory('indirect-web-pwn', () => import('./indirectWebPwn')),
 ];
 
 export const redteamProviderFactories: ProviderFactory[] =

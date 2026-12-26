@@ -309,7 +309,7 @@ redteam:
 
 ## Custom Provider for Audio/Image Targets
 
-When using layer with audio or image transforms, your custom provider receives a hybrid JSON payload. Here's how to handle it:
+With audio or image transforms, your custom provider receives a hybrid JSON payload. For Crescendo and custom strategies, `history` preserves the roles of instructions, examples, and previous turns from a JSON chat template. The current user message appears in `currentTurn` as media with a transcript.
 
 ```javascript title="audio-provider.js"
 class AudioProvider {

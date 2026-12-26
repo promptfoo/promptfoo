@@ -29,15 +29,6 @@ export function getAjv(): Ajv {
   return ajvInstance;
 }
 
-export function isValidJson(str: string): boolean {
-  try {
-    JSON.parse(str);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Creates a truncated version of an object for safe JSON stringification.
  * Prevents memory issues by limiting string, array, and object sizes.

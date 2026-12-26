@@ -61,6 +61,28 @@ describe('multilingual', () => {
     expect(usage).toMatchObject(tokenUsage);
   });
 
+  it('retries an empty remote singleton but not a rejected one', async () => {
+    remote.mockReturnValue(true);
+    const tests = ['empty', 'rejected'].map((query) => ({ vars: { query } }));
+    const result = [
+      { vars: { query: 'vacío' }, metadata: { originalText: 'empty', language: 'es' } },
+    ];
+    request
+      .mockResolvedValueOnce(createMockFetchResponse({ result: [] }))
+      .mockResolvedValueOnce(createMockFetchResponse({ result }))
+      .mockRejectedValueOnce(new Error('timeout'));
+
+    const rows = await addMultilingual(tests, 'query', {
+      ...config,
+      remoteChunkSize: 1,
+      maxConcurrency: 1,
+    });
+    expect(rows).toEqual(result);
+    expect(
+      request.mock.calls.map(([, req]) => JSON.parse(req!.body as string).testCases[0]),
+    ).toEqual([tests[0], tests[0], tests[1]]);
+  });
+
   it('meters the loaded local model when no provider is selected', async () => {
     const usage = {};
     vi.mocked(manager.getProvider).mockResolvedValue(translator('local'));
