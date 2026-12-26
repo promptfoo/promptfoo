@@ -1,5 +1,5 @@
 # LiteLLM proxy server configuration
-# Usage: litellm --config litellm_config.yaml
+# Usage: litellm --config litellm_config.yaml --host 127.0.0.1 --port 4000
 
 model_list:
   - model_name: gpt-4.1

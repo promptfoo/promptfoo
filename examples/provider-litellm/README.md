@@ -1,13 +1,13 @@
 # provider-litellm (LiteLLM Provider)
 
-You can run this example with:
+Download the example for the latest release.
 
 ```bash
 npx promptfoo@latest init --example provider-litellm
 cd provider-litellm
 ```
 
-This example demonstrates how to use the LiteLLM provider with promptfoo to evaluate multiple models through a unified interface.
+If you are testing a source checkout, use its `examples/provider-litellm` directory instead. The downloaded files can differ from the ones on your branch.
 
 ## What is LiteLLM?
 
@@ -25,7 +25,7 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
    export GOOGLE_AI_API_KEY=your-google-key
    ```
 
-   The proxy can start with any one of these keys. To evaluate a subset, remove unused chat providers from `promptfooconfig.yaml` and their routes from `litellm_config.yaml`, or use a promptfoo config that selects only routes with configured credentials.
+   The proxy can start with any one of these keys. To evaluate a subset, leave the shared YAML settings in place and filter the chat providers in step 4. For example, run `npx promptfoo@latest eval --filter-providers claude-sonnet-5` to use only Claude for chat.
 
    Keep `OPENAI_API_KEY` for the default embedding route even if you omit GPT chat. To run without OpenAI, configure an embedding provider you can access in both configs, or remove the `similar` assertion and its `defaultTest.options.provider.embedding` setting.
 
@@ -39,16 +39,26 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
 
 3. **Start the LiteLLM proxy**:
 
+   Generate a random key starting with `sk-` in a password manager. Paste that same key at both Bash prompts below. The first sets the proxy key. The second sets the client key. Keep the upstream keys in the proxy terminal.
+
    ```bash
-   # Use the provided script
-   ./start-proxy.sh
+   read -rs -p "Proxy key: " LITELLM_MASTER_KEY
+   echo
+   export LITELLM_MASTER_KEY
+
+   # Use Bash even when the downloaded script lacks execute permission
+   bash ./start-proxy.sh
 
    # Or manually:
-   litellm --config litellm_config.yaml --port 4000
+   litellm --config litellm_config.yaml --host 127.0.0.1 --port 4000
    ```
 
-4. **Run the evaluation**:
+4. **Run the evaluation** in a second terminal in the example directory. Use the key from step 3.
+
    ```bash
+   read -rs -p "Proxy key: " LITELLM_API_KEY
+   echo
+   export LITELLM_API_KEY
    npx promptfoo@latest eval
    ```
 
@@ -80,28 +90,15 @@ The proxy keeps client-facing `model_name` aliases separate from backend routes.
 
 ## Example Configuration
 
-The example evaluates translation and creative writing tasks across three different providers:
+The [example config](./promptfooconfig.yaml) runs two prompts against each of three chat models. It checks the translation with `text-embedding-3-large` and counts the lines in the haiku.
 
-Each test supplies its own prompt so translation assertions apply to translations
-and the three-line assertion applies to the haiku. The evaluation runs six cases.
-
-```yaml
-providers:
-  - litellm:gpt-4.1
-  - litellm:claude-sonnet-5
-  - litellm:gemini-2.5-pro
-
-defaultTest:
-  options:
-    provider:
-      embedding: litellm:embedding:text-embedding-3-large
-```
+All four routes use `LITELLM_API_BASE` and share the `&proxy` settings so they reach the same proxy without sending your OpenAI organization ID.
 
 ## Troubleshooting
 
 ### Common Errors
 
-- **"Connection refused 0.0.0.0:4000"**: The LiteLLM proxy server is not running. Start it first with `./start-proxy.sh`
+- **"Connection refused 127.0.0.1:4000"**: The LiteLLM proxy server is not running. Start it first with `bash ./start-proxy.sh`
 - **"API key not found"**: Set the appropriate environment variables before starting the proxy
 - **"Model not found"**: Ensure the model is included when starting the proxy server
 
@@ -110,25 +107,23 @@ defaultTest:
 1. **Check proxy is running**:
 
    ```bash
-   curl http://localhost:4000/health/liveliness
+   curl http://127.0.0.1:4000/health/liveliness
    ```
 
-2. **Verify a required key is set**:
+2. **Check the client key in the evaluation terminal**:
    ```bash
-   test -n "$OPENAI_API_KEY" && echo 'OpenAI key is set'
+   test -n "$LITELLM_API_KEY" && echo 'LiteLLM client key is set'
    ```
 
 ## Advanced Usage
 
 ### Custom Server URL
 
-If your LiteLLM proxy runs on a different host or port:
+If your LiteLLM proxy runs on a different host or port, update the example's shared URL in `promptfooconfig.yaml` so both chat and embedding requests reach it:
 
 ```yaml
-providers:
-  - id: litellm:gpt-4.1
-    config:
-      apiBaseUrl: https://your-litellm-server.com
+env:
+  LITELLM_API_BASE: https://your-litellm-server.com
 ```
 
 ### Using Config File
@@ -136,7 +131,7 @@ providers:
 For more complex setups, use the config file:
 
 ```bash
-litellm --config litellm_config.yaml
+litellm --config litellm_config.yaml --host 127.0.0.1 --port 4000
 ```
 
 ## Learn More
