@@ -11,11 +11,8 @@ const privateApi = 'https://reports.example/api';
 const privateApp = 'https://reports.example';
 const cutoff = '2026-03-09T00:00:00.000Z';
 const beforeCutoff = '2026-03-08T23:59:59.999Z';
-const identity = {
-  user: { id: 'user-1', createdAt: cutoff },
-  organization: { id: 'org-1' },
-  app: { url: privateApp },
-};
+const user = { id: 'user-1', createdAt: cutoff };
+const identity = { user, organization: { id: 'org-1' }, app: { url: privateApp } };
 
 describe('CloudConfig', () => {
   beforeEach(() => {
@@ -23,10 +20,7 @@ describe('CloudConfig', () => {
     vi.stubEnv('API_HOST', undefined);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(identity));
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(() => vi.restoreAllMocks().unstubAllEnvs());
 
   it('reads the selected configuration when a deferred instance is first used', () => {
     writeGlobalConfig({ cloud: { apiKey: 'early' } });
@@ -51,8 +45,7 @@ describe('CloudConfig', () => {
 
   it('prefers saved credentials and restores the environment fallback on logout', () => {
     vi.stubEnv('PROMPTFOO_CLOUD_API_URL', 'https://env.example/prefix///');
-    vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', 'X-Env');
-    vi.stubEnv('PROMPTFOO_API_KEY', 'env-key');
+    vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', 'X-Env').stubEnv('PROMPTFOO_API_KEY', 'env-key');
     writeGlobalConfig({
       id: 'installation',
       cloud: {
@@ -82,8 +75,7 @@ describe('CloudConfig', () => {
 
   it('validates a login token under its requested header instead of the saved header', async () => {
     writeGlobalConfig({ cloud: { authHeaderName: 'X-Saved' } });
-    const saved = new CloudConfig();
-    await saved.validateApiToken('candidate-token', privateApi, 'X-Login');
+    await new CloudConfig().validateApiToken('candidate-token', privateApi, 'X-Login');
     const [url, options] = vi.mocked(fetch).mock.calls[0];
     expect(url).toBe(`${privateApi}/api/v1/users/me`);
     const headers = new Headers(options?.headers);
@@ -108,13 +100,12 @@ describe('CloudConfig', () => {
 
   it('keeps eval-level env overrides out of cloud credential routing', () => {
     const original = cliState.config;
-    cliState.config = {
-      env: {
-        API_HOST: privateApi,
-        PROMPTFOO_CLOUD_API_URL: privateApi,
-        PROMPTFOO_CLOUD_AUTH_HEADER: 'X-Eval',
-      },
+    const env = {
+      API_HOST: privateApi,
+      PROMPTFOO_CLOUD_API_URL: privateApi,
+      PROMPTFOO_CLOUD_AUTH_HEADER: 'X-Eval',
     };
+    cliState.config = { env };
     cloudConfig.setApiKey('saved');
     try {
       expect(getEnvString('API_HOST')).toBe(privateApi);
@@ -136,23 +127,21 @@ describe('CloudConfig', () => {
     ['https://api.promptfoo.app.internal.example', privateApp, false, cutoff, true],
     ['https://reports.example/prefix/promptfoo.app', privateApp, false, cutoff, true],
     ['https://www.promptfoo.app@reports.example', privateApp, false, cutoff, true],
-  ] as const)(
-    'sets sharing for API %s, app %s, license %s, created %s',
-    async (apiHost, url, hasActiveLicense, createdAt, expected) => {
-      cloudConfig.setSharing(!expected);
-      vi.mocked(fetch).mockResolvedValue(
-        Response.json({
-          ...identity,
-          app: { url },
-          user: { ...identity.user, createdAt },
-          hasActiveLicense,
-        }),
-      );
-      const result = await cloudConfig.validateAndSetApiToken('candidate', apiHost);
-      expect(result.hasActiveLicense).toBe(hasActiveLicense ?? false);
-      expect(new CloudConfig().getSharing()).toBe(expected);
-    },
-  );
+  ] as const)('sets sharing for API %s, app %s, license %s, created %s', async (...row) => {
+    const [apiHost, url, hasActiveLicense, createdAt, expected] = row;
+    cloudConfig.setSharing(!expected);
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json({
+        ...identity,
+        app: { url },
+        user: { ...identity.user, createdAt },
+        hasActiveLicense,
+      }),
+    );
+    const result = await cloudConfig.validateAndSetApiToken('candidate', apiHost);
+    expect(result.hasActiveLicense).toBe(hasActiveLicense ?? false);
+    expect(new CloudConfig().getSharing()).toBe(expected);
+  });
 
   it.each([true, false])(
     'preserves public sharing preference %s when the license field is omitted',

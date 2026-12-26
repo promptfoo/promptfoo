@@ -29,22 +29,18 @@ it('retains executable and legacy prompt fields, default affixes and callable fi
 });
 
 it('reports malformed prompt fields, affixes and filter entries at their locations', () => {
-  const parsed = TestSuiteSchema.safeParse({
-    ...base,
-    prompts: [{ raw: 3 }, { label: false, function: 'file' }],
-    tests: [{ options: { prefix: 1, suffix: 2 } }],
-    nunjucksFilters: { lower: 'text' },
-  });
+  const prompts = [{ raw: 3 }, { label: false, function: 'file' }];
+  const tests = [{ options: { prefix: 1, suffix: 2 } }];
+  const nunjucksFilters = { lower: 'text' };
+  const parsed = TestSuiteSchema.safeParse({ ...base, prompts, tests, nunjucksFilters });
   expect(parsed.error?.issues.map((i) => i.path.join('.'))).toEqual(
-    expect.arrayContaining([
-      'prompts.0.raw',
-      'prompts.0.label',
-      'prompts.1.raw',
-      'prompts.1.label',
-      'prompts.1.function',
-      'tests.0.options.prefix',
-      'tests.0.options.suffix',
-      'nunjucksFilters.lower',
-    ]),
+    expect.arrayContaining(
+      [
+        ['prompts.0.raw', 'prompts.0.label'],
+        ['prompts.1.raw', 'prompts.1.label', 'prompts.1.function'],
+        ['tests.0.options.prefix', 'tests.0.options.suffix'],
+        ['nunjucksFilters.lower'],
+      ].flat(),
+    ),
   );
 });

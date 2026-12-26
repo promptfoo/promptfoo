@@ -1,8 +1,4 @@
-type SanitizableResponse = {
-  data: unknown;
-  statusText: string;
-  headers: Record<string, string>;
-};
+type SanitizableResponse = { data: unknown; statusText: string; headers: Record<string, string> };
 
 /**
  * Options for cache behavior in fetchWithCache.

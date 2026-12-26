@@ -24,11 +24,7 @@ export const FileChangeStatus = {
 } as const;
 export type FileChangeStatus = (typeof FileChangeStatus)[keyof typeof FileChangeStatus];
 
-export const CodeScanOutputFormat = {
-  TEXT: 'text',
-  JSON: 'json',
-  SARIF: 'sarif',
-} as const;
+export const CodeScanOutputFormat = { TEXT: 'text', JSON: 'json', SARIF: 'sarif' } as const;
 export type CodeScanOutputFormat = (typeof CodeScanOutputFormat)[keyof typeof CodeScanOutputFormat];
 
 export const CodeScanOutputFormatSchema = z.enum(['text', 'json', 'sarif']);
@@ -93,10 +89,7 @@ export function getSeverityRank(severity: CodeScanSeverity): number {
  * @returns Object with emoji and rank properties
  */
 export function getSeverityDisplay(severity: CodeScanSeverity): SeverityDisplay {
-  return {
-    emoji: getSeverityEmoji(severity),
-    rank: getSeverityRank(severity),
-  };
+  return { emoji: getSeverityEmoji(severity), rank: getSeverityRank(severity) };
 }
 
 /**
@@ -116,11 +109,7 @@ export function formatSeverity(
   const emoji = getSeverityEmoji(severity);
   const displayText = severity === CodeScanSeverity.NONE ? 'All Clear' : capitalize(severity);
 
-  if (style === 'markdown') {
-    return `_${emoji} ${displayText}_\n\n`;
-  }
-
-  return `${emoji} ${displayText}`;
+  return style === 'markdown' ? `_${emoji} ${displayText}_\n\n` : `${emoji} ${displayText}`;
 }
 
 export function filterBySeverity<T extends { severity?: CodeScanSeverity }>(comments: T[]): T[] {
@@ -184,10 +173,7 @@ export function validateSeverity(severity: string): CodeScanSeverity {
  * Schema for a valid line range in a file's diff.
  * Used for validating PR comment line numbers.
  */
-export const LineRangeSchema = z.object({
-  start: z.number(),
-  end: z.number(),
-});
+export const LineRangeSchema = z.object({ start: z.number(), end: z.number() });
 
 export const FileRecordSchema = z.object({
   path: z.string(),
@@ -293,11 +279,7 @@ export interface JsonRpcMessage {
   method?: string;
   params?: unknown;
   result?: unknown;
-  error?: {
-    code: number;
-    message: string;
-    data?: unknown;
-  };
+  error?: { code: number; message: string; data?: unknown };
   // Allow additional properties for internal routing (e.g., _batch_id)
   [key: string]: unknown;
 }
@@ -307,11 +289,7 @@ export interface SocketAuthCredentials {
   apiKey?: string;
   oidcToken?: string;
   // Fork PR authentication (when OIDC unavailable due to GitHub blocking OIDC for forks)
-  forkPR?: {
-    owner: string;
-    repo: string;
-    number: number;
-  };
+  forkPR?: { owner: string; repo: string; number: number };
 }
 
 // GitHub types

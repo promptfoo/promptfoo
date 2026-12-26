@@ -20,6 +20,7 @@ import {
 import { filterProviders } from '../../../src/util/eval/filterProviders';
 import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer';
 import { receiveHttp } from '../../providers/http/receiver';
+import { expectFields } from '../matchers';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
 vi.mock('../../../src/telemetry');
@@ -100,19 +101,16 @@ describe('combining configs', () => {
   });
 
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
-    const alpha = file('alpha.yaml', {
-      ...basic,
-      env: { OPENAI_API_BASE_URL: 'https://alpha.invalid' },
-    });
+    const env = { OPENAI_API_BASE_URL: 'https://alpha.invalid' };
+    const alpha = file('alpha.yaml', { ...basic, env });
     const omega = file('omega.yaml', { env: { OPENAI_API_BASE_URL: 'https://omega.invalid' } });
 
     // The previous CLI expanded a directory in reverse enumeration order.
     // The last config wins. Keep an upgrade from silently changing the target.
     const first = fs.readdirSync(directory, { withFileTypes: true })[0].name;
     const wildcard = await resolve({ config: [path.join(directory, '*.yaml')] }, {});
-    expect(wildcard.testSuite.env?.OPENAI_API_BASE_URL).toBe(
-      first === 'alpha.yaml' ? 'https://alpha.invalid' : 'https://omega.invalid',
-    );
+    const actual = wildcard.testSuite.env?.OPENAI_API_BASE_URL;
+    expect(actual).toBe(first === 'alpha.yaml' ? 'https://alpha.invalid' : 'https://omega.invalid');
 
     const explicit = await resolve({ config: [alpha, omega] }, {});
     expect(explicit.testSuite.env?.OPENAI_API_BASE_URL).toBe('https://omega.invalid');
@@ -181,10 +179,8 @@ describe('combining configs', () => {
       extensions: [hook],
     });
     const rows = await run(resolved);
-    expect(rows.map((row) => row.response?.output)).toEqual([
-      '<first second first second first>',
-      '<first second first second second>',
-    ]);
+    const expected = ['<first second first second first>', '<first second first second second>'];
+    expect(rows.map((row) => row.response?.output)).toEqual(expected);
     expect(rows[0].testCase.metadata).toMatchObject({ first: 'first', second: 'second' });
     expect(rows[0].gradingResult?.componentResults).toMatchObject([
       { assertion: { value: 'first' }, pass: true },
@@ -218,43 +214,32 @@ describe('combining configs', () => {
       resolved.testSuite.providers = providers;
       const send = vi.spyOn(providers[0], 'callApi').mockResolvedValue({ output: 'ok' });
       await run(resolved);
-      expect(send.mock.calls.map(([input]) => input)).toEqual(
-        owner === 'unrelated' ? selectors : ['external-vendor', 'secondary'],
-      );
+      const actual = send.mock.calls.map(([input]) => input);
+      expect(actual).toEqual(owner === 'unrelated' ? selectors : ['external-vendor', 'secondary']);
     },
   );
 
   it('preserves absence and explicit empty scenarios', async () => {
     const { config } = await resolveFiles(basic, basic);
-    expect(config.scenarios).toBeUndefined();
-    expect(config.defaultTest).toBeUndefined();
-    expect(config.sharing).toBeUndefined();
+    expectFields(config, { scenarios: undefined, defaultTest: undefined, sharing: undefined });
     expect(config.redteam).toBeUndefined();
-    expect((await resolveFiles(basic, { ...basic, scenarios: [] })).testSuite.scenarios).toEqual(
-      [],
-    );
+    const actual = (await resolveFiles(basic, { ...basic, scenarios: [] })).testSuite.scenarios;
+    expect(actual).toEqual([]);
   });
 
   it('combines sorted red team lists and lets later scalar settings override', async () => {
+    const redteam = {
+      plugins: ['ssrf', 'bola'],
+      entities: ['dog', 'cat'],
+      strategies: ['prompt-injection', 'jailbreak'],
+      purpose: 'docs',
+      numTests: 1,
+    };
+    const strategies = ['basic', 'jailbreak'];
     const { testSuite } = await resolveFiles(
       basic,
-      {
-        redteam: {
-          plugins: ['ssrf', 'bola'],
-          entities: ['dog', 'cat'],
-          strategies: ['prompt-injection', 'jailbreak'],
-          purpose: 'docs',
-          numTests: 1,
-        },
-      },
-      {
-        redteam: {
-          plugins: ['bfla', 'bola'],
-          entities: ['ant', 'cat'],
-          strategies: ['basic', 'jailbreak'],
-          numTests: 2,
-        },
-      },
+      { redteam },
+      { redteam: { plugins: ['bfla', 'bola'], entities: ['ant', 'cat'], strategies, numTests: 2 } },
       { redteam: { strategies: [], plugins: [] } },
       basic,
     );
@@ -267,26 +252,17 @@ describe('combining configs', () => {
     });
   });
 
-  it('keeps empty red team lists when only a purpose is configured', async () => {
+  it('keeps empty red team lists when only a purpose is configured', async () =>
     expect((await resolveFiles(basic, { redteam: { purpose: 'docs' } })).testSuite.redteam).toEqual(
-      {
-        purpose: 'docs',
-        plugins: [],
-        strategies: [],
-      },
-    );
-  });
+      { purpose: 'docs', plugins: [], strategies: [] },
+    ));
 
   it('respects a sharing opt-out even with a configured server', async () => {
-    const sharing = {
-      apiBaseUrl: 'https://api.example.com',
-      appBaseUrl: 'https://app.example.com',
-    };
+    const apiBaseUrl = 'https://api.example.com';
+    const sharing = { apiBaseUrl, appBaseUrl: 'https://app.example.com' };
     expect((await resolveFiles({ sharing }, basic)).config.sharing).toEqual(sharing);
-    expect(
-      (await resolveFiles({ ...basic, sharing: false }, { sharing }, { sharing: true })).config
-        .sharing,
-    ).toBe(false);
+    const result = await resolveFiles({ ...basic, sharing: false }, { sharing }, { sharing: true });
+    expect(result.config.sharing).toBe(false);
   });
 
   it.each([
@@ -294,14 +270,11 @@ describe('combining configs', () => {
     { first: ['a', 'b'], second: undefined },
   ])('warns when extensions run across configs ($first; $second)', async ({ first, second }) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { testSuite } = await resolveFiles(
-      { ...basic, extensions: first },
-      { extensions: second },
-    );
+    const options = { extensions: second };
+    const { testSuite } = await resolveFiles({ ...basic, extensions: first }, options);
     expect(testSuite.extensions).toEqual(['a', 'b']);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('all extensions are run across all configs'),
-    );
+    const expectedText = 'all extensions are run across all configs';
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(expectedText));
   });
 
   it('uses the last file default from its own directory ahead of a later inline default', async () => {
@@ -384,29 +357,20 @@ describe('reading config files', () => {
     const promptWarning = expect.stringContaining('Expected top-level "prompts"');
     const tests = [{ vars: { prompt: 'hello' } }];
     const settings = { plugins: ['bola'], strategies: ['jailbreak'] };
-    expect(await readConfig(file('short.json', { targets: ['echo'], tests, ...settings }))).toEqual(
-      {
-        providers: ['echo'],
-        tests,
-        prompts: ['{{prompt}}'],
-        redteam: settings,
-      },
-    );
+    const actual = await readConfig(file('short.json', { targets: ['echo'], tests, ...settings }));
+    const expected = { providers: ['echo'], tests, prompts: ['{{prompt}}'], redteam: settings };
+    expect(actual).toEqual(expected);
     const load = (targets: object[]) => readConfig(file('config.json', { targets, tests: [] }));
-    expect(await load([multi, single])).toMatchObject({
-      providers: [multi, single],
-      prompts: ['{{prompt}}'],
-    });
+    const prompts = ['{{prompt}}'];
+    expect(await load([multi, single])).toMatchObject({ providers: [multi, single], prompts });
     expect(warn).not.toHaveBeenCalledWith(promptWarning);
     await load([single, multi]);
     expect(warn).toHaveBeenCalledWith(promptWarning);
   });
 
   it('resolves config references while leaving function and tool schemas to the provider (#364)', async () => {
-    const parameters = {
-      $defs: { kind: { type: 'string' } },
-      properties: { kind: { $ref: '#/$defs/kind' } },
-    };
+    const properties = { kind: { $ref: '#/$defs/kind' } };
+    const parameters = { $defs: { kind: { type: 'string' } }, properties };
     const fn = { name: 'describe', parameters };
     const external = { functions: 'file://functions.yaml', tools: 'file://tools.yaml' };
     const cfg = {
@@ -445,15 +409,13 @@ describe('reading config files', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('tests'));
   });
 
-  it('defaults an empty YAML document', async () => {
-    expect(await readConfig(file('empty.yaml', ''))).toEqual({ prompts: ['{{prompt}}'] });
-  });
+  it('defaults an empty YAML document', async () =>
+    expect(await readConfig(file('empty.yaml', ''))).toEqual({ prompts: ['{{prompt}}'] }));
 
-  it('rejects an unsupported format even for a valid config body', async () => {
-    await expect(readConfig(file('config.txt', basic))).rejects.toThrow(
+  it('rejects an unsupported format even for a valid config body', () =>
+    expect(readConfig(file('config.txt', basic))).rejects.toThrow(
       'Unsupported configuration file format: .txt',
-    );
-  });
+    ));
 
   it('loads combined filters and tags without adding defaults for absent command options', async () => {
     const filters = {
@@ -470,20 +432,15 @@ describe('reading config files', () => {
     };
     const commandLineOptions = { ...filters, filterSampleSeed: '42', suggestionsCount: '50' };
     const config = await readConfig(file('config.yaml', { commandLineOptions }));
-    expect(config.commandLineOptions).toEqual({
-      ...filters,
-      filterSampleSeed: 42,
-      suggestionsCount: 50,
-    });
+    const actual = config.commandLineOptions;
+    expect(actual).toEqual({ ...filters, filterSampleSeed: 42, suggestionsCount: 50 });
   });
 
-  it.each([{ filterErrorsOnly: '' }, { filterErrorsOnly: 'true' }, { suggestionsCount: 1 }])(
-    'reads the literal command option %j',
-    async (commandLineOptions) => {
-      expect(await readConfig(file('config.yaml', { commandLineOptions }))).toMatchObject({
-        commandLineOptions,
-      });
-    },
+  const cases = [{ filterErrorsOnly: '' }, { filterErrorsOnly: 'true' }, { suggestionsCount: 1 }];
+  it.each(cases)('reads the literal command option %j', async (commandLineOptions) =>
+    expect(await readConfig(file('config.yaml', { commandLineOptions }))).toMatchObject({
+      commandLineOptions,
+    }),
   );
 
   it.each([
@@ -513,23 +470,21 @@ describe('reading config files', () => {
     await expect(result).rejects.toThrow(name);
   });
 
-  it.each(['EACCES', 'EPERM'])(
-    'reports %s while checking optional config presence',
-    async (code) => {
-      const marker = path.join(directory, 'executed');
-      const filename = file(
-        'private.mjs',
-        `
+  const codes = ['EACCES', 'EPERM'];
+  it.each(codes)('reports %s while checking optional config presence', async (code) => {
+    const marker = path.join(directory, 'executed');
+    const filename = file(
+      'private.mjs',
+      `
         import { writeFileSync } from 'node:fs';
         writeFileSync(${JSON.stringify(marker)}, 'loaded');
         export default {};
       `,
-      );
-      vi.mocked(access).mockRejectedValueOnce(Object.assign(new Error('denied'), { code }));
-      await expect(maybeReadConfig(filename)).rejects.toMatchObject({ code });
-      expect(fs.existsSync(marker)).toBe(false);
-    },
-  );
+    );
+    vi.mocked(access).mockRejectedValueOnce(Object.assign(new Error('denied'), { code }));
+    await expect(maybeReadConfig(filename)).rejects.toMatchObject({ code });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
 
   it.each(['yaml', 'mjs'])('tolerates a missing .%s file only during discovery', async (ext) => {
     const filename = path.join(directory, `missing.${ext}`);
@@ -555,11 +510,8 @@ describe('resolving an evaluation for the CLI', () => {
     ['top-level.json', undefined, 'top-level.json'],
     ['top-level.json', 'cli.json', 'cli.json'],
   ])('resolves outputPath %j and CLI output %j to %s', async (outputPath, cli, expected) => {
-    const filename = file('config.json', {
-      ...basic,
-      outputPath,
-      commandLineOptions: { output: ['configured.json'] },
-    });
+    const commandLineOptions = { output: ['configured.json'] };
+    const filename = file('config.json', { ...basic, outputPath, commandLineOptions });
     const { config } = await resolve({ config: [filename], output: cli ? [cli] : undefined }, {});
     expect(config.outputPath).toEqual([expected]);
   });
@@ -583,10 +535,8 @@ describe('resolving an evaluation for the CLI', () => {
 `,
     );
     file('item.cjs', "module.exports = () => ({ output: 'JS' });");
-    file(
-      'grade.cjs',
-      "module.exports = (output, ctx) => ['JS', 'Python'].includes(ctx.vars.item);",
-    );
+    const filename = 'grade.cjs';
+    file(filename, "module.exports = (output, ctx) => ['JS', 'Python'].includes(ctx.vars.item);");
     file(
       'item.py',
       `def get_var(name, prompt, variables):
@@ -599,11 +549,8 @@ def get_assert(output, ctx):
     file('invalid.py', 'accepted = True\nreturn accepted');
     const data = file('expected.yaml', 'type: contains\nvalue: blue');
     file('tag.txt', 'old');
-    const config = file('config.yaml', {
-      ...basic,
-      prompts: ['{{item}} {{doc}} {{tag}}'],
-      tests: ['file://rows/cases.yaml'],
-    });
+    const prompts = ['{{item}} {{doc}} {{tag}}'];
+    const config = file('config.yaml', { ...basic, prompts, tests: ['file://rows/cases.yaml'] });
     const loaded = await resolve({ config: [config] }, {});
     expect(loaded.testSuite.tests?.[0].assert?.[0]).toMatchObject({ value: 'file://item.py' });
     // Assertion data is loaded with the row. Vars, including a glob, are read at evaluation.
@@ -612,12 +559,11 @@ def get_assert(output, ctx):
     file('item.yaml', '42');
     file('tag.txt', 'new');
     const rows = await run(loaded);
-    expect(
-      rows.map(({ response, gradingResult }) => [
-        response?.output,
-        gradingResult?.componentResults?.map(({ pass }) => pass),
-      ]),
-    ).toEqual([
+    const actual = rows.map(({ response, gradingResult }) => [
+      response?.output,
+      gradingResult?.componentResults?.map(({ pass }) => pass),
+    ]);
+    expect(actual).toEqual([
       ['JS blue new', [false, true, true, true]],
       ['Python blue new', [true, true, true, true]],
       ['42 blue new', [false, false, true, true]],
@@ -641,10 +587,8 @@ def get_assert(output, ctx):
   ])('retains the %s default vars, assertion and grader', async (source, provider, assertion) => {
     const defaults = { vars: { topic: 'AI' }, assert: [assertion], options: { provider } };
     file('default.yaml', defaults);
-    const config = file('config.json', {
-      ...basic,
-      defaultTest: source === 'file' ? 'file://default.yaml' : defaults,
-    });
+    const data = { ...basic, defaultTest: source === 'file' ? 'file://default.yaml' : defaults };
+    const config = file('config.json', data);
     const { testSuite } = await resolve({ config: [config] }, {});
     expect(testSuite.defaultTest).toMatchObject(defaults);
   });
@@ -670,10 +614,8 @@ tests:
 
   it('fetches only the selected cloud target and gives subsequent graders its original config', async () => {
     const picked = { id: 'promptfoo://provider/picked', label: 'winner' };
-    const filename = file('config.yaml', {
-      ...basic,
-      providers: [{ id: 'promptfoo://provider/excluded' }, picked],
-    });
+    const id = 'promptfoo://provider/excluded';
+    const filename = file('config.yaml', { ...basic, providers: [{ id }, picked] });
     const remote = vi.fn(async () => ({ id: 'echo' }));
     await cliState.withBasePath(undefined, () =>
       cliState.withConfig(undefined, async () => {
@@ -693,17 +635,13 @@ tests:
     const first = { id: 'ollama:chat:llama:8b', config: { num_ctx: 40960, temperature: 0 } };
     const second = { id: 'ollama:chat:llama:9b', config: { seed: 2 } };
     file('providers.yaml', [first, { id: 'nonexistent-provider' }]);
-    const filename = file('config.yaml', {
-      ...basic,
-      providers: ['file://providers.yaml', second],
-    });
+    const providers = ['file://providers.yaml', second];
+    const filename = file('config.yaml', { ...basic, providers });
     const result = await resolve({ config: [filename], providers: [second.id, 'llama:8b'] }, {});
     expect(result.selectedProviderConfigs).toEqual([second, first]);
     expect(result.testSuite.providers.map((p) => p.id())).toEqual([second.id, first.id]);
-    expect(result.testSuite.providers).toMatchObject([
-      { config: second.config },
-      { config: first.config },
-    ]);
+    const actual = result.testSuite.providers;
+    expect(actual).toMatchObject([{ config: second.config }, { config: first.config }]);
   });
 
   it('matches exact IDs before exact labels, then the first complete suffix, in CLI order', () => {
@@ -713,49 +651,40 @@ tests:
     const map = { 'c:nested': { config: { seed: 1 } } };
     const configured = [suffix, label, exact, map, 'd:inline', 'openai:gpt-4o'];
     const tokens = ['nested', 'inline', 'model', 'custom', 'cust', 'gpt-4', 'odel'];
-    expect(resolveCliProvidersWithConfig(tokens, configured)).toEqual([
-      map,
-      'd:inline',
-      exact,
-      suffix,
-      'cust',
-      'gpt-4',
-      'odel',
-    ]);
+    const actual = resolveCliProvidersWithConfig(tokens, configured);
+    expect(actual).toEqual([map, 'd:inline', exact, suffix, 'cust', 'gpt-4', 'odel']);
     expect(resolveCliProvidersWithConfig(['model'], [suffix, label])).toEqual([label]);
     expect(resolveCliProvidersWithConfig(['model'], [suffix, 'b:model'])).toEqual([suffix]);
     expect(resolveCliProvidersWithConfig(tokens, undefined)).toEqual(tokens);
     expect(resolveCliProvidersWithConfig(tokens, 'a:model')).toEqual(tokens);
   });
 
-  it.each([0, Number.MAX_SAFE_INTEGER])(
-    'samples independent, repeatable scenario streams at seed %s',
-    async (seed) => {
-      const rows = Array.from({ length: 50 }, (_, i) => ({ vars: { position: i } }));
-      const defaults = {
-        ...basic,
-        commandLineOptions: { filterSample: 10, filterSampleSeed: seed },
-        scenarios: ['A', 'B', 'C'].map((description) => ({
-          description,
-          config: [{}],
-          tests: [...rows],
-        })),
-      };
-      async function sample(options = {}) {
-        const { testSuite } = await resolve(options, defaults);
-        return testSuite.scenarios!.map((s) => s.tests.map((row) => row.vars?.position));
-      }
-      const first = await sample();
-      expect(first.map((s) => s.length)).toEqual([10, 10, 10]);
-      expect(first[0]).not.toEqual(first[1]);
-      expect(first[1]).not.toEqual(first[2]);
-      expect(await sample()).toEqual(first);
-      expect(await sample({ filterSampleSeed: 1 })).not.toEqual(first);
-      expect(defaults.scenarios[0].tests).toEqual(rows);
-      const full = await sample({ filterSample: 50 });
-      expect(new Set(full[0])).toEqual(new Set(rows.map((r) => r.vars.position)));
-    },
-  );
+  const seeds = [0, Number.MAX_SAFE_INTEGER];
+  it.each(seeds)('samples independent, repeatable scenario streams at seed %s', async (seed) => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ vars: { position: i } }));
+    const defaults = {
+      ...basic,
+      commandLineOptions: { filterSample: 10, filterSampleSeed: seed },
+      scenarios: ['A', 'B', 'C'].map((description) => ({
+        description,
+        config: [{}],
+        tests: [...rows],
+      })),
+    };
+    async function sample(options = {}) {
+      const { testSuite } = await resolve(options, defaults);
+      return testSuite.scenarios!.map((s) => s.tests.map((row) => row.vars?.position));
+    }
+    const first = await sample();
+    expect(first.map((s) => s.length)).toEqual([10, 10, 10]);
+    expect(first[0]).not.toEqual(first[1]);
+    expect(first[1]).not.toEqual(first[2]);
+    expect(await sample()).toEqual(first);
+    expect(await sample({ filterSampleSeed: 1 })).not.toEqual(first);
+    expect(defaults.scenarios[0].tests).toEqual(rows);
+    const full = await sample({ filterSample: 50 });
+    expect(new Set(full[0])).toEqual(new Set(rows.map((r) => r.vars.position)));
+  });
 
   it('gives a missing-config diagnostic to the CLI without logging twice', async () => {
     vi.spyOn(envars, 'isCI').mockReturnValue(false);
@@ -775,19 +704,16 @@ tests:
     { options: { filterPrompts: 'absent' }, defaults: basic, message: 'No prompts found' },
   ])('reports $message to callers', async ({ options, defaults, message }) => {
     const log = vi.spyOn(logger, 'error');
-    await expect(resolve(options, defaults)).rejects.toMatchObject({
-      name: 'ConfigResolutionError',
-      message: expect.stringContaining(message),
-    });
+    const actual = resolve(options, defaults);
+    const name = 'ConfigResolutionError';
+    await expect(actual).rejects.toMatchObject({ name, message: expect.stringContaining(message) });
     expect(log).not.toHaveBeenCalled();
   });
 
   it('logs the CLI message at error level for an invalid requested level', () => {
     const log = vi.spyOn(logger, 'error');
-    const error = new ConfigResolutionError('error', {
-      cliMessage: 'diagnostic',
-      logLevel: 'debug' as never,
-    });
+    const cliMessage = 'diagnostic';
+    const error = new ConfigResolutionError('error', { cliMessage, logLevel: 'debug' as never });
     logConfigResolutionError(error);
     expect(log).toHaveBeenCalledWith('diagnostic');
   });
@@ -818,16 +744,9 @@ describe('environment templates in authored config', () => {
     });
     const [result] = await run(await resolve({ config: [config] }, {}));
     expect(result.success).toBe(true);
-    expect(requests).toMatchObject([
-      {
-        url: '/internal/app/api',
-        headers: {
-          cookie: 'app=app; XSRF-TOKEN=xsrf',
-          'x-xsrf-token': 'xsrf',
-          'content-type': 'application/json',
-        },
-      },
-    ]);
+    const cookie = 'app=app; XSRF-TOKEN=xsrf';
+    const headers = { cookie, 'x-xsrf-token': 'xsrf', 'content-type': 'application/json' };
+    expect(requests).toMatchObject([{ url: '/internal/app/api', headers }]);
     expect(JSON.parse(requests[0].body.toString())).toEqual({ question: 'app hello' });
   });
 
@@ -842,9 +761,8 @@ describe('environment templates in authored config', () => {
       };
     `,
     );
-    expect((await readConfig(config)).providers).toEqual([
-      { id: 'https://app.{{env.CONFIG_DOMAIN}}/' },
-    ]);
+    const id = 'https://app.{{env.CONFIG_DOMAIN}}/';
+    expect((await readConfig(config)).providers).toEqual([{ id }]);
   });
 
   it('renders paths and nested settings while preserving runtime variables and literal conversation history', async () => {
@@ -854,52 +772,37 @@ describe('environment templates in authored config', () => {
       CONFIG_GRADER: undefined,
     });
     const conversation = [{ input: 'question', output: 'echo {{ env.CONFIG_SECRET }}' }];
+    const apiKey = '{{ env.CONFIG_SECRET }}';
+    const assert = [
+      { type: 'javascript', value: 'file://{{env.DIR}}/check.js' },
+      {
+        type: 'equals',
+        value: { result: { q: '{{ vars.question }}', key: '{{ env.CONFIG_SECRET }}' } },
+      },
+    ];
     const config = file('config.json', {
       env: { DIR: '{{ env["CONFIG-PATH"] }}' },
       prompts: ['file://{{env.DIR}}/prompt.txt'],
-      providers: [
-        'file://{{env.DIR}}/provider.js',
-        { id: 'http', config: { apiKey: '{{ env.CONFIG_SECRET }}' } },
-      ],
+      providers: ['file://{{env.DIR}}/provider.js', { id: 'http', config: { apiKey } }],
       defaultTest: { options: { provider: "{{ env.CONFIG_GRADER | default('echo') }}" } },
-      tests: [
-        {
-          vars: { auth: '{{ env.CONFIG_SECRET }}', _conversation: conversation },
-          assert: [
-            { type: 'javascript', value: 'file://{{env.DIR}}/check.js' },
-            {
-              type: 'equals',
-              value: { result: { q: '{{ vars.question }}', key: '{{ env.CONFIG_SECRET }}' } },
-            },
-          ],
-        },
-      ],
+      tests: [{ vars: { auth: '{{ env.CONFIG_SECRET }}', _conversation: conversation }, assert }],
     });
+    const vars = { auth: 'test-secret', _conversation: conversation };
+    const result = { q: '{{ vars.question }}', key: 'test-secret' };
     expect(await readConfig(config)).toMatchObject({
       env: { DIR: '../shared' },
       prompts: ['file://../shared/prompt.txt'],
       providers: ['file://../shared/provider.js', { config: { apiKey: 'test-secret' } }],
       defaultTest: { options: { provider: 'echo' } },
-      tests: [
-        {
-          vars: { auth: 'test-secret', _conversation: conversation },
-          assert: [
-            { value: 'file://../shared/check.js' },
-            { value: { result: { q: '{{ vars.question }}', key: 'test-secret' } } },
-          ],
-        },
-      ],
+      tests: [{ vars, assert: [{ value: 'file://../shared/check.js' }, { value: { result } }] }],
     });
   });
 
   it('inserts literal environment text without interpreting it a second time', async () => {
     const text = '$&.*[key]\n\t{{env.CONFIG_SECRET}} {% if true %}ok{% endif %}';
     mockProcessEnv({ CONFIG_TEXT: text, CONFIG_SECRET: 'private', CONFIG_EMPTY: '' });
-    const loaded = await readConfig(
-      file('config.json', {
-        prompts: ['{{env.CONFIG_TEXT}}/{{env.CONFIG_EMPTY}}', 'broken {{env.CONFIG_TEXT }'],
-      }),
-    );
+    const prompts = ['{{env.CONFIG_TEXT}}/{{env.CONFIG_EMPTY}}', 'broken {{env.CONFIG_TEXT }'];
+    const loaded = await readConfig(file('config.json', { prompts }));
     expect(loaded.prompts).toEqual([text + '/', 'broken {{env.CONFIG_TEXT }']);
   });
 
@@ -907,17 +810,14 @@ describe('environment templates in authored config', () => {
     'supplies runtime trace credentials and persists original references from .%s',
     async (ext) => {
       mockProcessEnv({ CONFIG_SECRET: 'short' });
-      const provider = {
-        id: 'tempo',
-        endpoint: 'https://tempo.example.com',
-        auth: { token: '{{ env.CONFIG_SECRET }}', password: '{{ env.CONFIG_SECRET | trim }}' },
-        headers: {
-          Authorization: 'Bearer {{ env.CONFIG_SECRET }}',
-          'X-Api-Key': '{{ env["CONFIG_SECRET"] }}',
-          'X-Tempo-Reader': '{{ env.CONFIG_SECRET }}',
-          'X-Scope-OrgID': 'tenant-a',
-        },
+      const auth = { token: '{{ env.CONFIG_SECRET }}', password: '{{ env.CONFIG_SECRET | trim }}' };
+      const headers = {
+        Authorization: 'Bearer {{ env.CONFIG_SECRET }}',
+        'X-Api-Key': '{{ env["CONFIG_SECRET"] }}',
+        'X-Tempo-Reader': '{{ env.CONFIG_SECRET }}',
+        'X-Scope-OrgID': 'tenant-a',
       };
+      const provider = { id: 'tempo', endpoint: 'https://tempo.example.com', auth, headers };
       const content = JSON.stringify({ ...basic, tracing: { enabled: true, provider } });
       const filename = file(`config.${ext}`, ext === 'mjs' ? 'export default ' + content : content);
       const loaded = await readConfig(filename);
@@ -934,39 +834,30 @@ describe('environment templates in authored config', () => {
   it.each([
     { value: 'test-secret', saved: {} },
     { value: '{{ env.CONFIG_SECRET }}', saved: { READER: '{{ env.CONFIG_SECRET }}' } },
-  ])(
-    'protects a trace credential sourced through a config env alias ($value)',
-    async ({ value, saved }) => {
-      mockProcessEnv({ CONFIG_SECRET: 'test-secret' });
-      const provider = {
-        id: 'tempo',
-        endpoint: 'https://tempo.example.com',
-        auth: { token: '{{ env.READER }}' },
-        headers: { 'X-Tempo-Reader': '{{ env.READER }}' },
-      };
-      const loaded = await readConfig(
-        file('trace.yaml', {
-          ...basic,
-          env: { READER: value, REGION: 'west' },
-          tracing: { enabled: true, provider },
-        }),
-      );
-      expect(loaded.env).toMatchObject({ READER: 'test-secret' });
-      expect(loaded.tracing?.provider?.auth?.token).toBe('test-secret');
-      const persisted = sanitizeTracingConfigForPersistence(loaded);
-      expect(persisted.tracing?.provider).toEqual(provider);
-      expect(persisted.env).toEqual({ ...saved, REGION: 'west' });
-      expect(JSON.stringify(persisted)).not.toContain('test-secret');
-    },
-  );
+  ])('protects a trace credential sourced through a config env alias ($value)', async (row) => {
+    const { value, saved } = row;
+
+    mockProcessEnv({ CONFIG_SECRET: 'test-secret' });
+    const auth = { token: '{{ env.READER }}' };
+    const headers = { 'X-Tempo-Reader': '{{ env.READER }}' };
+    const provider = { id: 'tempo', endpoint: 'https://tempo.example.com', auth, headers };
+    const env = { READER: value, REGION: 'west' };
+    const tracing = { enabled: true, provider };
+    const loaded = await readConfig(file('trace.yaml', { ...basic, env, tracing }));
+    expect(loaded.env).toMatchObject({ READER: 'test-secret' });
+    expect(loaded.tracing?.provider?.auth?.token).toBe('test-secret');
+    const persisted = sanitizeTracingConfigForPersistence(loaded);
+    expect(persisted.tracing?.provider).toEqual(provider);
+    expect(persisted.env).toEqual({ ...saved, REGION: 'west' });
+    expect(JSON.stringify(persisted)).not.toContain('test-secret');
+  });
 
   it('protects a short custom trace header without an auth block', async () => {
     mockProcessEnv({ READER: 'xyz' });
     const headers = { 'X-Reader': '{{env.READER}}', 'X-Scope-OrgID': 'tenant-a' };
     const provider = { id: 'tempo', endpoint: 'https://tempo.example.com', headers };
-    const loaded = await readConfig(
-      file('trace.yaml', { ...basic, tracing: { enabled: true, provider } }),
-    );
+    const tracing = { enabled: true, provider };
+    const loaded = await readConfig(file('trace.yaml', { ...basic, tracing }));
     expect(loaded.tracing?.provider?.headers?.['X-Reader']).toBe('xyz');
     expect(sanitizeTracingConfigForPersistence(loaded).tracing?.provider?.headers).toEqual(headers);
   });
@@ -991,19 +882,16 @@ tests:
       - value: file://grade.py
 `,
     );
-    await expect(resolve({ config: [config] }, {})).rejects.toThrow(
-      /tests\[1\]\.assert\[2\].*Missing required 'type'.*grade\.py.*same list item/s,
-    );
+    const expected = /tests\[1\]\.assert\[2\].*Missing required 'type'.*grade\.py.*same list item/s;
+    await expect(resolve({ config: [config] }, {})).rejects.toThrow(expected);
   });
 
+  const assertPath = 'tests[0].assert[0]';
   it.each([
     [{ tests: [{ assert: [missing] }] }, 'tests[0].assert[0]'],
     [{ defaultTest: { assert: [missing] } }, 'defaultTest.assert[0]'],
     [{ defaultTest: { assert: [valid, missing] } }, 'defaultTest.assert[1]'],
-    [
-      { tests: [{ assert: [{ type: 'assert-set', assert: [valid, missing] }] }] },
-      'tests[0].assert[0]',
-    ],
+    [{ tests: [{ assert: [{ type: 'assert-set', assert: [valid, missing] }] }] }, assertPath],
   ])('locates invalid assertion in %j', async (config, location) => {
     await expect(resolveFiles({ ...base, ...config })).rejects.toThrow(location);
   });
@@ -1014,22 +902,19 @@ tests:
       { type: 'custom-plugin', value: 'rule' },
       { type: 'equals', value: null },
     ];
-    expect((await resolveFiles({ ...base, tests: [{ assert }] })).testSuite.tests).toMatchObject([
-      { assert },
-    ]);
+    const actual = (await resolveFiles({ ...base, tests: [{ assert }] })).testSuite.tests;
+    expect(actual).toMatchObject([{ assert }]);
   });
-  it.each(['not an array', structured])(
-    'rejects non-list assertions %j in a discovered config',
-    async (assertions) => {
-      for (const [scope, source] of [
-        ['tests[0]', { tests: [{ assert: assertions }] }],
-        ['defaultTest', { defaultTest: { assert: assertions } }],
-      ] as const) {
-        const config = await readConfig(file('default.json', { ...base, ...source }));
-        await expect(resolve({}, config)).rejects.toThrow(scope + '.assert must be an array');
-      }
-    },
-  );
+  const cases = ['not an array', structured];
+  it.each(cases)('rejects non-list assertions %j in a discovered config', async (assertions) => {
+    for (const [scope, source] of [
+      ['tests[0]', { tests: [{ assert: assertions }] }],
+      ['defaultTest', { defaultTest: { assert: assertions } }],
+    ] as const) {
+      const config = await readConfig(file('default.json', { ...base, ...source }));
+      await expect(resolve({}, config)).rejects.toThrow(scope + '.assert must be an array');
+    }
+  });
 });
 
 it('isolates an empty runtime scenario list from its authored and saved configs', async () => {

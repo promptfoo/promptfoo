@@ -4,16 +4,14 @@ import {
   OpenAiCompletionConfigInputSchema,
   OpenAiEmbeddingConfigInputSchema,
 } from './openai.js';
+import { optionalString } from './optionalString.js';
 import { ProviderOptionsInputFieldsSchema } from './shared.js';
 
 const LiteLLMProxyFields = {
-  id: z.string().optional().describe('Override the provider instance ID, not the proxy model'),
-  apiKey: z.string().optional().describe('Proxy API key; defaults to LITELLM_API_KEY'),
-  apiKeyEnvar: z.string().optional().describe('Environment variable containing the proxy API key'),
-  apiBaseUrl: z
-    .string()
-    .optional()
-    .describe('Proxy base URL; defaults to LITELLM_API_BASE or http://0.0.0.0:4000'),
+  id: optionalString('Override the provider instance ID, not the proxy model'),
+  apiKey: optionalString('Proxy API key; defaults to LITELLM_API_KEY'),
+  apiKeyEnvar: optionalString('Environment variable containing the proxy API key'),
+  apiBaseUrl: optionalString('Proxy base URL; defaults to LITELLM_API_BASE or http://0.0.0.0:4000'),
 };
 
 // Name the composed types so the public declarations reuse the OpenAI shapes.

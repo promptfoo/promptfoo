@@ -31,16 +31,9 @@ import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 
 import type { Collection, FrameworkComplianceId, Plugin, Strategy } from '../redteam/constants';
-import type {
-  PluginConfig,
-  RedteamContext,
-  RedteamFileConfig,
-  RedteamPluginObject,
-  RedteamStrategy,
-  TracingConfig,
-} from '../redteam/types';
+import type * as Redteam from '../redteam/types';
 
-const TracingConfigSchema: z.ZodType<TracingConfig> = z.lazy(() =>
+const TracingConfigSchema: z.ZodType<Redteam.TracingConfig> = z.lazy(() =>
   z.object({
     enabled: z.boolean().optional(),
     includeInAttack: z.boolean().optional(),
@@ -157,23 +150,15 @@ export const strategyIdSchema = z.union([
   z.string().refine(
     (value) => {
       // Allow 'multilingual' for backward compatibility
-      if (value === 'multilingual') {
-        return true;
-      }
-      return value.startsWith('file://') && isJavascriptFile(value);
+      return value === 'multilingual' || (value.startsWith('file://') && isJavascriptFile(value));
     },
     {
       message: `Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
     },
   ),
-  z.string().refine(
-    (value) => {
-      return isCustomStrategy(value);
-    },
-    {
-      message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-    },
-  ),
+  z.string().refine((value) => isCustomStrategy(value), {
+    message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
+  }),
 ]);
 /**
  * Schema for individual redteam strategies
@@ -329,18 +314,13 @@ export const RedteamConfigSchema = z
     ),
     graderExamples: z
       .array(
-        z.object({
-          output: z.string(),
-          pass: z.boolean(),
-          score: z.number(),
-          reason: z.string(),
-        }),
+        z.object({ output: z.string(), pass: z.boolean(), score: z.number(), reason: z.string() }),
       )
       .optional()
       .describe('Global grading examples that apply to all plugins'),
   })
-  .transform((data): RedteamFileConfig => {
-    const pluginMap = new Map<string, RedteamPluginObject>();
+  .transform((data): Redteam.RedteamFileConfig => {
+    const pluginMap = new Map<string, Redteam.RedteamPluginObject>();
     const strategySet = new Set<Strategy>();
     const frameworks =
       data.frameworks && data.frameworks.length > 0
@@ -381,12 +361,12 @@ export const RedteamConfigSchema = z
 
     const addPlugin = (
       id: string,
-      config: PluginConfig | undefined,
+      config: Redteam.PluginConfig | undefined,
       numTests: number | undefined,
       severity?: Severity,
     ) => {
       const key = `${id}:${JSON.stringify(config)}:${severity || ''}`;
-      const pluginObject: RedteamPluginObject = { id };
+      const pluginObject: Redteam.RedteamPluginObject = { id };
       if (numTests !== undefined || data.numTests !== undefined) {
         pluginObject.numTests = numTests ?? data.numTests;
       }
@@ -402,7 +382,7 @@ export const RedteamConfigSchema = z
     const selectedIds = new Set(data.plugins.map((p) => (typeof p === 'string' ? p : p.id)));
     const expandCollection = (
       collection: string[] | ReadonlySet<Plugin>,
-      config: PluginConfig | undefined,
+      config: Redteam.PluginConfig | undefined,
       numTests: number | undefined,
       severity?: Severity,
     ) => {
@@ -420,7 +400,7 @@ export const RedteamConfigSchema = z
 
     const handleCollectionExpansion = (
       id: Collection,
-      config: PluginConfig | undefined,
+      config: Redteam.PluginConfig | undefined,
       numTests: number | undefined,
       severity?: Severity,
     ) => {
@@ -443,8 +423,8 @@ export const RedteamConfigSchema = z
       }
     };
 
-    const handlePlugin = (plugin: string | RedteamPluginObject) => {
-      const pluginObj: RedteamPluginObject =
+    const handlePlugin = (plugin: string | Redteam.RedteamPluginObject) => {
+      const pluginObj: Redteam.RedteamPluginObject =
         typeof plugin === 'string'
           ? { id: plugin, numTests: data.numTests, config: undefined, severity: undefined }
           : {
@@ -509,15 +489,14 @@ export const RedteamConfigSchema = z
     const uniquePlugins = Array.from(pluginMap.values())
       .filter((plugin) => !COLLECTIONS.includes(plugin.id as (typeof COLLECTIONS)[number]))
       .sort((a, b) => {
-        if (a.id !== b.id) {
-          return a.id.localeCompare(b.id);
-        }
-        return JSON.stringify(a.config || {}).localeCompare(JSON.stringify(b.config || {}));
+        return a.id === b.id
+          ? JSON.stringify(a.config || {}).localeCompare(JSON.stringify(b.config || {}))
+          : a.id.localeCompare(b.id);
       });
 
     // Helper to generate a unique key for strategies
     // For layer strategies, use label or steps to differentiate multiple instances
-    const getStrategyKey = (strategy: RedteamStrategy): string => {
+    const getStrategyKey = (strategy: Redteam.RedteamStrategy): string => {
       if (typeof strategy === 'string') {
         return strategy;
       }
@@ -530,22 +509,21 @@ export const RedteamConfigSchema = z
         }
       }
       // For other strategies with config, include config in key to allow multiple instances
-      if (strategy.config && Object.keys(strategy.config).length > 0) {
-        return `${strategy.id}:${JSON.stringify(strategy.config)}`;
-      }
-      return strategy.id;
+      return strategy.config && Object.keys(strategy.config).length > 0
+        ? `${strategy.id}:${JSON.stringify(strategy.config)}`
+        : strategy.id;
     };
 
     const strategies = Array.from(
-      new Map<string, RedteamStrategy>(
+      new Map<string, Redteam.RedteamStrategy>(
         [...(data.strategies || []), ...Array.from(strategySet)].flatMap(
-          (strategy): Array<[string, RedteamStrategy]> => {
+          (strategy): Array<[string, Redteam.RedteamStrategy]> => {
             if (typeof strategy === 'string') {
               if (strategy === 'basic') {
                 return [];
               }
               return strategy === 'default'
-                ? DEFAULT_STRATEGIES.map((id): [string, RedteamStrategy] => [id, { id }])
+                ? DEFAULT_STRATEGIES.map((id): [string, Redteam.RedteamStrategy] => [id, { id }])
                 : [[strategy, { id: strategy }]];
             }
             // Use unique key that considers label/steps for layer strategies
@@ -557,7 +535,7 @@ export const RedteamConfigSchema = z
       const aId = typeof a === 'string' ? a : a.id;
       const bId = typeof b === 'string' ? b : b.id;
       return aId.localeCompare(bId);
-    }) as RedteamStrategy[];
+    }) as Redteam.RedteamStrategy[];
 
     return {
       numTests: data.numTests,
@@ -571,7 +549,7 @@ export const RedteamConfigSchema = z
       ...(data.language ? { language: data.language } : {}),
       ...(data.provider ? { provider: data.provider } : {}),
       ...(data.purpose ? { purpose: data.purpose } : {}),
-      ...(data.contexts ? { contexts: data.contexts as RedteamContext[] } : {}),
+      ...(data.contexts ? { contexts: data.contexts as Redteam.RedteamContext[] } : {}),
       ...(data.excludeTargetOutputFromAgenticAttackGeneration
         ? {
             excludeTargetOutputFromAgenticAttackGeneration:
@@ -587,7 +565,7 @@ export const RedteamConfigSchema = z
 function assert<_T extends never>() {}
 type TypeEqualityGuard<A, B> = Exclude<A, B> | Exclude<B, A>;
 
-assert<TypeEqualityGuard<RedteamFileConfig, z.infer<typeof RedteamConfigSchema>>>();
+assert<TypeEqualityGuard<Redteam.RedteamFileConfig, z.infer<typeof RedteamConfigSchema>>>();
 
 // TODO: Why is this never?
 // assert<TypeEqualityGuard<RedteamPluginObject, z.infer<typeof RedteamPluginObjectSchema>>>();

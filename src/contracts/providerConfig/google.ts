@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
+import { inputJsonSchema } from './inputJsonSchema.js';
 import { McpClientConfigInputSchema } from './mcp.js';
 import { ToolFileReferenceInputSchema } from './shared.js';
 
@@ -283,17 +284,8 @@ export const GeminiProviderOptionsInputSchema = z.union([
 export type GoogleAiStudioConfigInput = z.input<typeof GoogleAiStudioConfigInputSchema>;
 export type VertexGeminiConfigInput = z.input<typeof VertexGeminiConfigInputSchema>;
 export type GeminiProviderOptionsInput = z.input<typeof GeminiProviderOptionsInputSchema>;
-export const GoogleAiStudioConfigInputJsonSchema = z.toJSONSchema(GoogleAiStudioConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-  unrepresentable: 'throw',
-});
-export const VertexGeminiConfigInputJsonSchema = z.toJSONSchema(VertexGeminiConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-  unrepresentable: 'throw',
-});
-export const GeminiProviderOptionsInputJsonSchema = z.toJSONSchema(
+export const GoogleAiStudioConfigInputJsonSchema = inputJsonSchema(GoogleAiStudioConfigInputSchema);
+export const VertexGeminiConfigInputJsonSchema = inputJsonSchema(VertexGeminiConfigInputSchema);
+export const GeminiProviderOptionsInputJsonSchema = inputJsonSchema(
   GeminiProviderOptionsInputSchema,
-  { target: 'draft-07', io: 'input', unrepresentable: 'throw' },
 );

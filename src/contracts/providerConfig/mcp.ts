@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { McpAuthInputSchema, McpAuthSchema } from './auth.js';
+import { inputJsonSchema } from './inputJsonSchema.js';
+import { optionalString } from './optionalString.js';
 import { JsonObjectInputSchema } from './shared.js';
 
 export const McpServerFieldsSchema = z.looseObject({
@@ -9,7 +11,7 @@ export const McpServerFieldsSchema = z.looseObject({
     .optional(),
   command: z.string().describe('Command to launch a stdio MCP server').optional(),
   args: z.array(z.string()).optional().describe('Arguments passed to command; not used with path'),
-  name: z.string().optional().describe('Optional server name used to identify its tools'),
+  name: optionalString('Optional server name used to identify its tools'),
   url: z
     .string()
     .describe('Remote MCP server URL; connection validates the effective URL')
@@ -111,16 +113,13 @@ export const McpClientConfigInputSchema = z.strictObject({
 
 /** Standalone MCP providers add argument defaults and ProviderResponse transforms. */
 export const McpConfigInputSchema = McpClientConfigInputSchema.extend({
-  serverName: z.string().optional().describe('Server name supplied by mcp:<name> provider IDs'),
+  serverName: optionalString('Server name supplied by mcp:<name> provider IDs'),
   defaultArgs: JsonObjectInputSchema.optional().describe(
     'Arguments merged into every tool call; per-call arguments take precedence',
   ),
-  transformResponse: z
-    .string()
-    .optional()
-    .describe(
-      'Response transform expression or file:// module reference; evaluated only at runtime',
-    ),
+  transformResponse: optionalString(
+    'Response transform expression or file:// module reference; evaluated only at runtime',
+  ),
   responseParser: z.string().optional().meta({
     description: 'Deprecated alias for transformResponse',
     deprecated: true,
@@ -138,9 +137,7 @@ export const McpConfigSchema = McpConfigInputSchema.loose().extend({
   defaultArgs: z
     .record(z.string(), z.unknown())
     .optional()
-    .meta({
-      ...McpConfigInputSchema.shape.defaultArgs.meta(),
-    }),
+    .meta({ ...McpConfigInputSchema.shape.defaultArgs.meta() }),
   server: McpServerSchema.optional(),
   servers: z.array(McpServerSchema).optional(),
   transformResponse: McpResponseTransformSchema.optional(),
@@ -190,12 +187,6 @@ export interface McpConfigParsed extends McpRequestOptions, z.output<typeof McpC
   responseParser?: z.output<typeof McpConfigSchema>['responseParser'];
 }
 
-export const McpClientConfigInputJsonSchema = z.toJSONSchema(McpClientConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
+export const McpClientConfigInputJsonSchema = inputJsonSchema(McpClientConfigInputSchema);
 
-export const McpConfigInputJsonSchema = z.toJSONSchema(McpConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
+export const McpConfigInputJsonSchema = inputJsonSchema(McpConfigInputSchema);

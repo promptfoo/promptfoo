@@ -31,20 +31,18 @@ const LegacyVersionResponseSchema = z.object({
 });
 
 describe('VersionSchemas.Response', () => {
-  it('accepts a baseline version response', () => {
-    expect(VersionSchemas.Response.parse(baseResponse)).toEqual(baseResponse);
-  });
+  it('accepts a baseline version response', () =>
+    expect(VersionSchemas.Response.parse(baseResponse)).toEqual(baseResponse));
 
   it('rejects unsupported command types in either location', () => {
     const { updateCommands } = baseResponse;
     const schema = VersionSchemas.Response;
     expect(schema.safeParse({ ...baseResponse, commandType: 'brew' }).success).toBe(false);
-    expect(
-      schema.safeParse({
-        ...baseResponse,
-        updateCommands: { ...updateCommands, commandType: 'brew' },
-      }).success,
-    ).toBe(false);
+    const actual = schema.safeParse({
+      ...baseResponse,
+      updateCommands: { ...updateCommands, commandType: 'brew' },
+    }).success;
+    expect(actual).toBe(false);
   });
 
   it('keeps custom-container guidance compatible with the legacy response schema', () => {
@@ -59,10 +57,8 @@ describe('VersionSchemas.Response', () => {
       },
     });
 
-    expect(customContainerResponse).toMatchObject({
-      commandType: 'npm',
-      updateCommands: { primary: '', commandType: 'npm', isCustomContainer: true },
-    });
+    const updateCommands = { primary: '', commandType: 'npm', isCustomContainer: true };
+    expect(customContainerResponse).toMatchObject({ commandType: 'npm', updateCommands });
     expect(LegacyVersionResponseSchema.safeParse(customContainerResponse).success).toBe(true);
   });
 });

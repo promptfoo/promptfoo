@@ -4,22 +4,21 @@ import fs from 'node:fs';
 import Ajv from 'ajv';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
+  type McpClientConfigInput,
   McpClientConfigInputJsonSchema,
   McpClientConfigInputSchema,
+  type McpConfig,
+  type McpConfigInput,
   McpConfigInputJsonSchema,
   McpConfigInputSchema,
+  type McpConfigParsed,
   McpConfigSchema,
+  type McpServerInput,
   McpServerInputSchema,
 } from '../../src/contracts';
+import { throwsError } from '../util/throwing';
 import type { z } from 'zod';
 
-import type {
-  McpClientConfigInput,
-  McpConfig,
-  McpConfigInput,
-  McpConfigParsed,
-  McpServerInput,
-} from '../../src/contracts';
 import type { MCPConfig } from '../../src/providers/mcp/types';
 
 afterEach(() => vi.restoreAllMocks());
@@ -36,12 +35,7 @@ const valid: unknown[] = [
   { server: { url, auth: oauth } },
   { server: { url, auth: { ...oauth, scopes: '{{ SCOPES }}' } } },
   { server: { url, auth: { type: 'api_key', api_key: 'key' } } },
-  {
-    server: {
-      url,
-      auth: { type: 'api_key', value: '', api_key: 'key' },
-    },
-  },
+  { server: { url, auth: { type: 'api_key', value: '', api_key: 'key' } } },
   { server: { command: 'node', path: './server.js', url } },
   { server: { command: '', path: '', url } },
 ];
@@ -59,9 +53,7 @@ const invalid: unknown[] = [
   { server: { url, headers: [] } },
   { server: { url, headers: { KEY: false } } },
   { server: { url, auth: { type: 'api_key' } } },
-  {
-    server: { url, auth: { type: 'api_key', value: '', api_key: '' } },
-  },
+  { server: { url, auth: { type: 'api_key', value: '', api_key: '' } } },
   { server: { url, auth: { type: 'bearer', token: 123 } } },
   { server: { url, auth: { type: 'unknown', value: 'key' } } },
   { servers: {} },
@@ -100,13 +92,11 @@ describe('MCP configuration contracts', () => {
   });
 
   it('applies defaults only to runtime config and preserves extension fields', () => {
-    const input = {
-      servers: [
-        { url, auth: oauth, extension: { keep: true } },
-        { command: 'node', auth: { type: 'none' } },
-      ],
-      extension: { keep: true },
-    };
+    const servers = [
+      { url, auth: oauth, extension: { keep: true } },
+      { command: 'node', auth: { type: 'none' } },
+    ];
+    const input = { servers, extension: { keep: true } };
     expect(McpConfigInputSchema.safeParse(input).success).toBe(false);
     expect(validateJson(input)).toBe(false);
     const parsed = McpConfigSchema.parse(input);
@@ -124,27 +114,10 @@ describe('MCP configuration contracts', () => {
     { server: { command: 'node', arguments: ['server.js'] } },
     { server: { path: './server.py', environment: { KEY: 'value' } } },
     { servers: [{ url, header: { KEY: 'value' } }] },
+    { server: { command: 'node', path: './server.js', url, extra: true } },
+    { server: { url, auth: { type: 'bearer', token: 'key', placement: 'query' } } },
     {
-      server: {
-        command: 'node',
-        path: './server.js',
-        url,
-        extra: true,
-      },
-    },
-    {
-      server: {
-        url,
-        auth: { type: 'bearer', token: 'key', placement: 'query' },
-      },
-    },
-    {
-      servers: [
-        {
-          url,
-          auth: { type: 'api_key', value: 'key', api_key: 'legacy', extra: true },
-        },
-      ],
+      servers: [{ url, auth: { type: 'api_key', value: 'key', api_key: 'legacy', extra: true } }],
     },
   ])(
     'rejects unknown owned fields in authoring without tightening runtime compatibility: %j',
@@ -185,10 +158,8 @@ describe('MCP configuration contracts', () => {
       expect(properties.timeout).toMatchObject({ description: expect.stringContaining(detail) });
     }
     expect(properties.timeout).not.toHaveProperty('default');
-    expect(properties.responseParser).toMatchObject({
-      description: 'Deprecated alias for transformResponse',
-      deprecated: true,
-    });
+    const expected = { description: 'Deprecated alias for transformResponse', deprecated: true };
+    expect(properties.responseParser).toMatchObject(expected);
     expect(McpConfigSchema.shape.responseParser.meta()).toMatchObject({ deprecated: true });
     for (const schema of [McpConfigInputSchema, McpConfigSchema]) {
       expect(schema.parse({})).not.toHaveProperty('timeout');
@@ -222,29 +193,20 @@ describe('MCP client and standalone authoring boundaries', () => {
   const clientJson = new Ajv({ strict: true }).compile(McpClientConfigInputJsonSchema);
 
   it('parses client fields, templates, file references and JSON defaults as data', () => {
-    const unexpected = () => {
-      throw new Error('Unexpected I/O while parsing a schema');
-    };
+    const unexpected = throwsError('Unexpected I/O while parsing a schema');
     const io = [
       vi.spyOn(fs, 'readFileSync').mockImplementation(unexpected),
       vi.spyOn(childProcess, 'spawn').mockImplementation(unexpected),
       vi.spyOn(globalThis, 'fetch').mockImplementation(unexpected),
     ];
+    const headers = { 'X-Header': '{{ HEADER }}' };
+    const grantType = 'client_credentials';
+    const clientId = '{{ env.CLIENT_ID }}';
+    const auth = { type: 'oauth', grantType, clientId, clientSecret: '{{ env.CLIENT_SECRET }}' };
+    const url = 'https://must-not-fetch.example.test';
     const client = {
       server: { command: 'must-not-run', args: ['./single.js'], path: './must-not-read.py' },
-      servers: [
-        {
-          url: 'https://must-not-fetch.example.test',
-          headers: { 'X-Header': '{{ HEADER }}' },
-          env: { MODE: 'test' },
-          auth: {
-            type: 'oauth',
-            grantType: 'client_credentials',
-            clientId: '{{ env.CLIENT_ID }}',
-            clientSecret: '{{ env.CLIENT_SECRET }}',
-          },
-        },
-      ],
+      servers: [{ url, headers, env: { MODE: 'test' }, auth }],
       timeout: 0,
       tools: ['lookup'],
       exclude_tools: ['delete'],
@@ -259,26 +221,19 @@ describe('MCP client and standalone authoring boundaries', () => {
       const input = { ...client, enabled };
       expect(McpClientConfigInputSchema.parse(input)).toEqual(input);
       expect(clientJson(input)).toBe(true);
+      const nested = [null, { items: [1, 'x', true] }];
       const provider = {
         ...input,
         serverName: 'test',
         transformResponse: 'file://must-not-read.mjs',
         responseParser: 'file://parser.js',
-        defaultArgs: {
-          key: '{{ env.SECRET }}',
-          session: 'id',
-          count: 0,
-          enabled: false,
-          nested: [null, { items: [1, 'x', true] }],
-        },
+        defaultArgs: { key: '{{ env.SECRET }}', session: 'id', count: 0, enabled: false, nested },
       };
       expect(McpConfigInputSchema.parse(provider)).toEqual(provider);
       expect(validateJson(provider)).toBe(true);
       expect(McpConfigSchema.parse(provider)).toEqual(provider);
     }
-    for (const operation of io) {
-      expect(operation).not.toHaveBeenCalled();
-    }
+    io.forEach((operation) => expect(operation).not.toHaveBeenCalled());
   });
 
   it.each([

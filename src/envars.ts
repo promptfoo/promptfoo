@@ -9,7 +9,8 @@ import type { EnvOverrides } from './types/env';
 
 loadEnvFiles();
 
-// Define the supported environment variables and their types
+// EnvOverrides already supplies the optional strings in src/contracts/env.ts.
+// List additional keys, non-string settings and provider-specific notes here.
 type EnvVars = {
   //=========================================================================
   // Core promptfoo configuration
@@ -144,7 +145,6 @@ type EnvVars = {
   PROMPTFOO_NUM_JAILBREAK_ITERATIONS?: string;
   PROMPTFOO_PASS_RATE_THRESHOLD?: number;
   PROMPTFOO_PROMPT_SEPARATOR?: string;
-  PROMPTFOO_PYTHON?: string;
   PROMPTFOO_RUBY?: string;
   PROMPTFOO_REMOTE_API_BASE_URL?: string;
   PROMPTFOO_REMOTE_APP_BASE_URL?: string;
@@ -155,12 +155,6 @@ type EnvVars = {
   PROMPTFOO_SHARE_CHUNK_SIZE?: number;
   PROMPTFOO_SHARE_INLINE_BLOBS?: boolean;
   PROMPTFOO_UNALIGNED_INFERENCE_ENDPOINT?: string;
-  PROMPTFOO_CA_CERT_PATH?: string;
-  PROMPTFOO_PFX_CERT_PATH?: string;
-  PROMPTFOO_PFX_PASSWORD?: string;
-  PROMPTFOO_JKS_CERT_PATH?: string;
-  PROMPTFOO_JKS_PASSWORD?: string;
-  PROMPTFOO_JKS_ALIAS?: string;
 
   //=========================================================================
   // Server security
@@ -249,20 +243,7 @@ type EnvVars = {
   //=========================================================================
   // Provider-specific settings
   //=========================================================================
-  // Abliteration
-  ABLIT_API_BASE_URL?: string;
-  ABLIT_KEY?: string;
-
-  // AI21
-  AI21_API_BASE_URL?: string;
-  AI21_API_KEY?: string;
-
-  AIML_API_KEY?: string;
-
-  NOVITA_API_KEY?: string;
-
   // Anthropic
-  ANTHROPIC_API_KEY?: string;
   // Extra headers the Anthropic SDK attaches to every request
   // (newline-separated `Name: value` lines).
   ANTHROPIC_CUSTOM_HEADERS?: string;
@@ -277,108 +258,32 @@ type EnvVars = {
   ANTHROPIC_STOP?: string;
   ANTHROPIC_TEMPERATURE?: number;
 
-  // Atlas Cloud
-  ATLASCLOUD_API_KEY?: string;
-
   // AWS Bedrock
-  AWS_ACCESS_KEY_ID?: string;
-  AWS_BEARER_TOKEN_BEDROCK?: string;
   AWS_BEDROCK_FREQUENCY_PENALTY?: string;
   AWS_BEDROCK_MAX_GEN_LEN?: number;
   AWS_BEDROCK_MAX_NEW_TOKENS?: number;
   AWS_BEDROCK_MAX_RETRIES?: string;
   AWS_BEDROCK_MAX_TOKENS?: string;
   AWS_BEDROCK_PRESENCE_PENALTY?: string;
-  AWS_BEDROCK_REGION?: string;
   AWS_BEDROCK_STOP?: string;
   AWS_BEDROCK_TEMPERATURE?: number;
   AWS_BEDROCK_TOP_P?: string;
-  AWS_DEFAULT_REGION?: string;
-  AWS_PROFILE?: string;
-  AWS_REGION?: string;
-  AWS_SECRET_ACCESS_KEY?: string;
-  AWS_SESSION_TOKEN?: string;
 
   // AWS Bedrock Agents
   AWS_BEDROCK_AGENT_ID?: string;
   AWS_BEDROCK_AGENT_ALIAS_ID?: string;
 
-  CEREBRAS_API_KEY?: string;
-
-  // Azure OpenAI auth params
-  AZURE_AUTHORITY_HOST?: string;
-  AZURE_CLIENT_ID?: string;
-  AZURE_CLIENT_SECRET?: string;
-  AZURE_DEPLOYMENT_NAME?: string;
-  AZURE_EMBEDDING_DEPLOYMENT_NAME?: string;
-  AZURE_OPENAI_DEPLOYMENT_NAME?: string;
-  AZURE_OPENAI_DEFAULT_API?: string;
-  AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME?: string;
-  AZURE_TENANT_ID?: string;
-  AZURE_TOKEN_SCOPE?: string;
-
-  // Azure Content Safety params
-  AZURE_CONTENT_SAFETY_API_KEY?: string;
-  AZURE_CONTENT_SAFETY_API_VERSION?: string;
-  AZURE_CONTENT_SAFETY_ENDPOINT?: string;
-
   // Cohere
-  COHERE_CLIENT_NAME?: string;
   COHERE_K?: string;
   COHERE_MAX_TOKENS?: string;
   COHERE_P?: string;
   COHERE_TEMPERATURE?: string;
 
-  // Cloudflare
-  CLOUDFLARE_ACCOUNT_ID?: string;
-  CLOUDFLARE_API_KEY?: string;
-
-  // CometAPI
-  COMETAPI_KEY?: string;
-
-  // CDP
-  CDP_DOMAIN?: string;
-
-  // ElevenLabs
-  ELEVENLABS_API_KEY?: string;
-
-  // FAL
-  FAL_KEY?: string;
-
-  // Fish Audio
-  FISH_API_KEY?: string;
-
-  // GitHub
-  GITHUB_TOKEN?: string;
-
-  // Groq
-  GROQ_API_KEY?: string;
-
-  // Helicone
-  HELICONE_API_KEY?: string;
-
   // Hugging Face
   /** @deprecated Use HF_TOKEN instead */
   HF_API_TOKEN?: string;
-  HF_TOKEN?: string;
-
-  // Hyperbolic
-  HYPERBOLIC_API_KEY?: string;
-
-  // Langfuse
-  LANGFUSE_BASE_URL?: string;
-  LANGFUSE_HOST?: string;
-  LANGFUSE_PUBLIC_KEY?: string;
-  LANGFUSE_SECRET_KEY?: string;
-
-  // LLaMa
-  LLAMA_BASE_URL?: string;
-
-  // Llama API
-  LLAMA_API_KEY?: string;
 
   // Local AI
-  LOCALAI_BASE_URL?: string;
   LOCALAI_TEMPERATURE?: number;
 
   // Meta Model API (Muse); MODEL_API_KEY is Meta's official env var
@@ -390,29 +295,7 @@ type EnvVars = {
   MISTRAL_TOP_K?: string;
   MISTRAL_TOP_P?: string;
 
-  // MiniMax
-  MINIMAX_API_KEY?: string;
-
-  // Moonshot AI (Kimi)
-  MOONSHOT_API_KEY?: string;
-
-  // n8n
-  N8N_API_KEY?: string;
-
-  // Nscale
-  NSCALE_SERVICE_TOKEN?: string;
-  NSCALE_API_KEY?: string;
-
-  // NVIDIA NIM (hosted inference)
-  NVIDIA_API_BASE_URL?: string;
-  NVIDIA_API_KEY?: string;
-
-  // Ollama
-  OLLAMA_API_KEY?: string;
-  OLLAMA_BASE_URL?: string;
-
   // OpenAI
-  OPENAI_API_KEY?: string;
   OPENAI_BEST_OF?: number;
   OPENAI_FREQUENCY_PENALTY?: number;
   OPENAI_MAX_COMPLETION_TOKENS?: number;
@@ -422,30 +305,11 @@ type EnvVars = {
   OPENAI_TEMPERATURE?: number;
   OPENAI_TOP_P?: number;
 
-  // OpenAI Codex SDK
-  CODEX_API_KEY?: string;
-
-  // ClawdBot legacy OpenClaw compatibility
-  CLAWDBOT_GATEWAY_PASSWORD?: string;
-  CLAWDBOT_GATEWAY_TOKEN?: string;
-  CLAWDBOT_GATEWAY_URL?: string;
-
   // OpenClaw
-  OPENCLAW_CONFIG_PATH?: string;
-  OPENCLAW_GATEWAY_PASSWORD?: string;
   OPENCLAW_GATEWAY_PORT?: number | string;
-  OPENCLAW_GATEWAY_TOKEN?: string;
-  OPENCLAW_GATEWAY_URL?: string;
 
   // OpenRouter
   OPENROUTER_API_KEY?: string;
-
-  // OrcaRouter
-  ORCAROUTER_API_KEY?: string;
-
-  // Portkey
-  PORTKEY_API_BASE_URL?: string;
-  PORTKEY_API_KEY?: string;
 
   // Replicate
   REPLICATE_MAX_LENGTH?: number;
@@ -458,49 +322,11 @@ type EnvVars = {
   REPLICATE_TOP_K?: number;
   REPLICATE_TOP_P?: number;
 
-  // SharePoint
-  SHAREPOINT_BASE_URL?: string;
-  SHAREPOINT_CERT_PATH?: string;
-  SHAREPOINT_CLIENT_ID?: string;
-  SHAREPOINT_TENANT_ID?: string;
-
-  // Slack
-  SLACK_BOT_TOKEN?: string;
-
   // Snowflake
-  SNOWFLAKE_ACCOUNT_IDENTIFIER?: string;
   SNOWFLAKE_API_KEY?: string;
-
-  // Together AI
-  TOGETHER_API_KEY?: string;
-
-  // TrueFoundry
-  TRUEFOUNDRY_API_KEY?: string;
-
-  // TypeSafe
-  TYPESAFE_API_KEY?: string;
-
-  // Vertex AI
-  VERTEX_API_VERSION?: string;
-
-  // Voyage AI
-  VOYAGE_API_BASE_URL?: string;
-  VOYAGE_API_KEY?: string;
-
-  // Watson X
-  WATSONX_AI_APIKEY?: string;
-  WATSONX_AI_AUTH_TYPE?: string;
-  WATSONX_AI_BEARER_TOKEN?: string;
-  WATSONX_AI_PROJECT_ID?: string;
 
   // Pi Labs
   WITHPI_API_KEY?: string;
-
-  // xAI
-  XAI_API_KEY?: string;
-
-  // QuiverAI
-  QUIVERAI_API_KEY?: string;
 } & EnvOverrides;
 
 // Allow string access to any key for environment variables not explicitly listed
@@ -563,10 +389,7 @@ export function getEnvString(key: EnvVarKey, defaultValue?: string): string | un
   }
 
   const value = getEnvOverrides('file')?.[key as string] ?? process.env[key as string];
-  if (value === undefined) {
-    return defaultValue;
-  }
-  return value;
+  return value === undefined ? defaultValue : value;
 }
 
 /**
@@ -584,10 +407,9 @@ export function parseEnvBool(input: string | undefined, defaultValue?: boolean):
   if (typeof value === 'boolean') {
     return value;
   }
-  if (typeof value === 'string') {
-    return ['1', 'true', 'yes', 'yup', 'yeppers'].includes(value.toLowerCase());
-  }
-  return Boolean(defaultValue);
+  return typeof value === 'string'
+    ? ['1', 'true', 'yes', 'yup', 'yeppers'].includes(value.toLowerCase())
+    : Boolean(defaultValue);
 }
 
 /** Suite flags can restrict template access to process.env, but cannot lift operator restrictions. */
@@ -615,10 +437,7 @@ export function getEnvInt(key: EnvVarKey, defaultValue?: number): number | undef
     return defaultValue;
   }
   const parsedValue = Number.parseInt(str, 10);
-  if (!Number.isNaN(parsedValue)) {
-    return parsedValue;
-  }
-  return defaultValue;
+  return Number.isNaN(parsedValue) ? defaultValue : parsedValue;
 }
 
 /**
@@ -635,10 +454,7 @@ export function getEnvFloat(key: EnvVarKey, defaultValue?: number): number | und
     return defaultValue;
   }
   const parsedValue = Number.parseFloat(str);
-  if (!Number.isNaN(parsedValue)) {
-    return parsedValue;
-  }
-  return defaultValue;
+  return Number.isNaN(parsedValue) ? defaultValue : parsedValue;
 }
 
 /**

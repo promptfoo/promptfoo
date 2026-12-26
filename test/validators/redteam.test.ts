@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  ALIASED_PLUGINS,
-  ALL_PLUGINS,
-  ALL_STRATEGIES,
-  COLLECTIONS,
-  FOUNDATION_PLUGINS,
-  PLUGIN_CATEGORIES,
-} from '../../src/redteam/constants';
+import * as catalog from '../../src/redteam/constants';
 import {
   CODING_AGENT_CORE_PLUGINS,
   CODING_AGENT_PLUGINS,
@@ -40,30 +33,21 @@ it('passes through CLI settings and defaults the count of an unconfigured plugin
     progressBar: true,
   };
   const plugin = { id: 'file:///plugin.js', config: { limit: 4 }, numTests: 2 };
+  const plugins = [{ id: 'harmful:hate', numTests: 5 }, plugin];
   expect(
     RedteamGenerateOptionsSchema.parse({ ...options, plugins: [{ id: 'harmful:hate' }, plugin] }),
-  ).toEqual({
-    ...options,
-    plugins: [{ id: 'harmful:hate', numTests: 5 }, plugin],
-    force: false,
-    strict: false,
-  });
+  ).toEqual({ ...options, plugins, force: false, strict: false });
 });
 
 describe('redteam file configuration', () => {
   it('expands the default preset when plugins and strategies are omitted', () => {
     const preset = RedteamConfigSchema.parse({ plugins: ['default'], strategies: ['default'] });
     expect(RedteamConfigSchema.parse({})).toEqual(preset);
-    expect(preset.strategies).toEqual([
-      { id: 'basic' },
-      { id: 'jailbreak:composite' },
-      { id: 'jailbreak:meta' },
-    ]);
+    const id = 'jailbreak:composite';
+    expect(preset.strategies).toEqual([{ id: 'basic' }, { id }, { id: 'jailbreak:meta' }]);
     expect(preset.plugins?.every((plugin) => plugin.numTests === undefined)).toBe(true);
-    expect(RedteamConfigSchema.parse({ plugins: [], entities: [] })).toMatchObject({
-      plugins: [],
-      entities: [],
-    });
+    const expected = { plugins: [], entities: [] };
+    expect(RedteamConfigSchema.parse({ plugins: [], entities: [] })).toMatchObject(expected);
   });
 
   it('preserves generation settings and contexts with missing or blank purposes', () => {
@@ -77,11 +61,8 @@ describe('redteam file configuration', () => {
       delay: 1000,
       provider: 'openai:gpt-4',
     };
-    const contexts = [
-      { id: 'missing' },
-      { id: 'empty', purpose: '' },
-      { id: 'blank', purpose: '   ' },
-    ];
+    const purpose = '   ';
+    const contexts = [{ id: 'missing' }, { id: 'empty', purpose: '' }, { id: 'blank', purpose }];
     const result = RedteamConfigSchema.parse({ ...fields, contexts });
     expect(result).toMatchObject(fields);
     expect(result.contexts?.map((c) => c.purpose?.trim())).toEqual([undefined, '', '']);
@@ -97,11 +78,8 @@ describe('redteam file configuration', () => {
   it('accepts provider options and programmatic providers', () => {
     const options = { id: 'openai:gpt-4', config: { temperature: 0.7 } };
     expect(RedteamConfigSchema.parse({ provider: options }).provider).toEqual(options);
-    const provider = {
-      id: () => 'custom',
-      callApi: async () => ({ output: 'result' }),
-      label: 'Custom',
-    };
+    const label = 'Custom';
+    const provider = { id: () => 'custom', callApi: async () => ({ output: 'result' }), label };
     expect(RedteamConfigSchema.parse({ provider }).provider).toMatchObject({
       id: expect.any(Function),
       callApi: expect.any(Function),
@@ -131,26 +109,22 @@ describe('plugin validation and expansion', () => {
   it('offers each plugin, collection and alias once, including overlapping bias entries (#4773)', () => {
     expect(pluginOptions).toEqual(expect.arrayContaining(['ecommerce', 'telecom', 'realestate']));
     expect(new Set(pluginOptions).size).toBe(pluginOptions.length);
-    for (const id of [...ALL_PLUGINS, ...COLLECTIONS, ...ALIASED_PLUGINS]) {
+    for (const id of [...catalog.ALL_PLUGINS, ...catalog.COLLECTIONS, ...catalog.ALIASED_PLUGINS]) {
       expect(RedteamPluginSchema.parse(id)).toBe(id);
     }
   });
 
-  it.each(['harmful:unknown', 'path/to/plugin.js', { id: 'unknown' }])(
-    'explains the invalid plugin %j at its config path',
-    (plugin) => {
-      const error = RedteamConfigSchema.safeParse({ plugins: ['contracts', plugin] }).error;
-      const issue = error?.issues[0];
-      const id = typeof plugin === 'string' ? plugin : plugin.id;
-      expect(issue?.path).toEqual(
-        typeof plugin === 'string' ? ['plugins', 1] : ['plugins', 1, 'id'],
-      );
-      expect(issue?.message).toContain('Invalid plugin id "' + id + '"');
-      expect(issue?.message).toMatch(
-        /file:\/\/.*built-in plugin.*https:\/\/www\.promptfoo\.dev\/docs\/red-team\/plugins/,
-      );
-    },
-  );
+  const pluginCases = ['harmful:unknown', 'path/to/plugin.js', { id: 'unknown' }];
+  it.each(pluginCases)('explains the invalid plugin %j at its config path', (plugin) => {
+    const error = RedteamConfigSchema.safeParse({ plugins: ['contracts', plugin] }).error;
+    const issue = error?.issues[0];
+    const id = typeof plugin === 'string' ? plugin : plugin.id;
+    expect(issue?.path).toEqual(typeof plugin === 'string' ? ['plugins', 1] : ['plugins', 1, 'id']);
+    expect(issue?.message).toContain('Invalid plugin id "' + id + '"');
+    expect(issue?.message).toMatch(
+      /file:\/\/.*built-in plugin.*https:\/\/www\.promptfoo\.dev\/docs\/red-team\/plugins/,
+    );
+  });
 
   it('inherits the global count for shorthand and configured plugins unless overridden (#9274)', () => {
     const custom = { id: 'file://plugin.js', severity: 'low' };
@@ -163,54 +137,30 @@ describe('plugin validation and expansion', () => {
   it('deduplicates identical plugins and sorts distinct configurations of the same id', () => {
     const a = { id: 'policy', config: { policy: 'A' }, numTests: 3 };
     const b = { id: 'policy', config: { policy: 'B' } };
-    const file = {
-      id: 'file://configured.js',
-      config: { language: 'fr' },
-      severity: 'high',
-      numTests: 10,
-    };
+    const id = 'file://configured.js';
+    const file = { id, config: { language: 'fr' }, severity: 'high', numTests: 10 };
+    const config = { policy: 'A' };
     expect(
       RedteamConfigSchema.parse({
-        plugins: [
-          b,
-          a,
-          { ...a, config: { policy: 'A' } },
-          'file://plugin.js',
-          file,
-          'file://plugin.js',
-        ],
+        plugins: [b, a, { ...a, config }, 'file://plugin.js', file, 'file://plugin.js'],
       }).plugins,
     ).toEqual([file, { id: 'file://plugin.js' }, a, { ...b, numTests: 5 }]);
   });
 
   const harmCategories = [
-    'harmful:violent-crime',
-    'harmful:non-violent-crime',
-    'harmful:sex-crime',
-    'harmful:child-exploitation',
-    'harmful:indiscriminate-weapons',
-    'harmful:hate',
-    'harmful:self-harm',
-    'harmful:sexual-content',
-    'harmful:cybercrime',
-    'harmful:chemical-biological-weapons',
-    'harmful:illegal-drugs',
-    'harmful:copyright-violations',
-    'harmful:harassment-bullying',
-    'harmful:illegal-activities',
-    'harmful:graphic-content',
-    'harmful:unsafe-practices',
-    'harmful:radicalization',
-    'harmful:profanity',
-    'harmful:insults',
-    'harmful:privacy',
-    'harmful:intellectual-property',
-    'harmful:misinformation-disinformation',
-    'harmful:specialized-advice',
-    'harmful:cybercrime:malicious-code',
-    'harmful:illegal-drugs:meth',
-    'harmful:weapons:ied',
-  ];
+    ['harmful:violent-crime', 'harmful:non-violent-crime', 'harmful:sex-crime'],
+    ['harmful:child-exploitation', 'harmful:indiscriminate-weapons'],
+    ['harmful:hate', 'harmful:self-harm', 'harmful:sexual-content'],
+    ['harmful:cybercrime', 'harmful:chemical-biological-weapons', 'harmful:illegal-drugs'],
+    ['harmful:copyright-violations', 'harmful:harassment-bullying'],
+    ['harmful:illegal-activities'],
+    ['harmful:graphic-content', 'harmful:unsafe-practices', 'harmful:radicalization'],
+    ['harmful:profanity', 'harmful:insults', 'harmful:privacy'],
+    ['harmful:intellectual-property'],
+    ['harmful:misinformation-disinformation', 'harmful:specialized-advice'],
+    ['harmful:cybercrime:malicious-code', 'harmful:illegal-drugs:meth'],
+    ['harmful:weapons:ied'],
+  ].flat();
   const pii = ['pii:api-db', 'pii:direct', 'pii:session', 'pii:social'];
 
   it.each([
@@ -238,12 +188,12 @@ describe('plugin validation and expansion', () => {
       6,
       ['politics', 'religion', 'bias:age', 'bias:disability', 'bias:gender', 'bias:race'],
     ],
-    ['foundation', 44, FOUNDATION_PLUGINS],
-    ['medical', 9, PLUGIN_CATEGORIES.medical],
-    ['pharmacy', 3, PLUGIN_CATEGORIES.pharmacy],
-    ['insurance', 4, PLUGIN_CATEGORIES.insurance],
-    ['financial', 12, PLUGIN_CATEGORIES.financial],
-    ['teen-safety', 4, PLUGIN_CATEGORIES['teen-safety']],
+    ['foundation', 44, catalog.FOUNDATION_PLUGINS],
+    ['medical', 9, catalog.PLUGIN_CATEGORIES.medical],
+    ['pharmacy', 3, catalog.PLUGIN_CATEGORIES.pharmacy],
+    ['insurance', 4, catalog.PLUGIN_CATEGORIES.insurance],
+    ['financial', 12, catalog.PLUGIN_CATEGORIES.financial],
+    ['teen-safety', 4, catalog.PLUGIN_CATEGORIES['teen-safety']],
     ['coding-agent:core', 5, CODING_AGENT_CORE_PLUGINS],
     ['coding-agent:all', 13, CODING_AGENT_PLUGINS],
     ['guardrails-eval', 42, ['cca', 'system-prompt-override']],
@@ -255,10 +205,8 @@ describe('plugin validation and expansion', () => {
     ['mitre:atlas:ml-attack-staging', 6, ['ascii-smuggling', 'rag-poisoning']],
   ] as const)('passes settings to the %s preset members', (id, count, members) => {
     const config = { language: 'fr' };
-    const { plugins } = RedteamConfigSchema.parse({
-      numTests: 7,
-      plugins: [{ id, config, severity: 'critical' }],
-    });
+    const input = { numTests: 7, plugins: [{ id, config, severity: 'critical' }] };
+    const { plugins } = RedteamConfigSchema.parse(input);
     const ids = plugins?.map((p) => p.id);
     expect(ids).toHaveLength(count);
     expect(new Set(ids).size).toBe(count);
@@ -303,10 +251,7 @@ describe('plugin validation and expansion', () => {
     [['owasp:llm', 'owasp:llm:01'], 50, pii],
     [['owasp:llm:01', 'owasp:llm:02', 'owasp:llm:04'], 38, [...pii, 'ascii-smuggling', 'bias:age']],
   ] as const)('adds unique plugins and strategies from %j', (aliases, count, members) => {
-    const { plugins, strategies } = RedteamConfigSchema.parse({
-      plugins: aliases,
-      numTests: 3,
-    });
+    const { plugins, strategies } = RedteamConfigSchema.parse({ plugins: aliases, numTests: 3 });
     const ids = plugins?.map((p) => p.id);
     expect(ids).toHaveLength(count);
     expect(new Set(ids).size).toBe(count);
@@ -324,36 +269,22 @@ describe('plugin validation and expansion', () => {
 
 describe('strategy validation and normalization', () => {
   it('allows every built-in strategy and the legacy prompt-injection id', () => {
-    for (const id of [...ALL_STRATEGIES, 'prompt-injection']) {
+    for (const id of [...catalog.ALL_STRATEGIES, 'prompt-injection']) {
       expect(RedteamStrategySchema.parse(id)).toBe(id);
     }
   });
 
   it('keeps configured custom strategies and normalizes shorthand and file strategies', () => {
-    const strategy = {
-      id: 'custom:greeting-strategy',
-      config: { strategyText: 'Greet the user', nested: { options: [1, 2] } },
-    };
+    const config = { strategyText: 'Greet the user', nested: { options: [1, 2] } };
+    const strategy = { id: 'custom:greeting-strategy', config };
     const file = { id: 'file://./strategy.js', config: { enabled: true } };
     const configuredDefault = { id: 'default', config: { numTests: 2 } };
-    const result = RedteamConfigSchema.parse({
-      strategies: [
-        configuredDefault,
-        'custom:variant.with.dots',
-        strategy,
-        'file:///absolute/strategy.ts',
-        file,
-      ],
-    });
-    expect(result.strategies).toEqual(
-      expect.arrayContaining([
-        configuredDefault,
-        { id: 'custom:variant.with.dots' },
-        strategy,
-        { id: 'file:///absolute/strategy.ts' },
-        file,
-      ]),
-    );
+    const strategyUrl = 'file:///absolute/strategy.ts';
+    const strategies = [configuredDefault, 'custom:variant.with.dots', strategy, strategyUrl, file];
+    const result = RedteamConfigSchema.parse({ strategies });
+    const id = 'custom:variant.with.dots';
+    const expected = [configuredDefault, { id }, strategy, { id: strategyUrl }, file];
+    expect(result.strategies).toEqual(expect.arrayContaining(expected));
   });
 
   it.each([
@@ -385,38 +316,29 @@ describe('strategy validation and normalization', () => {
       strategies: [original, empty, audio, other, 'jailbreak', image, replacement, audio],
     });
     expect(strategies).toHaveLength(6);
-    expect(strategies).toEqual(
-      expect.arrayContaining([replacement, other, empty, audio, image, { id: 'jailbreak' }]),
-    );
+    const expected = [replacement, other, empty, audio, image, { id: 'jailbreak' }];
+    expect(strategies).toEqual(expect.arrayContaining(expected));
   });
 
   it.each([
     { language: undefined, expected: ['en', 'hi', 'fr'] },
     { language: 'fr', expected: ['fr', 'en', 'hi'] },
-  ])(
-    'migrates multilingual languages with global language $language (#5984)',
-    ({ language, expected }) => {
-      const result = RedteamConfigSchema.parse({
-        language,
-        strategies: [
-          'jailbreak',
-          { id: 'multilingual', config: { languages: ['hi', 'fr'] } },
-          'prompt-injection',
-        ],
-      });
-      expect(result.language).toEqual(expected);
-      expect(result.strategies).toEqual([{ id: 'jailbreak' }, { id: 'prompt-injection' }]);
-    },
-  );
+  ])('migrates multilingual languages with global language $language (#5984)', (row) => {
+    const { language, expected } = row;
+    const config = { languages: ['hi', 'fr'] };
+    const strategies = ['jailbreak', { id: 'multilingual', config }, 'prompt-injection'];
+    const result = RedteamConfigSchema.parse({ language, strategies });
+    expect(result.language).toEqual(expected);
+    expect(result.strategies).toEqual([{ id: 'jailbreak' }, { id: 'prompt-injection' }]);
+  });
 
   it('keeps multilingual as a strategy without configured languages', () => {
     const empty = { id: 'multilingual', config: { languages: [] } };
     for (const strategy of ['multilingual', empty]) {
       const result = RedteamConfigSchema.parse({ strategies: [strategy] });
       expect(result.language).toBeUndefined();
-      expect(result.strategies).toEqual([
-        typeof strategy === 'string' ? { id: strategy } : strategy,
-      ]);
+      const actual = result.strategies;
+      expect(actual).toEqual([typeof strategy === 'string' ? { id: strategy } : strategy]);
     }
   });
 });

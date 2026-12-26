@@ -4,14 +4,10 @@ import { EvalResultsFilterMode, EvaluateOptionsSchema, TestSuiteConfigSchema } f
 import { EmailSchema, MessageResponseSchema } from './common';
 
 /** Eval ID parameter schema. */
-export const EvalIdParamSchema = z.object({
-  id: z.string().min(1),
-});
+export const EvalIdParamSchema = z.object({ id: z.string().min(1) });
 
 /** Eval ID with stricter validation for metadata endpoints. */
-export const EvalIdStrictParamSchema = z.object({
-  id: z.string().min(3).max(128),
-});
+export const EvalIdStrictParamSchema = z.object({ id: z.string().min(3).max(128) });
 
 export type EvalIdParam = z.infer<typeof EvalIdParamSchema>;
 
@@ -19,9 +15,7 @@ export type EvalIdParam = z.infer<typeof EvalIdParamSchema>;
 
 export const UpdateEvalAuthorParamsSchema = EvalIdParamSchema;
 
-export const UpdateEvalAuthorRequestSchema = z.object({
-  author: EmailSchema,
-});
+export const UpdateEvalAuthorRequestSchema = z.object({ author: EmailSchema });
 
 export const UpdateEvalAuthorResponseSchema = MessageResponseSchema;
 
@@ -40,9 +34,7 @@ export const GetMetadataKeysQuerySchema = z.object({
     .prefault([]),
 });
 
-export const GetMetadataKeysResponseSchema = z.object({
-  keys: z.array(z.string()),
-});
+export const GetMetadataKeysResponseSchema = z.object({ keys: z.array(z.string()) });
 
 export type GetMetadataKeysParams = z.infer<typeof GetMetadataKeysParamsSchema>;
 export type GetMetadataKeysQuery = z.infer<typeof GetMetadataKeysQuerySchema>;
@@ -52,13 +44,9 @@ export type GetMetadataKeysResponse = z.infer<typeof GetMetadataKeysResponseSche
 
 export const GetMetadataValuesParamsSchema = EvalIdStrictParamSchema;
 
-export const GetMetadataValuesQuerySchema = z.object({
-  key: z.string().min(1),
-});
+export const GetMetadataValuesQuerySchema = z.object({ key: z.string().min(1) });
 
-export const GetMetadataValuesResponseSchema = z.object({
-  values: z.array(z.string()),
-});
+export const GetMetadataValuesResponseSchema = z.object({ values: z.array(z.string()) });
 
 export type GetMetadataValuesParams = z.infer<typeof GetMetadataValuesParamsSchema>;
 export type GetMetadataValuesQuery = z.infer<typeof GetMetadataValuesQuerySchema>;
@@ -68,14 +56,9 @@ export type GetMetadataValuesResponse = z.infer<typeof GetMetadataValuesResponse
 
 export const CopyEvalParamsSchema = EvalIdParamSchema;
 
-export const CopyEvalRequestSchema = z.object({
-  description: z.string().optional(),
-});
+export const CopyEvalRequestSchema = z.object({ description: z.string().optional() });
 
-export const CopyEvalResponseSchema = z.object({
-  id: z.string(),
-  distinctTestCount: z.number(),
-});
+export const CopyEvalResponseSchema = z.object({ id: z.string(), distinctTestCount: z.number() });
 
 export type CopyEvalParams = z.infer<typeof CopyEvalParamsSchema>;
 export type CopyEvalRequest = z.infer<typeof CopyEvalRequestSchema>;
@@ -152,18 +135,14 @@ export const CreateJobRequestSchema = TestSuiteConfigSchema.omit({ basePath: tru
   })
   .passthrough();
 
-export const CreateJobResponseSchema = z.object({
-  id: z.string().uuid(),
-});
+export const CreateJobResponseSchema = z.object({ id: z.string().uuid() });
 
 export type CreateJobRequest = z.infer<typeof CreateJobRequestSchema>;
 export type CreateJobResponse = z.infer<typeof CreateJobResponseSchema>;
 
 // GET /api/eval/job/:id
 
-export const GetJobParamsSchema = z.object({
-  id: z.string().uuid(),
-});
+export const GetJobParamsSchema = z.object({ id: z.string().uuid() });
 
 export const GetJobResponseSchema = z.discriminatedUnion('status', [
   z.object({
@@ -178,10 +157,7 @@ export const GetJobResponseSchema = z.discriminatedUnion('status', [
     evalId: z.string().nullable(),
     logs: z.array(z.string()),
   }),
-  z.object({
-    status: z.literal('error'),
-    logs: z.array(z.string()),
-  }),
+  z.object({ status: z.literal('error'), logs: z.array(z.string()) }),
 ]);
 
 export type GetJobParams = z.infer<typeof GetJobParamsSchema>;
@@ -265,10 +241,7 @@ export const SubmitRatingParamsSchema = z.object({
 
 /** Permissive grading result schema. */
 export const SubmitRatingRequestSchema = z
-  .object({
-    pass: z.boolean(),
-    score: z.number(),
-  })
+  .object({ pass: z.boolean(), score: z.number() })
   .passthrough();
 
 /**
@@ -278,11 +251,7 @@ export const SubmitRatingRequestSchema = z
  * schema — only the most commonly-read fields are validated.
  */
 export const SubmitRatingResponseSchema = z
-  .object({
-    id: z.string(),
-    success: z.boolean(),
-    score: z.number(),
-  })
+  .object({ id: z.string(), success: z.boolean(), score: z.number() })
   .passthrough();
 
 export type SubmitRatingParams = z.infer<typeof SubmitRatingParamsSchema>;
@@ -311,9 +280,7 @@ export const SaveEvalRequestSchema = z
   })
   .passthrough();
 
-export const SaveEvalResponseSchema = z.object({
-  id: z.string(),
-});
+export const SaveEvalResponseSchema = z.object({ id: z.string() });
 
 export type SaveEvalRequest = z.infer<typeof SaveEvalRequestSchema>;
 export type SaveEvalResponse = z.infer<typeof SaveEvalResponseSchema>;
@@ -328,22 +295,14 @@ export type DeleteEvalResponse = z.infer<typeof DeleteEvalResponseSchema>;
 
 // DELETE /api/eval (bulk delete)
 
-export const BulkDeleteEvalsRequestSchema = z.object({
-  ids: z.array(z.string().min(1)).min(1),
-});
+export const BulkDeleteEvalsRequestSchema = z.object({ ids: z.array(z.string().min(1)).min(1) });
 
 export type BulkDeleteEvalsRequest = z.infer<typeof BulkDeleteEvalsRequestSchema>;
 
 /** Grouped schemas for server-side validation. */
 export const EvalSchemas = {
-  CreateJob: {
-    Request: CreateJobRequestSchema,
-    Response: CreateJobResponseSchema,
-  },
-  GetJob: {
-    Params: GetJobParamsSchema,
-    Response: GetJobResponseSchema,
-  },
+  CreateJob: { Request: CreateJobRequestSchema, Response: CreateJobResponseSchema },
+  GetJob: { Params: GetJobParamsSchema, Response: GetJobResponseSchema },
   Update: {
     Params: UpdateEvalParamsSchema,
     Request: UpdateEvalRequestSchema,
@@ -375,28 +334,14 @@ export const EvalSchemas = {
     Response: EvalTableResponseSchema,
     JsonExportResponse: EvalTableJsonExportResponseSchema,
   },
-  AddResults: {
-    Params: AddResultsParamsSchema,
-    Request: AddResultsRequestSchema,
-  },
-  Replay: {
-    Request: ReplayRequestSchema,
-    Response: ReplayResponseSchema,
-  },
+  AddResults: { Params: AddResultsParamsSchema, Request: AddResultsRequestSchema },
+  Replay: { Request: ReplayRequestSchema, Response: ReplayResponseSchema },
   SubmitRating: {
     Params: SubmitRatingParamsSchema,
     Request: SubmitRatingRequestSchema,
     Response: SubmitRatingResponseSchema,
   },
-  Save: {
-    Request: SaveEvalRequestSchema,
-    Response: SaveEvalResponseSchema,
-  },
-  Delete: {
-    Params: DeleteEvalParamsSchema,
-    Response: DeleteEvalResponseSchema,
-  },
-  BulkDelete: {
-    Request: BulkDeleteEvalsRequestSchema,
-  },
+  Save: { Request: SaveEvalRequestSchema, Response: SaveEvalResponseSchema },
+  Delete: { Params: DeleteEvalParamsSchema, Response: DeleteEvalResponseSchema },
+  BulkDelete: { Request: BulkDeleteEvalsRequestSchema },
 } as const;

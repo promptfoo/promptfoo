@@ -21,7 +21,7 @@ import { readGlobalConfig, writeGlobalConfig } from '../../src/globalConfig/glob
 import logger from '../../src/logger';
 import { doEval } from '../../src/node/doEval';
 import telemetry from '../../src/telemetry';
-import { mockHttp } from '../providers/mockHttp';
+import { mockHttp, queueJson } from '../providers/mockHttp';
 
 vi.mock('@inquirer/input');
 const send = mockHttp('PROMPTFOO_API_KEY');
@@ -36,12 +36,8 @@ beforeEach(() => {
   vi.spyOn(telemetry, 'record').mockImplementation(() => {});
   vi.mocked(input).mockReset();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
-const reply = (status: string, message?: string) =>
-  send.mockResolvedValueOnce(Response.json({ status, message }));
+afterEach(() => vi.restoreAllMocks().unstubAllEnvs());
+const reply = (status: string, message?: string) => queueJson(send, { status, message });
 const requests = () => send.mock.calls.map(([{ method, url }]) => [method, url]);
 const consent = ['POST', 'https://api.promptfoo.dev/consent'];
 
@@ -86,70 +82,56 @@ it('tracks a local email and cloud keys independently when choosing the author',
   expect(getAuthor()).toBeNull();
 });
 
-it.each([null, email])(
-  'bypasses prompts and status requests in CI with saved email %s',
-  async (saved) => {
-    vi.mocked(envars.isCI).mockRestore();
-    vi.stubEnv('CI', 'true');
-    if (saved) {
-      setUserEmail(saved);
-    }
-    expect(isLoggedIntoCloud()).toBe(false);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
-    expect(await checkEmailStatus({ validate: true })).toEqual({
-      email: 'ci-placeholder@promptfoo.dev',
-      status: 'ok',
-      hasEmail: true,
-    });
-    expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
-    expect(input).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-    expect(getUserEmail()).toBe(saved);
-  },
-);
+const cases = [null, email];
+it.each(cases)('bypasses prompts and status requests in CI with saved email %s', async (saved) => {
+  vi.mocked(envars.isCI).mockRestore();
+  vi.stubEnv('CI', 'true');
+  if (saved) {
+    setUserEmail(saved);
+  }
+  expect(isLoggedIntoCloud()).toBe(false);
+  expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
+  const expected = { email: 'ci-placeholder@promptfoo.dev', status: 'ok', hasEmail: true };
+  expect(await checkEmailStatus({ validate: true })).toEqual(expected);
+  expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
+  expect(input).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(getUserEmail()).toBe(saved);
+});
 
-it.each(['disposable_email', 'risky_email'])(
-  'replaces a %s address before starting the scan',
-  async (status) => {
-    const rejected = 'first@example.com';
-    vi.mocked(input).mockResolvedValueOnce(rejected).mockResolvedValueOnce(email);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: true });
-    const validate = vi.mocked(input).mock.calls[0][0].validate!;
-    expect(await validate('missing-domain@')).toEqual(expect.any(String));
-    expect(await validate(email)).toBe(true);
-    expect(readGlobalConfig().account).toEqual({
-      email: rejected,
-      emailValidated: false,
-      emailNeedsValidation: true,
-    });
-    reply(status);
-    send.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    reply('ok');
-    send.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    const redteam = { plugins: [{ id: 'harmful' }] };
-    const config = { prompts: ['hello'], providers: ['echo'], tests: [{ vars: {} }], redteam };
-    const scan = await doEval({ write: false }, config, undefined, {});
-    expect(scan.getStats().successes).toBe(1);
-    expect(scan.author).toBe(email);
-    expect(requests()).toEqual([
-      ['GET', host + '/api/users/status?email=first%40example.com&validate=true'],
-      consent,
-      ['GET', host + query + '&validate=true'],
-      consent,
-    ]);
-    expect(await send.mock.calls[1][0].json()).toEqual({
-      email: rejected,
-      metadata: { source: 'filteredInvalidEmail' },
-    });
-    expect(await send.mock.calls[3][0].json()).toEqual({
-      email,
-      metadata: { source: 'promptForEmailValidated' },
-    });
-    expect(readGlobalConfig().account?.emailValidated).toBe(true);
-    expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
-    expect(input).toHaveBeenCalledTimes(2);
-  },
-);
+const statusCases = ['disposable_email', 'risky_email'];
+it.each(statusCases)('replaces a %s address before starting the scan', async (status) => {
+  const rejected = 'first@example.com';
+  vi.mocked(input).mockResolvedValueOnce(rejected).mockResolvedValueOnce(email);
+  expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: true });
+  const validate = vi.mocked(input).mock.calls[0][0].validate!;
+  expect(await validate('missing-domain@')).toEqual(expect.any(String));
+  expect(await validate(email)).toBe(true);
+  const actual = readGlobalConfig().account;
+  expect(actual).toEqual({ email: rejected, emailValidated: false, emailNeedsValidation: true });
+  reply(status);
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  reply('ok');
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const redteam = { plugins: [{ id: 'harmful' }] };
+  const config = { prompts: ['hello'], providers: ['echo'], tests: [{ vars: {} }], redteam };
+  const scan = await doEval({ write: false }, config, undefined, {});
+  expect(scan.getStats().successes).toBe(1);
+  expect(scan.author).toBe(email);
+  expect(requests()).toEqual([
+    ['GET', host + '/api/users/status?email=first%40example.com&validate=true'],
+    consent,
+    ['GET', host + query + '&validate=true'],
+    consent,
+  ]);
+  const metadata = { source: 'filteredInvalidEmail' };
+  expect(await send.mock.calls[1][0].json()).toEqual({ email: rejected, metadata });
+  const source = 'promptForEmailValidated';
+  expect(await send.mock.calls[3][0].json()).toEqual({ email, metadata: { source } });
+  expect(readGlobalConfig().account?.emailValidated).toBe(true);
+  expect(await promptForEmailUnverified()).toEqual({ emailNeedsValidation: false });
+  expect(input).toHaveBeenCalledTimes(2);
+});
 
 async function expectRecoverable(pending: Promise<unknown>, reason: string, message: string) {
   await expect(pending).rejects.toBeInstanceOf(EmailValidationError);
@@ -161,34 +143,25 @@ async function expectRecoverable(pending: Promise<unknown>, reason: string, mess
   expect(process.exitCode).toBeUndefined();
 }
 
-it.each(['ExitPromptError', 'AbortPromptError'])(
-  'turns %s into recoverable cancellation',
-  async (name) => {
-    vi.mocked(input).mockRejectedValue({ name });
-    await expectRecoverable(
-      promptForEmailUnverified(),
-      'prompt_cancelled',
-      'Email prompt cancelled',
-    );
-    expect(getUserEmail()).toBeNull();
-    expect(send).not.toHaveBeenCalled();
-  },
-);
+const names = ['ExitPromptError', 'AbortPromptError'];
+it.each(names)('turns %s into recoverable cancellation', async (name) => {
+  vi.mocked(input).mockRejectedValue({ name });
+  await expectRecoverable(promptForEmailUnverified(), 'prompt_cancelled', 'Email prompt cancelled');
+  expect(getUserEmail()).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
 
 it('warns on the fallback host and rejects an exhausted account on its authenticated host', async () => {
   setUserEmail(email);
   cloudConfig.setApiHost('https://stored.example/prefix/');
   const warning = vi.spyOn(logger, 'warn');
-  send.mockResolvedValueOnce(Response.json({ status: 'show_usage_warning', error: 'almost full' }));
+  queueJson(send, { status: 'show_usage_warning', error: 'almost full' });
   expect(await checkEmailStatusAndMaybeExit()).toBe('ok');
   expect(warning).toHaveBeenCalledWith(expect.stringContaining('almost full'));
   cloudConfig.setApiKey('key');
   reply('exceeded_limit');
-  await expectRecoverable(
-    checkEmailStatusAndMaybeExit(),
-    'exceeded_limit',
-    'contact inquiries@promptfoo.dev',
-  );
+  const message = 'contact inquiries@promptfoo.dev';
+  await expectRecoverable(checkEmailStatusAndMaybeExit(), 'exceeded_limit', message);
   expect(requests()).toEqual([
     ['GET', host + query],
     ['GET', 'https://stored.example/prefix' + query],
@@ -200,17 +173,11 @@ it('warns on the fallback host and rejects an exhausted account on its authentic
 it('stops the CLI and marks the previous address for revalidation', async () => {
   writeGlobalConfig({ account: { email, emailValidated: true } });
   reply('email_verification_required', 'check your inbox');
-  await expectRecoverable(
-    checkEmailStatusAndMaybeExit(),
-    'email_verification_required',
-    'check your inbox',
-  );
+  const reason = 'email_verification_required';
+  await expectRecoverable(checkEmailStatusAndMaybeExit(), reason, 'check your inbox');
   expect(requests()).toEqual([['GET', host + query]]);
-  expect(readGlobalConfig().account).toEqual({
-    email,
-    emailValidated: false,
-    emailNeedsValidation: true,
-  });
+  const actual = readGlobalConfig().account;
+  expect(actual).toEqual({ email, emailValidated: false, emailNeedsValidation: true });
 });
 
 it('allows a scan to proceed after a failed request without marking the account verified', async () => {

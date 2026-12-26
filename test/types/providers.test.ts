@@ -1,8 +1,7 @@
 import { expect, expectTypeOf, it } from 'vitest';
-import { isApiProvider, isProviderOptions } from '../../src/types/providers';
+import { isApiProvider, isProviderOptions, type ProviderResponse } from '../../src/types/providers';
 
 import type { ProviderResponse as PortableProviderResponse } from '../../src/contracts/providers';
-import type { ProviderResponse } from '../../src/types/providers';
 
 it('distinguishes callable providers from config objects before dispatch', () => {
   const provider = { id: () => 'model', callApi: async () => ({ output: 'answer' }) };

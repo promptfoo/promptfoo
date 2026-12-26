@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BasicAuthSchema, BearerAuthSchema } from './auth.js';
+import { inputJsonSchema } from './inputJsonSchema.js';
 
 const OAuthFields = {
   type: z.literal('oauth'),
@@ -43,7 +44,4 @@ const HttpAuthVariants = [
 export const HttpAuthInputSchema = z.union(HttpAuthVariants);
 export const HttpAuthSchema = z.union(HttpAuthVariants.map((variant) => variant.strip()));
 export type HttpAuthInput = z.input<typeof HttpAuthInputSchema>;
-export const HttpAuthInputJsonSchema = z.toJSONSchema(HttpAuthInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
+export const HttpAuthInputJsonSchema = inputJsonSchema(HttpAuthInputSchema);

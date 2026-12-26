@@ -17,10 +17,9 @@ export function getVertexResponsesModel(id = '', configuredModel = '') {
   if (id.startsWith('vertex:responses:')) {
     return id.slice('vertex:responses:'.length);
   }
-  if (VERTEX_RESPONSES_SHORTHAND_IDS.some((shorthand) => id === shorthand)) {
-    return id.slice('vertex:'.length);
-  }
-  return undefined;
+  return VERTEX_RESPONSES_SHORTHAND_IDS.some((shorthand) => id === shorthand)
+    ? id.slice('vertex:'.length)
+    : undefined;
 }
 
 // The ID, capability checks and outgoing request must all refer to the same model.

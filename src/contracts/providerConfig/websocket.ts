@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalString } from './optionalString.js';
 import {
   EnvironmentTemplateInputSchema,
   LinkedTargetIdInputSchema,
@@ -59,17 +60,11 @@ export const WebSocketProviderConfigInputSchema = z.strictObject({
       'Maximum retries as an integer, digit string, or environment template; zero disables retries',
     ),
   stateful: z.boolean().optional().describe('Whether the target maintains conversation history'),
-  transformResponse: z
-    .string()
-    .optional()
-    .describe('JavaScript expression extracting the output from data'),
-  responseParser: z.string().optional().describe('Deprecated alias for transformResponse'),
-  streamResponse: z
-    .string()
-    .optional()
-    .describe(
-      'Streaming JavaScript or file:// handler returning [accumulator, complete]; takes precedence over single-message transforms',
-    ),
+  transformResponse: optionalString('JavaScript expression extracting the output from data'),
+  responseParser: optionalString('Deprecated alias for transformResponse'),
+  streamResponse: optionalString(
+    'Streaming JavaScript or file:// handler returning [accumulator, complete]; takes precedence over single-message transforms',
+  ),
 });
 
 // Name the shared shape so declaration emit doesn't inline the full environment
@@ -93,10 +88,7 @@ export const WebSocketProviderOptionsInputSchema: z.ZodUnion<
     id: urlId,
     config: WebSocketProviderConfigInputSchema,
   }),
-  ProviderOptionsInputFieldsSchema.extend({
-    id: namedId,
-    config: namedConfig,
-  }),
+  ProviderOptionsInputFieldsSchema.extend({ id: namedId, config: namedConfig }),
 ]);
 
 export type WebSocketProviderConfigInput = z.input<typeof WebSocketProviderConfigInputSchema>;

@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import { OpenAiResponsesConfigInputSchema } from './openai.js';
+import { inputJsonSchema } from './inputJsonSchema.js';
+import { type OpenAiResponsesConfigInput, OpenAiResponsesConfigInputSchema } from './openai.js';
 import { JsonObjectInputSchema, ProviderOptionsInputFieldsSchema } from './shared.js';
 import {
   getVertexResponsesModel,
   VERTEX_RESPONSES_SHORTHAND_IDS,
   vertexResponsesModelError,
 } from './vertexResponsesModel.js';
-
-import type { OpenAiResponsesConfigInput } from './openai.js';
 
 const scopes = z.union([z.string(), z.array(z.string())]);
 
@@ -108,11 +107,9 @@ export const VertexResponsesProviderOptionsInputSchema: z.ZodType<
     }
   });
 
-export const VertexResponsesConfigInputJsonSchema = z.toJSONSchema(
+export const VertexResponsesConfigInputJsonSchema = inputJsonSchema(
   VertexResponsesConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const VertexResponsesProviderOptionsInputJsonSchema = z.toJSONSchema(
+export const VertexResponsesProviderOptionsInputJsonSchema = inputJsonSchema(
   VertexResponsesProviderOptionsInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
