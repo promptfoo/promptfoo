@@ -690,6 +690,10 @@ it('retries a legacy error with the same grading providers as the saved referenc
 it.each([
   { field: 'vars', cases: tests },
   {
+    field: 'provider output',
+    cases: [{ vars: { name: ['Bob', 'Carol'] }, providerOutput: 'canned' }, tests[1]],
+  },
+  {
     field: 'prompt prefix',
     cases: [{ vars: { name: ['Bob', 'Carol'] }, options: { prefix: 'Other ' } }, tests[1]],
   },
