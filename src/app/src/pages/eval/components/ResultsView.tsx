@@ -277,15 +277,16 @@ export default function ResultsView({
   const { updateConfig } = useMainStore();
 
   const { showToast } = useToast();
-  const initialSearchText = searchParams.get('search') || '';
-  const [searchInputValue, setSearchInputValue] = React.useState(initialSearchText); // local, for responsive input
-  const [debouncedSearchText, setDebouncedSearchText] = React.useState(initialSearchText); // debounced, for table/URL/pill
-
-  const updateSearch = (text: string) => {
-    setDebouncedSearchText(text);
-    replaceEvalParam('search', text || null);
-  };
+  const debouncedSearchText = searchParams.get('search') || '';
+  const [searchInputValue, setSearchInputValue] = React.useState(debouncedSearchText);
+  const updateSearch = (text: string) => replaceEvalParam('search', text || null);
   const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: discard pending input on evaluation changes too.
+  React.useEffect(() => {
+    setSearchInputValue(debouncedSearchText);
+    return debouncedUpdate.cancel;
+  }, [evalId, debouncedSearchText, debouncedUpdate]);
 
   const handleClearSearch = () => {
     setSearchInputValue('');

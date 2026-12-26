@@ -8,6 +8,7 @@ import {
   makeDefaultPolicyName,
   makeInlinePolicyId,
 } from '@promptfoo/redteam/plugins/policy/utils';
+import { z } from 'zod';
 import { create } from 'zustand';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import logger from '../../../../../logger';
@@ -179,47 +180,55 @@ interface ColumnState {
   columnVisibility: VisibilityState;
 }
 
-export type ResultsFilterType =
-  | 'metric'
-  | 'metadata'
-  | 'plugin'
-  | 'strategy'
-  | 'severity'
-  | 'policy';
+const filterSchema = z.object({
+  type: z.enum(['metric', 'metadata', 'plugin', 'strategy', 'severity', 'policy']),
+  operator: z.enum([
+    'equals',
+    'not_equals',
+    'contains',
+    'not_contains',
+    'exists',
+    'is_defined',
+    'eq',
+    'neq',
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+  ]),
+  value: z.string(),
+  logicOperator: z.enum(['and', 'or']).optional(),
+  field: z.string().optional(),
+});
 
-export type ResultsFilterOperator =
-  | 'equals'
-  | 'not_equals'
-  | 'contains'
-  | 'not_contains'
-  | 'exists'
-  | 'is_defined'
-  | 'eq'
-  | 'neq'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte';
-
-export type ResultsFilter = {
-  /**
-   * A unique identifier for the filter.
-   */
-  id: string;
-  type: ResultsFilterType;
-  value: string;
-  operator: ResultsFilterOperator;
+type FilterInput = z.infer<typeof filterSchema>;
+export type ResultsFilterType = FilterInput['type'];
+export type ResultsFilterOperator = FilterInput['operator'];
+export type ResultsFilter = FilterInput & {
   logicOperator: 'and' | 'or';
-  /**
-   * For metadata filters, this is the field name in the metadata object.
-   * For metric filters, this is the metric key name.
-   */
-  field?: string;
-  /**
-   * The order in which this filter was added (for maintaining consistent ordering)
-   */
+  id: string;
   sortIndex: number;
 };
+
+export function parseFiltersParam(param: string | null): FilterInput[] | null {
+  if (!param) {
+    return [];
+  }
+  try {
+    return filterSchema
+      .array()
+      .parse(JSON.parse(param))
+      .map((filter) => {
+        // Older metric links used the value as the metric name.
+        if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
+          return { ...filter, operator: 'is_defined' as const, field: filter.value, value: '' };
+        }
+        return filter;
+      });
+  } catch {
+    return null;
+  }
+}
 
 type MetadataValues =
   | { status: 'loading'; controller: AbortController }
@@ -269,14 +278,7 @@ interface TableState {
 
   shouldHighlightSearchText: boolean;
 
-  addFilter: (filter: {
-    type: ResultsFilterType;
-    operator: ResultsFilter['operator'];
-    value: string;
-    logicOperator?: ResultsFilter['logicOperator'];
-    field?: string;
-  }) => void;
-
+  addFilter: (filter: FilterInput) => void;
   removeFilter: (id: ResultsFilter['id']) => void;
   resetFilters: () => void;
   updateFilter: (filter: ResultsFilter) => void;
@@ -503,7 +505,7 @@ export const useTableStore = create<TableState>()(
         table,
         highlightedResultsCount: computeHighlightCount(table),
         userRatedResultsCount: computeUserRatedCount(table),
-        filters: prevState.filters,
+        activeEvalQuery: table ? prevState.activeEvalQuery : null,
       }));
     },
 
