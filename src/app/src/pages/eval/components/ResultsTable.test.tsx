@@ -1469,40 +1469,45 @@ describe('ResultsTable Variable JSON Formatting', () => {
     parseSpy.mockRestore();
   });
 
-  it('keeps oversized JSON-looking strings out of Markdown without parsing them', () => {
-    const oversizedJson = JSON.stringify({
-      label: '**oversized-json**',
-      payload: 'x'.repeat(520),
-    });
-    mockTableState(
-      createMockTable({
-        vars: [oversizedJson],
-        transformedDisplayVars: { __transformed_payload: oversizedJson },
-      }),
-    );
-    settings.setState({
-      inComparisonMode: false,
-      renderMarkdown: true,
-      prettifyJson: true,
-    });
-    const parseSpy = vi.spyOn(JSON, 'parse');
+  it.each(['', '\n'.repeat(80), ' '.repeat(1024)])(
+    'keeps padded oversized JSON literal without parsing %#',
+    (padding) => {
+      const oversizedJson =
+        padding +
+        JSON.stringify({
+          label: '**oversized-json**',
+          payload: 'x'.repeat(520),
+        });
+      mockTableState(
+        createMockTable({
+          vars: [oversizedJson],
+          transformedDisplayVars: { __transformed_payload: oversizedJson },
+        }),
+      );
+      settings.setState({
+        inComparisonMode: false,
+        renderMarkdown: true,
+        prettifyJson: true,
+      });
+      const parseSpy = vi.spyOn(JSON, 'parse');
 
-    const { container } = renderWithProviders(ui({ ...defaultProps, maxTextLength: 1_000 }));
+      const { container } = renderWithProviders(ui({ ...defaultProps, maxTextLength: 2_000 }));
 
-    expect(parseSpy.mock.calls.some(([value]) => value === oversizedJson)).toBe(false);
-    expect(container.querySelectorAll('[data-testid="literal-json-variable"]')).toHaveLength(2);
-    expect(
-      Array.from(container.querySelectorAll('[data-testid="literal-json-variable"]')).map(
-        (cell) => cell.textContent,
-      ),
-    ).toEqual([oversizedJson, oversizedJson]);
-    expect(
-      Array.from(container.querySelectorAll('strong')).some((element) =>
-        element.textContent?.includes('oversized-json'),
-      ),
-    ).toBe(false);
-    parseSpy.mockRestore();
-  });
+      expect(parseSpy.mock.calls.some(([value]) => value === oversizedJson)).toBe(false);
+      expect(container.querySelectorAll('[data-testid="literal-json-variable"]')).toHaveLength(2);
+      expect(
+        Array.from(container.querySelectorAll('[data-testid="literal-json-variable"]')).map(
+          (cell) => cell.textContent,
+        ),
+      ).toEqual([oversizedJson, oversizedJson]);
+      expect(
+        Array.from(container.querySelectorAll('strong')).some((element) =>
+          element.textContent?.includes('oversized-json'),
+        ),
+      ).toBe(false);
+      parseSpy.mockRestore();
+    },
+  );
 
   it('conservatively renders oversized whitespace without an unbounded boundary scan', () => {
     const oversizedWhitespace = '\n'.repeat(10_000);

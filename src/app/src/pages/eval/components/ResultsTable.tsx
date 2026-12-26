@@ -92,7 +92,6 @@ const MAX_JSON_CELL_PRETTIFY_LENGTH = 512;
 // Inspect a single structured cell on demand while keeping the table preview inexpensive.
 const MAX_INSPECTED_JSON_LENGTH = 64 * 1024;
 const MAX_JSON_PRETTIFY_DEPTH = 64;
-const MAX_JSON_BOUNDARY_SCAN = 64;
 const JSON_PRETTIFY_INDENT = 2;
 const JSON_SERIALIZATION_LIMIT_EXCEEDED = Symbol('json-serialization-limit-exceeded');
 const JSON_DISPLAY_LIMIT_MESSAGE =
@@ -428,43 +427,20 @@ function trimJsonWhitespace(value: string): string {
 }
 
 function looksLikeJsonContainer(value: string): boolean {
-  let start = 0;
-  let end = value.length;
-  const scanLimit =
-    value.length <= MAX_JSON_CELL_PRETTIFY_LENGTH ? value.length : MAX_JSON_BOUNDARY_SCAN;
-  let leadingScanned = 0;
-
-  while (start < end && leadingScanned < scanLimit && value[start].trim() === '') {
-    start++;
-    leadingScanned++;
-  }
-
-  if (start >= end) {
-    return false;
-  }
-
-  const opening = value[start].trim() === '' ? undefined : value[start];
+  // Bound both scans to the preview budget. Long whitespace can hide a
+  // delimiter, so keep ambiguous oversized values literal.
+  const opening = value.slice(0, MAX_JSON_CELL_PRETTIFY_LENGTH).trimStart()[0];
   if (opening !== undefined && opening !== '{' && opening !== '[') {
     return false;
   }
-
-  let trailingScanned = 0;
-  while (end > start && trailingScanned < scanLimit && value[end - 1].trim() === '') {
-    end--;
-    trailingScanned++;
-  }
-
-  const closing = value[end - 1]?.trim() === '' ? undefined : value[end - 1];
+  const tail = value.slice(-MAX_JSON_CELL_PRETTIFY_LENGTH).trimEnd();
+  const closing = tail[tail.length - 1];
   if (closing !== undefined && closing !== '}' && closing !== ']') {
     return false;
   }
-
-  // A closing delimiter alone is common in prose. Keep the conservative
-  // fallback for a padded tail (including cells made entirely of whitespace).
-  if (closing === undefined) {
-    return true;
+  if (opening === undefined || closing === undefined) {
+    return value.length > MAX_JSON_CELL_PRETTIFY_LENGTH;
   }
-
   return (opening === '{' && closing === '}') || (opening === '[' && closing === ']');
 }
 
