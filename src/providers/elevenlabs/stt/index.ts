@@ -14,6 +14,7 @@ import path from 'path';
 
 import { getCache, isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
+import { resolveAudioPath } from '../audioPath';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsClient } from '../client';
 import { CostTracker } from '../cost-tracker';
@@ -27,11 +28,6 @@ import type {
   ProviderResponse,
 } from '../../../types/providers';
 import type { ElevenLabsSTTConfig, STTResponse, WERResult } from './types';
-
-interface STTCallContext {
-  originalProvider?: string;
-  vars?: Record<string, any>;
-}
 
 /**
  * ElevenLabs STT Provider Implementation
@@ -58,6 +54,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       audioFormat: config?.audioFormat,
       referenceText: config?.referenceText,
       calculateWER: config?.calculateWER || false,
+      basePath: config?.basePath,
       cache: config?.cache,
       cacheTTL: config?.cacheTTL,
       baseUrl: config?.baseUrl || 'https://api.elevenlabs.io/v1',
@@ -115,20 +112,31 @@ export class ElevenLabsSTTProvider implements ApiProvider {
 
     try {
       // Determine audio file path
-      const audioFilePath = this.resolveAudioFilePath(prompt, context);
-
-      if (!audioFilePath) {
+      const inputPath = this.selectAudioFile(prompt, context);
+      if (!inputPath) {
         throw new Error(
           'No audio file specified. Provide audioFile in config or pass file path as prompt.',
         );
       }
 
-      // Check cache first
+      const audioFilePath = resolveAudioPath(inputPath, this.config.basePath);
+
+      // Capture the file identity before upload. The path may point at a new
+      // recording by the time the service returns a transcript.
+      let cacheKey: string | undefined;
       if (this.config.cache !== false && isCacheEnabled()) {
-        const cached = await this.getCachedResponse(audioFilePath);
-        if (cached) {
-          logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
-          return cached;
+        try {
+          cacheKey = await this.getCacheKey(audioFilePath);
+          const cache = await getCache();
+          const cached = await cache.get(cacheKey);
+          if (cached) {
+            logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
+            return { ...cached, cached: true };
+          }
+        } catch (error) {
+          logger.warn('[ElevenLabs STT] Cache retrieval failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
       }
 
@@ -184,8 +192,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       };
 
       // Cache the response
-      if (this.config.cache !== false && isCacheEnabled()) {
-        await this.cacheResponse(audioFilePath, response);
+      if (cacheKey && isCacheEnabled()) {
+        await this.cacheResponse(cacheKey, response);
       }
 
       return response;
@@ -207,7 +215,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
   /**
    * Resolve audio file path from prompt or config
    */
-  private resolveAudioFilePath(prompt: string, context?: CallApiContextParams): string | undefined {
+  private selectAudioFile(prompt: string, context?: CallApiContextParams): string | undefined {
     // Priority: prompt (if it's a file path) > config.audioFile > vars.audioFile
     if (prompt && /\.(mp3|mp4|mpeg|mpga|wav|flac|m4a|ogg|opus|webm)$/i.test(prompt)) {
       return prompt;
@@ -217,12 +225,8 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       return this.config.audioFile;
     }
 
-    const sttContext = context as STTCallContext | undefined;
-    if (sttContext?.vars?.audioFile) {
-      return sttContext.vars.audioFile as string;
-    }
-
-    return undefined;
+    const audioFile = context?.vars?.audioFile;
+    return typeof audioFile === 'string' ? audioFile : undefined;
   }
 
   /**
@@ -230,8 +234,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
    */
   private async readAudioFile(filePath: string): Promise<Buffer> {
     try {
-      const resolvedPath = path.resolve(filePath);
-      return await fs.readFile(resolvedPath);
+      return await fs.readFile(filePath);
     } catch (error) {
       throw new Error(
         `Failed to read audio file: ${error instanceof Error ? error.message : String(error)}`,
@@ -315,9 +318,12 @@ export class ElevenLabsSTTProvider implements ApiProvider {
     const stats = await fs.stat(audioFilePath);
     const mtime = stats.mtime.getTime();
 
+    // Old entries for non-normalized paths could describe a different file:
+    // stat used the literal path but readFile used path.resolve().
+    const suffix = path.normalize(audioFilePath) === audioFilePath ? '' : ':literal';
     const fileHash = crypto
       .createHash('sha256')
-      .update(`${audioFilePath}:${mtime}`)
+      .update(`${audioFilePath}:${mtime}${suffix}`)
       .digest('hex')
       .slice(0, 16);
 
@@ -325,40 +331,15 @@ export class ElevenLabsSTTProvider implements ApiProvider {
   }
 
   /**
-   * Get cached response
-   */
-  private async getCachedResponse(audioFilePath: string): Promise<ProviderResponse | null> {
-    try {
-      const cache = await getCache();
-      const cacheKey = await this.getCacheKey(audioFilePath);
-      const cached = await cache.get(cacheKey);
-
-      if (cached) {
-        return {
-          ...cached,
-          cached: true,
-        };
-      }
-    } catch (error) {
-      logger.warn('[ElevenLabs STT] Cache retrieval failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    return null;
-  }
-
-  /**
    * Cache response
    */
-  private async cacheResponse(audioFilePath: string, response: ProviderResponse): Promise<void> {
+  private async cacheResponse(cacheKey: string, response: ProviderResponse): Promise<void> {
     try {
       const cache = await getCache();
-      const cacheKey = await this.getCacheKey(audioFilePath);
       const ttlMs = this.config.cacheTTL ? this.config.cacheTTL * 1000 : undefined;
       await cache.set(cacheKey, response, ttlMs);
 
-      logger.debug('[ElevenLabs STT] Response cached', { audioFilePath });
+      logger.debug('[ElevenLabs STT] Response cached');
     } catch (error) {
       logger.warn('[ElevenLabs STT] Cache storage failed', {
         error: error instanceof Error ? error.message : String(error),
