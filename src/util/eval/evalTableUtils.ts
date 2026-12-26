@@ -1,5 +1,6 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import { ResultFailureReason } from '../../types/index';
+import { formatTableVariables } from '../exportToFile';
 
 import type Eval from '../../models/eval';
 import type {
@@ -291,10 +292,7 @@ function batchToStreamRows(
     let row = rowsByTestIdx.get(result.testIdx);
     if (!row) {
       row = {
-        vars: varNames.map((varName) => {
-          const value = result.testCase?.vars?.[varName];
-          return value === undefined ? '' : String(value);
-        }),
+        vars: formatTableVariables(result, varNames),
         outputs: new Array(numPrompts).fill(null),
         test: { description: result.testCase?.description },
       };
@@ -379,11 +377,13 @@ export function tableRowToCsvValues(
     namedScoreNamesByPrompt?: string[][];
   } = {},
 ): (string | number | boolean)[] {
+  // Outputs can be sparse when a test targets only some providers.
+  const columns = options.namedScoreNamesByPrompt ?? Array.from(row.outputs, () => []);
   const rowValues: (string | number | boolean)[] = [
     ...(options.hasDescriptions ? [row.test.description || ''] : []),
     ...row.vars,
-    ...row.outputs.flatMap((output, outputIndex) => {
-      const namedScoreNames = options.namedScoreNamesByPrompt?.[outputIndex] || [];
+    ...columns.flatMap((namedScoreNames, index) => {
+      const output = row.outputs[index];
       if (!output) {
         return ['', '', '', '', ...namedScoreNames.map(() => ''), '', ''];
       }
@@ -410,7 +410,7 @@ export function tableRowToCsvValues(
   // Add redteam metadata once per row (using first output's metadata)
   if (options.isRedteam) {
     const redteamKeys = Object.keys(REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES);
-    const firstOutputMetadata = row.outputs[0]?.metadata;
+    const firstOutputMetadata = row.outputs.find(Boolean)?.metadata;
     for (const key of redteamKeys) {
       let value = firstOutputMetadata?.[key];
       if (key === 'strategyId' && (value === null || value === undefined)) {
@@ -612,36 +612,33 @@ export function mergeComparisonTables(
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
-  return {
-    head: {
-      prompts: [
-        // Main eval prompts with eval ID prefix
-        ...mainTable.head.prompts.map((prompt) => ({
-          ...prompt,
-          label: `[${mainEvalId}] ${prompt.label || ''}`,
-        })),
-        // Comparison eval prompts with their eval ID prefixes
-        ...comparisonData.flatMap(({ evalId, table }) =>
-          table.head.prompts.map((prompt) => ({
-            ...prompt,
-            label: `[${evalId}] ${prompt.label || ''}`,
-          })),
-        ),
-      ],
-      vars: mainTable.head.vars,
-    },
-    body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
+  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData];
+  const prompts = tables.flatMap(({ evalId, table }) =>
+    table.head.prompts.map((prompt) => ({ ...prompt, label: `[${evalId}] ${prompt.label || ''}` })),
+  );
 
-      return {
-        ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
-      };
-    }),
+  // Index the first matching row once instead of searching each comparison for every row.
+  const comparisons = comparisonData.map(({ table }) => {
+    const rows = new Map<number, EvaluateTableRow>();
+    for (const row of table.body) {
+      if (!rows.has(row.testIdx)) {
+        rows.set(row.testIdx, row);
+      }
+    }
+    return rows;
+  });
+
+  return {
+    head: { prompts, vars: mainTable.head.vars },
+    body: mainTable.body.map((row) => ({
+      ...row,
+      // Use header widths even when a comparison or a trailing provider is missing.
+      outputs: tables.flatMap(({ table }, i) => {
+        const match = i === 0 ? row : comparisons[i - 1].get(row.testIdx);
+        const cells = match?.outputs ?? [];
+        return table.head.prompts.map((_, index) => cells[index]);
+      }),
+    })),
   };
 }
 
@@ -777,6 +774,9 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   };
   for await (const batchResults of eval_.fetchResultsBatched()) {
     scanBatchForDiscovery(batchResults, accumulator, fallbackPromptIndexSet);
+    if (accumulator.hasDescriptions && !fallbackPromptIndexSet.size) {
+      break;
+    }
   }
   const hasDescriptions = accumulator.hasDescriptions;
   for (const promptIndex of fallbackPromptIndices) {
