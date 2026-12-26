@@ -112,7 +112,11 @@ import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  PROMPTFOO_METADATA_KEY,
+  sanitizeForDbWithSecrets,
+  sanitizeResultForJsonlArtifact,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
@@ -1803,10 +1807,28 @@ function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
   return repeatCacheContextByTestIdx;
 }
 
+function retryInput(test: AtomicTestCase, saved = test) {
+  const metadata = { ...test.metadata };
+  // Legacy rows may predate the generated conversation ID in mergeScenarioTest.
+  if (
+    saved.metadata?.conversationId === undefined &&
+    /^__scenario_\d+__$/.test(metadata.conversationId)
+  ) {
+    delete metadata.conversationId;
+  }
+  return {
+    description: test.description ?? null,
+    vars: test.vars ?? {},
+    metadata,
+    provider: providerToIdentifier(test.provider) ?? null,
+  };
+}
+
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
   retryErrorResultIds: ReadonlySet<string>,
+  restorePromptColumns: boolean,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1814,10 +1836,15 @@ async function filterCompletedResumeSteps(
 
   // Never fall back to a full run when the saved scope cannot be read.
   if (cliState.retryMode) {
+    // Older CLI runs saved the full test list even for a filtered report. An
+    // index match alone could overwrite an ERROR with another test's result.
+    // An explicit retry -c, unlike saved-config replay, may replace inputs.
+    const verifyInput =
+      restorePromptColumns && store.evaluation.runtimeOptions?.reportTestIndices === undefined;
     // Limit retries to the same ERROR rows selected for cleanup. Previously
     // excluded or unstarted pairs have no row and must never become eligible.
     const errorRows = store.readErrorIndexRows
-      ? await store.readErrorIndexRows()
+      ? await store.readErrorIndexRows(verifyInput)
       : (await store.readResults())
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
@@ -1845,6 +1872,25 @@ async function filterCompletedResumeSteps(
       errors.size === 0,
       'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
     );
+    if (verifyInput) {
+      const pendingTests = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
+      for (const row of errorRows) {
+        const test = pendingTests.get(getResultIndexKey(row));
+        if (!test) {
+          continue;
+        }
+        // Use the same redactions as persistence and compare after transforms
+        // and variable expansion, before dispatching any replacement calls.
+        invariant(
+          row.testCase &&
+            isDeepStrictEqual(
+              retryInput(row.testCase),
+              sanitizeForDbWithSecrets(retryInput(test, row.testCase)),
+            ),
+          `Cannot retry because the saved test input at index ${row.testIdx} does not match the evaluation plan. Existing ERROR results were preserved. Run a new evaluation with the intended tests.`,
+        );
+      }
+    }
     return pending;
   }
 
@@ -3899,7 +3945,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    const selectedByReport =
+      cliState.resume && this.store.evaluation.runtimeOptions?.reportTestIndices != null;
+    // Flat report selections already include the range. Scenario ranges still
+    // apply to the combined plan after expansion, just as in the original run.
+    const range =
+      selectedByReport && !testSuite.scenarios?.length ? undefined : options.filterRange;
+    if (cliState.resume && !selectedByReport && firstN !== undefined && testSuite.tests) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange
@@ -3963,7 +4015,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     let tests = buildTestsFromSuite(testSuite);
-    tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
+    tests = filterByRange(tests, range, warnEmptyFilterRange);
     // Unversioned saved runs predate declared-path matching. Error-only retries
     // have a separate, explicit allowlist of previously attempted pairs.
     const isProviderAllowed = createTestProviderFilter(
@@ -4022,6 +4074,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
+      options.restorePromptColumns === true,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

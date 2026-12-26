@@ -27,7 +27,7 @@ import { createEvaluateResult } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-import type { Prompt, UnifiedConfig } from '../../src/types/index';
+import type { AtomicTestCase, Prompt, UnifiedConfig } from '../../src/types/index';
 
 vi.mock('../../src/telemetry');
 
@@ -82,13 +82,19 @@ async function create(
   return (await Eval.findById(record.id))!;
 }
 
-async function seed(record: Eval, reason: ResultFailureReason = ERROR, testIdx = 0, promptIdx = 0) {
+async function seed(
+  record: Eval,
+  reason: ResultFailureReason = ERROR,
+  testIdx = 0,
+  promptIdx = 0,
+  input: AtomicTestCase = testCase,
+) {
   const row = await EvalResult.createFromEvaluateResult(
     record.id,
     createEvaluateResult({
       provider: { id: 'echo' },
       prompt: record.prompts[promptIdx] ?? prompt,
-      testCase,
+      testCase: input,
       testIdx,
       promptIdx,
       success: reason === NONE,
@@ -193,7 +199,7 @@ it('uses the original range and repetition to identify the requested error', asy
   });
   record.runtimeOptions = { filterRange: '1:3', repeat: 2 };
   await record.save();
-  await seed(record, ERROR, 1);
+  await seed(record, ERROR, 1, 0, { vars: { name: 'intended' } });
   await retryCommand(record.id, flags);
   expect(await record.getResults()).toMatchObject([
     { testIdx: 1, success: true, response: { output: 'Hello intended' } },
@@ -216,7 +222,7 @@ it.each([
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = filters;
     await record.save();
-    await seed(record, ERROR, 2);
+    await seed(record, ERROR, 2, 0, last.tests[0]);
     const config = useConfig
       ? override({ providers: ['echo'], tests, scenarios: [{ config: [{}], tests }, last] })
       : undefined;
@@ -350,7 +356,7 @@ it.each([
     const record = await create({ tests, commandLineOptions: { maxConcurrency: 4, delay: 2 } });
     await seed(record, ASSERT);
     for (let idx = 1; idx < tests.length; idx++) {
-      await seed(record, ERROR, idx);
+      await seed(record, ERROR, idx, 0, tests[idx]);
     }
     let running = 0;
     let peak = 0;

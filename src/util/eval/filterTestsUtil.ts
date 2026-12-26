@@ -3,7 +3,12 @@ import path from 'node:path';
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  varsMatch,
+} from '../../util/comparison';
 import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
@@ -172,7 +177,7 @@ export async function filterTestsByResults(
       // This ensures variables like _conversation and sessionId are available
       // during re-evaluation, preventing template render errors.
       const runtimeVars = extractRuntimeVars(matchedResult.vars);
-      if (runtimeVars) {
+      if (runtimeVars && !varsMatch(extractRuntimeVars(test.vars), runtimeVars)) {
         const testWithRuntimeVars: TestCase = {
           ...test,
           vars: {
@@ -185,7 +190,7 @@ export async function filterTestsByResults(
         });
         matchedTests.push(testWithRuntimeVars);
       } else {
-        logger.debug('[filterTestsByResults] Matched test has no runtime vars to restore');
+        logger.debug('[filterTestsByResults] Matched test needs no runtime vars restored');
         matchedTests.push(test);
       }
     }

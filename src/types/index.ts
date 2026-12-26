@@ -328,6 +328,11 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 
 /** Runtime options stored with an evaluation for reproducible resume and retry behavior. */
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
+  /** @internal Ordered config indices after report and other top-level filters.
+   * null = no report filter, undefined = legacy selection unknown.
+   * A null array entry means the report supplied inputs absent from the config.
+   */
+  reportTestIndices?: (number | null)[] | null;
   /** @internal Limit on top-level tests after range filtering. */
   filterFirstN?: number;
   /** @internal Test description pattern applied before the range and limit. */

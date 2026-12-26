@@ -22,7 +22,7 @@ import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
 import { filterTestsByResults } from './filterTestsUtil';
 
-import type { TestCase, TestSuite } from '../../types/index';
+import type { EvalRuntimeOptions, TestCase, TestSuite } from '../../types/index';
 
 /**
  * Logs a warning when a filter returns no tests.
@@ -369,14 +369,27 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
 // Scenario tests are already filtered in the saved config or when loading retry -c.
 // Restore plain test selection before the evaluator assigns indices to both groups.
-export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
-  if (pattern === undefined) {
-    return;
+export async function restoreTestSelection(testSuite: TestSuite, options?: EvalRuntimeOptions) {
+  const { reportTestIndices, filterPattern: pattern } = options ?? {};
+  if (reportTestIndices == null) {
+    if (pattern === undefined) {
+      return;
+    }
+    if (typeof pattern !== 'string' || !pattern) {
+      throw new Error('Invalid stored --filter-pattern');
+    }
+    testSuite.tests = await filterTests(testSuite, { pattern });
+  } else {
+    const source = testSuite.tests ?? [];
+    testSuite.tests = reportTestIndices.map((index) => {
+      if (index === null || !Number.isSafeInteger(index) || !source[index]) {
+        throw new Error(
+          'Cannot replay the report selection from the saved tests. Existing results were preserved. Run a new evaluation with the original report.',
+        );
+      }
+      return source[index];
+    });
   }
-  if (typeof pattern !== 'string' || !pattern) {
-    throw new Error('Invalid stored --filter-pattern');
-  }
-  testSuite.tests = await filterTests(testSuite, { pattern });
   if (!testSuite.tests.length) {
     // An implicit test could otherwise take the place of a missing error row.
     testSuite.scenarios ??= [];

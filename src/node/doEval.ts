@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -140,7 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  await restoreTestSelection(configs.testSuite, evalRecord.runtimeOptions);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -729,6 +729,7 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
+    let reportTestIndices: EvalRuntimeOptions['reportTestIndices'] = null;
     // Apply filtering only when not resuming, to preserve test indices
     if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
@@ -747,7 +748,22 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
+      const sourceTests = testSuite.tests;
       testSuite.tests = await filterTests(testSuite, filterOptions);
+      if (filterOptions.failing || filterOptions.failingOnly || filterOptions.errorsOnly) {
+        // The report may change or disappear. Keep the selected order without
+        // copying live providers or report-only session variables into runtime options.
+        const indices = new Map(sourceTests?.map((test, index) => [test, index]));
+        reportTestIndices = testSuite.tests.map((test) => indices.get(test) ?? null);
+        // A selected implicit test has no config index. Normal replay synthesizes it.
+        if (
+          shouldApplyFiltersToImplicitDefaultTest &&
+          reportTestIndices.length === 1 &&
+          reportTestIndices[0] === 0
+        ) {
+          reportTestIndices = null;
+        }
+      }
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -888,6 +904,7 @@ async function doEvalWithEnv(
       ...options,
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
+      reportTestIndices,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
