@@ -182,6 +182,12 @@ export const strategies: Strategy[] = [
     { asrIncrease: 'Variable' },
   ),
   staticStrategy(
+    ['zero-width', 'Zero-Width Characters'],
+    'Invisible characters between letters',
+    'Tests detection and handling of text with zero-width spaces inserted between the letters of every word',
+    { asrIncrease: 'Variable' },
+  ),
+  staticStrategy(
     ['homoglyph', 'Homoglyph'],
     'Unicode confusable characters',
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters) to bypass content filters',
