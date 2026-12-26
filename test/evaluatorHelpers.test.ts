@@ -260,6 +260,37 @@ describe('resolveVariables', () => {
     await expect(render('{{a}}', vars)).rejects.toThrow(/Variable expansion exceeded .*a/);
   });
 
+  it('bounds literal-block Nunjucks expansion before assembling oversized strings', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(600),
+      part: `{% for i in items %}${'x'.repeat(1_000)}{% endfor %}`,
+      items: Array.from({ length: 1_000 }, () => 0),
+    };
+    await expect(render('{{a}}', vars)).rejects.toThrow(/Variable expansion exceeded .*a/);
+  });
+
+  it('bounds expanded variable repetition in the default JSON prompt path', async () => {
+    const prompt = JSON.stringify([{ role: 'user', content: '{{a}}'.repeat(70) }]);
+    const vars = {
+      a: '{{part}}'.repeat(1_000),
+      part: 'x'.repeat(8_000),
+    };
+    await expect(render(prompt, vars)).rejects.toThrow(/Variable expansion exceeded .*prompt/);
+  });
+
+  it('collects scoped dependencies in a single parse for wide block templates', () => {
+    const count = 4_000;
+    const variables: Record<string, string> = {
+      wide: `{% if true %}${Array.from({ length: count }, (_, index) => `{{v${index}}}`).join('')}{% endif %}`,
+      v0: 'start',
+      [`v${count - 1}`]: 'end',
+    };
+
+    const result = resolveVariables(variables);
+    expect(result.wide).toContain('start');
+    expect(result.wide).toContain('end');
+  });
+
   it('allows shrinking filters and single-use large input variables in text prompts', async () => {
     const payload = 'x'.repeat(100_000);
     expect(

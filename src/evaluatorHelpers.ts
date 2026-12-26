@@ -30,9 +30,9 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import {
+  collectTemplateReferencedVariables,
   extractVariablesFromTemplate,
   getNunjucksEngine,
-  templateReferencesVariable,
 } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
@@ -66,6 +66,39 @@ type NunjucksRuntimeWithSuppress = {
   suppressValue?: (val: unknown, autoescape: boolean) => unknown;
 };
 
+type NunjucksOutputChild = {
+  value?: unknown;
+};
+
+type NunjucksOutputNode = {
+  children: NunjucksOutputChild[];
+  lineno: number;
+  colno: number;
+};
+
+type NunjucksCompilerInstance = {
+  buffer: string;
+  throwOnUndefined?: boolean;
+  _emit: (code: string) => void;
+  _emitLine: (code: string) => void;
+  compileLiteral: (node: NunjucksOutputChild, frame: unknown) => void;
+  compile: (node: NunjucksOutputChild, frame: unknown) => void;
+};
+
+type NunjucksCompilerProto = {
+  compileOutput?: (
+    this: NunjucksCompilerInstance,
+    node: NunjucksOutputNode,
+    frame: unknown,
+  ) => void;
+};
+
+type NunjucksInternals = {
+  runtime?: NunjucksRuntimeWithSuppress;
+  compiler?: { Compiler?: { prototype?: NunjucksCompilerProto } };
+  nodes?: { TemplateData?: new (...args: unknown[]) => unknown };
+};
+
 class VariableExpansionError extends Error {}
 
 type ExpansionBudget = {
@@ -86,14 +119,32 @@ function createExpansionBudget(limit = MAX_VARIABLE_EXPANSION): ExpansionBudget 
   };
 }
 
-function getPromptExpansionLimit(vars: Record<string, VarValue>): number {
+function getStringVarsSize(vars: Record<string, VarValue>): number {
   let inputSize = 0;
   for (const value of Object.values(vars)) {
     if (typeof value === 'string') {
       inputSize += value.length;
     }
   }
-  return MAX_VARIABLE_EXPANSION + inputSize;
+  return inputSize;
+}
+
+function createBoundedNunjucksEngine(
+  nunjucks: ReturnType<typeof getNunjucksEngine>,
+  defaultVars: Record<string, VarValue>,
+  key: string,
+  budget: ExpansionBudget,
+): ReturnType<typeof getNunjucksEngine> {
+  return Object.assign(Object.create(nunjucks), {
+    renderString: (template: string, context?: Record<string, unknown>) =>
+      renderStringBounded(
+        nunjucks,
+        template,
+        (context as Record<string, VarValue> | undefined) ?? defaultVars,
+        key,
+        budget,
+      ),
+  }) as ReturnType<typeof getNunjucksEngine>;
 }
 
 function renderStringBounded(
@@ -103,26 +154,66 @@ function renderStringBounded(
   key: string,
   budget: ExpansionBudget,
 ): string {
-  const runtime = (nunjucksLib as unknown as { runtime?: NunjucksRuntimeWithSuppress }).runtime;
+  const internals = nunjucksLib as unknown as NunjucksInternals;
+  const runtime = internals.runtime;
   const originalSuppressValue =
     runtime && typeof runtime.suppressValue === 'function' ? runtime.suppressValue : undefined;
+  const compilerProto = internals.compiler?.Compiler?.prototype;
+  const originalCompileOutput =
+    compilerProto && typeof compilerProto.compileOutput === 'function'
+      ? compilerProto.compileOutput
+      : undefined;
+  const TemplateData = internals.nodes?.TemplateData;
+  let freeAllowance = template.length;
   let meteredOutput = 0;
   let budgetError: VariableExpansionError | undefined;
 
   if (runtime && originalSuppressValue) {
+    if (compilerProto && originalCompileOutput && TemplateData) {
+      compilerProto.compileOutput = function boundedCompileOutput(
+        node: NunjucksOutputNode,
+        frame: unknown,
+      ) {
+        for (const child of node.children) {
+          if (child instanceof TemplateData) {
+            if (child.value) {
+              this._emit(`${this.buffer} += runtime.suppressValue(`);
+              this.compileLiteral(child, frame);
+              this._emitLine(', false);');
+            }
+          } else {
+            this._emit(`${this.buffer} += runtime.suppressValue(`);
+            if (this.throwOnUndefined) {
+              this._emit('runtime.ensureDefined(');
+            }
+            this.compile(child, frame);
+            if (this.throwOnUndefined) {
+              this._emit(`,${node.lineno},${node.colno})`);
+            }
+            this._emit(', env.opts.autoescape);\n');
+          }
+        }
+      };
+    }
+
     runtime.suppressValue = function boundedSuppressValue(val: unknown, autoescape: boolean) {
       const result = originalSuppressValue.call(this, val, autoescape);
       const length =
         typeof result === 'string' ? result.length : result == null ? 0 : String(result).length;
       if (length > 0) {
         meteredOutput += length;
-        try {
-          budget.charge(key, length);
-        } catch (error) {
-          if (error instanceof VariableExpansionError) {
-            budgetError = error;
+        const fromFree = Math.min(freeAllowance, length);
+        freeAllowance -= fromFree;
+        const chargeable = length - fromFree;
+        if (chargeable > 0) {
+          try {
+            budget.charge(key, chargeable);
+          } catch (error) {
+            if (error instanceof VariableExpansionError) {
+              budgetError = error;
+            }
+            throw error;
           }
-          throw error;
         }
       }
       return result;
@@ -138,6 +229,9 @@ function renderStringBounded(
     }
     throw error;
   } finally {
+    if (compilerProto && originalCompileOutput) {
+      compilerProto.compileOutput = originalCompileOutput;
+    }
     if (runtime && originalSuppressValue) {
       runtime.suppressValue = originalSuppressValue;
     }
@@ -152,17 +246,11 @@ function renderStringBounded(
 
 function getVariableDependencies(value: string, regex: RegExp): Set<string> {
   const references = new Set<string>();
-  const hasNunjucksSyntax = value.includes('{%') || value.includes('{#');
-  const checked = hasNunjucksSyntax ? new Set<string>() : undefined;
+  const referencedInAst =
+    value.includes('{%') || value.includes('{#') ? collectTemplateReferencedVariables(value) : null;
   for (const [, name] of value.matchAll(regex)) {
-    if (checked) {
-      if (checked.has(name)) {
-        continue;
-      }
-      checked.add(name);
-      if (!templateReferencesVariable(value, name)) {
-        continue;
-      }
+    if (referencedInAst !== null && !referencedInAst.has(name)) {
+      continue;
     }
     references.add(name);
   }
@@ -762,6 +850,7 @@ export async function renderPrompt(
     }
   }
   // Resolve variable mappings
+  const initialInputSize = getStringVarsSize(vars);
   const varsResolvedFromSkipped = new Set<string>();
   const expansionBudget = createExpansionBudget();
   const cyclicVars = resolveVariableReferences(
@@ -845,6 +934,7 @@ export async function renderPrompt(
     return heliconeResult;
   }
   // Render prompt
+  const promptExpansionLimit = MAX_VARIABLE_EXPANSION + initialInputSize;
   try {
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
       // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
@@ -854,14 +944,20 @@ export async function renderPrompt(
         basePrompt,
         vars,
         'prompt',
-        createExpansionBudget(getPromptExpansionLimit(vars)),
+        createExpansionBudget(promptExpansionLimit),
       );
     }
 
     const parsed = JSON.parse(basePrompt);
     // The _raw_ prompt is valid JSON. That means that the user likely wants to substitute vars _within_ the JSON itself.
     // Recursively walk the JSON structure. If we find a string, render it with nunjucks.
-    return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
+    const boundedEngine = createBoundedNunjucksEngine(
+      nunjucks,
+      vars,
+      'prompt',
+      createExpansionBudget(promptExpansionLimit),
+    );
+    return JSON.stringify(renderVarsInObject(parsed, vars, boundedEngine), null, 2);
   } catch (error) {
     // Retrying with the whole prompt would run the failed custom filter again.
     if (inCustomFilter || error instanceof VariableExpansionError) {
@@ -907,7 +1003,7 @@ export async function renderPrompt(
       basePrompt,
       renderedVars,
       'prompt',
-      createExpansionBudget(getPromptExpansionLimit(renderedVars)),
+      createExpansionBudget(promptExpansionLimit),
     );
   }
 }
