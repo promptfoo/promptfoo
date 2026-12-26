@@ -30,26 +30,29 @@ describe('cache policy across module copies', () => {
     expect(first.isCacheEnabled()).toBe(true);
   });
 
-  it.each(['clear', 'namespace'])(
-    'persists responses after the first %s access happens while disabled in another copy',
+  it.each(['clear', 'namespace', 'peer enable'])(
+    'persists responses after %s across copies before the first write',
     async (action) => {
       const directory = createTempDir();
       const restore = mockProcessEnv({
         PROMPTFOO_CACHE_TYPE: 'disk',
         PROMPTFOO_CACHE_PATH: directory,
+        PROMPTFOO_CACHE_ENABLED: 'true',
       });
       try {
         const { first, second } = await loadCopies();
-        first.disableCache();
+        const disablingCopy = action === 'peer enable' ? second : first;
+        disablingCopy.disableCache();
         try {
           if (action === 'clear') {
             await second.clearCache();
-          } else {
+          } else if (action === 'namespace') {
             await second.withCacheNamespace('run', async () => second.getCache());
           }
         } finally {
           first.enableCache();
         }
+        expect(second.isCacheEnabled()).toBe(true);
 
         await second.withCacheNamespace('run', () => second.getCache().set('result', 'saved'));
         await second.getCache().disconnect();

@@ -54,9 +54,8 @@ const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
     namespace: string;
   }>());
 
-// Keep first-use storage selection local. A temporary disable in another copy
-// must not leave this one backed by memory for the rest of the process.
-let localCacheEnabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+const cacheEnabledByDefault = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+let localCacheEnabled: boolean | undefined;
 
 const cacheType =
   getEnvString('PROMPTFOO_CACHE_TYPE') || (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk');
@@ -108,7 +107,13 @@ function getCacheInstance() {
     let cachePath = '';
     let diskCache: Cache | undefined;
 
-    if (cacheType === 'disk' && localCacheEnabled) {
+    // Untouched copies keep their configured backend. A peer can undo a local
+    // disable before first use, but cannot pin an enabled copy to memory.
+    const diskEnabled =
+      localCacheEnabled === undefined
+        ? cacheEnabledByDefault
+        : localCacheEnabled || cacheContextGlobal[CACHE_EXPLICIT_ENABLED];
+    if (cacheType === 'disk' && diskEnabled) {
       cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
@@ -1220,6 +1225,6 @@ export function isCacheEnabled() {
   return (
     cacheEnabledStorage.getStore()?.enabled ??
     cacheContextGlobal[CACHE_EXPLICIT_ENABLED] ??
-    localCacheEnabled
+    cacheEnabledByDefault
   );
 }
