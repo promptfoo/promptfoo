@@ -272,6 +272,8 @@ describe('combining configs', () => {
     expect(omitted.testSuite.redteam).toEqual({ purpose: 'docs', strategies: [] });
     const empty = await resolveFiles(basic, { redteam: { plugins: [] } });
     expect(empty.testSuite.redteam?.plugins).toEqual([]);
+    const malformed = await resolveFiles(basic, { plugins: null });
+    expect(malformed.testSuite.redteam?.plugins).toEqual([]);
   });
 
   it('respects a sharing opt-out even with a configured server', async () => {

@@ -13,6 +13,7 @@ import {
   displayNameOverrides,
   type Plugin,
   riskCategories,
+  UNAVAILABLE_PLUGIN_MESSAGES,
 } from '@promptfoo/redteam/constants';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Link as RouterLink } from 'react-router';
@@ -31,7 +32,7 @@ import PluginsTab from './PluginsTab';
 import RemovedPluginNotice from './RemovedPluginNotice';
 import { TestCaseGenerationProvider } from './TestCaseGenerationProvider';
 
-import type { Config, LocalPluginConfig } from '../types';
+import type { LocalPluginConfig } from '../types';
 
 interface PluginsProps {
   onNext: () => void;
@@ -172,23 +173,19 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   );
 
   const setSelectedPlugins = useCallback(
-    (newSelectedPlugins: Set<Plugin>) => {
-      // Keep count, severity, and config overrides when changing the selection.
-      const newPluginsArray: Config['plugins'] = Array.from(newSelectedPlugins).flatMap(
-        (plugin) => {
-          const matches = config.plugins.filter((p) => getPluginId(p) === plugin);
-          return matches.length ? matches : [plugin];
-        },
-      );
-
-      // Keep custom entries managed in their own tabs when the preset omits them.
-      const otherCustomPlugins = config.plugins.filter(
-        (p) =>
-          typeof p === 'object' &&
-          (p.id === 'policy' || p.id === 'intent') &&
-          !newSelectedPlugins.has(p.id),
-      );
-      updatePlugins([...newPluginsArray, ...otherCustomPlugins]);
+    (selection: ReadonlySet<string>) => {
+      // Keep all variants of selected IDs and entries managed outside the picker.
+      const added = new Set(selection);
+      const retained = config.plugins.filter((plugin) => {
+        const id = getPluginId(plugin);
+        added.delete(id);
+        return (
+          selection.has(id) ||
+          UNAVAILABLE_PLUGIN_MESSAGES.has(id) ||
+          (typeof plugin === 'object' && (id === 'policy' || id === 'intent'))
+        );
+      });
+      updatePlugins([...retained, ...added]);
     },
     [config.plugins, updatePlugins],
   );

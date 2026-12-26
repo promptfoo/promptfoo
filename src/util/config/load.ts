@@ -439,7 +439,7 @@ function normalizeLoadedConfig(
     ret.providers = ret.targets;
     delete ret.targets;
   }
-  if (ret.plugins) {
+  if (ret.plugins !== undefined) {
     logger.debug(`Rewriting config.plugins to config.redteam.plugins`);
     ret.redteam = ret.redteam || {};
     ret.redteam.plugins = ret.plugins;

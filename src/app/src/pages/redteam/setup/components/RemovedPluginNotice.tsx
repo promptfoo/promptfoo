@@ -1,12 +1,16 @@
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
-import { UNAVAILABLE_PLUGIN_MESSAGES } from '@promptfoo/redteam/constants';
+import {
+  DEFAULT_NUM_TESTS_PER_PLUGIN,
+  UNAVAILABLE_PLUGIN_MESSAGES,
+} from '@promptfoo/redteam/constants';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { getPluginId } from '../utils/plugins';
+import type { RedteamPluginObject } from '@promptfoo/redteam/types';
 
 export default function RemovedPluginNotice({ id, onEmpty }: { id: string; onEmpty?: () => void }) {
   const {
-    config: { plugins },
+    config: { plugins, numTests = DEFAULT_NUM_TESTS_PER_PLUGIN },
     updateConfig,
   } = useRedTeamConfig();
   const isBeaverTails = id === 'beavertails';
@@ -34,21 +38,31 @@ export default function RemovedPluginNotice({ id, onEmpty }: { id: string; onEmp
   }
 
   function replace() {
+    // Generation de-duplicates by ID, config and severity. Combine counts when
+    // dropping the category filters makes previously distinct entries identical.
+    const variants = new Map<string, RedteamPluginObject>();
     updateConfig(
       'plugins',
-      plugins.map((plugin) => {
+      plugins.flatMap((plugin) => {
         if (getPluginId(plugin) !== id) {
-          return plugin;
+          return [plugin];
         }
-        if (typeof plugin === 'string') {
-          return 'harmbench';
-        }
-        const replacement = { ...plugin, id: 'harmbench' };
-        if (plugin.config && 'subcategories' in plugin.config) {
-          const { subcategories: _, ...config } = plugin.config;
+        const replacement: RedteamPluginObject = {
+          ...(typeof plugin === 'object' && plugin),
+          id: 'harmbench',
+        };
+        if (replacement.config) {
+          const { subcategories: _, ...config } = replacement.config;
           replacement.config = config;
         }
-        return replacement;
+        const key = JSON.stringify([replacement.config ?? {}, replacement.severity]);
+        const existing = variants.get(key);
+        if (existing) {
+          existing.numTests = (existing.numTests ?? numTests) + (replacement.numTests ?? numTests);
+          return [];
+        }
+        variants.set(key, replacement);
+        return [replacement];
       }),
     );
   }

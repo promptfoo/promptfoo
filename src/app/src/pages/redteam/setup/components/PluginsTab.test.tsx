@@ -174,6 +174,32 @@ describe('editing plugin selections', () => {
     expect(next()).toBeDisabled();
   });
 
+  it('keeps unavailable entries and their overrides during filtered bulk edits', async () => {
+    const retired = { id: 'beavertails', numTests: 7, config: { subcategories: ['self_harm'] } };
+    const user = renderPlugins(['contracts', retired]);
+    await user.type(screen.getByRole('searchbox', { name: 'Search plugins' }), 'bola');
+    await user.click(screen.getByText('Select all'));
+    expect(selected()).toContain('bola');
+    expect(selected()).toContainEqual(retired);
+    await user.click(screen.getByText('Select none'));
+    expect(selected()).toEqual(['contracts', retired]);
+    expect(next()).toBeDisabled();
+  });
+
+  it('combines colliding replacements using the scan count and preserves distinct variants', async () => {
+    useRedTeamConfig.getState().updateConfig('numTests', 7);
+    const user = renderPlugins([
+      { id: 'beavertails', config: { subcategories: ['self_harm'] }, numTests: 3 },
+      { id: 'beavertails', config: { subcategories: ['violence'] } },
+      { id: 'beavertails', severity: 'critical' },
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Use HarmBench' }));
+    expect(selected()).toEqual([
+      { id: 'harmbench', config: {}, numTests: 10 },
+      { id: 'harmbench', severity: 'critical' },
+    ]);
+  });
+
   it('allows an empty draft to be saved and guides the user to Plugins before export or run', async () => {
     const user = renderPlugins([]);
     mockCallApiRoutes([{ path: '/redteam/status', response: { hasRunningJob: false } }]);
