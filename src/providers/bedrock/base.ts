@@ -31,6 +31,13 @@ import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smit
 
 import type { EnvOverrides } from '../../types/env';
 
+export function missingGuardrailResult(field: string) {
+  return {
+    error: `Amazon Bedrock did not return a valid ${field} for the configured guardrail.`,
+    metadata: { guardrailResultMissing: true },
+  };
+}
+
 export interface BedrockOptions {
   accessKeyId?: string;
   apiKey?: string;

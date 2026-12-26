@@ -125,6 +125,39 @@ function parseExternalFileContents(contents: string, filePath: string) {
   return contents;
 }
 
+function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
+  // Only the reference is a pattern. Even brace sets in the base directory are literal.
+  const pattern = path.resolve(
+    escapeGlob(basePath, { windowsPathsNoEscape: true, magicalBraces: true }),
+    relativeFilePath(basePath, resolvedPath),
+  );
+  const matches = globSync(pattern, { windowsPathsNoEscape: true });
+  if (matches.length === 0) {
+    throw new Error(`No files found matching pattern: ${resolvedPath}`);
+  }
+
+  return matches.flatMap((file): unknown => {
+    let contents: string;
+    try {
+      contents = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        logger.debug(`File disappeared during glob expansion: ${file}`);
+        return [];
+      }
+      throw error;
+    }
+    const parsed = parseExternalFileContents(contents, file);
+    // Empty YAML contributes no rows. JSON null is a value.
+    return (file.endsWith('.yaml') || file.endsWith('.yml')) && parsed == null ? [] : parsed;
+  });
+}
+
+interface ExternalFileLoadOptions {
+  /** The caller already rendered the path; do not evaluate templates introduced by its values. */
+  skipPathRendering?: boolean;
+}
+
 /**
  * Loads content from an external file if the input is a file path, otherwise
  * returns the input as-is. Supports Nunjucks templating for file paths.
@@ -133,6 +166,7 @@ function parseExternalFileContents(contents: string, filePath: string) {
  * an array of file paths, or any other type of data.
  * @param context - Optional context to control file loading behavior. 'assertion' context
  * preserves Python/JS file references instead of loading their content.
+ * @param options - Controls whether already-rendered file paths are preserved literally.
  * @returns The loaded content if the input was a file path, otherwise the original input.
  * For JSON and YAML files, the content is parsed into an object.
  * For other file types, the raw file content is returned as a string.
@@ -142,25 +176,21 @@ function parseExternalFileContents(contents: string, filePath: string) {
 export function maybeLoadFromExternalFile(
   filePath: string | object | Function | undefined | null,
   context?: 'assertion' | 'general' | 'vars',
+  options?: ExternalFileLoadOptions,
 ) {
   if (Array.isArray(filePath)) {
-    return filePath.map((path) => {
-      const content: any = maybeLoadFromExternalFile(path, context);
-      return content;
-    });
+    return filePath.map((item): unknown => maybeLoadFromExternalFile(item, context, options));
   }
 
-  if (typeof filePath !== 'string') {
-    return filePath;
-  }
-  if (!filePath.startsWith('file://')) {
+  if (typeof filePath !== 'string' || !filePath.startsWith('file://')) {
     return filePath;
   }
 
   // Render the file path using Nunjucks
-  const renderedFilePath = getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')
-    ? filePath
-    : getNunjucksEngineForFilePath().renderString(filePath, {});
+  const renderedFilePath =
+    options?.skipPathRendering || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')
+      ? filePath
+      : getNunjucksEngineForFilePath().renderString(filePath, {});
 
   // Parse the file URL to extract file path and function name using existing utility
   // This handles colon splitting correctly, including Windows drive letters (C:\path)
@@ -190,81 +220,33 @@ export function maybeLoadFromExternalFile(
     return renderedFilePath;
   }
 
-  // For non-Python/JS files, use the original path (ignore potential function name)
-  const pathToUse =
-    functionName && !(cleanPath.endsWith('.py') || isJavascriptFile(cleanPath))
-      ? renderedFilePath.slice('file://'.length) // Use original path for non-script files
-      : cleanPath;
+  // Named scripts returned above. For other files a colon belongs to the path.
+  const pathToUse = functionName ? renderedFilePath.slice('file://'.length) : cleanPath;
 
-  const resolvedPath = path.resolve(cliState.basePath || '', pathToUse);
+  const basePath = path.resolve(cliState.basePath || '');
+  const resolvedPath = path.resolve(basePath, pathToUse);
 
-  // Check if the path contains glob patterns
   if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
-    // Use globSync to expand the pattern
-    const basePath = path.resolve(cliState.basePath || '');
-    const pattern = path.resolve(
-      escapeGlob(basePath, { windowsPathsNoEscape: true }),
-      path.relative(basePath, resolvedPath),
-    );
-    const matchedFiles = globSync(pattern, {
-      windowsPathsNoEscape: true,
-    });
-
-    if (matchedFiles.length === 0) {
-      throw new Error(`No files found matching pattern: ${resolvedPath}`);
-    }
-
-    // Load all matched files and combine their contents
-    const allContents: any[] = [];
-    for (const matchedFile of matchedFiles) {
-      let contents: string;
-      try {
-        contents = fs.readFileSync(matchedFile, 'utf8');
-      } catch (error) {
-        // File may have been deleted between glob and read (race condition)
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          logger.debug(`File disappeared during glob expansion: ${matchedFile}`);
-          continue;
-        }
-        throw error;
-      }
-      const parsed = parseExternalFileContents(contents, matchedFile);
-      if (
-        (matchedFile.endsWith('.yaml') || matchedFile.endsWith('.yml')) &&
-        (parsed === null || parsed === undefined)
-      ) {
-        continue; // Empty YAML contributes no glob rows.
-      }
-      if (Array.isArray(parsed)) {
-        allContents.push(...parsed);
-      } else {
-        allContents.push(parsed);
-      }
-    }
-
-    return allContents;
+    return readExternalGlob(basePath, resolvedPath);
   }
-
-  // Original single file logic
-  const finalPath = resolvedPath;
 
   let contents: string;
   try {
-    contents = fs.readFileSync(finalPath, 'utf8');
+    contents = fs.readFileSync(resolvedPath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`File does not exist: ${finalPath}`);
+      throw new Error(`File does not exist: ${resolvedPath}`);
     }
-    throw new Error(`Failed to read file ${finalPath}: ${error}`);
+    throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
   try {
-    return parseExternalFileContents(contents, finalPath);
+    return parseExternalFileContents(contents, resolvedPath);
   } catch (error) {
-    if (finalPath.endsWith('.json')) {
-      throw new Error(`Failed to parse JSON file ${finalPath}: ${error}`);
+    if (resolvedPath.endsWith('.json')) {
+      throw new Error(`Failed to parse JSON file ${resolvedPath}: ${error}`);
     }
-    if (finalPath.endsWith('.yaml') || finalPath.endsWith('.yml')) {
-      throw new Error(`Failed to parse YAML file ${finalPath}: ${error}`);
+    if (resolvedPath.endsWith('.yaml') || resolvedPath.endsWith('.yml')) {
+      throw new Error(`Failed to parse YAML file ${resolvedPath}: ${error}`);
     }
     throw error;
   }
@@ -369,11 +351,10 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
     }
   }
 
-  // Check for glob patterns in the original path or the resolved path
-  // On Windows, normalize separators for cross-platform glob pattern detection
-  const normalizedFilePath = resolved.replace(/\\/g, '/');
+  // A concrete file, including a glob match, can itself contain glob syntax.
   const isPathPattern =
-    stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(normalizedFilePath);
+    !stats?.isFile() &&
+    (stats?.isDirectory() || hasMagic(sourcePath) || hasMagic(resolved.replace(/\\/g, '/')));
   return {
     extension: isPathPattern ? undefined : path.extname(filename),
     filePath,
@@ -386,9 +367,11 @@ export function parsePathOrGlob(basePath: string, promptPath: string, labelBaseP
 export function readOutput(outputPath: string): OutputFile {
   const ext = path.parse(outputPath).ext.slice(1);
 
-  switch (ext) {
-    case 'json':
-      return JSON.parse(fs.readFileSync(outputPath, 'utf-8')) as OutputFile;
+  switch (ext.toLowerCase()) {
+    case 'json': {
+      const contents = fs.readFileSync(outputPath, 'utf-8');
+      return parseExternalFileContents(contents, outputPath.toLowerCase()) as OutputFile;
+    }
     default:
       throw new Error(`Unsupported output file format: ${ext} currently only supports json`);
   }
@@ -507,6 +490,7 @@ export function maybeLoadResponseFormatFromExternalFile(
  * @param tools - The tools configuration object or array to process.
  * @param vars - Variables to use for rendering.
  * @param abortSignal - Prevents starting executable tool functions after cancellation.
+ * @param options - Controls additional file-path rendering after the supplied vars are rendered.
  * @returns The processed tools configuration with variables rendered and content loaded from files if needed.
  * @throws {Error} If the loaded tools are in an invalid format
  */
@@ -514,6 +498,7 @@ export async function maybeLoadToolsFromExternalFile(
   tools: any,
   vars?: Record<string, VarValue>,
   abortSignal?: AbortSignal,
+  options?: ExternalFileLoadOptions,
 ): Promise<any> {
   abortSignal?.throwIfAborted();
   const rendered = renderVarsInObject(tools, vars);
@@ -612,7 +597,7 @@ export async function maybeLoadToolsFromExternalFile(
   // Array entries are already rendered; only load their file references.
   if (Array.isArray(rendered)) {
     const results = await Promise.all(
-      rendered.map((item) => maybeLoadToolsFromExternalFile(item, undefined, abortSignal)),
+      rendered.map((item) => maybeLoadToolsFromExternalFile(item, undefined, abortSignal, options)),
     );
     // Flatten if all items are arrays (common case: multiple file:// references)
     if (results.every((r) => Array.isArray(r))) {
@@ -627,7 +612,7 @@ export async function maybeLoadToolsFromExternalFile(
   }
 
   // Standard loading for JSON/YAML files
-  const loaded = maybeLoadFromExternalFile(rendered);
+  const loaded = maybeLoadFromExternalFile(rendered, undefined, options);
 
   // Validate the loaded result - tools must be an array or object, not a string
   if (loaded !== undefined && loaded !== null && typeof loaded === 'string') {

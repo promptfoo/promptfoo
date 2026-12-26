@@ -17,6 +17,7 @@ import {
   getGpt6ResponsesReasoning,
   getGpt6Variant,
   isGpt6Model,
+  isGpt62Or63,
 } from '../openai/gpt6';
 import {
   OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
@@ -115,7 +116,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         const serviceTier = responseData?.service_tier ?? requestedServiceTier;
         const billingModel = typeof config?.model === 'string' ? config.model : modelName;
         if (
-          getGpt6Variant(billingModel)?.startsWith('6.2-') &&
+          isGpt62Or63(getGpt6Variant(billingModel)) &&
           hasUnpricedAzureResponsesToolUsage(responseData)
         ) {
           return undefined;
