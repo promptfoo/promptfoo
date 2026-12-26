@@ -1,6 +1,7 @@
 import { InputsSchema, normalizeInputDefinition } from '../../types/shared';
 import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { isRecord } from '../remoteGenerationContext';
+import { parseMultiInputPrompt } from '../shared/multiInput';
 import { appendMetricSuffix } from './assertions';
 
 import type { Strategy } from './types';
@@ -23,19 +24,14 @@ function encodeMultiInputPrompt(
   if (!definitions.success) {
     return undefined;
   }
-  let fields: unknown;
-  try {
-    fields = JSON.parse(prompt);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(fields)) {
+  const fields = parseMultiInputPrompt(prompt);
+  if (!fields) {
     return undefined;
   }
   const encodedFields: Record<string, string> = {};
   for (const [key, input] of Object.entries(definitions.data)) {
     const { type, config } = normalizeInputDefinition(input);
-    if (type !== 'text' || config?.benign || !Object.hasOwn(fields, key)) {
+    if (type !== 'text' || config?.benign || !Object.prototype.hasOwnProperty.call(fields, key)) {
       continue;
     }
     const value = fields[key];
