@@ -38,23 +38,24 @@ function hasHttp402ErrorStatus(error: Error | undefined): boolean {
   if (!error || typeof error !== 'object') {
     return false;
   }
-  const { status, statusCode } = error as { status?: unknown; statusCode?: unknown };
-  return status === 402 || statusCode === 402;
+  return (
+    ('status' in error && error.status === 402) ||
+    ('statusCode' in error && error.statusCode === 402)
+  );
+}
+
+function isRateLimitMessage(message = ''): boolean {
+  const lower = message.toLowerCase();
+  return (
+    hasHttp429Status(lower) || lower.includes('rate limit') || lower.includes('too many requests')
+  );
 }
 
 export function isRateLimitError(error: Error | undefined): boolean {
-  if (hasHttp402ErrorStatus(error)) {
-    return false;
-  }
-  const rawMessage = error?.message ?? '';
-  if (isPaymentRequiredErrorMessage(rawMessage)) {
-    return false;
-  }
-  const message = rawMessage.toLowerCase();
   return (
-    hasHttp429Status(message) ||
-    message.includes('rate limit') ||
-    message.includes('too many requests')
+    !hasHttp402ErrorStatus(error) &&
+    !isPaymentRequiredErrorMessage(error?.message) &&
+    isRateLimitMessage(error?.message)
   );
 }
 
@@ -118,7 +119,7 @@ export function isProviderResponseRateLimited(
       hasHttp429Status(responseError) ||
       responseError?.toLowerCase?.().includes?.('rate limit') ||
       // Check thrown error message
-      isRateLimitError(error),
+      isRateLimitMessage(error?.message),
   );
 }
 
