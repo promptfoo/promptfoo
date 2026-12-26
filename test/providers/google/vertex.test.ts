@@ -1675,6 +1675,54 @@ describe('Vertex Llama', () => {
     },
   );
 
+  it('inherits the provider guard when a prompt only enables safety', async () => {
+    const client = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('ok'));
+    const result = await client.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'override',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(result.output).toBe('ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: true, llama_guard_settings: { mode: 'strict' } },
+      },
+    });
+  });
+
+  it.each([{ guard: null }, { guard: [] }])(
+    'rejects invalid prompt guard $guard instead of replacing the provider guard',
+    async ({ guard }) => {
+      const client = new VertexChatProvider(legacy, {
+        config: {
+          region: 'us-central1',
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'strict' } } },
+        },
+      });
+      const result = await client.callApi('hi', {
+        prompt: {
+          raw: 'hi',
+          label: 'invalid',
+          config: { llamaConfig: { safetySettings: { llama_guard_settings: guard } } },
+        },
+        vars: {},
+      });
+      expect(result.error).toMatch(/llama_guard_settings: must be an object/);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it('sends disabled Llama Guard settings and conversation to the scoped host', async () => {
     const guard = { enabled: false, llama_guard_settings: { marker: 'safety setting' } };
     const provider = new VertexChatProvider(legacy, {

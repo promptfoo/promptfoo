@@ -153,41 +153,21 @@ function getVertexLlamaRegionError(modelName: string, region: string): string | 
   return `${availabilitySubject} only available in the ${requiredRegion} region. Current region: ${region}. Please set region: '${requiredRegion}' in your configuration.`;
 }
 
-function mergeVertexLlamaConfig(
-  providerConfig?: GoogleProviderConfig['llamaConfig'],
-  promptConfig?: GoogleProviderConfig['llamaConfig'],
-): GoogleProviderConfig['llamaConfig'] {
-  if (!promptConfig) {
-    return providerConfig;
-  }
-  const providerSafety = providerConfig?.safetySettings;
-  const promptSafety = promptConfig.safetySettings;
-  const safetySettings =
-    providerSafety || promptSafety
-      ? {
-          ...providerSafety,
-          ...(promptSafety?.enabled === undefined ? {} : { enabled: promptSafety.enabled }),
-          ...(promptSafety?.llama_guard_settings === undefined
-            ? {}
-            : { llama_guard_settings: promptSafety.llama_guard_settings }),
-        }
-      : undefined;
-  return {
-    ...providerConfig,
-    ...promptConfig,
-    ...(safetySettings ? { safetySettings } : {}),
-  };
-}
-
 function getVertexLlamaSafetyRequestConfig(
   modelName: string,
-  llamaConfig: GoogleProviderConfig['llamaConfig'],
+  providerConfig: GoogleProviderConfig['llamaConfig'],
+  promptConfig?: GoogleProviderConfig['llamaConfig'],
 ): VertexLlamaSafetyRequestConfig {
+  const provider = providerConfig?.safetySettings;
+  const prompt = promptConfig?.safetySettings;
+  // Only missing fields inherit. An explicit null guard must reach validation.
+  const enabled = prompt?.enabled === undefined ? provider?.enabled : prompt.enabled;
+  const llamaGuardSettings =
+    prompt?.llama_guard_settings === undefined
+      ? provider?.llama_guard_settings
+      : prompt.llama_guard_settings;
   if (isVertexLlama4Model(modelName)) {
-    if (
-      llamaConfig?.safetySettings?.enabled === true ||
-      llamaConfig?.safetySettings?.llama_guard_settings !== undefined
-    ) {
+    if (enabled === true || llamaGuardSettings !== undefined) {
       return {
         error: `Llama model ${modelName} does not support Llama Guard safety settings. Remove llamaConfig.safetySettings or set enabled: false without llama_guard_settings.`,
       };
@@ -195,19 +175,20 @@ function getVertexLlamaSafetyRequestConfig(
     return { bodyFields: {}, enabled: false, settingCount: 0 };
   }
 
-  const llamaGuardSettings = llamaConfig?.safetySettings?.llama_guard_settings;
   if (
     llamaGuardSettings !== undefined &&
-    (typeof llamaGuardSettings !== 'object' || llamaGuardSettings === null)
+    (typeof llamaGuardSettings !== 'object' ||
+      llamaGuardSettings === null ||
+      Array.isArray(llamaGuardSettings))
   ) {
     return {
-      error: `Invalid llama_guard_settings: must be an object, received ${typeof llamaGuardSettings}`,
+      error: `Invalid llama_guard_settings: must be an object, received ${Array.isArray(llamaGuardSettings) ? 'array' : typeof llamaGuardSettings}`,
     };
   }
 
   const modelSafetySettings: VertexLlamaModelSafetySettings = {
-    enabled: llamaConfig?.safetySettings?.enabled !== false,
-    llama_guard_settings: llamaGuardSettings || {},
+    enabled: enabled !== false,
+    llama_guard_settings: llamaGuardSettings ?? {},
   };
   return {
     bodyFields: {
@@ -1535,7 +1516,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const safetyRequestConfig = getVertexLlamaSafetyRequestConfig(
       this.modelName,
-      mergeVertexLlamaConfig(this.config.llamaConfig, promptConfig?.llamaConfig),
+      this.config.llamaConfig,
+      promptConfig?.llamaConfig,
     );
     if ('error' in safetyRequestConfig) {
       return { error: safetyRequestConfig.error };
