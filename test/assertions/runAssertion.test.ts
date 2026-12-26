@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleEquals } from '../../src/assertions/equals';
 import { runAssertion } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
@@ -9,7 +10,7 @@ import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { createTempDir, removeTempDir } from '../util/utils';
 
-import type { Assertion, ProviderResponse } from '../../src/types/index';
+import type { Assertion, AssertionValue, ProviderResponse } from '../../src/types/index';
 
 function grade(assertion: Assertion, output: ProviderResponse['output']) {
   return runAssertion({ assertion, test: {}, providerResponse: { output } });
@@ -64,6 +65,85 @@ describe('runAssertion', () => {
         pass: false,
         reason: expect.stringContaining('"b":3'),
       });
+    });
+  });
+
+  describe('JSON equality comparisons', () => {
+    it('records the exact rendered pair with canonical keys and signed zero', async () => {
+      const result = await handleEquals({
+        assertion: { type: 'equals', value: 'file://expected.json' },
+        renderedValue: { z: -0, a: 'expected' },
+        outputString: '{"z":0,"a":"actual"}',
+        inverse: false,
+      });
+      expect(result.pass).toBe(false);
+      expect(result.metadata?.jsonComparison).toEqual({
+        expected: '{\n  "a": "expected",\n  "z": -0\n}',
+        actual: '{\n  "a": "actual",\n  "z": 0\n}',
+      });
+      const saved = JSON.parse(JSON.stringify(result));
+      expect(Object.is(JSON.parse(saved.metadata.jsonComparison.expected).z, -0)).toBe(true);
+    });
+
+    it.each([
+      { expected: { a: 1 }, actual: '{"a":1}', inverse: false },
+      { expected: { a: 1 }, actual: '{"a":1}', inverse: true },
+      { expected: { a: 1 }, actual: 'not JSON', inverse: false },
+      { expected: { a: 'x'.repeat(20_001) }, actual: '{}', inverse: false },
+      { expected: { a: Infinity }, actual: '{}', inverse: false },
+      { expected: Object.assign(Object.create(null), { a: 1 }), actual: '{"a":1}', inverse: false },
+      { expected: { [Symbol('only difference')]: 1 }, actual: '{}', inverse: false },
+      { expected: Array.from({ length: 600 }, (_, i) => i), actual: '[]', inverse: false },
+      {
+        expected: Array.from({ length: 30 }).reduce<unknown>((value) => ({ value }), 1),
+        actual: '{}',
+        inverse: false,
+      },
+    ])(
+      'omits comparison metadata outside bounded failed positive equality: %#',
+      async ({ expected, actual, inverse }) => {
+        const result = await handleEquals({
+          assertion: { type: inverse ? 'not-equals' : 'equals' },
+          renderedValue: expected as AssertionValue,
+          outputString: actual,
+          inverse,
+        });
+        expect(result.metadata?.jsonComparison).toBeUndefined();
+      },
+    );
+
+    it('skips comparison metadata for zero-weight equality failures', async () => {
+      const result = await runAssertion({
+        assertion: { type: 'equals', value: { a: 1 }, weight: 0 },
+        test: {},
+        providerResponse: { output: '{}' },
+      });
+      expect(result.pass).toBe(true);
+      expect(result.metadata?.jsonComparison).toBeUndefined();
+    });
+
+    it('records transformed output without rendering literal object fields', async () => {
+      const assertion: Assertion = {
+        type: 'equals',
+        value: { name: '{{ name }}', path: 'file://literal' },
+        transform: 'JSON.parse(output).record',
+      };
+      const result = await runAssertion({
+        prompt: 'Hello',
+        provider: createMockProvider(),
+        assertion,
+        test: { vars: { name: 'Resolved name' } },
+        providerResponse: {
+          output: '{"record":{"name":"Actual name","path":"file://literal"},"ignored":true}',
+        },
+      });
+      expect(result.pass).toBe(false);
+      expect(JSON.parse(result.metadata!.jsonComparison!.expected)).toEqual(assertion.value);
+      expect(JSON.parse(result.metadata!.jsonComparison!.actual)).toEqual({
+        name: 'Actual name',
+        path: 'file://literal',
+      });
+      expect(result.metadata?.renderedAssertionValue).toBeUndefined();
     });
   });
 
