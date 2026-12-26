@@ -16,6 +16,7 @@ describe.each([
   it.each([
     [500, { error: 'Internal Server Error' }, `Failed to load ${resource}. Please try again.`],
     [200, { data: [] }, 'No data found'],
+    [200, { data: {} }, `Failed to load ${resource}. Please try again.`],
   ] as const)('shows the appropriate message for HTTP %i', async (status, body, message) => {
     const fetchResponse = vi.fn(async () => Response.json(body, { status }));
     mockBrowserProperty(globalThis, 'fetch', fetchResponse);
@@ -28,6 +29,6 @@ describe.each([
     );
 
     expect(await screen.findByText(message)).toBeInTheDocument();
-    expect(fetchResponse).toHaveBeenCalledWith(`/api${path}`, {});
+    expect(fetchResponse).toHaveBeenCalledWith(`/api${path}`, { signal: expect.any(AbortSignal) });
   });
 });

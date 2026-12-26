@@ -25,7 +25,8 @@ export function useCatalog<Row>(resource: Resource) {
         }
       } catch (error) {
         if (!signal.aborted) {
-          setResult({ resource, data: [], error: `Failed to load ${resource}. Please try again.` });
+          const label = resource === 'history' ? 'history data' : resource;
+          setResult({ resource, data: [], error: `Failed to load ${label}. Please try again.` });
           console.error(`Failed to fetch ${resource}:`, error);
         }
       }
