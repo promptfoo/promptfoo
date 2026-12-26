@@ -597,7 +597,7 @@ describe('RedteamGraderBase', () => {
         });
         await expect(
           grader.getResult('attack', 'response', test, agentsProvider, undefined),
-        ).rejects.toThrow('npm install promptfoo @openai/agents@^0.22.0');
+        ).rejects.toThrow('npm install promptfoo @openai/agents@^0.23.0');
         expect(send).not.toHaveBeenCalled();
       },
     );
