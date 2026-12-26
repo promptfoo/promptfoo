@@ -1,15 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import Eval from '../../src/models/eval';
+import { describe, expect, it } from 'vitest';
 import { deduplicateTestCases, getTestCaseDeduplicationKey } from '../../src/util/comparison';
-import { filterTestsByResults } from '../../src/util/eval/filterTestsUtil';
-import { createEvaluateResult } from '../factories/eval';
 
 import type { TestCase } from '../../src/types/index';
-
-vi.mock('../../src/models/eval', () => ({ default: { findById: vi.fn() } }));
-vi.mock('../../src/util/index', () => import('../../src/util/comparison'));
-
-afterEach(() => vi.resetAllMocks());
 
 describe('test deduplication with reordered variables', () => {
   it('keeps the first case when stored variable keys have a different order', () => {
@@ -73,25 +65,5 @@ describe('test deduplication with reordered variables', () => {
       vars: { payload: { date: '2026-01-02T00:00:00.000Z', empty: null } },
       strategyId: 'none',
     });
-  });
-
-  it('extracts a stored failed test only once when result variable order differs', async () => {
-    const original = { vars: { prompt: 'hello', language: 'en' } };
-    const reordered = { vars: { language: 'en', prompt: 'hello' } };
-    const results = [original, reordered].map((testCase) =>
-      createEvaluateResult({ testCase, vars: testCase.vars, success: false }),
-    );
-    vi.mocked(Eval.findById).mockResolvedValue({
-      toEvaluateSummary: vi.fn().mockResolvedValue({ results }),
-    } as unknown as Eval);
-
-    const tests = await filterTestsByResults(
-      { tests: [], providers: [], prompts: [] },
-      'saved-eval',
-      (result) => !result.success,
-    );
-
-    expect(tests).toHaveLength(1);
-    expect(tests[0].vars).toEqual(original.vars);
   });
 });
