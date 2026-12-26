@@ -13,12 +13,16 @@ providers:
     config:
       apiBaseUrl: '{{env.AISIX_BASE_URL}}/v1'
       apiKeyEnvar: PROMPTFOO_CALLER_KEY
+      headers:
+        OpenAI-Organization: ''
       omitDefaults: true
   - id: openai:chat:eval-candidate
     label: AISIX candidate alias
     config:
       apiBaseUrl: '{{env.AISIX_BASE_URL}}/v1'
       apiKeyEnvar: PROMPTFOO_CALLER_KEY
+      headers:
+        OpenAI-Organization: ''
       omitDefaults: true
 
 tests:
