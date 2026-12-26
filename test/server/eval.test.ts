@@ -227,7 +227,7 @@ it('returns a JSON error and redacts provider credentials when the initial promp
   expect(response.body).toEqual({ error: 'Failed to write eval to database' });
   expect(error.mock.calls).toContainEqual([
     'Failed to write eval to database',
-    expect.objectContaining({ body: expect.objectContaining({ config: config('[REDACTED]') }) }),
+    { error: expect.any(String) },
   ]);
   expect(JSON.stringify(error.mock.calls)).not.toContain(secret);
 });

@@ -582,8 +582,12 @@ evalRouter.post('/:id/results', async (req: Request, res: Response) => {
   try {
     await eval_.setResults(results);
   } catch (error) {
-    logger.error(`Failed to add results to eval: ${error}`);
-    res.status(500).json({ error: 'Failed to add results to eval' });
+    sendError(
+      res,
+      500,
+      'Failed to add results to eval',
+      error instanceof Error ? error.name : 'Unknown error',
+    );
     return;
   }
   res.status(204).send();
@@ -848,11 +852,13 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       res.json(EvalSchemas.Save.Response.parse({ id: eval_.id }));
     }
   } catch (error) {
-    logger.error('Failed to write eval to database', {
-      error,
-      body: sanitizeObject(body, { context: 'request body' }),
-    });
-    res.status(500).json({ error: 'Failed to write eval to database' });
+    // Database exceptions can embed credentials in both the message and SQL parameters.
+    sendError(
+      res,
+      500,
+      'Failed to write eval to database',
+      error instanceof Error ? error.name : 'Unknown error',
+    );
   }
 });
 
