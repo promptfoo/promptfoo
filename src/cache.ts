@@ -427,15 +427,12 @@ function getBodyStringForFetchCacheKey(value: string): unknown {
   }
 }
 
-function hasSensitiveSearchParam(searchParams: URLSearchParams) {
-  return Array.from(searchParams.entries()).some(([name, value]) =>
+function getSensitiveSearchParamsForCacheKey(searchParams: URLSearchParams) {
+  const sensitive = Array.from(searchParams.entries()).some(([name, value]) =>
     isSensitiveFetchCacheString(value, name),
   );
-}
-
-function getSearchParamsForFetchCacheKey(searchParams: URLSearchParams): unknown {
-  if (!hasSensitiveSearchParam(searchParams)) {
-    return searchParams.toString();
+  if (!sensitive) {
+    return undefined;
   }
   return Array.from(searchParams.entries()).map(([name, value]) => [
     name,
@@ -447,14 +444,12 @@ function getUrlForFetchCacheKey(url: RequestInfo) {
   const urlString = url instanceof Request ? url.url : String(url);
   try {
     const parsedUrl = new URL(urlString);
-    if (!hasSensitiveSearchParam(parsedUrl.searchParams)) {
+    const searchParams = getSensitiveSearchParamsForCacheKey(parsedUrl.searchParams);
+    if (!searchParams) {
       return urlString;
     }
     parsedUrl.search = '';
-    return {
-      href: parsedUrl.toString(),
-      searchParams: getSearchParamsForFetchCacheKey(new URL(urlString).searchParams),
-    };
+    return { href: parsedUrl.toString(), searchParams };
   } catch {
     return getStringForFetchCacheKey(urlString);
   }
@@ -522,42 +517,49 @@ function hashBytesForCacheKey(bytes: ArrayBuffer | ArrayBufferView) {
   };
 }
 
+// An absent body is cacheable (undefined). An unsupported body bypasses caching (null).
 function getBodyForFetchCacheKey(body: RequestInit['body'] | ReadableStream | null | undefined) {
   if (body == null) {
-    return { cacheable: true, identity: undefined };
+    return undefined;
   }
 
   if (typeof body === 'string') {
-    return {
-      cacheable: true,
-      identity: { type: 'string', value: getBodyStringForFetchCacheKey(body) },
-    };
+    return { type: 'string', value: getBodyStringForFetchCacheKey(body) };
   }
 
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
     return {
-      cacheable: true,
-      identity: { type: 'url-search-params', value: getSearchParamsForFetchCacheKey(body) },
+      type: 'url-search-params',
+      value: getSensitiveSearchParamsForCacheKey(body) ?? body.toString(),
     };
   }
 
   if (body instanceof ArrayBuffer) {
-    return { cacheable: true, identity: { type: 'array-buffer', ...hashBytesForCacheKey(body) } };
+    return { type: 'array-buffer', ...hashBytesForCacheKey(body) };
   }
 
   if (ArrayBuffer.isView(body)) {
-    return {
-      cacheable: true,
-      identity: { type: body.constructor.name, ...hashBytesForCacheKey(body) },
-    };
+    return { type: body.constructor.name, ...hashBytesForCacheKey(body) };
   }
 
-  return { cacheable: false, identity: undefined };
+  return null;
 }
 
-function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown) {
-  const identity: Record<string, unknown> = {};
+function getFetchCacheKey(
+  url: RequestInfo,
+  options: RequestInit,
+  method: string,
+  format: 'json' | 'text',
+  repeatSuffix: string,
+) {
+  const bodyIdentity = getBodyForFetchCacheKey(
+    options.body ?? (url instanceof Request ? url.body : undefined),
+  );
+  if (bodyIdentity === null) {
+    return null;
+  }
 
+  const identity: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(options).sort(([keyA], [keyB]) =>
     keyA.localeCompare(keyB),
   )) {
@@ -575,42 +577,19 @@ function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown)
       continue;
     }
 
-    return { cacheable: false, identity: undefined };
+    return null;
   }
 
   if (!Object.prototype.hasOwnProperty.call(options, 'body') && bodyIdentity !== undefined) {
     identity.body = bodyIdentity;
   }
 
-  return { cacheable: true, identity };
-}
-
-function getFetchCacheKey(
-  url: RequestInfo,
-  options: RequestInit,
-  method: string,
-  format: 'json' | 'text',
-  repeatIndex?: number,
-) {
-  const bodyForCacheKey = getBodyForFetchCacheKey(
-    options.body ?? (url instanceof Request ? url.body : undefined),
-  );
-  if (!bodyForCacheKey.cacheable) {
-    return null;
-  }
-
-  const optionsForCacheKey = getOptionsForFetchCacheKey(options, bodyForCacheKey.identity);
-  if (!optionsForCacheKey.cacheable) {
-    return null;
-  }
-
-  const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   return getScopedCacheKey(
     `fetch:v3:${hashFetchCacheKey({
       format,
       headers: getHeadersForCacheKey(url, options),
       method,
-      options: optionsForCacheKey.identity,
+      options: identity,
       url: getUrlForFetchCacheKey(url),
     })}${repeatSuffix}`,
   );
@@ -1001,7 +980,7 @@ export async function fetchWithCache<T = unknown>(
     cacheEnabled && !bust
       ? providedCacheKey
         ? getScopedCacheKey(`${providedKeyPrefix}:${providedCacheKey}${repeatSuffix}`)
-        : getFetchCacheKey(url, fetchOptions, method, format, repeatIndex)
+        : getFetchCacheKey(url, fetchOptions, method, format, repeatSuffix)
       : null;
 
   let notifyRateLimitBackoff: typeof onRateLimitBackoff;

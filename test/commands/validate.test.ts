@@ -18,6 +18,8 @@ vi.mock('../../src/remoteGrading', () => ({ doRemoteGrading: vi.fn() }));
 vi.mock('../../src/logger');
 vi.mock('../../src/telemetry');
 const url = 'https://target.invalid/path';
+const credentialUrl = url + '?api_key=private-value';
+const gatewayUrl = url + '/auth/opaquegateway7294/v1?api_key=private-value';
 const cloudId = '75ace86b-df4a-48e5-828e-70d93649a326';
 let dir: string;
 let defaultFile: string | undefined;
@@ -59,7 +61,7 @@ beforeEach(() => {
   requests = [];
   analyzer = { message: 'endpoint ok' };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
-    if (String(input) === url) {
+    if ([url, credentialUrl, gatewayUrl].includes(String(input))) {
       requests.push({
         headers: new Headers(options?.headers),
         body: options?.body as string | undefined,
@@ -215,6 +217,17 @@ const http = {
   },
 };
 
+it('uses the supplied target but masks its URL credentials in the header and summary', async () => {
+  const safe = url + '?api_key=%5BREDACTED%5D';
+  const result = await target('-t', credentialUrl);
+  expect(result.code, result.error).toBe(0);
+  expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === credentialUrl)).toBe(true);
+  expect(result.info).toContain('Target: ' + safe);
+  expect(result.info).toContain('Provider: ' + safe);
+  expect(result.info).toContain('  ' + safe);
+  expect(result.info).not.toContain('private-value');
+});
+
 it('validates a configured URL with silent requests and includes both connectivity and session results', async () => {
   const provider = { id: url, config: { ...http.config, url: undefined } };
   const result = await target('-c', config({ ...cfg, providers: [provider] }));
@@ -308,7 +321,7 @@ it('sends string env values to a relative stateless provider and reports its sug
     ...cfg,
     env: { MY_PORT: 18789, MY_FLAG: true },
     providers: [
-      { id: 'file://custom.cjs', config: { url, method: 'POST', stateful: false } },
+      { id: 'file://custom.cjs', config: { url: gatewayUrl, method: 'POST', stateful: false } },
       'echo',
     ],
   });
@@ -319,7 +332,8 @@ it('sends string env values to a relative stateless provider and reports its sug
   expect(result.info).toContain('Tests: 2 passed, 2 skipped');
   expect(result.info).toContain('target is stateless');
   expect(result.warning).toContain('Connectivity test');
-  expect(result.debug).toContain('URL: ' + url);
+  expect(result.debug).toContain('URL: ' + url + '/auth/%5BREDACTED%5D/v1?api_key=%5BREDACTED%5D');
+  expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toMatch(/opaque|private-value/);
   expect(result.debug).toContain('Method: POST');
   expect(requests).toHaveLength(1);
   expect(JSON.parse(String(requests[0].body))).toEqual(['18789', 'true']);

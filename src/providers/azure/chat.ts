@@ -4,6 +4,7 @@ import logger from '../../logger';
 import {
   type GenAISpanContext,
   type GenAISpanResult,
+  getSpanTestContext,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
@@ -363,11 +364,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       stopSequences: typeof this.config.stop === 'string' ? [this.config.stop] : this.config.stop,
       frequencyPenalty: this.config.frequency_penalty,
       presencePenalty: this.config.presence_penalty,
-      // Promptfoo context from test case if available
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     // Result extractor to set response attributes on the span

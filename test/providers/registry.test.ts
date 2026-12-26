@@ -546,6 +546,29 @@ describe('Provider Registry', () => {
 
   describe('Provider Factories', () => {
     it.each([
+      ['tts:voice:one', 'ElevenLabsTTSProvider'],
+      ['stt', 'ElevenLabsSTTProvider'],
+      ['agents', 'ElevenLabsAgentsProvider'],
+      ['history', 'ElevenLabsHistoryProvider'],
+      ['isolation', 'ElevenLabsIsolationProvider'],
+      ['alignment', 'ElevenLabsAlignmentProvider'],
+    ])('routes elevenlabs:%s with scoped credentials', async (path, name) => {
+      const provider = await loadApiProvider(`elevenlabs:${path}`, {
+        env: { ELEVENLABS_API_KEY: 'fixture' },
+      });
+      expect(provider.constructor.name).toBe(name);
+      if (path.startsWith('tts:')) {
+        expect(provider.config).toMatchObject({ voiceId: 'voice:one' });
+      }
+    });
+
+    it('rejects unknown ElevenLabs capabilities', async () => {
+      await expect(loadApiProvider('elevenlabs:constructor')).rejects.toThrow(
+        'ElevenLabs capability "constructor" is not supported',
+      );
+    });
+
+    it.each([
       ['cerebras:model', 'CEREBRAS_API_KEY'],
       ['deepseek:deepseek-chat', 'DEEPSEEK_API_KEY'],
       ['perplexity:sonar', 'PERPLEXITY_API_KEY'],

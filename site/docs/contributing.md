@@ -255,7 +255,7 @@ To contribute a dedicated provider:
 
 4. Document your provider in `site/docs/providers/yourProviderName.md`, including a description, setup instructions, configuration options, and usage examples. You can also add examples to the `examples/` directory. Consider writing a guide comparing your provider to others or highlighting unique features or benefits.
 
-5. Update `src/providers/registry.ts` and `site/docs/providers/index.md` to include your new provider. Update `src/envars.ts` to include any new environment variables your provider may need.
+5. Update `src/providers/registry.ts` and `site/docs/providers/index.md` to include your new provider. Document environment variables in the provider guide. Add provider overrides to `ProviderEnvOverridesSchema` in `src/contracts/env.ts` and regenerate the JSON schema with `npm run jsonSchema:generate`.
 
 6. Ensure all tests pass (`npm test`) and fix any linting issues (`npm run lint`).
 

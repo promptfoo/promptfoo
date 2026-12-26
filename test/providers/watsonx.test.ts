@@ -343,6 +343,50 @@ it('retries a failed authenticator initialization after a corrected IAM credenti
   expect(requests[0]).toMatchObject({ body: { apikey: 'corrected' } });
 });
 
+it.each(variants)(
+  'rejects failed cache reads before dispatch ($name)',
+  async ({ Provider, generate }) => {
+    enableCache();
+    const instance = provider(Provider);
+    const failure = new Error('cache unavailable');
+    vi.spyOn(getCache(), 'get').mockRejectedValueOnce(failure).mockResolvedValueOnce('{');
+    await expect(instance.callApi('question')).rejects.toBe(failure);
+    await expect(instance.callApi('question')).rejects.toBeInstanceOf(SyntaxError);
+    expect(generate).not.toHaveBeenCalled();
+  },
+);
+
+it.each(variants)(
+  'bypasses cache reads and writes on request ($name)',
+  async ({ Provider, generate }) => {
+    enableCache();
+    const instance = provider(Provider, { cost: 0 });
+    const write = vi.spyOn(getCache(), 'set');
+    const context = { vars: {}, prompt: { raw: 'question', label: 'test' } };
+    await instance.callApi('question');
+    await instance.callApi('question', { ...context, bustCache: true });
+    const replay = await instance.callApi('question', {
+      ...context,
+      debug: true,
+      bustCache: false,
+    });
+    expect(replay).toMatchObject({
+      cached: true,
+      tokenUsage: { ...billing, cached: 150, numRequests: 0 },
+    });
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('does not cache an empty chat response as a successful answer', async () => {
+  enableCache();
+  api.chat.mockReturnValueOnce({ ...chat, choices: [] });
+  const instance = provider(WatsonXChatProvider, { cost: 0 });
+  expect((await instance.callApi('question')).error).toContain('No message');
+  expect((await instance.callApi('question')).output).toBe('reply');
+});
+
 it('separates cached calls to different models and text/chat routes', async () => {
   enableCache();
   const prompt = { raw: 'question', label: 'override', config: { cost: 0.01, outputCost: 0 } };

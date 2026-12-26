@@ -22,6 +22,11 @@ export const ProviderOptionsSchema = z.object({
   inputs: InputsSchema.optional(),
 });
 
+// Provider maps use provider IDs as keys, which can be confused with option names.
+export function isProviderOptionKey(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(ProviderOptionsSchema.shape, key);
+}
+
 const CallApiFunctionSchema = z.custom<CallApiFunction & { label?: string }>(
   (v) => typeof v === 'function',
 );
