@@ -1,12 +1,12 @@
 ---
 title: UncensoredLabs
 sidebar_label: UncensoredLabs
-description: Evaluate standard and abliterated open-weight models through the UncensoredLabs OpenAI-compatible API with Promptfoo.
+description: Evaluate standard and abliterated models with the UncensoredLabs API in Promptfoo. Configure Chat Completions, the Responses API, and a dedicated API key.
 ---
 
 # UncensoredLabs
 
-Use the [OpenAI provider](/docs/providers/openai/) with the [UncensoredLabs API](https://uncensoredlabs.dev/docs). Set `UNCENSOREDLABS_API_KEY` to an API key from the [UncensoredLabs dashboard](https://uncensoredlabs.dev/dashboard/keys), pick a model from the [live catalog](https://uncensoredlabs.dev/v1/models), and pass its ID after `openai:chat:` or `openai:responses:`.
+Use the [OpenAI provider](/docs/providers/openai/) with the [UncensoredLabs API](https://uncensoredlabs.dev/docs). Set `UNCENSOREDLABS_API_KEY` to an API key from the [UncensoredLabs dashboard](https://uncensoredlabs.dev/dashboard/keys).
 
 :::warning Safety
 
@@ -20,7 +20,7 @@ prompts:
   - 'Which CWE describes SQL injection? Return only the CWE identifier.'
 
 providers:
-  - id: openai:chat:deepseek-v4.1-flash-1017-abliterated
+  - id: openai:chat:deepseek-v4.1-flash-1214-abliterated
     config:
       apiBaseUrl: https://uncensoredlabs.dev/v1
       apiKeyEnvar: UNCENSOREDLABS_API_KEY
@@ -45,18 +45,7 @@ If you store the key in a `.env` file, add `--env-file .env`. Setting `apiKeyEnv
 
 ## Models
 
-All catalog models support a 1,048,576-token context window and function calling. Check [`GET https://uncensoredlabs.dev/v1/models`](https://uncensoredlabs.dev/v1/models) for live availability and pricing.
-
-| Model ID                               | Input        | Reasoning efforts            |
-| -------------------------------------- | ------------ | ---------------------------- |
-| `deepseek-v4.1-flash-fast`             | Text, images | `none`, `low`, `high`, `max` |
-| `deepseek-v4.1-flash-1017-abliterated` | Text, images | `none`, `low`, `high`, `max` |
-| `deepseek-v4.1-flash-abliterated-fast` | Text, images | `none`, `low`, `high`, `max` |
-| `minimax-m3.1-flash`                   | Text, images | `low`, `high`, `max`         |
-| `kimi-k3.1-pro`                        | Text, images | `low`, `high`, `max`         |
-| `kimi-k3.1-pro-abliterated`            | Text, images | `low`, `high`, `max`         |
-| `glm-5.3-abliterated`                  | Text         | `low`, `high`, `max`         |
-| `glm-5.3-flash-abliterated`            | Text, images | `low`, `high`, `max`         |
+Check the [live model catalog](https://uncensoredlabs.dev/v1/models) before running the example. Use the model's `id` after the provider prefix. Check `capabilities`, `context_length`, and `reasoning_efforts` for supported inputs, context limits, and reasoning settings.
 
 ## Configuration
 
@@ -66,7 +55,7 @@ When using `openai:chat:<model>` with custom model IDs, pass `reasoning_effort` 
 
 ```yaml
 providers:
-  - id: openai:chat:deepseek-v4.1-flash-1017-abliterated
+  - id: openai:chat:deepseek-v4.1-flash-1214-abliterated
     config:
       apiBaseUrl: https://uncensoredlabs.dev/v1
       apiKeyEnvar: UNCENSOREDLABS_API_KEY
