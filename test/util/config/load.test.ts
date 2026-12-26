@@ -66,6 +66,58 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('follows a linked config directory with a leading globstar', async () => {
+    const cwd = process.cwd();
+    const project = path.join(directory, 'project');
+    const suite = path.join(directory, 'suite');
+    fs.mkdirSync(project);
+    fs.mkdirSync(suite);
+    file('suite/config.yaml', { ...basic, description: 'linked' });
+    fs.symlinkSync(suite, path.join(project, 'linked'), 'junction');
+
+    try {
+      process.chdir(project);
+      const { config } = await resolve({ config: ['**/config.yaml'] }, {});
+      expect(config.description).toBe('linked');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it.each([
+    ['suite[ab]', 'config.yaml'],
+    ['suite{a,b}', 'conf*.yaml'],
+  ])('loads %s as a literal working directory for %s', async (folder, selector) => {
+    const cwd = process.cwd();
+    for (const name of [folder, 'suitea', 'suiteb']) {
+      fs.mkdirSync(path.join(directory, name));
+      file(`${name}/config.yaml`, { ...basic, description: name });
+    }
+    try {
+      process.chdir(path.join(directory, folder));
+      const { config } = await resolve({ config: [selector] }, {});
+      expect(config.description).toBe(folder);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it('uses the same working directory for YAML prompt diagnostics', async () => {
+    const cwd = process.cwd();
+    const folder = path.join(directory, 'project[1]');
+    fs.mkdirSync(folder);
+    file(
+      'project[1]/config.yaml',
+      'providers: [echo]\nprompts: [Hello]\ntests:\n  - prompts: [Missing]\n    vars: { topic: books }\n',
+    );
+    try {
+      process.chdir(folder);
+      await expect(resolve({ config: ['config.yaml'] }, {})).rejects.toThrow('config.yaml:4:');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
   it('keeps brace roots in authored order, including their recursive matches', async () => {
     for (const group of ['alpha', 'omega']) {
       fs.mkdirSync(path.join(directory, group, 'nested'), { recursive: true });
