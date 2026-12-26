@@ -16,6 +16,7 @@ import {
   applyCachedCallApiMetadata,
   buildScriptArgs,
   hasScriptResultError,
+  publishScriptProviderCacheWrite,
   validateScriptResult,
 } from './scriptResult';
 
@@ -298,7 +299,7 @@ export class PythonProvider implements ApiProvider {
 
       if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
         logger.debug('PythonProvider caching result');
-        await cache.set(cacheKey, JSON.stringify(result));
+        publishScriptProviderCacheWrite(cache, cacheKey, JSON.stringify(result), 'PythonProvider');
       }
 
       // Set cached=false on fresh results and ensure numRequests is set

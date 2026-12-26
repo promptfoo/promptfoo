@@ -13,6 +13,7 @@ import {
   applyCachedCallApiMetadata,
   buildScriptArgs,
   hasScriptResultError,
+  publishScriptProviderCacheWrite,
   validateScriptResult,
 } from './scriptResult';
 
@@ -199,7 +200,7 @@ export class RubyProvider implements ApiProvider {
 
       if (cacheKey !== undefined && isCacheEnabled() && !hasError) {
         logger.debug('RubyProvider caching result');
-        await cache.set(cacheKey, JSON.stringify(result));
+        publishScriptProviderCacheWrite(cache, cacheKey, JSON.stringify(result), 'RubyProvider');
       }
 
       // Set cached=false on fresh results
