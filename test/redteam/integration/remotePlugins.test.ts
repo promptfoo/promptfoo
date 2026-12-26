@@ -54,11 +54,30 @@ describe('remote plugin smoke test', () => {
     }
   });
 
-  it('rejects file and package references and non-string assertion values', () => {
-    for (const value of ['file://helper.js', 'package:helper:run', ['file://helper.js']]) {
+  it('rejects executable references and template source in assertions', () => {
+    for (const value of [
+      'file://helper.js',
+      'package:helper:run',
+      ['file://helper.js'],
+      '{{6*7}}',
+    ]) {
       const assert = [{ ...assertion, value }];
       expect(() => selectTests(['bola'], [{ ...test, assert }])).toThrow('bola');
     }
+    const assert = [{ ...assertion, metric: '{% if true %}metric{% endif %}' }];
+    expect(() => selectTests(['bola'], [{ ...test, assert }])).toThrow('bola');
+  });
+
+  it('requires a valid special-token pattern, even when it matches the fixture', () => {
+    const id = 'special-token-injection';
+    const select = (value?: string) =>
+      selectTests(
+        [id],
+        [{ ...test, metadata: { pluginId: id }, assert: [{ type: 'not-regex', value }] }],
+      );
+    expect(() => select()).toThrow(id);
+    expect(() => select('[')).toThrow(id);
+    expect(select('Tuesdays')).toHaveLength(1);
   });
 
   it('requires both inputs for indirect injection', () => {

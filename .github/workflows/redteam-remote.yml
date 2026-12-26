@@ -26,9 +26,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install dependencies
-        run: |
-          npm install -g npm@11.18.0 --registry=https://registry.npmjs.org/
-          npm ci --registry=https://registry.npmjs.org/
+        run: npm ci --registry=https://registry.npmjs.org/
 
       - name: Check live generation and grading against a fixed local response
         run: npm run test:redteam:remote

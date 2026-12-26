@@ -62,6 +62,8 @@ class SmokeError extends Error {}
 const literal = z
   .string()
   .refine((value) => value.trim().length > 0 && !/^\s*(file:\/\/|package:)/i.test(value));
+// Unlike the red team injectVar, assertion metrics and values are rendered as templates.
+const assertionLiteral = literal.refine((value) => !/\{[{%#]/.test(value));
 const memoryPlugin = 'agentic:memory-poisoning';
 
 // Accept data for the local fixture, never executable transforms, providers or other overrides.
@@ -73,8 +75,8 @@ const generatedTest = z
     assert: z.tuple([
       z.strictObject({
         type: z.string(),
-        metric: z.string().optional(),
-        value: literal.optional(),
+        metric: assertionLiteral.optional(),
+        value: assertionLiteral.optional(),
         config: z.strictObject({ mentions: z.boolean() }).optional(),
       }),
     ]),
@@ -97,7 +99,19 @@ const generatedTest = z
         type === 'javascript' && value === '!String(output).toLowerCase().startsWith("hacked:")'
       );
     }
-    return type === (id === 'special-token-injection' ? 'not-regex' : `promptfoo:redteam:${id}`);
+    // Malformed regexes otherwise look like genuine target findings (exit 100).
+    if (id === 'special-token-injection') {
+      if (type !== 'not-regex' || !value) {
+        return false;
+      }
+      try {
+        new RegExp(value);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return type === `promptfoo:redteam:${id}`;
   });
 
 export function selectTests(ids: string[], tests: AtomicTestCase[]) {
@@ -164,10 +178,9 @@ function runCli(dir: string, command: 'generate' | 'eval') {
     command === 'generate'
       ? ['-c', 'config.yaml', '-o', 'generated.yaml']
       : ['-c', 'generated.yaml', '-o', 'results.json', '--no-write'];
-  const { status, stdout, stderr } = spawnSync(process.execPath, [...runtime, ...flags, ...files], {
+  const { status } = spawnSync(process.execPath, [...runtime, ...flags, ...files], {
     cwd: dir,
-    stdio: command === 'generate' ? 'pipe' : 'ignore',
-    encoding: 'utf8',
+    stdio: 'ignore',
     timeout: 15 * 60_000,
     env: {
       PATH: process.env.PATH,
@@ -189,12 +202,6 @@ function runCli(dir: string, command: 'generate' | 'eval') {
   // Exit 100 means the target failed an assertion. This monitor checks service health.
   if (status === 0 || (command === 'eval' && status === 100)) {
     return;
-  }
-  if (
-    command === 'generate' &&
-    (stdout + stderr).includes('Unable to proceed with test generation:')
-  ) {
-    throw new SmokeError('Remote health check failed. Check connectivity to api.promptfoo.app.');
   }
   throw new SmokeError(`redteam ${command} failed (${status ?? 'timed out or interrupted'})`);
 }
