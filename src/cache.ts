@@ -36,14 +36,14 @@ let cacheInstance: Cache | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
 let cacheClearGeneration = 0;
 
-// The CLI and the public ESM/CJS entry points can load separate copies of this
-// module. Share only the async policy, not cache instances or module defaults,
-// so providers loaded by extension hooks observe the evaluation's cache policy.
+// The CLI and ESM/CJS entry points share cache policy across module copies.
 const CACHE_ENABLED_CONTEXT = Symbol.for('promptfoo.cache.enabledContext.v1');
 const CACHE_NAMESPACE_CONTEXT = Symbol.for('promptfoo.cache.namespaceContext.v1');
+const CACHE_EXPLICIT_ENABLED = Symbol.for('promptfoo.cache.explicitEnabled.v1');
 const cacheContextGlobal = globalThis as typeof globalThis & {
   [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<{ enabled: boolean }>;
   [CACHE_NAMESPACE_CONTEXT]?: AsyncLocalStorage<{ namespace: string }>;
+  [CACHE_EXPLICIT_ENABLED]?: boolean;
 };
 const cacheEnabledStorage = (cacheContextGlobal[CACHE_ENABLED_CONTEXT] ??= new AsyncLocalStorage<{
   enabled: boolean;
@@ -54,7 +54,8 @@ const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
     namespace: string;
   }>());
 
-let enabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+const cacheEnabledByDefault = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+let localCacheEnabled: boolean | undefined;
 
 const cacheType =
   getEnvString('PROMPTFOO_CACHE_TYPE') || (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk');
@@ -106,7 +107,13 @@ function getCacheInstance() {
     let cachePath = '';
     let diskCache: Cache | undefined;
 
-    if (cacheType === 'disk' && enabled) {
+    // Untouched copies keep their configured backend. A peer can undo a local
+    // disable before first use, but cannot pin an enabled copy to memory.
+    const diskEnabled =
+      localCacheEnabled === undefined
+        ? cacheEnabledByDefault
+        : localCacheEnabled || cacheContextGlobal[CACHE_EXPLICIT_ENABLED];
+    if (cacheType === 'disk' && diskEnabled) {
       cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
@@ -302,8 +309,9 @@ export function withCacheEnabled<T>(enabledOverride: boolean | undefined, fn: ()
   return cacheEnabledStorage.run({ enabled: enabledOverride }, fn);
 }
 
-function getEffectiveCacheEnabled() {
-  return cacheEnabledStorage.getStore()?.enabled ?? enabled;
+function setCacheEnabled(enabled: boolean) {
+  localCacheEnabled = enabled;
+  cacheContextGlobal[CACHE_EXPLICIT_ENABLED] = enabled;
 }
 
 export type FetchWithCacheResult<T> = {
@@ -639,7 +647,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
     return false;
   }
 
-  if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
+  if (cacheType === 'disk' && isCacheEnabled()) {
     const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
@@ -981,7 +989,7 @@ export async function fetchWithCache<T = unknown>(
   ).toUpperCase();
   const isIdempotent = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE'].includes(method);
 
-  const cacheEnabled = getEffectiveCacheEnabled();
+  const cacheEnabled = isCacheEnabled();
   if (cacheEnabled && !bust && fetchOptions.getAuthHeaders && !providedCacheKey) {
     throw new Error(
       'Request-time authentication requires cache bypass or an explicit principal-scoped cache key.',
@@ -1174,35 +1182,14 @@ export async function fetchWithCache<T = unknown>(
   }
 }
 
-/**
- * Enable caching for all provider calls (default behavior).
- *
- * @example
- * ```typescript
- * import { cache } from 'promptfoo';
- * cache.enableCache();
- * ```
- */
+/** Enable provider caching by default across module copies. */
 export function enableCache() {
-  enabled = true;
+  setCacheEnabled(true);
 }
 
-/**
- * Disable caching. Provider calls will hit the API every time.
- *
- * Useful during development or testing when you want fresh results.
- *
- * @example
- * ```typescript
- * import { cache, evaluate } from 'promptfoo';
- *
- * cache.disableCache();
- * const results = await evaluate(testSuite);  // Always fresh
- * cache.enableCache();
- * ```
- */
+/** Disable provider caching by default across module copies. */
 export function disableCache() {
-  enabled = false;
+  setCacheEnabled(false);
 }
 
 /**
@@ -1233,20 +1220,11 @@ export async function clearCache() {
   return result;
 }
 
-/**
- * Check if caching is currently enabled.
- *
- * @returns true if cache is enabled, false otherwise
- *
- * @example
- * ```typescript
- * import { cache } from 'promptfoo';
- *
- * if (cache.isCacheEnabled()) {
- *   console.log('Cache is active');
- * }
- * ```
- */
+/** Return the cache setting for the current eval or the process default. */
 export function isCacheEnabled() {
-  return getEffectiveCacheEnabled();
+  return (
+    cacheEnabledStorage.getStore()?.enabled ??
+    cacheContextGlobal[CACHE_EXPLICIT_ENABLED] ??
+    cacheEnabledByDefault
+  );
 }
