@@ -2,6 +2,7 @@
 title: OpenUncensored
 sidebar_label: OpenUncensored
 description: Evaluate open-weight chat models through the OpenUncensored API with Promptfoo. Choose a model, configure routing, and check the model's final answer.
+sidebar_position: 60
 ---
 
 # OpenUncensored
