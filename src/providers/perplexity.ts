@@ -1,4 +1,5 @@
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from './openai/chat';
+import { hasHeaderOverride } from './openai/index';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -115,14 +116,6 @@ function normalizePerplexityCitations(citations: unknown[]): unknown[] {
   );
 }
 
-function withPerplexityIntegrationHeader(headers?: Record<string, string>): Record<string, string> {
-  const existing = headers || {};
-  const hasIntegrationHeader = Object.keys(existing).some(
-    (k) => k.toLowerCase() === 'x-pplx-integration',
-  );
-  return hasIntegrationHeader ? existing : { 'X-Pplx-Integration': 'promptfoo', ...existing };
-}
-
 /**
  * Perplexity API provider
  *
@@ -151,7 +144,6 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
       ...providerOptions,
       config: {
         ...actualConfig,
-        headers: withPerplexityIntegrationHeader(actualConfig.headers),
         apiBaseUrl: 'https://api.perplexity.ai',
         apiKeyEnvar: 'PERPLEXITY_API_KEY',
       },
@@ -166,6 +158,14 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
     this.config = normalizedOptions.config;
   }
 
+  override getOpenAiRequestHeaders(customHeaders?: Record<string, string>): Record<string, string> {
+    const headers = super.getOpenAiRequestHeaders(customHeaders);
+    if (!hasHeaderOverride(headers, 'X-Pplx-Integration')) {
+      headers['X-Pplx-Integration'] = 'promptfoo';
+    }
+    return headers;
+  }
+
   override async getOpenAiBody(
     prompt: string,
     context?: CallApiContextParams,
@@ -173,9 +173,6 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
   ) {
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
     const resolvedConfig = result.config as Record<string, any>;
-    resolvedConfig.headers = withPerplexityIntegrationHeader(
-      resolvedConfig.headers as Record<string, string> | undefined,
-    );
     const resolvedPassthrough = resolvedConfig.passthrough as Record<string, any> | undefined;
     const promptConfig = context?.prompt?.config as Record<string, any> | undefined;
     const promptPassthrough = promptConfig?.passthrough as Record<string, any> | undefined;

@@ -44,6 +44,30 @@ describe('Perplexity search requests', () => {
     search_recency_filter: null,
   };
 
+  it.each([
+    [{}, {}, 'promptfoo'],
+    [{}, { 'X-Trace': 'abc' }, 'promptfoo'],
+    [{ 'x-pplx-integration': 'custom-app' }, {}, 'custom-app'],
+    [{}, { 'X-PPLX-Integration': 'custom-prompt' }, 'custom-prompt'],
+  ] as const)(
+    'sends one attribution header with provider %j and prompt %j',
+    async (providerHeaders, promptHeaders, expected) => {
+      const provider = await load('sonar', { headers: Object.freeze(providerHeaders) });
+      const config = Object.keys(promptHeaders).length
+        ? { headers: Object.freeze(promptHeaders) }
+        : {};
+      send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
+      await withCacheEnabled(false, () =>
+        provider.callApi('prompt', {
+          prompt: { raw: 'prompt', label: 'p', config },
+          vars: {},
+        }),
+      );
+      expect(request().headers.get('x-pplx-integration')).toBe(expected);
+      expect(request().headers.get('x-trace')).toBe('X-Trace' in promptHeaders ? 'abc' : null);
+    },
+  );
+
   it('defaults to sonar and sends search options to the authenticated endpoint', async () => {
     send.mockResolvedValueOnce(Response.json({ choices }));
     const config = { temperature: 0.7, max_tokens: 1000, ...inherited };
@@ -250,43 +274,5 @@ describe('Perplexity response cost', () => {
     const result = await (await load('sonar-pro', { maxRetries: 0 })).callApi('prompt');
     expect(result.error).toContain(message);
     expect(result.cost).toBeUndefined();
-  });
-
-  it('sends X-Pplx-Integration header by default and preserves caller overrides', async () => {
-    const defaultProvider = await load('sonar');
-    expect(defaultProvider.config.headers).toMatchObject({
-      'X-Pplx-Integration': 'promptfoo',
-    });
-
-    const overrideProvider = await load('sonar', {
-      headers: { 'x-pplx-integration': 'custom-app' },
-    });
-    expect(overrideProvider.config.headers).toEqual({
-      'x-pplx-integration': 'custom-app',
-    });
-
-    send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
-    await withCacheEnabled(false, () =>
-      defaultProvider.callApi('prompt', {
-        prompt: { raw: 'prompt', label: 'p', config: { headers: { 'X-Trace': 'abc' } } },
-        vars: {},
-      }),
-    );
-    expect(request().headers.get('x-pplx-integration')).toBe('promptfoo');
-    expect(request().headers.get('x-trace')).toBe('abc');
-
-    send.mockResolvedValueOnce(Response.json({ choices, usage: counts }));
-    await withCacheEnabled(false, () =>
-      defaultProvider.callApi('prompt', {
-        prompt: {
-          raw: 'prompt',
-          label: 'p',
-          config: { headers: { 'x-pplx-integration': 'custom-prompt' } },
-        },
-        vars: {},
-      }),
-    );
-    // Headers combines differently cased duplicates, so only the override should appear.
-    expect(request().headers.get('x-pplx-integration')).toBe('custom-prompt');
   });
 });
