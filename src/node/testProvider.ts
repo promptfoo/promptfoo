@@ -188,7 +188,7 @@ export async function testProviderConnectivity({
       // Preserve the full local result and send only a failure indication.
       const status = result.response?.metadata?.http?.status;
       const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
-      const failure = result.error || result.response?.error || httpError;
+      const failure = providerError || httpError;
       const providerResponse = failure
         ? undefined
         : sanitizeObject(result.response?.raw, { sanitizeUrls: true });
