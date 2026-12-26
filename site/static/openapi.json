@@ -2562,7 +2562,14 @@
                       "properties": {
                         "key": { "type": "string" },
                         "exists": { "type": "boolean", "enum": [true] },
-                        "url": { "type": ["string", "null"] }
+                        "url": {
+                          "type": ["string", "null"],
+                          "description": "Provider URL; local file URLs are replaced with the media API URL"
+                        },
+                        "apiUrl": {
+                          "type": "string",
+                          "description": "Server-relative media path including the Express mount. Prepend only the public prefix that a reverse proxy strips."
+                        }
                       },
                       "required": ["key", "exists", "url"]
                     }
