@@ -59,12 +59,15 @@ function grade(
 it.each([
   ['similar', '{{choice}}', undefined, false, 0.6],
   ['similar:cosine', 'north', 0.8, true, 0.8],
+  ['similar', 'small', 1, true, 1],
+  ['not-similar', 'small', 1, false, 0],
+  ['not-similar:euclidean', 'step', 1, false, 0.5],
   ['similar', 'zero', 0, true, 0],
   ['similar', 'opposite', 0.75, false, -1],
   ['not-similar', 'opposite', 0.75, true, 2],
   ['not-similar', 'large', 0.75, false, 0],
   ['similar:dot', 'large', 50, true, 50],
-  ['not-similar:dot', 'large', 0.75, false, -49],
+  ['not-similar:dot', 'large', 50, false, -49],
   ['similar:dot', 'opposite', 0.75, false, -25],
   ['not-similar:dot', 'opposite', 0.75, true, 26],
 ] as const)(
@@ -97,15 +100,22 @@ it.each([
   ['opposite', 'small'],
   ['small', 'opposite'],
 ])('checks any match and its negation against %s then %s (#9737)', async (...references) => {
-  expect(await grade('similar', references)).toMatchObject({ pass: true, score: 1 });
-  expect(await grade('not-similar', references)).toMatchObject({ pass: false, score: 0 });
+  const tokensUsed = { total: references[0] === 'small' ? 10 : 20 };
+  expect(await grade('similar', references)).toMatchObject({ pass: true, score: 1, tokensUsed });
+  expect(await grade('not-similar', references)).toMatchObject({
+    pass: false,
+    score: 0,
+    tokensUsed,
+  });
 });
 it('reports the closest of several misses, including negative scores (#9721)', async () => {
   const refs = ['zero', 'east', 'opposite'];
-  expect(await grade('similar', refs)).toMatchObject({ pass: false, score: 0.6 });
+  const tokensUsed = { total: 30, prompt: 12, completion: 18 };
+  expect(await grade('similar', refs)).toMatchObject({ pass: false, score: 0.6, tokensUsed });
   expect(await grade('not-similar', refs)).toMatchObject({
     pass: true,
     score: 0.4,
+    tokensUsed,
     reason: 'Similarity 0.60 is less than threshold 0.75',
   });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
@@ -295,4 +305,51 @@ it('keeps cache-bypass context for both local embeddings without cancellation', 
     ['reference', context, undefined],
     ['answer', context, undefined],
   ]);
+});
+
+it('rejects empty embeddings instead of passing a zero Euclidean distance', async () => {
+  vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockResolvedValue({
+    embedding: [],
+    tokenUsage: { total: 2, prompt: 2 },
+  });
+
+  await expect(
+    matchesSimilarity('Expected output', 'Sample output', 0.5, false, undefined, 'euclidean'),
+  ).resolves.toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
+    tokensUsed: { total: 4, prompt: 4 },
+  });
+});
+
+it.each([
+  { name: 'empty', vector: [] },
+  { name: 'mismatched dimensions', vector: [1] },
+  { name: 'numeric strings', vector: ['1', '0'] },
+  { name: 'null entries', vector: [1, null] },
+  { name: 'non-finite entries', vector: [1, Infinity] },
+  { name: 'NaN entries', vector: [1, NaN] },
+  { name: 'sparse entries', vector: new Array(2) },
+  { name: 'array-like object', vector: { 0: 1, 1: 0, length: 2 } },
+])('rejects $name for either embedding and either assertion polarity', async ({ vector }) => {
+  for (const invalidInput of ['Expected output', 'Sample output']) {
+    vi.spyOn(DefaultEmbeddingProvider, 'callEmbeddingApi').mockImplementation(async (text) => ({
+      // Exercise malformed data returned by a custom provider or HTTP endpoint.
+      embedding: (text === invalidInput ? vector : [1, 0]) as number[],
+      tokenUsage: { total: 2, prompt: 2 },
+    }));
+    for (const metric of ['cosine', 'dot_product', 'euclidean'] as const) {
+      for (const inverse of [false, true]) {
+        await expect(
+          matchesSimilarity('Expected output', 'Sample output', 0.5, inverse, undefined, metric),
+        ).resolves.toMatchObject({
+          pass: false,
+          score: 0,
+          reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
+          tokensUsed: { total: 4, prompt: 4 },
+        });
+      }
+    }
+  }
 });
