@@ -164,6 +164,15 @@ describe('llm-rubric assertions', () => {
     },
   );
 
+  it('does not invert a passing verdict with a null score into a pass', async () => {
+    const provider = createMockProvider({
+      response: { output: { pass: true, score: null, reason: 'bird' } },
+    });
+    await expect(
+      grade({ type: 'not-llm-rubric', value: 'Names a bird', threshold: 0.8 }, provider),
+    ).resolves.toMatchObject({ pass: false, score: 0, reason: 'bird' });
+  });
+
   it('attaches the assertion and preserves a grader failure under negation', async () => {
     const provider = createMockProvider({ response: { error: 'unavailable' } });
     const assertion: Assertion = { type: 'not-llm-rubric', value: 'Names a bird' };

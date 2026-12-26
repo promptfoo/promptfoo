@@ -235,7 +235,7 @@ After running an evaluation, view traces in the web UI:
 
 ### 4. Assert on Traced Workflows
 
-Once traces are flowing into Promptfoo, you can evaluate what the agent actually did, not just the final answer:
+Once traces are flowing into Promptfoo, you can evaluate what the agent actually did, not just the final answer. The `trajectory:goal-success` judge uses the same [pass and score rules](/docs/configuration/expected-outputs/model-graded/llm-rubric/#pass-vs-score-semantics) as `llm-rubric`.
 
 ```yaml
 tests:

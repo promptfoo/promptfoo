@@ -835,39 +835,42 @@ function deriveVerdictFromGrader(
 ): { pass: boolean; score: number } | undefined {
   const hasThreshold = typeof threshold === 'number' && Number.isFinite(threshold);
 
-  // Without an explicit verdict, only a finite numeric score can be graded.
-  // Reject malformed values as grader errors so negation cannot make them pass.
-  if (parsed.pass === undefined || parsed.pass === null) {
-    const score =
-      typeof parsed.score === 'number'
-        ? parsed.score
-        : typeof parsed.score === 'string' && parsed.score.trim() !== ''
-          ? Number(parsed.score)
-          : NaN;
-    if (!Number.isFinite(score)) {
+  const { pass: verdict, score: rawScore } = parsed;
+  const hasVerdict = verdict !== undefined && verdict !== null;
+  const pass =
+    verdict === true ||
+    verdict === 1 ||
+    verdict === '1' ||
+    /^(true|yes|pass|y)$/i.test(String(verdict));
+
+  // Preserve legacy coercion for unrecognized verdicts. For example, [true]
+  // stringifies to "true" but must not turn a null score into a passing 1.
+  const recognized =
+    typeof verdict === 'boolean' ||
+    verdict === 0 ||
+    verdict === 1 ||
+    (typeof verdict === 'string' && (pass || /^(0|false|no|fail|n)$/i.test(verdict)));
+  const numericScore =
+    typeof rawScore === 'number' ||
+    (typeof rawScore === 'string' && rawScore.trim() !== '') ||
+    (hasVerdict && !recognized)
+      ? Number(rawScore)
+      : NaN;
+
+  // Without a verdict, an invalid score is a grader error even under negation.
+  if (!hasVerdict) {
+    if (!Number.isFinite(numericScore)) {
       return undefined;
     }
-    return { pass: hasThreshold ? score >= threshold : score > 0, score };
+    return {
+      pass: hasThreshold ? numericScore >= threshold : numericScore > 0,
+      score: numericScore,
+    };
   }
 
-  let pass =
-    typeof parsed.pass === 'boolean'
-      ? parsed.pass
-      : parsed.pass === 1 ||
-        parsed.pass === '1' ||
-        /^(true|yes|pass|y)$/i.test(String(parsed.pass));
-  const numericScore = Number(parsed.score);
   const score =
-    typeof parsed.score === 'number'
-      ? parsed.score
-      : Number.isFinite(numericScore)
-        ? numericScore
-        : Number(pass);
-
-  if (hasThreshold) {
-    pass = pass && score >= threshold;
-  }
-  return { pass, score };
+    typeof rawScore === 'number' || Number.isFinite(numericScore) ? numericScore : Number(pass);
+  return { pass: pass && (!hasThreshold || score >= threshold), score };
 }
 
 export async function runJsonGradingPrompt({
