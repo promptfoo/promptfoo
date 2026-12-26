@@ -76,8 +76,6 @@ const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
 
-class AcceptedMessageError extends Error {}
-
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
   on?(
@@ -430,40 +428,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
   }
 
-  private async createNonStreamingMessage(
-    params: Anthropic.Messages.MessageCreateParams,
-    options: Anthropic.RequestOptions,
-  ): Promise<Anthropic.Messages.Message> {
-    let accepted = false;
-    const preventResend: Middleware = async (request, next) => {
-      const response = await next(request);
-      if (!response.ok) {
-        return response;
-      }
-      accepted = true;
-      // The SDK can resend a paid request if reading the body fails. Fetch headers
-      // are immutable, so give the SDK the same unread body with retries disabled.
-      const result = new Response(response.body, response);
-      result.headers.set('x-should-retry', 'false');
-      return result;
-    };
-    try {
-      return await this.anthropic.messages.create(
-        { ...params, stream: false },
-        { ...options, middleware: [...(options.middleware ?? []), preventResend] },
-      );
-    } catch (err) {
-      if (!accepted) {
-        throw err;
-      }
-      const cause = err instanceof Error ? err.message : String(err);
-      throw new AcceptedMessageError(
-        `Could not read the response to an accepted request. It may already have been billed. ${cause}`,
-        { cause: err },
-      );
-    }
-  }
-
   /** Resume paused server-tool turns, retaining each request for usage and cost. */
   private async sendMessage(
     params: Anthropic.Messages.MessageCreateParams,
@@ -479,7 +443,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? await finalMessageWithStreamedStopDetails(
             await this.anthropic.messages.stream(requestParams, requestOptions),
           )
-        : await this.createNonStreamingMessage(requestParams, requestOptions);
+        : await this.anthropic.messages.create({ ...requestParams, stream: false }, requestOptions);
       logger.debug('Anthropic Messages API response', {
         response: getMessagesResponseMetadata(message),
       });
@@ -1244,6 +1208,19 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     }
 
     const responses: Anthropic.Messages.Message[] = [];
+    let accepted = false;
+    const preventResend: Middleware = async (request, next) => {
+      const response = await next(request);
+      if (!response.ok) {
+        return response;
+      }
+      accepted = true;
+      // Fetch headers are immutable. Pass the same unread body to the SDK with a
+      // retry veto so a broken connection or body timeout can't replay a paid turn.
+      const guarded = new Response(response.body, response);
+      guarded.headers.set('x-should-retry', 'false');
+      return guarded;
+    };
     try {
       const signal = options?.abortSignal;
       const requestOptions = {
@@ -1251,6 +1228,9 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ...(signal && { signal }),
         ...this.traceRequestOptions(span, !!context?.traceparent),
       };
+      if (!shouldStream) {
+        requestOptions.middleware = [...(requestOptions.middleware ?? []), preventResend];
+      }
       const initialMessage = await this.sendMessage(
         params,
         requestOptions,
@@ -1341,9 +1321,13 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      if (accepted) {
+        error += ' An accepted Messages request may already have been billed.';
+      }
       return {
         error,
-        ...(err instanceof AcceptedMessageError && { metadata: { rateLimitRetryable: false } }),
+        // A scheduler retry would repeat all completed turns and tool calls too.
+        ...((accepted || lastResponse) && { metadata: { rateLimitRetryable: false } }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),
