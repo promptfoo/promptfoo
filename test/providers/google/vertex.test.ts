@@ -1720,6 +1720,21 @@ describe('Vertex Claude', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('reports billed schema failures without caching invalid answers', async () => {
+    reply({
+      ...claudeText(),
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    provider = new VertexChatProvider('claude-sonnet-5-6', { config: { region: 'global' } });
+    const response = await provider.callApi('Hello');
+    expect(response.error).toContain('schema_enforcement_failed');
+    expect(response.cost).toBeGreaterThan(0);
+    reply(claudeText());
+    expect((await provider.callApi('Hello')).error).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects a Claude response without a content array', async () => {
     const data = { id: 'test-id', type: 'message', role: 'assistant', stop_reason: 'end_turn' };
     reply(data);

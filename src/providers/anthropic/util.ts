@@ -1087,6 +1087,13 @@ export function calculateAnthropicCost(
   );
 }
 
+// The wire API supports this stop reason even on older SDKs.
+export function claudeSchemaError(stopReason: string | null | undefined) {
+  return stopReason === 'schema_enforcement_failed'
+    ? 'Claude could not match the requested schema (schema_enforcement_failed).'
+    : undefined;
+}
+
 /**
  * Provider response fields for a Claude classifier refusal (`stop_reason: refusal`), or
  * undefined otherwise. The optional stop_details add the category and explanation.

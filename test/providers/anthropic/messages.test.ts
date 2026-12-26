@@ -968,6 +968,16 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.metadata?.toolCalls).toBeUndefined();
     });
 
+    it('refuses to execute tool input when Claude reports schema failure', async () => {
+      const provider = mcpProvider({}, 'claude-opus-5-6');
+      reply(message([createSearchToolUse('solar')], 'schema_enforcement_failed'));
+      const result = await provider.callApi('Find companies');
+      expect(result.error).toContain('schema_enforcement_failed');
+      expect(result.output).toBeUndefined();
+      expect(result.cost).toBeGreaterThan(0);
+      expect(searchCompanies).not.toHaveBeenCalled();
+    });
+
     const model = 'claude-sonnet-5-5';
     const between = { type: 'between_tools' } as const;
     it.each([
@@ -1807,6 +1817,27 @@ describe('AnthropicMessagesProvider', () => {
         expect(result.output).toBe(`${text}\n\n${JSON.stringify(block)}`);
       },
     );
+
+    it('retries a schema failure and reads the final JSON after an abandoned text block', async () => {
+      const provider = createProvider('claude-sonnet-5-6', {
+        config: { output_format: statusFormat },
+      });
+      reply(
+        message([{ type: 'text', text: '{}' }], 'schema_enforcement_failed'),
+        message([
+          { type: 'text', text: '{"status":' },
+          { type: 'text', text: '{"status":"done"}' },
+        ]),
+      );
+      expect((await provider.callApi('Extract status')).error).toContain(
+        'schema_enforcement_failed',
+      );
+      expect((await provider.callApi('Extract status')).output).toEqual({ status: 'done' });
+      expect(await provider.callApi('Extract status')).toMatchObject({
+        cached: true,
+        output: { status: 'done' },
+      });
+    });
 
     it('returns raw text when structured JSON parsing fails', async () => {
       const provider = createProvider('claude-sonnet-4-6', {

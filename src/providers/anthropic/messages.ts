@@ -37,6 +37,7 @@ import {
   ANTHROPIC_MODELS,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getFileReferences,
@@ -507,26 +508,23 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
   }): Promise<{
     error?: string;
     response: Anthropic.Messages.Message;
-    responses: Anthropic.Messages.Message[];
     toolCalls: McpToolCallEntry[];
   }> {
-    // Every return below carries `toolCalls`, including the bail-out paths: a run that
-    // trips max_tool_calls or mixes MCP and non-MCP blocks is exactly when you want to
-    // see which tools did run.
     const toolCalls: McpToolCallEntry[] = [];
-    const unchanged = () => ({
-      response: withMergedAnthropicUsage(initialResponse, responses),
-      responses,
+    let response = initialResponse;
+    const result = (error: string | undefined = claudeSchemaError(response.stop_reason)) => ({
+      response: withMergedAnthropicUsage(response, responses),
       toolCalls,
+      error,
     });
 
     if (!this.mcpClient) {
-      return unchanged();
+      return result();
     }
 
     const mcpToolNames = new Set(this.mcpClient.getAllTools().map((tool) => tool.name));
     if (mcpToolNames.size === 0) {
-      return unchanged();
+      return result();
     }
 
     const maxToolCalls = getMaxMcpToolCalls(config);
@@ -534,14 +532,14 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // max_tool_calls: 0 explicitly disables automatic MCP tool execution.
       // Return the model's initial response (which may contain tool_use
       // blocks) unchanged rather than treating unexecuted tools as an error.
-      return unchanged();
+      return result();
     }
 
-    let response = initialResponse;
     let messages = params.messages;
-    let executedMcpToolCalls = 0;
 
-    for (let iteration = 0; iteration < maxToolCalls; iteration++) {
+    // Never execute partial or schema-invalid tool input, even when a tool_use
+    // block is present. Each continuation consumes at least one tool call.
+    while (response.stop_reason === 'tool_use') {
       requestOptions.signal?.throwIfAborted();
       const responseToolUses = response.content.filter(
         (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use',
@@ -549,26 +547,22 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const toolUses = responseToolUses.filter((block) => mcpToolNames.has(block.name));
 
       if (toolUses.length === 0) {
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return result();
       }
 
       if (toolUses.length !== responseToolUses.length) {
         logger.warn(
           'Skipping Anthropic MCP continuation because the response mixes MCP and non-MCP tool_use blocks.',
         );
-        return { response: withMergedAnthropicUsage(response, responses), responses, toolCalls };
+        return result();
       }
 
-      if (executedMcpToolCalls + toolUses.length > maxToolCalls) {
-        return {
-          response: withMergedAnthropicUsage(response, responses),
-          responses,
-          error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-          toolCalls,
-        };
+      if (toolCalls.length + toolUses.length > maxToolCalls) {
+        return result(
+          `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
+        );
       }
 
-      executedMcpToolCalls += toolUses.length;
       const continuation = await Promise.all(
         response.content.map(async (block) => {
           if (block.type !== 'tool_use') {
@@ -610,20 +604,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       );
     }
 
-    const unresolvedToolUses = response.content.filter(
-      (block) => block.type === 'tool_use' && mcpToolNames.has(block.name),
-    );
-
-    return {
-      response: withMergedAnthropicUsage(response, responses),
-      responses,
-      toolCalls,
-      ...(unresolvedToolUses.length > 0
-        ? {
-            error: `Anthropic MCP tool execution exceeded max_tool_calls=${maxToolCalls}. Increase provider config.max_tool_calls if this evaluation legitimately needs more tool calls.`,
-          }
-        : {}),
-    };
+    return result();
   }
 
   private async callMcpToolForAnthropic(toolUse: Anthropic.Messages.ToolUseBlock): Promise<{
@@ -883,23 +864,23 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput) {
-      // Parse completed JSON text, keeping file references in metadata and unfinished
-      // tool turns in output so callers can still inspect them.
-      const hasPendingTools =
-        message.stop_reason === 'pause_turn' ||
-        message.content.some((block) => block.type === 'tool_use');
-      const text = hasPendingTools
-        ? ''
-        : (message.finalText ??
-          message.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join(''));
-      try {
-        output = JSON.parse(text || output);
-      } catch (error) {
-        logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
+    if (isStructuredOutput && message.stop_reason === 'end_turn') {
+      const blocks = message.content.filter((block) => block.type === 'text');
+      // Earlier blocks can contain abandoned JSON. Older models can also split
+      // a single document across blocks, so keep the joined final turn as a fallback.
+      const text = message.finalText ?? blocks.map((block) => block.text).join('');
+      const last = blocks.at(-1)?.text;
+      for (const candidate of last && text !== last && text.endsWith(last)
+        ? [last, text]
+        : [text]) {
+        try {
+          output = JSON.parse(candidate);
+          break;
+        } catch (error) {
+          if (candidate === text) {
+            logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
+          }
+        }
       }
     }
 
@@ -1182,7 +1163,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
           // Stays inside this try: the catch below is the legacy plain-string cache fallback,
           // and it must keep covering parse/format failures from the whole build.
           const cachedMessage = JSON.parse(cachedResponse) as CachedAnthropicMessage;
-          if (cachedMessage.stop_reason !== 'pause_turn') {
+          if (
+            cachedMessage.stop_reason !== 'pause_turn' &&
+            !claudeSchemaError(cachedMessage.stop_reason)
+          ) {
             logger.debug('Returning cached Anthropic Messages response', { model: this.modelName });
             const response = this.buildMessageResponse(
               cachedMessage,
@@ -1240,9 +1224,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       const mcpMetadata = toolCalls.length > 0 ? { toolCalls } : undefined;
 
       if (error) {
-        // max_tool_calls was exceeded — tokens were still spent across the loop,
-        // so surface the cost alongside the error so it doesn't disappear from
-        // eval cost tracking.
+        // Failed turns still consume tokens.
         return {
           error,
           tokenUsage: getTokenUsage(resolvedMessage, false),
