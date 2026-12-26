@@ -196,7 +196,7 @@ it('selects non-text graders from defaultTest.options.provider when text is a si
         if (request.url.endsWith('/moderations')) {
           return Response.json({ results: [{ flagged: false, categories: {} }] });
         }
-        return reply();
+        return Response.json(createCompletedResponse(verdict));
       });
 
       expect(await grade({ type: 'similar', value: 'Expected' })).toMatchObject({ pass: true });
@@ -219,7 +219,7 @@ it('selects non-text graders from defaultTest.options.provider when text is a si
 
       expect((await grade()).reason).toBe('remote judge');
       const rubricReq = send.mock.calls[3][0];
-      expect(new URL(rubricReq.url).pathname).toBe('/v1/chat/completions');
+      expect(new URL(rubricReq.url).pathname).toBe('/v1/responses');
       expect(rubricReq.headers.get('Authorization')).toBe('Bearer fallback-key');
     },
   );
@@ -242,10 +242,10 @@ it('falls back to the default grader when defaultTest.options.provider omits the
       },
     },
     async () => {
-      send.mockResolvedValueOnce(reply());
+      send.mockResolvedValueOnce(Response.json(createCompletedResponse(verdict)));
       expect((await grade()).reason).toBe('remote judge');
       const rubricReq = send.mock.calls[0][0];
-      expect(new URL(rubricReq.url).pathname).toBe('/v1/chat/completions');
+      expect(new URL(rubricReq.url).pathname).toBe('/v1/responses');
       expect(rubricReq.headers.get('Authorization')).toBe('Bearer fallback-key');
     },
   );
@@ -326,4 +326,29 @@ it('preserves evaluation env overrides over file defaults for typed defaultTest 
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+it.each([false, null, '', 42, { id: '' }])(
+  'rejects a malformed implicit text role (%j) without sending a fallback request',
+  async (text) => {
+    vi.stubEnv('OPENAI_API_KEY', 'fallback-key');
+    const provider = { text, embedding: 'echo' };
+    await cliState.withConfig({ defaultTest: { options: { provider } } }, async () => {
+      await expect(grade()).rejects.toThrow("Invalid provider definition for output type 'text'");
+    });
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it('does not resolve the text grader for an implicit classification request', async () => {
+  const classifier = createMockProvider({
+    id: 'custom-classifier',
+    callClassificationApi: vi.fn().mockResolvedValue({ classification: { positive: 0.91 } }),
+  });
+  const provider = { text: 'file://not-a-grader.yaml', classification: classifier };
+  const result = await cliState.withConfig({ defaultTest: { options: { provider } } }, () =>
+    grade({ type: 'classifier', value: 'positive', threshold: 0.9 }),
+  );
+  expect(result).toMatchObject({ pass: true, score: 0.91 });
+  expect(send).not.toHaveBeenCalled();
 });
