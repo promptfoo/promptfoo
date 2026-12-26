@@ -222,6 +222,8 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [select-best](/docs/configuration/expected-outputs/model-graded/select-best)                         | Pick the best output. Used alone, the winner scores 1 and the others score 0     |
 | [max-score](/docs/configuration/expected-outputs/model-graded/max-score)                             | Select output by finite weighted aggregate scores from other assertions          |
 
+Local `llm-rubric` prompts keep scalar output text intact, including significant zeros and quotes.
+
 The `select-best` criteria support test `vars`, so they can adapt to each test case. The resolved criteria are recorded as `metadata.renderedAssertionValue` while the original template remains in the assertion value. See [using variables in criteria](/docs/configuration/expected-outputs/model-graded/select-best#using-variables-in-criteria) for an example and for how to pass Nunjucks delimiters literally with a `{% raw %}` block.
 
 ## Weighted assertions
