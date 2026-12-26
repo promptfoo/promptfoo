@@ -8,13 +8,18 @@ import crypto from 'crypto';
 import fsPromises from 'fs/promises';
 import path from 'path';
 
+import { isCacheEnabled } from '../../cache';
 import logger from '../../logger';
-import { getMediaStorage, storeMedia } from '../../storage';
+import {
+  getMediaStorage,
+  type MediaMetadata,
+  type MediaStorageRef,
+  storeMedia,
+} from '../../storage';
 import { getConfigDirectoryPath } from '../../util/config/manage';
 import { isSecretField, looksLikeSecret, REDACTED, sanitizeUrl } from '../../util/sanitizer';
 import { ellipsize } from '../../util/text';
-
-import type { MediaMetadata, MediaStorageRef } from '../../storage/types';
+import { shouldBustProviderCache } from '../shared';
 
 // =============================================================================
 // Constants
@@ -212,6 +217,12 @@ export function isVideoCacheReferenceUrlSafe(reference: string): boolean {
 // =============================================================================
 // Cache Utilities
 // =============================================================================
+
+export function shouldUseVideoCache(
+  context?: Parameters<typeof shouldBustProviderCache>[0],
+): boolean {
+  return isCacheEnabled() && !shouldBustProviderCache(context);
+}
 
 /**
  * Get the file path for a cache mapping file.

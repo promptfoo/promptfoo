@@ -2,6 +2,7 @@ import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withCacheEnabled } from '../../../src/cache';
 import { OpenAiVideoProvider, validateVideoSeconds } from '../../../src/providers/openai/video';
 import * as videoUtils from '../../../src/providers/video/utils';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
@@ -366,6 +367,15 @@ describe('Sora job failures', () => {
 });
 
 describe('persistent Sora cache', () => {
+  it('generates a fresh video without replacing the cached clip when caching is disabled', async () => {
+    const video = create();
+    const original = await video.callApi(prompt);
+    const fresh = await withCacheEnabled(false, () => video.callApi(prompt));
+    expect(fresh.cached).toBe(false);
+    expect((await content(fresh.video!.url!)).data).toEqual(Buffer.from('video-2'));
+    expect(await video.callApi(prompt)).toMatchObject({ cached: true, output: original.output });
+  });
+
   const project = { 'OpenAI-Project': 'project-a' };
   const frame = { file_id: 'frame-1' };
   const input = { headers: project, input_reference: frame };
