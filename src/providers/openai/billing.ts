@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { BEDROCK_OPENAI_MANTLE_REGIONS, isBedrockGptProfileRegion } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -613,15 +614,6 @@ const TEXT_MODELS_BY_ID = new Map(OPENAI_BILLING_MODELS.map((model) => [model.id
 const GPT_5_6_MODELS = new Set(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
 const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
-    models: ['gpt-5.6', 'gpt-5.6-sol'],
-    rates: {
-      input: perMillion(4.4),
-      cachedInput: perMillion(0.44),
-      cacheWriteInput: perMillion(5.5),
-      output: perMillion(22),
-    },
-  },
-  {
     models: ['gpt-5.6-terra'],
     rates: {
       input: perMillion(2.2),
@@ -650,26 +642,16 @@ const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
 ]);
 // Standard In-Region rates, including the 30-minute cache write.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
-const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
-  [
-    'us-east-2',
-    {
-      input: perMillion(13.75),
-      cachedInput: perMillion(1.375),
-      cacheWriteInput: perMillion(17.1875),
-      output: perMillion(82.5),
-    },
-  ],
-  [
-    'us-gov-east-1',
-    {
-      input: perMillion(16.875),
-      cachedInput: perMillion(1.6875),
-      cacheWriteInput: perMillion(21.09375),
-      output: perMillion(101.25),
-    },
-  ],
-]);
+// Ohio and US Geo cost 10% more than the Global CRIS rates below.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+const GPT_5_6_CYBER_RATES = {
+  input: perMillion(12.5),
+  cachedInput: perMillion(1.25),
+  cacheWriteInput: perMillion(15.625),
+  output: perMillion(75),
+};
+const DAYBREAK_5_6 = new Set(['gpt-5.6-cyber', 'gpt-daybreak-blue-5.6-sol']);
+const BEDROCK_SOL_LIST_PRICE_START = Date.UTC(2026, 11, 1) / 1000;
 const CACHE_WRITE_MODELS = new Set([
   ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
@@ -727,7 +709,7 @@ export function getBedrockBillingEndpoint(
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
 export function getBedrockGptInferenceProfile(modelId: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
+    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-(?:daybreak-blue-)?\d[^/]*)$/.exec(
       modelId,
     );
   return match && { scope: match[1], model: match[2] };
@@ -827,6 +809,7 @@ function usesOpenAIRegionalProcessing(
 }
 
 type BedrockPriceRoute = {
+  createdAt?: number;
   region?: string;
   profile?: string;
   runtime: boolean;
@@ -835,12 +818,64 @@ type BedrockPriceRoute = {
   unpricedCacheWrite: boolean;
 };
 
+// The December 1 AWS Price List gives the same Standard rates for Sol and Daybreak Blue.
+// https://aws.amazon.com/bedrock/pricing/
+function getBedrockSolRates(inputTokens: number, createdAt?: number): OpenAITextRates {
+  const promo = createdAt !== undefined && createdAt < BEDROCK_SOL_LIST_PRICE_START;
+  const long = inputTokens > GPT_LONG_CONTEXT_THRESHOLD;
+  const input = perMillion((promo ? 4 : 5) * (long ? 2 : 1));
+  return {
+    input,
+    cachedInput: input * 0.1,
+    cacheWriteInput: input * 1.25,
+    output: perMillion((promo ? 20 : 30) * (long ? 1.5 : 1)),
+  };
+}
+
+function getBedrockDaybreakRates(model: string, input: number, route: BedrockPriceRoute) {
+  const cyber = model === 'gpt-5.6-cyber';
+  if (
+    !route.standardTier ||
+    route.unpricedCacheWrite ||
+    (cyber && input > GPT_LONG_CONTEXT_THRESHOLD)
+  ) {
+    return null;
+  }
+  if (route.runtime) {
+    const supported = route.govCloud
+      ? route.profile === 'us-gov'
+      : isBedrockGptProfileRegion(route.profile, route.region ?? '');
+    if (!supported) {
+      return null;
+    }
+  } else {
+    // Codex can summarize regular Sol usage without a region. Both Mantle regions cost the same.
+    const regions = BEDROCK_OPENAI_MANTLE_REGIONS.get(`openai.${model}`);
+    if (route.region ? !regions?.includes(route.region) : model !== 'gpt-5.6-sol') {
+      return null;
+    }
+  }
+  if (route.govCloud) {
+    return getBedrockGovCloudTextRates(model, input) ?? null;
+  }
+  const rates = cyber ? GPT_5_6_CYBER_RATES : getBedrockSolRates(input, route.createdAt);
+  return route.runtime && route.profile === 'global'
+    ? rates
+    : applyRateMultiplier(rates, OPENAI_REGIONAL_PROCESSING_MULTIPLIER);
+}
+
 // null prevents first-party price fallback when AWS has no published price for this route.
 function getBedrockGeoRates(
   model: string,
   usage: OpenAIBillingUsage,
   route: BedrockPriceRoute,
 ): OpenAITextRates | null | undefined {
+  if (!route.runtime && model === 'gpt-5.6') {
+    model = 'gpt-5.6-sol';
+  }
+  if (model === 'gpt-5.6-sol' || DAYBREAK_5_6.has(model)) {
+    return getBedrockDaybreakRates(model, usage.totalInputTokens, route);
+  }
   const terraOrLuna = model === 'gpt-5.6-terra' || model === 'gpt-5.6-luna';
   if (route.profile === 'in') {
     if (
@@ -888,7 +923,6 @@ function getBedrockGptRates(
   inputTokens: number,
   tier: OpenAIProcessingTier,
   route: BedrockPriceRoute,
-  createdAt: number | undefined,
 ): OpenAITextRates | null {
   const isGpt62 = GPT_6_2_MODELS.has(model);
   const ultrafast =
@@ -916,7 +950,7 @@ function getBedrockGptRates(
   // https://developers.openai.com/api/docs/guides/amazon-bedrock#pricing
   // https://aws.amazon.com/bedrock/pricing/ (GPT-6.2 Astra Ultrafast promotion)
   const rates = ultrafast
-    ? getUltrafastModelRates(model, inputTokens, createdAt)?.text
+    ? getUltrafastModelRates(model, inputTokens, route.createdAt)?.text
     : getBaseTextRates(model, inputTokens);
   if (!rates) {
     return null;
@@ -962,6 +996,7 @@ function getBedrockTextRates(
     config.inputCost === undefined &&
     config.cost === undefined;
   const route = {
+    createdAt: options.createdAt,
     region,
     runtime,
     standardTier,
@@ -989,36 +1024,10 @@ function getBedrockTextRates(
     billingModelName === 'gpt-6-astra' ||
     billingModelName === 'gpt-6.1-sol'
   ) {
-    return getBedrockGptRates(
-      billingModelName,
-      usage.totalInputTokens,
-      tier,
-      route,
-      options.createdAt,
-    );
-  }
-  if (billingModelName === 'gpt-daybreak-blue-5.6-sol') {
-    if (runtime || region !== 'us-east-2' || !standardTier || unpricedCacheWrite) {
-      return null;
-    }
-    return applyRateMultiplier(
-      getBaseTextRates('gpt-5.6-sol', usage.totalInputTokens)!,
-      OPENAI_REGIONAL_PROCESSING_MULTIPLIER,
-    );
+    return getBedrockGptRates(billingModelName, usage.totalInputTokens, tier, route);
   }
   if (runtime || tier !== 'standard' || (!endpoint && !hasBedrockBillingMarker)) {
     return undefined;
-  }
-  if (billingModelName === 'gpt-5.6-cyber') {
-    if (
-      !region ||
-      !standardTier ||
-      usage.totalInputTokens > GPT_LONG_CONTEXT_THRESHOLD ||
-      unpricedCacheWrite
-    ) {
-      return undefined;
-    }
-    return BEDROCK_CYBER_RATES.get(region);
   }
   const baseRates = BEDROCK_MANTLE_TEXT_RATES[billingModelName];
   return baseRates &&
@@ -1199,14 +1208,7 @@ function getTrustedAccessModelRates(
   if (totalInputTokens > 272_000) {
     return undefined;
   }
-  return {
-    text: {
-      input: perMillion(12.5),
-      cachedInput: perMillion(1.25),
-      cacheWriteInput: perMillion(15.625),
-      output: perMillion(75),
-    },
-  };
+  return { text: GPT_5_6_CYBER_RATES };
 }
 
 function getFineTunedModelRates(
@@ -1715,11 +1717,12 @@ export function calculateOpenAIUsageCost(
 
   const textInputCost = inputOverride ?? rates.text.input;
   const cacheWriteInputCost = inputOverride ?? rates.text.cacheWriteInput ?? textInputCost;
-  // Bedrock Daybreak supports prompt caching only on Responses. Chat Completions
+  // On Mantle, Daybreak 5.6 supports prompt caching only on Responses. Chat Completions
   // reports prompt_tokens and can omit cache-write counts entirely.
   const isBedrockDaybreakChat =
+    !options.bedrockProfile &&
     bedrockTextRates &&
-    ['gpt-5.6-cyber', 'gpt-daybreak-blue-5.6-sol'].includes(modelName.replace(/^bedrock:/, '')) &&
+    DAYBREAK_5_6.has(modelName.replace(/^(?:bedrock:|openai\.)/, '')) &&
     typeof usageParts.usage.prompt_tokens === 'number';
   if (
     cacheWriteInputCost !== textInputCost &&

@@ -664,7 +664,7 @@ describe('multimodal catalogs', () => {
 
 describe('Bedrock OpenAI model card rates', () => {
   it.each([
-    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
+    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.52686875, 3.0372485],
     ['gpt-6.2-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
     ['gpt-6.2-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
@@ -804,12 +804,15 @@ describe('Bedrock GPT-5.6 Cyber', () => {
           10,
         );
       }
-      expect(
-        catalogCost(model, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
-      ).toBeCloseTo(chatCost, 10);
-      expect(
-        catalogCost(model, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
-      ).toBeUndefined();
+      // The generic OpenAI client sends the wire name to the same Mantle endpoint.
+      for (const id of [model, 'openai.gpt-5.6-cyber']) {
+        expect(
+          catalogCost(id, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
+        ).toBeCloseTo(chatCost, 10);
+        expect(
+          catalogCost(id, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
+        ).toBeUndefined();
+      }
       expect(calculateOpenAIUsageCost(model, { inputCost: 0 }, usage, { apiUrl })).toBeCloseTo(
         outputCost,
         10,
