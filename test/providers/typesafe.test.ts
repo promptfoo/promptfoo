@@ -162,6 +162,7 @@ describe('llm-rubric', () => {
   it('opts into image questions without attaching the assets to rubric calls', async () => {
     const assets = { photo: { type: 'image', format: 'jpg', data_base64: 'AQID' } } as const;
     const questions = { mug: { type: 'box', instructions: 'Find the mug' } } as const;
+    expect((await createProvider({ questions }).callApi('photo')).error).toContain('assets');
     const provider = createProvider({ questions, assets });
     const mug = { type: 'box', box: { left: 0.1, right: 0.3, top: 0.2, bottom: 0.5 } };
     reply({ model: 'jev-1.14.0', answers: { mug } });
@@ -484,7 +485,7 @@ describe('llm-rubric media', () => {
 
 describe('Choice classification', () => {
   it('asks about each label and grades with its probability', async () => {
-    reply({ model: version, answers: { classification: choice } });
+    reply({ model: 'jev-1.14.0', answers: { classification: choice }, usage });
     const result = await matchesClassification('billing', 'Charged twice', 0.5, {
       provider: createProvider(classifier),
     });
@@ -499,7 +500,8 @@ describe('Choice classification', () => {
         },
       },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
+      tokensUsed: { total: 1020, numRequests: 1 },
       pass: true,
       score: 0.88,
       reason: 'Classification billing has score 0.88 >= 0.5',
@@ -510,7 +512,9 @@ describe('Choice classification', () => {
     const labels = { billing: 'Payments', technical: 'Bugs', sales: null };
     reply({ answers: { classification: choice } });
     const provider = createProvider({ ...classifier, labels });
-    expect(await provider.callClassificationApi('text')).toEqual({ classification: probabilities });
+    expect(await provider.callClassificationApi('text')).toMatchObject({
+      classification: probabilities,
+    });
     expect(lastBody().questions.classification.criteria).toEqual(labels);
   });
 
@@ -755,6 +759,8 @@ describe('malformed response eviction', () => {
     reply({ answers: { classification: choice } });
     const provider = createProvider(classifier);
     expect((await provider.callClassificationApi('text')).error).toContain('unexpected response');
-    expect(await provider.callClassificationApi('text')).toEqual({ classification: probabilities });
+    expect(await provider.callClassificationApi('text')).toMatchObject({
+      classification: probabilities,
+    });
   });
 });

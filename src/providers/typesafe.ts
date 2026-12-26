@@ -267,19 +267,19 @@ export class TypeSafeProvider implements ApiProvider {
       };
     }
 
-    const { questions } = config;
+    const { questions, assets } = config;
     if (!isPlainObject(questions) || Object.keys(questions).length === 0) {
       return {
         error: `TypeSafe provider ${this.id()} needs \`questions\` in its config to answer prompts. To grade with Jev instead, use it as the provider for \`llm-rubric\` or \`classifier\` assertions.`,
       };
     }
-    const result = await this.ask(
-      toEntry(prompt),
-      questions,
-      bustCache,
-      abortSignal,
-      config.assets,
-    );
+    if (
+      !Object.keys(assets ?? {}).length &&
+      Object.values(questions).some((q) => q?.type === 'box')
+    ) {
+      return { error: 'TypeSafe Box questions require an image in `assets`.' };
+    }
+    const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal, assets);
     if ('error' in result) {
       return result;
     }
@@ -305,7 +305,7 @@ export class TypeSafeProvider implements ApiProvider {
     if (!isPlainObject(probabilities) || !Object.values(probabilities).every(isFiniteNumber)) {
       return result.malformed();
     }
-    return { classification: probabilities as Record<string, number> };
+    return { ...result.response, classification: probabilities as Record<string, number> };
   }
 
   private async grade(
@@ -379,7 +379,6 @@ export class TypeSafeProvider implements ApiProvider {
     });
 
     const baseUrl = (this.config.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
-    const images = assets || Object.values(questions).some((q) => q?.type === 'box');
     let fetched;
     try {
       // Read text so an error page or empty body still reports its HTTP status.
@@ -389,7 +388,7 @@ export class TypeSafeProvider implements ApiProvider {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(images && { 'TypeSafe-Danger-Zone-Images': 'true' }),
+            ...(assets && { 'TypeSafe-Danger-Zone-Images': 'true' }),
             Authorization: `Bearer ${apiKey}`,
           },
           body: JSON.stringify({ state, model: this.modelName, questions, assets }),
