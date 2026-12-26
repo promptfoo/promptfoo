@@ -359,7 +359,7 @@ async function readJksEntry(
     throw new Error('No certificates found in JKS file');
   }
   const alias = keyAlias || aliases[0];
-  if (!Object.hasOwn(keystore, alias)) {
+  if (!aliases.includes(alias)) {
     throw new Error(
       `Alias '${alias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
     );
