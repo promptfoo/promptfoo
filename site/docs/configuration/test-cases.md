@@ -263,7 +263,7 @@ Variables are automatically mapped from column headers.
 
 ### CSV parsing options
 
-Use these environment variables for local CSV test files. Each row must have the same number of fields as the header, even when quote handling is relaxed.
+These environment variables apply to CSV test files read locally or from [Azure Blob Storage](#azure-blob-storage). Each row must have the same number of fields as the header, even when quote handling is relaxed.
 
 | Variable                  | Description                                                                                                                        | Default |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
