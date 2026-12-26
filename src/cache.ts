@@ -414,9 +414,16 @@ function hasSensitiveCacheText(text: string, fieldName: string): boolean {
   if (
     looksLikeSecret(text) ||
     text.includes('PRIVATE KEY-----') ||
-    /\b(?:Bearer|Basic)\s+\S{20}/i.test(text)
+    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
   ) {
     return true;
+  }
+  // Short Basic credentials still encode "user:password". Check the
+  // separator to avoid classifying phrases like "basic math" as credentials.
+  for (const [, token] of text.matchAll(/\bbasic\s+(?=([\w+/=-]{1,19}))/gi)) {
+    if (Buffer.from(token, 'base64').includes(':')) {
+      return true;
+    }
   }
   // Scan whole words once. Key assignments and HTTP headers can carry
   // short credentials that don't look like tokens on their own.
@@ -425,13 +432,11 @@ function hasSensitiveCacheText(text: string, fieldName: string): boolean {
       return true;
     }
   }
-  // Keep the fallback for opaque vendor tokens without treating ordinary
-  // identifiers made up of short lowercase words as credentials.
-  if (
-    /\b[a-z][a-z0-9]{1,15}_[\w.-]{20}/i.test(text) &&
-    !/^[a-z]{1,19}(?:_[a-z]{1,19})+$/.test(text)
-  ) {
-    return true;
+  // Apply the identifier exception per match, including script extensions.
+  for (const [token] of text.matchAll(/\b[a-z][a-z0-9]{1,15}_[\w.-]{20,}/gi)) {
+    if (!/^[a-z]{1,19}(?:_[a-z]{1,19})+(?:\.[a-z]{1,5})?\.?$/.test(token)) {
+      return true;
+    }
   }
   // Logging masks UUID path segments. A bare UUID under a non-secret ID
   // field isn't a URL. Retain the stricter checks for paths and JWTs.
@@ -482,6 +487,10 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
     return false;
   }
 
+  if (!headers && Array.isArray(value)) {
+    return value.some((item) => hasSensitiveCacheValue(item, '', depth + 1));
+  }
+
   // Headers can be a record or an array of [name, value] pairs.
   const entries = headers && Array.isArray(value) ? value : Object.entries(value);
   return entries.some((entry) => {
@@ -492,6 +501,8 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
     return (
       typeof key !== 'string' ||
       (headers && !isNonCredentialHeader(key)) ||
+      // Map keys are hashed verbatim too, even when the value is null.
+      hasSensitiveCacheValue(key, '', depth + 1) ||
       hasSensitiveCacheValue(nested, key, depth + 1)
     );
   });
