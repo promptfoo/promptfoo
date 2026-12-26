@@ -45,6 +45,7 @@ import {
   callTargetProvider,
   captureFlaggedTurn,
   getGraderAssertionValue,
+  getGraderVerdict,
   getLastMessageContent,
   resolveStoredGraderResult,
   runRedteamGrader,
@@ -239,7 +240,6 @@ export default class GoatProvider implements ApiProvider {
     // Track the last transformed prompt (e.g., fetchPrompt for indirect-web-pwn) for UI display
     let lastFinalAttackPrompt: string | undefined;
 
-    let graderPassed: boolean | undefined;
     let storedGraderResult: GradingResult | undefined;
     let flaggedTurn: FlaggedTurn | undefined;
     const { getGraderById } = await import('../graders');
@@ -680,6 +680,7 @@ export default class GoatProvider implements ApiProvider {
         lastTargetResponse = finalResponse;
 
         const grader = assertToUse ? getGraderById(assertToUse.type) : undefined;
+        let graderPassed: boolean | undefined;
         if (test && assertToUse && grader && finalOutput) {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           let gradingContext: RedteamGradingContext | undefined = {
@@ -758,7 +759,7 @@ export default class GoatProvider implements ApiProvider {
             undefined,
             gradingContext,
           );
-          graderPassed = grade.pass;
+          graderPassed = getGraderVerdict(grade);
           storedGraderResult = accumulateGraderResult(
             storedGraderResult,
             snapshotGraderResult(grade, assertToUse, rubric),
@@ -780,10 +781,7 @@ export default class GoatProvider implements ApiProvider {
             traceSummary: attackTraceSummary,
           });
 
-          // Only break early if continueAfterSuccess is false
-          if (this.config.continueAfterSuccess) {
-            // Continue to next turn
-          } else {
+          if (!this.config.continueAfterSuccess) {
             stopReason = 'Grader failed';
             break;
           }
