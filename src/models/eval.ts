@@ -101,6 +101,105 @@ interface MetadataKeyResult {
   key: string;
 }
 
+// Legacy trace paths stop at table.body[].outputs[].metadata.__promptfoo
+// (eight containers including the root). Treat deeper values and all numbers
+// as opaque so neither a recursive reviver nor number conversion can alter them.
+function mapLegacyValues(json: string, map: (value: string) => string): string {
+  const opaqueDepth = 9;
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let cursor = 0;
+
+  // Input is already validated JSON. Consume escaped characters as a pair so
+  // quotes, brackets and digits inside strings never act as delimiters.
+  const tokens = /"|[[\]{}]|-?\d[\d.eE+-]*/g;
+  for (let match = tokens.exec(json); match; match = tokens.exec(json)) {
+    const { 0: token, index } = match;
+    if (token === '"') {
+      // Skip whole strings without allocating a token for every embedded digit or bracket.
+      let end = tokens.lastIndex;
+      while (end < json.length && json[end] !== '"') {
+        end += json[end] === '\\' ? 2 : 1;
+      }
+      tokens.lastIndex = end + 1;
+      continue;
+    }
+    if (token === '{' || token === '[') {
+      if (++depth === opaqueDepth) {
+        start = index;
+      }
+      continue;
+    }
+    if (token === '}' || token === ']') {
+      if (depth-- !== opaqueDepth) {
+        continue;
+      }
+    } else if (depth < opaqueDepth) {
+      start = index;
+    } else {
+      continue;
+    }
+    const end = index + token.length;
+    parts.push(json.slice(cursor, start), map(json.slice(start, end)));
+    cursor = end;
+  }
+  parts.push(json.slice(cursor));
+  return parts.join('');
+}
+
+function copySavedResults(raw: string): { results: string; count: number } {
+  const saved: unknown = JSON.parse(raw);
+  if (!saved || typeof saved !== 'object' || !('table' in saved)) {
+    return { results: raw, count: 0 };
+  }
+
+  // Only remove fields. Every remaining unquoted number is a slot we supplied.
+  const values: string[] = [];
+  const shallow = mapLegacyValues(raw, (value) => String(values.push(value) - 1));
+  const summary: unknown = JSON.parse(shallow);
+  invariant(summary && typeof summary === 'object', 'Invalid legacy summary');
+  const count = unlinkLegacyTraces(summary);
+  const results = mapLegacyValues(JSON.stringify(summary), (slot) => {
+    const value = values[Number(slot)];
+    invariant(value !== undefined, 'Unknown legacy value');
+    return value;
+  });
+  return { results, count };
+}
+
+/** Remove source trace references from a detached legacy payload and count its flat rows. */
+function unlinkLegacyTraces(summary: object): number {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  const unlinkTrace = (result: unknown) => {
+    if (!isRecord(result)) {
+      return;
+    }
+    delete result.traceId;
+    delete result.evaluationId;
+    if (isRecord(result.metadata)) {
+      result.metadata = stripTraceLinkageFromMetadata(result.metadata);
+    }
+  };
+
+  if (!isRecord(summary)) {
+    return 0;
+  }
+  if (isRecord(summary.table) && Array.isArray(summary.table.body)) {
+    for (const row of summary.table.body) {
+      if (isRecord(row) && Array.isArray(row.outputs)) {
+        row.outputs.forEach(unlinkTrace);
+      }
+    }
+  }
+  if (!Array.isArray(summary.results)) {
+    return 0;
+  }
+  summary.results.forEach(unlinkTrace);
+  return summary.results.length;
+}
+
 export function createEvalId(createdAt: Date = new Date()) {
   return `eval-${randomSequence(6)}-${createdAt.toISOString().slice(0, 19)}`;
 }
@@ -1653,6 +1752,30 @@ export default class Eval {
     }
   }
 
+  /** Count the tests exposed by the copied eval's table and export. */
+  async getCopyTestCount(): Promise<number> {
+    if (!this.oldResults) {
+      return this.getResultsCount();
+    }
+
+    // When both formats are present, the table and export use the legacy payload.
+    const { table, results } = this.oldResults;
+    if (Array.isArray(table?.body) && table.body.every((row) => Array.isArray(row?.outputs))) {
+      return this.getResultsCount();
+    }
+
+    // Older flat rows can omit testIdx. Prompt outputs and equal vars cannot identify tests.
+    const indices = new Set<number>();
+    if (Array.isArray(results)) {
+      for (const row of results) {
+        if (Number.isSafeInteger(row?.testIdx) && row.testIdx >= 0) {
+          indices.add(row.testIdx);
+        }
+      }
+    }
+    return indices.size;
+  }
+
   /**
    * Creates a deep copy of this eval including all results.
    * Uses batching to avoid memory exhaustion on large evals.
@@ -1663,7 +1786,7 @@ export default class Eval {
     const copyDescription = description || `${this.description || 'Evaluation'} (Copy)`;
 
     // Get distinct test count for logging and progress tracking
-    const testCount = distinctTestCount ?? (await this.getResultsCount());
+    const testCount = distinctTestCount ?? (await this.getCopyTestCount());
 
     // Deep clone to prevent mutation issues
     const newConfig = structuredClone(sanitizeTracingConfigForPersistence(this.config));
@@ -1678,6 +1801,24 @@ export default class Eval {
     // Copy eval, results, and relationships within transaction for atomicity
     let copiedCount = 0;
     const newEvalId = await db.transaction(async (tx) => {
+      // List queries omit embedded results and a saved table can change after load.
+      // Use the same snapshot as the result rows. Keep normalized metadata verbatim.
+      let results: object;
+      if (this.persisted) {
+        const row = await tx
+          .select({ raw: sql<string>`${evalsTable.results}` })
+          .from(evalsTable)
+          .where(eq(evalsTable.id, this.id))
+          .get();
+        invariant(row, 'Source evaluation no longer exists');
+        const saved = copySavedResults(row.raw);
+        results = sql`${saved.results}`;
+        copiedCount = saved.count;
+      } else {
+        results = structuredClone(this.oldResults ?? {});
+        copiedCount = unlinkLegacyTraces(results);
+      }
+
       // Create the new eval record first
       const id = await insertEval(tx, {
         createdAt: Date.now(),
@@ -1685,9 +1826,7 @@ export default class Eval {
         description: copyDescription,
         config: sanitizeTracingConfigForPersistence(newConfig),
         // The parent row stores the entire legacy summary, or duration metadata for newer runs.
-        results: this.persisted
-          ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
-          : (this.oldResults ?? {}),
+        results,
         prompts: newPrompts,
         vars: newVars,
         runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),
