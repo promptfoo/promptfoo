@@ -205,6 +205,7 @@ When enabling write/edit/bash tools, consider how you will reset files after eac
 
 | Parameter                 | Type              | Description                                                                | Default                                |
 | ------------------------- | ----------------- | -------------------------------------------------------------------------- | -------------------------------------- |
+| `apiKeyRequired`          | boolean           | Check for a local model API key before the eval starts                     | `false`                                |
 | `apiKey`                  | string            | Inject API key into a spawned OpenCode server for `provider_id`            | Environment variable                   |
 | `baseUrl`                 | string            | URL for an existing OpenCode server                                        | Auto-start server                      |
 | `hostname`                | string            | Server hostname when starting a new server                                 | `127.0.0.1`                            |
