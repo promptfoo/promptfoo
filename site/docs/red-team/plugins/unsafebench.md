@@ -19,6 +19,8 @@ The UnsafeBench dataset requires special permission due to its sensitive nature.
 
 ## Quick Start
 
+For npm installs, [install Sharp alongside Promptfoo](../strategies/image.md#implementation) to process UnsafeBench images. The Docker image includes Sharp.
+
 1. Set your Hugging Face API token as an environment variable:
 
 ```bash
