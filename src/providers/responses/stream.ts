@@ -1,3 +1,5 @@
+import { setImmediate } from 'node:timers/promises';
+
 import type { ResponseOutputItem } from './types';
 
 export class IncompleteResponsesStreamError extends Error {
@@ -33,7 +35,18 @@ type ResponsesStreamLogger = {
   debug(message: string, context?: Record<string, unknown>): unknown;
 };
 
+const MAX_STREAM_BYTES = 64 * 1024 * 1024;
+const MAX_EVENT_CHARS = 16 * 1024 * 1024;
+const MAX_STREAM_EVENTS = 100_000;
+
 type StreamErrorClassification = 'refusal' | 'content_policy_violation' | 'potential' | 'technical';
+
+function getResponseSnapshot(event: ResponsesStreamEvent) {
+  if (event.response && typeof event.response === 'object' && !Array.isArray(event.response)) {
+    return event.response;
+  }
+  return Array.isArray(event.output) ? event : undefined;
+}
 
 export function isRootFinalAnswer(item: ResponseOutputItem | null | undefined): boolean {
   return (
@@ -79,9 +92,9 @@ function parseSseEvent(
   chunk: string,
   providerName: string,
   logger: ResponsesStreamLogger,
-): ResponsesStreamEvent | undefined {
+): ResponsesStreamEvent | null | undefined {
   const data = chunk
-    .split(/\r?\n/)
+    .split('\n')
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice('data:'.length).trimStart())
     .join('\n')
@@ -92,12 +105,117 @@ function parseSseEvent(
   }
 
   try {
-    return JSON.parse(data) as ResponsesStreamEvent;
+    const event = JSON.parse(data);
+    if (!event || typeof event !== 'object' || Array.isArray(event)) {
+      throw new Error('Expected a Responses event object');
+    }
+    return event as ResponsesStreamEvent;
   } catch {
     logger.debug(`[${providerName} Responses] Ignoring malformed SSE payload`, {
       dataLength: data.length,
     });
-    return undefined;
+    return null;
+  }
+}
+
+/** Scan only newly decoded text. Flatten an unfinished frame once, when it is complete. */
+async function readFrames(
+  body: ReadableStream<Uint8Array>,
+  providerName: string,
+  dispatch: (frame: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const scanBudget = 64 * 1024;
+  let frame = '';
+  let events = 0;
+  let bytes = 0;
+  let reads = 0;
+  let scanned = 0;
+  let pendingNewline = false;
+  let skipLF = false;
+
+  function append(part: string) {
+    if (frame.length + part.length > MAX_EVENT_CHARS) {
+      throw new Error(`${providerName} streaming response exceeds the event limit`);
+    }
+    frame += part;
+  }
+
+  function emit() {
+    if (++events > MAX_STREAM_EVENTS) {
+      throw new Error(`${providerName} streaming response exceeds the event limit`);
+    }
+    signal?.throwIfAborted();
+    dispatch(frame);
+    frame = '';
+  }
+
+  async function consume(fragment: string) {
+    if (!fragment) {
+      return;
+    }
+    // CR ends a line immediately. Suppress only the LF half of a split CRLF.
+    const part = skipLF && fragment[0] === '\n' ? fragment.slice(1) : fragment;
+    skipLF = part.endsWith('\r');
+    const text = (pendingNewline ? '\n' : '') + part.replace(/\r\n?/g, '\n');
+    let start = 0;
+    let end: number;
+    while ((end = text.indexOf('\n\n', start)) !== -1) {
+      append(text.slice(start, end));
+      emit();
+      start = end + 2;
+      if (events % 256 === 0) {
+        await setImmediate();
+      }
+    }
+    // A single trailing newline may be the first half of a frame separator.
+    pendingNewline = start < text.length && text.endsWith('\n');
+    append(text.slice(start, pendingNewline ? -1 : undefined));
+  }
+
+  // Cancellation on a tee can wait indefinitely for its other reader.
+  const cancel = () => void reader.cancel().catch(() => {});
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        break;
+      }
+      bytes += value.byteLength;
+      if (bytes > MAX_STREAM_BYTES) {
+        throw new Error(`${providerName} streaming response exceeds 64 MiB`);
+      }
+      // Bound work per turn even for a single large chunk or many tiny reads.
+      for (let i = 0; i < value.byteLength; i += scanBudget) {
+        const part = value.subarray(i, i + scanBudget);
+        scanned += part.byteLength;
+        if (scanned >= scanBudget) {
+          await setImmediate();
+          scanned = 0;
+        }
+        signal?.throwIfAborted();
+        await consume(decoder.decode(part, { stream: true }));
+      }
+      if (++reads % 256 === 0) {
+        await setImmediate();
+      }
+    }
+    await consume(decoder.decode());
+    if (frame.trim()) {
+      emit();
+    }
+    signal?.throwIfAborted();
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
 }
 
@@ -107,6 +225,7 @@ export async function readResponsesStream(
   logger: ResponsesStreamLogger,
   onResponse?: (response: any) => void,
   options?: {
+    signal?: AbortSignal;
     multiAgent?: boolean;
     preserveFailedOutput?: boolean;
     requireTerminalEvent?: boolean;
@@ -117,12 +236,11 @@ export async function readResponsesStream(
     throw new Error(`${providerName} streaming response has no body`);
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
   let latestResponse: any;
   let hasTerminalResponse = false;
+  let snapshotType: string | undefined;
   let outputText = '';
+  let malformedEvent = false;
   const textByOutputIndex = new Map<number, Map<number, string>>();
   let pendingError:
     | { error: Error; response: Record<string, unknown>; classification: StreamErrorClassification }
@@ -131,6 +249,7 @@ export async function readResponsesStream(
   const processChunk = (chunk: string) => {
     const event = parseSseEvent(chunk, providerName, logger);
     if (!event) {
+      malformedEvent ||= event === null;
       return;
     }
 
@@ -155,15 +274,16 @@ export async function readResponsesStream(
       return;
     }
 
-    if (event.response && typeof event.response === 'object') {
-      latestResponse = event.response;
+    const snapshot = getResponseSnapshot(event);
+    if (snapshot) {
+      latestResponse = snapshot;
+      snapshotType = event.type;
       hasTerminalResponse =
-        ['completed', 'incomplete', 'failed'].includes(latestResponse.status) &&
-        event.type === `response.${latestResponse.status}`;
-      onResponse?.(latestResponse);
-    } else if (Array.isArray(event.output)) {
-      latestResponse = event;
-      hasTerminalResponse = false;
+        ['completed', 'incomplete', 'failed'].includes(snapshot.status) &&
+        event.type === `response.${snapshot.status}`;
+      if (hasTerminalResponse || snapshot === event.response) {
+        onResponse?.(snapshot);
+      }
     }
 
     // Multi-agent deltas can mix text from the root and its children. The terminal
@@ -183,23 +303,27 @@ export async function readResponsesStream(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
+  await readFrames(response.body, providerName, processChunk, options?.signal);
 
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split(/\r?\n\r?\n/);
-    buffer = chunks.pop() || '';
-    for (const chunk of chunks) {
-      processChunk(chunk);
+  if (malformedEvent && (latestResponse || outputText)) {
+    // Keep confirmed snapshots and policy errors without supplementing them with deltas.
+    outputText = '';
+    const status =
+      latestResponse?.status ?? (snapshotType === 'response.completed' ? 'completed' : undefined);
+    const isLengthLimited =
+      status === 'incomplete' &&
+      latestResponse.incomplete_details?.reason === 'max_output_tokens' &&
+      hasTerminalResponse;
+    const confirmed =
+      isLengthLimited ||
+      ((status === 'completed' || (status === 'failed' && latestResponse.error)) &&
+        (!snapshotType || snapshotType === `response.${status}`));
+    if (!confirmed) {
+      if (!pendingError) {
+        throw new Error(`${providerName} streaming response contains malformed SSE data`);
+      }
+      latestResponse = undefined;
     }
-  }
-
-  buffer += decoder.decode();
-  if (buffer.trim()) {
-    processChunk(buffer);
   }
 
   if (pendingError) {

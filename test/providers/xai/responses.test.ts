@@ -510,6 +510,49 @@ describe('streamed xAI Responses', () => {
     return provider('grok-4.3', { ...config, stream: true }).callApi('hello');
   }
 
+  it.each([200, 400])('stops reading the %s stream on caller cancellation', async (status) => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const response = new Response(
+      new ReadableStream(
+        {
+          pull() {
+            controller.abort();
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      ),
+      { status },
+    );
+    post.mockResolvedValueOnce(response);
+    const client = provider('grok-4.3', { stream: true });
+    await expect(
+      client.callApi('hello', undefined, { abortSignal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+  });
+
+  it('aborts the owned transport after a parser error without changing that error', async () => {
+    let signal: AbortSignal | undefined;
+    const response = new Response('data: {"type":"error","message":"fixture failure"}\n\n');
+    const loggingRead = response.clone().text();
+    post.mockImplementationOnce(async (request) => {
+      signal = request.signal;
+      return response;
+    });
+
+    try {
+      const result = await provider('grok-4.3', { stream: true }).callApi('hello');
+      expect(result.error).toContain('fixture failure');
+      expect(result.error).not.toContain('timed out');
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      await loggingRead;
+    }
+  });
+
   it('recovers the authenticated stream after malformed data without logging it in silent mode', async () => {
     const secret = 'not-json-secret-sentinel';
     using debug = vi.spyOn(logger, 'debug');
