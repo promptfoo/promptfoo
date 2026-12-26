@@ -15,6 +15,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
+import { restoreTestPattern } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetrics } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
@@ -70,10 +71,12 @@ async function resolveRetryConfigs(
     );
   }
 
-  const filterFirstN = originalEval.runtimeOptions?.filterFirstN;
+  const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
+  const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
   const configs = cmdObj.config
-    ? await resolveConfigs({ config: [cmdObj.config], ...providerFilterOptions, filterFirstN }, {})
+    ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
+  await restoreTestPattern(configs.testSuite, filterPattern);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider
@@ -276,28 +279,21 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
   });
 }
 
-/**
- * Main retry function
- */
 export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) {
-  logger.info(`🔄 Retrying failed tests for evaluation: ${chalk.cyan(evalId)}`);
-
-  // Load the original evaluation
   const originalEval = await Eval.findById(evalId);
   if (!originalEval) {
     throw new Error(`Evaluation with ID ${evalId} not found`);
   }
 
-  // Get all ERROR result IDs - capture these BEFORE retry so we know what to delete on success
+  // Only delete these rows once their replacements have been saved.
   const errorResultIds = await getErrorResultIds(evalId);
   if (errorResultIds.length === 0) {
-    logger.info('✅ No ERROR results found in this evaluation');
     return originalEval;
   }
 
-  logger.info(`Found ${errorResultIds.length} ERROR results to retry`);
-
-  // Load configuration - from provided config file or from original evaluation
+  logger.info(
+    `Retrying ${errorResultIds.length} error${errorResultIds.length === 1 ? '' : 's'} in evaluation ${chalk.cyan(evalId)}`,
+  );
   const resolvedConfig = await resolveRetryConfigs(originalEval, cmdObj);
   return cliState.withConfig(
     resolvedConfig.config,
@@ -316,17 +312,6 @@ async function retryWithConfig(
   { testSuite, commandLineOptions, config }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
 ) {
   const evalId = originalEval.id;
-
-  // CRITICAL: We do NOT delete ERROR results here anymore!
-  // Previously (before this fix), deletion happened before evaluate(), which caused data loss:
-  // - If retry failed (network error, API timeout, etc.), the ERROR results were already gone
-  // - User could not re-retry because the original ERROR results were permanently deleted
-  // Now we delete AFTER successful retry, so if retry fails, ERROR results are preserved
-  // and the user can simply run the retry command again.
-
-  logger.info(
-    `🔄 Running evaluation with resume mode to retry ${errorResultIds.length} test cases...`,
-  );
 
   // Retry only recorded errors that have no committed replacement.
   cliState.resume = true;
@@ -391,23 +376,16 @@ async function retryWithConfig(
       });
     }
 
-    if (errorRowsDeleted) {
-      if (jsonlOutputPaths.length > 0) {
-        try {
-          await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
-        } catch (outputError) {
-          logger.warn(
-            'Retry succeeded and the database is up to date, but rewriting JSONL output failed.',
-            {
-              error: outputError,
-              outputPaths: jsonlOutputPaths,
-            },
-          );
-        }
+    if (errorRowsDeleted && jsonlOutputPaths.length > 0) {
+      try {
+        await writeMultipleOutputs(jsonlOutputPaths, retriedEval, null);
+      } catch (outputError) {
+        logger.warn('Retry results were saved, but rewriting JSONL output failed.', {
+          error: outputError,
+          outputPaths: jsonlOutputPaths,
+        });
       }
     }
-
-    logger.info(`✅ Retry completed for evaluation: ${chalk.cyan(evalId)}`);
 
     // Cloud sync: Determine if we should share results (same precedence as eval command)
     const wantsToShare = shouldShareResults({

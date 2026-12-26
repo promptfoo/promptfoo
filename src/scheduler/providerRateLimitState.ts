@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 import { isAbortError } from '../util/fetch/requestSignal';
 import {
   createResponseHeadersObserver,
+  headerReceiptTimes,
   isResponseHeadersObserverError,
   isResponseHeadersObserverErrorResponse,
   type ResponseHeadersObserver,
@@ -25,17 +26,6 @@ export class RateLimitExhaustedError extends Error {
   ) {
     super(message);
     this.name = 'RateLimitExhaustedError';
-  }
-}
-
-/**
- * Wraps a finalizeResult throw so the retry classifier below skips it: a
- * finalizer failure is not provider work and must never trigger another call.
- */
-class ResultFinalizationError extends Error {
-  constructor(readonly original: unknown) {
-    super('finalizeResult failed');
-    this.name = 'ResultFinalizationError';
   }
 }
 
@@ -200,14 +190,12 @@ export class ProviderRateLimitState extends EventEmitter {
             result.isRefusal === true;
           const headers = options.getHeaders?.(result);
           const isObserverError = isResponseHeadersObserverErrorResponse(result);
-          isRateLimited =
-            options.canRetry?.() !== false &&
-            !isObserverError &&
-            (options.isRateLimited?.(result, undefined) ?? false);
+          // Nested work forbids replay and ambiguous parent quota attribution,
+          // but a terminal 429 still needs to surface as an error.
+          const ownsRetry = options.canRetry?.() !== false;
+          isRateLimited = !isObserverError && (options.isRateLimited?.(result, undefined) ?? false);
           isRetryableResult =
-            options.canRetry?.() !== false &&
-            !isObserverError &&
-            (options.isRetryableResult?.(result) ?? false);
+            ownsRetry && !isObserverError && (options.isRetryableResult?.(result) ?? false);
           retryAfterMs = options.getRetryAfter?.(result, undefined);
 
           // Observer diagnostics may carry another service's headers. Keep the
@@ -215,7 +203,7 @@ export class ProviderRateLimitState extends EventEmitter {
           if (!isObserverError && headers && (headers !== observedHeaders || isRateLimited)) {
             this.updateFromHeaders(headers, isRateLimited);
           }
-          if (isRateLimited) {
+          if (isRateLimited && ownsRetry) {
             this.handleRateLimit(retryAfterMs);
           }
           // Completed calls retain their result and quota even if cancellation arrived
@@ -236,29 +224,22 @@ export class ProviderRateLimitState extends EventEmitter {
             (!isRateLimited && !isRetryableResult) ||
             (options.abortSignal?.aborted && hasRefusalResponse)
           ) {
-            let finalizedResult: T;
-            try {
-              finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
-            } catch (finalizerError) {
-              throw new ResultFinalizationError(finalizerError);
-            }
+            const finalizedResult = options.finalizeResult?.(result, retryResults) ?? result;
             this.applyConcurrencyChange(this.adaptiveConcurrency.recordSuccess());
             this.completedRequests++;
             return finalizedResult;
           }
         } catch (error) {
-          if (ownsSlot) {
-            if (this.latencies.push(Date.now() - startTime) > 100) {
-              this.latencies.shift();
-            }
-          }
-
-          if (isResponseHeadersObserverError(onResponseHeaders, error)) {
+          // After release the provider is done. Retrying a listener or finalizer
+          // failure here would repeat the provider call.
+          if (!ownsSlot) {
             throw error;
           }
-
-          if (error instanceof ResultFinalizationError) {
-            throw error.original;
+          if (this.latencies.push(Date.now() - startTime) > 100) {
+            this.latencies.shift();
+          }
+          if (isResponseHeadersObserverError(onResponseHeaders, error)) {
+            throw error;
           }
 
           // Cancellation is final, even for a custom reason or a message that
@@ -366,7 +347,16 @@ export class ProviderRateLimitState extends EventEmitter {
     isRateLimited: boolean,
     selectedResetAt?: number,
   ): void {
-    const parsed = parseRateLimitHeaders(headers);
+    const parsed = parseRateLimitHeaders(headers, headerReceiptTimes.get(headers));
+    if (
+      !isRateLimited &&
+      selectedResetAt === undefined &&
+      parsed.resetAt !== undefined &&
+      parsed.resetAt <= Date.now()
+    ) {
+      // A slow body or coalesced subscriber can outlive the quota window.
+      return;
+    }
     if (selectedResetAt !== undefined) {
       const existingResetAt = this.slotQueue.getResetAt();
       // A selected backoff must not shorten quota learned by a concurrent call.
