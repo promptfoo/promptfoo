@@ -1,3 +1,20 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
+function validJobId(value) {
+  return (
+    Number.isSafeInteger(value) ||
+    (typeof value === 'string' && value.trim() !== '' && value !== '.' && value !== '..')
+  );
+}
+
+// Keep decimal text as returned. Arrays and objects must not become durations by interpolation.
+function measurement(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) {
+    return value;
+  }
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /**
  * Generic Custom Promptfoo Provider for Asynchronous Image to Video AI workflows.
  *
@@ -16,6 +33,9 @@
  */
 
 class ImageToVideoAiProvider {
+  // Retrying a failed status check must not submit another generation job.
+  handlesOwnRetries = true;
+
   constructor(options = {}) {
     this.providerId = options.id || 'provider-image-to-video-ai';
     this.config = options.config || {};
@@ -34,22 +54,8 @@ class ImageToVideoAiProvider {
     return this.providerId;
   }
 
-  async sleep(ms, signal) {
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(signal.reason || new Error('Request aborted'));
-        return;
-      }
-      const timer = setTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(signal.reason || new Error('Request aborted'));
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
+  sleep(ms, signal) {
+    return sleep(ms, undefined, { signal });
   }
 
   hasValidApiKey() {
@@ -76,8 +82,8 @@ class ImageToVideoAiProvider {
       return { error: `Image to Video API submission failed (HTTP ${res.status}).` };
     }
     const data = await res.json();
-    const jobId = data.task_id || data.id || data.job_id;
-    if (!jobId) {
+    const jobId = data?.task_id || data?.id || data?.job_id;
+    if (!jobId || !validJobId(jobId)) {
       return { error: 'Image to Video API did not return a valid task identifier.' };
     }
     return { jobId, status: data.status || 'queued' };
@@ -103,23 +109,33 @@ class ImageToVideoAiProvider {
       }
 
       const data = await res.json();
-      const status = (data.status || '').toLowerCase();
+      const returnedId = data?.task_id ?? data?.job_id;
+      if (returnedId != null && (!validJobId(returnedId) || String(returnedId) !== String(jobId))) {
+        return { error: 'Task status response does not match the submitted job.' };
+      }
+      const rawStatus = data?.status || '';
+      if (typeof rawStatus !== 'string') {
+        return { error: 'Task status response has an invalid status.' };
+      }
+      const status = rawStatus.toLowerCase();
 
       if (status === 'completed' || status === 'succeeded') {
-        const videoUrl = URL.parse(data.video_url || data.result_url || data.url);
+        const link = data.video_url || data.result_url || data.url;
+        const videoUrl = typeof link === 'string' && URL.parse(link);
         if (!videoUrl || !['http:', 'https:'].includes(videoUrl.protocol)) {
           return { error: 'Video generation completed without a valid video URL.' };
         }
 
-        // shortcut: parses media fields from response payload without probing remote file; upgrade if provider omits metadata
-        const media = data.metadata || data.output || data.media || {};
+        // A response may have tracing metadata and separate media properties.
+        const observed = (key) =>
+          data[key] ?? data.metadata?.[key] ?? data.output?.[key] ?? data.media?.[key] ?? null;
         return {
           status,
           videoUrl: videoUrl.href,
-          observedDuration: data.duration ?? media.duration ?? null,
-          observedFps: data.fps ?? media.fps ?? null,
-          observedResolution: data.resolution ?? media.resolution ?? null,
-          observedMotion: data.motion_type ?? data.motion ?? media.motion ?? null,
+          observedDuration: measurement(observed('duration')),
+          observedFps: measurement(observed('fps')),
+          observedResolution: observed('resolution'),
+          observedMotion: data.motion_type ?? observed('motion'),
           attempts,
         };
       }
@@ -237,11 +253,11 @@ class ImageToVideoAiProvider {
         },
       };
     } catch (err) {
-      if (options?.abortSignal?.aborted || err?.name === 'AbortError') {
-        return { error: 'Request aborted' };
-      }
       if (timeoutController.signal.aborted) {
         return { error: `Video generation timed out after ${timeoutMs}ms.` };
+      }
+      if (options?.abortSignal?.aborted || err?.name === 'AbortError') {
+        return { error: 'Request aborted' };
       }
       return { error: 'Unexpected error during image-to-video generation.' };
     } finally {

@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-// @ts-expect-error - provider.js is a plain JavaScript example module without type definitions
-import ImageToVideoAiProvider from '../../examples/provider-image-to-video-ai/provider.js';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+
+import type { ApiProvider, ProviderOptions } from '../../src/types/providers';
+
+const example = new URL('../../examples/provider-image-to-video-ai/provider.js', import.meta.url);
+const {
+  default: ImageToVideoAiProvider,
+}: {
+  default: new (options?: ProviderOptions<Record<string, unknown>>) => ApiProvider;
+} = await import(example.href);
 
 describe('ImageToVideoAiProvider', () => {
   beforeEach(() => {
@@ -19,13 +28,15 @@ describe('ImageToVideoAiProvider', () => {
   it('initializes with default values', () => {
     const provider = new ImageToVideoAiProvider();
     expect(provider.id()).toBe('provider-image-to-video-ai');
-    expect(provider.baseUrl).toBeUndefined();
-    expect(provider.pollIntervalMs).toBe(500);
-    expect(provider.maxPollAttempts).toBe(30);
-    expect(provider.timeoutMs).toBe(60000);
-    expect(provider.defaultDuration).toBe(5);
-    expect(provider.defaultFps).toBe(24);
-    expect(provider.defaultResolution).toBe('1280x720');
+    expect(provider).toMatchObject({
+      baseUrl: undefined,
+      pollIntervalMs: 500,
+      maxPollAttempts: 30,
+      timeoutMs: 60000,
+      defaultDuration: 5,
+      defaultFps: 24,
+      defaultResolution: '1280x720',
+    });
   });
 
   it('initializes with custom config options', () => {
@@ -44,20 +55,23 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     expect(provider.id()).toBe('custom-video-id');
-    expect(provider.apiKey).toBe('test-api-key');
-    expect(provider.baseUrl).toBe('https://custom.api.test/v1');
-    expect(provider.pollIntervalMs).toBe(100);
-    expect(provider.maxPollAttempts).toBe(10);
-    expect(provider.timeoutMs).toBe(15000);
-    expect(provider.defaultDuration).toBe(10);
-    expect(provider.defaultFps).toBe(30);
-    expect(provider.defaultResolution).toBe('1920x1080');
+    expect(provider).toMatchObject({
+      apiKey: 'test-api-key',
+      baseUrl: 'https://custom.api.test/v1',
+      pollIntervalMs: 100,
+      maxPollAttempts: 10,
+      timeoutMs: 15000,
+      defaultDuration: 10,
+      defaultFps: 30,
+      defaultResolution: '1920x1080',
+    });
   });
 
   describe('Simulated / Mock mode (no API key or mock flag)', () => {
     it('runs deterministic simulation when no API key is set', async () => {
       const provider = new ImageToVideoAiProvider();
       const result = await provider.callApi('Misty mountains at sunrise', {
+        prompt: { raw: 'Misty mountains at sunrise', label: 'example' },
         vars: {
           imageUrl: 'https://example.com/mountain.jpg',
           motion: 'pan-left',
@@ -86,8 +100,8 @@ describe('ImageToVideoAiProvider', () => {
         requestedResolution: '1920x1080',
         requestedMotion: 'pan-left',
       });
-      expect(result.metadata.jobId).toMatch(/^job-sim-/);
-      expect(result.metadata.videoUrl).toMatch(/\.mp4$/);
+      expect(result.metadata?.jobId).toMatch(/^job-sim-/);
+      expect(result.metadata?.videoUrl).toMatch(/\.mp4$/);
     });
 
     it('falls back to default duration, fps, resolution, and imageUrl if omitted in vars', async () => {
@@ -105,21 +119,36 @@ describe('ImageToVideoAiProvider', () => {
         requestedFps: 24,
         requestedResolution: '1280x720',
       });
-      expect(result.metadata.sourceImageUrl).toBeDefined();
+      expect(result.metadata?.sourceImageUrl).toBeDefined();
     });
 
     it('handles pre-aborted signal in simulated mode', async () => {
       const provider = new ImageToVideoAiProvider();
-      const result = await provider.callApi(
-        'Misty mountains',
-        {},
-        { abortSignal: AbortSignal.abort() },
-      );
+      const result = await provider.callApi('Misty mountains', undefined, {
+        abortSignal: AbortSignal.abort(),
+      });
       expect(result.error).toBe('Request aborted');
     });
   });
 
   describe('Live API mode (with mocked fetch)', () => {
+    const liveConfig = {
+      apiKey: 'test-key',
+      baseUrl: 'https://api.example.com/v1',
+      pollIntervalMs: 1,
+    };
+
+    function queue(...bodies: unknown[]) {
+      const fetchMock = vi.fn<typeof fetch>();
+      for (const body of bodies) {
+        fetchMock.mockResolvedValueOnce(body instanceof Response ? body : Response.json(body));
+      }
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    }
+
+    const complete = { status: 'succeeded', result_url: 'https://example.com/clip' };
+
     it('does not send a supplied key without a configured endpoint', async () => {
       const mockFetch = vi.fn();
       vi.stubGlobal('fetch', mockFetch);
@@ -132,34 +161,18 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('submits job and polls until completion', async () => {
-      const mockFetch = vi.fn();
-
-      // First call: submit job
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ task_id: 'task-12345', status: 'queued' }),
-      });
-
-      // Second call: poll 1 (processing)
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ task_id: 'task-12345', status: 'processing' }),
-      });
-
-      // Third call: poll 2 (completed)
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
+      const mockFetch = queue(
+        { task_id: 'task-12345', status: 'queued' },
+        { task_id: 'task-12345', status: 'processing' },
+        {
           task_id: 'task-12345',
           status: 'completed',
           video_url: 'https://storage.example.com/output.mp4',
           duration: 4,
           fps: 24,
           resolution: '1280x720',
-        }),
-      });
-
-      vi.stubGlobal('fetch', mockFetch);
+        },
+      );
 
       const provider = new ImageToVideoAiProvider({
         config: {
@@ -171,6 +184,7 @@ describe('ImageToVideoAiProvider', () => {
       });
 
       const result = await provider.callApi('Sunset timelapse', {
+        prompt: { raw: 'Sunset timelapse', label: 'example' },
         vars: {
           imageUrl: 'https://example.com/sunset.jpg',
           motion: 'timelapse',
@@ -200,6 +214,7 @@ describe('ImageToVideoAiProvider', () => {
         'https://api.example.com/v1/generate',
         expect.objectContaining({
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer test-secret-key',
@@ -213,6 +228,7 @@ describe('ImageToVideoAiProvider', () => {
         'https://api.example.com/v1/tasks/task-12345',
         expect.objectContaining({
           method: 'GET',
+          redirect: 'error',
           headers: {
             Authorization: 'Bearer test-secret-key',
           },
@@ -222,31 +238,20 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('reports observed media properties instead of echoing requested parameters', async () => {
-      const mockFetch = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ task_id: 'task-observed-test', status: 'queued' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            task_id: 'task-observed-test',
-            status: 'completed',
-            video_url: 'https://storage.example.com/mismatched.mp4',
-            duration: 1,
-            fps: 10,
-            resolution: '320x240',
-          }),
-        });
-
-      vi.stubGlobal('fetch', mockFetch);
-
-      const provider = new ImageToVideoAiProvider({
-        config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1', pollIntervalMs: 1 },
-      });
+      queue(
+        { task_id: 'task-observed-test' },
+        {
+          status: 'completed',
+          video_url: 'https://storage.example.com/mismatched.mp4',
+          duration: 1,
+          fps: 10,
+          resolution: '320x240',
+        },
+      );
+      const provider = new ImageToVideoAiProvider({ config: liveConfig });
 
       const result = await provider.callApi('High res video request', {
+        prompt: { raw: 'High res video request', label: 'example' },
         vars: {
           duration: 5,
           fps: 30,
@@ -257,12 +262,12 @@ describe('ImageToVideoAiProvider', () => {
       expect(result.error).toBeUndefined();
       expect(result.output).toContain('Duration: 1s');
       expect(result.output).not.toContain('Duration: 5s');
-      expect(result.metadata.duration).toBe(1);
-      expect(result.metadata.fps).toBe(10);
-      expect(result.metadata.resolution).toBe('320x240');
-      expect(result.metadata.requestedDuration).toBe(5);
-      expect(result.metadata.requestedFps).toBe(30);
-      expect(result.metadata.requestedResolution).toBe('1920x1080');
+      expect(result.metadata?.duration).toBe(1);
+      expect(result.metadata?.fps).toBe(10);
+      expect(result.metadata?.resolution).toBe('320x240');
+      expect(result.metadata?.requestedDuration).toBe(5);
+      expect(result.metadata?.requestedFps).toBe(30);
+      expect(result.metadata?.requestedResolution).toBe('1920x1080');
     });
 
     it('handles pre-aborted signal without starting requests', async () => {
@@ -273,32 +278,16 @@ describe('ImageToVideoAiProvider', () => {
         config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1' },
       });
 
-      const result = await provider.callApi(
-        'Pre-aborted test',
-        {},
-        { abortSignal: AbortSignal.abort() },
-      );
+      const result = await provider.callApi('Pre-aborted test', undefined, {
+        abortSignal: AbortSignal.abort(),
+      });
       expect(result.error).toBe('Request aborted');
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
     it('aborts polling wait when abortSignal is triggered', async () => {
       const controller = new AbortController();
-      const mockFetch = vi.fn().mockImplementation(async (url: string) => {
-        if (url.includes('/generate')) {
-          return {
-            ok: true,
-            json: async () => ({ task_id: 'task-cancel', status: 'queued' }),
-          };
-        }
-        return {
-          ok: true,
-          json: async () => ({ task_id: 'task-cancel', status: 'processing' }),
-        };
-      });
-
-      vi.stubGlobal('fetch', mockFetch);
-
+      const mockFetch = queue({ task_id: 'task-cancel', status: 'queued' });
       const provider = new ImageToVideoAiProvider({
         config: {
           apiKey: 'test-key',
@@ -308,11 +297,9 @@ describe('ImageToVideoAiProvider', () => {
         },
       });
 
-      const callPromise = provider.callApi(
-        'Cancel while polling',
-        {},
-        { abortSignal: controller.signal },
-      );
+      const callPromise = provider.callApi('Cancel while polling', undefined, {
+        abortSignal: controller.signal,
+      });
       setTimeout(() => controller.abort(), 10);
 
       const result = await callPromise;
@@ -321,21 +308,7 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('returns timeout error when overall deadline is exceeded', async () => {
-      const mockFetch = vi.fn().mockImplementation(async (url: string) => {
-        if (url.includes('/generate')) {
-          return {
-            ok: true,
-            json: async () => ({ task_id: 'task-deadline', status: 'queued' }),
-          };
-        }
-        return {
-          ok: true,
-          json: async () => ({ task_id: 'task-deadline', status: 'processing' }),
-        };
-      });
-
-      vi.stubGlobal('fetch', mockFetch);
-
+      queue({ task_id: 'task-deadline' }, { status: 'processing' });
       const provider = new ImageToVideoAiProvider({
         config: {
           apiKey: 'test-key',
@@ -350,14 +323,7 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('returns structured error when job submission fails', async () => {
-      const mockFetch = vi.fn().mockResolvedValueOnce({
-        ok: false,
-        status: 400,
-        text: async () => 'Invalid image format',
-      });
-
-      vi.stubGlobal('fetch', mockFetch);
-
+      queue(new Response('Invalid image format', { status: 400 }));
       const provider = new ImageToVideoAiProvider({
         config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1' },
       });
@@ -368,49 +334,19 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('returns structured error when task status polling fails', async () => {
-      const mockFetch = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ task_id: 'task-999', status: 'queued' }),
-        })
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 502,
-          text: async () => 'Bad Gateway',
-        });
-
-      vi.stubGlobal('fetch', mockFetch);
-
-      const provider = new ImageToVideoAiProvider({
-        config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1', pollIntervalMs: 1 },
-      });
+      queue({ task_id: 'task-999' }, new Response('Bad Gateway', { status: 502 }));
+      const provider = new ImageToVideoAiProvider({ config: liveConfig });
 
       const result = await provider.callApi('Some prompt');
       expect(result.error).toContain('Task status polling failed (HTTP 502).');
     });
 
     it('returns structured error when task status becomes failed', async () => {
-      const mockFetch = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ task_id: 'task-fail', status: 'queued' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            task_id: 'task-fail',
-            status: 'failed',
-            error: 'Content policy violation',
-          }),
-        });
-
-      vi.stubGlobal('fetch', mockFetch);
-
-      const provider = new ImageToVideoAiProvider({
-        config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1', pollIntervalMs: 1 },
-      });
+      queue(
+        { task_id: 'task-fail' },
+        { task_id: 'task-fail', status: 'failed', error: 'Content policy violation' },
+      );
+      const provider = new ImageToVideoAiProvider({ config: liveConfig });
 
       const result = await provider.callApi('Disallowed prompt');
       expect(result.error).toContain('Video generation task failed.');
@@ -421,13 +357,7 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('returns timeout error when polling exceeds maxPollAttempts', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ task_id: 'task-slow', status: 'processing' }),
-      });
-
-      vi.stubGlobal('fetch', mockFetch);
-
+      queue({ task_id: 'task-slow' }, { status: 'processing' }, { status: 'processing' });
       const provider = new ImageToVideoAiProvider({
         config: {
           apiKey: 'test-key',
@@ -446,23 +376,94 @@ describe('ImageToVideoAiProvider', () => {
       });
     });
 
-    it('requires a web URL when the job completes', async () => {
-      const mockFetch = vi
-        .fn()
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ task_id: 'test-job' }) })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ status: 'completed', video_url: 'file:///tmp/clip.mp4' }),
-        });
-      vi.stubGlobal('fetch', mockFetch);
-      const provider = new ImageToVideoAiProvider({
-        config: { apiKey: 'test-key', baseUrl: 'https://api.example.com/v1', pollIntervalMs: 1 },
+    it.each([{ link: 'file:///tmp/clip.mp4' }, { link: ['https://example.com/clip.mp4'] }])(
+      'requires a web URL when the job completes: %j',
+      async ({ link }) => {
+        queue({ task_id: 'test-job' }, { status: 'completed', video_url: link });
+        const provider = new ImageToVideoAiProvider({ config: liveConfig });
+
+        const result = await provider.callApi('Test invalid URL');
+
+        expect(result.error).toBe('Video generation completed without a valid video URL.');
+        expect(result.output).toBeUndefined();
+      },
+    );
+
+    it('reads each observed property independently of unrelated metadata', async () => {
+      queue(
+        { task_id: 42 },
+        {
+          ...complete,
+          task_id: '42',
+          metadata: { trace: 'example', fps: 30 },
+          output: { fps: 60, motion: 'pan' },
+          media: { duration: 2.5, resolution: '320x240' },
+        },
+      );
+      const provider = new ImageToVideoAiProvider({ config: liveConfig });
+      const result = await provider.callApi('Misty mountains');
+      expect(result.metadata).toMatchObject({
+        requestedDuration: 5,
+        duration: 2.5,
+        fps: 30,
+        motion: 'pan',
+        resolution: '320x240',
       });
+      expect(result.output).toContain('Duration: 2.5s');
+    });
 
-      const result = await provider.callApi('Test invalid URL');
+    it.each([{ duration: [5] }, { duration: '5s (requested)' }, { duration: null }])(
+      'does not report a malformed or missing duration as observed: %j',
+      async (fields) => {
+        queue({ id: 'job' }, { ...complete, ...fields });
+        const provider = new ImageToVideoAiProvider({ config: liveConfig });
+        const result = await provider.callApi('Misty mountains');
+        expect(result.metadata).toMatchObject({ duration: null, requestedDuration: 5 });
+        expect(result.output).not.toContain('Duration:');
+      },
+    );
 
-      expect(result.error).toBe('Video generation completed without a valid video URL.');
+    it.each([{ task_id: ['abc'] }, { id: '   ' }, { job_id: '..' }])(
+      'does not start polling an invalid job identifier: %j',
+      async (submission) => {
+        const requests = queue(submission, complete);
+        const provider = new ImageToVideoAiProvider({ config: liveConfig });
+        expect((await provider.callApi('Clip')).error).toContain('task identifier');
+        expect(requests).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('does not grade a different task’s completion', async () => {
+      queue({ task_id: 'one' }, { ...complete, task_id: 'two' });
+      const provider = new ImageToVideoAiProvider({ config: liveConfig });
+      const result = await provider.callApi('Clip');
+      expect(result.error).toBeDefined();
       expect(result.output).toBeUndefined();
+    });
+
+    it('does not submit another job when polling is rate limited', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+      const requests = queue(
+        { task_id: 'one' },
+        new Response(null, { status: 429 }),
+        { task_id: 'two' },
+        complete,
+      );
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      try {
+        const provider = new ImageToVideoAiProvider({ config: liveConfig });
+        const call = wrapProviderWithRateLimiting(provider, registry).callApi('Clip');
+        // Let the real fetch promises and abortable poll delay finish before advancing the retry clock.
+        await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(2));
+        await vi.runAllTimersAsync();
+        const result = await call;
+        expect(requests.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
+        expect(result.error).toContain('HTTP 429');
+      } finally {
+        registry.dispose();
+        vi.useRealTimers();
+      }
     });
 
     it('handles unexpected fetch exceptions gracefully', async () => {

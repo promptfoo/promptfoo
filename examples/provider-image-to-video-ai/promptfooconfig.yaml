@@ -2,7 +2,7 @@
 description: Evaluate image-to-video generation workflows with custom provider
 
 prompts:
-  - 'Transform this source image with motion prompt: {{prompt}}'
+  - '{{motion}} motion for this source image: {{prompt}}'
 
 providers:
   - id: file://provider.js
