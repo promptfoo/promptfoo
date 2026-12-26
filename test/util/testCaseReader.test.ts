@@ -204,6 +204,15 @@ describe('local tabular test files', () => {
     );
   });
 
+  it('reads ISO and serial times with the 1904 Excel date system', async () => {
+    // The variable is an ISO time-only cell. The expectation is a time-formatted serial 0.25.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-time-1904.xlsx'));
+    const time = String(new Date(Date.UTC(1904, 0, 1, 6)));
+    expect(rows).toMatchObject([
+      { vars: { time_only: time }, assert: [{ type: 'equals', value: time }] },
+    ]);
+  });
+
   it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
     const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-implicit-cells.xlsx'));
     expect(rows).toMatchObject([
