@@ -4,8 +4,7 @@ import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import { evaluate } from '../evaluator';
-import { compileDerivedMetricFormula } from '../evaluator/derivedMetricFormula';
-import { updateDerivedMetrics } from '../evaluator/engine';
+import { prepareDerivedMetrics, updateDerivedMetrics } from '../evaluator/engine';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
@@ -261,37 +260,11 @@ export async function recalculatePromptMetrics(
     throw error;
   }
 
-  const omitted = new Set<string>();
-  const formulas = (derivedMetrics ?? []).flatMap(({ name, value }) => {
-    if (typeof value !== 'string') {
-      omitted.add(name);
-      return [];
-    }
-    const inputs = new Set<string>();
-    return [{ name, value: compileDerivedMetricFormula(name, value, inputs), inputs }];
-  });
-  if (omitted.size) {
-    logger.debug('Skipping JavaScript derived metrics during retry', { metrics: [...omitted] });
-    // Follow dependencies regardless of declaration order.
-    let previousSize: number;
-    do {
-      previousSize = omitted.size;
-      for (const { name, inputs } of formulas) {
-        if ([...inputs].some((input) => input !== '__count' && omitted.has(input))) {
-          omitted.add(name);
-        }
-      }
-    } while (omitted.size !== previousSize);
-  }
-
-  const availableFormulas = formulas.filter(({ name }) => !omitted.has(name));
+  const prepared = prepareDerivedMetrics(derivedMetrics, 'recalculate');
   for (const [promptIdx, metrics] of promptMetricsMap) {
-    for (const name of omitted) {
-      delete metrics.namedScores[name];
-    }
-    if (availableFormulas.length) {
+    if (prepared) {
       const count = metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount;
-      updateDerivedMetrics(metrics, availableFormulas, count);
+      updateDerivedMetrics(metrics, prepared, count);
     }
     evalRecord.prompts[promptIdx].metrics = metrics;
   }

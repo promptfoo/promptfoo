@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
@@ -65,22 +65,48 @@ describe('retry CLI derived metrics', () => {
     { name: 'Recovers', value: '__count == 1 ? missing : Hits' },
   ];
 
-  function setup(derivedMetrics: string) {
-    const file = path.join(directory, 'config.mjs');
+  const fixtures = new URL('../fixtures/retry-derived-metrics/', import.meta.url);
+
+  function hook(name: 'beforeAll' | 'afterAll') {
+    return `file://${path.join(directory, 'hooks.mjs')}:${name}`;
+  }
+
+  function writeConfig(
+    name: string,
+    derivedMetrics?: { name: string; value?: string }[],
+    extensions?: string[],
+  ) {
+    const file = path.join(directory, `${name}.mjs`);
+    copyFileSync(new URL('config.mjs', fixtures), file);
     writeFileSync(
-      file,
-      `export default {
+      path.join(directory, `${name}.json`),
+      JSON.stringify({
         providers: ['echo'],
         prompts: ['{{name}}', 'Another {{name}}'],
         tests: [
-          { vars: { name: 'first' }, assert: [{ type: 'contains', value: 'first', metric: 'Hits' }] },
-          { vars: { name: 'second' }, assert: [{ type: 'contains', value: 'second', metric: 'Hits' }] },
+          {
+            vars: { name: 'first' },
+            assert: [{ type: 'contains', value: 'first', metric: 'Hits' }],
+          },
+          {
+            vars: { name: 'second' },
+            assert: [{ type: 'contains', value: 'second', metric: 'Hits' }],
+          },
         ],
         evaluateOptions: { maxConcurrency: 1 },
         sharing: false,
-        ${derivedMetrics}
-      };`,
+        derivedMetrics,
+        extensions,
+      }),
     );
+    return file;
+  }
+
+  function setup(derivedMetrics?: { name: string; value?: string }[], extensions?: string[]) {
+    copyFileSync(new URL('hooks.mjs', fixtures), path.join(directory, 'hooks.mjs'));
+    const file = writeConfig('config', derivedMetrics, extensions);
+    const afterAllScores = () =>
+      JSON.parse(readFileSync(path.join(directory, 'after-all.json'), 'utf8'));
     const exitCode = process.exitCode;
     onTestFinished(() => {
       process.exitCode = exitCode;
@@ -110,6 +136,7 @@ describe('retry CLI derived metrics', () => {
       run,
       file,
       call,
+      afterAllScores,
       failNext: () => {
         fail = true;
       },
@@ -119,12 +146,8 @@ describe('retry CLI derived metrics', () => {
   it.each(['eval --retry-errors', 'retry <evalId>'] as const)(
     'matches a clean evaluation through %s',
     async (entry) => {
-      const hook = path.join(directory, 'metrics.mjs');
-      writeFileSync(
-        hook,
-        `export default ({ suite }) => ({ suite: { ...suite, derivedMetrics: ${JSON.stringify(formulas)} } });`,
-      );
-      const { cli, run, call, failNext } = setup(`extensions: ['file://${hook}:beforeAll'],`);
+      writeFileSync(path.join(directory, 'formulas.json'), JSON.stringify(formulas));
+      const { cli, run, call, failNext } = setup(undefined, [hook('beforeAll')]);
       await run();
       const clean = (await Eval.latest())!;
       const cleanScores = clean.prompts.map((p) => p.metrics?.namedScores);
@@ -174,17 +197,49 @@ describe('retry CLI derived metrics', () => {
     },
   );
 
+  it.each(['eval --retry-errors', 'retry <evalId>', 'retry <evalId> -c'])(
+    'publishes updated metrics to afterAll through %s',
+    async (entry) => {
+      const explicitConfig = entry.endsWith(' -c');
+      const { cli, run, file, failNext, afterAllScores } = setup(
+        [
+          { name: 'Doubled', value: 'Hits * 2' },
+          ...(explicitConfig ? [{ name: 'FunctionScore' }] : []),
+        ],
+        [hook('afterAll')],
+      );
+      failNext();
+      await run();
+      const failed = (await Eval.latest())!;
+      expect(await getErrorResultIds(failed.id)).toHaveLength(1);
+      expect(afterAllScores()[0]).toEqual({
+        Hits: 1,
+        Doubled: 2,
+        ...(explicitConfig && { FunctionScore: 10 }),
+      });
+      await (entry === 'eval --retry-errors'
+        ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
+        : cli('retry', failed.id, '--no-share', ...(explicitConfig ? ['-c', file] : [])));
+      expect(afterAllScores()[0]).toEqual({
+        Hits: 2,
+        Doubled: 4,
+        ...(explicitConfig && { FunctionScore: 20 }),
+      });
+    },
+  );
+
   it.each(['eval', 'retry', 'retry -c'])(
     'keeps independent scores when %s skips a function metric',
     async (entry) => {
-      const { cli, run, failNext, file } = setup(`derivedMetrics: [
-      { name: 'Downstream', value: 'Dependent + 1' },
-      { name: 'FunctionScore', value: (scores) => scores.Hits * 10 },
-      { name: 'Dependent', value: 'FunctionScore + 1' },
-      { name: 'ForwardDependent', value: 'LaterFunction + 1' },
-      { name: 'LaterFunction', value: () => 7 },
-      ...${JSON.stringify(formulas)},
-    ],`);
+      const functionMetrics = [
+        { name: 'Downstream', value: 'Dependent + 1' },
+        { name: 'FunctionScore' },
+        { name: 'Dependent', value: 'FunctionScore + 1' },
+        { name: 'ForwardDependent', value: 'LaterFunction + 1' },
+        { name: 'LaterFunction' },
+      ];
+      const definitions = [...functionMetrics, ...formulas];
+      const { cli, run, failNext, afterAllScores } = setup(definitions, [hook('afterAll')]);
       failNext();
       await run();
       const failed = (await Eval.latest())!;
@@ -192,31 +247,37 @@ describe('retry CLI derived metrics', () => {
       expect(failed.prompts[0].metrics?.namedScores.FunctionScore).toBe(10);
       expect(await getErrorResultIds(failed.id)).toHaveLength(1);
       const debug = vi.spyOn(logger, 'debug');
-      const override = path.join(directory, 'override.mjs');
+      let overrideArgs: string[] = [];
       if (entry === 'retry -c') {
-        const hook = path.join(directory, 'hook.mjs');
         writeFileSync(
-          hook,
-          `export default ({ suite }) => ({ suite: {
-            ...suite,
-            derivedMetrics: [...suite.derivedMetrics, { name: 'Offset', value: 'Scaled + 1' }],
-          } });`,
+          path.join(directory, 'formulas.json'),
+          JSON.stringify([{ name: 'Offset', value: 'Scaled + 1' }]),
         );
-        writeFileSync(
-          override,
-          readFileSync(file, 'utf8')
-            .replace('Mean * 2', 'Mean * 3')
-            .replace(
-              'sharing: false,',
-              `sharing: false, extensions: ['file://${hook}:beforeAll'],`,
-            ),
+        const override = writeConfig(
+          'override',
+          definitions.map((metric) =>
+            metric.name === 'Scaled' ? { name: 'Scaled', value: 'Mean * 3' } : metric,
+          ),
+          [hook('beforeAll'), hook('afterAll')],
         );
+        overrideArgs = ['-c', override];
       }
       await (entry === 'eval'
         ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
-        : cli('retry', failed.id, '--no-share', ...(entry === 'retry -c' ? ['-c', override] : [])));
+        : cli('retry', failed.id, '--no-share', ...overrideArgs));
       expect(process.exitCode).toBeUndefined();
       expect(await getErrorResultIds(failed.id)).toEqual([]);
+      const hookScores = afterAllScores();
+      expect(hookScores[0]).toMatchObject({ Hits: 2, Recovers: 2 });
+      if (entry === 'retry -c') {
+        expect(hookScores[0]).toMatchObject({ FunctionScore: 20, Dependent: 21 });
+      } else {
+        for (const scores of hookScores) {
+          for (const { name } of functionMetrics) {
+            expect(scores).not.toHaveProperty(name);
+          }
+        }
+      }
       expect(debug).toHaveBeenCalledWith('Skipping JavaScript derived metrics during retry', {
         metrics: ['FunctionScore', 'LaterFunction'],
       });
@@ -234,7 +295,7 @@ describe('retry CLI derived metrics', () => {
   it.each(['eval', 'retry'])(
     'keeps serialized metrics byte-identical without formulas via %s',
     async (entry) => {
-      const { cli, run, failNext } = setup('');
+      const { cli, run, failNext } = setup();
       await run();
       const clean = (await Eval.latest())!;
       vi.setSystemTime(Date.now() + 1000);
@@ -254,19 +315,13 @@ describe('retry CLI derived metrics', () => {
   );
 
   it('rejects invalid formulas in a retry override before replacing any rows', async () => {
-    const { cli, run, file, call, failNext } = setup(
-      `derivedMetrics: [{ name: 'Mean', value: 'Hits / __count' }],`,
-    );
+    const { cli, run, call, failNext } = setup([{ name: 'Mean', value: 'Hits / __count' }]);
     failNext();
     await run();
     const failed = (await Eval.latest())!;
     const errors = await getErrorResultIds(failed.id);
     expect(errors).toHaveLength(1);
-    const override = path.join(directory, 'invalid.mjs');
-    writeFileSync(
-      override,
-      readFileSync(file, 'utf8').replace('Hits / __count', '1 ? Hits : sqrt(9)'),
-    );
+    const override = writeConfig('invalid', [{ name: 'Mean', value: '1 ? Hits : sqrt(9)' }]);
     const log = vi.spyOn(logger, 'error');
     await cli('retry', failed.id, '-c', override, '--no-share');
     expect(process.exitCode).toBe(1);
@@ -279,10 +334,10 @@ describe('retry CLI derived metrics', () => {
   });
 
   it('falls back to zero when a final formula cannot use earlier derived scores', async () => {
-    const { cli, run, failNext } = setup(`derivedMetrics: [
+    const { cli, run, failNext } = setup([
       { name: 'LastValid', value: '__count == 2 ? missing : Hits' },
       { name: 'Running', value: '__count == 1 ? Hits : Running + Hits' },
-    ],`);
+    ]);
     await run();
     const clean = (await Eval.latest())!;
     expect(clean.prompts[0].metrics?.namedScores).toEqual({ Hits: 2, LastValid: 1, Running: 3 });

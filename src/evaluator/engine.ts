@@ -366,21 +366,72 @@ export function generateVarCombinations(
   return combinations;
 }
 
-function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
-  return metrics?.map(({ name, value }) => ({
-    name,
-    value: typeof value === 'function' ? value : compileDerivedMetricFormula(name, value),
-  }));
+export function prepareDerivedMetrics(
+  metrics: TestSuite['derivedMetrics'],
+  mode?: 'retry' | 'recalculate',
+) {
+  if (!metrics?.length) {
+    return undefined;
+  }
+
+  const omitted = new Set<string>();
+  const formulas = metrics.flatMap(({ name, value }) => {
+    if (
+      mode &&
+      typeof value !== 'string' &&
+      (mode === 'recalculate' || typeof value !== 'function')
+    ) {
+      omitted.add(name);
+      return [];
+    }
+    const inputs = mode && typeof value === 'string' ? new Set<string>() : undefined;
+    return [
+      {
+        name,
+        value:
+          typeof value === 'function' ? value : compileDerivedMetricFormula(name, value, inputs),
+        inputs,
+      },
+    ];
+  });
+  if (omitted.size) {
+    if (mode === 'recalculate') {
+      logger.debug('Skipping JavaScript derived metrics during retry', { metrics: [...omitted] });
+    }
+    // Follow dependencies regardless of declaration order.
+    let previousSize: number;
+    do {
+      previousSize = omitted.size;
+      for (const { name, inputs } of formulas) {
+        if (inputs && [...inputs].some((input) => input !== '__count' && omitted.has(input))) {
+          omitted.add(name);
+        }
+      }
+    } while (omitted.size !== previousSize);
+  }
+
+  return { formulas: formulas.filter(({ name }) => !omitted.has(name)), omitted };
 }
 
 type PreparedDerivedMetrics = ReturnType<typeof prepareDerivedMetrics>;
 
+function omitDerivedScores(metrics: PromptMetrics, omitted: ReadonlySet<string>) {
+  for (const name of omitted) {
+    delete metrics.namedScores[name];
+  }
+}
+
 export function updateDerivedMetrics(
   metrics: PromptMetrics,
-  derivedMetrics: NonNullable<PreparedDerivedMetrics>,
+  { formulas, omitted }: NonNullable<PreparedDerivedMetrics>,
   promptEvalCount: number,
   evalStep?: RunEvalOptions,
 ) {
+  omitDerivedScores(metrics, omitted);
+  if (!formulas.length) {
+    return;
+  }
+
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
   }
@@ -389,7 +440,7 @@ export function updateDerivedMetrics(
     ...metrics.namedScores,
     __count: promptEvalCount,
   };
-  for (const metric of derivedMetrics) {
+  for (const metric of formulas) {
     metrics.namedScores[metric.name] ??= 0;
     try {
       metrics.namedScores[metric.name] = metric.value(evalContext, evalStep!);
@@ -3959,11 +4010,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       // Cleanup uses the effective formulas even when a hook returns a new suite.
       this.configuredSuite.derivedMetrics = testSuite.derivedMetrics;
     }
-    // Validate string formulas before retrying any rows. Cleanup scores them after rebuilding totals.
     const derivedMetrics = prepareDerivedMetrics(
-      cliState.retryMode
-        ? testSuite.derivedMetrics?.filter(({ value }) => typeof value === 'string')
-        : testSuite.derivedMetrics,
+      testSuite.derivedMetrics,
+      cliState.retryMode ? 'retry' : undefined,
     );
     if (
       !restorePromptColumns &&
@@ -3992,6 +4041,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       isProviderAllowed,
       recovery,
     );
+    if (derivedMetrics?.omitted.size) {
+      // Clear saved values even from columns with no rows to retry.
+      for (const { metrics } of prompts) {
+        if (metrics) {
+          omitDerivedScores(metrics, derivedMetrics.omitted);
+        }
+      }
+    }
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
@@ -4047,7 +4104,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       assertionTypes,
       concurrency,
       deferredGradingAbortSignal,
-      derivedMetrics: cliState.retryMode ? undefined : derivedMetrics,
+      derivedMetrics,
       numComplete: 0,
       options,
       promptEvalCounts: createPromptEvalCounts(prompts),
