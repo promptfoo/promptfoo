@@ -1,11 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import CheckIcon from '@mui/icons-material/Check';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
+import PageMetadata from '../components/PageMetadata';
 import styles from './pricing.module.css';
 
 function PricingHeader() {
@@ -118,148 +117,58 @@ function PricingTable() {
 }
 
 function FeatureComparisonTable() {
+  const allPlans = { community: true, enterprise: true, enterpriseOnPrem: true };
+  const bothEnterprisePlans = { community: false, enterprise: true, enterpriseOnPrem: true };
+  const cloudOnly = { community: false, enterprise: true, enterpriseOnPrem: false };
+  const onPremOnly = { community: false, enterprise: false, enterpriseOnPrem: true };
+
   const features = [
     {
       category: 'Security & Testing',
       items: [
-        {
-          name: 'LLM evaluation capabilities',
-          community: true,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Basic vulnerability scanning',
-          community: true,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Advanced vulnerability detection',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Remediation recommendations',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Centralized guardrail dashboard',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Customized red teaming plugins',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Organization-specific attack profiles',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Saved target configurations',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Searchable scan history',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
+        { name: 'LLM evaluation capabilities', ...allPlans },
+        { name: 'Basic vulnerability scanning', ...allPlans },
+        { name: 'Advanced vulnerability detection', ...bothEnterprisePlans },
+        { name: 'Remediation recommendations', ...bothEnterprisePlans },
+        { name: 'Centralized guardrail dashboard', ...bothEnterprisePlans },
+        { name: 'Customized red teaming plugins', ...bothEnterprisePlans },
+        { name: 'Organization-specific attack profiles', ...bothEnterprisePlans },
+        { name: 'Saved target configurations', ...bothEnterprisePlans },
+        { name: 'Searchable scan history', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Team & Collaboration',
       items: [
-        {
-          name: 'Teams-based access control and SSO',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Team sharing & collaboration',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Custom roles & permissions',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Centralized dashboard',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
+        { name: 'Teams-based access control and SSO', ...bothEnterprisePlans },
+        { name: 'Team sharing & collaboration', ...bothEnterprisePlans },
+        { name: 'Custom roles & permissions', ...bothEnterprisePlans },
+        { name: 'Centralized dashboard', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Integrations',
       items: [
-        { name: 'CI/CD integration', community: true, enterprise: true, enterpriseOnPrem: true },
-        {
-          name: 'Promptfoo API integration',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        { name: 'Webhooks', community: false, enterprise: true, enterpriseOnPrem: true },
+        { name: 'CI/CD integration', ...allPlans },
+        { name: 'Promptfoo API integration', ...bothEnterprisePlans },
+        { name: 'Webhooks', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Infrastructure',
       items: [
-        { name: 'Cloud deployment', community: false, enterprise: true, enterpriseOnPrem: false },
-        {
-          name: 'On-premise deployment',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Complete data isolation',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
-        },
+        { name: 'Cloud deployment', ...cloudOnly },
+        { name: 'On-premise deployment', ...onPremOnly },
+        { name: 'Complete data isolation', ...onPremOnly },
       ],
     },
     {
       category: 'Support & Services',
       items: [
-        { name: 'Community support', community: true, enterprise: true, enterpriseOnPrem: true },
-        {
-          name: 'Priority support & SLA guarantees',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Dedicated support team',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Dedicated deployment engineer',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
-        },
+        { name: 'Community support', ...allPlans },
+        { name: 'Priority support & SLA guarantees', ...bothEnterprisePlans },
+        { name: 'Dedicated support team', ...bothEnterprisePlans },
+        { name: 'Dedicated deployment engineer', ...onPremOnly },
       ],
     },
   ];
@@ -418,40 +327,16 @@ function DemoCTA() {
 }
 
 export default function Pricing(): React.ReactElement {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    'Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings.';
 
   return (
-    <Layout
-      title="Pricing"
-      description="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-    >
-      <Head>
-        <meta
-          property="og:title"
-          content="Pricing - LLM Security and Testing for Teams of All Sizes"
-        />
-        <meta
-          property="og:description"
-          content="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/pricing-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/pricing`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          name="twitter:title"
-          content="Pricing - LLM Security and Testing for Teams of All Sizes"
-        />
-        <meta
-          name="twitter:description"
-          content="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/pricing-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/pricing`} />
-      </Head>
+    <Layout title="Pricing" description={description}>
+      <PageMetadata
+        slug="pricing"
+        title="Pricing - LLM Security and Testing for Teams of All Sizes"
+        description={description}
+      />
       <main className={styles.pricingPage}>
         <PricingHeader />
         <PricingTable />

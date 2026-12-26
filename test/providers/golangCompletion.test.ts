@@ -8,9 +8,12 @@ import type { ExecFileOptions } from 'child_process';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCache, withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import * as files from '../../src/util/file';
 import { createTempDir, removeTempDir } from '../util/utils';
+
+import type { CallApiContextParams } from '../../src/types/providers';
 
 type Execute = (
   file: string,
@@ -54,6 +57,23 @@ describe('GolangProvider', () => {
     removeTempDir(root);
   });
 
+  it.each([
+    ['win32', 'golang_wrapper.exe'],
+    ['linux', 'golang_wrapper'],
+    ['darwin', 'golang_wrapper'],
+  ] as const)('executes the built binary for %s', async (platform, filename) => {
+    const spy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    try {
+      expect((await provider.callApi('hello')).output).toBe('answer');
+      const args = execute.mock.calls.find(([, args]) => args[0] === 'build')![1];
+      const binary = args[args.indexOf('-o') + 1];
+      expect(path.basename(binary)).toBe(filename);
+      expect(execute.mock.lastCall?.[0]).toBe(binary);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('identifies a script by its relative path and function unless given an id', () => {
     const plain = new GolangProvider('main.go');
     expect(plain.id()).toBe('golang:main.go:default');
@@ -93,6 +113,81 @@ describe('GolangProvider', () => {
       named.callApi(prompt, context),
     );
     expect(result).toEqual({ output: 'answer' });
+  });
+
+  it.each([false, true])('preserves reused caller context (frozen: %s)', async (frozen) => {
+    const originalProvider = { id: () => 'original', callApi: vi.fn() };
+    Object.assign(originalProvider, { self: originalProvider });
+    const context: CallApiContextParams = {
+      prompt: { raw: 'hello', label: 'greeting' },
+      vars: { name: 'Ada' },
+      evaluationId: 'context-eval',
+      getCache: vi.fn(),
+      logger: { debug: vi.fn() } as unknown as CallApiContextParams['logger'],
+      filters: { upper: (value: string) => value.toUpperCase() },
+      originalProvider,
+    };
+    context.test = { metadata: { context } };
+    const originalContext = { ...context };
+    if (frozen) {
+      Object.freeze(context);
+    }
+
+    for (const prompt of ['first turn', 'second turn']) {
+      await expect(provider.callApi(prompt, context)).resolves.toEqual({ output: 'answer' });
+      expect(Object.keys(context)).toEqual(Object.keys(originalContext));
+      for (const key of [
+        'prompt',
+        'vars',
+        'evaluationId',
+        'getCache',
+        'logger',
+        'filters',
+        'originalProvider',
+        'test',
+      ] as const) {
+        expect(context[key]).toBe(originalContext[key]);
+      }
+    }
+    const executions = execute.mock.calls.filter(([command]) =>
+      /golang_wrapper(?:\.exe)?$/.test(command),
+    );
+    expect(executions).toHaveLength(2);
+    for (const [, args] of executions) {
+      expect(JSON.parse(args[2])[2]).toEqual({
+        prompt: context.prompt,
+        vars: context.vars,
+        evaluationId: 'context-eval',
+        test: { metadata: {} },
+      });
+    }
+  });
+
+  it('keeps script arguments out of logs and execution errors', async () => {
+    const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
+      vi.spyOn(logger, level),
+    );
+    const secret = 'fake-config-marker';
+    const chat = new GolangProvider(path.join(directory, 'main.go'), {
+      config: { opaque: secret },
+    });
+    expect((await chat.callApi('hello')).output).toBe('answer');
+    execute.mockImplementation(async (file, args) => {
+      if (args[0] === 'list') {
+        return packageInfo;
+      }
+      if (args[0] === 'build') {
+        return { stdout: '' };
+      }
+      const cmd = [file, ...args].join(' ');
+      throw Object.assign(new Error(`Command failed: ${cmd}\nprovider panic`), { cmd });
+    });
+    const failed = chat.callApi('fail');
+    await expect(failed).rejects.toThrow('provider panic');
+    await expect(failed).rejects.not.toThrow(secret);
+    for (const log of logs) {
+      expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+    }
   });
 
   it('requires an enclosing go.mod', async () => {
