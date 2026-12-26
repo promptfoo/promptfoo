@@ -1,7 +1,9 @@
+import { vertexResponsesModelError } from '../../contracts/providerConfig/vertexResponsesModel';
 import { resolveProviderEnv } from '../env';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import { waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager } from './auth';
+import { getVertexGatewayUrl } from './shared';
 
 import type { OpenAiResponsesConfig } from '../openai/config';
 import type { GoogleAuthConfig } from './auth';
@@ -19,6 +21,10 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
   private readonly apiBaseUrl: string;
 
   constructor(modelName: string, options: VertexResponsesOptions = {}) {
+    const error = vertexResponsesModelError(modelName, options.config);
+    if (error) {
+      throw new Error(error);
+    }
     super(modelName, options);
     if (
       !this.config.apiBaseUrl &&
@@ -43,13 +49,32 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
           'Alternatively, set config.apiBaseUrl to your Google Cloud Responses base URL.',
       );
     }
-    this.apiBaseUrl =
-      this.config.apiBaseUrl ||
-      `https://aiplatform.googleapis.com/v1/projects/${encodeURIComponent(projectId!)}/locations/global/publishers/openai/v1`;
+    if (this.config.apiBaseUrl) {
+      this.apiBaseUrl = getVertexGatewayUrl(this.config.apiBaseUrl, 'baseUrl');
+    } else {
+      // Shorthand GPT IDs previously used Vertex Predict. Preserve their Vertex gateway
+      // rather than allowing the switch to Responses to route private headers elsewhere.
+      const host =
+        this.config.apiHost ||
+        resolveProviderEnv(this.env, ['VERTEX_API_HOST'])?.value ||
+        'aiplatform.googleapis.com';
+      const root = getVertexGatewayUrl(host, 'host');
+      this.apiBaseUrl = `${root}/v1/projects/${encodeURIComponent(projectId!)}/locations/global/publishers/openai/v1`;
+    }
   }
 
   id(): string {
     return `vertex:responses:${this.modelName}`;
+  }
+
+  override async getOpenAiBody(...args: Parameters<OpenAiResponsesProvider['getOpenAiBody']>) {
+    const error =
+      vertexResponsesModelError(this.modelName, this.config) ??
+      vertexResponsesModelError(this.modelName, args[1]?.prompt?.config);
+    if (error) {
+      throw new Error(error);
+    }
+    return super.getOpenAiBody(...args);
   }
 
   getApiUrl(): string {
