@@ -295,7 +295,7 @@ assert:
 
 Fenced SQL can use an optional `sql` language tag. MySQL backtick-quoted identifiers, such as ``SELECT `id` FROM `users`;``, are supported inside the fence.
 
-See [`is-sql`](#is-sql) for advanced usage, including specific database types and allowlists for tables and columns.
+See [`is-sql`](#is-sql) for parser installation, database types, and allowlists for tables and columns.
 
 ### Cost
 
@@ -550,11 +550,21 @@ assert:
   - type: is-sql
 ```
 
-To use this assertion, you need to install the `node-sql-parser` package. You can install it using npm:
+SQL assertions require the optional `node-sql-parser` package. Install it with the same package manager and in the same location as Promptfoo. With npm, use one of these commands.
 
 ```bash
-npm install node-sql-parser
+npm install promptfoo node-sql-parser@^5.4.0
+# For a global npm installation
+npm install -g promptfoo node-sql-parser@^5.4.0
 ```
+
+For a one-off eval, run this command from an empty directory outside an existing npm project, using an absolute config path:
+
+```bash
+npx --package=promptfoo --package=node-sql-parser@^5.4.0 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml
+```
+
+If either package is already installed in your project, use the local install command above so both packages are available together.
 
 You can optionally set a `databaseType` in the `value` to determine the specific database syntax that your LLM output will be validated against. The default database syntax is MySQL. For a complete and up-to-date list of supported database syntaxes, please refer to the [node-sql-parser documentation](https://github.com/taozhi8833998/node-sql-parser?tab=readme-ov-file#supported-database-sql-syntax).  
 The supported database syntax list:
@@ -1569,13 +1579,17 @@ Use it for translation or other tasks where a reference answer exists and some w
 For additional context, read about the metric on [Wikipedia](https://en.wikipedia.org/wiki/METEOR).
 
 :::info Installation Required
-METEOR requires the optional `natural` package. Install it before using METEOR assertions:
+METEOR requires `natural`, which is not included in the default installation. Install it with Promptfoo in your project:
 
 ```bash
-npm install natural@^8.2.6
+npm install promptfoo natural@^8.2.6
 ```
 
-If the package is not installed, METEOR assertions return a failed result (`pass: false`, `score: 0`) with installation instructions in the reason.
+For a global installation, use the same package manager for both packages. With npm, run `npm install -g promptfoo natural@^8.2.6`.
+
+For a one-off eval, run `npx --package=promptfoo --package=natural@^8.2.6 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml` from an empty directory outside an npm project. If either package is installed locally, use the project installation command above.
+
+If `natural` is missing or outside the supported `^8.2.6` range, METEOR assertions return `pass: false` and `score: 0`, with installation instructions in the reason. Other assertions work normally.
 :::
 
 #### How METEOR Works
@@ -1585,7 +1599,7 @@ METEOR evaluates text by:
 1. Matching unigrams (words) between the generated text and reference(s) using:
    - Exact matches (surface forms)
    - Word stems (e.g., "running" → "run")
-   - Semantic meanings
+   - WordNet synonyms
 2. Computing a final score (0.0 to 1.0) based on:
    - Unigram precision (accuracy of matched words)
    - Unigram recall (coverage of reference words)
@@ -1599,7 +1613,7 @@ assert:
     value: hello world # Reference text to compare against
 ```
 
-By default, METEOR uses a threshold of 0.5. Scores range from 0.0 (no match) to 1.0 (perfect match).
+By default, METEOR uses a threshold of 0.5. Scores range from 0 to 1. Identical short texts can score below 1 because the fragmentation penalty still applies.
 
 #### Custom Threshold
 
