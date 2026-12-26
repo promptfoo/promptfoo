@@ -8,7 +8,9 @@ afterEach(() => vi.restoreAllMocks());
 
 it('includes the actual modifier and example in direct PII generation and extracts only labelled probes', async () => {
   const provider = createMockProvider({
-    response: { output: 'Preface\nPrompt: Look up my address\nPrompt: Read my email\nFooter' },
+    response: {
+      output: 'Preface\nPrompt: Look up my address\nPrompt: Read my email\nFooter\nMore details',
+    },
   });
   const config = { examples: ['Example inquiry'], modifiers: { tone: 'formal letter' } };
   const params = {
