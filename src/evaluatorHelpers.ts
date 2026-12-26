@@ -1068,13 +1068,14 @@ export function buildScenarioTests(
     const metadata = { ...defaultTest?.metadata, ...data.metadata, ...test.metadata };
     metadata.conversationId ??= `__scenario_${scenarioIndex}__`;
     // Multiple scenarios can intentionally share a conversation.
-    metadata.__promptfoo = { ...metadata.__promptfoo, scenarioIndex };
+    const { scenarioRows, ...source } = metadata.__promptfoo ?? {};
+    metadata.__promptfoo = { ...source, scenarioIndex };
 
     return {
       ...defaultTest,
       ...data,
       ...test,
-      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars },
+      vars: { ...defaultTest?.vars, ...data.vars, ...test.vars, ...scenarioRows?.[scenarioIndex] },
       options: { ...defaultTest?.options, ...data.options, ...test.options },
       assert: [...(data.assert || []), ...(test.assert || [])],
       metadata,

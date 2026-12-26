@@ -985,9 +985,12 @@ function buildTestsFromSuite(testSuite: TestSuite): AtomicTestCase[] {
       const index = scenarioIndex++;
       // Report filters can select different tests for each row of one scenario.
       // Wait until after beforeAll to apply that selection to the authored group.
-      const selected = scenario.tests?.filter(
-        (test) => (test.metadata?.__promptfoo?.scenarioIndex ?? index) === index,
-      );
+      const selected = scenario.tests?.filter((test) => {
+        const selection = test.metadata?.__promptfoo;
+        return selection?.scenarioRows
+          ? selection.scenarioRows[index] !== undefined
+          : (selection?.scenarioIndex ?? index) === index;
+      });
       tests.push(
         ...buildScenarioTests(
           { ...scenario, tests: selected },
