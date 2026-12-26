@@ -7,7 +7,7 @@ import { withCompletedCache } from './openai/shared';
 
 const send = mockHttp('OPENAI_');
 const minimax = 'minimax:MiniMax-M3';
-const moonshot = 'moonshot:kimi-k3';
+const moonshot = 'moonshot:kimi-k3.1-pro';
 const mixedUsage = {
   prompt_tokens: 100,
   completion_tokens: 50,
@@ -57,7 +57,7 @@ function context(config: Record<string, unknown>) {
 
 describe.each([
   ['minimax', 'MiniMax-M3', 'MINIMAX_API_KEY', 'https://api.minimax.io/v1'],
-  ['moonshot', 'kimi-k3', 'MOONSHOT_API_KEY', 'https://api.moonshot.ai/v1'],
+  ['moonshot', 'kimi-k3.1-pro', 'MOONSHOT_API_KEY', 'https://api.moonshot.ai/v1'],
 ])('%s requests', (name, model, envar, base) => {
   const id = name + ':' + model;
 
@@ -162,6 +162,58 @@ describe.each([
 });
 
 describe('Moonshot requests', () => {
+  it.each(['moonshot:', 'moonshot:chat', 'moonshot:chat:'])(
+    'defaults %s to Kimi K3.1 Pro',
+    async (id) => {
+      const provider = await load(id);
+      expect(provider.id()).toBe(moonshot);
+      await provider.callApi('hello');
+      expect(await sent().json()).toMatchObject({ model: 'kimi-k3.1-pro' });
+    },
+  );
+
+  it.each(['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'])(
+    'forwards effort to %s without injecting sampling or token limits',
+    async (model) => {
+      const provider = await load('moonshot:' + model, { reasoning_effort: 'low' });
+      await provider.callApi('hello');
+      const body = await sent().json();
+      expect(body).toMatchObject({ model, reasoning_effort: 'low' });
+      for (const key of ['temperature', 'top_p', 'max_tokens', 'max_completion_tokens']) {
+        expect(body).not.toHaveProperty(key);
+      }
+    },
+  );
+
+  it('prices K3.1 cache reads separately and default cache writes as regular input', async () => {
+    const provider = await load(moonshot, {
+      inputCost: 2 / 1e6,
+      cacheReadCost: 0.2 / 1e6,
+      outputCost: 10 / 1e6,
+    });
+    reply({
+      prompt_tokens: 3167,
+      completion_tokens: 34,
+      cached_tokens: 3072,
+      prompt_tokens_details: { cached_tokens: 3072, cache_write_tokens: 0 },
+      completion_tokens_details: { reasoning_tokens: 18 },
+    });
+    const read = await provider.callApi('read');
+    expect(read.cost).toBeCloseTo((95 * 2 + 3072 * 0.2 + 34 * 10) / 1e6, 12);
+    expect(read.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(3072);
+
+    reply({
+      prompt_tokens: 3167,
+      completion_tokens: 22,
+      prompt_tokens_details: { cache_write_tokens: 3072 },
+      completion_tokens_details: { reasoning_tokens: 6 },
+    });
+    const write = await provider.callApi('write');
+    expect(write.cost).toBeCloseTo((3167 * 2 + 22 * 10) / 1e6, 12);
+    expect(write.tokenUsage?.completionDetails?.cacheCreationInputTokens).toBe(3072);
+    expect(write.tokenUsage?.completionDetails?.cacheReadInputTokens).toBeUndefined();
+  });
+
   it('renders effort for an effective K3 model, rejecting it for a K2 or generation model', async () => {
     const provider = await load('moonshot:chat:kimi-k2.6', { reasoning_effort: '{{ effort }}' });
     await provider.callApi('hello', {
