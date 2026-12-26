@@ -1632,6 +1632,7 @@ async function main(): Promise<void> {
     assert.equal(installedPackageJson.version, packResult.version);
     assertExportsResolve(installedPackageDir, installedPackageJson);
     const packageRequire = createRequire(path.join(installedPackageDir, 'package.json'));
+    assert.throws(() => packageRequire.resolve('sharp'), { code: 'MODULE_NOT_FOUND' });
     timePhase('inspect declaration documentation', () =>
       assertProviderTypeDocumentation(installedPackageDir),
     );
@@ -1713,6 +1714,20 @@ async function main(): Promise<void> {
         ),
       );
     }
+    for (const [parser, version] of Object.entries({
+      'pdf-parse': '^2.4.5',
+      'node-sql-parser': '^5.4.0',
+    })) {
+      await timeAsyncPhase(`check optional ${parser}`, () =>
+        runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+          name: parser,
+          package: parser,
+          version,
+          script: 'optional-parsers.cjs',
+          env: { PARSER: parser, PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
+        }),
+      );
+    }
     await timeAsyncPhase('check optional JKS support', () =>
       runOptionalJksChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default'),
     );
@@ -1731,6 +1746,15 @@ async function main(): Promise<void> {
         consumerNpmEnv,
         values.profile === 'default',
       ),
+    );
+    await timeAsyncPhase('check optional Vercel SDK', () =>
+      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+        name: 'Vercel AI',
+        package: 'ai',
+        version: '^6.0.286',
+        script: 'optional-vercel.mjs',
+        env: { PROMPTFOO_CACHE_ENABLED: 'false' },
+      }),
     );
     await timeAsyncPhase('check optional Slack SDK', () =>
       runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
@@ -1753,6 +1777,15 @@ async function main(): Promise<void> {
           LANGFUSE_HOST: '',
           LANGFUSE_BASE_URL: '',
         },
+      }),
+    );
+    await timeAsyncPhase('check optional Natural', () =>
+      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+        name: 'Natural',
+        package: 'natural',
+        version: '^8.2.6',
+        script: 'optional-meteor.mjs',
+        env: { PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
       }),
     );
     await timeAsyncPhase('check optional WatsonX SDKs', () =>
