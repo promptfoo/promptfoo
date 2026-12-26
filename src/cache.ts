@@ -402,13 +402,58 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
   return false;
 }
 
-function hasSensitiveCacheText(text: string, fieldName: string): boolean {
+function decodeFormComponent(component: string): string | undefined {
+  try {
+    return decodeURIComponent(component.replace(/\+/g, ' '));
+  } catch {
+    return undefined;
+  }
+}
+
+function hasSensitiveFormValue(text: string, fieldName: string, depth: number): boolean {
+  // Form bodies can carry URL-encoded JSON whose credential fields are invisible
+  // to the raw-text checks. Oversized form-like candidates already bypass the cache.
+  if (!text.includes('=') || text.length > 16_384) {
+    return false;
+  }
+  for (const segment of text.split(/[?&;#]/)) {
+    const equalsIndex = segment.indexOf('=');
+    if (equalsIndex <= 0) {
+      continue;
+    }
+    const rawKey = segment.slice(0, equalsIndex);
+    const rawValue = segment.slice(equalsIndex + 1);
+    if (!rawValue) {
+      continue;
+    }
+    const key = decodeFormComponent(rawKey);
+    const value = decodeFormComponent(rawValue);
+    if (key !== undefined && hasSensitiveCacheValue(key, '', depth + 1)) {
+      return true;
+    }
+    // Avoid re-parsing unchanged plain text as nested form pairs. Decoded values
+    // and structured payloads still need recursive inspection for hidden fields.
+    if (
+      value !== undefined &&
+      (value !== rawValue || /^[{["]/.test(value.trim())) &&
+      hasSensitiveCacheValue(value, key ?? fieldName, depth + 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSensitiveCacheText(text: string, fieldName: string, depth: number): boolean {
   // Form and query keys in arbitrary text can make URL sanitization costly.
   // Skip the cache instead of partially scanning an oversized candidate.
   if (
     text.length > 16_384 &&
     (text.includes('=') || (text.includes('?') && (text.startsWith('/') || URL.canParse(text))))
   ) {
+    return true;
+  }
+  if (hasSensitiveFormValue(text, fieldName, depth)) {
     return true;
   }
   if (
@@ -519,7 +564,7 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
         }
       }
     }
-    return headers || hasSensitiveCacheText(text, fieldName);
+    return headers || hasSensitiveCacheText(text, fieldName, depth);
   }
   if (typeof value !== 'object') {
     return false;
