@@ -1093,7 +1093,7 @@ For the `eval` command, you may also want to disable the progress bar and table 
 FORCE_COLOR=0 promptfoo eval --no-progress-bar --no-table
 ```
 
-# Environment variables
+## Environment variables
 
 These general-purpose environment variables are supported:
 
