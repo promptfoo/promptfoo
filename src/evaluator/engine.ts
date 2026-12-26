@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'util';
 import async from 'async';
 import chalk from 'chalk';
 import Clone from 'rfdc';
+import { regexes } from 'zod';
 import {
   getAssertionBaseType,
   MODEL_GRADED_ASSERTION_TYPES,
@@ -114,7 +115,6 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { isUuid } from '../util/uuid';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
@@ -1831,7 +1831,7 @@ function matchesRetryInput(
         typeof value === 'string' &&
         generated?.get(value)?.includes(key) &&
         typeof prior === 'string' &&
-        isUuid(prior)
+        regexes.uuid4.test(prior)
       ) {
         next.vars[key] = prior;
       }
