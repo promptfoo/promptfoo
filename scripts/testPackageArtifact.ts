@@ -1689,11 +1689,13 @@ async function main(): Promise<void> {
       );
     }
 
+    const versionConfigDir = path.join(tempDir, 'version-config');
     for (const binName of ['promptfoo', 'pf'] as const) {
       assert.equal(
-        runInstalledBin(consumerDir, configDir, binName, ['--version']).trim(),
+        runInstalledBin(consumerDir, versionConfigDir, binName, ['--version']).trim(),
         packResult.version,
       );
+      assert(!fs.existsSync(versionConfigDir), `${binName} --version created user state`);
       if (values.profile === 'omit-optional') {
         // A database command must explain how to restore the missing native SQLite package.
         assert.throws(

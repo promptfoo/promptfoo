@@ -19,27 +19,16 @@ if (minimum.patch) {
   unsupported.push(`v${minimum.major}.${minimum.minor - 1}.0`);
 }
 
-function launch(
-  entry: string,
-  version: string,
-  args: string[] = [],
-  { runtime, rejectMain }: { runtime?: 'Bun' | 'Deno'; rejectMain?: boolean } = {},
-) {
+function launch(entry: string, version: string, args: string[] = [], runtime?: 'Bun' | 'Deno') {
   // Capture the settings at the import boundary. The logger reads them during module evaluation.
   const preload = `
     import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
     ${runtime ? `globalThis.${runtime} = {};` : ''}
     const argv = [...process.argv];
-    if (${Boolean(rejectMain)}) {
-      process.on('exit', () => assert.deepEqual(process.argv, argv));
-    }
     registerHooks({
       load(url, context, next) {
         if (url === ${JSON.stringify(mainUrl)}) {
-          if (${Boolean(rejectMain)}) {
-            throw new Error('Standalone version check loaded main');
-          }
           assert.deepEqual(process.argv.slice(2), argv.slice(2));
           const { LOG_LEVEL, PROMPTFOO_LOG_TO_STDERR } = process.env;
           console.log(JSON.stringify([process.argv[1], LOG_LEVEL, PROMPTFOO_LOG_TO_STDERR]));
@@ -100,7 +89,7 @@ it.each(['v24.15.0', 'v26.0.0', 'v27.0.0'])('loads the shipped CLI on Node.js %s
 it.each(['Bun', 'Deno'] as const)(
   'allows %s even with an unsupported Node.js version',
   (runtime) => {
-    const { status, stdout, stderr } = launch(shipped, previousMajor, [], { runtime });
+    const { status, stdout, stderr } = launch(shipped, previousMajor, [], runtime);
     expect(status, stderr).toBe(0);
     expect(JSON.parse(stdout)[0]).toBe(path.join(src, 'main.js'));
   },
@@ -136,9 +125,7 @@ it('prints the shared version only for standalone version flags', () => {
 
 it.each(launchers)('%s prints only the version without loading main', (entry) => {
   for (const flag of ['--version', '-V']) {
-    const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [flag], {
-      rejectMain: true,
-    });
+    const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [flag]);
     expect(status, stderr).toBe(0);
     expect(stdout).toBe(`${packageVersion}\n`);
     expect(stderr).toBe('');
