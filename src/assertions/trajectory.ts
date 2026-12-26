@@ -21,8 +21,8 @@ interface TrajectoryCountValue extends TrajectoryStepMatcher {
 }
 
 interface TrajectorySequenceValue {
-  mode?: 'exact' | 'in_order';
-  steps: Array<string | TrajectoryToolArgsMatchValue>;
+  mode: 'exact' | 'in_order';
+  steps: unknown[];
 }
 
 interface TrajectoryGoalSuccessValue {
@@ -31,13 +31,7 @@ interface TrajectoryGoalSuccessValue {
 
 type ToolArgsDefaults = Record<string, unknown>;
 
-interface TrajectoryToolArgsMatchValue extends TrajectoryStepMatcher {
-  args?: unknown;
-  arguments?: unknown;
-  mode?: 'exact' | 'partial';
-  defaults?: ToolArgsDefaults;
-  ignore?: string | string[];
-}
+type ToolArgsMatchMode = 'exact' | 'partial';
 
 function getTraceOrThrow(params: AssertionParams) {
   const trace = params.assertionValueContext.trace;
@@ -223,15 +217,14 @@ function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
   if (Array.isArray(value)) {
     return {
       mode: 'in_order',
-      steps: value as Array<string | TrajectoryToolArgsMatchValue>,
+      steps: value,
     };
   }
 
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const sequenceValue = value as Partial<TrajectorySequenceValue>;
+  if (isRecord(value)) {
     return {
-      mode: sequenceValue.mode || 'in_order',
-      steps: sequenceValue.steps || [],
+      mode: value.mode === 'exact' ? 'exact' : 'in_order',
+      steps: Array.isArray(value.steps) ? value.steps : [],
     };
   }
 
@@ -340,7 +333,7 @@ function stripIgnoredArgs(value: unknown, ignore: string[]): StrippedToolArgs {
 function matchesToolArgs(
   actual: unknown,
   expected: unknown,
-  mode: NonNullable<TrajectoryToolArgsMatchValue['mode']>,
+  mode: ToolArgsMatchMode,
   defaults: ToolArgsDefaults | undefined,
   ignore: string[],
 ): boolean {
@@ -357,9 +350,7 @@ function matchesToolArgs(
   return matchesExpectedArgsPartial(cleanedActual, cleanedExpected);
 }
 
-function resolveToolArgsMatchMode(
-  mode: TrajectoryToolArgsMatchValue['mode'],
-): NonNullable<TrajectoryToolArgsMatchValue['mode']> {
+function resolveToolArgsMatchMode(mode: unknown): ToolArgsMatchMode {
   if (mode === undefined) {
     return 'partial';
   }
@@ -402,18 +393,8 @@ function resolveToolArgsMatchIgnore(ignore: unknown): string[] {
   return entries as string[];
 }
 
-function resolveToolArgsMatchValue(value: unknown) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('trajectory:tool-args-match assertion must have an object value');
-  }
-
-  const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool');
-  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-args-match');
-
-  const expectedArgs = Object.prototype.hasOwnProperty.call(value, 'args')
-    ? (value as TrajectoryToolArgsMatchValue).args
-    : (value as TrajectoryToolArgsMatchValue).arguments;
-
+function resolveArgumentChecks(value: Record<string, unknown>) {
+  const expectedArgs = Object.hasOwn(value, 'args') ? value.args : value.arguments;
   if (expectedArgs === undefined) {
     throw new Error(
       'trajectory:tool-args-match assertion must include an args or arguments property',
@@ -421,22 +402,40 @@ function resolveToolArgsMatchValue(value: unknown) {
   }
 
   return {
-    matcher,
     expectedArgs,
-    mode: resolveToolArgsMatchMode((value as TrajectoryToolArgsMatchValue).mode),
-    defaults: resolveToolArgsMatchDefaults((value as TrajectoryToolArgsMatchValue).defaults),
-    ignore: resolveToolArgsMatchIgnore((value as TrajectoryToolArgsMatchValue).ignore),
+    mode: resolveToolArgsMatchMode(value.mode),
+    defaults: resolveToolArgsMatchDefaults(value.defaults),
+    ignore: resolveToolArgsMatchIgnore(value.ignore),
   } as const;
 }
 
-function resolveSequenceStep(step: string | TrajectoryToolArgsMatchValue, index: number) {
+function resolveToolArgsMatchValue(value: unknown) {
+  if (!isRecord(value)) {
+    throw new Error('trajectory:tool-args-match assertion must have an object value');
+  }
+  const matcher = normalizeTrajectoryMatcher(value, 'tool');
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-args-match');
+  return { matcher, ...resolveArgumentChecks(value) };
+}
+
+function resolveSequenceStep(step: unknown, index: number) {
+  if (typeof step !== 'string' && !isRecord(step)) {
+    throw new Error(
+      `trajectory:tool-sequence assertion step ${index + 1} must be a string or object`,
+    );
+  }
   const matcher = normalizeTrajectoryMatcher(step, 'tool');
   requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-sequence', index);
+  const name = matcher.pattern || matcher.name;
+  if (typeof name !== 'string') {
+    throw new Error(
+      `trajectory:tool-sequence assertion step ${index + 1} needs a string name or pattern`,
+    );
+  }
   const args =
     typeof step !== 'string' && (Object.hasOwn(step, 'args') || Object.hasOwn(step, 'arguments'))
-      ? resolveToolArgsMatchValue(step)
+      ? resolveArgumentChecks(step)
       : undefined;
-  const name = matcher.pattern || matcher.name || '*';
   return {
     label: args ? `${name} with matching arguments` : name,
     matches(actual: TrajectoryStep) {

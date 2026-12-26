@@ -166,6 +166,14 @@ describe('trajectory:tool-sequence', () => {
     });
   });
 
+  it('uses the selected name or pattern when the other field is null', async () => {
+    const value = [
+      { name: 'search_orders', pattern: null },
+      { name: null, pattern: 'compose_*' },
+    ];
+    expect(await runTraceAssertion({ type, value }, trace)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('keeps per-call argument strictness independent of sequence order', async () => {
     const calls = createTrace([
       toolSpan('lookup', '{"id":1,"page":1,"request_id":"abc"}'),
@@ -218,6 +226,10 @@ describe('trajectory:tool-sequence', () => {
   it.each([
     ['search_orders', 'array or object'],
     [{ steps: [] }, 'at least one expected step'],
+    [{ steps: 'search_orders' }, 'at least one expected step'],
+    [{ steps: [null] }, 'step 1 must be a string or object'],
+    [[{ name: 1, args: {} }], 'step 1 needs a string name or pattern'],
+    [[{ name: 'search_orders', args: {}, mode: 'bad' }], 'mode must be'],
     [[{ type: 'tool' }, 'compose_reply'], 'step 1 must include a name or pattern'],
   ])('rejects invalid sequence %j', async (value, message) => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
