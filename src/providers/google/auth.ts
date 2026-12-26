@@ -16,11 +16,12 @@ import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envar
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
 import { maybeLoadFromExternalFile } from '../../util/file';
+import { getGoogleProviderRoute, NATIVE_GOOGLE_INTERACTIONS_MODELS } from '../constants';
 import { resolveProviderEnv } from '../env';
 import type { GoogleAuthOptions } from 'google-auth-library';
 
 import type { EnvOverrides } from '../../types/env';
-import type { CompletionOptions } from './types';
+import type { CompletionOptions, GoogleProviderConfig } from './types';
 
 // gcp-metadata emits a `MetadataLookupWarning` of the form
 // `received unexpected error = ${err.message} code = ${code}` when the optional ADC probe cannot
@@ -128,6 +129,50 @@ export interface ApiKeyResult {
 }
 
 export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
+
+/** Keep project-scoped Vertex Interactions targets on OAuth across API changes. */
+export function usesVertexExpressMode(
+  config: GoogleProviderConfig,
+  env: EnvOverrides | undefined,
+  apiKey?: string,
+): boolean {
+  const hasOAuthConfig = Boolean(
+    config.credentials ||
+      config.keyFilename ||
+      config.googleAuthOptions?.keyFilename ||
+      config.googleAuthOptions?.keyFile ||
+      config.googleAuthOptions?.authClient ||
+      config.googleAuthOptions?.credentials,
+  );
+  const providerScopedRegion = config.region || env?.VERTEX_REGION || env?.GOOGLE_CLOUD_LOCATION;
+  const hasProviderScopedOAuthConfig = Boolean(
+    config.projectId ||
+      config.googleAuthOptions?.projectId ||
+      env?.VERTEX_PROJECT_ID ||
+      env?.GOOGLE_PROJECT_ID ||
+      env?.GOOGLE_CLOUD_PROJECT ||
+      (providerScopedRegion && providerScopedRegion !== 'global'),
+  );
+  const explicitlyRequestedExpress =
+    config.expressMode === true ||
+    Boolean(config.apiKey) ||
+    (Boolean(env?.VERTEX_API_KEY) && !hasProviderScopedOAuthConfig);
+  const effectiveRegion =
+    config.region || resolveProviderEnv(env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION'])?.value;
+  const hasProjectScopedOAuthConfig = Boolean(
+    config.projectId ||
+      config.googleAuthOptions?.projectId ||
+      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
+        ?.value ||
+      (effectiveRegion && effectiveRegion !== 'global'),
+  );
+  return (
+    Boolean(apiKey) &&
+    config.expressMode !== false &&
+    !hasOAuthConfig &&
+    (explicitlyRequestedExpress || !hasProjectScopedOAuthConfig)
+  );
+}
 
 /**
  * Centralized authentication manager for Google AI providers.
@@ -403,9 +448,16 @@ export class GoogleAuthManager {
     const resolvedScopes =
       scopes ?? googleAuthOptions?.scopes ?? 'https://www.googleapis.com/auth/cloud-platform';
 
-    // Build merged auth options
+    // GoogleAuth writes the domain and scopes into the options used to construct clients.
+    const { universeDomain } = googleAuthOptions ?? {};
+    const clientOptions = {
+      ...googleAuthOptions?.clientOptions,
+      // The SDK reads the snake_case alias first. Set both when the user supplied a domain.
+      ...(universeDomain && { universe_domain: universeDomain, universeDomain }),
+    };
     const authOptions: Partial<GoogleAuthOptions> = {
       ...googleAuthOptions,
+      clientOptions,
       scopes: resolvedScopes,
     };
 
@@ -443,7 +495,14 @@ export class GoogleAuthManager {
       }
 
       try {
-        client = await auth.fromJSON(parsedCredentials);
+        // External account options can replace fields in the credential source.
+        // Only forward options to service accounts, including legacy keys without a type.
+        const serviceAccount =
+          parsedCredentials?.type === 'service_account' ||
+          (!parsedCredentials?.type &&
+            typeof parsedCredentials?.client_email === 'string' &&
+            typeof parsedCredentials?.private_key === 'string');
+        client = await auth.fromJSON(parsedCredentials, serviceAccount ? clientOptions : undefined);
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         logger.error(`[Google] Could not load credentials: ${errorMsg}`);
@@ -589,6 +648,13 @@ export class GoogleAuthManager {
   static clearCache(): void {
     this.adcProbe = undefined;
   }
+}
+
+// Native Interactions models accept GOOGLE_GENERATIVE_AI_API_KEY in addition
+// to the standard Studio aliases. Keep credential selection in sync with routing.
+export function usesNativeGoogleInteractionsAuth(providerPath: string): boolean {
+  const route = getGoogleProviderRoute(providerPath);
+  return route?.api === 'interactions' && NATIVE_GOOGLE_INTERACTIONS_MODELS.has(route.modelName);
 }
 
 // Re-export for backwards compatibility with existing code that imports from util.ts

@@ -196,15 +196,19 @@ html {
   flex-wrap: wrap;
 }
 
-.primaryButton {
+.primaryButton,
+.secondaryButton {
   padding: 1rem 2.5rem;
-  background: linear-gradient(135deg, #ff0080 0%, #ff00ff 100%);
   color: white;
   text-decoration: none;
   border-radius: 0.5rem;
   font-weight: 600;
   font-size: 1.125rem;
   transition: all 0.3s ease;
+}
+
+.primaryButton {
+  background: linear-gradient(135deg, #ff0080 0%, #ff00ff 100%);
   box-shadow: 0 4px 15px rgba(255, 0, 128, 0.3);
 }
 
@@ -216,15 +220,8 @@ html {
 }
 
 .secondaryButton {
-  padding: 1rem 2.5rem;
   background: transparent;
-  color: white;
-  text-decoration: none;
   border: 2px solid rgba(255, 255, 255, 0.3);
-  border-radius: 0.5rem;
-  font-weight: 600;
-  font-size: 1.125rem;
-  transition: all 0.3s ease;
 }
 
 .secondaryButton:hover {
@@ -502,7 +499,9 @@ html {
 }
 
 /* Calendar Section */
-.calendarSection {
+.calendarSection,
+.whySection,
+.finalCta {
   padding: 6rem 2rem;
   background: transparent;
   position: relative;
@@ -524,12 +523,6 @@ html {
 }
 
 /* Why Section */
-.whySection {
-  padding: 6rem 2rem;
-  background: transparent;
-  position: relative;
-  z-index: 1;
-}
 
 .statsGrid {
   display: grid;
@@ -559,11 +552,7 @@ html {
 
 /* Final CTA */
 .finalCta {
-  padding: 6rem 2rem;
-  background: transparent;
   text-align: center;
-  position: relative;
-  z-index: 1;
 }
 
 .finalCta h2 {
