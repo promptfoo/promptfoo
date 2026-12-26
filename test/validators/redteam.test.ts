@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALIASED_PLUGIN_MAPPINGS,
   ALIASED_PLUGINS,
   ALL_PLUGINS,
   ALL_STRATEGIES,
@@ -319,6 +320,17 @@ describe('plugin validation and expansion', () => {
       { id: 'jailbreak:composite' },
       { id: 'jailbreak:meta' },
     ]);
+  });
+
+  it('accepts every framework shorthand that has a mapping, including owasp:llm:redteam', () => {
+    for (const id of Object.keys(ALIASED_PLUGIN_MAPPINGS)) {
+      expect(RedteamPluginSchema.safeParse(id).success, id).toBe(true);
+    }
+    const phases = Object.keys(ALIASED_PLUGIN_MAPPINGS['owasp:llm:redteam']);
+    expect(phases).toHaveLength(4);
+    expect(RedteamConfigSchema.parse({ plugins: ['owasp:llm:redteam'], numTests: 3 })).toEqual(
+      RedteamConfigSchema.parse({ plugins: phases, numTests: 3 }),
+    );
   });
 });
 
