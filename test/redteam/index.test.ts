@@ -640,6 +640,33 @@ describe('strategy selection and results', () => {
     },
   );
 
+  it('refreshes named inputs after a strategy replaces a legacy encoded prompt', async () => {
+    const inputs = { message: 'Question', vendor: 'Vendor' };
+    const encoded = Buffer.from('{"message":"old","vendor":"Acme"}').toString('base64');
+    pluginAction().mockResolvedValue([
+      {
+        metadata: { pluginId: 'contracts', pluginConfig: { inputs } },
+        vars: { [MULTI_INPUT_VAR]: encoded, message: 'old', vendor: 'Acme' },
+      },
+    ]);
+    strategyAction('jailbreak:meta').mockImplementation(async ([tc]) => [
+      {
+        ...tc,
+        metadata: { ...tc.metadata, __promptfooMaterializedMultiInputPrompt: encoded },
+        vars: {
+          ...tc.vars,
+          [MULTI_INPUT_VAR]: JSON.stringify({ message: 'new', vendor: 'Acme' }),
+        },
+      },
+    ]);
+    const { testCases } = await generate({
+      inputs,
+      prompts: ['{{vendor}}: {{message}}'],
+      strategies: [disableBasic, { id: 'jailbreak:meta' }],
+    });
+    expect(testCases).toMatchObject([{ vars: { message: 'new', vendor: 'Acme' } }]);
+  });
+
   it('keeps a materialized DOCX when an encoding changes only the text input', async () => {
     const inputs = {
       document: {

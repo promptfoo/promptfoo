@@ -52,6 +52,7 @@ import {
   remoteGenerationContextPayload,
   resolveRedteamGenerationContext,
 } from './remoteGenerationContext';
+import { parseMultiInputPrompt } from './shared/multiInput';
 import {
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
@@ -66,7 +67,7 @@ import {
   getShortPluginId,
 } from './util';
 
-import type { ApiProvider, Inputs, TestCase, TestCaseWithPlugin, TokenUsage } from '../types/index';
+import type { ApiProvider, TestCase, TestCaseWithPlugin, TokenUsage } from '../types/index';
 import type { RedteamProviderSelection } from './providers/shared';
 import type {
   FailedPluginInfo,
@@ -126,10 +127,9 @@ async function rematerializeStrategyInputVars(
   inputMaterialization: Record<string, unknown> | undefined;
   vars: TestCase['vars'];
 }> {
-  const inputs = testCase.metadata?.pluginConfig?.inputs as Inputs | undefined;
-  const inputMaterialization = testCase.metadata?.inputMaterialization as
-    | Record<string, unknown>
-    | undefined;
+  const inputs = testCase.metadata?.pluginConfig?.inputs;
+  const saved: unknown = testCase.metadata?.inputMaterialization;
+  const inputMaterialization = isRecord(saved) ? saved : undefined;
   const materializedPromptSnapshot = getMaterializedMultiInputPromptSnapshot(testCase.metadata);
   const currentInjectVar = testCase.vars?.[injectVar];
 
@@ -157,18 +157,20 @@ async function rematerializeStrategyInputVars(
   }
 
   try {
-    const parsed: unknown = JSON.parse(String(currentInjectVar));
-    if (!isRecord(parsed)) {
+    const parsed = parseMultiInputPrompt(String(currentInjectVar));
+    if (!parsed) {
       return { inputMaterialization, vars: testCase.vars };
     }
-    const previous: unknown = promptChangedSinceMaterialization
-      ? JSON.parse(materializedPromptSnapshot)
+    // Older encoders saved the entire prompt as an opaque string. An unreadable
+    // snapshot must not prevent a valid replacement from refreshing every input.
+    const previous = promptChangedSinceMaterialization
+      ? parseMultiInputPrompt(materializedPromptSnapshot)
       : undefined;
     const entries = Object.entries(inputs);
     const changed = entries.filter(
       ([key]) =>
-        !isRecord(previous) ||
-        !Object.hasOwn(testCase.vars ?? {}, key) ||
+        !previous ||
+        !Object.prototype.hasOwnProperty.call(testCase.vars ?? {}, key) ||
         !isDeepStrictEqual(parsed[key], previous[key]),
     );
     // File placements are positional. Keep every input if any file changed.
