@@ -19,6 +19,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useSetupState } from '../hooks/useSetupState';
 import RedTeamSetupPage from '../page';
+import { generateOrderedYaml } from '../utils/yamlHelpers';
 
 import type { Config } from '../types';
 
@@ -334,6 +335,42 @@ describe('presets', () => {
     expect(
       screen.getByTestId('selected-plugin-needs-config-indirect-prompt-injection'),
     ).toBeVisible();
+  });
+
+  it.each([
+    ['MITRE', 'policy'],
+    ['EU AI Act', 'intent'],
+  ])('reselecting the %s preset preserves each custom entry once', async (preset, id) => {
+    const user = renderPlugins();
+    const card = screen.getByRole('heading', { name: preset });
+    await user.click(card);
+    expect(selected()).toContain(id);
+
+    const policies: Config['plugins'] = [
+      { id: 'policy', config: { policy: 'Use plain English' }, numTests: 2, severity: 'low' },
+      { id: 'policy', config: { policy: 'State your sources' } },
+    ];
+    const intents: Config['plugins'] = [
+      { id: 'intent', config: { intent: ['Say hello'] }, numTests: 3, severity: 'high' },
+      { id: 'intent', config: { intent: ['Read a poem'] } },
+    ];
+    act(() => useRedTeamConfig.getState().updateConfig('plugins', [...policies, ...intents]));
+
+    await user.click(card);
+    await user.click(card);
+    const { config } = useRedTeamConfig.getState();
+    const { plugins } = config;
+    expect(plugins.filter((p) => typeof p === 'object' && p.id === 'policy')).toEqual(policies);
+    expect(plugins.filter((p) => typeof p === 'object' && p.id === 'intent')).toEqual(intents);
+    expect(plugins).not.toContain(id);
+    expect(JSON.parse(localStorage.getItem('redTeamConfig') ?? 'null')).toHaveProperty(
+      'state.config.plugins',
+      plugins,
+    );
+    expect(load(generateOrderedYaml(config))).toHaveProperty(
+      'redteam.plugins',
+      plugins.map((plugin) => (typeof plugin === 'string' ? { id: plugin } : plugin)),
+    );
   });
 
   it('enables the DoD mapping with the enterprise query parameter', async () => {

@@ -7,7 +7,7 @@ import Table from 'cli-table3';
 import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
-import { checkRemoteHealth } from '../util/apiHealth';
+import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
@@ -938,7 +938,11 @@ function isStrategyCollection(id: string): id is keyof typeof STRATEGY_COLLECTIO
  * @param options - The options for test case synthesis.
  * @returns A promise that resolves to an object containing the purpose, entities, and test cases.
  */
-export async function synthesize({
+export function synthesize(options: SynthesizeOptions) {
+  return withRemoteHealthCheckCache(() => synthesizeTestCases(options));
+}
+
+async function synthesizeTestCases({
   abortSignal,
   cloudTargetDatabaseId: explicitCloudTargetDatabaseId,
   delay,
