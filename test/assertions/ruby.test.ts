@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
 describe('inline Ruby assertions', () => {
+  it('rejects a partially numeric score', async () => {
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value: '"0.8 points"' },
+      test: {},
+      providerResponse: { output: 'trail' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite decimals'),
+    });
+  });
+
   it('reports an interpreter syntax error on the failed grade', async () => {
     const assertion = { type: 'not-ruby', value: 'output ==' } as const;
     const result = await runAssertion({
