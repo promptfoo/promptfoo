@@ -11,7 +11,6 @@ it('keeps the evaluator independent from concrete models and Node composition', 
   const imports = extractModuleSpecifiers(source, importer).map(
     (specifier) => resolveInternalModule(fileURLToPath(root), importer, specifier) ?? specifier,
   );
-  expect(imports.filter((specifier) => /(?:^|\/)(?:models|node)(?:\/|$)/.test(specifier))).toEqual(
-    [],
-  );
+  const actual = imports.filter((specifier) => /(?:^|\/)(?:models|node)(?:\/|$)/.test(specifier));
+  expect(actual).toEqual([]);
 });
