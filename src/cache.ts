@@ -25,6 +25,7 @@ import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
 import {
+  isCredentialHeader,
   isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
@@ -476,6 +477,16 @@ function hasSensitiveCacheText(
   // short credentials that don't look like tokens on their own.
   for (const [, word, assignment] of text.matchAll(/([\w-]+)(["']?\s*[:=])?/g)) {
     if (looksLikeSecret(word) || (assignment && isSecretEnvVarName(word.replace(/-/g, '_')))) {
+      return true;
+    }
+  }
+  // Raw HTTP text can carry credentials in headers whose names are not
+  // secret-named env vars (for example X-Honeycomb-Team or a custom auth
+  // header). Apply the credential-header checks used for header records.
+  for (const [, name, value] of text.matchAll(
+    /(?:^|[\s"'([{,;])[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*([^\r\n]*)/g,
+  )) {
+    if (isCredentialHeader(name, value) || (name.includes('-') && !isNonCredentialHeader(name))) {
       return true;
     }
   }

@@ -23,22 +23,28 @@ const OPAQUE_CREDENTIAL_PATH_SEGMENT =
  * on adversarial input (e.g. `://:::::…`).
  */
 function hasUrlUserinfo(url: string): boolean {
-  const schemeIndex = url.indexOf('://');
-  if (schemeIndex === -1) {
-    return false;
-  }
-  const authorityStart = schemeIndex + 3;
-  let authorityEnd = url.length;
-  for (let i = authorityStart; i < url.length; i++) {
-    const char = url[i];
-    if (char === '/' || char === '?' || char === '#') {
-      authorityEnd = i;
-      break;
+  let searchFrom = 0;
+  while (true) {
+    const schemeIndex = url.indexOf('://', searchFrom);
+    if (schemeIndex === -1) {
+      return false;
     }
+    const authorityStart = schemeIndex + 3;
+    let authorityEnd = url.length;
+    for (let i = authorityStart; i < url.length; i++) {
+      const char = url[i];
+      if (char === '/' || char === '?' || char === '#') {
+        authorityEnd = i;
+        break;
+      }
+    }
+    const authority = url.slice(authorityStart, authorityEnd);
+    if (authority.indexOf('@') > 0) {
+      return true;
+    }
+    // Text such as prose can embed more than one URL; inspect every authority.
+    searchFrom = authorityStart;
   }
-  const authority = url.slice(authorityStart, authorityEnd);
-  const atIndex = authority.indexOf('@');
-  return atIndex > 0;
 }
 
 function isSecretParameterName(name: string): boolean {

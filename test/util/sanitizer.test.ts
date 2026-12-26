@@ -765,6 +765,17 @@ describe('sanitizeUrl', () => {
         'https://***:***@example.com:8080/path/hello%20world?api_key=%5BREDACTED%5D&data=public#section',
       );
     });
+
+    it('redacts userinfo in later URLs embedded in prose', () => {
+      expect(
+        sanitizeUrlForLogging(
+          'See https://example.test/docs and https://user:pass@example.test/docs',
+        ),
+      ).toBe('[REDACTED]');
+      expect(
+        sanitizeUrlForLogging('See https://example.test/docs and https://example.test/guide'),
+      ).toBe('See https://example.test/docs and https://example.test/guide');
+    });
   });
 
   describe('query parameter sanitization', () => {

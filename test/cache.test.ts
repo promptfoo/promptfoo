@@ -69,6 +69,18 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%ZZ%22%7D')).toBe(true);
   expect(hasSensitiveCacheValue('headers%5BX-Honeycomb-Team%5D=opaque')).toBe(true);
   expect(hasSensitiveCacheValue('note=50%25+off')).toBe(false);
+  expect(hasSensitiveCacheValue('X-Honeycomb-Team: opaque')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('X-Custom-Auth: opaque')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('See https://example.test/docs and https://user:pass@example.test/docs'),
+  ).toBe(true);
+  expect(
+    hasSensitiveCacheValue('See https://example.test/docs and https://example.test/guide'),
+  ).toBe(false);
+  expect(hasSensitiveCacheValue('Note: hello world')).toBe(false);
 });
 
 describe('request identity and replay', () => {
