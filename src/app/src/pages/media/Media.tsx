@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PageContainer } from '@app/components/layout/PageContainer';
 import { PageHeader } from '@app/components/layout/PageHeader';
@@ -36,7 +36,14 @@ import { MediaModal } from './components/MediaModal';
 import { fetchMediaItemByHash, useEvalsWithMedia, useMediaItems } from './hooks/useMediaItems';
 import { clearExpiredThumbnails } from './hooks/useThumbnailCache';
 
+import type { FetchMediaItemResult } from './hooks/useMediaItems';
 import type { MediaItem, MediaSort, MediaTypeFilter } from './types';
+
+const DEEP_LINK_ERROR_MESSAGES: Record<NonNullable<FetchMediaItemResult['error']>, string> = {
+  not_found: 'Media item not found. It may have been deleted or the link is invalid.',
+  network_error: 'Unable to load media item. Please check your connection and try again.',
+  server_error: 'Server error while loading media item. Please try again later.',
+};
 
 export default function Media() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -74,7 +81,11 @@ export default function Media() {
     total: 0,
     currentFile: '',
   });
-  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
+  const [deepLinkError, setDeepLinkError] = useState<{
+    hash: string;
+    code: NonNullable<FetchMediaItemResult['error']>;
+  } | null>(null);
+  const deepLinkErrorCode = deepLinkError?.hash === hashParam ? deepLinkError.code : null;
   const [isDeepLinkLoading, setIsDeepLinkLoading] = useState(false);
   const [showBulkDownloadConfirm, setShowBulkDownloadConfirm] = useState(false);
   const downloadAbortRef = useRef<AbortController | null>(null);
@@ -105,6 +116,31 @@ export default function Media() {
   // - 'cleared': user explicitly closed/cleared selection (remove hash from URL)
   const lastInternalSelectionRef = useRef<string | null | 'cleared'>(null);
   const lastResolvedDeepLinkRef = useRef<string | null>(null);
+  const deepLinkRequestGenerationRef = useRef(0);
+
+  const resolveDeepLinkByHash = useCallback(async (hash: string) => {
+    const requestGeneration = ++deepLinkRequestGenerationRef.current;
+    lastResolvedDeepLinkRef.current = null;
+    setDeepLinkError(null);
+    setIsDeepLinkLoading(true);
+
+    const { item, error } = await fetchMediaItemByHash(hash).catch(
+      (): FetchMediaItemResult => ({ item: null, error: 'network_error' }),
+    );
+    if (requestGeneration !== deepLinkRequestGenerationRef.current || !isMountedRef.current) {
+      return;
+    }
+
+    setIsDeepLinkLoading(false);
+    if (item || error === 'not_found') {
+      lastResolvedDeepLinkRef.current = hash;
+    }
+    if (item) {
+      setSelectedItem(item);
+    } else if (error) {
+      setDeepLinkError({ hash, code: error });
+    }
+  }, []);
 
   // Data fetching
   const {
@@ -234,6 +270,12 @@ export default function Media() {
     setSearchParams(params, { replace: !isUserSelection });
   }, [typeFilter, evalFilter, selectedItem, sort, setSearchParams, hashParam]);
 
+  // Appending unrelated items should not restart a pending deep-link lookup.
+  const linkedItem = useMemo(
+    () => (hashParam ? items.find((item) => item.hash === hashParam) : undefined),
+    [hashParam, items],
+  );
+
   // Handle hash param for deep linking (external navigation)
   useEffect(() => {
     if (!hashParam) {
@@ -267,50 +309,22 @@ export default function Media() {
     }
 
     // First check if item is in loaded items
-    const item = items.find((i) => i.hash === hashParam);
-    if (item) {
+    if (linkedItem) {
       lastResolvedDeepLinkRef.current = hashParam;
-      setSelectedItem(item);
+      setSelectedItem(linkedItem);
       setDeepLinkError(null);
       return;
     }
 
-    // Only fetch if we're done loading and the item wasn't found in the current list
     if (!isLoading) {
-      // Item not in current list, fetch by hash directly
-      let cancelled = false;
-      setIsDeepLinkLoading(true);
-      fetchMediaItemByHash(hashParam).then((result) => {
-        if (cancelled) {
-          return;
-        }
-        setIsDeepLinkLoading(false);
-        if (result.item) {
-          lastResolvedDeepLinkRef.current = hashParam;
-          setSelectedItem(result.item);
-          setDeepLinkError(null);
-        } else {
-          // Only latch non-transient errors (not_found won't change on retry).
-          // For transient errors (network/server), leave the ref unset so the
-          // user can retry without needing a page reload.
-          if (result.error === 'not_found') {
-            lastResolvedDeepLinkRef.current = hashParam;
-          }
-          // Map error types to user-friendly messages
-          const errorMessages = {
-            not_found: `Media item not found. It may have been deleted or the link is invalid.`,
-            network_error: `Unable to load media item. Please check your connection and try again.`,
-            server_error: `Server error while loading media item. Please try again later.`,
-          };
-          setDeepLinkError(result.error ? errorMessages[result.error] : null);
-        }
-      });
-      return () => {
-        cancelled = true;
-        setIsDeepLinkLoading(false);
-      };
+      void resolveDeepLinkByHash(hashParam);
     }
-  }, [hashParam, items, isLoading]);
+    // A manual retry can start while the list is still loading.
+    return () => {
+      deepLinkRequestGenerationRef.current += 1;
+      setIsDeepLinkLoading(false);
+    };
+  }, [hashParam, linkedItem, isLoading, resolveDeepLinkByHash]);
 
   const handleTypeFilterChange = useCallback(
     (type: MediaTypeFilter) => {
@@ -379,6 +393,20 @@ export default function Media() {
     });
   }, []);
 
+  useEffect(() => {
+    // A confirmation applies only to the items shown when it was opened.
+    setShowBulkDownloadConfirm(false);
+    setSelectedHashes((previous) => {
+      if (previous.size === 0) {
+        return previous;
+      }
+
+      const availableHashes = new Set(items.map((item) => item.hash));
+      const next = new Set([...previous].filter((hash) => availableHashes.has(hash)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [items]);
+
   const handleToggleItemSelection = useCallback((hash: string) => {
     setSelectedHashes((prev) => {
       const next = new Set(prev);
@@ -400,11 +428,14 @@ export default function Media() {
   }, []);
 
   const handleBulkDownload = useCallback(async () => {
+    if (isLoading) {
+      return;
+    }
+
     // Use selected items if in selection mode, otherwise all items
-    const itemsToDownload =
-      isSelectionMode && selectedHashes.size > 0
-        ? items.filter((item) => selectedHashes.has(item.hash))
-        : items;
+    const itemsToDownload = isSelectionMode
+      ? items.filter((item) => selectedHashes.has(item.hash))
+      : items;
 
     if (itemsToDownload.length === 0) {
       return;
@@ -413,7 +444,7 @@ export default function Media() {
     // Track bulk download usage
     recordEvent('feature_used', {
       feature: 'media_library_download',
-      downloadType: isSelectionMode && selectedHashes.size > 0 ? 'selected' : 'all',
+      downloadType: isSelectionMode ? 'selected' : 'all',
       count: itemsToDownload.length,
     });
 
@@ -474,7 +505,16 @@ export default function Media() {
         }
       }
     }
-  }, [items, isSelectionMode, selectedHashes, recordEvent]);
+  }, [isLoading, items, isSelectionMode, selectedHashes, recordEvent]);
+
+  const downloadCount = isSelectionMode ? selectedHashes.size : items.length;
+  const handleDownloadRequest = () => {
+    if (downloadCount > 10) {
+      setShowBulkDownloadConfirm(true);
+    } else {
+      void handleBulkDownload();
+    }
+  };
 
   const handleCancelDownload = useCallback(() => {
     downloadAbortRef.current?.abort();
@@ -545,14 +585,8 @@ export default function Media() {
                       {selectedHashes.size === items.length ? 'Deselect All' : 'Select All'}
                     </Button>
                     <Button
-                      onClick={() => {
-                        if (selectedHashes.size > 10) {
-                          setShowBulkDownloadConfirm(true);
-                        } else {
-                          handleBulkDownload();
-                        }
-                      }}
-                      disabled={isDownloading || selectedHashes.size === 0}
+                      onClick={handleDownloadRequest}
+                      disabled={isLoading || isDownloading || downloadCount === 0}
                     >
                       <Download className="h-4 w-4 mr-2" />
                       Download {selectedHashes.size > 0 ? `(${selectedHashes.size})` : ''}
@@ -565,22 +599,14 @@ export default function Media() {
                 ) : (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="outline" disabled={isDownloading}>
+                      <Button variant="outline" disabled={isLoading || isDownloading}>
                         <Download className="h-4 w-4 mr-2" />
                         {isDownloading ? 'Downloading...' : 'Download'}
                         <ChevronDown className="h-4 w-4 ml-2" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => {
-                          if (items.length > 10) {
-                            setShowBulkDownloadConfirm(true);
-                          } else {
-                            handleBulkDownload();
-                          }
-                        }}
-                      >
+                      <DropdownMenuItem onClick={handleDownloadRequest} disabled={isLoading}>
                         <Download className="h-4 w-4 mr-2" />
                         Download All ({items.length}
                         {hasMore ? ` of ${total}` : ''} loaded)
@@ -644,14 +670,14 @@ export default function Media() {
           )}
 
           {/* Deep Link Error */}
-          {deepLinkError && (
+          {deepLinkErrorCode && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertDescription className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <span className="min-w-0">{deepLinkError}</span>
+                <span className="min-w-0">{DEEP_LINK_ERROR_MESSAGES[deepLinkErrorCode]}</span>
                 <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
                   {/* Retry button for transient errors (not "not found") */}
-                  {!deepLinkError.includes('not found') && (
+                  {deepLinkErrorCode !== 'not_found' && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -659,25 +685,7 @@ export default function Media() {
                         if (!hashParam) {
                           return;
                         }
-                        setDeepLinkError(null);
-                        setIsDeepLinkLoading(true);
-                        fetchMediaItemByHash(hashParam).then((result) => {
-                          setIsDeepLinkLoading(false);
-                          if (result.item) {
-                            lastResolvedDeepLinkRef.current = hashParam;
-                            setSelectedItem(result.item);
-                          } else {
-                            if (result.error === 'not_found') {
-                              lastResolvedDeepLinkRef.current = hashParam;
-                            }
-                            const errorMessages = {
-                              not_found: `Media item not found. It may have been deleted or the link is invalid.`,
-                              network_error: `Unable to load media item. Please check your connection and try again.`,
-                              server_error: `Server error while loading media item. Please try again later.`,
-                            };
-                            setDeepLinkError(result.error ? errorMessages[result.error] : null);
-                          }
-                        });
+                        void resolveDeepLinkByHash(hashParam);
                       }}
                     >
                       <RefreshCw className="h-4 w-4 mr-2" />
@@ -743,17 +751,12 @@ export default function Media() {
         <AlertDialog open={showBulkDownloadConfirm} onOpenChange={setShowBulkDownloadConfirm}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>
-                Download{' '}
-                {isSelectionMode && selectedHashes.size > 0 ? selectedHashes.size : items.length}{' '}
-                files?
-              </AlertDialogTitle>
+              <AlertDialogTitle>Download {downloadCount} files?</AlertDialogTitle>
               <AlertDialogDescription>
-                This will download{' '}
-                {isSelectionMode && selectedHashes.size > 0 ? selectedHashes.size : items.length}{' '}
-                files to your computer. Each file will be saved separately. Large downloads may take
-                a while and could be interrupted by your browser.
-                {!(isSelectionMode && selectedHashes.size > 0) && hasMore && (
+                This will download {downloadCount} files to your computer. Each file will be saved
+                separately. Large downloads may take a while and could be interrupted by your
+                browser.
+                {!isSelectionMode && hasMore && (
                   <> Scroll down to load more items before downloading if you need all {total}.</>
                 )}
               </AlertDialogDescription>
@@ -761,12 +764,10 @@ export default function Media() {
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
               <AlertDialogAction
-                onClick={() => {
-                  setShowBulkDownloadConfirm(false);
-                  handleBulkDownload();
-                }}
+                disabled={isLoading || isDownloading || downloadCount === 0}
+                onClick={handleBulkDownload}
               >
-                Download {isSelectionMode && selectedHashes.size > 0 ? 'Selected' : 'All'}
+                Download {isSelectionMode ? 'Selected' : 'All'}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

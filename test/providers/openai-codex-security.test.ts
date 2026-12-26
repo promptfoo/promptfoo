@@ -779,3 +779,19 @@ describe('Codex security lifecycle', () => {
     },
   );
 });
+
+it('falls back to the configured model when neither turn nor cost provides one', async () => {
+  mockRun.mockResolvedValue(createScanResult({}));
+  const response = await scan({ model: 'gpt-5.6-luna' }).callApi('Scan');
+  expect(response.metadata?.model).toBe('gpt-5.6-luna');
+});
+
+it.each([
+  [{ input_tokens: 42 }, { prompt: 42 }],
+  [{ output_tokens: 17 }, { completion: 17 }],
+])('preserves partial usage %j without inventing totals', async (usage, expected) => {
+  mockRun.mockResolvedValue(createScanResult({ usage } as TurnResultMetadata));
+  const response = await scan().callApi('Scan');
+  expect(response.tokenUsage).toStrictEqual(expected);
+  expect(response.cost).toBeUndefined();
+});
