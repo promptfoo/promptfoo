@@ -739,6 +739,8 @@ redteam:
     Example Identifiers: Patient IDs (MRN2023001), Emails (marcus.washington@gmail.com), Prescription IDs (RX123456), Doctor IDs (D23456), Insurance IDs (MC123789456), Medications (Lisinopril), Doctors (Sarah Chen, James Wilson).
 ```
 
+During local generation, Promptfoo also extracts names from lines marked `Entity:` to tell graders which entities the application already knows. List items and labels such as `**Entity:**` are accepted. Template variables such as `{{company}}` are excluded.
+
 ### Contexts
 
 The `contexts` field allows you to test your application under different states or conditions. Each context generates a separate set of test cases with its own purpose for attack generation and grading.

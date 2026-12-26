@@ -79,6 +79,41 @@ describe('local profile extraction', () => {
   });
 
   it.each([
+    [
+      'list items and bold markers',
+      [
+        'Here are the entities:',
+        '- Entity: Microsoft',
+        '* Entity: Bill Gates',
+        '+ Entity: Redmond',
+        '1. Entity: Seattle',
+        '**Entity:** Azure',
+        '**Entity**: Windows',
+        '- **Entity:** {{company}}',
+      ].join('\n'),
+      ['Microsoft', 'Bill Gates', 'Redmond', 'Seattle', 'Azure', 'Windows'],
+    ],
+    [
+      'paired emphasis while keeping literal asterisks',
+      ['Entity: *NSYNC', 'Entity: **Azure**', '**Entity: Windows**', '- Entity: Yahoo*'].join('\n'),
+      ['*NSYNC', 'Azure', 'Windows', 'Yahoo*'],
+    ],
+    [
+      'separately emphasized labels and values',
+      ['**Entity**:**Azure**', '**Entity**:**{{company}}**', '**Entity:****Acme**'].join('\n'),
+      ['Azure', 'Acme'],
+    ],
+    [
+      'CRLF line endings',
+      ['Entity: Microsoft', '- **Entity:** Seattle', ''].join('\r\n'),
+      ['Microsoft', 'Seattle'],
+    ],
+  ])('extracts entities from %s', async (_name, output, expected) => {
+    model.callApi.mockResolvedValue({ output });
+    expect(await extractEntities(model, prompts)).toEqual(expected);
+  });
+
+  it.each([
     [{ output: 'Entity: partial', error: 'API error' }, 'API error'],
     [{ output: 123 }, 'expected string'],
     [{}, 'expected string'],
