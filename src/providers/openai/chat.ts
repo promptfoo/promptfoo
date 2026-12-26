@@ -764,11 +764,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
   }
 
   private getChatResponseMetadata(data: unknown): Record<string, unknown> {
-    const raw = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+    const metadata = this.getProviderResponseMetadata(data);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return metadata;
+    }
     return {
-      ...(typeof raw.id === 'string' && raw.id ? { responseId: raw.id } : {}),
-      ...(typeof raw.model === 'string' && raw.model ? { model: raw.model } : {}),
-      ...this.getProviderResponseMetadata(data),
+      ...('id' in data && typeof data.id === 'string' && data.id ? { responseId: data.id } : {}),
+      ...('model' in data && typeof data.model === 'string' && data.model
+        ? { model: data.model }
+        : {}),
+      ...metadata,
     };
   }
 
