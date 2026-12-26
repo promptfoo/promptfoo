@@ -60,3 +60,15 @@ it('leaves existing fixtures intact and removes intermediates on OpenSSL failure
   expect(fs.readFileSync(original, 'utf8')).toBe('previous key');
   expect(fs.readdirSync(certs)).toEqual(['ca-key.pem']);
 });
+
+it('writes fixtures to the local certs directory even when CDPATH contains another one', () => {
+  const cwd = createTempDir();
+  onTestFinished(() => removeTempDir(cwd));
+  const other = path.join(cwd, 'other', 'certs');
+  fs.mkdirSync(other, { recursive: true });
+
+  generate(cwd, 'CDPATH=other\n');
+
+  expect(fs.readdirSync(other)).toEqual([]);
+  expect(fs.existsSync(path.join(cwd, 'certs', 'client.pfx'))).toBe(true);
+});

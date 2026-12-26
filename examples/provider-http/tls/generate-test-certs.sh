@@ -16,7 +16,7 @@ echo -e "${YELLOW}⚠️  WARNING: These certificates are for testing only!${NC}
 
 # Create certs directory
 mkdir -p certs
-cd certs
+cd ./certs
 cert_dir=$PWD
 work_dir=$(mktemp -d "$cert_dir/.certgen.XXXXXXXX")
 trap 'cd "$cert_dir" && rm -rf -- "$work_dir"' EXIT
