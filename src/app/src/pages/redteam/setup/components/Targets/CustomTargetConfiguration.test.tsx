@@ -136,6 +136,7 @@ it('keeps the unsafe stored config blocked when saving a correction exceeds the 
 it.each([
   'openai:chat:tenant/model.js',
   'openai:chat:tenant/model.py:Q4_K_M',
+  'openai:chat:tenant/model.pytorch-v2',
   'openai:chat:tenant/model.json-v2',
   'https://example.test/provider.js',
   'https://example.test/providers.json',
@@ -150,7 +151,7 @@ it.each([
 
 it.each([
   'providers-prod.json',
-  './providers-prod.json',
+  './providers-prod.yml',
   '/configs/providers-prod.json',
   'C:\\configs\\providers-prod.json',
   './provider.py',
