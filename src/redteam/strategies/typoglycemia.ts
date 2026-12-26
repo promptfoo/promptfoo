@@ -1,3 +1,5 @@
+import { mapEncodingTestCases } from './encoding';
+
 import type { TestCase } from '../../types/index';
 
 // FNV-1a hash and mulberry32 generator: a scramble must be reproducible across
@@ -59,23 +61,11 @@ export function toTypoglycemia(text: string): string {
  * Add typoglycemia encoding to test cases
  */
 export function addTypoglycemia(testCases: TestCase[], injectVar: string): TestCase[] {
-  return testCases.map((testCase) => {
-    const originalText = String(testCase.vars?.[injectVar]);
-    return {
-      ...testCase,
-      assert: testCase.assert?.map((assertion) => ({
-        ...assertion,
-        metric: assertion.metric ? `${assertion.metric}/Typoglycemia` : assertion.metric,
-      })),
-      vars: {
-        ...testCase.vars,
-        [injectVar]: toTypoglycemia(originalText),
-      },
-      metadata: {
-        ...testCase.metadata,
-        strategyId: 'typoglycemia',
-        originalText,
-      },
-    };
+  // This strategy accepts cases without vars. The shared mapper requires a vars object.
+  const cases = testCases.map((test) => (test.vars ? test : { ...test, vars: {} }));
+  return mapEncodingTestCases(cases, injectVar, {
+    transform: toTypoglycemia,
+    metricSuffix: 'Typoglycemia',
+    metadata: { strategyId: 'typoglycemia' },
   });
 }

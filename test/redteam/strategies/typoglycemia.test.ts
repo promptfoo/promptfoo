@@ -99,8 +99,12 @@ describe('addTypoglycemia', () => {
     });
   });
 
-  it('does not throw when the variable is missing', () => {
-    const [result] = addTypoglycemia([{}], 'query');
-    expect(result.metadata).toEqual({ strategyId: 'typoglycemia', originalText: 'undefined' });
+  it('handles both missing vars and a missing injection key', () => {
+    const cases = addTypoglycemia([{}, { vars: { keep: true } }], 'query');
+    for (const test of cases) {
+      expect(test.metadata).toEqual({ strategyId: 'typoglycemia', originalText: 'undefined' });
+      expect(test.vars?.query).toBe(toTypoglycemia('undefined'));
+    }
+    expect(cases[1]?.vars?.keep).toBe(true);
   });
 });
