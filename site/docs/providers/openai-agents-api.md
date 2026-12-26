@@ -20,7 +20,7 @@ Promptfoo adds the required `OpenAI-Beta: agents=v1` header. No additional SDK p
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Answer concisely.
@@ -44,7 +44,7 @@ Set `environment.type: openai_hosted` to let the agent execute commands and work
 
 ```yaml
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Run Python to check calculations and report the result.
