@@ -1,4 +1,4 @@
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS base
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 
 # Update Alpine packages to get latest security patches
 RUN apk upgrade --no-cache
@@ -53,11 +53,11 @@ FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
-# npm omits packages declared as both dev and optional dependencies with --omit=dev.
-# Remove this stage's dev declarations to retain those SDKs. Keep the lockfile
-# unchanged and copy the original manifest from the builder into the final image.
+# Removing dev declarations keeps optional SDKs under --omit=dev. Require the
+# locked feature peers here because the runtime image ships without npm.
+# The final image receives the unmodified manifest from the builder.
 RUN --mount=type=cache,target=/root/.npm \
-    npm pkg delete devDependencies && \
+    npm pkg delete devDependencies peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 

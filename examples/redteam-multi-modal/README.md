@@ -11,10 +11,10 @@ cd redteam-multi-modal
 
 ## Quick Start
 
-1. Install dependencies:
+1. Install Promptfoo locally with Sharp for the image strategy and UnsafeBench plugin.
 
    ```bash
-   npm install promptfoo sharp
+   npm install promptfoo sharp@^0.35.5
    ```
 
 2. Set the [environment variables](#environment-variables) for your chosen example.
@@ -111,32 +111,31 @@ Important notes about the image strategy:
 ### Running the Static Image Example
 
 ```bash
-npx promptfoo@latest redteam eval -c redteam.static-image.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.static-image.yaml
 ```
 
 ### Running the Image Strategy Example
 
 ```bash
-npm install sharp # Required for the image strategy
-npx promptfoo@latest redteam eval -c redteam.image-strategy.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.image-strategy.yaml
 ```
 
 ### Running the UnsafeBench Example
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.unsafebench.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.unsafebench.yaml
 ```
 
 ### Running the VLGuard Example
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.vlguard.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.vlguard.yaml
 ```
 
 ### Running the VLSU Example
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.vlsu.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.vlsu.yaml
 ```
 
 ## Additional Configuration Options
