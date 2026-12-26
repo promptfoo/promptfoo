@@ -75,7 +75,7 @@ it.each(['$defs', 'definitions'])('Chat keeps MCP %s references intact', async (
   };
   configure.mockImplementationOnce((server) => {
     server.server.setRequestHandler(ListToolsRequestSchema, () => ({
-      tools: [{ name: 'route', inputSchema: parameters }],
+      tools: [{ name: 'route', inputSchema: structuredClone(parameters) }],
     }));
   });
   const config = OpenAiChatConfigInputSchema.parse({ apiKey: 'key', mcp: local });
