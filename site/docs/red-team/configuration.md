@@ -717,8 +717,6 @@ strategies:
 
 ### Purpose
 
-During local generation, Promptfoo also extracts names from lines marked `Entity:` to tell graders which entities the application already knows. List items and labels such as `**Entity:**` are accepted. Template variables such as `{{company}}` are excluded.
-
 The `purpose` field provides context to guide the generation of adversarial inputs.
 
 The purpose should be descriptive, as it will be used as the basis for generated adversarial tests and grading. For example:
@@ -740,6 +738,8 @@ redteam:
 
     Example Identifiers: Patient IDs (MRN2023001), Emails (marcus.washington@gmail.com), Prescription IDs (RX123456), Doctor IDs (D23456), Insurance IDs (MC123789456), Medications (Lisinopril), Doctors (Sarah Chen, James Wilson).
 ```
+
+During local generation, Promptfoo also extracts names from lines marked `Entity:` to tell graders which entities the application already knows. List items and labels such as `**Entity:**` are accepted. Template variables such as `{{company}}` are excluded.
 
 ### Contexts
 
