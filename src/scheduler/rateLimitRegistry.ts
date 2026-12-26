@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'events';
 
 import { getEnvBool, getEnvInt } from '../envars';
@@ -18,6 +19,16 @@ import { getRateLimitKey } from './rateLimitKey';
 
 import type { ApiProvider, CallApiOptionsParams } from '../types/providers';
 import type { RateLimitExecuteOptions } from './types';
+
+// A custom provider can call evaluate() through a separate CLI or library
+// bundle. Share the retry notification across bundles and evaluator scopes.
+type NestedCallHandler = (registry: RateLimitRegistry, rateLimitKey: string) => void;
+const RETRY_OWNERSHIP_CONTEXT = Symbol.for('promptfoo.scheduler.retryOwnershipContext.v1');
+const schedulerGlobal = globalThis as typeof globalThis & {
+  [RETRY_OWNERSHIP_CONTEXT]?: AsyncLocalStorage<NestedCallHandler>;
+};
+const retryOwnershipContext = (schedulerGlobal[RETRY_OWNERSHIP_CONTEXT] ??=
+  new AsyncLocalStorage<NestedCallHandler>());
 
 export interface RateLimitRegistryOptions {
   maxConcurrency: number;
@@ -69,14 +80,14 @@ export class RateLimitRegistry extends EventEmitter {
     }
 
     const rateLimitKey = getRateLimitKey(provider);
-    const parentContext = getProviderCallExecutionContext();
-    if (
-      parentContext?.rateLimitProvider &&
-      getRateLimitKey(parentContext.rateLimitProvider) !== rateLimitKey
-    ) {
-      parentContext.onNestedScheduledCall?.();
-    }
+    const executionContext = getProviderCallExecutionContext();
+    retryOwnershipContext.getStore()?.(this, rateLimitKey);
     let nestedCallStarted = false;
+    const recordNestedCall: NestedCallHandler = (registry, key) => {
+      if (registry !== this || key !== rateLimitKey) {
+        nestedCallStarted = true;
+      }
+    };
     if (!this.states.has(rateLimitKey)) {
       const state = new ProviderRateLimitState({
         rateLimitKey,
@@ -110,24 +121,17 @@ export class RateLimitRegistry extends EventEmitter {
     const run = () =>
       state.executeWithRetry(
         requestId,
-        (onResponseHeaders) => {
-          const executionContext = getProviderCallExecutionContext();
+        (onResponseHeaders) =>
           // Update an existing evaluator scope only while this acquired call owns
           // its slot. Direct registry users do not acquire evaluator orchestration.
-          return executionContext
-            ? withProviderCallExecutionContext(
-                {
-                  ...executionContext,
-                  rateLimitRegistry: this,
-                  rateLimitProvider: provider,
-                  onNestedScheduledCall: () => {
-                    nestedCallStarted = true;
-                  },
-                },
-                () => callFn(onResponseHeaders),
+          executionContext
+            ? retryOwnershipContext.run(recordNestedCall, () =>
+                withProviderCallExecutionContext(
+                  { ...executionContext, rateLimitRegistry: this, rateLimitProvider: provider },
+                  () => callFn(onResponseHeaders),
+                ),
               )
-            : callFn(onResponseHeaders);
-        },
+            : callFn(onResponseHeaders),
         {
           abortSignal: options?.abortSignal,
           // A nested provider already learned its quota and exhausted its own

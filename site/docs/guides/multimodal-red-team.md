@@ -38,7 +38,7 @@ npx promptfoo@latest init --example redteam-multi-modal
 cd redteam-multi-modal
 
 # Install Promptfoo and Sharp in the same project
-npm install promptfoo sharp
+npm install promptfoo sharp@^0.35.5
 
 # Run the static image red team
 npm exec --no -- promptfoo redteam run -c promptfooconfig.static-image.yaml
@@ -87,7 +87,7 @@ This approach converts potentially harmful text into speech audio and then sends
 
 ## Setting Up Your Environment
 
-If you're creating the configuration files yourself, run `npm install promptfoo sharp` in your example directory first. The commands below use the local CLI so Promptfoo can find Sharp in the same project.
+If you're creating the configuration files yourself, run `npm install promptfoo sharp@^0.35.5` in your example directory first. The commands below use the local CLI so Promptfoo can find Sharp in the same project.
 
 Before running any of the examples, set up the necessary environment variables for your chosen provider:
 

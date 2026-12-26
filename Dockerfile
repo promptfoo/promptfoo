@@ -1,4 +1,4 @@
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS base
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 
 # Update Alpine packages to get latest security patches
 RUN apk upgrade --no-cache
@@ -29,6 +29,7 @@ ENV VITE_IS_HOSTED=1 \
 # Install dependencies (deterministic + cached). Copy workspace package manifests
 # before npm ci so the root lockfile can install all workspaces reproducibly.
 COPY package.json package-lock.json ./
+COPY vendor/rimraf-compat ./vendor/rimraf-compat
 COPY src/app/package.json ./src/app/package.json
 COPY site/package.json ./site/package.json
 # Block dependency lifecycle scripts during install, then rebuild only the esbuild
@@ -44,21 +45,20 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 
 WORKDIR /app
-RUN npm run build && chmod -R go+rX,go-w package.json dist
+RUN npm run build && chmod -R go+rX,go-w package.json dist vendor/rimraf-compat
 
 # Install production dependencies separately so the runtime image excludes
 # the app and docs build tools. Keep optional native packages, peers, and tsx.
 FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY vendor/rimraf-compat ./vendor/rimraf-compat
 # npm omits packages declared as both dev and optional dependencies with --omit=dev.
 # Remove this stage's dev declarations to retain those SDKs. Keep the lockfile
 # unchanged and copy the original manifest from the builder into the final image.
-# The Docker image includes Sharp from the locked development dependency.
+# Make Sharp a required peer in this stage so npm ci installs the locked version.
 RUN --mount=type=cache,target=/root/.npm \
-    SHARP_VERSION="$(node -p 'require("./package-lock.json").packages["node_modules/sharp"].version')" && \
-    npm pkg set "optionalDependencies.sharp=$SHARP_VERSION" && \
-    npm pkg delete devDependencies && \
+    npm pkg delete devDependencies peerDependenciesMeta.sharp && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
@@ -82,6 +82,7 @@ WORKDIR /app
 COPY --from=production-deps /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/vendor/rimraf-compat ./vendor/rimraf-compat
 
 RUN ln -s /app /app/node_modules/promptfoo && \
     ln -s /app/dist/src/entrypoint.js /usr/local/bin/promptfoo && \
