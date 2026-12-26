@@ -265,7 +265,14 @@ export default function CustomIntentSection() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div
+      className="flex flex-col gap-4"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          saveIntents.flush();
+        }
+      }}
+    >
       {error && (
         <Alert variant="destructive">
           <AlertContent>
@@ -321,7 +328,6 @@ export default function CustomIntentSection() {
                 <div className="flex-1">
                   <Textarea
                     value={isArrayIntent ? intent.join(' → ') : intent}
-                    onBlur={() => saveIntents.flush()}
                     onChange={
                       isArrayIntent ? undefined : (e) => editIntent(actualIndex, e.target.value)
                     }
