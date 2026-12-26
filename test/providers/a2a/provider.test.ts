@@ -449,6 +449,79 @@ describe('A2A tasks', () => {
     );
   });
 
+  it('does not poll when refreshing the OAuth token exhausts the polling budget', async () => {
+    vi.useFakeTimers();
+    const tokenUrl = 'https://auth.example.com/poll-token';
+    json({ ...createOAuthToken('initial'), expires_in: 1 });
+    send.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 1000);
+      return Response.json({ task: workingTask });
+    });
+    send.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 100);
+      return Response.json(createOAuthToken('refreshed'));
+    });
+    json(completedTask);
+
+    const result = await provider({
+      auth: { type: 'oauth', tokenUrl, clientId: 'client', clientSecret: 'fixture' },
+      polling: { timeoutMs: 100 },
+    }).callApi('hi');
+
+    expect(result.error).toContain('Timed out waiting for A2A task task-1 after 100ms');
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(request(2).url).toBe(tokenUrl);
+  });
+
+  it.each([
+    { status: 200, stop: 'deadline' },
+    { status: 400, stop: 'deadline' },
+    { status: 200, stop: 'caller cancellation' },
+  ])('stops an unfinished HTTP $status poll body on $stop', async ({ status, stop }) => {
+    vi.useFakeTimers();
+    json({ task: workingTask });
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    send.mockImplementationOnce(async (req) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          body = controller;
+          controller.enqueue(new TextEncoder().encode('{"id":"task-1",'));
+          req.signal.addEventListener('abort', () => controller.error(req.signal.reason), {
+            once: true,
+          });
+        },
+      });
+      return new Response(stream, { status });
+    });
+    const caller = new AbortController();
+    let result: Awaited<ReturnType<A2AProvider['callApi']>> | undefined;
+    const pending = provider({ timeoutMs: 5000, polling: { timeoutMs: 100 } })
+      .callApi('hi', undefined, { abortSignal: caller.signal })
+      .then((value) => {
+        result = value;
+      });
+
+    try {
+      await vi.advanceTimersByTimeAsync(99);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(result).toBeUndefined();
+      if (stop === 'caller cancellation') {
+        caller.abort(new Error('stop this evaluation'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result?.error).toContain('stop this evaluation');
+      } else {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(result?.error).toContain('Request timed out after 100 ms');
+      }
+      expect(request(1).signal.aborted).toBe(true);
+      expect(caller.signal.aborted).toBe(stop === 'caller cancellation');
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      body.error(new Error('test cleanup'));
+      await pending;
+    }
+  });
+
   it('ends polling on standard completed and falls back to the final structured task', async () => {
     const final = { id: 'task-1', status: { state: 'completed' }, metadata: { structured: true } };
     json({ task: { id: 'task-1', status: { state: 'working' } } }, final);
@@ -494,6 +567,21 @@ describe('A2A event streams', () => {
     const result = await provider({ mode: 'stream' }).callApi('hi');
     expect(result.output).toBe('hello\nnote');
     expect(result.raw).toEqual(events);
+  });
+
+  it.each(['', ': keep-alive\r\n\r\n'])('rejects a stream with no events: %j', async (body) => {
+    send.mockResolvedValueOnce(new Response(body));
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+    expect(result.error).toContain('A2A stream ended without any events');
+    expect(result.output).toBeUndefined();
+  });
+
+  it('returns literal brackets in a message from the last frame', async () => {
+    const event = { message: { ...message, parts: [{ text: '[]' }] } };
+    send.mockResolvedValueOnce(new Response(`data: ${JSON.stringify(event)}`));
+    const result = await provider({ mode: 'stream' }).callApi('hi');
+    expect(result.error).toBeUndefined();
+    expect(result.output).toBe('[]');
   });
 
   it('rejects malformed SSE data', async () => {
@@ -575,3 +663,28 @@ describe('A2A transforms', () => {
     expect((await provider({ transformResponse }).callApi('hi')).error).toContain(error);
   });
 });
+
+it.each([false, true])(
+  'retains the first artifact context with preceding task %s',
+  async (precedingTask) => {
+    const update = (contextId: string, text: string, append: boolean) => ({
+      artifactUpdate: {
+        contextId,
+        taskId: 'task-1',
+        append,
+        artifact: { artifactId: 'answer', parts: [{ text }] },
+      },
+    });
+    stream(
+      ...(precedingTask ? [{ task: workingTask }] : []),
+      update('first', 'hello ', false),
+      update('later', 'world', true),
+      { statusUpdate: { taskId: 'task-1', status: completedTask.status, final: true } },
+    );
+    expect(await provider({ mode: 'stream' }).callApi('hi')).toMatchObject({
+      output: 'hello world',
+      sessionId: 'first',
+      metadata: { a2a: { contextId: 'first' } },
+    });
+  },
+);

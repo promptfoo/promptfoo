@@ -485,6 +485,13 @@ describe('row navigation', () => {
     expect(location.search).toBe('?keep=yes');
   });
 
+  it('labels full-run totals when filtered metrics are unavailable', () => {
+    renderTable(header({}), { filterMode: 'passes' });
+    expect(screen.getByText(/Filtered metrics are unavailable/)).toBeVisible();
+    act(() => store.setState({ filteredMetrics: [metrics] }));
+    expect(screen.queryByText(/Filtered metrics are unavailable/)).toBeNull();
+  });
+
   it('shows an empty filtered set without requesting a negative offset for a deep link', () => {
     visit('/?rowId=51' + hash);
     store.setState({ filteredResultsCount: 0 });
@@ -1056,4 +1063,18 @@ it('toggles the verdict, full prompt and inference details independently for a l
   expect(target().getByText('Second prompt')).toBeVisible();
   expect(target().queryByText('120ms')).not.toBeInTheDocument();
   expect(target().queryByText('FAIL')).not.toBeInTheDocument();
+});
+
+it.each([
+  'golden-047-brushless-dc-motor-assemblies-for-appliances-description-a45abef4',
+  'ThisIsAnOrdinaryLongTestDescriptionWithoutWhitespaceOrHyphens1234567890',
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+  'promptfoo://blob/abc123def456789012345678901234567890',
+])('renders description %s as text', (description) => {
+  renderTable(
+    { head, body: [{ ...row, test: { ...row.test, description } }] },
+    { maxTextLength: 1000 },
+  );
+  expect(screen.getByText(description)).toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'Base64 encoded image' })).toBeNull();
 });
