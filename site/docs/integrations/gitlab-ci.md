@@ -7,6 +7,27 @@ description: Automate LLM testing in GitLab CI pipelines with Promptfoo. Configu
 
 This guide shows how to integrate Promptfoo's LLM evaluation into your GitLab CI pipeline. This allows you to automatically test your prompts and models whenever changes are made to your repository.
 
+## Reusable template (shortcut)
+
+If you do not want to copy the job below into every project, include the maintained template and extend one hidden job:
+
+```yaml title=".gitlab-ci.yml"
+include:
+  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/integration-gitlab-ci/promptfoo-eval.yml'
+
+eval-my-prompts:
+  extends: .promptfoo-eval
+  rules:
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
+  variables:
+    PROMPTFOO_CONFIG: promptfooconfig.yaml
+    PROMPTFOO_PASS_RATE_THRESHOLD: '90'
+```
+
+The template runs `promptfoo eval`, publishes JUnit and JSON results, caches responses and fails below the pass-rate threshold. The rule limits the job to protected branches. Keep provider keys in protected variables and run only trusted configs with those keys.
+
+See [examples/integration-gitlab-ci](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-gitlab-ci) for every variable. Pin the `include` URL to a commit SHA or tag for reproducible pipelines. The rest of this page explains the same setup step by step, which is useful when you need to customize it.
+
 ## Prerequisites
 
 - A GitLab repository
