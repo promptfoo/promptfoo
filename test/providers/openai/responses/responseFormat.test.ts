@@ -29,3 +29,15 @@ describe('Responses text format', () => {
     });
   });
 });
+
+it('retains flat false and prefers a nested false over a top-level true', async () => {
+  const schema = { type: 'object' };
+  for (const fields of [
+    { schema, strict: false },
+    { strict: true, json_schema: { name: 'x', schema, strict: false } },
+  ]) {
+    expect(await text({ type: 'json_schema', ...fields })).toMatchObject({
+      format: { strict: false },
+    });
+  }
+});

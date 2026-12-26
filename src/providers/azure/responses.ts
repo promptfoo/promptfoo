@@ -258,7 +258,11 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...(config.max_tool_calls ? { max_tool_calls: config.max_tool_calls } : {}),
       ...(config.previous_response_id ? { previous_response_id: config.previous_response_id } : {}),
       text: {
-        format: getResponsesTextFormat(responseFormat, this.isDefaultTextProvider),
+        format: getResponsesTextFormat(
+          responseFormat,
+          this.isDefaultTextProvider,
+          context?.vars === undefined,
+        ),
         ...(isReasoningModel && config.verbosity ? { verbosity: config.verbosity } : {}),
       },
       ...(config.truncation ? { truncation: config.truncation } : {}),
