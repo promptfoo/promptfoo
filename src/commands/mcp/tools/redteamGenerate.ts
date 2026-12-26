@@ -10,10 +10,10 @@ import {
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
   REDTEAM_MODEL,
 } from '../../../redteam/constants';
-import { getRedteamRunErrorMessage } from '../../../redteam/shared';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { RedteamGenerateOptionsSchema } from '../../../validators/redteam';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
+import { redteamToolFailure } from './redteamRun';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamCliGenerateOptions } from '../../../redteam/types';
@@ -312,13 +312,7 @@ export function registerRedteamGenerateTool(server: McpServer) {
 
         return createToolResponse('redteam_generate', true, generationData);
       } catch (error: unknown) {
-        const message =
-          getRedteamRunErrorMessage(error) ??
-          (error instanceof Error && error.message.includes('timed out')
-            ? 'Redteam test generation timed out'
-            : 'Redteam test generation failed');
-        logger.error(message);
-        return createToolResponse('redteam_generate', false, undefined, message);
+        return redteamToolFailure('redteam_generate', error);
       }
     },
   );

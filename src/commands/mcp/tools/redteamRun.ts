@@ -8,6 +8,15 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamRunOptions } from '../../../redteam/types';
 
+export function redteamToolFailure(tool: 'redteam_run' | 'redteam_generate', error: unknown) {
+  const operation = tool === 'redteam_run' ? 'Redteam scan' : 'Redteam test generation';
+  const timeout = error instanceof Error && error.message.includes('timed out');
+  const message =
+    getRedteamRunErrorMessage(error) ?? `${operation} ${timeout ? 'timed out' : 'failed'}`;
+  logger.error(message);
+  return createToolResponse(tool, false, undefined, message);
+}
+
 /**
  * Run a redteam scan to test AI systems for vulnerabilities
  *
@@ -219,13 +228,7 @@ export function registerRedteamRunTool(server: McpServer) {
 
         return createToolResponse('redteam_run', true, scanData);
       } catch (error: unknown) {
-        const message =
-          getRedteamRunErrorMessage(error) ??
-          (error instanceof Error && error.message.includes('timed out')
-            ? 'Redteam scan timed out'
-            : 'Redteam scan failed');
-        logger.error(message);
-        return createToolResponse('redteam_run', false, undefined, message);
+        return redteamToolFailure('redteam_run', error);
       }
     },
   );

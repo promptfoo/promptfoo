@@ -380,7 +380,7 @@ Plugins use the global `numTests` value unless an override is set. The web setup
 
 To see the list of available plugins on the command line, run `promptfoo redteam plugins`.
 
-`redteam generate` and `redteam run` stop if generation produces no tests. If a plugin configuration, language, or context has no tests in the final suite, the CLI and scan report flag **Partial coverage** and list what was missed. Use `--strict` to stop before saving or running an incomplete suite.
+`redteam generate` and `redteam run` stop if generation produces no tests. If a plugin configuration, language, or context has no tests in the final suite, the CLI warns about **Partial coverage**. The generated suite records the omissions in `metadata.generation`. Use `--strict` to stop before saving or running an incomplete suite.
 
 For dataset plugins, keep the `basic` strategy enabled and check dataset access and filters.
 

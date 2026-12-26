@@ -5,6 +5,7 @@ import { cloudConfig } from '../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { addRetryTestCases } from '../../../src/redteam/strategies/retry';
+import * as cloud from '../../../src/util/cloud';
 import { clearEvalTables } from '../../util/evalDb';
 
 import type { AtomicTestCase } from '../../../src/types/index';
@@ -98,6 +99,22 @@ describe('retry strategy', () => {
       targetIds,
     });
     expect(cases.map(({ metadata }) => metadata?.contextId)).toEqual(['guest', 'guest']);
+  });
+
+  it('looks beyond newer failures from other contexts in cloud history', async () => {
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+    const history = ['admin', 'guest'].map((contextId) => ({
+      evalId: 'past',
+      testCase: { vars: { prompt: contextId }, metadata: { ...metadata, contextId } },
+      response: null,
+    }));
+    const request = vi.spyOn(cloud, 'makeRequest').mockImplementation(async (path) => {
+      const limit = Number(new URLSearchParams(path.split('?')[1]).get('limit'));
+      return Response.json({ results: history.slice(0, limit) });
+    });
+    const cases = await addRetryTestCases([seed], 'prompt', { contextId: 'guest', targetIds });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(cases.map((test) => test.vars?.prompt)).toEqual(['guest']);
   });
 
   it('replays the final single-turn attack in its stored variable and restarts multi-turn attacks', async () => {
