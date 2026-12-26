@@ -94,29 +94,18 @@ describe('runAssertion', () => {
       expect(await measure({ type, threshold }, sample)).toMatchObject({ pass: true, score: 1 });
     });
 
-    const atCutoff = { logProbs: [-Math.log(5)] };
-
-    it.each([NaN, Infinity, -Infinity, -1])(
-      'rejects invalid latency threshold %s',
-      async (threshold) => {
-        await expect(measure({ type: 'latency', threshold }, { latencyMs: 50 })).rejects.toThrow(
+    it.each([NaN, Infinity, -Infinity, -1])('rejects invalid latency input %s', async (value) => {
+      for (const type of ['latency', 'not-latency'] as const) {
+        await expect(measure({ type, threshold: value }, { latencyMs: 50 })).rejects.toThrow(
           'Latency assertion threshold must be a finite, non-negative number',
         );
-      },
-    );
+        await expect(measure({ type, threshold: 100 }, { latencyMs: value })).rejects.toThrow(
+          'Latency assertion requires a finite, non-negative latency',
+        );
+      }
+    });
 
-    it.each([
-      ['latency', 50, true],
-      ['latency', 150, false],
-      ['not-latency', 150, true],
-    ] as const)('%s compares %s against 100', async (type, latencyMs, pass) => {
-      expect((await measure({ type, threshold: 100 }, { latencyMs })).pass).toBe(pass);
-    });
-    it.each([NaN, Infinity, -Infinity, -1])('rejects invalid latency %s', async (latencyMs) => {
-      await expect(measure({ type: 'latency', threshold: 100 }, { latencyMs })).rejects.toThrow(
-        'Latency assertion requires a finite, non-negative latency',
-      );
-    });
+    const atCutoff = { logProbs: [-Math.log(5)] };
     const certain = { logProbs: [0, 0] };
     it.each([
       ['latency', 0, { latencyMs: 1 }, 'Latency 1ms is greater than threshold 0ms'],
