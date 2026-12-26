@@ -114,7 +114,7 @@ By default, `eval` requires all tests to pass.
 npx promptfoo@latest eval
 ```
 
-For a 95% quality gate, use this command as the eval step in your pipeline.
+Use this command when the eval exit code is your only quality gate. At 95%, 19 passing tests out of 20 are enough. The GitHub Actions and Jenkins examples below also check `stats.failures` and reject even one failure.
 
 ```bash
 PROMPTFOO_PASS_RATE_THRESHOLD=95 npx promptfoo@latest eval -o results.json

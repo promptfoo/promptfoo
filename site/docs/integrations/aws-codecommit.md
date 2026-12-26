@@ -12,7 +12,7 @@ This guide shows how to run promptfoo in AWS CodeBuild for repositories hosted i
 Use this setup when you want to:
 
 - Run `promptfoo eval` on every push or pull request
-- Fail a build when assertions fail
+- Fail a build when the test pass rate falls below the configured threshold
 - Persist JSON/HTML eval reports as CodeBuild artifacts
 - Run `promptfoo code-scans run` against CodeCommit pull requests and post a summary comment back to the pull request
 

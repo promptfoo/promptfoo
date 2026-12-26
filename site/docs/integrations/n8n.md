@@ -69,21 +69,20 @@ trap 'rm -rf "$report_dir"' EXIT
 
 PROMPTFOO_PASS_RATE_THRESHOLD=0 promptfoo eval \
   -c /data/promptfooconfig.yaml \
-  --prompts "/data/prompts/**/*.json" \
   --output "$report_dir/results.json" \
   --share >&2
 cat "$report_dir/results.json"
 ```
 
-Set the working directory to `/data` (mount it with Docker volume) and set it to execute once (one run per trigger).
+Enable **Execute Once** and mount the config and prompts under `/data`. The command uses the prompts listed in `promptfooconfig.yaml`. To override that list, pass `--prompts` with the path to a specific prompt file.
 
 The IF node applies the quality gate, so the eval step uses a 0% threshold to keep completed results available even when tests fail. The command sends CLI logs to stderr and reserves stdout for the JSON report. An operational error stops the command before it emits a report.
 
 :::info
-The **Execute Command** node that we rely on is only available in **self‑hosted** n8n. n8n Cloud does **not** expose it yet.
+This example requires a trusted, self-hosted n8n instance with [Execute Command](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/) available. The node is disabled by default starting in n8n 2.0.
 :::
 
-### Sample “Parse & alert” snippet (Code node, JavaScript)
+### Sample “Parse & alert” snippet (Code node, JavaScript) {#sample-parse--alert-snippet-codenode-typescript}
 
 ```js
 const [item] = $input.all();
@@ -218,7 +217,7 @@ the failure.
 
 | Symptom                                     | Likely cause / fix                                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| **`Execute Command node not available`**    | You’re on n8n Cloud; switch to self‑hosted.                                                           |
+| **`Execute Command node not available`**    | Check that your self-hosted instance allows this node.                                                |
 | **`promptfoo: command not found`**          | Promptfoo not installed inside the container. Rebuild your Docker image or add an install step.       |
 | **Run fails with `ENOENT` on config paths** | Make sure the prompts/config volume is mounted at the same path you reference in the command.         |
 | **Large evals time‑out**                    | Increase the node’s “Timeout (s)” setting _or_ chunk your test cases and iterate inside the workflow. |
