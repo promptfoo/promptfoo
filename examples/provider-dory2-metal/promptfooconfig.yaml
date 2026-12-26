@@ -10,6 +10,7 @@ providers:
     config: &server
       apiBaseUrl: http://localhost:8427/v1
       apiKeyRequired: false
+      useDefaultApiKey: false # keep OPENAI_API_KEY away from this server
       max_tokens: 16384 # includes the thinking
       showThinking: false
   - id: openai:chat:dory2-4b-k2
@@ -22,7 +23,7 @@ providers:
 defaultTest:
   assert:
     - type: javascript
-      value: output.trim().split(/\s+/).pop().replace(/[^\d.]/g, '') === context.vars.answer
+      value: output.trim().split(/\s+/).pop().replace(/^\*+|[*.]+$/g, '') === context.vars.answer
 
 tests:
   - vars:
