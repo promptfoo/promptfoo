@@ -142,6 +142,11 @@ it.each<CallApiContextParams['vars']>([
   { endpoint: 'https://example.test/run#access_token=opaque' },
   { env: { APP_ENCRYPTIONKEY: 'opaque' } },
   { env: { GCP_PRIVATEKEY: 'opaque' } },
+  { reference: 'ghp_' + 'a'.repeat(36) },
+  { privateKeyPem: '-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----' },
+  { 'client.secret': 'opaque' },
+  { 'db[password]': 'opaque' },
+  { 'request.headers.X-Custom': 'opaque' },
   { reference: 'eyJabc.def.ghi' },
   { reference: 'sk-123456789012345678901234567890' },
   { apiToken: 'abc123' },
@@ -179,14 +184,16 @@ it('preserves observable key order and keeps inputs out of the cache key', async
   expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
 });
 
-it('reuses bracket-prefixed text prompts', async () => {
-  enableCache();
-  write('console.log("ran")');
-  const target = new ScriptCompletionProvider(script);
-  const instruction = '[INST] Hello [/INST]';
-  expect(await target.callApi(instruction)).toEqual({ output: 'ran' });
-  expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
-});
+it.each(['[INST] Hello [/INST]', '{Example} Hello'])(
+  'reuses text prompt %s',
+  async (instruction) => {
+    enableCache();
+    write('console.log("ran")');
+    const target = new ScriptCompletionProvider(script);
+    expect(await target.callApi(instruction)).toEqual({ output: 'ran' });
+    expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
+  },
+);
 
 it('bypasses reads and writes when the caller busts the cache', async () => {
   enableCache();
