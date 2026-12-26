@@ -59,12 +59,12 @@ async function submit(config?: Partial<UnifiedConfig>) {
 it.each([
   ['prompts', { prompts: ['  '] }],
   ['scalar prompts', { prompts: '  ' }],
-  ['map without usable labels', { prompts: { hello: '  ' } }],
+  ['map without usable text', { prompts: { '  ': 'label' } }],
   ['missing prompts', { prompts: undefined }],
   ['tests', { tests: '' }],
   ['blank tests', { tests: '  ' }],
   ['missing tests', { tests: undefined }],
-  ['providers', { providers: [{ label: 'Missing id', config: { foo: 'bar' } }] }],
+  ['providers', { providers: ['echo', { label: 'Missing id', config: { foo: 'bar' } }] }],
 ] as const)('disables Run if only %s are unusable', (_, config) => {
   useStore.getState().updateConfig(config as Partial<UnifiedConfig>);
   render(<RunTestSuiteButton />);
@@ -79,7 +79,7 @@ it.each([
       '': 'Missing raw',
       'file://blank.txt': '  ',
     },
-    expected: [{ raw: 'file://prompt.txt', label: 'Friendly prompt' }],
+    expected: [{ raw: 'file://prompt.txt', label: 'Friendly prompt' }, 'file://blank.txt'],
   },
 ])(
   'serializes $prompts and preserves scalar providers and tests',

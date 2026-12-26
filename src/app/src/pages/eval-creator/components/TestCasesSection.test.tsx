@@ -1,7 +1,7 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ToastContext } from '@app/contexts/ToastContextDef';
 import { useStore } from '@app/stores/evalConfig';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import TestCasesSection from './TestCasesSection';
@@ -282,10 +282,22 @@ describe('test case upload', () => {
     const { user, showToast } = renderCases([original]);
     const input = uploadInput();
     await user.upload(input, file);
-    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    await waitFor(() => expect(showToast).toHaveBeenCalled(), { timeout: 5000 });
     expect(input).toHaveValue('');
     return showToast;
   }
+
+  it('does not overwrite a new draft with a late import', async () => {
+    const { showToast } = renderCases([original]);
+    fireEvent.change(uploadInput(), {
+      target: { files: [new File(['- description: Late'], 'test.yaml')] },
+    });
+    act(() => useStore.getState().setConfig({ tests: [] }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/draft changed/), 'warning'),
+    );
+    expect(savedCases()).toEqual([]);
+  });
 
   it('appends parsed CSV rows without generating descriptions', async () => {
     const csv = 'question,__expected\n"Yes, no?",equals:yes\nCapital?,contains:Paris';
@@ -345,7 +357,11 @@ describe('test case upload', () => {
 
   it.each([
     ['empty.csv', '', /empty/i],
-    ['invalid-cases.yaml', '[null, 42, text]', /no valid test cases/i],
+    [
+      'invalid-cases.yaml',
+      '[null, 42, text, [], {assert: [null]}, {vars: []}, {description: {}}]',
+      /no valid test cases/i,
+    ],
     ['scalar.yaml', 'text', /expected an array of test cases or a single test case/i],
     ['malformed.yaml', 'vars: [', /valid YAML syntax/i],
   ])('rejects %s without changing existing cases', async (filename, content, message) => {

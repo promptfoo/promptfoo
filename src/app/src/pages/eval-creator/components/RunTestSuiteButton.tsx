@@ -5,16 +5,10 @@ import { Button } from '@app/components/ui/button';
 import { Spinner } from '@app/components/ui/spinner';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useToast } from '@app/hooks/useToast';
-import { normalizeLocalProviders } from '@app/pages/redteam/setup/components/Targets/helpers';
 import { useStore } from '@app/stores/evalConfig';
 import { callApi } from '@app/utils/api';
 import { useLocation, useNavigate } from 'react-router';
-import {
-  countTests,
-  normalizePrompts,
-  normalizePromptsForJob,
-  normalizeProviders,
-} from './setupReadiness';
+import { countTests, getProviderSetup, normalizePromptsForJob } from './setupReadiness';
 import type { CreateJobResponse, GetJobResponse } from '@promptfoo/types/api/eval';
 
 const POLL_TIMEOUT_MS = 30_000;
@@ -22,21 +16,9 @@ const POLL_TIMEOUT_MS = 30_000;
 const RunTestSuiteButton = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { config } = useStore();
+  const { config, getTestSuite } = useStore();
   const { showToast } = useToast();
-  const {
-    defaultTest,
-    derivedMetrics,
-    description,
-    env,
-    evaluateOptions,
-    prompts,
-    providers,
-    scenarios,
-    tests,
-    tracing,
-    extensions,
-  } = config;
+  const { prompts, providers, tests } = config;
   const [isRunning, setIsRunning] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
   const [runError, setRunError] = useState<string | null>(null);
@@ -61,13 +43,12 @@ const RunTestSuiteButton = () => {
     };
   }, [clearPollInterval]);
 
-  const normalizedProviders = normalizeProviders(providers);
-  const normalizedPrompts = normalizePrompts(prompts);
+  const normalizedPrompts = normalizePromptsForJob(prompts);
   const testCount = countTests(tests);
 
   const isDisabled =
     isRunning ||
-    normalizedProviders.length === 0 ||
+    !getProviderSetup(providers).ready ||
     normalizedPrompts.length === 0 ||
     testCount === 0;
 
@@ -84,17 +65,8 @@ const RunTestSuiteButton = () => {
         ? location.state.sourceEvalId
         : undefined;
     const testSuite = {
-      defaultTest,
-      derivedMetrics,
-      description,
-      env,
-      evaluateOptions,
-      prompts: normalizePromptsForJob(prompts),
-      providers: normalizeLocalProviders(providers, { forRuntime: true }),
-      scenarios,
-      tests, // Note: This is 'tests' in the API, not 'testCases'
-      tracing,
-      extensions,
+      ...getTestSuite(),
+      prompts: normalizedPrompts,
       ...(sourceEvalId && { sourceEvalId }),
     };
 

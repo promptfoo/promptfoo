@@ -2,7 +2,7 @@ import { TooltipProvider } from '@app/components/ui/tooltip';
 import { ToastContext } from '@app/contexts/ToastContextDef';
 import { DEFAULT_CONFIG, useStore } from '@app/stores/evalConfig';
 import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -112,7 +112,9 @@ describe('setup progress', () => {
   });
 
   it('does not count provider options without an id as ready', async () => {
-    await renderCreator({ providers: [{ label: 'Missing id', config: { foo: 'bar' } }] });
+    await renderCreator({ providers: ['echo', { label: 'Missing id', config: { foo: 'bar' } }] });
+    expect(button('Edit YAML')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Provider' })).toBeNull();
     expect(screen.getByText('0 of 3 required steps complete')).toBeVisible();
     expect(button('Providers: Missing')).toBeVisible();
   });
@@ -228,6 +230,16 @@ providers:
     expect(button('Providers: Missing')).toBeVisible();
     await user.upload(input(), file);
     await waitFor(() => expect(config().providers).toEqual(providers));
+  });
+
+  it('replaces the previous draft with the latest upload without inheriting credentials', async () => {
+    const { showToast } = await renderCreator();
+    act(() => useStore.getState().setConfig({ env: { OPENAI_API_KEY: 'old' }, tests: [{}] }));
+    for (const yaml of ['providers: [first]', 'providers: [echo]']) {
+      fireEvent.change(input(), { target: { files: [new File([yaml], 'config.yaml')] } });
+    }
+    await waitFor(() => expect(config()).toEqual({ providers: ['echo'] }));
+    expect(showToast).toHaveBeenCalledOnce();
   });
 
   it('submits target aliases and derived metrics from an uploaded draft', async () => {

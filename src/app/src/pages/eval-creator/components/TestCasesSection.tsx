@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
 import { useStore } from '@app/stores/evalConfig';
+import { isRecord } from '@app/utils/isRecord';
 import { testCaseFromCsvRow } from '@promptfoo/csv';
 import TestCaseDialog from './TestCaseDialog';
 import type { CsvRow, TestCase, TestGeneratorConfig } from '@promptfoo/types';
@@ -30,34 +31,21 @@ interface TestCasesSectionProps {
   onOpenYamlEditor?: () => void;
 }
 
-// Validation function for TestCase structure
+// Accept incomplete drafts, but only shapes the form can display without data loss.
 function isValidTestCase(obj: unknown): obj is TestCase {
-  if (!obj || typeof obj !== 'object') {
-    return false;
-  }
-
-  const testCase = obj as Record<string, unknown>;
-
-  // Check required structure - vars should be an object if present
-  if (testCase.vars && typeof testCase.vars !== 'object') {
-    return false;
-  }
-
-  // Check assert array if present
-  if (testCase.assert && !Array.isArray(testCase.assert)) {
-    return false;
-  }
-
-  // Check options if present
-  if (testCase.options && typeof testCase.options !== 'object') {
-    return false;
-  }
-
-  return true;
+  return (
+    isRecord(obj) &&
+    (obj.description == null || typeof obj.description === 'string') &&
+    (obj.vars == null || isRecord(obj.vars)) &&
+    (obj.options == null || isRecord(obj.options)) &&
+    (obj.assert == null ||
+      (Array.isArray(obj.assert) &&
+        obj.assert.every((item) => isRecord(item) && typeof item.type === 'string')))
+  );
 }
 
 function isTestGeneratorConfig(obj: unknown): obj is TestGeneratorConfig {
-  return obj !== null && typeof obj === 'object' && 'path' in obj;
+  return isRecord(obj) && 'path' in obj;
 }
 
 function isInlineTestCase(obj: unknown): obj is TestCase {
@@ -105,112 +93,83 @@ const TestCasesSection = ({ varsList, onOpenYamlEditor }: TestCasesSectionProps)
     event.preventDefault();
 
     const file = event.target.files?.[0];
-    if (file) {
-      const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
-      if (file.size > MAX_FILE_SIZE) {
-        showToast('File size exceeds 50MB limit. Please use a smaller file.', 'error');
-        event.target.value = ''; // Reset file input
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      showToast('File size exceeds 50MB limit. Please use a smaller file.', 'error');
+      return;
+    }
+    const csv = file.name.toLowerCase().endsWith('.csv');
+    if (!csv && !/\.ya?ml$/i.test(file.name)) {
+      showToast(
+        'Unsupported file type. Please upload a CSV (.csv) or YAML (.yaml, .yml) file.',
+        'error',
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const text = reader.result as string;
+      if (!text.trim()) {
+        showToast('The file appears to be empty. Please select a file with content.', 'error');
         return;
       }
 
-      const fileName = file.name.toLowerCase();
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        const text = e.target?.result?.toString();
-        if (!text || text.trim() === '') {
-          showToast('The file appears to be empty. Please select a file with content.', 'error');
-          event.target.value = ''; // Reset file input
+      try {
+        let cases: TestCase[];
+        if (csv) {
+          const { parse } = await import('csv-parse/browser/esm/sync');
+          const rows: CsvRow[] = parse(text, { columns: true });
+          cases = rows.map((row) => testCaseFromCsvRow(row) as TestCase);
+          if (!cases.length) {
+            showToast('No test cases found in the file.', 'warning');
+            return;
+          }
+        } else {
+          const { loadYaml } = await import('@promptfoo/util/yamlLoad');
+          const parsed = loadYaml(text);
+          const entries: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+          cases = entries.filter(isValidTestCase).map((item, i) => ({
+            ...item,
+            description: item.description || `Test Case #${testCases.length + i + 1}`,
+          }));
+          if (!cases.length) {
+            showToast(
+              'No valid test cases found. Expected an array of test cases or a single test case object.',
+              'error',
+            );
+            return;
+          }
+          if (cases.length < entries.length) {
+            showToast(
+              `${entries.length - cases.length} invalid test cases were skipped.`,
+              'warning',
+            );
+          }
+        }
+        if (config !== useStore.getState().config) {
+          showToast('The draft changed while loading. Import the test cases again.', 'warning');
           return;
         }
-
-        try {
-          let newTestCases: TestCase[] = [];
-
-          if (fileName.endsWith('.csv')) {
-            // Handle CSV files
-            const { parse: parseCsv } = await import('csv-parse/browser/esm/sync');
-            const rows: CsvRow[] = parseCsv(text, { columns: true });
-            newTestCases = rows.map((row) => testCaseFromCsvRow(row) as TestCase);
-          } else if (fileName.endsWith('.yaml') || fileName.endsWith('.yml')) {
-            // Handle YAML files
-            const { loadYaml } = await import('@promptfoo/util/yamlLoad');
-            const parsedYaml = loadYaml(text);
-
-            if (Array.isArray(parsedYaml)) {
-              // Validate array of test cases
-              const validTestCases = parsedYaml.filter(isValidTestCase);
-              if (validTestCases.length === 0) {
-                throw new Error(
-                  'No valid test cases found in YAML file. Please ensure test cases have proper structure.',
-                );
-              }
-              if (validTestCases.length < parsedYaml.length) {
-                showToast(
-                  `Warning: ${parsedYaml.length - validTestCases.length} invalid test cases were skipped.`,
-                  'warning',
-                );
-              }
-              newTestCases = validTestCases;
-            } else if (parsedYaml && isValidTestCase(parsedYaml)) {
-              // Single test case
-              newTestCases = [parsedYaml];
-            } else {
-              throw new Error(
-                'Invalid YAML format. Expected an array of test cases or a single test case object with valid structure.',
-              );
-            }
-          } else {
-            showToast(
-              'Unsupported file type. Please upload a CSV (.csv) or YAML (.yaml, .yml) file.',
-              'error',
-            );
-            event.target.value = ''; // Reset file input
-            return;
-          }
-
-          if (newTestCases.length === 0) {
-            showToast('No test cases found in the file.', 'warning');
-            event.target.value = ''; // Reset file input
-            return;
-          }
-
-          // Add description only for YAML files if missing
-          if (fileName.endsWith('.yaml') || fileName.endsWith('.yml')) {
-            newTestCases = newTestCases.map((tc, idx) => ({
-              ...tc,
-              description: tc.description || `Test Case #${testCases.length + idx + 1}`,
-            }));
-          }
-
-          setTestCases([...testCases, ...newTestCases]);
-          showToast(
-            `Successfully imported ${newTestCases.length} test case${newTestCases.length === 1 ? '' : 's'}`,
-            'success',
-          );
-        } catch (error) {
-          console.error('Error parsing file:', error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-
-          if (fileName.endsWith('.csv')) {
-            showToast(
-              'Failed to parse CSV file. Please ensure it has valid CSV format with headers.',
-              'error',
-            );
-          } else if (fileName.endsWith('.yaml') || fileName.endsWith('.yml')) {
-            showToast(
-              errorMessage.includes('Invalid YAML') || errorMessage.includes('No valid test cases')
-                ? errorMessage
-                : 'Failed to parse YAML file. Please ensure it contains valid YAML syntax.',
-              'error',
-            );
-          }
-        }
-
-        // Reset file input
-        event.target.value = '';
-      };
-      reader.readAsText(file);
-    }
+        setTestCases([...testCases, ...cases]);
+        showToast(
+          `Successfully imported ${cases.length} test case${cases.length === 1 ? '' : 's'}`,
+          'success',
+        );
+      } catch {
+        showToast(
+          csv
+            ? 'Failed to parse CSV file. Please ensure it has valid CSV format with headers.'
+            : 'Failed to parse YAML file. Please ensure it contains valid YAML syntax.',
+          'error',
+        );
+      }
+    };
+    reader.onerror = () => showToast('Failed to read file', 'error');
+    reader.readAsText(file);
   };
 
   const handleRemoveTestCase = (event: React.MouseEvent, index: number) => {

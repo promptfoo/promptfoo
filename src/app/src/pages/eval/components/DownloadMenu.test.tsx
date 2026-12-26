@@ -179,6 +179,7 @@ it('saves the retried JSON while the CSV download is pending, then saves the CSV
 it.each([
   ['CSV', JSON.stringify({ error: 'Invalid filter', message: 'Fallback' }), 'Invalid filter'],
   ['JSON', JSON.stringify({ message: 'Missing evaluation' }), 'Missing evaluation'],
+  ['CSV', JSON.stringify({ error: {}, message: 'Try again' }), 'Try again'],
   ['CSV', 'Bad gateway', 'Bad gateway'],
   ['JSON', null, 'HTTP 503: Service Unavailable'],
 ])('surfaces the %s download error for body %s', async (format, body, reason) => {

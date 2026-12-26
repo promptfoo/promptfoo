@@ -52,23 +52,25 @@ const PromptsSection = ({ onOpenYamlEditor }: PromptsSectionProps) => {
     event.preventDefault();
 
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (file) {
       const reader = new FileReader();
       reader.onload = (e) => {
         const text = e.target?.result?.toString();
         if (!text || text.trim() === '') {
           showToast('The file appears to be empty. Please select a file with content.', 'error');
-          event.target.value = '';
           return;
         }
 
+        if (config !== useStore.getState().config) {
+          showToast('The draft changed while loading. Import the prompt again.', 'warning');
+          return;
+        }
         setPrompts([...prompts, text]);
         showToast('Prompt imported successfully', 'success');
-        event.target.value = '';
       };
       reader.onerror = () => {
         showToast('Failed to read file', 'error');
-        event.target.value = '';
       };
       reader.readAsText(file);
     }
