@@ -658,7 +658,7 @@ tests:
 
 The `tool-call-f1` assertion computes the [F1 score](https://en.wikipedia.org/wiki/F-score) comparing the set of tools called by the LLM against an expected set of tools. This metric is useful for evaluating agentic LLM applications where you want to measure how accurately the model selects the right tools.
 
-`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
+`threshold` defaults to `1.0` and must be a finite number between `0` and `1` for both `tool-call-f1` and `not-tool-call-f1`. `not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
 
 This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 

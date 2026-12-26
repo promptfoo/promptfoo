@@ -418,6 +418,10 @@ export const handleToolCallF1 = ({
   const f1 = (2 * intersection) / (actual.size + expected.size);
 
   const threshold = assertion.threshold ?? 1.0;
+  invariant(
+    typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0 && threshold <= 1,
+    '"tool-call-f1" assertion threshold must be a finite number between 0 and 1',
+  );
   const pass = f1 >= threshold !== inverse;
 
   const expectedList = [...expected].sort().join(', ');
