@@ -563,6 +563,178 @@ it('retries the original matching test despite a different --filter-pattern', as
   expect(await outputs(replay)).toEqual(['Hello Bob']);
 });
 
+it.each([
+  { flags: {}, extra: [] },
+  { flags: { filterPattern: '^keep$', filterRange: '1:' }, extra: ['drop', 'keep'] },
+])(
+  'retries only the errored test selected by --filter-failing-only with $flags after the report is gone',
+  async ({ flags, extra }) => {
+    const config = {
+      tests: [
+        ...extra.map((description) => ({ description, vars: { name: description } })),
+        ...tests.map((test) => ({
+          description: 'keep',
+          vars: { ...test.vars, _label: 'authored' },
+        })),
+      ],
+      defaultTest: {
+        vars: { _group: 'inherited' },
+        assert: [{ type: 'contains', value: 'Hello' }],
+      },
+    };
+    const report = path.join(dir, 'prior.json');
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+    call.mockImplementation(async (input) => ({
+      output: input === 'Hello Alice' ? input : 'wrong',
+    }));
+    await run(config, { output: [report], write: false });
+
+    call.mockImplementation(async (input) =>
+      input === 'Hello Bob' ? { error: 'offline' } : { output: input },
+    );
+    const result = await run(config, { ...flags, filterFailingOnly: report, write: true });
+    const rows = await result.getResults();
+    expect(rows).toHaveLength(2);
+    const kept = rows.find((row) => row.testIdx === 1);
+    expect(kept).toMatchObject({ success: true, testCase: { vars: { name: 'Carol' } } });
+    rmSync(report);
+
+    call.mockClear().mockImplementation(async (input) => ({ output: input }));
+    const replay = await doEval({ retryErrors: true }, {}, undefined, {});
+    expect(replay.id).toBe(result.id);
+    expect(call.mock.calls.map(([input]) => input)).toEqual(['Hello Bob']);
+    const stored = await (await Eval.findById(result.id))!.getResults();
+    expect(stored).toHaveLength(2);
+    expect(stored.find((row) => row.testIdx === 0)).toMatchObject({
+      success: true,
+      testCase: { vars: { name: 'Bob' } },
+      response: { output: 'Hello Bob' },
+    });
+    expect(stored.find((row) => row.testIdx === 1)?.id).toBe(kept!.id);
+  },
+);
+
+it.each([{ filterMetadata: 'category=Bob' }, { filterSample: 1, filterSampleSeed: 42 }])(
+  'retries the original selected input with %o',
+  async (flags) => {
+    const call = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValueOnce({ error: 'offline' });
+    const cases = tests.map((test) => ({ ...test, metadata: { category: test.vars.name } }));
+    const result = await run({ tests: cases }, { ...flags, write: true });
+    expect(call.mock.calls.map(([input]) => input)).toEqual(['Hello Bob']);
+    call.mockClear();
+    await doEval({ retryErrors: true }, {}, undefined, {});
+    expect(call.mock.calls.map(([input]) => input)).toEqual(['Hello Bob']);
+    expect(await outputs((await Eval.findById(result.id))!)).toEqual(['Hello Bob']);
+  },
+);
+
+it('preserves a report-only error when the saved config cannot reproduce its input', async () => {
+  const report = path.join(dir, 'generated.json');
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  await run({ tests: [tests[1]] }, { output: [report], write: false });
+  const result = await run({ tests: [tests[0]] }, { filterFailing: report, write: true });
+  const [error] = await result.getResults();
+  expect(error.testCase.vars).toMatchObject({ name: 'Bob' });
+
+  call.mockClear();
+  await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
+    /replay the selection/,
+  );
+  expect(call).not.toHaveBeenCalled();
+  expect(await result.getResults()).toMatchObject([{ id: error.id, success: false }]);
+});
+
+it('keeps report runtime values ahead of --var overrides and refuses to silently replace them', async () => {
+  const report = path.join(dir, 'session.json');
+  const config = { tests: [tests[1]], defaultTest: { vars: { _group: 'original' } } };
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  await run(config, { output: [report], write: false });
+  const result = await run(config, {
+    filterErrorsOnly: report,
+    var: { _group: 'override' },
+    write: true,
+  });
+  const [error] = await result.getResults();
+  expect(error.testCase.vars).toMatchObject({ _group: 'original' });
+  call.mockClear();
+  await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(
+    /replay the selection/,
+  );
+  expect(call).not.toHaveBeenCalled();
+  expect(await result.getResults()).toMatchObject([{ id: error.id, success: false }]);
+});
+
+it('retries a legacy error with the same grading providers as the saved references', async () => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const result = await run(
+    {
+      tests: [tests[1]],
+      providers: [{ id: 'echo', label: 'named' }],
+      defaultTest: {
+        options: { provider: 'echo' },
+        assert: [{ type: 'contains', provider: { text: 'echo' }, value: 'Bob' }],
+      },
+    },
+    { write: true },
+  );
+  delete result.runtimeOptions!.selectedTestIndices;
+  await result.save();
+  await doEval({ retryErrors: true }, {}, undefined, {});
+  expect(await result.getResults()).toMatchObject([
+    { success: true, response: { output: 'Hello Bob' } },
+  ]);
+});
+
+it.each([
+  { field: 'vars', cases: tests },
+  {
+    field: 'provider output',
+    cases: [{ vars: { name: ['Bob', 'Carol'] }, providerOutput: 'canned' }, tests[1]],
+  },
+  {
+    field: 'prompt prefix',
+    cases: [{ vars: { name: ['Bob', 'Carol'] }, options: { prefix: 'Other ' } }, tests[1]],
+  },
+  {
+    field: 'assertions',
+    cases: [
+      { vars: { name: ['Bob', 'Carol'] }, assert: [{ type: 'contains', value: 'other' }] },
+      tests[1],
+    ],
+  },
+  {
+    field: 'metadata',
+    cases: ['skip', 'keep'].map((category) => ({ ...tests[1], metadata: { category } })),
+    filterMetadata: 'category=keep',
+  },
+])(
+  'refuses to overwrite a legacy filtered error with different $field at the same index',
+  async ({ cases, filterMetadata }) => {
+    const report = path.join(dir, 'errors.json');
+    const call = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockImplementation(async (input) =>
+        input === 'Hello Bob' ? { error: 'offline' } : { output: input },
+      );
+    await run({ tests: cases }, { output: [report], write: false });
+    const result = await run(
+      { tests: cases },
+      { filterErrorsOnly: report, filterMetadata, write: true },
+    );
+    const [error] = await result.getResults();
+    delete result.runtimeOptions!.selectedTestIndices;
+    await result.save();
+
+    call.mockClear();
+    await expect(doEval({ retryErrors: true }, {}, undefined, {})).rejects.toThrow(/retry.*test/i);
+    expect(call).not.toHaveBeenCalled();
+    const stored = await (await Eval.findById(result.id))!.getResults();
+    expect(stored).toMatchObject([{ id: error.id, success: false, testCase: cases[1] }]);
+  },
+);
+
 it('applies the configured first tests per scenario and honors a CLI override', async () => {
   const scenarios = ['A', 'B'].map((description) => ({ description, config: [{}], tests }));
   const config = { scenarios, commandLineOptions: { filterFirstN: 1 } };

@@ -33,6 +33,7 @@ import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
 import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
 import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
+import { extractRuntimeVars } from '../util/comparison';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
 import {
@@ -46,7 +47,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { filterTests, restoreTestSelection } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -98,6 +99,40 @@ export function getFailedTestExitCode(): number {
   return Number.isSafeInteger(code) ? code : 100;
 }
 
+// Keep the final order when replaying pattern, range and first-N alone would
+// lose the selection. Never persist report-only session data or live providers.
+async function selectTests(
+  testSuite: TestSuite,
+  options: FilterOptions,
+  implicit: boolean,
+  overrides?: CommandLineOptions['var'],
+) {
+  const byReport = options.failing || options.failingOnly || options.errorsOnly;
+  const source = testSuite.tests;
+  // --var is applied after filtering. Account for runtime overrides when
+  // deciding which report values the saved defaults can reproduce.
+  const runtimeOverrides = byReport ? extractRuntimeVars(overrides) : undefined;
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+  const tests = await filterTests(
+    runtimeOverrides
+      ? {
+          ...testSuite,
+          defaultTest: { ...defaults, vars: { ...defaults?.vars, ...runtimeOverrides } },
+        }
+      : testSuite,
+    options,
+  );
+  if (!byReport && !options.metadata && options.sample === undefined) {
+    return { tests, indices: null };
+  }
+  if (implicit && tests.length === 1 && tests[0] === source?.[0]) {
+    // The evaluator synthesizes this test again. It has no config index.
+    return { tests, indices: null };
+  }
+  const indices = new Map(source?.map((test, index) => [test, index]));
+  return { tests, indices: tests.map((test) => indices.get(test) ?? null) };
+}
+
 function runtimeTagsForEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   commandLineOptions: Record<string, any> | undefined,
@@ -140,7 +175,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
-  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
+  await restoreTestSelection(configs.testSuite, evalRecord.runtimeOptions);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -729,6 +764,7 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
+    let selectedTestIndices: EvalRuntimeOptions['selectedTestIndices'] = null;
     // Apply filtering only when not resuming, to preserve test indices
     if (!resumeEval) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
@@ -747,7 +783,14 @@ async function doEvalWithEnv(
         sample: filterSample,
         sampleSeed: filterSampleSeed,
       };
-      testSuite.tests = await filterTests(testSuite, filterOptions);
+      const selection = await selectTests(
+        testSuite,
+        filterOptions,
+        shouldApplyFiltersToImplicitDefaultTest,
+        cmdObj.var,
+      );
+      testSuite.tests = selection.tests;
+      selectedTestIndices = selection.indices;
       const shouldSuppressImplicitDefaultTest =
         testSuite.tests.length === 0 &&
         ((explicitTestCountBeforeFiltering ?? 0) > 0 || shouldApplyFiltersToImplicitDefaultTest);
@@ -888,6 +931,7 @@ async function doEvalWithEnv(
       ...options,
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
+      selectedTestIndices,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
