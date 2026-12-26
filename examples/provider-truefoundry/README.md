@@ -23,6 +23,8 @@ cd provider-truefoundry
 
 ## Examples
 
+Use the account and model IDs enabled on your TrueFoundry gateway. For the MCP example, select a model with tool support and replace the integration and tool names with your own.
+
 ### 1. Basic Configuration (`promptfooconfig.yaml`)
 
 A simple example demonstrating basic TrueFoundry usage with multiple models:
@@ -96,39 +98,6 @@ config:
         - name: 'web_search'
         - name: 'code_executor'
   iteration_limit: 20
-```
-
-## Supported Models
-
-TrueFoundry provides access to models from multiple providers. Use the format `provider-account/model-name`:
-
-### OpenAI
-
-```yaml
-- truefoundry:openai-main/gpt-6.1-terra
-- truefoundry:openai-main/gpt-6-luna
-```
-
-### Anthropic
-
-```yaml
-- truefoundry:anthropic-main/claude-opus-5
-- truefoundry:anthropic-main/claude-sonnet-5
-- truefoundry:anthropic-main/claude-haiku-4-5
-```
-
-### Google Gemini
-
-```yaml
-- truefoundry:vertex-ai-main/gemini-3.8-flash
-- truefoundry:vertex-ai-main/gemini-3.5-flash-lite
-```
-
-### Other Providers
-
-```yaml
-- truefoundry:groq-main/openai/gpt-oss-120b
-- truefoundry:mistral-main/mistral-large-latest
 ```
 
 ## Embeddings
