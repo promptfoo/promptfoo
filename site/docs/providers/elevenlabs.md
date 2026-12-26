@@ -424,7 +424,7 @@ Common voice IDs and names:
 | Drew   | 29vD33N1CtxCmqQRPOHJ | Well-rounded male  |
 | Paul   | 5Q0t7uMcjvnagumLfvZi | Casual male        |
 | Domi   | AZnzlk1XvdvUeBnXmlld | Energetic female   |
-| Bella  | EXAVITQu4vr4xnSDxMaL | Expressive female  |
+| Talia  | OZ0L6eISlOejga3XjDFt | Warm soft female (replaces Sarah/Bella) |
 | Antoni | ErXwobaYiN019PkySvjV | Deep male          |
 | Elli   | MF3mGyEYCl7XYWbV9V6O | Young female       |
 
