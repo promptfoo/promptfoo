@@ -1201,7 +1201,7 @@ Mantle uses bare AWS model IDs. Promptfoo sends the ID unchanged to the regional
 
 To estimate token costs with your AWS rates, set `inputCost` and `outputCost` in dollars per token.
 
-Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GovCloud access](#daybreak-red-on-aws-govcloud).
+Eligible GPT-6.2 Astra deployments support `service_tier: ultrafast`. For a Responses request to GPT-6 Astra or GPT-6.1 Sol using `service_tier: ultrafast`, select `us-east-1`. For eligible Daybreak Blue accounts, use `openai.gpt-daybreak-blue-5.6-sol` on Mantle in `us-east-2`. For Daybreak Red, see [GPT-6 Cyber and GPT-6.2 Cyber](#daybreak-red-on-commercial-aws) or [GovCloud access](#daybreak-red-on-aws-govcloud).
 
 Authentication accepts either a pre-generated **Amazon Bedrock API key** or AWS credentials:
 
@@ -1241,12 +1241,22 @@ providers:
 Use the `bedrock:` prefix for Bedrock authentication and model-specific request parameters. An explicit `config.apiBaseUrl` can point at a customer proxy or a local fixture.
 
 The Responses API stores conversation state by default. Set `store: false` on every request
-when inputs or outputs must not be retained; Bedrock otherwise keeps stored responses for 30
+to disable storage of conversation state. Bedrock otherwise keeps stored responses for 30
 days in the source Region and allows follow-up requests with `previous_response_id`.
 
 Where the model supports explicit caching, set a stable `prompt_cache_key` and place
 `prompt_cache_breakpoint: { mode: explicit }` on a stable `input_text`, `input_image`, or
 `input_file` block. Returned usage can include both cache reads and cache writes. See the model card for the prices in your Region and service tier.
+
+#### Daybreak Red on commercial AWS
+
+Use `bedrock:openai.gpt-6-cyber` or `bedrock:openai.gpt-6.2-cyber` for Mantle Responses in `us-east-1`. Both default to this Region. For Mantle Chat Completions, use the `bedrock:mantle:` prefix. For Runtime, choose a `us.` or `global.` inference profile, such as `bedrock:runtime:responses:us.openai.gpt-6.2-cyber`.
+
+Supported `reasoning_effort` values are `low`, `medium`, `high`, `xhigh`, and `max`. GPT-6 Cyber also accepts `none`.
+
+Both models require Daybreak Red access on Bedrock. GPT-6.2 Cyber also requires U.S. government approval. Setting `store: false` does not disable retention for abuse detection. See the AWS model cards for [GPT-6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-cyber.html) and [GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html) for retention settings and access requirements.
+
+Promptfoo estimates Standard costs for both models, including cache reads and 30-minute cache writes. Mantle and US profiles cost 10% more than global profiles. Above 272,000 input tokens, including cached tokens, long-context rates apply to the entire request. See [AWS pricing for GPT-6.2 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing).
 
 #### Daybreak Red on AWS GovCloud
 

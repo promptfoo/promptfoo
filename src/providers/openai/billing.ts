@@ -1,6 +1,6 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model } from './gpt6';
+import { getGpt6Variant, isGpt6Model, OPENAI_GPT6_CYBER_MODELS } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -74,7 +74,7 @@ function perMillion(value: number): number {
 }
 
 type RateGroup<T> = {
-  models: string[];
+  models: readonly string[];
   rates: T;
 };
 
@@ -89,6 +89,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(2) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
@@ -218,6 +219,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(4) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
@@ -671,6 +673,7 @@ const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
   ],
 ]);
 const CACHE_WRITE_MODELS = new Set([
+  ...OPENAI_GPT6_CYBER_MODELS,
   ...GPT_6_3_ASTRA_MODELS,
   ...GPT_6_2_MODELS,
   'gpt-6-astra',
@@ -883,6 +886,13 @@ function getBedrockGeoRates(
   return undefined;
 }
 
+export function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
+  if (profile === 'us') {
+    return /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region);
+  }
+  return profile === 'global' && /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(region);
+}
+
 function getBedrockGptRates(
   model: string,
   inputTokens: number,
@@ -898,7 +908,7 @@ function getBedrockGptRates(
     route.unpricedCacheWrite ||
     !route.region ||
     route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    (isGpt62 && !isBedrockGptProfileRegion('global', route.region))
   ) {
     return null;
   }
@@ -973,8 +983,16 @@ function getBedrockTextRates(
   if (geoRates !== undefined) {
     return geoRates;
   }
+  // Cyber Standard rates are published for Mantle and US/global Runtime profiles.
+  // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing
+  const isCyber = OPENAI_GPT6_CYBER_MODELS.includes(billingModelName);
+  if (isCyber && runtime && !isBedrockGptProfileRegion(profile, region ?? '')) {
+    return null;
+  }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
+    !isCyber &&
     runtimeGptProfile &&
     !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
       billingModelName,
@@ -985,6 +1003,7 @@ function getBedrockTextRates(
   }
   if (
     runtimeGptProfile ||
+    isCyber ||
     GPT_6_2_MODELS.has(billingModelName) ||
     billingModelName === 'gpt-6-astra' ||
     billingModelName === 'gpt-6.1-sol'
@@ -1158,6 +1177,7 @@ function getBaseTextRates(
 }
 
 const TRUSTED_ACCESS_MODELS = new Set([
+  ...OPENAI_GPT6_CYBER_MODELS,
   ...OPENAI_DAYBREAK_ALIASES.keys(),
   'gpt-5.6-cyber',
   'gpt-rosalind-research',
@@ -1185,18 +1205,18 @@ function getTrustedAccessModelRates(
     return undefined;
   }
 
-  if (underlyingModel === 'gpt-5.6-sol') {
-    const text = getBaseTextRates(underlyingModel, totalInputTokens);
-    return text ? { text } : undefined;
-  }
-
   if (underlyingModel === 'gpt-rosalind-research' || underlyingModel === 'gpt-rosalind-discovery') {
     return { text: { input: perMillion(5), cachedInput: perMillion(0.5), output: perMillion(25) } };
   }
 
-  // Red's alias card caps input at 272K. Long-context Cyber rates are not listed in the pricing table.
+  if (underlyingModel !== 'gpt-5.6-cyber') {
+    const text = getBaseTextRates(underlyingModel, totalInputTokens);
+    return text ? { text } : undefined;
+  }
+
+  // GPT-5.6 Cyber has no long-context rates.
   // https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest
-  if (totalInputTokens > 272_000) {
+  if (totalInputTokens > GPT_LONG_CONTEXT_THRESHOLD) {
     return undefined;
   }
   return {

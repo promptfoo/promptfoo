@@ -51,6 +51,8 @@ describe('native trusted-access models', () => {
     [blue, 0.02645],
     [red, 0.09515625],
     ['gpt-5.6-cyber', 0.09515625],
+    ['gpt-6-cyber', 0.13225],
+    ['gpt-6.2-cyber', 0.2635],
   ] as const)(
     'requires native standard processing and a complete token breakdown for %s',
     (model, cost) => {
@@ -84,6 +86,27 @@ describe('native trusted-access models', () => {
       }
       expect(catalogCost(model, short, { ...options, regionalProcessing: true })).toBeUndefined();
       expect(catalogCost(model, short, { ...options, cachedResponse: true })).toBe(0);
+    },
+  );
+
+  it.each([
+    ['gpt-6-cyber', 4.52, 9.59004],
+    ['gpt-6.2-cyber', 8.92, 18.94008],
+  ] as const)(
+    'prices %s cache writes and reads across the context threshold',
+    (model, at, above) => {
+      const longWith12hWrites = {
+        ...long,
+        input_tokens_details: {
+          ...long.input_tokens_details,
+          cache_write_tokens_details: { ttl_12h_tokens: 12_000 },
+        },
+      };
+      expect(catalogCost(model, short, options)).toBeCloseTo(at, 10);
+      expect(catalogCost(model, longWith12hWrites, options)).toBeCloseTo(above, 10);
+      expect(
+        catalogCost(model, longWith12hWrites, { provider: 'bedrock', region: 'us-east-1' }),
+      ).toBeUndefined();
     },
   );
 
@@ -670,6 +693,8 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
     ['gpt-6-astra', 'us-west-2', 'default', 3.0427375, 6.057997],
+    ['gpt-6-cyber', 'us-east-1', 'default', 6.085475, 12.115994],
+    ['gpt-6.2-cyber', 'us-east-1', 'default', 12.16985, 24.229788],
     ['gpt-6-astra', 'us-east-1', 'ultrafast', 18.256425, 36.347982],
   ] as const)(
     'prices %s on Mantle in %s (%s)',
@@ -698,6 +723,9 @@ describe('Bedrock OpenAI model card rates', () => {
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-1', 'default'],
     ['gpt-6.1-sol', 'us-east-2', 'default'],
     ['gpt-6-astra', 'us-west-2', 'ultrafast'],
+    ['gpt-6-cyber', 'us-west-2', 'default'],
+    ['gpt-6.2-cyber', 'us-west-2', 'default'],
+    ['gpt-6.2-cyber', 'us-east-1', 'priority'],
   ])('leaves unsupported %s %s %s rates unknown', (model, region, serviceTier) => {
     const options = { provider: 'bedrock', region, serviceTier };
     expect(catalogCost(model, mixedCache, options)).toBeUndefined();
@@ -755,6 +783,8 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.2-astra', 'us', 'default', 0.05797],
     ['gpt-6.2-sol', 'global', 'default', 0.013175],
     ['gpt-6.2-sol', 'us', 'default', 0.0144925],
+    ['gpt-6-cyber', 'us', 'default', 0.145475],
+    ['gpt-6-cyber', 'global', 'default', 0.13225],
     ['gpt-6.1-sol', 'us', 'default', 0.0144925],
     ['gpt-6.1-sol', 'global', 'default', 0.013175],
     ['gpt-6-astra', 'us', 'ultrafast', 0.436425],

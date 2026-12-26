@@ -102,7 +102,7 @@ For file transcription, see [audio transcription](#audio-transcription). For Age
 
 OpenAI has deprecated the Daybreak Blue and Red model aliases. Select a model your project can access and set the [Daybreak access program](#daybreak-access-programs) on a Responses request. The Daybreak shorthand IDs continue to select Responses on native OpenAI endpoints. See the [Blue](https://developers.openai.com/api/docs/models/gpt-daybreak-blue-latest) and [Red](https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest) model cards.
 
-Projects with trusted access can use `openai:gpt-rosalind-research` or `openai:gpt-5.6-cyber` on the native Responses endpoint.
+Projects with trusted access can use `openai:gpt-rosalind-research`, `openai:gpt-5.6-cyber`, `openai:gpt-6-cyber`, or `openai:gpt-6.2-cyber` on the native Responses endpoint.
 
 Promptfoo requires an explicit endpoint for Rosalind Discovery on native OpenAI hosts. Select `openai:responses:gpt-rosalind-discovery` or `openai:chat:gpt-rosalind-discovery` for an endpoint your project supports.
 
@@ -475,17 +475,21 @@ providers:
 
 ### Daybreak access programs
 
-Set `config.access_programs.cyber` to select `standard`, `daybreak_blue`, or `daybreak_red` for a Responses request:
+Use credentials from a project with access to the selected model and program. Daybreak Red includes [GPT-6 Cyber](https://developers.openai.com/api/docs/models/gpt-6-cyber). [GPT-6.2 Cyber](https://developers.openai.com/api/docs/models/gpt-6.2-cyber) requires separate approval. Both use Responses and default to `daybreak_red` if you omit `config.access_programs.cyber`.
 
 ```yaml
 providers:
-  - id: openai:responses:gpt-6-sol
+  - id: openai:gpt-6.2-cyber
+    config:
+      access_programs:
+        cyber: daybreak_red
+  - id: openai:gpt-6.3-astra
     config:
       access_programs:
         cyber: daybreak_blue
 ```
 
-Your OpenAI project needs access to the selected model and program. Use `daybreak_blue` with supported mainline models and `daybreak_red` with cyber models such as `gpt-5.6-cyber`. Use `standard` to explicitly request standard safeguards. If omitted, OpenAI chooses based on the model and your access. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for model eligibility. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-aws-govcloud).
+For reduced refusals on general-purpose models, explicitly request `daybreak_blue`. OpenAI lists Red approval as a requirement for `gpt-6.3-astra` and `gpt-6.1-sol`. Either Blue or Red approval is sufficient for `gpt-6-sol`. Use `standard` to request standard safeguards on general-purpose models. See [OpenAI's Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak) for eligibility and project setup. For AWS deployments, see [Daybreak Red on Bedrock](./aws-bedrock.md#daybreak-red-on-commercial-aws).
 
 The selected program is available in the provider response's `raw.access_programs.cyber` when OpenAI returns it. Existing `config.passthrough.access_programs` settings continue to work and override the named option.
 

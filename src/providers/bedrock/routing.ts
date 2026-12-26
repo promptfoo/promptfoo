@@ -86,7 +86,7 @@ export function getBedrockModelRouteError(
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
   const knownGpt =
-    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|luna|sol)|6\.1-(?:sol|terra)))$/.exec(
+    /^(?:[^:/]+\.)?(?:openai\.)?(gpt-(?:5\.[45]|5\.6-(?:luna|sol|terra)|6-(?:astra|cyber|luna|sol)|6\.1-(?:sol|terra)|6\.2-cyber))$/.exec(
       profileModel,
     )?.[1];
   const supportedGptProfile =

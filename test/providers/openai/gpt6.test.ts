@@ -122,6 +122,43 @@ function history(...items: unknown[]) {
   return { input: JSON.stringify([...items, user]) };
 }
 
+describe('GPT-6 Daybreak requests', () => {
+  it.each([
+    ['gpt-6.2-cyber', 'daybreak_red'],
+    ['gpt-6-cyber', 'daybreak_red'],
+    [astra63, 'daybreak_blue'],
+    [sol61, 'daybreak_blue'],
+  ])('selects %s with %s on Responses', async (model, cyber) => {
+    const { body, url } = await send(
+      load('openai:' + model, {
+        access_programs: { cyber },
+        reasoning_effort: 'high',
+        passthrough: sampling,
+      }),
+    );
+    expect(url).toBe('https://api.openai.com/v1/responses');
+    expect(body).toMatchObject({
+      model,
+      access_programs: { cyber },
+      reasoning: { effort: 'high' },
+    });
+    noSampling(body);
+  });
+
+  it.each(['gpt-6-cyber', 'gpt-6.2-cyber'])(
+    'leaves program selection to OpenAI for %s',
+    async (model) => {
+      const route = 'openai:responses:' + model;
+      await expect(request('openai:chat:' + model)).rejects.toThrow(route);
+      await request('openai:chat:' + model, { apiBaseUrl: proxy });
+      const body = await request(route);
+      omitted(body, 'access_programs', ...limits);
+      noSampling(body);
+      await expect(request(route, { reasoning_effort: 'minimal' })).rejects.toThrow(unsupported);
+    },
+  );
+});
+
 describe('GPT-6.1 Terra requests', () => {
   it.each([undefined, 'high', 'none'])(
     'preserves sampling only with reasoning disabled (effort %s)',

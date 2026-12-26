@@ -48,6 +48,7 @@ import {
   getGpt6ChatReasoningEffort,
   getShorthandReasoning,
   isGpt6Model,
+  OPENAI_GPT6_CYBER_MODELS,
   resolveGpt6ChatOutputCap,
 } from './gpt6';
 import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
@@ -641,6 +642,12 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     };
     const body: OpenAiRequestBody<typeof bodyFields> = bodyFields;
     assertOpenAiApiModel(body.model, this.getApiUrl());
+    if (
+      OPENAI_GPT6_CYBER_MODELS.includes(body.model) &&
+      isOpenAiFirstPartyApiUrl(this.getApiUrl())
+    ) {
+      throw new Error(`Use openai:responses:${body.model} on OpenAI's native API.`);
+    }
 
     Object.assign(body, getChatRequestAttributes(config));
 

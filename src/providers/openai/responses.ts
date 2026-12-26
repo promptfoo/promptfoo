@@ -64,6 +64,7 @@ import {
   getGpt6Variant,
   getShorthandReasoning,
   isGpt6Model,
+  OPENAI_GPT6_CYBER_MODELS,
 } from './gpt6';
 import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
@@ -879,6 +880,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6.3-astra-healthcare',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
+    ...OPENAI_GPT6_CYBER_MODELS,
     // GPT-5.6 models
     'gpt-5.6-cyber',
     'gpt-5.6',

@@ -9,7 +9,7 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost } from '../openai/billing';
+import { calculateOpenAIUsageCost, isBedrockGptProfileRegion } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
 
@@ -550,14 +550,10 @@ export function calculateBedrockCost(
   if (gptProfile) {
     const [, arnRegion, profile, model] = gptProfile;
     const sourceRegion = region ?? arnRegion;
-    const sourceRegionPattern =
-      profile === 'us'
-        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
-        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       (arnRegion && region && arnRegion !== region) ||
-      !sourceRegionPattern.test(sourceRegion ?? '') ||
+      !isBedrockGptProfileRegion(profile, sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||
