@@ -101,7 +101,7 @@ export class GolangProvider implements ApiProvider {
     abortSignal?.throwIfAborted();
     if (cachedResult) {
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      return { ...JSON.parse(cachedResult), cached: true };
+      return { ...JSON.parse(cachedResult), cached: true, cacheHit: true };
     } else {
       const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
       const jsonArgs = safeJsonStringify(args) || '[]';

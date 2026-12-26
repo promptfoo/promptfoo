@@ -187,6 +187,7 @@ interface BackgroundResponseResult {
   error?: string;
   polledResponseId?: string;
   retried?: boolean;
+  cacheHit?: boolean;
   cancelled?: boolean;
   shared?: boolean;
   timedOut?: boolean;
@@ -228,6 +229,7 @@ function getBackgroundTimeoutResult(
     error: `Background response ${data.id} timed out after ${timeout}ms.`,
     polledResponseId: data.id,
     timedOut: true,
+    cacheHit: false,
   };
 }
 
@@ -483,10 +485,11 @@ async function pollBackgroundResponse(
           error: `API error: ${status} ${statusText}\n${JSON.stringify(data)}`,
           polledResponseId: initial.id,
           cancelled: shouldCancel,
+          cacheHit: false,
         };
       }
       if (data.status !== 'queued' && data.status !== 'in_progress') {
-        return { data, status, statusText, headers };
+        return { data, status, statusText, headers, cacheHit: false };
       }
     }
   } catch (error) {
@@ -606,7 +609,7 @@ async function createBackgroundResponseWithCancellation(
     }
     const shared = inFlight.billed;
     inFlight.billed = true;
-    return shared ? { ...created, cached: true } : created;
+    return shared ? { ...created, coalesced: true } : created;
   } finally {
     if (onAbort) {
       signal?.removeEventListener('abort', onAbort);
@@ -661,6 +664,7 @@ async function resolveBackgroundResponse(
       headers: retried.headers,
       error: `API error: ${retried.status} ${retried.statusText}\n${JSON.stringify(retried.data)}`,
       retried: true,
+      cacheHit: retried.cached,
     };
   }
 
@@ -685,6 +689,7 @@ async function resolveBackgroundResponse(
     statusText: retried.statusText,
     headers: retried.headers,
     retried: true,
+    cacheHit: retried.cached,
   };
 }
 
@@ -1578,6 +1583,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     let status = 0;
     let statusText = 'Error';
     let cached = false;
+    let cacheHit = false;
+    let coalesced = false;
     let deleteFromCache: (() => Promise<void>) | undefined;
     let updateCache:
       | ((
@@ -1814,6 +1821,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ({
           data,
           cached,
+          coalesced = false,
           status,
           statusText,
           deleteFromCache,
@@ -1843,6 +1851,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               config.maxRetries,
               ...observers,
             ));
+        cacheHit = cached;
+        if (body.background && coalesced) {
+          cached = true;
+        }
       }
 
       const policyResponse = this.getPolicyResponse(
@@ -1855,7 +1867,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         responseHeaders,
       );
       if (policyResponse) {
-        return policyResponse;
+        return { ...policyResponse, cacheHit };
       }
       if (status < 200 || status >= 300) {
         const errorMessage = `API error: ${status} ${statusText}\n${
@@ -1920,6 +1932,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           cancelOnStop,
           callDeadline,
         );
+        cacheHit = polled.cacheHit ?? cacheHit;
         if (polled.shared) {
           cached = true;
         } else if (
@@ -1948,7 +1961,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         );
         if (polledPolicy) {
           await deleteFromCache?.();
-          return polledPolicy;
+          return { ...polledPolicy, cacheHit };
         }
         if (!polled.error && (data.status === 'completed' || data.status === 'incomplete')) {
           await updateCache?.(data, status, statusText, responseHeaders);
@@ -1959,6 +1972,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           }
           return {
             error: polled.error,
+            cacheHit,
+            ...(cached && { cached }),
             metadata: {
               ...getPollErrorMetadata(polled.polledResponseId),
               http: { status, statusText, headers: responseHeaders ?? {} },
@@ -1971,6 +1986,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         await deleteFromCache?.();
         const upstreamError = data.error?.message;
         return {
+          cacheHit,
+          ...(cached && { cached }),
           error: upstreamError
             ? `Background response ${data.id} ${data.status}: ${upstreamError}`
             : `Background response ${data.id} was ${data.status}.`,
@@ -2068,6 +2085,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     // Merge HTTP metadata with any existing metadata from the processor
     return {
       ...billedResult,
+      cacheHit,
       ...(logProbs && { logProbs }),
       ...(this.preserveChatDefaults &&
         !body.background &&
