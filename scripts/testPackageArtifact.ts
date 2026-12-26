@@ -1723,11 +1723,7 @@ async function main(): Promise<void> {
           package: parser,
           version,
           script: 'optional-parsers.cjs',
-          env: {
-            PARSER: parser,
-            PDF: path.join(ROOT, 'examples/config-pdf-files/pdfs/page.pdf'),
-            PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-          },
+          env: { PARSER: parser, PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
         }),
       );
     }

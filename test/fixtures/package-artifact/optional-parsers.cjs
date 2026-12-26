@@ -32,8 +32,8 @@ async function main() {
           prompts: ['{{ document }}'],
           tests: [
             {
-              vars: { document: `file://${process.env.PDF}` },
-              assert: [{ type: 'contains', value: 'Overview of CP prediction ensemble pipeline' }],
+              vars: { document: 'file://sample.pdf' },
+              assert: [{ type: 'contains', value: 'Optional parser fixture' }],
             },
           ],
         })
