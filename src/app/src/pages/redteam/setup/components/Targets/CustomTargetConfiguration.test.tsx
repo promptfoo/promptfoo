@@ -45,7 +45,10 @@ it.each([
   expect(targetId()).toHaveValue(original.id);
   expect(savedConfig().target).toEqual({ label: 'Target', ...original });
   if (type === 'llama.cpp') {
-    expect(screen.getByText(/Set LLAMA_BASE_URL/)).toBeVisible();
+    const help = screen.getByText(/Set LLAMA_BASE_URL/);
+    expect(help).toBeVisible();
+    expect(help).toHaveTextContent('http://localhost:9931');
+    expect(help).toHaveTextContent('LLAMA_BASE_URL=http://localhost:8080');
     expect(example).not.toHaveTextContent('apiBaseUrl');
   }
 });
