@@ -234,13 +234,13 @@ Here's an example:
 
 ```yaml
 tests:
-  assert:
-    - type: equals
-      value: 'Hello world'
-      weight: 2
-    - type: contains
-      value: 'world'
-      weight: 1
+  - assert:
+      - type: equals
+        value: 'Hello world'
+        weight: 2
+      - type: contains
+        value: 'world'
+        weight: 1
 ```
 
 In this example, the `equals` assertion is twice as important as the `contains` assertion.
@@ -255,14 +255,14 @@ For example:
 
 ```yaml
 tests:
-  threshold: 0.5
-  assert:
-    - type: equals
-      value: 'Hello world'
-      weight: 2
-    - type: contains
-      value: 'world'
-      weight: 1
+  - threshold: 0.5
+    assert:
+      - type: equals
+        value: 'Hello world'
+        weight: 2
+      - type: contains
+        value: 'world'
+        weight: 1
 ```
 
 If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contains` assertion passes and the final score is 0.33. Because this is below the 0.5 threshold, the test case fails. If the threshold were lowered to 0.2, the test case would succeed.
