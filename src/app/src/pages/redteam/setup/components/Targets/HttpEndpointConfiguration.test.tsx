@@ -135,7 +135,7 @@ it.each([
     await replace(screen.getByPlaceholderText(/Paste Postman/), JSON.stringify({ request }));
     await user.click(screen.getByRole('button', { name: 'Parse Collection' }));
     await user.click(screen.getByRole('button', { name: 'Import Selected Request' }));
-    expect(saved().headers.authorization).toBe(authorization);
+    expect(saved().headers?.authorization).toBe(authorization);
     expect(saved().auth).toEqual(keep ? auth : undefined);
   },
 );
