@@ -141,13 +141,70 @@ async function send(
   return { provider, result, body: await request().json() };
 }
 
+const musePricingCases = [
+  // 600 * $4/M + 400 * $0.20/M + 500 * $20/M
+  { modelName: 'muse-wonder-1.0', expectedCost: 0.01248 },
+  // 600 * $0.10/M + 400 * $0.004/M + 500 * $0.50/M (under the 200K tier)
+  { modelName: 'muse-ember-1.0', expectedCost: 0.0003116 },
+  { modelName: ember, expectedCost: 0.0002178 },
+  { modelName: 'muse-spark-1.1', expectedCost: 0.002935 },
+  { modelName: 'muse-spark-1.2', expectedCost: 0.002935 },
+  { modelName: 'muse-spark-1.2-contributor', expectedCost: 0.0001608 },
+  { modelName: 'muse-spark-1.3', expectedCost: 0.002935 },
+  { modelName: 'muse-spark-1.3-contributor', expectedCost: 0.0001608 },
+];
+
+describe('calculateMetaCost', () => {
+  it.each(['muse-spark-1.1', 'muse-spark-1.2', 'muse-spark-1.3'])(
+    'uses standard pricing for %s',
+    (modelName) => {
+      // 1000 input at $1.25/M + 500 output at $4.25/M
+      expect(calculateMetaCost(modelName, {}, 1000, 500)).toBeCloseTo(
+        (1000 * 1.25 + 500 * 4.25) / 1e6,
+        12,
+      );
+    },
+  );
+
+  it('bills Muse Ember at standard rates up to 200K input tokens', () => {
+    // 150,000 uncached * $0.10/M + 50,000 cached * $0.004/M + 1,000 * $0.50/M
+    expect(calculateMetaCost('muse-ember-1.0', {}, 200_000, 1000, 50_000)).toBeCloseTo(0.0157, 12);
+  });
+
+  it('bills a Muse Ember request over 200K input tokens at long-context rates in full', () => {
+    // 150,001 uncached * $0.30/M + 50,000 cached * $0.012/M + 1,000 * $1.50/M
+    expect(calculateMetaCost('muse-ember-1.0', {}, 200_001, 1000, 50_000)).toBeCloseTo(
+      0.0471003,
+      12,
+    );
+  });
+
+  it('counts cached tokens toward the Muse Ember long-context threshold', () => {
+    // 210,000 input, 190,000 cached: 20,000 * $0.30/M + 190,000 * $0.012/M
+    expect(calculateMetaCost('muse-ember-1.0', {}, 210_000, 0, 190_000)).toBeCloseTo(0.00828, 12);
+  });
+
+  it('combines a partial override with the Muse Ember long-context rates', () => {
+    // 250,000 * $0.30/M input from the tier + 1,000 * $1/M caller output rate
+    expect(calculateMetaCost('muse-ember-1.0', { outputCost: 1 / 1e6 }, 250_000, 1000)).toBeCloseTo(
+      0.076,
+      12,
+    );
+  });
+
+  it('applies no long-context tier to Muse Wonder', () => {
+    // 1,000,000 * $4/M + 1,000 * $20/M
+    expect(calculateMetaCost('muse-wonder-1.0', {}, 1_000_000, 1000)).toBeCloseTo(4.02, 12);
+  });
+});
+
 describe('Meta routes', () => {
   it('filters chat by its stable ID and reloads it on the chat endpoint', async () => {
     const chat = await load('meta:chat:');
     const responses = await load('meta:' + model);
     expect(responses.id()).toBe('meta:responses:' + model);
     expect(filterProviders([responses, chat], '^meta:chat:')).toEqual([chat]);
-    expect(chat.id()).toBe('meta:chat:' + model);
+    expect(chat.id()).toBe('meta:chat:' + newer);
     await send(chat.id());
     expect(request().url).toBe(root + '/chat/completions');
   });
@@ -185,6 +242,16 @@ describe.each([
   ['meta:', 'responses', '/responses'],
   ['meta:messages', 'messages', '/messages'],
 ])('%s', (path, mode, endpoint) => {
+  it.each(musePricingCases)(
+    'prices $modelName from reported cache reads',
+    async ({ modelName, expectedCost }) => {
+      const { result, body } = await send(`meta:${mode}:${modelName}`);
+      expect(body.model).toBe(modelName);
+      expect(result.tokenUsage).toMatchObject(usage);
+      expect(result.cost).toBeCloseTo(expectedCost, 12);
+    },
+  );
+
   it('uses Meta defaults for the request, price and trace', async () => {
     mockProcessEnv({
       OPENAI_TEMPERATURE: '0.9',
@@ -206,12 +273,12 @@ describe.each([
       { ANTHROPIC_TEMPERATURE: '0.7' },
       () => send(path),
     );
-    expect(provider.id()).toBe('meta:' + mode + ':' + model);
+    expect(provider.id()).toBe('meta:' + mode + ':' + newer);
     expect(request().url).toBe(root + endpoint);
     expect(request().headers.get('authorization')).toBe('Bearer meta-key');
     expect(request().headers.has('openai-organization')).toBe(false);
     expect(request().headers.has('x-api-key')).toBe(false);
-    expect(body).toMatchObject({ model, temperature: 0 });
+    expect(body).toMatchObject({ model: newer, temperature: 0 });
     expect(body.max_tokens).toBe(mode === 'messages' ? 131072 : undefined);
     expect(body.max_completion_tokens).toBeUndefined();
     expect(body.max_output_tokens).toBeUndefined();
@@ -226,15 +293,10 @@ describe.each([
     const spans = exporter.getFinishedSpans().map((span) => span.attributes);
     expect(spans).toContainEqual(
       expect.objectContaining({
-        'gen_ai.request.model': model,
+        'gen_ai.request.model': newer,
         'gen_ai.provider.name': 'meta',
       }),
     );
-  });
-
-  it('prices Ember 1.1 including cache reads on the selected endpoint', async () => {
-    const { result } = await send('meta:' + mode + ':' + ember);
-    expect(result.cost).toBeCloseTo(0.0002178, 12);
   });
 
   it('prices Muse 1.3 on a proxy and redacts its explicit key when serialized', async () => {
@@ -295,7 +357,7 @@ describe.each([
     async (key, base, config, env) => {
       mockProcessEnv({ CUSTOM_META_KEY: 'custom' });
       const provider = await loadApiProvider(path, { options: { config, env } });
-      expect(provider.id()).toBe(path + ':' + model);
+      expect(provider.id()).toBe(path + ':' + newer);
       await provider.callApi('hi');
       expect(request().url).toBe(base + endpoint);
       expect(request().headers.get('authorization')).toBe('Bearer ' + key);
@@ -356,8 +418,41 @@ describe.each([
     expect(result.cost).toBeCloseTo(0.0002178, 12);
   });
 
+  it.each(['muse-wonder-1.0', 'muse-ember-1.0', ember, newer])(
+    'accepts max for the effective model %s',
+    async (target) => {
+      const { body } = await send(
+        path + ':' + contributor,
+        { reasoning_effort: 'max' },
+        { passthrough: { model: target } },
+      );
+      expect(body.model).toBe(target);
+      expect(mode === 'chat' ? body.reasoning_effort : body.reasoning.effort).toBe('max');
+    },
+  );
+
+  it.each([
+    [contributor, undefined, undefined],
+    [newer, { model: 'muse-wonder-1.0' }, { model: contributor }],
+    [newer, undefined, { model: 'muse-spark-1.2-contributor' }],
+    [model, undefined, undefined],
+    ['muse-spark-1.2', undefined, undefined],
+  ] as const)(
+    'rejects max for %s with provider %j and prompt %j before dispatch',
+    async (from, passthrough, override) => {
+      const provider = await load(path + ':' + from, { reasoning_effort: 'max', passthrough });
+      await expect(
+        provider.callApi('hi', {
+          vars: {},
+          prompt: { raw: 'hi', label: 'test', config: override && { passthrough: override } },
+        }),
+      ).rejects.toThrow(/reasoning_effort 'max'/);
+      expect(http).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps xhigh and explicit sampling for an unpriced model override', async () => {
-    const unknown = mode === 'chat' ? 'muse-future' : 'muse-spark-1.2';
+    const unknown = 'muse-future';
     const { body, result } = await send(path, {
       reasoning_effort: 'xhigh',
       top_p: 0.7,
@@ -410,23 +505,20 @@ describe.each([
     expect(result.cost).toBeCloseTo(0.0020608, 12);
   });
 
-  it.each([
-    [undefined, contributorCost, undefined],
-    [0, 0, 0],
-  ] as const)(
-    'prices fresh and replayed overrides with cost %s',
-    async (cost, freshPrice, replayPrice) => {
-      enableCache();
-      const provider = await load(path, { passthrough: { model: contributor }, cost });
-      const fresh = await provider.callApi('hi');
-      const cached = await provider.callApi('hi');
-      expect(fresh.cached).not.toBe(true);
-      expect(fresh.cost).toBeCloseTo(freshPrice, 12);
-      expect(cached).toMatchObject({ output: 'hi', cached: true });
-      expect(cached.cost).toBe(replayPrice);
-      expect(http).toHaveBeenCalledOnce();
-    },
-  );
+  it.each([undefined, 0])('prices fresh and replayed overrides with cost %s', async (cost) => {
+    enableCache();
+    const provider = await load(path, { passthrough: { model: contributor }, cost });
+    const fresh = await provider.callApi('hi');
+    const cached = await provider.callApi('hi');
+    expect(fresh.cached).not.toBe(true);
+    if (cost === 0) {
+      expect(fresh.cost).toBe(0);
+    } else {
+      expect(fresh.cost).toBeCloseTo(contributorCost, 12);
+    }
+    expect(cached).toMatchObject({ output: 'hi', cached: true, cost: fresh.cost });
+    expect(http).toHaveBeenCalledOnce();
+  });
 });
 
 it('validates rendered effort and honors sampling and prompt costs on chat model overrides', async () => {
@@ -472,7 +564,43 @@ it.each([{ input_tokens: 1000 }, { output_tokens: 500 }])(
   },
 );
 
+it('uses the full long-context price when cache hits take Ember over 200K input', async () => {
+  http.mockResolvedValueOnce(
+    Response.json({
+      ...completion,
+      usage: {
+        prompt_tokens: 200_001,
+        completion_tokens: 1000,
+        total_tokens: 201_001,
+        prompt_tokens_details: { cached_tokens: 50_000 },
+      },
+    }),
+  );
+  const { result } = await send('meta:chat:muse-ember-1.0');
+  expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(50_000);
+  expect(result.cost).toBeCloseTo(0.0471003, 12);
+});
+
 describe('Meta Messages', () => {
+  it('selects the Ember price tier per request when a turn resumes', async () => {
+    const response = {
+      ...message,
+      model: 'muse-ember-1.0',
+      usage: { input_tokens: 150_000, output_tokens: 1000, cache_read_input_tokens: 0 },
+    };
+    http
+      .mockResolvedValueOnce(
+        Response.json({ ...response, id: 'paused', stop_reason: 'pause_turn' }),
+      )
+      .mockResolvedValueOnce(Response.json(response));
+    const provider = await load('meta:messages:muse-ember-1.0', nonStreaming);
+    const result = await provider.callApi('hello');
+    expect(result.error).toBeUndefined();
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(result.tokenUsage?.prompt).toBe(300_000);
+    expect(result.cost).toBeCloseTo(0.031, 12);
+  });
+
   it.each([
     [model, { cost: 2e-6 }, 0.003],
     ['muse-unknown', { cost: 2e-6 }, 0.003],
@@ -533,7 +661,7 @@ describe('Meta Messages', () => {
     expect(result.cached).not.toBe(true);
     const cached = await provider.callApi('hello');
     expect(cached).toMatchObject({ output: 'hi', cached: true });
-    expect(cached.cost).toBeUndefined();
+    expect(cached.cost).toBeCloseTo(contributorCost, 12);
     expect(http).toHaveBeenCalledOnce();
   });
 
