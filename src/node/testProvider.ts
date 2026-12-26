@@ -7,7 +7,7 @@ import { createPlaceholderInputValue } from '../redteam/inputVariables';
 import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { doRemoteGrading } from '../remoteGrading';
 import { fetchWithProxy } from '../util/fetch/index';
-import { sanitizeObject } from '../util/sanitizer';
+import { isCredentialHeader, REDACTED, sanitizeObject } from '../util/sanitizer';
 import {
   determineEffectiveSessionSource,
   formatConfigBody,
@@ -29,6 +29,35 @@ interface ProviderSessionConfig {
   body?: unknown;
   headers?: Record<string, unknown>;
   sessionParser?: string;
+}
+
+// Runtime config includes resolved credentials, even in disabled integrations.
+// Project only the fields used to interpret the diagnostic response.
+function analysisConfig(config: ApiProvider['config']) {
+  const { model, method, url, transformResponse } = config ?? {};
+  // A webhook can authenticate through its path alone.
+  const endpoint = typeof url === 'string' ? URL.parse(url) : null;
+  return {
+    model: typeof model === 'string' ? model : undefined,
+    method: typeof method === 'string' ? method : undefined,
+    url: endpoint && ['http:', 'https:'].includes(endpoint.protocol) ? endpoint.origin : undefined,
+    transformResponse:
+      typeof transformResponse === 'string' && /^[\w$.\[\]]+$/.test(transformResponse)
+        ? transformResponse
+        : undefined,
+  };
+}
+
+function analysisHeaders(headers?: Record<string, unknown>) {
+  if (!headers) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([key, value]) =>
+        /^content-type$/i.test(key) && typeof value === 'string' && !isCredentialHeader(key, value),
+    ),
+  );
 }
 
 export interface ProviderTestResult {
@@ -155,6 +184,20 @@ export async function testProviderConnectivity({
         providerId: provider.id,
       });
 
+      // A failed request can echo credentials in its error text or raw body.
+      // Preserve the full local result and send only a failure indication.
+      const status = result.response?.metadata?.http?.status;
+      const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
+      const failure = result.error || result.response?.error || httpError;
+      const providerResponse = failure
+        ? undefined
+        : sanitizeObject(result.response?.raw, { sanitizeUrls: true });
+      // A transform can extract a secret from the raw response and lose the
+      // field name that identified it as sensitive.
+      const parsedResponse =
+        failure || JSON.stringify(providerResponse)?.includes(REDACTED)
+          ? undefined
+          : sanitizeObject(result.response?.output, { sanitizeUrls: true });
       const testAnalyzerResponse = await fetchWithProxy(`${HOST}/api/v1/providers/test`, {
         method: 'POST',
         headers: {
@@ -162,11 +205,11 @@ export async function testProviderConnectivity({
           ...(cloudConfig.getAuthHeaders() ?? {}),
         },
         body: JSON.stringify({
-          config: provider.config,
-          providerResponse: result.response?.raw,
-          parsedResponse: result.response?.output,
-          error: result.error,
-          headers: result.response?.metadata?.http?.headers,
+          config: analysisConfig(provider.config),
+          providerResponse,
+          parsedResponse,
+          error: failure ? 'Provider request failed' : undefined,
+          headers: failure ? undefined : analysisHeaders(result.response?.metadata?.http?.headers),
         }),
       });
 
@@ -185,11 +228,11 @@ export async function testProviderConnectivity({
       }
 
       const analysis = await testAnalyzerResponse.json();
-      const errorMsg = providerError || analysis.error;
+      const errorMsg = failure || analysis.error;
       const analysisFailed = Boolean(analysis.error || analysis.changes_needed);
       const message =
-        providerError && !analysisFailed
-          ? `Provider returned error: ${providerError}`
+        failure && !analysisFailed
+          ? `Provider returned error: ${failure}`
           : analysis.message ||
             analysis.error ||
             errorMsg ||
@@ -198,7 +241,7 @@ export async function testProviderConnectivity({
               : "Test successfully completed. We've verified that the provider is working correctly.");
 
       return {
-        success: !providerError && !analysisFailed,
+        success: !failure && !analysisFailed,
         message,
         error: errorMsg
           ? errorMsg.substring(0, 100) + (errorMsg.length > 100 ? '...' : '')
