@@ -11,7 +11,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
-import { isPathWithinDir } from '../isPathWithinDir';
+import { isPathWithinDir, resolvePathWithinDir } from '../isPathWithinDir';
 
 export { isPathWithinDir };
 
@@ -25,8 +25,8 @@ const ALLOWED_WRITE_EXTENSIONS = ['.js', '.mjs'];
  * the sandbox (symlink-safe). Returns the resolved absolute path.
  */
 async function resolveAndValidate(requested: string, rootDir: string): Promise<string> {
-  const resolved = path.resolve(rootDir, requested);
-  if (!(await isPathWithinDir(resolved, rootDir))) {
+  const resolved = await resolvePathWithinDir(path.resolve(rootDir, requested), rootDir);
+  if (!resolved) {
     throw new Error(`Path traversal rejected: ${requested}`);
   }
   return resolved;
@@ -48,15 +48,21 @@ export async function writeFile(
   rootDir: string,
 ): Promise<string> {
   const resolved = await resolveAndValidate(filePath, rootDir);
-  const ext = path.extname(resolved).toLowerCase();
-  if (!ALLOWED_WRITE_EXTENSIONS.includes(ext)) {
+  const requested = path.resolve(rootDir, filePath);
+  if (
+    ![requested, resolved].every((file) =>
+      ALLOWED_WRITE_EXTENSIONS.includes(path.extname(file).toLowerCase()),
+    )
+  ) {
     throw new Error(
       `Write rejected: only ${ALLOWED_WRITE_EXTENSIONS.join(', ')} files are allowed`,
     );
   }
   await fs.mkdir(path.dirname(resolved), { recursive: true });
-  await fs.writeFile(resolved, content, 'utf-8');
-  return resolved;
+  // Do not follow a replacement symlink at the final component where supported.
+  const { O_CREAT, O_WRONLY, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  await fs.writeFile(resolved, content, { flag: O_CREAT | O_WRONLY | O_TRUNC | (O_NOFOLLOW ?? 0) });
+  return requested;
 }
 
 /**
@@ -122,6 +128,7 @@ export async function grepFiles(
   truncated: boolean;
 }> {
   const searchDir = options?.path ? await resolveAndValidate(options.path, rootDir) : rootDir;
+  const relativeTo = options?.path ? await fs.realpath(rootDir) : rootDir;
 
   // Build grep command
   const args = ['-rn', '--binary-files=without-match'];
@@ -145,7 +152,7 @@ export async function grepFiles(
       // grep -n format: file:line:content
       const firstColon = line.indexOf(':');
       const secondColon = line.indexOf(':', firstColon + 1);
-      const file = path.relative(rootDir, line.slice(0, firstColon));
+      const file = path.relative(relativeTo, line.slice(0, firstColon));
       const lineNum = parseInt(line.slice(firstColon + 1, secondColon), 10);
       const content = line.slice(secondColon + 1).slice(0, 200); // cap line length
       return { file, line: lineNum, content };
