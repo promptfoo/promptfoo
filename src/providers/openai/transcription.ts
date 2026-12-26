@@ -22,6 +22,7 @@ import type {
 import type { OpenAiSharedOptions } from './types';
 
 export interface OpenAiTranscriptionOptions extends OpenAiSharedOptions {
+  basePath?: string;
   language?: string;
   languages?: string[];
   keywords?: string[];
@@ -38,6 +39,21 @@ export interface OpenAiTranscriptionOptions extends OpenAiSharedOptions {
       };
   known_speaker_names?: string[];
   known_speaker_references?: string[];
+}
+
+function resolveAudioPath(filePath: string, basePath?: string): string {
+  if (!filePath || path.isAbsolute(filePath) || basePath === undefined || basePath === '') {
+    return filePath;
+  }
+  if (typeof basePath !== 'string') {
+    throw new TypeError('Transcription basePath must be a string');
+  }
+  // Preserve drive-relative path handling on Windows. On POSIX, let the filesystem
+  // follow symlinks before ".." and reject missing intermediate directories.
+  if (process.platform === 'win32') {
+    return path.resolve(basePath, filePath);
+  }
+  return basePath.endsWith('/') ? basePath + filePath : `${basePath}/${filePath}`;
 }
 
 export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
@@ -202,14 +218,13 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       };
     }
 
-    // The prompt should be a file path to an audio file
-    const audioFilePath = prompt.trim();
-
+    let audioFilePath = prompt.trim();
     let fileBuffer: Awaited<ReturnType<typeof fs.readFile>>;
     try {
+      audioFilePath = resolveAudioPath(audioFilePath, this.config.basePath);
       fileBuffer = await fs.readFile(audioFilePath);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (err !== null && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
         return { error: `Audio file not found: ${audioFilePath}` };
       }
       logger.error('Failed to read audio file', { error: err, audioFilePath });

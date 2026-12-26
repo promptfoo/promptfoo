@@ -8,7 +8,7 @@ To copy the example into another project:
 npx promptfoo@latest init --example openai-audio-transcription
 ```
 
-If you run from the generated example directory, set `audio_file` to `sample-audio.mp3` before running `npx promptfoo eval`. The commands below assume the Promptfoo repository layout.
+In the generated directory, replace `sample-audio.mp3` with the [original recording](https://github.com/promptfoo/promptfoo/raw/main/examples/openai-audio-transcription/sample-audio.mp3) if your CLI downloads it as text. Set `OPENAI_API_KEY` and run `npx promptfoo eval` there. The commands below use the local build from the Promptfoo repository root.
 
 ## Run the example
 
@@ -23,7 +23,7 @@ Review the exported results for transcription text, assertion scores, detected l
 
 ## Audio Files
 
-`sample-audio.mp3` contains Neil Armstrong's Moon landing quote. To test another recording, change `audio_file` and the assertions in `promptfooconfig.yaml`. File paths are relative to the directory where you run the command. Supported formats include MP3, MP4, MPEG, MPGA, M4A, WAV, and WebM.
+`sample-audio.mp3` contains Neil Armstrong's Moon landing quote. To test another recording, change `audio_file` and the assertions in `promptfooconfig.yaml`. Use an absolute path or a path relative to the configuration directory. Supported formats include MP3, MP4, MPEG, MPGA, M4A, WAV, and WebM.
 
 ## Key Features
 
