@@ -1068,7 +1068,9 @@ function nestedCopyEntryIndexes(
 // that entry: serialization duplicates a descendant shared by a
 // canonical group and its flattened alias, and whichever occurrence
 // a reordered list reaches first, both are the received entry, not
-// scorer additions. A returned entry beyond that count is a scorer
+// scorer additions. A retained stamped entry claims its allowance
+// ahead of any clone, so a clone prepended to the retained list is
+// the scorer addition, not a second copy. A returned entry beyond that count is a scorer
 // duplicate and adds a genuine evaluation, as does an entry with no
 // issued id. Concurrent aggregations can share a nested entry, so an
 // entry carries every active call's stamp at once and each call
@@ -1173,12 +1175,22 @@ function provenanceIdsInValue(value: unknown): string[] {
     : [];
 }
 
+// Only a plain metadata object can carry a stamp without changing
+// shape: spreading an array, a function, or a class instance into a
+// plain object would hand the scorer a different container than the
+// grader returned. Such entries stay unstamped, exactly like
+// primitive metadata; identity still resolves them for an
+// in-process scorer, and a serialized clone reads as the scorer's
+// own entry.
 function hasStampableMetadata(node: GradingResult): boolean {
-  return (
-    node.metadata == null ||
-    typeof node.metadata === 'object' ||
-    typeof node.metadata === 'function'
-  );
+  if (node.metadata == null) {
+    return true;
+  }
+  if (typeof node.metadata !== 'object' || Array.isArray(node.metadata)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(node.metadata);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function setProvenanceStampValue(node: GradingResult, ids: Set<string>): void {
@@ -1243,7 +1255,7 @@ function applyProvenanceValue(
   } catch {
     return;
   }
-  if (!metadata || (typeof metadata !== 'object' && typeof metadata !== 'function')) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
     return;
   }
   try {
@@ -1369,7 +1381,7 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       let active: ActiveProvenanceStamp | undefined;
       try {
         if (!hasStampableMetadata(node)) {
-          throw new TypeError('primitive metadata cannot carry a provenance stamp');
+          throw new TypeError('metadata container cannot carry a provenance stamp');
         }
         active = activeProvenanceStamps.get(node);
         if (!active) {
@@ -1508,6 +1520,7 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       const clones = new Map<GradingResult, GradingResult>();
       const claimed = new Map<string, number>();
       const visited = new Set<GradingResult>();
+      const returned: GradingResult[] = [];
       const walk = [...returnedRoots].reverse();
       while (walk.length > 0) {
         const node = walk.pop()!;
@@ -1515,19 +1528,32 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
           continue;
         }
         visited.add(node);
-        const id = provenanceId(node);
-        if (id !== undefined) {
-          const claims = claimed.get(id) ?? 0;
-          if (claims < (occurrences.get(issued.get(id)!) ?? 1)) {
-            claimed.set(id, claims + 1);
-            if (!stamped.has(node)) {
-              clones.set(node, issued.get(id)!);
-            }
-          }
-        }
+        returned.push(node);
         if (Array.isArray(node.componentResults)) {
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
             walk.push(node.componentResults[index]);
+          }
+        }
+      }
+      // Retained stamped entries claim their allowance first, wherever
+      // they sit in the returned tree: a clone the scorer prepended
+      // ahead of the retained list must not consume the claim and
+      // leave both entries marked as copies. Only the allowance left
+      // over goes to clones, in returned order.
+      for (const retainedFirst of [true, false]) {
+        for (const node of returned) {
+          if (stamped.has(node) !== retainedFirst) {
+            continue;
+          }
+          const id = provenanceId(node);
+          if (id !== undefined) {
+            const claims = claimed.get(id) ?? 0;
+            if (claims < (occurrences.get(issued.get(id)!) ?? 1)) {
+              claimed.set(id, claims + 1);
+              if (!stamped.has(node)) {
+                clones.set(node, issued.get(id)!);
+              }
+            }
           }
         }
       }

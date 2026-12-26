@@ -3072,4 +3072,85 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.accuracy).toBeCloseTo(2 / 3);
     }
   });
+
+  it('preserves array metadata when stamping provenance', async () => {
+    // A custom grader can return array metadata. Stamping provenance
+    // must not replace it with a plain object: the scorer still sees
+    // the array it was given, and the stored result keeps it.
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'grader ok',
+        metadata: ['tag'] as unknown as GradingResult['metadata'],
+      },
+    });
+    let scorerSawTag = false;
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const metadata = context!.componentResults![0].metadata as unknown as string[];
+      scorerSawTag = Array.isArray(metadata) && metadata.includes('tag');
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults,
+      };
+    });
+    expect(scorerSawTag).toBe(true);
+    expect(parentResult.componentResults![0].metadata).toEqual(['tag']);
+  });
+
+  it('reserves provenance claims for retained stamped entries', async () => {
+    // A scorer prepends a shallow clone of the flattened copy while
+    // retaining the supplied flattened list. The retained stamped
+    // entry keeps its provenance claim, so the clone is a genuine
+    // scorer addition: 3 scored at accuracy 2 / 3, the same as
+    // appending the clone, before and after a JSON round trip.
+    function classifierResult(
+      expected: string,
+      classification: Record<string, number>,
+      pass: boolean,
+      score: number,
+    ): GradingResult {
+      return {
+        pass,
+        score,
+        reason: pass ? 'pass' : 'fail',
+        assertion: { type: 'classifier', value: expected },
+        metadata: { classification },
+      };
+    }
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifierResult('cat', { cat: 0.8, dog: 0.2 }, true, 1)],
+      },
+    });
+    parent.addResult({
+      index: 1,
+      result: classifierResult('dog', { cat: 0.6, dog: 0.4 }, false, 0),
+    });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const components = context!.componentResults!;
+      return {
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [{ ...components[1] }, ...components],
+      };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(3);
+      expect(summary!.excludedAssertions).toBe(0);
+      expect(summary!.accuracy).toBeCloseTo(2 / 3);
+    }
+  });
 });
