@@ -29,6 +29,7 @@ export const PROVIDER_DOCUMENTATION_MAP: Record<string, string> = {
   openinterpreter: `${BASE_DOCS_URL}/openinterpreter`,
   'openai-agents-sdk': `${BASE_DOCS_URL}/openai-agents`,
   'bedrock-agent': `${BASE_DOCS_URL}/bedrock-agents`,
+  'bedrock-agentcore': `${BASE_DOCS_URL}/bedrock-agentcore`,
   langchain: `${BASE_DOCS_URL}/python`,
   langgraph: `${BASE_DOCS_URL}/python`,
   crewai: `${BASE_DOCS_URL}/python`,

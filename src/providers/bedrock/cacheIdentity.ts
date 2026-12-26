@@ -1,10 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
 
 import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
+import type { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import type { BedrockRuntime } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity } from '@smithy/types';
 
-type BedrockClient = BedrockRuntime | BedrockAgentRuntimeClient;
+type BedrockClient = BedrockRuntime | BedrockAgentRuntimeClient | BedrockAgentCoreClient;
 type ClientFactory<Client> = (auth?: {
   credentials: AwsCredentialIdentity;
   authSchemePreference: string[];

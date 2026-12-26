@@ -21,6 +21,7 @@ import {
 import { resolveBedrockMantleRegion } from './mantle';
 import { createBedrockRequestHandler, hasProxyEnv } from './util';
 import type { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
+import type { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import type {
   BedrockRuntime,
   BedrockRuntimeClientConfig,
@@ -29,7 +30,7 @@ import type {
 } from '@aws-sdk/client-bedrock-runtime';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@smithy/types';
 
-import type { EnvOverrides } from '../../types/env';
+import type { EnvOverrides } from '../../contracts/env';
 
 export function missingGuardrailResult(field: string) {
   return {
@@ -286,10 +287,9 @@ export abstract class AwsBedrockGenericProvider {
     return isCurrentBedrockClient(client, this.clientSettings(runtime).clientScope);
   }
 
-  private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
-    kind: ClientKind,
-    makeClient: (options: ClientOptions) => Client,
-  ): Promise<Client> {
+  private async createClient<
+    Client extends BedrockRuntime | BedrockAgentRuntimeClient | BedrockAgentCoreClient,
+  >(kind: ClientKind, makeClient: (options: ClientOptions) => Client): Promise<Client> {
     const { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials } =
       this.clientSettings(kind === 'runtime');
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
@@ -341,6 +341,19 @@ export abstract class AwsBedrockGenericProvider {
         'The @aws-sdk/client-bedrock-agent-runtime package is required. Please install it: npm install @aws-sdk/client-bedrock-agent-runtime',
       );
     }
+  }
+
+  // AgentCore Runtime has the same SigV4-only auth as Agent Runtime.
+  protected async createAgentCoreClient() {
+    const { BedrockAgentCoreClient } = await import('@aws-sdk/client-bedrock-agentcore').catch(
+      (err) => {
+        logger.error('Error loading @aws-sdk/client-bedrock-agentcore', { error: err });
+        throw new Error(
+          'The @aws-sdk/client-bedrock-agentcore package is required. Please install it: npm install @aws-sdk/client-bedrock-agentcore',
+        );
+      },
+    );
+    return this.createClient('agents', (options) => new BedrockAgentCoreClient(options));
   }
 
   async getBedrockInstance() {

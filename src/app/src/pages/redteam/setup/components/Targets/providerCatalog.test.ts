@@ -42,6 +42,8 @@ describe('provider catalog', () => {
     ['openai:codex-security:gpt-6-sol', 'codex-security'],
     ['bedrock:responses:model', 'bedrock'],
     ['bedrock-agent:', 'bedrock-agent'],
+    ['bedrock-agentcore:arn', 'bedrock-agentcore'],
+    ['bedrock:agentcore:arn', 'bedrock-agentcore'],
     ['anthropic:claude-agent-sdk', 'claude-agent-sdk'],
     ['anthropic:claude-code:model', 'claude-agent-sdk'],
     ['anthropic:messages:my-model', 'anthropic', { type: 'llamafile' }],
@@ -135,6 +137,12 @@ it.each([
     'bedrock-agent',
     'bedrock-agent:your-agent-id',
     { agentAliasId: 'your-agent-alias-id' },
+  ],
+  [
+    'AWS Bedrock AgentCore',
+    'bedrock-agentcore',
+    'bedrock-agentcore:arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/your-runtime-id',
+    { payload: { prompt: '{{prompt}}' } },
   ],
   ['fal.ai', 'fal', 'fal:image:fal-ai/flux/dev', {}],
   [

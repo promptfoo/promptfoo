@@ -2031,6 +2031,7 @@ function isAwsProviderPath(providerPath: string): boolean {
   return (
     providerPath.startsWith('bedrock:') ||
     providerPath.startsWith('bedrock-agent:') ||
+    providerPath.startsWith('bedrock-agentcore:') ||
     providerPath.startsWith('sagemaker:')
   );
 }

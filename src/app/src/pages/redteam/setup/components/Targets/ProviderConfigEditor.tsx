@@ -553,6 +553,7 @@ function ProviderConfigEditor({
         'exec',
         'openinterpreter',
         'bedrock-agent',
+        'bedrock-agentcore',
         'claude-agent-sdk',
       ].includes(providerType || '')
     ) {
