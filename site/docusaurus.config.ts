@@ -54,6 +54,11 @@ const pageLink = (label: string, to: string) => ({ label, to });
 
 const anchorLink = (label: string, href: string) => ({ label, href });
 
+const loginLinks = [
+  anchorLink('OpenAI account', 'https://promptfoo.openai.com/'),
+  anchorLink('Promptfoo account', 'https://promptfoo.app/'),
+];
+
 const menuCard = (to: string, label: string, description: string) => ({ to, label, description });
 
 const solutions = [
@@ -200,6 +205,7 @@ const config: Config = {
         { to: '/blog/', label: 'Blog', position: 'left' },
         { to: '/pricing/', label: 'Pricing', position: 'left' },
         {
+          type: 'custom-contact',
           to: '/contact/',
           position: 'right',
           'aria-label': 'Book a Demo',
@@ -207,10 +213,10 @@ const config: Config = {
           className: 'header-book-demo-link',
         },
         {
-          to: 'https://promptfoo.app',
+          type: 'dropdown',
           position: 'right',
-          'aria-label': 'Promptfoo App',
           label: 'Log in',
+          items: loginLinks,
         },
         { type: 'custom-githubStars', position: 'right' },
         {
@@ -263,7 +269,7 @@ const config: Config = {
             pageLink('Events', '/events/'),
             pageLink('Contact', '/contact/'),
             pageLink('Swag', '/store/'),
-            pageLink('Log in', 'https://promptfoo.app'),
+            ...loginLinks.map(({ label, href }) => anchorLink(`${label} login`, href)),
           ],
         },
         {

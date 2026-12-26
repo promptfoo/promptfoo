@@ -1,0 +1,140 @@
+:global(html):has(.dialog[open]) {
+  overflow: hidden;
+}
+
+.dialog {
+  --dialog-accent: var(--ifm-color-primary-darker);
+  --gutter: clamp(16px, 4.5vw, 27px);
+  width: min(94%, 604px);
+  max-height: 94dvh;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 18px;
+  box-shadow: 0 30px 110px #15172033;
+  color: var(--ifm-font-color-base);
+  background: var(--ifm-background-surface-color);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+:global([data-theme='dark']) .dialog {
+  --dialog-accent: var(--ifm-color-primary);
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog::backdrop {
+  background: #15191e72;
+  backdrop-filter: blur(3px);
+}
+
+.content {
+  /* Keep keyboard focus clear of the 52px sticky header. */
+  scroll-padding-block: 56px 4px;
+  padding: 0 var(--gutter) 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.header,
+.actions {
+  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--dialog-accent);
+  font-weight: 620;
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  padding: 12px 0 7px;
+  background: var(--ifm-background-surface-color);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.dialog button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dialog .close {
+  display: grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  border-radius: 50%;
+  background: var(--ifm-color-emphasis-100);
+  color: var(--ifm-font-color-base);
+}
+
+.content h2 {
+  margin-bottom: 7px;
+  font-size: clamp(22px, 5vw, 27px);
+  letter-spacing: -0.04em;
+}
+
+.content h3 {
+  margin: 13px 0 5px;
+  font-size: 15px;
+}
+
+.content p {
+  margin: 0;
+  color: var(--ifm-color-emphasis-800);
+}
+
+.actions {
+  padding: 12px var(--gutter);
+  border-top: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.actions a:first-child {
+  color: inherit;
+}
+
+.actions a:last-child {
+  font-size: inherit;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: var(--pf-red-dark);
+  color: white;
+}
+
+.content a {
+  color: var(--dialog-accent);
+  text-decoration: underline;
+}
+
+.content p + p {
+  margin-top: 10px;
+}
+.dialog .close:hover {
+  background: var(--ifm-color-emphasis-200);
+}
+@media (max-width: 500px) {
+  .actions {
+    font-size: 13px;
+  }
+}
+
+@media (max-height: 350px) {
+  .header {
+    position: static;
+  }
+
+  .content {
+    scroll-padding-block: 4px;
+  }
+}

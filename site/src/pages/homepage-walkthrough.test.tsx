@@ -1,7 +1,12 @@
 import { renderToString } from 'react-dom/server';
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
+import { loadYaml } from '../utils/yaml';
 import Home from './index';
 import styles from './index.module.css';
 
@@ -11,10 +16,10 @@ function navigate(hash: string) {
 }
 
 function expectStep(name: string, destination: string) {
-  // Active styling is the only selected state the tab buttons expose.
   const selected = document.getElementsByClassName(styles.walkthroughTabActive);
   expect(selected).toHaveLength(1);
   expect(selected[0]).toHaveAccessibleName(name);
+  expect(selected[0]).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('img', { name }).closest('a')).toHaveAttribute('href', destination);
 }
 
@@ -67,4 +72,83 @@ it('follows hash changes and resets when the hash is unknown or cleared', () => 
   expectStep('Red Teaming', '/red-teaming');
   unmount();
   expect(remove).toHaveBeenCalledWith('hashchange', registration![1]);
+});
+
+it('offers the open-source quickstart and a shared setup dialog without changing the walkthrough', () => {
+  navigate('#evals');
+  const { container } = render(<Home />);
+  const links = screen.getAllByRole('link', { name: 'Run your first eval' });
+  expect(links).toHaveLength(2);
+  for (const link of links) {
+    expect(link).toHaveAttribute('href', '#invoice-example');
+  }
+  expect(container.querySelector('img[src*="/img/brands/"]')).toBeNull();
+  expect(container.querySelector('a[href="/contact/"]')).toBeNull();
+  expect(
+    screen.getByRole('heading', { name: 'Activity linked to 48 of the Fortune 100' }),
+  ).toBeVisible();
+
+  navigate('#invoice-example');
+  expectStep('Evaluations', '/docs/intro');
+  expect(screen.getByRole('heading', { name: /support agent reveal/ })).toHaveAttribute(
+    'id',
+    'invoice-example',
+  );
+
+  const setup = screen.getByText('OpenAI-hosted Promptfoo').closest('dialog')!;
+  setup.showModal = vi.fn();
+  const buttons = screen.getAllByRole('button', { name: 'Set up with OpenAI' });
+  expect(buttons).toHaveLength(3);
+  for (const button of buttons) {
+    fireEvent.click(button);
+  }
+  expect(setup.showModal).toHaveBeenCalledTimes(3);
+  expectStep('Evaluations', '/docs/intro');
+  fireEvent.click(screen.getByRole('button', { name: /For Developers/ }));
+  expect(screen.getByRole('link', { name: 'View Documentation' })).toHaveAttribute(
+    'href',
+    '/docs/intro/',
+  );
+});
+
+it('separates legacy guardrails from the hosted offer and links the worked example to docs', () => {
+  navigate('#guardrails');
+  render(<Home />);
+  expect(
+    screen.getByText(/OpenAI-hosted Promptfoo does not include Adaptive Guardrails/),
+  ).toBeVisible();
+  expect(screen.getByRole('link', { name: /Test access controls/ })).toHaveAttribute(
+    'href',
+    '/docs/red-team/plugins/bola/',
+  );
+  fireEvent.click(screen.getByRole('button', { name: /For CISOs/ }));
+  expect(screen.getByText(/Which failures would stop this release/)).toBeVisible();
+});
+
+it('ships the local, key-free eval described in the walkthrough', () => {
+  render(<Home />);
+  const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
+  expect(file.download).toBe('invoice-access.yaml');
+
+  const asset = path.join(__dirname, '../../static', file.pathname);
+  expect(loadYaml(readFileSync(asset, 'utf8'))).toMatchObject({
+    providers: ['echo'],
+    sharing: false,
+    prompts: [{ label: 'Before the fix' }, { label: 'After the fix' }],
+    tests: [{ vars: { invoice: 'INV-101' } }, { vars: { invoice: 'INV-102' } }],
+  });
+});
+
+it('copies the invoice command and selects it for manual copy if clipboard access fails', async () => {
+  const user = userEvent.setup();
+  render(<Home />);
+  const copy = screen.getByRole('button', { name: 'Copy eval command' });
+  const command = 'npx promptfoo@latest eval -c invoice-access.yaml';
+  await user.click(copy);
+  expect(await navigator.clipboard.readText()).toBe(command);
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied'));
+  await user.click(copy);
+  expect(window.getSelection()?.toString()).toBe(command);
+  expect(screen.getByText('Copy the selected command.')).toBeVisible();
 });
