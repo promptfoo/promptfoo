@@ -295,7 +295,12 @@ function checkCriterion(criterion, state) {
   } else {
     pass = Number.isFinite(actual) && Number.isFinite(expected) && actual >= expected;
   }
-  return { label, pass, detail: `${path} = ${JSON.stringify(actual)} (${operator} ${expected})` };
+  const expectedText = typeof expected === 'object' ? JSON.stringify(expected) : expected;
+  return {
+    label,
+    pass,
+    detail: `${path} = ${JSON.stringify(actual)} (${operator} ${expectedText})`,
+  };
 }
 
 /**

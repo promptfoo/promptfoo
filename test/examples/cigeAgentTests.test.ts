@@ -433,6 +433,16 @@ describe('CIGE agentic test case example', () => {
       expect(gradeCige(cige, runCige(cige).transcript).pass).toBe(true);
     });
 
+    it('shows structured expectations when an outcome criterion fails', () => {
+      const cige = loadCase('streaming-session.cige.yaml');
+      cige.intent.success_criteria = [
+        { id: 'session', check: { path: 'session', equals: { status: 'offline' } } },
+      ];
+      const result = gradeCige(cige, runCige(cige).transcript);
+      expect(result.pass).toBe(false);
+      expect(result.reason).toContain('equals {"status":"offline"}');
+    });
+
     it('redacts preflight refusals too', () => {
       const cige = loadCase('streaming-requires-approval.cige.yaml');
       cige.guardrails.push({
