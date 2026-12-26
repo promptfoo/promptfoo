@@ -60,8 +60,9 @@ function updateQuota(
   if (remaining !== undefined) {
     quota.remaining = remaining;
   } else if (isRateLimited && resetAt !== undefined) {
-    // A reset-only 429 invalidates a previously positive balance.
-    quota.remaining = null;
+    // A reset-only 429 invalidates a previously positive balance. Infer
+    // exhaustion on this budget so a later refill can still release the hold.
+    quota.remaining = 0;
   }
   quota.limit = limit ?? quota.limit;
 }
@@ -237,19 +238,22 @@ export class SlotQueue {
   markRateLimited(retryAfterMs?: number, selectedResetAt?: number): void {
     const now = Date.now();
     this.clearExpiredQuotaState(now);
-    // A 429 with a reset but no count implies exhaustion only until that
-    // budget resets or a fresh observation restores a positive balance.
-    for (const quota of [this.requests, this.tokens]) {
-      if (quota.resetAt !== null && quota.remaining === null) {
-        quota.remaining = 0;
-      }
-    }
     const genericReset =
       this.requests.resetAt === null && this.tokens.resetAt === null ? this.resetAt : null;
     const selectedDeadline =
       selectedResetAt !== undefined && Number.isFinite(selectedResetAt)
         ? selectedResetAt
         : undefined;
+    // A provider can report headers through the observer alone and then
+    // throw. Use cached reset-only observations as a last resort, never
+    // alongside a clock already selected for this response.
+    if (selectedDeadline === undefined && this.getQuotaResetTimes().length === 0) {
+      for (const quota of [this.requests, this.tokens]) {
+        if (quota.resetAt !== null && quota.remaining === null) {
+          quota.remaining = 0;
+        }
+      }
+    }
     const deadline =
       selectedDeadline ??
       (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0

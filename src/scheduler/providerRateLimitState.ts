@@ -22,14 +22,24 @@ import { DEFAULT_RETRY_POLICY, getRetryDelay, type RetryPolicy, shouldRetry } fr
 import { SlotQueue } from './slotQueue';
 import { isRateLimitError, type RateLimitExecuteOptions } from './types';
 
-// Only generic resets impose a response-wide wait. The queue manages
-// per-budget holds, including expiry and replacement by a newer observation.
-// An explicit zero wait keeps those cases distinct from a missing clock.
+interface ObservedHeaders {
+  headers: Record<string, string>;
+  receivedAt: number;
+}
+
+// An explicit zero extra wait prevents a fallback after a quota has already
+// expired or recovered. Only a standalone clock is a response-wide hold.
 function getResponseBackoff(parsed: ParsedRateLimitHeaders, now: number): number | undefined {
-  if (parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined) {
-    return parsed.resetAt;
+  if (parsed.resetAtRequests !== undefined || parsed.resetAtTokens !== undefined) {
+    return getQuotaResetAt(parsed) === undefined ? undefined : now;
   }
-  return getQuotaResetAt(parsed) === undefined ? undefined : now;
+  if (
+    parsed.resetAt !== undefined &&
+    (parsed.remainingRequests === 0 || parsed.remainingTokens === 0)
+  ) {
+    return now;
+  }
+  return parsed.resetAt;
 }
 
 export class RateLimitExhaustedError extends Error {
@@ -151,12 +161,13 @@ export class ProviderRateLimitState extends EventEmitter {
         // A result can release its slot before retry backoff. Only this owner may
         // release it, including aborts between the grant and callFn invocation.
         let ownsSlot = true;
-        let observedHeaders: Record<string, string> | undefined;
+        let observed: ObservedHeaders | undefined;
         const onResponseHeaders = createResponseHeadersObserver(
           this,
           ([headers, backoff], alreadyObserved) => {
             if (ownsSlot) {
               if (backoff) {
+                observed = undefined;
                 if (!alreadyObserved) {
                   // The lower target fetch selected this deadline before its wait.
                   // Replaying relative headers when a consumer joins would extend it.
@@ -164,9 +175,9 @@ export class ProviderRateLimitState extends EventEmitter {
                   this.handleRateLimit(undefined, backoff.resetAt);
                 }
               } else {
-                observedHeaders = headers;
+                observed = { headers, receivedAt: headerReceiptTimes.get(headers) ?? Date.now() };
                 if (!alreadyObserved) {
-                  this.updateFromHeaders(headers, false);
+                  this.updateFromHeaders(headers, false, undefined, observed.receivedAt);
                 }
               }
               return true;
@@ -217,17 +228,10 @@ export class ProviderRateLimitState extends EventEmitter {
 
           // Observer diagnostics may carry another service's headers. Keep the
           // actual wire quota already learned by onResponseHeaders instead.
-          const observedResetAt =
-            !isObserverError && headers && (headers !== observedHeaders || isRateLimited)
-              ? this.updateFromHeaders(headers, isRateLimited)
-              : undefined;
           if (isRateLimited && ownsRetry) {
-            this.handleRateLimit(
-              retryAfterMs,
-              observedResetAt === undefined
-                ? undefined
-                : Math.max(observedResetAt, Date.now() + (retryAfterMs ?? 0)),
-            );
+            this.handleResponseLimit(retryAfterMs, observed, headers);
+          } else if (!isObserverError && headers && headers !== observed?.headers) {
+            this.updateFromHeaders(headers, false);
           }
           // Completed calls retain their result and quota even if cancellation arrived
           // during completion. Cancellation still prevents another attempt.
@@ -285,7 +289,7 @@ export class ProviderRateLimitState extends EventEmitter {
             retryAfterMs = undefined;
           }
           if (isRateLimited) {
-            this.handleRateLimit(retryAfterMs);
+            this.handleResponseLimit(retryAfterMs, observed);
           }
           if (options.abortSignal?.aborted) {
             throw error;
@@ -373,8 +377,8 @@ export class ProviderRateLimitState extends EventEmitter {
     headers: Record<string, string>,
     isRateLimited: boolean,
     selectedResetAt?: number,
+    receivedAt = headerReceiptTimes.get(headers),
   ): number | undefined {
-    const receivedAt = headerReceiptTimes.get(headers);
     const parsed = parseRateLimitHeaders(headers, receivedAt);
     const now = Date.now();
     if (!isRateLimited && selectedResetAt === undefined && parsed.resetAt !== undefined) {
@@ -428,14 +432,35 @@ export class ProviderRateLimitState extends EventEmitter {
       receivedAt ?? now,
     );
 
-    // Only apply retry-after as a rate limit enforcement when the response is actually
-    // rate-limited. This prevents incorrectly blocking the queue if a provider or proxy
-    // includes retry-after headers in successful (200) responses.
-    if (isRateLimited && parsed.retryAfterMs !== undefined) {
-      this.slotQueue.markRateLimited(parsed.retryAfterMs);
+    if (!isRateLimited) {
+      return undefined;
     }
+    const backoff = getResponseBackoff(parsed, now);
+    return parsed.retryAfterMs === undefined
+      ? backoff
+      : Math.max(backoff ?? 0, now + parsed.retryAfterMs);
+  }
 
-    return isRateLimited ? getResponseBackoff(parsed, now) : undefined;
+  // Some providers report a clock through the observer and then throw or
+  // return an error without headers. Reclassify only this attempt's headers,
+  // preserving their original receipt time for relative resets.
+  private handleResponseLimit(
+    retryAfterMs: number | undefined,
+    observed: ObservedHeaders | undefined,
+    headers = observed?.headers,
+  ): void {
+    const resetAt =
+      headers &&
+      this.updateFromHeaders(
+        headers,
+        true,
+        undefined,
+        headers === observed?.headers ? observed.receivedAt : undefined,
+      );
+    this.handleRateLimit(
+      retryAfterMs,
+      resetAt === undefined ? undefined : Math.max(resetAt, Date.now() + (retryAfterMs ?? 0)),
+    );
   }
 
   private applyProactiveThrottling(): void {

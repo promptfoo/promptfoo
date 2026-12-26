@@ -593,6 +593,7 @@ describe('ProviderRateLimitState', () => {
   it.each([
     ['requests', '0'],
     ['tokens', '0'],
+    ['generic', '0'],
     ['requests', undefined],
     ['tokens', undefined],
   ] as const)(
@@ -605,7 +606,11 @@ describe('ProviderRateLimitState', () => {
         async (observe) => {
           started.resolve();
           await restore.promise;
-          observe?.({ [`x-ratelimit-remaining-${budget}`]: '1' });
+          observe?.(
+            budget === 'generic'
+              ? { 'ratelimit-remaining': '1' }
+              : { [`x-ratelimit-remaining-${budget}`]: '1' },
+          );
         },
         {},
       );
@@ -613,8 +618,12 @@ describe('ProviderRateLimitState', () => {
       await state
         .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
           getHeaders: () => ({
-            ...(count ? { [`x-ratelimit-remaining-${budget}`]: count } : {}),
-            [`x-ratelimit-reset-${budget}`]: '10m',
+            ...(budget === 'generic'
+              ? { 'ratelimit-remaining': '0', 'ratelimit-reset': '10m' }
+              : {
+                  ...(count ? { [`x-ratelimit-remaining-${budget}`]: count } : {}),
+                  [`x-ratelimit-reset-${budget}`]: '10m',
+                }),
             'retry-after-ms': '1000',
           }),
           isRateLimited: () => true,
@@ -663,6 +672,32 @@ describe('ProviderRateLimitState', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(call).toHaveBeenCalledOnce();
       await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each(['throw', 'result'])(
+    'uses a reset reported only by the header observer before a limited %s',
+    async (mode) => {
+      const start = Date.now();
+      await state.executeWithRetry('unrelated', async () => 'ok', {
+        getHeaders: () => ({ 'x-ratelimit-reset-requests': '40s' }),
+      });
+      const failed = state.executeWithRetry(
+        'observer-only',
+        async (observe) => {
+          observe?.({ 'x-ratelimit-reset-tokens': '2s' });
+          await vi.advanceTimersByTimeAsync(500);
+          if (mode === 'throw') {
+            throw new Error('HTTP 429');
+          }
+          return { error: 'HTTP 429' };
+        },
+        { maxRetriesOverride: 0, isRateLimited: () => true },
+      );
+      await expect(failed).rejects.toThrow();
+      const next = state.executeWithRetry('next', async () => Date.now() - start, {});
+      await vi.advanceTimersByTimeAsync(60000);
+      await expect(next).resolves.toBe(2000);
     },
   );
 

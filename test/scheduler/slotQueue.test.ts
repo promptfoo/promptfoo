@@ -336,6 +336,27 @@ describe('SlotQueue', () => {
       },
     );
 
+    it.each(['requests', 'tokens'] as const)(
+      'does not infer exhaustion of %s from an earlier successful reset',
+      async (budget) => {
+        const limited = budget === 'requests' ? 'tokens' : 'requests';
+        queue.updateRateLimitState(
+          parseRateLimitHeaders({ [`x-ratelimit-reset-${budget}`]: '60s' }),
+        );
+        queue.updateRateLimitState(
+          parseRateLimitHeaders({
+            [`x-ratelimit-remaining-${limited}`]: '0',
+            [`x-ratelimit-reset-${limited}`]: '2s',
+          }),
+          true,
+        );
+        queue.markRateLimited();
+        const next = queue.acquire('single-budget').then(() => Date.now());
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(await next).toBe(now + 2000);
+      },
+    );
+
     it('retains cached positive quota for a successful reset-only response', () => {
       queue.updateRateLimitState({ remainingRequests: 50, limitRequests: 100 });
       queue.updateRateLimitState(parseRateLimitHeaders({ 'x-ratelimit-reset-requests': '2m' }));
