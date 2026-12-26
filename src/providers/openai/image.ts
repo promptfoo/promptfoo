@@ -2,7 +2,7 @@ import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
 import { ellipsize } from '../../util/text';
-import { getRequestTimeoutMs, rethrowCallerAbort } from '../shared';
+import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import { type ImageEditOptions, validateImageEditConfig } from './imageEdit';
@@ -899,9 +899,11 @@ export async function callOpenAiImageApi(
     (!sendsToOpenAiApi && hasSensitiveHeader);
   const request = { method: 'POST', headers, body: serializedBody, ...(signal && { signal }) };
 
-  return bustCache
+  const response = bustCache
     ? await fetchWithCache(url, request, timeout, 'json', true)
     : await fetchWithCache(url, request, timeout);
+  throwIfAborted(signal);
+  return response;
 }
 
 export async function processApiResponse(
