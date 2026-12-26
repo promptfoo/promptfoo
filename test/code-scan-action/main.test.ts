@@ -46,7 +46,7 @@ const { core, exec, github, pulls, issues, cleanup } = vi.hoisted(() => {
       setOutput: vi.fn(),
       setFailed: vi.fn(),
     },
-    exec: { exec: vi.fn() },
+    exec: { exec: vi.fn(), getExecOutput: vi.fn() },
     cleanup: { blocked: false },
   };
 });
@@ -187,27 +187,25 @@ beforeEach(() => {
     data: 'diff --git a/src/handler.ts b/src/handler.ts\n--- a/src/handler.ts\n+++ b/src/handler.ts\n@@ -9 +10,3 @@\n context\n+line\n+line\n',
   });
 
-  exec.exec.mockImplementation(async (command, args, options) => {
+  exec.exec.mockImplementation(async (command, args) => {
     if (command === 'git') {
       return 0;
     }
-    if (args.includes('install')) {
-      prefix = args[args.indexOf('--prefix') + 1];
-      await install(path.join(prefix, 'node_modules', 'promptfoo'));
-      installed = true;
-      return 0;
-    }
+    expect(args).toContain('install');
+    prefix = args[args.indexOf('--prefix') + 1];
+    await install(path.join(prefix, 'node_modules', 'promptfoo'));
+    installed = true;
+    return 0;
+  });
+  exec.getExecOutput.mockImplementation(async (_command, args) => {
     const program = new Command().exitOverride();
     codeScansCommand(program);
     await program.parseAsync(args.slice(1), { from: 'user' });
     configPath = vi.mocked(executeScan).mock.calls[0][1].config ?? '';
     config = loadConfig(configPath);
-    if (cliError) {
-      options.listeners.stderr(Buffer.from(cliError));
-      return 1;
-    }
-    options.listeners.stdout(Buffer.from(JSON.stringify(response)));
-    return exitCode;
+    return cliError
+      ? { exitCode: 1, stdout: '', stderr: cliError }
+      : { exitCode, stdout: JSON.stringify(response), stderr: '' };
   });
 });
 
@@ -254,6 +252,7 @@ function results() {
 
 function assertNoScan() {
   expect(core.getIDToken).not.toHaveBeenCalled();
+  expect(exec.getExecOutput).not.toHaveBeenCalled();
   expect(exec.exec.mock.calls.some(([, args]) => args.includes('code-scans'))).toBe(false);
   assertNoReport();
 }
@@ -305,9 +304,16 @@ describe('scanner installation and credentials', () => {
         ],
         expect.objectContaining({ cwd: root }),
       ],
-      [runtime, expect.any(Array), expect.objectContaining({ ignoreReturnCode: true })],
     ]);
-    expect(exec.exec.mock.calls[2][1][0]).toBe(
+    expect(exec.exec.mock.invocationCallOrder[1]).toBeLessThan(
+      exec.getExecOutput.mock.invocationCallOrder[0],
+    );
+    expect(exec.getExecOutput).toHaveBeenCalledExactlyOnceWith(
+      runtime,
+      expect.any(Array),
+      expect.objectContaining({ ignoreReturnCode: true }),
+    );
+    expect(exec.getExecOutput.mock.calls[0][1][0]).toBe(
       path.join(prefix, 'node_modules', 'promptfoo', 'dist/cli.cjs'),
     );
     expect(executeScan).toHaveBeenCalledExactlyOnceWith(
@@ -323,7 +329,7 @@ describe('scanner installation and credentials', () => {
     );
     const gitEnv = exec.exec.mock.calls[0][2].env;
     const installEnv = exec.exec.mock.calls[1][2].env;
-    const scanEnv = exec.exec.mock.calls[2][2].env;
+    const scanEnv = exec.getExecOutput.mock.calls[0][2].env;
     for (const key of Object.keys(inheritedSecrets)) {
       expect(gitEnv[key], key).toBeUndefined();
       expect(installEnv[key], key).toBeUndefined();
@@ -380,7 +386,7 @@ describe('scanner installation and credentials', () => {
     install = (dir) => installBin(dir, bin, file);
     await runAction();
     expect(exec.exec.mock.calls[1][1]).toContain(`promptfoo@${version}`);
-    expect(exec.exec.mock.calls[2][1][0]).toBe(
+    expect(exec.getExecOutput.mock.calls[0][1][0]).toBe(
       path.join(prefix, 'node_modules', 'promptfoo', file),
     );
   });
@@ -628,7 +634,7 @@ describe('workflow inputs and authorization', () => {
     core.getIDToken.mockRejectedValue(new Error('no OIDC'));
     await runAction();
     expect(results()).toEqual([]);
-    const env = exec.exec.mock.calls[2][2].env;
+    const env = exec.getExecOutput.mock.calls[0][2].env;
     for (const key of [...Object.keys(inheritedSecrets), 'GITHUB_OIDC_TOKEN']) {
       expect(env[key], key).toBeUndefined();
     }

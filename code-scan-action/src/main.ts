@@ -16,7 +16,7 @@ import * as github from '@actions/github';
 // monorepo when the release was built — the runtime install below is pinned to it
 // instead of resolving a mutable dist-tag like `latest`.
 import { version as defaultPromptfooVersion } from '../../package.json';
-import { hasPrPostableFindings, prepareComments } from '../../src/codeScan/util/github';
+import { hasPrPostableFindings } from '../../src/codeScan/util/github';
 import { hasSarifReportableFindings, scanResponseToSarif } from '../../src/codeScan/util/sarif';
 import {
   CodeScanSeverity,
@@ -27,7 +27,7 @@ import {
   type ScanResponse,
 } from '../../src/types/codeScan';
 import { generateConfigFile } from './config';
-import { getGitHubContext, getPRFiles, partitionReviewCommentsByDiff } from './github';
+import { getGitHubContext, getPRFiles, prepareReview } from './github';
 
 interface ActionInputs {
   apiHost: string;
@@ -295,7 +295,7 @@ function buildCommentBody(comment: Comment): string {
 function toReviewComment(comment: Comment) {
   // GitHub's createReview API requires start_line < line for multi-line comments and
   // rejects the entire review (422) otherwise. Comments routed here are clamped upstream
-  // by partitionReviewCommentsByDiff, but guard explicitly so this never depends on a
+  // by prepareReview, but guard explicitly so this never depends on a
   // caller having run that clamp. The ternary also narrows startLine to `number`,
   // dropping the null/undefined the API type rejects.
   const startLine =
@@ -701,31 +701,22 @@ async function runCodeScan(): Promise<void> {
 
         core.info('🚀 Running promptfoo code-scans run...');
 
-        let scanOutput = '';
-        let scanError = '';
         const scanEnv = createSubprocessEnv();
         if (oidcToken) {
           scanEnv.GITHUB_OIDC_TOKEN = oidcToken;
         }
 
-        const exitCode = await exec.exec(process.execPath, [promptfooEntrypoint, ...cliArgs], {
-          env: scanEnv,
-          listeners: {
-            stdout: (data: Buffer) => {
-              scanOutput += data.toString();
-            },
-            stderr: (data: Buffer) => {
-              scanError += data.toString();
-            },
-          },
-          ignoreReturnCode: true,
-        });
+        const { exitCode, stdout, stderr } = await exec.getExecOutput(
+          process.execPath,
+          [promptfooEntrypoint, ...cliArgs],
+          { env: scanEnv, ignoreReturnCode: true },
+        );
 
         if (exitCode === 0) {
           core.info('✅ Scan completed successfully');
 
           try {
-            return JSON.parse(scanOutput);
+            return JSON.parse(stdout);
           } catch (error) {
             throw new Error(`Failed to parse CLI output as JSON: ${formatError(error)}`);
           }
@@ -733,7 +724,7 @@ async function runCodeScan(): Promise<void> {
 
         // Keep compatibility with CLI releases that reported an authorized fork skip as text
         // while the action and CLI roll out independently.
-        if (`${scanOutput}\n${scanError}`.includes('Fork PR scanning not authorized')) {
+        if (`${stdout}\n${stderr}`.includes('Fork PR scanning not authorized')) {
           return {
             success: true,
             comments: [],
@@ -742,7 +733,7 @@ async function runCodeScan(): Promise<void> {
         }
 
         core.error(`CLI exited with code ${exitCode}`);
-        core.error(`Error output: ${scanError}`);
+        core.error(`Error output: ${stderr}`);
         throw new Error(`Code scan failed with exit code ${exitCode}`);
       } finally {
         try {
@@ -795,15 +786,12 @@ async function runCodeScan(): Promise<void> {
 
           try {
             const octokit = github.getOctokit(githubToken);
-            const {
-              lineComments: preparedLineComments,
-              generalComments,
-              reviewBody,
-            } = prepareComments(comments, review, minimumSeverity);
-            const { lineComments, invalidLineComments } = await partitionReviewCommentsByDiff(
-              githubToken,
+            const { lineComments, generalComments, reviewBody } = await prepareReview(
+              octokit,
               context,
-              preparedLineComments,
+              comments,
+              review,
+              minimumSeverity,
             );
 
             async function postReview(): Promise<void> {
@@ -847,7 +835,7 @@ async function runCodeScan(): Promise<void> {
               core.info('✅ General comments posted successfully');
             }
 
-            await postGeneralComments([...generalComments, ...invalidLineComments]);
+            await postGeneralComments(generalComments);
 
             core.info('✅ All comments posted to PR by action');
           } catch (error) {
