@@ -149,6 +149,8 @@ describe('GPT-6 Daybreak requests', () => {
     'leaves program selection to OpenAI for %s',
     async (model) => {
       const route = 'openai:responses:' + model;
+      await expect(request('openai:chat:' + model)).rejects.toThrow(route);
+      await request('openai:chat:' + model, { apiBaseUrl: proxy });
       const body = await request(route);
       omitted(body, 'access_programs', ...limits);
       noSampling(body);

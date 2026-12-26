@@ -1,8 +1,6 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model } from './gpt6';
-import { OPENAI_GPT6_CYBER_MODELS } from './routing';
+import { getGpt6Variant, isGpt6Model, OPENAI_GPT6_CYBER_MODELS } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -76,7 +74,7 @@ function perMillion(value: number): number {
 }
 
 type RateGroup<T> = {
-  models: string[];
+  models: readonly string[];
   rates: T;
 };
 
@@ -91,7 +89,7 @@ function buildRateTable<T>(groups: RateGroup<T>[]): Record<string, T> {
 }
 
 const STANDARD_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: [...OPENAI_GPT6_CYBER_MODELS], rates: perMillion(2) },
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(2) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.4) },
   { models: ['gpt-6-astra'], rates: perMillion(1) },
   { models: ['gpt-6-sol'], rates: perMillion(0.2) },
@@ -221,7 +219,7 @@ const FINE_TUNED_BATCH_OVERRIDES = buildRateTable<OpenAITextRates>([
 ]);
 
 const LONG_CONTEXT_CACHED_INPUT_RATES = buildRateTable<number>([
-  { models: [...OPENAI_GPT6_CYBER_MODELS], rates: perMillion(4) },
+  { models: OPENAI_GPT6_CYBER_MODELS, rates: perMillion(4) },
   { models: ['gpt-6.2-astra', ...GPT_6_3_ASTRA_MODELS], rates: perMillion(0.8) },
   { models: ['gpt-6-astra'], rates: perMillion(2) },
   { models: ['gpt-6-sol'], rates: perMillion(0.4) },
@@ -888,6 +886,13 @@ function getBedrockGeoRates(
   return undefined;
 }
 
+export function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
+  if (profile === 'us') {
+    return /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region);
+  }
+  return profile === 'global' && /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(region);
+}
+
 function getBedrockGptRates(
   model: string,
   inputTokens: number,
@@ -903,7 +908,7 @@ function getBedrockGptRates(
     route.unpricedCacheWrite ||
     !route.region ||
     route.govCloud ||
-    (isGpt62 && !/^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(route.region))
+    (isGpt62 && !isBedrockGptProfileRegion('global', route.region))
   ) {
     return null;
   }
@@ -981,7 +986,7 @@ function getBedrockTextRates(
   // Cyber Standard rates are published for Mantle and US/global Runtime profiles.
   // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing
-  const isCyber = OPENAI_GPT6_CYBER_MODELS.some((model) => model === billingModelName);
+  const isCyber = OPENAI_GPT6_CYBER_MODELS.includes(billingModelName);
   if (isCyber && runtime && !isBedrockGptProfileRegion(profile, region ?? '')) {
     return null;
   }

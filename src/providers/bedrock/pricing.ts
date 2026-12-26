@@ -9,9 +9,8 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost } from '../openai/billing';
+import { calculateOpenAIUsageCost, isBedrockGptProfileRegion } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockGptProfileRegion } from './openaiModels';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */

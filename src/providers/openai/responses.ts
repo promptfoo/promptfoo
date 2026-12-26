@@ -64,6 +64,7 @@ import {
   getGpt6Variant,
   getShorthandReasoning,
   isGpt6Model,
+  OPENAI_GPT6_CYBER_MODELS,
 } from './gpt6';
 import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
 import {
@@ -77,7 +78,6 @@ import {
 } from './prepare';
 import {
   isOpenAiShortOutputLimit,
-  OPENAI_GPT6_CYBER_MODELS,
   OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS,
   OpenAiChatOnlyRequestError,
   requiresOpenAiChat,

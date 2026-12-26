@@ -1,3 +1,5 @@
+export const OPENAI_GPT6_CYBER_MODELS: readonly string[] = ['gpt-6-cyber', 'gpt-6.2-cyber'];
+
 const REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const UNKNOWN_PERSISTED_EFFORT = Symbol('unknown persisted effort');
 const COMPACTED_EFFORT = Symbol('effort before compaction');

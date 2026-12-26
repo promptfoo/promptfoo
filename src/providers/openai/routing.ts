@@ -14,12 +14,9 @@ export const OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS = {
   gpt5CodexMini: ['gpt-5-codex-mini'],
 } as const;
 
-export const OPENAI_GPT6_CYBER_MODELS = ['gpt-6-cyber', 'gpt-6.2-cyber'] as const;
-
-const OPENAI_RESPONSES_DEFAULT_MODELS = new Set<string>([
-  ...Object.values(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS).flat(),
-  ...OPENAI_GPT6_CYBER_MODELS,
-]);
+const OPENAI_RESPONSES_DEFAULT_MODELS = new Set<string>(
+  Object.values(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS).flat(),
+);
 
 export function isOpenAiResponsesOnlyModel(modelName: string): boolean {
   return OPENAI_RESPONSES_DEFAULT_MODELS.has(modelName);
