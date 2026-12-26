@@ -31,6 +31,18 @@ describe.each([
     expect(body).not.toHaveProperty('temperature');
   });
 
+  it('renders OpenRouter fallback models before checking their shared settings', async () => {
+    const model = 'anthropic/claude-sonnet-5.6';
+    const { body } = await new Provider('openai/gpt-4.1', {
+      config: {
+        apiBaseUrl: 'https://openrouter.ai/api/v1',
+        passthrough: { ...sampling, models: ['{{ secondary }}'] },
+      },
+    }).getOpenAiBody('hi', { prompt: { raw: 'hi', label: 'hi' }, vars: { secondary: model } });
+    expect(body.models).toEqual([model]);
+    expect(body).not.toHaveProperty('temperature');
+  });
+
   it('omits the built-in default temperature on Haiku', async () => {
     const { body } = await new Provider(haiku, { config: endpoint }).getOpenAiBody('hi');
     expect(body).not.toHaveProperty('temperature');

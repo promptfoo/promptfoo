@@ -83,7 +83,7 @@ import {
 } from './routing';
 import {
   appendOpenAiApiPath,
-  applyClaudeGatewayRules,
+  applyGatewayRequestRules,
   assertOpenAiApiModel,
   classifyOpenAiGatewayStreamError,
   formatOpenAiError,
@@ -1382,10 +1382,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       },
     );
 
-    applyClaudeGatewayRules(
-      body,
-      isOpenRouterEndpoint(this.getApiUrl()) ? 'openrouter' : undefined,
-    );
+    const system = isOpenRouterEndpoint(this.getApiUrl()) ? 'openrouter' : this.getGenAISystem();
+    applyGatewayRequestRules(body, system, config, context);
 
     const completionWindow = body.background_options?.completion_window;
     const stream: unknown = body.stream; // Passthrough can override the typed flag.
