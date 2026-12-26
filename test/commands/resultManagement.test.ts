@@ -8,6 +8,7 @@ import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
 import { getDb } from '../../src/database/index';
+import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -187,6 +188,25 @@ it.each([['show'], ['show', 'eval']])(
     expect(chosen).not.toContain('Oslo reply');
   },
 );
+
+it('shows and deletes an eval by full ID after 100 newer runs', async () => {
+  await save('eval-old', 'Rome', 1000, 'Earlier');
+  const db = await getDb();
+  await db.insert(evalsTable).values(
+    Array.from({ length: 100 }, (_, index) => ({
+      id: `eval-new-${index}`,
+      createdAt: 2000 + index,
+      config: {},
+      results: {},
+    })),
+  );
+
+  expect((await run('delete', 'eval-ol')).stderr).toContain('No resource found');
+  expect((await ok('show', 'eval-old')).stdout).toContain('Rome reply');
+  expect((await ok('delete', 'eval-old')).stdout).toContain('eval-old');
+  expect(await Eval.findById('eval-old')).toBeUndefined();
+  expect(await Eval.findById('eval-new-0')).toBeDefined();
+});
 
 it('selects a recent eval when its id is also a prompt hash prefix', async () => {
   await seed();
