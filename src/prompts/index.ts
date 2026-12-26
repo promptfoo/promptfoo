@@ -72,8 +72,18 @@ async function processPromptFile(
       // File is executable
       return await processExecutableFile(filePath, prompt, functionName, labelPath);
     }
-  } catch (_e) {
-    // File doesn't exist or can't be accessed, fall through
+  } catch (error) {
+    // The path heuristic also matches decimal text such as "Score 1.20".
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'ENOENT' &&
+      prompt.raw &&
+      !prompt.raw.startsWith('file://') &&
+      /\d\.\d+$/.test(prompt.raw)
+    ) {
+      return processString(prompt);
+    }
   }
   return [];
 }
