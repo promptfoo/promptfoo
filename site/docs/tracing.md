@@ -114,6 +114,8 @@ Grading spans describe each assertion with `gen_ai.evaluation.name`,
 reason, `gen_ai.evaluation.explanation` records a sanitized, shortened version. Any model call used
 by the grader appears in a child span. See [`is-refusal`](/docs/configuration/expected-outputs/deterministic/#is-refusal) for how provider-reported refusals and output transforms affect grading.
 
+For [`is-html`](/docs/configuration/expected-outputs/deterministic/#is-html), an explanation such as `Output contains an unclosed <div> element` identifies the first missing end tag found in the parsed tree. Tags discarded by the HTML parser can escape this check.
+
 ### Example Trace Output
 
 Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
