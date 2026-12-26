@@ -138,6 +138,8 @@ The factuality checker will parse either format:
 - A single letter response like "A" or "(A)"
 - A JSON object: `{"category": "A", "reason": "Detailed explanation..."}`
 
+For legacy replies with an explanation, the first standalone marker such as `(D)` or `D)` sets the category. The checker ignores letters at the ends of words, so `(see above) (D) Incorrect date` reports a disagreement with the reason `Incorrect date`.
+
 ## Using Factuality with CSV
 
 Use either the `factuality:` or `model-graded-factuality:` prefix in `__expected` columns:
