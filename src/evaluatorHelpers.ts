@@ -64,6 +64,7 @@ const MAX_VARIABLE_EXPANSION = 8 * 1024 * 1024;
 
 type NunjucksRuntimeWithSuppress = {
   suppressValue?: (val: unknown, autoescape: boolean) => unknown;
+  memberLookup?: (obj: unknown, val: unknown) => unknown;
 };
 
 type NunjucksOutputChild = {
@@ -103,20 +104,127 @@ class VariableExpansionError extends Error {}
 
 type ExpansionBudget = {
   charge: (key: string, addedLength: number) => void;
+  assertCanAllocate: (key: string, projectedLength: number) => void;
 };
 
 function createExpansionBudget(limit = MAX_VARIABLE_EXPANSION): ExpansionBudget {
   let remaining = limit;
+  const fail = (key: string): never => {
+    throw new VariableExpansionError(
+      `Variable expansion exceeded ${limit} characters while resolving "${key}". Reduce repeated variable references or the size of substituted values.`,
+    );
+  };
   return {
     charge(key: string, addedLength: number): void {
       remaining -= Math.max(0, addedLength);
       if (remaining < 0) {
-        throw new VariableExpansionError(
-          `Variable expansion exceeded ${limit} characters while resolving "${key}". Reduce repeated variable references or the size of substituted values.`,
-        );
+        fail(key);
+      }
+    },
+    assertCanAllocate(key: string, projectedLength: number): void {
+      if (projectedLength > remaining) {
+        fail(key);
       }
     },
   };
+}
+
+function estimateJoinedLength(
+  items: readonly unknown[],
+  separatorLength: number,
+  check: (projected: number) => void,
+  attr?: string,
+): number {
+  let total = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    if (i > 0) {
+      total += separatorLength;
+    }
+    const raw = items[i];
+    const item =
+      attr && raw != null && typeof raw === 'object' ? (raw as Record<string, unknown>)[attr] : raw;
+    total += typeof item === 'string' ? item.length : item == null ? 0 : String(item).length;
+    check(total);
+  }
+  return total;
+}
+
+function estimateStringReplaceAllLength(
+  source: string,
+  search: string,
+  replacement: string,
+  check: (projected: number) => void,
+): number {
+  if (replacement.length <= search.length) {
+    return source.length;
+  }
+  if (search.length === 0) {
+    const projected = source.length + (source.length + 1) * replacement.length;
+    check(projected);
+    return projected;
+  }
+  const delta = replacement.length - search.length;
+  let total = source.length;
+  let pos = source.indexOf(search);
+  while (pos !== -1) {
+    total += delta;
+    check(total);
+    pos = source.indexOf(search, pos + search.length);
+  }
+  return total;
+}
+
+function checkAllocatingMethodBeforeCall(
+  obj: unknown,
+  prop: unknown,
+  args: readonly unknown[],
+  check: (projected: number) => void,
+): void {
+  if (typeof obj === 'string') {
+    if (prop === 'repeat') {
+      const count = Math.floor(Number(args[0]));
+      if (Number.isFinite(count) && count > 0) {
+        check(obj.length * count);
+      }
+      return;
+    }
+    if (prop === 'padStart' || prop === 'padEnd') {
+      const targetLength = Math.floor(Number(args[0]));
+      if (Number.isFinite(targetLength) && targetLength > obj.length) {
+        check(targetLength);
+      }
+      return;
+    }
+    if (prop === 'concat') {
+      let total = obj.length;
+      for (const arg of args) {
+        total += typeof arg === 'string' ? arg.length : String(arg).length;
+        check(total);
+      }
+      return;
+    }
+    if (prop === 'replaceAll' && typeof args[0] === 'string' && typeof args[1] === 'string') {
+      estimateStringReplaceAllLength(obj, args[0], args[1], check);
+      return;
+    }
+    if (prop === 'replace' && typeof args[0] === 'string' && typeof args[1] === 'string') {
+      check(obj.length + Math.max(0, args[1].length - args[0].length));
+      return;
+    }
+    if (
+      prop === 'toUpperCase' ||
+      prop === 'toLowerCase' ||
+      prop === 'toLocaleUpperCase' ||
+      prop === 'toLocaleLowerCase'
+    ) {
+      check(obj.length);
+    }
+    return;
+  }
+  if (Array.isArray(obj) && prop === 'join') {
+    const sep = args[0] === undefined ? ',' : String(args[0]);
+    estimateJoinedLength(obj, sep.length, check);
+  }
 }
 
 function getStringVarsSize(vars: Record<string, VarValue>): number {
@@ -158,6 +266,10 @@ function renderStringBounded(
   const runtime = internals.runtime;
   const originalSuppressValue =
     runtime && typeof runtime.suppressValue === 'function' ? runtime.suppressValue : undefined;
+  const originalMemberLookup =
+    runtime && typeof runtime.memberLookup === 'function' ? runtime.memberLookup : undefined;
+  const originalGetFilter =
+    typeof nunjucks.getFilter === 'function' ? nunjucks.getFilter : undefined;
   const compilerProto = internals.compiler?.Compiler?.prototype;
   const originalCompileOutput =
     compilerProto && typeof compilerProto.compileOutput === 'function'
@@ -167,6 +279,20 @@ function renderStringBounded(
   let freeAllowance = template.length;
   let meteredOutput = 0;
   let budgetError: VariableExpansionError | undefined;
+
+  const checkProjectedAllocation = (projected: number): void => {
+    const chargeable = Math.max(0, projected - freeAllowance);
+    if (chargeable > 0) {
+      try {
+        budget.assertCanAllocate(key, chargeable);
+      } catch (error) {
+        if (error instanceof VariableExpansionError) {
+          budgetError = error;
+        }
+        throw error;
+      }
+    }
+  };
 
   if (runtime && originalSuppressValue) {
     if (compilerProto && originalCompileOutput && TemplateData) {
@@ -193,6 +319,43 @@ function renderStringBounded(
             this._emit(', env.opts.autoescape);\n');
           }
         }
+      };
+    }
+
+    if (originalMemberLookup) {
+      runtime.memberLookup = function boundedMemberLookup(obj: unknown, val: unknown) {
+        const lookedUp = originalMemberLookup.call(this, obj, val);
+        if (typeof lookedUp !== 'function') {
+          return lookedUp;
+        }
+        return function guardedMemberCall(this: unknown, ...args: unknown[]) {
+          checkAllocatingMethodBeforeCall(obj, val, args, checkProjectedAllocation);
+          return lookedUp.apply(this, args);
+        };
+      };
+    }
+
+    if (originalGetFilter) {
+      nunjucks.getFilter = function boundedGetFilter(name: string) {
+        const filter = originalGetFilter.call(this, name);
+        if (name !== 'join' && name !== 'replace') {
+          return filter;
+        }
+        return function guardedFilter(this: unknown, ...args: unknown[]) {
+          if (name === 'join' && Array.isArray(args[0])) {
+            const sep = args[1] === undefined ? '' : String(args[1]);
+            const attr = typeof args[2] === 'string' ? args[2] : undefined;
+            estimateJoinedLength(args[0], sep.length, checkProjectedAllocation, attr);
+          } else if (
+            name === 'replace' &&
+            typeof args[0] === 'string' &&
+            typeof args[1] === 'string' &&
+            typeof args[2] === 'string'
+          ) {
+            estimateStringReplaceAllLength(args[0], args[1], args[2], checkProjectedAllocation);
+          }
+          return filter.apply(this, args);
+        };
       };
     }
 
@@ -229,6 +392,12 @@ function renderStringBounded(
     }
     throw error;
   } finally {
+    if (originalGetFilter) {
+      nunjucks.getFilter = originalGetFilter;
+    }
+    if (runtime && originalMemberLookup) {
+      runtime.memberLookup = originalMemberLookup;
+    }
     if (compilerProto && originalCompileOutput) {
       compilerProto.compileOutput = originalCompileOutput;
     }

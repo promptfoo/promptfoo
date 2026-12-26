@@ -278,6 +278,22 @@ describe('resolveVariables', () => {
     await expect(render(prompt, vars)).rejects.toThrow(/Variable expansion exceeded .*prompt/);
   });
 
+  it('bounds allocating expression methods and filters before constructing oversized strings', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(1_000),
+      part: 'x'.repeat(8_000),
+    };
+    const repeatPrompt = JSON.stringify([{ role: 'user', content: '{{ a.repeat(70) }}' }]);
+    await expect(render(repeatPrompt, { ...vars })).rejects.toThrow(
+      /Variable expansion exceeded .*prompt/,
+    );
+
+    const joinPrompt = JSON.stringify([{ role: 'user', content: '{{ [a, a] | join(a) }}' }]);
+    await expect(render(joinPrompt, { ...vars })).rejects.toThrow(
+      /Variable expansion exceeded .*prompt/,
+    );
+  });
+
   it('collects scoped dependencies in a single parse for wide block templates', () => {
     const count = 4_000;
     const variables: Record<string, string> = {
