@@ -7,7 +7,29 @@ import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValue
 
 import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
 
-const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
+function defaultThreshold(type: BaseAssertionTypes): number | undefined {
+  switch (type) {
+    case 'similar':
+      return 0.8;
+    case 'answer-relevance':
+    case 'classifier':
+    case 'context-faithfulness':
+    case 'context-recall':
+    case 'context-relevance':
+    case 'cost':
+    case 'latency':
+    case 'perplexity-score':
+    case 'perplexity':
+    case 'rouge-l':
+    case 'rouge-n':
+    case 'rouge-s':
+    case 'starts-with':
+      return 0.75;
+    default:
+      // Leave other defaults to the assertion handler.
+      return undefined;
+  }
+}
 
 let _assertionRegex: RegExp | null = null;
 function getAssertionRegex(): RegExp {
@@ -41,115 +63,48 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
 }
 
 export function assertionFromString(expected: string): Assertion {
-  // Legacy options
-  if (
-    expected.startsWith('javascript:') ||
-    expected.startsWith('fn:') ||
-    expected.startsWith('eval:') ||
-    (expected.startsWith('file://') && isJavascriptFile(expected.slice('file://'.length)))
-  ) {
-    // TODO(1.0): delete eval: legacy option
-    let sliceLength = 0;
-    if (expected.startsWith('javascript:')) {
-      sliceLength = 'javascript:'.length;
-    }
-    if (expected.startsWith('fn:')) {
-      sliceLength = 'fn:'.length;
-    }
-    if (expected.startsWith('eval:')) {
-      sliceLength = 'eval:'.length;
-    }
-
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'javascript',
-      value: functionBody,
-    };
+  // Legacy aliases. Rubrics preserve whitespace after the colon.
+  if (expected.startsWith('fn:') || expected.startsWith('eval:')) {
+    return { type: 'javascript', value: expected.slice(expected.indexOf(':') + 1).trim() };
   }
   if (expected.startsWith('grade:') || expected.startsWith('llm-rubric:')) {
-    return {
-      type: 'llm-rubric',
-      value: expected.slice(expected.startsWith('grade:') ? 6 : 11),
-    };
+    return { type: 'llm-rubric', value: expected.slice(expected.indexOf(':') + 1) };
   }
-  if (
-    expected.startsWith('python:') ||
-    (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:')))
-  ) {
-    const sliceLength = expected.startsWith('python:') ? 'python:'.length : 'file://'.length;
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'python',
-      value: functionBody,
-    };
-  }
-
-  const regexMatch = expected.match(getAssertionRegex());
-
-  if (regexMatch) {
-    const [_, notPrefix, type, thresholdStr, value] = regexMatch as [
-      string,
-      string,
-      BaseAssertionTypes,
-      string,
-      // Note: whether value is defined depends on the type of assertion.
-      string?,
-    ];
-    const fullType: AssertionType = notPrefix ? `not-${type}` : type;
-    const threshold = parseFiniteNumber(thresholdStr);
-
-    if (
-      type === 'contains-all' ||
-      type === 'contains-any' ||
-      type === 'icontains-all' ||
-      type === 'icontains-any'
-    ) {
-      return {
-        type: fullType as AssertionType,
-        value: value ? parseCommaSeparatedValues(value) : value,
-      };
-    } else if (type === 'contains-json' || type === 'is-json') {
-      return {
-        type: fullType as AssertionType,
-        value,
-      };
-    } else if (
-      type === 'answer-relevance' ||
-      type === 'classifier' ||
-      type === 'context-faithfulness' ||
-      type === 'context-recall' ||
-      type === 'context-relevance' ||
-      type === 'cost' ||
-      type === 'latency' ||
-      type === 'perplexity-score' ||
-      type === 'perplexity' ||
-      type === 'rouge-l' ||
-      type === 'rouge-n' ||
-      type === 'rouge-s' ||
-      type === 'similar' ||
-      type === 'starts-with'
-    ) {
-      const defaultThreshold = type === 'similar' ? DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD : 0.75;
-      return {
-        type: fullType as AssertionType,
-        value: value?.trim?.(),
-        threshold: threshold ?? defaultThreshold,
-      };
-    } else {
-      // Keep an explicit `type(threshold):value` threshold (e.g. llm-rubric, bleu,
-      // javascript) so the handler doesn't silently fall back to its default.
-      return {
-        type: fullType as AssertionType,
-        value: value?.trim?.(),
-        ...(threshold === undefined ? {} : { threshold }),
-      };
+  if (expected.startsWith('file://')) {
+    const path = expected.slice('file://'.length);
+    if (isJavascriptFile(path)) {
+      return { type: 'javascript', value: expected };
+    }
+    if (path.endsWith('.py') || path.includes('.py:')) {
+      return { type: 'python', value: path.trim() };
     }
   }
 
-  // Default to equality
+  const match = expected.match(getAssertionRegex());
+  if (!match) {
+    return { type: 'equals', value: expected };
+  }
+  const [, notPrefix, base, thresholdStr, value] = match;
+  const baseType = base as BaseAssertionTypes;
+  const type: AssertionType = notPrefix ? `not-${baseType}` : baseType;
+
+  if (
+    baseType === 'contains-all' ||
+    baseType === 'contains-any' ||
+    baseType === 'icontains-all' ||
+    baseType === 'icontains-any'
+  ) {
+    return { type, value: value ? parseCommaSeparatedValues(value) : value };
+  }
+  if (baseType === 'contains-json' || baseType === 'is-json') {
+    return { type, value };
+  }
+
+  const threshold = parseFiniteNumber(thresholdStr) ?? defaultThreshold(baseType);
   return {
-    type: 'equals',
-    value: expected,
+    type,
+    value: value?.trim(),
+    ...(threshold === undefined ? {} : { threshold }),
   };
 }
 
@@ -160,8 +115,7 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
   const asserts: Assertion[] = [];
   const options: TestCase['options'] = {};
   const metadata: Record<string, unknown> = {};
-  // Map from assertion index (or '*' for all) to config properties
-  const assertionConfigs: Record<string | number, Record<string, unknown>> = {};
+  const assertionThresholds = new Map<number, number>();
   let providerOutput: string | Record<string, unknown> | undefined;
   let description: string | undefined;
   let metric: string | undefined;
@@ -235,67 +189,39 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         'The "__metadata" column requires a key, e.g. "__metadata:category". This column will be ignored.',
       );
     } else if (key.startsWith('__config:')) {
-      // Parse __config columns
-      // Formats: __config:__expected:threshold or __config:__expected<N>:threshold
-      const configParts = key.slice('__config:'.length).split(':');
-      if (configParts.length === 2) {
-        const [expectedKey, configKey] = configParts;
-
-        // Parse the expected key to determine which assertion(s) to target
-        let targetIndex: number | undefined;
-        if (expectedKey === '__expected') {
-          // There is only one expected assertion, so we target it directly.
-          targetIndex = 0;
-        } else if (expectedKey.startsWith('__expected')) {
-          // Extract the numeric index (e.g., __expected1 -> 0, __expected2 -> 1)
-          const indexMatch = expectedKey.match(/^__expected(\d+)$/);
-          if (indexMatch) {
-            const oneBasedIndex = Number.parseInt(indexMatch[1], 10);
-            // Indices are 1-based (__expected1 -> 0). Reject 0 so it falls
-            // through to the "positive integer" error below instead of
-            // silently writing the config to assertionConfigs[-1].
-            if (oneBasedIndex >= 1) {
-              targetIndex = oneBasedIndex - 1;
-            }
-          }
-        }
-
-        if (targetIndex === undefined) {
-          logger.error(
-            `Invalid expected key "${expectedKey}" in __config column "${key}". ` +
-              `Must be __expected or __expected<N> where N is a positive integer.`,
-          );
-          throw new Error(`Invalid expected key "${expectedKey}" in __config column`);
-        }
-
-        // Validate the config key; currently only threshold is supported
-        if (!['threshold'].includes(configKey)) {
-          logger.error(
-            `Invalid config key "${configKey}" in __config column "${key}". ` +
-              `Valid config keys include: threshold`,
-          );
-          throw new Error(`Invalid config key "${configKey}" in __config column`);
-        }
-
-        // Initialize config object for this index if it doesn't exist
-        if (!assertionConfigs[targetIndex]) {
-          assertionConfigs[targetIndex] = {};
-        }
-
-        const parsedValue = parseFiniteNumber(value);
-        if (parsedValue === undefined) {
-          logger.error(
-            `Invalid numeric value "${value}" for config key "${configKey}" in column "${key}"`,
-          );
-          throw new Error(`Invalid numeric value for ${configKey}`);
-        }
-
-        assertionConfigs[targetIndex][configKey] = parsedValue;
-      } else {
+      const parts = key.slice('__config:'.length).split(':');
+      if (parts.length !== 2) {
         logger.warn(
           `Invalid __config column format: "${key}". Expected format: __config:__expected:threshold or __config:__expected<N>:threshold`,
         );
+        continue;
       }
+      const [expectedKey, configKey] = parts;
+      // __expected and __expected1 both target the first nonempty assertion.
+      const match = /^__expected(\d+)?$/.exec(expectedKey);
+      const position = Number.parseInt(match?.[1] ?? '1', 10);
+      if (!match || position < 1) {
+        logger.error(
+          `Invalid expected key "${expectedKey}" in __config column "${key}". ` +
+            `Must be __expected or __expected<N> where N is a positive integer.`,
+        );
+        throw new Error(`Invalid expected key "${expectedKey}" in __config column`);
+      }
+      if (configKey !== 'threshold') {
+        logger.error(
+          `Invalid config key "${configKey}" in __config column "${key}". ` +
+            `Valid config keys include: threshold`,
+        );
+        throw new Error(`Invalid config key "${configKey}" in __config column`);
+      }
+      const parsedValue = parseFiniteNumber(value);
+      if (parsedValue === undefined) {
+        logger.error(
+          `Invalid numeric value "${value}" for config key "${configKey}" in column "${key}"`,
+        );
+        throw new Error(`Invalid numeric value for ${configKey}`);
+      }
+      assertionThresholds.set(position - 1, parsedValue);
     } else {
       Object.defineProperty(vars, key, {
         value,
@@ -306,19 +232,13 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     }
   }
 
-  // Apply assertion configurations and metric to assertions
-  for (let i = 0; i < asserts.length; i++) {
-    const assert = asserts[i];
+  // Apply in assertion order so metadata retains the last applicable override.
+  for (const [index, assert] of asserts.entries()) {
     assert.metric = metric;
-
-    // Apply index-specific configuration (if exists) - overrides global
-    const indexConfig = assertionConfigs[i];
-    if (indexConfig) {
-      for (const [configKey, configValue] of Object.entries(indexConfig)) {
-        (assert as Record<string, unknown>)[configKey] = configValue;
-        // Include each key/value on the metadata object
-        metadata[configKey] = configValue;
-      }
+    const override = assertionThresholds.get(index);
+    if (override !== undefined) {
+      assert.threshold = override;
+      metadata.threshold = override;
     }
   }
 
