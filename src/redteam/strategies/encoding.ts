@@ -1,5 +1,7 @@
 import type { Strategy } from './types';
 
+export { encodeUtf8ToBase64, toCamelCase } from '../../util/promptEncodings';
+
 type StrategyTestCases = Awaited<ReturnType<Strategy['action']>>;
 
 interface EncodingOptions {

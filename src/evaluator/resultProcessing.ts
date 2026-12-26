@@ -15,6 +15,8 @@ import {
   isSecretField,
   mapTestProviderRefs,
   REDACTED,
+  redactEncodedMetadata,
+  sanitizeEncodedInputs,
   sanitizeObject,
   stripProviderPromptSelectors,
   stripTestProviderPromptSelectors,
@@ -467,7 +469,7 @@ export function sanitizeForDb<T>(obj: T): T {
  * the judge provider end up in the Eval results both in the DB and in the
  * polling response served by `/api/eval/job/:id`.
  */
-export function sanitizeForDbWithSecrets<T>(obj: T): T {
+function sanitizeForDbWithSecrets<T>(obj: T): T {
   if (obj === null || obj === undefined) {
     return obj;
   }
@@ -477,6 +479,19 @@ export function sanitizeForDbWithSecrets<T>(obj: T): T {
     // match the behavior of `sanitizeConfigForOutput` in `src/util/output.ts`.
     maxDepth: Number.POSITIVE_INFINITY,
   }) as T;
+}
+
+export function sanitizeResultInputs<
+  T extends { testCase?: unknown; prompt?: unknown; vars?: unknown },
+>(inputs: T, stripMetadata = false): T {
+  const sanitized = {
+    ...inputs,
+    testCase: sanitizeForDbWithSecrets(inputs.testCase),
+    prompt: sanitizeForDbWithSecrets(inputs.prompt),
+    vars: sanitizeForDbWithSecrets(inputs.vars),
+  };
+  sanitizeEncodedInputs(sanitized, inputs, stripMetadata);
+  return sanitized;
 }
 
 // Headers that may carry credentials, session state, or PII / org-level identifiers
@@ -689,7 +704,7 @@ function sanitizeResponseForDb<T extends ProviderResponse | null | undefined>(re
 // source so a legacy top-level `metadata.headers` is redacted only where it echoes the
 // transport — leaving user-authored test metadata headers intact.
 function sanitizeMetadataForDb<T>(metadata: T, responseMetadata?: unknown): T {
-  return redactHttpHeadersOnMetadata(metadata, {
+  return redactHttpHeadersOnMetadata(redactEncodedMetadata(metadata), {
     legacyHeadersSource: sanitizeForDb(responseMetadata),
   });
 }
@@ -976,34 +991,29 @@ export function sanitizeResultForJsonlArtifact<T extends object>(
     stripOutput: shouldStripResponseOutput,
   });
 
+  const inputs = sanitizeResultInputs(
+    {
+      testCase: artifactResult.testCase as AtomicTestCase | undefined,
+      prompt: artifactResult.prompt as Prompt | undefined,
+      vars: artifactResult.vars,
+    },
+    shouldStripMetadata,
+  );
+
   return {
     ...result,
-    ...(artifactResult.testCase
+    ...(inputs.testCase
       ? {
-          testCase: projectTestCase(
-            sanitizeForDbWithSecrets(artifactResult.testCase as AtomicTestCase),
-            {
-              stripMetadata: shouldStripMetadata,
-              stripVars: shouldStripTestVars,
-              stripOutput: shouldStripResponseOutput,
-              stripPromptText: shouldStripPromptText,
-            },
-          ),
+          testCase: projectTestCase(inputs.testCase, {
+            stripMetadata: shouldStripMetadata,
+            stripVars: shouldStripTestVars,
+            stripOutput: shouldStripResponseOutput,
+            stripPromptText: shouldStripPromptText,
+          }),
         }
       : {}),
-    ...(artifactResult.vars === undefined
-      ? {}
-      : {
-          vars: shouldStripTestVars ? {} : sanitizeForDbWithSecrets(artifactResult.vars),
-        }),
-    ...(artifactResult.prompt
-      ? {
-          prompt: projectPrompt(
-            sanitizeForDbWithSecrets(artifactResult.prompt as Prompt),
-            shouldStripPromptText,
-          ),
-        }
-      : {}),
+    ...(inputs.vars === undefined ? {} : { vars: shouldStripTestVars ? {} : inputs.vars }),
+    ...(inputs.prompt ? { prompt: projectPrompt(inputs.prompt, shouldStripPromptText) } : {}),
     ...(artifactResult.provider
       ? {
           provider: sanitizeProvider(

@@ -231,6 +231,35 @@ it('aligns prompt results, grades and sorted metrics when results arrive out of 
   }
 });
 
+it.each([true, false])('exports encoded test variables with stripMetadata=%s', async (strip) => {
+  const originalText = 'Use password example to sign in to the private account immediately please';
+  const encoded = Buffer.from(originalText).toString('base64');
+  const record = await save(
+    [createCompletedPrompt('{{question}}')],
+    [
+      {
+        testCase: {
+          vars: { question: encoded, subject: 'book' },
+          metadata: { strategyId: 'base64', originalText },
+        },
+        metadata: { messages: [{ role: 'user', content: encoded }] },
+      },
+    ],
+    ['question', 'subject'],
+    {
+      redteam: {},
+      env: { PROMPTFOO_STRIP_METADATA: String(strip), PROMPTFOO_STRIP_TEST_VARS: 'false' },
+    },
+  );
+  for (const [headers, row] of await bothExports(record)) {
+    expect(row[headers.indexOf('question')]).toBe(strip ? '[REDACTED]' : encoded);
+    expect(row[headers.indexOf('subject')]).toBe('book');
+    if (strip) {
+      expect(row.join(',')).not.toContain(encoded);
+    }
+  }
+});
+
 it('protects spreadsheet formulas and preserves quoted fields, lone CR and Unicode (#9609, #11429)', async () => {
   const formula = '=HYPERLINK("https://example.com","label")';
   const long = '答,"yes"\n' + 'x'.repeat(10000);

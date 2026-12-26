@@ -5,6 +5,7 @@
 import deepEqual from 'fast-deep-equal';
 import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
+import { encodeUtf8ToBase64, toCamelCase } from './promptEncodings';
 
 import type { EvalRuntimeOptions, UnifiedConfig } from '../types';
 
@@ -365,6 +366,26 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
+  // Allow leading whitespace only for recognizable credential formats.
+  if (hasCredentialPrefix(value.trimStart())) {
+    return true;
+  }
+
+  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
+  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
+  // Scan for disallowed characters without growing the regex stack for large values.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+    return true;
+  }
+
+  return false;
+}
+
+// Joining ordinary words can create one of these keys inside a longer word.
+const CLOUD_ACCESS_KEY = /AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
+const CLOUD_ACCESS_KEY_PREFIX = new RegExp(`^(?:${CLOUD_ACCESS_KEY.source})`);
+
+function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
@@ -395,24 +416,7 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // AWS-style access keys (AKIA...)
-  if (/^AKIA[A-Z0-9]{16}/.test(value)) {
-    return true;
-  }
-
-  // Google API keys (AIza...)
-  if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
-    return true;
-  }
-
-  return false;
+  return CLOUD_ACCESS_KEY_PREFIX.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
@@ -795,6 +799,182 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+// Provenance is user-controlled. Even a deterministic encoding can hide a credential.
+// Check embedded tokens and assignments as well as full values, and reject long
+// ASCII tokens conservatively without maintaining a second list of vendor prefixes.
+function sensitivePromptText(text: string, joinedWords = false): boolean {
+  if (
+    hasCredentialPrefix(text.trimStart()) ||
+    CLOUD_ACCESS_KEY.test(text) ||
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  // Joining words produces long alphabetic runs even in ordinary prose.
+  // Check recognizable credentials first, since periods can also delimit JWTs.
+  if (joinedWords && /^[a-zA-Z.,!?;'()]+$/.test(text)) {
+    return /[A-Z]{20}/.test(text);
+  }
+  if (
+    /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text) ||
+    hasSecretFormSegment(text) ||
+    redactAzureBlobSasToken(text) !== text
+  ) {
+    return true;
+  }
+  // Check quoted JSON keys inside prose, including escaped key names.
+  for (const [, assignment] of text.matchAll(/(?<![\w.-])([\w.-]+)["']?\s*[:=]/g)) {
+    if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
+      return true;
+    }
+  }
+  if (/\\(?:u[\da-f]{4}|")/i.test(text)) {
+    return true;
+  }
+  for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"']+/gi)) {
+    if (sanitizeUrlForLogging(url) !== url) {
+      return true;
+    }
+  }
+  return sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function encodingMetadata(metadata: unknown) {
+  if (!isRecord(metadata)) {
+    return;
+  }
+  const { strategyId, originalText } = metadata;
+  if ((strategyId === 'base64' || strategyId === 'camelcase') && typeof originalText === 'string') {
+    const payload =
+      strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
+    // Removing spaces can assemble a credential from individually harmless fragments.
+    const sensitive =
+      sensitivePromptText(originalText) ||
+      (strategyId === 'camelcase'
+        ? sensitivePromptText(payload, true)
+        : hasCredentialPrefix(payload));
+    return { originalText, payload, sensitive };
+  }
+}
+
+export function redactEncodedMetadata<T>(metadata: T): T {
+  const encoding = encodingMetadata(metadata);
+  return encoding?.sensitive ? { ...metadata, originalText: REDACTED } : metadata;
+}
+
+function isPromptVar(key: string): boolean {
+  return (
+    !/^(?:env|headers|__proto__|config|provider)$/i.test(key) &&
+    !isSecretEnvVarName(key) &&
+    !isSecretParameter(key, undefined)
+  );
+}
+
+// Chat prompts can be JSON strings or arrays of messages. Only traverse
+// text slots, leaving provider config and all credential fields sanitized.
+function restorePromptText(safe: unknown, source: unknown, payload: string, depth = 0): unknown {
+  if (depth >= 64 || safe === source) {
+    return safe;
+  }
+  if (safe === REDACTED && source === payload) {
+    return payload;
+  }
+  if (typeof safe === 'string' && typeof source === 'string' && source.includes(payload)) {
+    try {
+      return JSON.stringify(
+        restorePromptText(JSON.parse(safe), JSON.parse(source), payload, depth + 1),
+      );
+    } catch {
+      return safe;
+    }
+  }
+  if (Array.isArray(safe) && Array.isArray(source) && safe.length === source.length) {
+    return safe.map((item, i) => restorePromptText(item, source[i], payload, depth + 1));
+  }
+  if (isRecord(safe) && isRecord(source)) {
+    for (const key of ['messages', 'content', 'parts', 'text']) {
+      if (Object.prototype.hasOwnProperty.call(safe, key)) {
+        safe[key] = restorePromptText(safe[key], source[key], payload, depth + 1);
+      }
+    }
+  }
+  return safe;
+}
+
+function sanitizeEncodedVars(
+  safe: unknown,
+  source: unknown,
+  payload: string,
+  sensitive: boolean,
+): boolean {
+  if (!isRecord(safe) || !isRecord(source)) {
+    return false;
+  }
+  let matched = false;
+  for (const key of Object.keys(safe)) {
+    if (source[key] !== payload) {
+      continue;
+    }
+    if (sensitive) {
+      safe[key] = REDACTED;
+    } else if (isPromptVar(key) && safe[key] === REDACTED) {
+      safe[key] = payload;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+type EncodedInputs = { testCase?: unknown; vars?: unknown; prompt?: unknown };
+
+/** Update a sanitized copy only for deterministic encodings of top-level test variables. */
+export function sanitizeEncodedInputs(
+  safe: EncodedInputs,
+  source: EncodedInputs,
+  stripMetadata = false,
+): void {
+  const test = isRecord(source.testCase) ? source.testCase : undefined;
+  const encoding = encodingMetadata(test?.metadata);
+  if (!encoding) {
+    return;
+  }
+  const { originalText, payload, sensitive } = encoding;
+  const safeTest = isRecord(safe.testCase) ? safe.testCase : undefined;
+  if (sensitive && isRecord(safeTest?.metadata)) {
+    safeTest.metadata.originalText = REDACTED;
+  }
+  const permitted =
+    !stripMetadata &&
+    isRecord(safeTest?.metadata) &&
+    safeTest.metadata.originalText === originalText &&
+    looksLikeSecret(payload);
+  if (!payload || (!sensitive && !permitted)) {
+    return;
+  }
+  const matched = sanitizeEncodedVars(safeTest?.vars, test?.vars, payload, sensitive);
+  sanitizeEncodedVars(safe.vars, source.vars, payload, sensitive);
+  if (!isRecord(safe.prompt) || !isRecord(source.prompt)) {
+    return;
+  }
+  for (const field of ['raw', 'display', 'label']) {
+    const text = safe.prompt[field];
+    if (typeof text !== 'string') {
+      continue;
+    }
+    if (sensitive) {
+      safe.prompt[field] = text.split(payload).join(REDACTED);
+    } else if (matched) {
+      safe.prompt[field] = restorePromptText(text, source.prompt[field], payload);
+    }
+  }
+}
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -859,6 +1039,7 @@ export function sanitizeConfigForOutput(
       continue;
     }
     const sourceTest = sourceTests[index];
+    sanitizeEncodedInputs({ testCase: test }, { testCase: sourceTest }, stripVars || stripMetadata);
     const sourceMetadata =
       sourceTest && typeof sourceTest === 'object' && 'metadata' in sourceTest
         ? sourceTest.metadata?.__promptfoo
