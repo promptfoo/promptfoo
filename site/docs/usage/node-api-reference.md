@@ -373,7 +373,7 @@ result.componentResults?.forEach((r) => console.log(`  ${r.assertion?.type}: ${r
 
 ## Cache API
 
-`cache.enableCache()` and `cache.disableCache()` set the default for provider calls across ESM and CommonJS imports in the same process.
+`cache.enableCache()` and `cache.disableCache()` set the default for provider calls across ESM and CommonJS imports that share the same global object. Worker threads have separate defaults.
 To bypass the cache for one eval, use `evaluate(testSuite, { cache: false })`.
 
 ### `enableCache()`
@@ -462,7 +462,7 @@ const v2Results = await cache.withCacheNamespace('v2', async () => {
 
 ### `getCache()`
 
-Get the underlying cache instance for advanced operations.
+Get the underlying cache instance for advanced operations. Each module copy keeps its own instance. Direct reads and writes on this handle bypass the provider cache setting.
 
 ```typescript
 export function getCache(): Cache;
