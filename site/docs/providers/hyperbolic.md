@@ -84,7 +84,7 @@ For listed models on the hosted endpoint, Promptfoo estimates spend using the in
 
 ### Image generation and text-to-speech
 
-Hyperbolic no longer hosts image generation, text-to-speech or base completion models. The `hyperbolic:image:<model>` and `hyperbolic:audio:<model>` selectors require a custom `config.apiBaseUrl` implementing the old media API. Their cost estimates use legacy assumptions. Choose an endpoint you trust and supply its credentials via `config.apiKeyEnvar`.
+Hyperbolic no longer hosts image generation, text-to-speech or base completion models. The `hyperbolic:image:<model>` and `hyperbolic:audio:<model>` selectors require a custom `config.apiBaseUrl` implementing the old media API. To track spend, set `config.cost` in USD per image or per character of audio input. Promptfoo leaves the cost unknown without a configured rate. Choose an endpoint you trust and supply its credentials via `config.apiKeyEnvar`.
 
 ## Getting Started
 
