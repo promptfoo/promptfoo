@@ -1,6 +1,10 @@
+import { writeFile } from 'node:fs/promises';
+
 import dedent from 'dedent';
+import { dump } from 'js-yaml';
 import { z } from 'zod';
 import { prepareTestCaseGeneration, synthesize } from '../../../testCase/synthesis';
+import { generationDestination } from '../lib/security';
 import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -41,7 +45,9 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       assertionTypes: z
         .array(z.enum(['equals', 'contains', 'icontains', 'regex', 'javascript', 'llm-rubric']))
         .optional()
-        .describe('Types of assertions to generate. Defaults to is-json.'),
+        .describe(
+          'Assertion templates to generate. Supply their expected values before running them. Defaults to a runnable is-json assertion.',
+        ),
 
       provider: z
         .string()
@@ -73,6 +79,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
         }
 
         // Generate test cases with variables (with timeout protection)
+        const destination = generationDestination(outputPath, provider);
         const results = await withTimeout(
           synthesize({
             prompts,
@@ -99,12 +106,8 @@ export function registerGenerateTestCasesTool(server: McpServer) {
           assert: types.map((type) => ({ type })),
         }));
 
-        // Save to file if outputPath is provided
-        if (outputPath) {
-          const fs = await import('fs/promises');
-          const yaml = await import('js-yaml');
-          const yamlContent = yaml.dump({ tests });
-          await fs.writeFile(outputPath, yamlContent);
+        if (destination) {
+          await writeFile(destination, dump({ tests }));
         }
 
         return toolSuccess('generate_test_cases', {
@@ -158,7 +161,7 @@ function analyzeTestCases(rows: VarMapping[], variables: string[], types: string
     a[1] > b[1] ? a : b,
   );
 
-  const variableCoverage: Record<string, number> = {};
+  const variableCoverage: Record<string, number> = Object.create(null);
   for (const vars of rows) {
     if (!vars) {
       continue;

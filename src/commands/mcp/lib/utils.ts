@@ -5,10 +5,7 @@ import type { ToolResponse, ToolResult } from './types';
  */
 export const DEFAULT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
 
-function toolResponse(
-  tool: string,
-  result: { data: unknown } | { error: string | undefined },
-): ToolResult {
+function toolResponse(tool: string, result: { data: unknown } | { error: string }): ToolResult {
   const success = Object.hasOwn(result, 'data');
   const response: ToolResponse = { tool, success, timestamp: new Date().toISOString(), ...result };
   return {
@@ -22,7 +19,9 @@ export function toolSuccess(tool: string, data: unknown): ToolResult {
 }
 
 export function toolError(tool: string, error?: string): ToolResult {
-  return toolResponse(tool, { error: error || undefined });
+  return toolResponse(tool, {
+    error: error || `Failed to run ${tool}. Check the promptfoo logs for details.`,
+  });
 }
 
 /**

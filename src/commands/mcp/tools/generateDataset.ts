@@ -1,7 +1,10 @@
+import { writeFile } from 'node:fs/promises';
+
 import dedent from 'dedent';
+import { dump } from 'js-yaml';
 import { z } from 'zod';
 import { synthesize } from '../../../testCase/synthesis';
-import { validateFilePath, validateProviderId } from '../lib/security';
+import { generationDestination } from '../lib/security';
 import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -55,13 +58,7 @@ export function registerGenerateDatasetTool(server: McpServer) {
       const { prompt, instructions, numSamples = 10, provider, outputPath } = args;
 
       try {
-        // Validate security constraints
-        const destination = outputPath && validateFilePath(outputPath);
-
-        if (provider) {
-          validateProviderId(provider);
-        }
-
+        const destination = generationDestination(outputPath, provider);
         const results = await withTimeout(
           synthesize({
             prompts: [prompt],
@@ -82,12 +79,8 @@ export function registerGenerateDatasetTool(server: McpServer) {
         // Format results as test cases
         const dataset = results.map((vars) => ({ vars }));
 
-        // Save to file if outputPath is provided
         if (destination) {
-          const fs = await import('fs/promises');
-          const yaml = await import('js-yaml');
-          const yamlContent = yaml.dump({ tests: dataset });
-          await fs.writeFile(destination, yamlContent);
+          await writeFile(destination, dump({ tests: dataset }));
         }
 
         return toolSuccess('generate_dataset', {

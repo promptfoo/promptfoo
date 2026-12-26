@@ -22,7 +22,7 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
           dedent`
             Paths to configuration files to validate.
             Examples: ["promptfooconfig.yaml"], ["config/eval.yaml", "config/prompts.yaml"].
-            Defaults to "promptfooconfig.yaml" in current directory.
+            Defaults to the promptfooconfig file in the current directory.
           `,
         ),
     },
@@ -30,21 +30,12 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
       const { configPaths } = args;
 
       try {
-        // Load default configuration
-        let defaultConfig;
-        try {
-          const result = await loadDefaultConfig();
-          defaultConfig = result.defaultConfig;
-        } catch {
-          return toolError(
-            'validate_promptfoo_config',
-            'Failed to load default configuration. Ensure promptfoo is properly installed.',
-          );
-        }
-
-        // Use the same logic as the validate command
-        const configPathsArray =
-          configPaths || (process.cwd() ? ['promptfooconfig.yaml'] : undefined);
+        const { defaultConfig, defaultConfigPath } = configPaths?.length
+          ? { defaultConfig: {}, defaultConfigPath: undefined }
+          : await loadDefaultConfig();
+        const configPathsArray = configPaths?.length
+          ? configPaths
+          : [defaultConfigPath || 'promptfooconfig.yaml'];
 
         const { config, testSuite } = await resolveConfigs(
           { config: configPathsArray },

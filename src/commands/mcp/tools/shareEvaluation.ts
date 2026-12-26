@@ -138,15 +138,14 @@ export function registerShareEvaluationTool(server: McpServer) {
         }
 
         // Check if evaluation has already been shared (only for cloud)
-        let existingUrl: string | null = null;
         if (cloudConfig.isEnabled() && !overwrite) {
           const alreadyShared = await hasEvalBeenShared(evalRecord);
-          if (alreadyShared && evalId) {
-            existingUrl = await getShareableUrl(evalRecord, evalId, showAuth);
+          if (alreadyShared) {
+            const existingUrl = await getShareableUrl(evalRecord, evalRecord.id, showAuth);
             if (existingUrl) {
               const shareData = {
                 url: existingUrl,
-                evalId,
+                evalId: evalRecord.id,
                 createdAt: evalRecord.createdAt,
                 description: evalRecord.description,
                 isExisting: true,

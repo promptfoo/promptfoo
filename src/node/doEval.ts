@@ -303,11 +303,13 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+type SelectSuite = (suite: TestSuite, config: Partial<UnifiedConfig>) => void;
+
 export async function doEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  { selectSuite, ...evaluateOptions }: InternalEvaluateOptions & { selectSuite?: SelectSuite },
   useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
@@ -320,6 +322,7 @@ export async function doEval(
       evaluateOptions,
       envFileOverrides,
       useEnvironmentDelay,
+      selectSuite,
     ),
   );
 }
@@ -331,6 +334,7 @@ async function doEvalWithEnv(
   evaluateOptions: InternalEvaluateOptions,
   envFileOverrides: EnvOverrides | undefined,
   useEnvironmentDelay: boolean,
+  selectSuite?: SelectSuite,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
@@ -564,6 +568,8 @@ async function doEvalWithEnv(
         await runDbMigrations();
       }
     }
+    // Apply caller selections to the resolved suite before validation or persistence.
+    selectSuite?.(testSuite, config);
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
     cliState.basePath = _basePath;
@@ -665,7 +671,8 @@ async function doEvalWithEnv(
         (useEnvironmentDelay ? getEnvInt('PROMPTFOO_DELAY_MS', 0) : 0);
     }
 
-    if (cache === false) {
+    // The evaluator scopes cache=false per run. Only CLI runs may change the process default.
+    if (isCliInvocation && cache === false) {
       logger.info('Cache is disabled.');
       disableCache();
     }

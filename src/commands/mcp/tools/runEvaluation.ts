@@ -3,37 +3,110 @@ import { z } from 'zod';
 import logger from '../../../logger';
 import { doEval } from '../../../node/doEval';
 import { loadDefaultConfig } from '../../../util/config/default';
-import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
+import { filterProviders } from '../../../util/eval/filterProviders';
 import { escapeRegExp } from '../../../util/text';
 import { formatEvaluationResults, formatPromptsSummary } from '../lib/resultFormatter';
 import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { InternalEvaluateOptions } from '../../../types/internal';
+import type { TestSuite, UnifiedConfig } from '../../../types/index';
 
-/**
- * Run an eval from a promptfoo config with optional test case filtering
- *
- * Use this tool to:
- * - Test specific test cases from a promptfoo configuration
- * - Debug individual test scenarios without running full evals
- * - Validate changes to prompts, providers, or assertions quickly
- * - Run targeted evals during development and testing
- *
- * Features:
- * - Load any promptfoo configuration file
- * - Select specific test cases by index or range
- * - Filter by specific prompts and/or providers
- * - Run full eval pipeline with all assertions and scoring
- * - Return detailed results with metrics and grading information
- *
- * Perfect for:
- * - Debugging failing test cases
- * - Testing prompt variations quickly
- * - Validating assertion configurations
- * - Development iteration and experimentation
- */
+const testIndices = z.union([
+  z.int(),
+  z.array(z.int()).min(1),
+  z.object({
+    start: z.int().describe('Start index (inclusive)'),
+    end: z.int().describe('End index (exclusive)'),
+  }),
+]);
+const textFilter = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
+
+function selectIndices<T>(items: T[], indices: z.infer<typeof testIndices>, name: string) {
+  const available = `Available indices: 0-${items.length - 1}`;
+  if (typeof indices === 'number' || Array.isArray(indices)) {
+    const list = Array.isArray(indices) ? indices : [indices];
+    const invalid = list.filter((i) => i < 0 || i >= items.length);
+    if (invalid.length) {
+      throw new Error(`Invalid ${name} indices: ${invalid.join(', ')}. ${available}`);
+    }
+    return list.map((i) => items[i]);
+  }
+  const { start, end } = indices;
+  if (start < 0 || start >= end || end > items.length) {
+    throw new Error(`Invalid range: start=${start}, end=${end}. ${available}`);
+  }
+  return items.slice(start, end);
+}
+
+function selectSuite(
+  suite: TestSuite,
+  config: Partial<UnifiedConfig>,
+  filters: {
+    testCaseIndices?: z.infer<typeof testIndices>;
+    promptFilter?: string | string[];
+    providerFilter?: string | string[];
+  },
+) {
+  const { testCaseIndices, promptFilter, providerFilter } = filters;
+  const { tests = [], prompts, providers } = suite;
+  if (testCaseIndices === undefined && !promptFilter && !providerFilter) {
+    return { testCases: { total: tests.length, filters } };
+  }
+
+  if (testCaseIndices !== undefined) {
+    if (suite.scenarios?.length) {
+      throw new Error('testCaseIndices cannot select tests from scenarios.');
+    }
+    suite.tests = selectIndices(tests, testCaseIndices, 'test case');
+    // resolveConfigs builds both arrays in source order. Replay needs the same
+    // order without serializing runtime providers or rendered credentials.
+    if (Array.isArray(config.tests)) {
+      config.tests = selectIndices(config.tests, testCaseIndices, 'test case');
+    }
+  }
+  if (promptFilter) {
+    const patterns = Array.isArray(promptFilter) ? promptFilter : [promptFilter];
+    const indices = patterns.filter((f) => /^\d+$/.test(f)).map(Number);
+    if (indices.length && indices.length !== patterns.length) {
+      throw new Error('Cannot mix numeric indices and regex patterns in promptFilter.');
+    }
+    suite.prompts = indices.length
+      ? selectIndices(prompts, indices, 'prompt')
+      : filterPrompts(prompts, patterns.join('|'));
+    if (!suite.prompts.length) {
+      throw new Error(`No prompts found after applying filter: ${patterns.join(', ')}`);
+    }
+  }
+  if (providerFilter) {
+    const names = Array.isArray(providerFilter) ? providerFilter : [providerFilter];
+    suite.providers = filterProviders(
+      providers,
+      new RegExp(names.map(escapeRegExp).join('|'), 'i'),
+    );
+    if (!suite.providers.length) {
+      throw new Error(
+        `No providers matched filter: ${names.join(', ')}. Available providers: ${providers.map((p) => p.id()).join(', ')}`,
+      );
+    }
+  }
+  return {
+    testCases: { total: tests.length, filtered: suite.tests?.length ?? 0, filters },
+    prompts: {
+      total: prompts.length,
+      filtered: suite.prompts.length,
+      labels: suite.prompts.map(
+        (p) => p.label || p.raw.slice(0, 50) + (p.raw.length > 50 ? '...' : ''),
+      ),
+    },
+    providers: {
+      total: providers.length,
+      filtered: suite.providers.length,
+      ids: suite.providers.map((p) => p.id()),
+    },
+  };
+}
+
 export function registerRunEvaluationTool(server: McpServer) {
   server.tool(
     'run_evaluation',
@@ -44,77 +117,61 @@ export function registerRunEvaluationTool(server: McpServer) {
         .describe(
           dedent`
             Path to the promptfoo configuration file.
-            Defaults to "promptfooconfig.yaml" in current directory.
+            Defaults to the promptfooconfig file in the current directory.
             Example: "./my-config.yaml"
           `,
         ),
-      testCaseIndices: z
-        .union([
-          z.number(),
-          z.array(z.number()),
-          z.object({
-            start: z.number().describe('Start index (inclusive)'),
-            end: z.number().describe('End index (exclusive)'),
-          }),
-        ])
-        .optional()
-        .describe(
-          dedent`
-            Specify which test cases to run:
+      testCaseIndices: testIndices.optional().describe(
+        dedent`
+            Select top-level test cases (not supported with scenarios):
             - Single zero-based index: 0
-            - Multiple indices: [0, 2, 5]  
+            - Multiple indices: [0, 2, 5]
             - Range with inclusive start and exclusive end: {"start": 0, "end": 3}
             If not specified, runs all test cases.
           `,
-        ),
-      promptFilter: z
-        .union([z.string(), z.array(z.string())])
-        .optional()
-        .describe(
-          dedent`
+      ),
+      promptFilter: textFilter.optional().describe(
+        dedent`
             Filter prompts by id/label (regex match) or index (numeric strings).
             Examples: "my-prompt", "prompt.*", ["morning", "evening"], "0", ["0", "2"]
           `,
-        ),
-      providerFilter: z
-        .union([z.string(), z.array(z.string())])
-        .optional()
-        .describe(
-          dedent`
-            Filter to specific providers by ID.
+      ),
+      providerFilter: textFilter.optional().describe(
+        dedent`
+            Match a literal substring of a provider ID or label, ignoring case.
             Examples: "openai:gpt-5.6", ["openai:gpt-5.6", "anthropic:claude-sonnet-5"]
           `,
-        ),
+      ),
       maxConcurrency: z
-        .number()
+        .int()
         .min(1)
         .max(20)
         .optional()
         .describe('Maximum concurrent evals (1-20, default: 4)'),
       timeoutMs: z
-        .number()
+        .int()
         .min(1000)
         .max(300000)
         .optional()
         .describe('Timeout per eval in milliseconds (1s-5min, default: 30s)'),
       repeat: z
-        .number()
+        .int()
         .min(1)
         .max(10)
         .optional()
         .describe('Number of times to repeat the evaluation (1-10)'),
-      delay: z.number().min(0).optional().describe('Delay in milliseconds between API calls'),
+      delay: z.int().min(0).optional().describe('Delay in milliseconds between API calls'),
       cache: z.boolean().optional().prefault(true).describe('Enable caching of results'),
       write: z.boolean().optional().prefault(false).describe('Write results to database'),
       share: z.boolean().optional().prefault(false).describe('Create shareable URL for results'),
       resultLimit: z
-        .number()
+        .int()
         .min(1)
         .max(100)
         .optional()
         .describe('Maximum number of results to return (1-100, default: 20)'),
       resultOffset: z
-        .number()
+        .int()
         .min(0)
         .optional()
         .describe('Number of results to skip for pagination (default: 0)'),
@@ -137,198 +194,31 @@ export function registerRunEvaluationTool(server: McpServer) {
           resultOffset = 0,
         } = args;
 
-        // Load default config
-        let defaultConfig;
-        let defaultConfigPath;
-        try {
-          const result = await loadDefaultConfig();
-          defaultConfig = result.defaultConfig;
-          defaultConfigPath = result.defaultConfigPath;
-        } catch (error) {
-          return toolError(
-            'run_evaluation',
-            `Failed to load default config: ${error instanceof Error ? error.message : 'Unknown error'}`,
-          );
-        }
+        const { defaultConfig, defaultConfigPath } = configPath
+          ? { defaultConfig: {}, defaultConfigPath: undefined }
+          : await loadDefaultConfig();
+        const path = configPath || defaultConfigPath || 'promptfooconfig.yaml';
+        const options = { maxConcurrency, repeat, delay, cache, write, share };
+        let selection: ReturnType<typeof selectSuite> | undefined;
 
-        // Check if promptFilter contains numeric indices (backwards compatibility)
-        const promptFilters = promptFilter
-          ? Array.isArray(promptFilter)
-            ? promptFilter
-            : [promptFilter]
-          : null;
-
-        // Validate mixed input: error if both numeric and non-numeric filters are present
-        if (promptFilters && promptFilters.length > 1) {
-          const hasNumeric = promptFilters.some((f) => /^\d+$/.test(f));
-          const hasNonNumeric = promptFilters.some((f) => !/^\d+$/.test(f));
-
-          if (hasNumeric && hasNonNumeric) {
-            return toolError(
-              'run_evaluation',
-              'Cannot mix numeric indices and regex patterns in promptFilter. Use either all numeric indices (e.g., ["0", "2"]) or all regex patterns (e.g., ["morning.*", "evening.*"]), but not both.',
-            );
-          }
-        }
-
-        const path = configPath || 'promptfooconfig.yaml';
-        const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
-
-        let selection;
-        let startTime;
-        let evalResult;
-
-        // Manual filtering path: handle test case, prompt, and provider filtering locally
-        // to avoid process.exit(1) and maintain MCP backwards compatibility
-        if (testCaseIndices !== undefined || promptFilter || providerFilter) {
-          const { config, testSuite } = await resolveConfigs({ config: [path] }, defaultConfig);
-
-          const filteredTestSuite = { ...testSuite };
-
-          if (providerFilter) {
-            const filters = Array.isArray(providerFilter) ? providerFilter : [providerFilter];
-            const filterPattern = new RegExp(filters.map(escapeRegExp).join('|'), 'i');
-
-            const providers = filteredTestSuite.providers || [];
-            if (providers.length === 0) {
-              return toolError(
-                'run_evaluation',
-                'No providers defined in configuration. Add providers to filter.',
-              );
-            }
-
-            const filteredProviders = providers.filter((provider) => {
-              const providerId = typeof provider.id === 'function' ? provider.id() : provider.id;
-              const label = provider.label || providerId || '';
-              return filterPattern.test(label) || filterPattern.test(providerId || '');
-            });
-
-            if (filteredProviders.length === 0) {
-              return toolError(
-                'run_evaluation',
-                `No providers matched filter: ${filters.join(', ')}. Available providers: ${providers.map((p) => (typeof p.id === 'function' ? p.id() : p.id)).join(', ')}`,
-              );
-            }
-
-            filteredTestSuite.providers = filteredProviders;
-          }
-
-          if (promptFilter) {
-            if (hasNumericPromptFilter && promptFilters) {
-              const indices = promptFilters.map((f) => parseInt(f, 10));
-              const prompts = testSuite.prompts || [];
-
-              const invalidIndices = indices.filter((i) => i < 0 || i >= prompts.length);
-              if (invalidIndices.length > 0) {
-                return toolError(
-                  'run_evaluation',
-                  `Invalid prompt indices: ${invalidIndices.join(', ')}. Available indices: 0-${prompts.length - 1}`,
-                );
-              }
-
-              filteredTestSuite.prompts = indices.map((i) => prompts[i]);
-            } else {
-              const filterPattern = Array.isArray(promptFilter)
-                ? promptFilter.join('|')
-                : promptFilter;
-
-              try {
-                filteredTestSuite.prompts = filterPrompts(testSuite.prompts, filterPattern);
-              } catch (error) {
-                return toolError(
-                  'run_evaluation',
-                  error instanceof Error ? error.message : 'Failed to filter prompts',
-                );
-              }
-
-              if (filteredTestSuite.prompts.length === 0) {
-                return toolError(
-                  'run_evaluation',
-                  `No prompts found after applying filter: ${Array.isArray(promptFilter) ? promptFilter.join(', ') : promptFilter}`,
-                );
-              }
-            }
-          }
-
-          if (testCaseIndices !== undefined && filteredTestSuite.tests) {
-            let filteredTests = filteredTestSuite.tests;
-
-            if (typeof testCaseIndices === 'number') {
-              if (testCaseIndices < 0 || testCaseIndices >= filteredTests.length) {
-                return toolError(
-                  'run_evaluation',
-                  `Test case index ${testCaseIndices} is out of range. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = [filteredTests[testCaseIndices]];
-            } else if (Array.isArray(testCaseIndices)) {
-              const invalidIndices = testCaseIndices.filter(
-                (i) => i < 0 || i >= filteredTests.length,
-              );
-              if (invalidIndices.length > 0) {
-                return toolError(
-                  'run_evaluation',
-                  `Invalid test case indices: ${invalidIndices.join(', ')}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = testCaseIndices.map((i) => filteredTests[i]);
-            } else {
-              const { start, end } = testCaseIndices;
-              if (start < 0 || end > filteredTests.length || start >= end) {
-                return toolError(
-                  'run_evaluation',
-                  `Invalid range: start=${start}, end=${end}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = filteredTests.slice(start, end);
-            }
-
-            filteredTestSuite.tests = filteredTests;
-          }
-
-          // Use the evaluate function directly instead of doEval for filtered cases
-          const { evaluate } = await import('../../../evaluator');
-          const Eval = (await import('../../../models/eval')).default;
-
-          const evalRecord = await Eval.create(config, filteredTestSuite.prompts, {
-            id: `mcp-eval-${Date.now()}`,
-          });
-
-          logger.debug(
-            `Running filtered eval with ${filteredTestSuite.tests?.length || 0} test cases, ${filteredTestSuite.prompts.length} prompts, ${filteredTestSuite.providers.length} providers`,
-          );
-
-          selection = { original: testSuite, filtered: filteredTestSuite };
-          startTime = Date.now();
-          evalResult = await evaluate(filteredTestSuite, evalRecord, {
-            maxConcurrency,
+        const startTime = Date.now();
+        const evalResult = await doEval(
+          { config: [path], ...options },
+          defaultConfig,
+          defaultConfigPath,
+          {
+            eventSource: 'mcp',
             timeoutMs,
-            eventSource: 'mcp',
-          });
-        } else {
-          // For simple cases without any filtering, use doEval directly
-          const cmdObj = {
-            config: [path],
-            maxConcurrency,
-            repeat,
-            delay,
-            cache,
-            write,
-            share,
-          };
-
-          // Prepare evaluate options
-          const evaluateOptions: InternalEvaluateOptions = {
-            maxConcurrency,
-            eventSource: 'mcp',
-            showProgressBar: false, // Disable for MCP usage
-          };
-
-          logger.debug(`Running evaluation with config: ${path}`);
-
-          startTime = Date.now();
-          evalResult = await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
-        }
+            showProgressBar: false,
+            selectSuite: (suite, config) => {
+              selection = selectSuite(suite, config, {
+                testCaseIndices,
+                promptFilter,
+                providerFilter,
+              });
+            },
+          },
+        );
 
         const duration = Date.now() - startTime;
         const summary = await evalResult.toEvaluateSummary();
@@ -337,7 +227,6 @@ export function registerRunEvaluationTool(server: McpServer) {
           resultOffset,
         });
         const totalEvals = summary.results.length;
-        const filters = { testCaseIndices, promptFilter, providerFilter };
         return toolSuccess('run_evaluation', {
           eval: {
             id: evalResult.id,
@@ -347,40 +236,8 @@ export function registerRunEvaluationTool(server: McpServer) {
           },
           configuration: {
             configPath: path,
-            ...(selection
-              ? {
-                  testCases: {
-                    total: selection.original.tests?.length || 0,
-                    filtered: selection.filtered.tests?.length || 0,
-                    filters,
-                  },
-                  prompts: {
-                    total: (selection.original.prompts || []).length,
-                    filtered: (selection.filtered.prompts || []).length,
-                    labels: (selection.filtered.prompts || []).map(
-                      (p) => p.label || p.raw.slice(0, 50) + (p.raw.length > 50 ? '...' : ''),
-                    ),
-                  },
-                  providers: {
-                    total: selection.original.providers.length,
-                    filtered: selection.filtered.providers.length,
-                    ids: selection.filtered.providers.map((p) =>
-                      typeof p.id === 'function' ? p.id() : p.id,
-                    ),
-                  },
-                }
-              : { testCases: { total: totalEvals, filters } }),
-            options: {
-              maxConcurrency,
-              timeoutMs,
-              repeat,
-              delay,
-              cache,
-              write,
-              share,
-              resultLimit,
-              resultOffset,
-            },
+            ...selection,
+            options: { ...options, timeoutMs, resultLimit, resultOffset },
           },
           results: {
             stats: summary.stats,

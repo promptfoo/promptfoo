@@ -114,3 +114,11 @@ export function validateProviderId(providerId: string): void {
     );
   }
 }
+
+/** Check both generation inputs before paying for synthesis. */
+export function generationDestination(outputPath?: string, provider?: string) {
+  if (provider) {
+    validateProviderId(provider);
+  }
+  return outputPath && validateFilePath(outputPath);
+}

@@ -113,7 +113,7 @@ export function filterProviderConfigs(
  */
 export function filterProviders(
   providers: ApiProvider[],
-  filterProvidersOption?: string,
+  filterProvidersOption?: string | RegExp,
 ): ApiProvider[] {
   if (!filterProvidersOption) {
     return providers;
