@@ -1,5 +1,4 @@
 import deepEqual from 'fast-deep-equal';
-import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
 
@@ -75,36 +74,23 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
   return deepEqual(vars1, vars2);
 }
 
-/**
- * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables and distinguishes names, strategies and scenarios
- * that share the same input.
- *
- * @param testCase - The test case to generate a key for
- * @returns A JSON string that uniquely identifies the test case
- */
-export function getTestCaseDeduplicationKey(testCase: TestCase): string {
-  const filteredVars = filterRuntimeVars(testCase.vars);
-  const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({
-    vars: filteredVars,
-    strategyId,
-    description: testCase.description || undefined,
-    scenarioIndex: testCase.metadata?.__promptfoo?.scenarioIndex,
-    conversationId: testCase.metadata?.conversationId,
-  });
+/** Configured inputs identify a test. Sessions and selected array indices belong to a run. */
+export function getTestCaseDeduplicationKey(test: TestCase): string {
+  const metadata = {
+    ...test.metadata,
+    __promptfoo: { ...test.metadata?.__promptfoo, selectedVarIndices: undefined },
+  };
+  return JSON.stringify([
+    providerToIdentifier(test.provider),
+    test.description,
+    filterRuntimeVars(test.vars),
+    metadata,
+  ]);
 }
 
-/**
- * Deduplicates test cases by variables, description, strategy and scenario.
- * Runtime variables (like _conversation, sessionId) are filtered out before comparison.
- *
- * @param tests - Array of test cases to deduplicate
- * @returns Deduplicated array of test cases
- */
 export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
-  const unique = tests.filter((test) => {
+  return tests.filter((test) => {
     const key = getTestCaseDeduplicationKey(test);
     if (seen.has(key)) {
       return false;
@@ -112,12 +98,6 @@ export function deduplicateTestCases(tests: TestCase[]): TestCase[] {
     seen.add(key);
     return true;
   });
-  if (unique.length < tests.length) {
-    logger.debug(
-      `Removed ${tests.length - unique.length} duplicate tests from the selected results.`,
-    );
-  }
-  return unique;
 }
 
 export function matchesProviderAndScenario(result: EvaluateResult, testCase: TestCase): boolean {

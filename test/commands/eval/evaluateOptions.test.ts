@@ -878,13 +878,14 @@ it('regenerates nondeterministic inputs only for the failed plain and scenario r
   expect(rerun.every((output) => !before.includes(output))).toBe(true);
 });
 
-it.each(['plain', 'scenario'])(
+it.each(['plain', 'scenario', 'inherited'])(
   'narrows %s array members after transforming the full input',
   async (kind) => {
     const config = (name: string[]) => {
       const tests = [
         {
-          vars: { name },
+          description: 'failing',
+          vars: kind === 'inherited' ? {} : { name },
           options: {
             transformVars:
               '({ name: [...vars.name].reverse(), count: vars.name.length, nonce:context.uuid })',
@@ -892,9 +893,12 @@ it.each(['plain', 'scenario'])(
           assert: [{ type: 'equals', value: 'Alice 3' }],
         },
       ];
+      tests.unshift({ ...tests[0], description: 'passing', assert: [] });
       return {
         prompts: ['{{name}} {{count}}'],
-        ...(kind === 'plain' ? { tests } : { scenarios: [{ config: [{}], tests }] }),
+        ...(kind === 'plain'
+          ? { tests }
+          : { scenarios: [{ config: [kind === 'inherited' ? { vars: { name } } : {}], tests }] }),
       };
     };
     const suite = config(['Alice', 'Bob', 'Carol']);
@@ -965,12 +969,12 @@ it('disambiguates matching inputs using inherited and per-test metadata', async 
   const config = {
     defaultTest: { metadata: { team: 'example' } },
     tests: [
-      { ...tests[0], metadata: { tier: 'gold' } },
+      { ...tests[0], metadata: { tier: 'gold' }, assert: [{ type: 'equals', value: 'wrong' }] },
       { ...tests[0], metadata: { tier: 'silver' }, assert: [{ type: 'equals', value: 'wrong' }] },
     ],
   };
   const prior = await run(config, { write: true });
-  const rerun = await run(config, { filterFailing: prior.id });
+  const rerun = await run(config, { filterFailing: prior.id, filterMetadata: 'tier=silver' });
   expect(await rerun.getResults()).toMatchObject([
     { success: false, testCase: { metadata: { tier: 'silver', team: 'example' } } },
   ]);

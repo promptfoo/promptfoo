@@ -8,7 +8,6 @@ import {
   deduplicateTestCases,
   extractRuntimeVars,
   filterRuntimeVars,
-  getTestCaseDeduplicationKey,
   matchesProviderAndScenario,
 } from '../../util/comparison';
 import { pathExists } from '../../util/file';
@@ -106,7 +105,11 @@ function disambiguate(matches: { test: TestCase; merged: TestCase }[], result: E
   }
   const byKey = new Map<string, TestCase>();
   for (const { test } of named) {
-    const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
+    const key = JSON.stringify([
+      test.metadata?.strategyId || 'none',
+      test.metadata?.__promptfoo?.scenarioIndex,
+      test.metadata?.conversationId,
+    ]);
     if (!byKey.has(key)) {
       byKey.set(key, test);
     }
@@ -123,8 +126,8 @@ function disambiguate(matches: { test: TestCase; merged: TestCase }[], result: E
 }
 
 // Preserve the full transform input. Only pin members of a single unchanged array.
-function selectArrayMember(test: TestCase, saved: TestCase) {
-  const arrays = Object.entries(test.vars ?? {}).filter(([, value]) => Array.isArray(value));
+function selectArrayMember(test: TestCase, saved: TestCase, vars: TestCase['vars']) {
+  const arrays = Object.entries(vars ?? {}).filter(([, value]) => Array.isArray(value));
   if (arrays.length !== 1) {
     return;
   }
@@ -140,23 +143,27 @@ function selectArrayMember(test: TestCase, saved: TestCase) {
 
 function matchResults(
   tests: Tests,
-  defaultTest: TestSuite['defaultTest'],
+  suite: TestSuite,
   filteredResults: EvaluateResult[],
   config: Partial<UnifiedConfig> | undefined,
-  hasHooks: boolean,
 ) {
+  const { defaultTest, extensions, scenarios } = suite;
+  const hasHooks = Boolean(extensions?.length);
+  const data = scenarios?.flatMap((scenario) => scenario.config);
   // Match in report order, but execute in config order. A newer report with merged
   // defaults outranks a legacy match, then prefer the row with saved session state.
   const candidates = tests.map((test) => ({
     test,
     merged: mergeDefaultVars(test, defaultTest),
   }));
-  const matched = new Map<TestCase, { test: TestCase; rank: number }>();
+  const matched = new Map<TestCase, { vars: TestCase['vars']; rank: number }>();
   const unmatched: EvaluateResult[] = [];
   const defaultTransform =
     typeof defaultTest === 'object' ? defaultTest?.options?.transformVars : undefined;
-  const scenarioTests = config?.scenarios?.flatMap((scenario) =>
-    typeof scenario === 'string' ? [] : scenario.config.map(() => scenario.tests),
+  const savedScenarios = config?.scenarios?.flatMap((scenario) =>
+    typeof scenario === 'string'
+      ? []
+      : scenario.config.map(({ vars }) => ({ vars, tests: scenario.tests })),
   );
   // Older exports may lack the original config. In that case a unique
   // name and transform can still identify the definition without running it.
@@ -168,7 +175,8 @@ function matchResults(
     if (!previous || (!transform && !hasHooks)) {
       return [];
     }
-    const authored = scenario === undefined ? config?.tests : scenarioTests?.[scenario];
+    const savedScenario = savedScenarios?.[scenario];
+    const authored = scenario === undefined ? config?.tests : savedScenario?.tests;
     const index = internal?.sourceTestIndex;
     const source = Array.isArray(authored) && Number.isInteger(index) ? authored[index] : undefined;
     const original =
@@ -182,7 +190,10 @@ function matchResults(
           ? isDeepStrictEqual(test.vars ?? {}, 'vars' in original ? (original.vars ?? {}) : {})
           : test.description === previous.description),
     );
-    if (original && possible.length === 0) {
+    if (
+      original &&
+      (!possible.length || !isDeepStrictEqual(savedScenario?.vars, data?.[scenario]?.vars))
+    ) {
       // A removed transformed row is not a generated case or an unrelated
       // current test that happens to have the same post-transform input.
       return undefined;
@@ -192,9 +203,6 @@ function matchResults(
         'Ambiguous transformed test. Provide an export with the original config or use unique descriptions.',
       );
     }
-    if (transform && original && !hasHooks && possible.length === 1) {
-      selectArrayMember(possible[0].test, previous);
-    }
     return possible;
   }
 
@@ -203,6 +211,7 @@ function matchResults(
     if (!matches) {
       continue;
     }
+    const fromSource = matches.length > 0;
     // Prefer the saved file reference, but allow rendered inputs from older
     // reports to match when the suite has no matching file (#5849).
     const vars = result.testCase?.vars;
@@ -230,15 +239,24 @@ function matchResults(
     const runtime = extractRuntimeVars(result.vars);
     const rank = (legacy ? 0 : 2) + Number(Boolean(runtime));
     for (const test of selected) {
-      if ((matched.get(test)?.rank ?? -1) < rank) {
-        matched.set(test, {
-          test: runtime ? { ...test, vars: { ...test.vars, ...runtime } } : test,
-          rank,
+      if (fromSource && !hasHooks && result.testCase?.options?.transformVars) {
+        selectArrayMember(test, result.testCase, {
+          ...(typeof defaultTest === 'object' ? defaultTest.vars : {}),
+          ...data?.[test.metadata?.__promptfoo?.scenarioIndex]?.vars,
+          ...test.vars,
         });
+      }
+      if ((matched.get(test)?.rank ?? -1) < rank) {
+        matched.set(test, { vars: runtime, rank });
       }
     }
   }
-  const matchedTests = tests.flatMap((test) => matched.get(test)?.test ?? []);
+  const matchedTests = tests
+    .filter((test) => matched.has(test))
+    .map((test) => {
+      const runtime = matched.get(test)?.vars;
+      return runtime ? { ...test, vars: { ...test.vars, ...runtime } } : test;
+    });
   return { matchedTests, unmatched };
 }
 
@@ -274,13 +292,7 @@ export async function filterTestsByResults(
   const legacy =
     !config && filteredResults.every((result) => !result.testCase?.options?.transformVars);
   const tests = (await testSuite.prepareReportTests?.(legacy)) ?? testSuite.tests;
-  const { matchedTests, unmatched } = matchResults(
-    tests,
-    testSuite.defaultTest,
-    filteredResults,
-    config,
-    Boolean(testSuite.extensions?.length),
-  );
+  const { matchedTests, unmatched } = matchResults(tests, testSuite, filteredResults, config);
   const extractedTests: TestCase[] = [];
 
   // Extract tests from unmatched results
