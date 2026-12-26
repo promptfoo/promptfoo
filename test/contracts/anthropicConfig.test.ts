@@ -42,6 +42,7 @@ const shared = {
   cost: 1,
   inputCost: 2,
   outputCost: 3,
+  streamIdleTimeout: 60_000,
   openTelemetry: {
     propagation: false,
     traces: { contentMode: 'metadata_only', maxContentBytes: 100 },
@@ -55,6 +56,7 @@ const invalidShared: unknown[] = [
   { apiKeyRequired: 'false' },
   { headers: { Authorization: 1 } },
   { inputCost: '1' },
+  ...[0, -1, 1.5, 2_147_483_648, '1000'].map((streamIdleTimeout) => ({ streamIdleTimeout })),
   { openTelemetry: { traces: { contentMode: 'all' } } },
   { openTelemetry: { tracerProvider: {} } },
   { openTelemetry: 'false' },
@@ -228,7 +230,7 @@ describe('Anthropic portable configuration contracts', () => {
       name: 'shared',
       schema: AnthropicSharedConfigInputSchema,
       jsonSchema: AnthropicSharedConfigInputJsonSchema,
-      valid: [{}, shared],
+      valid: [{}, shared, { streamIdleTimeout: null }, { streamIdleTimeout: 2_147_483_647 }],
       invalid: invalidShared,
     },
     {
@@ -258,6 +260,7 @@ describe('Anthropic portable configuration contracts', () => {
         { tools: [] },
         { mcp: {} },
         { apiKeyRequired: false },
+        { streamIdleTimeout: 1000 },
         { cost: 1 },
         { inputCost: 1 },
         { outputCost: 1 },
