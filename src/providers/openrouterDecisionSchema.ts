@@ -41,17 +41,10 @@ const instructions = content.nullish();
 const stringTypes = ['extract_text', 'extract_date', 'extract_time', 'extract_datetime'] as const;
 const numberTypes = ['extract_number', 'extract_duration'] as const;
 const stringLists = ['multi_extract_text', 'multi_extract_date'] as const;
-const simpleCriteria = z.strictObject({
-  unit: z.string().optional(),
-  null_threshold: probability.optional(),
-});
-const numberOrDate = z.union([z.number(), z.string()]);
-const bounds = simpleCriteria.extend({
-  min: numberOrDate,
-  max: numberOrDate,
-  step: z.union([z.number().positive(), z.enum(['month', 'year'])]).optional(),
-  scale: z.enum(['linear', 'log']).optional(),
-});
+const numberOrDate = z.union([z.number(), z.iso.date()]);
+// Optional extraction settings vary by endpoint. Pass them through without
+// duplicating OpenRouter's per-model rules.
+const bounds = z.looseObject({ min: numberOrDate, max: numberOrDate });
 function extraction<T extends z.ZodType, C extends z.ZodType>(type: T, criteria: C) {
   return z.strictObject({ type, instructions: z.string().optional(), criteria });
 }
@@ -69,22 +62,16 @@ const question = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('score'), instructions, criteria: z.array(content).min(1) }),
   z.strictObject({ type: z.literal('box'), instructions: content }),
-  extraction(z.enum([...stringTypes, ...stringLists]), simpleCriteria.optional()),
   extraction(
-    z.enum([...numberTypes, 'multi_extract_number']),
-    simpleCriteria
-      .extend({
-        integer: z.boolean().optional(),
-        decimals: z.number().int().min(0).max(6).optional(),
-      })
-      .optional(),
+    z.enum([...stringTypes, ...numberTypes, ...stringLists, 'multi_extract_number']),
+    jsonObject.optional(),
   ),
   extraction(z.literal('extract_estimate'), bounds),
   extraction(
     z.literal('extract_forecast'),
     bounds.extend({
       horizon: z.number().int().min(1).max(64),
-      interval: z.enum(['step', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year']),
+      interval: z.string().min(1),
     }),
   ),
 ]);
@@ -199,8 +186,15 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
       Math.abs(a.score - expected) <= tolerance * top
     );
   }
+  if (a.type === 'extract_estimate' && q.type === 'extract_estimate') {
+    return a.value === null || typeof a.value === typeof q.criteria.min;
+  }
   if (a.type === 'extract_forecast' && q.type === 'extract_forecast') {
-    return a.value === null || a.value.length === q.criteria.horizon;
+    return (
+      a.value === null ||
+      (a.value.length === q.criteria.horizon &&
+        a.value.every((value) => typeof value === typeof q.criteria.min))
+    );
   }
   return a.type === (q.type === 'predicate' ? 'noul' : q.type);
 }
@@ -231,7 +225,7 @@ const responseSchema = z.object({
     input_tokens_details: z.object({ cached_tokens: tokenCount.optional() }).optional(),
   }),
   truncated: z.boolean().optional(),
-  answers: z.unknown(),
+  answers: z.unknown().optional(),
 });
 
 export function parseDecisionResponse(

@@ -7,7 +7,9 @@ import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
+import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
 import { renderVarsInObject } from '../util/render';
+import { sanitizeObject } from '../util/sanitizer';
 import { resolveProviderApiKey } from './credentials';
 import {
   type DecisionGradingConfig,
@@ -17,7 +19,6 @@ import {
   readTextDecisionRubric,
   resolveDecisionThreshold,
 } from './decisionGrading';
-import { getFinishFields } from './finishReason';
 import {
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
@@ -40,7 +41,6 @@ import {
   parseDecisionResponse,
   requestSchema,
 } from './openrouterDecisionSchema';
-import { serializeSafeProvider } from './providerLogging';
 import { serializeProvider } from './serialization';
 import {
   getRequestTimeoutMs,
@@ -441,8 +441,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     }
 
     // Process the response with special handling for Gemini
-    const finishFields = getFinishFields(data.choices[0].finish_reason);
-    const { finishReason } = finishFields;
+    const finishReason = normalizeFinishReason(data.choices[0].finish_reason);
     if (finishReason === 'error') {
       // A failed generation carries partial output that must not be graded;
       // the choice-level error object above can be absent on this path.
@@ -471,10 +470,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         cached,
         cost: this.calculateResponseCost(data, config),
         metadata: getOpenRouterBillingMetadata(data),
-        ...finishFields,
+        ...(finishReason && { finishReason }),
       };
     }
-    if (message.refusal || finishReason === 'content_filter') {
+    if (message.refusal || finishReason === FINISH_REASON_MAP.content_filter) {
       return {
         // A filtered or refused choice can still carry usable partial output;
         // keep structured parts intact the same way the normal path does.
@@ -493,7 +492,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         guardrails: { flagged: true },
         raw: data,
         metadata: getOpenRouterBillingMetadata(data),
-        ...finishFields,
+        ...(finishReason && { finishReason }),
       };
     }
     if (message.audio) {
@@ -513,7 +512,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         cached,
         cost: this.calculateResponseCost(data, config),
         metadata: getOpenRouterBillingMetadata(data),
-        ...finishFields,
+        ...(finishReason && { finishReason }),
       };
     }
 
@@ -561,7 +560,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       cached,
       cost: this.calculateResponseCost(data, config),
       metadata: getOpenRouterBillingMetadata(data),
-      ...finishFields,
+      ...(finishReason && { finishReason }),
     };
   }
 }
@@ -574,7 +573,7 @@ type DecisionsResult = Omit<ProviderResponse, 'output'> & {
   output?: ReturnType<typeof parseAnswers>;
 };
 
-const gradingLevels = z.array(z.string().min(1)).min(2).optional();
+const gradingLevels = z.array(z.string().regex(/\S/)).min(2).optional();
 
 export class OpenRouterDecisionsProvider implements ApiProvider {
   readonly handlesOwnRetries = true;
@@ -595,7 +594,7 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
   }
 
   toJSON() {
-    return serializeSafeProvider(this, 'openrouter:decisions');
+    return sanitizeObject(serializeProvider(this, 'openrouter:decisions'), { sanitizeUrls: true });
   }
 
   async callApi(
@@ -672,14 +671,15 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     const entries = labels && typeof labels === 'object' ? decisionLabelEntries(labels) : [];
     const names = entries.map(([label]) => label);
     if (
-      !instructions ||
+      typeof instructions !== 'string' ||
+      !instructions.trim() ||
       names.length < 2 ||
       new Set(names).size !== names.length ||
       names.some((name) => typeof name !== 'string')
     ) {
       return { error: 'Set classifier instructions and at least two distinct labels.' };
     }
-    const criteria = Object.fromEntries(entries.map(([key, text]) => [key, text ?? key]));
+    const criteria = Object.fromEntries(entries.map(([label, text]) => [label, text ?? label]));
     const { output, ...result } = await this.ask(
       { state: prompt, questions: { classification: { type: 'choice', instructions, criteria } } },
       options,
@@ -688,6 +688,9 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
       return result;
     }
     const answer = output.classification;
+    if (answer.type === 'refusal') {
+      return { ...result, error: 'OpenRouter Decisions refused to classify the output.' };
+    }
     // OpenRouter allows a choice without probabilities. A winning label alone
     // cannot establish whether a classifier threshold has been met.
     if (answer.type !== 'choice' || !answer.probabilities) {

@@ -145,6 +145,11 @@ describe('OpenRouter Decisions', () => {
     });
     reply({ answers: { classification: choice } });
     expect((await target.callClassificationApi('Outage')).error).toMatch(/probabilities/);
+    reply({ answers: { classification: { type: 'refusal' } } });
+    expect(await target.callClassificationApi('Outage')).toMatchObject({
+      cost: 0.02,
+      error: expect.stringContaining('refused'),
+    });
   });
 
   it('keeps partial refusals for direct calls and never grades a refusal as a pass', async () => {
@@ -167,6 +172,7 @@ describe('OpenRouter Decisions', () => {
     [{ questions: {} }, undefined, /questions/],
     [{ apiKey: undefined, apiKeyEnvar: 'MISSING_DECISIONS_TEST_KEY' }, undefined, /API key/],
     [{ levels: ['good'] }, grading, /levels/],
+    [{ levels: [' ', 'good'] }, grading, /levels/],
     [{ threshold: -1 }, grading, /threshold/],
     [{}, { ...grading, prompt: { label: 'agent-rubric', raw: '' } }, /supports llm-rubric/],
     [{}, { ...grading, vars: { output: 'Blue', rubric: ' ' } }, /assertion value/],
@@ -179,11 +185,14 @@ describe('OpenRouter Decisions', () => {
     },
   );
 
-  it('rejects duplicate labels before transport', async () => {
-    const target = provider({ ...classifier, labels: ['a', 'a'] });
-    expect((await target.callClassificationApi('ticket')).error).toMatch(/distinct labels/);
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
+  it.each([{ labels: ['a', 'a'] }, { instructions: ' ' }])(
+    'rejects invalid classifier config',
+    async (invalid) => {
+      const target = provider({ ...classifier, ...invalid });
+      expect((await target.callClassificationApi('ticket')).error).toMatch(/distinct labels/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { truncated: true },
@@ -194,6 +203,14 @@ describe('OpenRouter Decisions', () => {
     const result = await provider().callApi('ticket');
     expect(result.error).toBeTruthy();
     expect(result.output).toBeUndefined();
+  });
+
+  it('retains billed usage even when the answers field is missing', async () => {
+    mockFetch.mockResolvedValueOnce({ ...ok, data: { model, usage } });
+    expect(await provider().callApi('ticket')).toMatchObject({
+      cost: 0.02,
+      error: expect.stringContaining('answers'),
+    });
   });
 
   it('does not expose credentials in API or transport diagnostics', async () => {

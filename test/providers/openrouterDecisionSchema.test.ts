@@ -100,6 +100,14 @@ describe('OpenRouter Decisions schemas', () => {
     [{ type: 'predicate' }, { type: 'noul', noul: -1 }],
     [{ type: 'extract_number' }, { type: 'extract_number', value: '42' }],
     [
+      { type: 'extract_estimate', criteria: { min: 1, max: 10 } },
+      { type: 'extract_estimate', value: '2027-01-01' },
+    ],
+    [
+      { type: 'extract_forecast', criteria: { min: 0, max: 1, interval: 'day', horizon: 2 } },
+      { type: 'extract_forecast', value: [1, '2027-01-01'] },
+    ],
+    [
       { type: 'box', instructions: 'cat' },
       { type: 'box', box: { left: 1, right: 0, top: 0, bottom: 1 } },
     ],
