@@ -1,167 +1,90 @@
 ---
 sidebar_label: TrueFoundry
-description: Configure TrueFoundry's enterprise-grade AI Gateway (LLM, MCP, and Agent Gateway) to connect, observe, and govern agentic AI applications from a single control plane
+description: 'Send chat and embedding requests through a configured TrueFoundry gateway route, and review upstream recipients, logging, tool usage, and selected credentials.'
 ---
 
 # TrueFoundry
 
-[TrueFoundry](https://www.truefoundry.com/ai-gateway) routes requests to LLM providers and MCP
-servers. Promptfoo uses its OpenAI-compatible API for chat completions and embeddings.
-
-The TrueFoundry provider supports:
-
-- Chat completions from multiple LLM providers (OpenAI, Anthropic, Google Gemini, Groq, Mistral, and more)
-- Embeddings
-- Tool use and function calling
-- MCP (Model Context Protocol) servers
-- Custom metadata and logging configuration
-- Real-time observability and monitoring
+[TrueFoundry](https://www.truefoundry.com/ai-gateway) receives chat or embedding requests and forwards them to an account-registered upstream model. A gateway route can also expose hosted MCP tools. Confirm the gateway, upstream, logging policy, and tool permissions before sending private data.
 
 ## Setup
 
-To use TrueFoundry, you need to set up your API key:
-
-1. Create a TrueFoundry account and obtain an API key from the [TrueFoundry Console](https://www.truefoundry.com/).
-2. Set the `TRUEFOUNDRY_API_KEY` environment variable:
-
-```sh
-export TRUEFOUNDRY_API_KEY=your_api_key_here
-```
-
-Alternatively, you can specify the `apiKey` in the provider configuration (see below).
+Set the gateway credential as `TRUEFOUNDRY_API_KEY` in a trusted local environment. Choose an actual account/model route from your gateway's catalog; names such as `openai-main` below are illustrative registrations, not accounts Promptfoo creates.
 
 ## Configuration
 
-Configure the TrueFoundry provider in your promptfoo configuration file. The model name should follow the format `provider-account/model-name` (e.g., `openai-main/gpt-5`):
+This config assumes your gateway has registered `openai-main/gpt-6-luna`. An uncached run normally sends one target request through TrueFoundry to that upstream and uses no hosted judge. The assertion checks only nonblank output.
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - id: truefoundry:openai-main/gpt-5
-    config:
-      temperature: 0.7
-      max_completion_tokens: 100
 prompts:
-  - Write a funny tweet about {{topic}}
+  - 'Name one primary color.'
+providers:
+  - id: truefoundry:openai-main/gpt-6-luna
+    config:
+      loggingConfig:
+        enabled: false
+      headers:
+        OpenAI-Organization: ''
 tests:
-  - vars:
-      topic: cats
-  - vars:
-      topic: dogs
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
 
-**Note**: The model identifier format is `provider-account/model-name`. The `provider-account` is the name of your provider integration in TrueFoundry (e.g., `openai-main`, `anthropic-main`). You can find available models in the TrueFoundry LLM Playground UI.
+```sh
+promptfoo eval --no-share
+```
+
+`loggingConfig.enabled: false` requests disabled logging through the gateway header; confirm that the operator's settings, exports, and upstream retention honor your policy. `--no-share` prevents automatic Promptfoo Cloud sharing, but local eval records, caches, exports, and vendor storage are separate.
 
 ### Basic Configuration Options
 
-The TrueFoundry provider supports the following configuration options:
-
-- `task`: Set `chat` or `embedding` explicitly. When omitted, model IDs containing `embedding` select embeddings; other IDs select chat. The full account/model ID is sent unchanged.
-- `temperature`: Controls randomness in output between 0 and 2
-- `max_tokens`: Maximum number of tokens to generate
-- `max_completion_tokens`: Maximum number of tokens that can be generated in the chat completion
-- `top_p`: Alternative to temperature sampling using nucleus sampling
-- `presence_penalty`: Number between -2.0 and 2.0. Positive values penalize new tokens based on whether they appear in the text so far
-- `frequency_penalty`: Number between -2.0 and 2.0. Positive values penalize new tokens based on their existing frequency in the text so far
-- `stop`: Up to 4 sequences where the API will stop generating further tokens
-- `response_format`: Object specifying the format that the model must output (e.g., JSON mode)
-- `seed`: For deterministic sampling (best effort)
+- `task`: `chat` or `embedding`; when omitted, model names containing `embedding` select the embedding task.
+- Chat settings such as `max_tokens`, `max_completion_tokens`, `response_format`, and sampling controls work only when the selected route and upstream support them.
+- `seed` is best effort and does not make output deterministic.
 
 ### Custom API Base URL
 
-For self-hosted or enterprise deployments, you can specify a custom API base URL:
-
-```yaml
-providers:
-  - id: truefoundry:openai-main/gpt-5
-    config:
-      apiBaseUrl: 'https://your-custom-gateway.example.com'
-      temperature: 0.7
-```
-
-If not specified, the default URL `https://llm-gateway.truefoundry.com` is used.
+The default base is `https://llm-gateway.truefoundry.com`. A custom `apiBaseUrl` changes the credential and prompt recipient. This adapter forces the `TRUEFOUNDRY_API_KEY` selector, overriding a caller-supplied `apiKeyEnvar`; a missing templated `config.apiKey` can therefore fall back to the ambient TrueFoundry key. Do not configure an unrelated custom host in a process carrying that credential. The compatible transport may follow redirects; no fail-closed custom-host recipe is provided without an independent destination, credential, and redirect boundary.
 
 ### TrueFoundry-Specific Configuration
 
-TrueFoundry provides additional configuration options for metadata tracking, logging, and local
-OpenAI cost lookup:
-
-```yaml
-providers:
-  - id: truefoundry:production-east/gpt-5
-    config:
-      temperature: 0.7
-      openaiAccountNames:
-        - production-east
-      metadata:
-        user_id: 'test-user'
-        environment: 'production'
-        custom_key: 'custom_value'
-      loggingConfig:
-        enabled: true
-```
-
-Configuration options:
-
-- `metadata`: Custom metadata to track with each request (object with key-value pairs)
-- `loggingConfig`: Logging configuration for observability (must include `enabled: true`)
-- `openaiAccountNames`: Additional TrueFoundry OpenAI account names to use for local OpenAI cost
-  lookup. `openai-main` is recognized by default. This option does not rewrite the model ID sent to
-  TrueFoundry.
+`metadata` is sent to the gateway in `X-TFY-METADATA`; avoid real user identifiers or secrets. `loggingConfig` is serialized into `X-TFY-LOGGING-CONFIG`. `openaiAccountNames` changes local OpenAI price lookup only and does not rewrite the account/model ID sent to the gateway. An ambient `OPENAI_ORGANIZATION` may also be forwarded by the compatible adapter unless deliberately overridden, as in the starter.
 
 ## Model Support
 
-TrueFoundry supports models from multiple providers. Use the format `provider-account/model-name`:
+Only the models currently registered and authorized on your gateway are available. An old example ID does not establish upstream availability.
 
 ### OpenAI Models
 
-```yaml
-providers:
-  - truefoundry:openai-main/gpt-5
-  - truefoundry:openai-main/gpt-4o
-  - truefoundry:openai-main/gpt-4o-mini
-  - truefoundry:openai-main/o1
-```
+Use the exact registered account/model route, such as the starter's illustrative `openai-main/gpt-6-luna`.
 
 ### Anthropic Models
 
-For Claude 5, set `omitDefaults: true` to omit Promptfoo's default `temperature: 0`.
-Leave sampling parameters unset in your config and environment; explicit values still apply.
+Promptfoo removes unsupported sampling parameters when it recognizes a Claude 5 model name. If your gateway uses an alias such as `anthropic-main/production`, set `omitDefaults: true` so the adapter won't add `temperature: 0`.
+
+For an alias, also leave `temperature`, `top_p`, and `top_k` out of the configuration and unset `OPENAI_TEMPERATURE` and `OPENAI_TOP_P`. The adapter still forwards explicit sampling values for unrecognized routes.
 
 ```yaml
 providers:
-  - id: truefoundry:anthropic-main/claude-sonnet-5
+  - id: truefoundry:anthropic-main/production
     config:
       omitDefaults: true
-  - id: truefoundry:anthropic-main/claude-opus-5
-    config:
-      omitDefaults: true
-  - truefoundry:anthropic-main/claude-haiku-4-5
 ```
 
 ### Google Gemini Models
 
-```yaml
-providers:
-  - truefoundry:vertex-ai-main/gemini-2.5-pro
-  - truefoundry:vertex-ai-main/gemini-2.5-flash
-  - truefoundry:vertex-ai-main/gemini-1.5-pro
-```
+Verify the exact surface and model lifecycle. Vertex retired its Gemini 2.5 Pro, Flash, and Flash-Lite endpoints on October 20, 2026; native Gemini API 2.5 Pro/Flash aliases instead auto-route to Gemini 3.8 Flash. A gateway label alone does not prove the model identity.
 
 ### Other Providers
 
-```yaml
-providers:
-  - truefoundry:groq-main/llama-3.3-70b-versatile
-  - truefoundry:mistral-main/mistral-large-latest
-```
+Check both the gateway registration and the upstream catalog before choosing a route.
 
 ## Embeddings
 
-Use `task: embedding` to select the embeddings API for any account/model ID, including custom aliases. Configure it as the embedding provider for a [`similar` assertion](/docs/configuration/expected-outputs/similar):
+Select `task: embedding` for a registered embedding route. A `similar` assertion normally makes two embedding requests, one for the target output and one for the reference, and compares the vectors locally. It does not establish factual correctness.
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+```yaml
 prompts:
   - '{{query}}'
 providers:
@@ -173,10 +96,10 @@ defaultTest:
         id: truefoundry:openai-main/text-embedding-3-large
         config:
           task: embedding
-          metadata:
-            user_id: 'embedding-test'
           loggingConfig:
-            enabled: true
+            enabled: false
+          headers:
+            OpenAI-Organization: ''
 tests:
   - vars:
       query: 'What is machine learning?'
@@ -188,190 +111,42 @@ tests:
 
 ### Cohere Embeddings
 
-When using Cohere models, select the embedding task and send the required [`input_type`](https://www.truefoundry.com/docs/ai-gateway/embed#input-type-cohere) through `passthrough`. For example, replace the embedding provider above with:
-
-```yaml
-defaultTest:
-  options:
-    provider:
-      embedding:
-        id: truefoundry:cohere-main/embed-english-v3.0
-        config:
-          task: embedding
-          passthrough:
-            input_type: search_query # Or search_document, classification, clustering
-          metadata:
-            user_id: 'embedding-test'
-```
+For a registered Cohere embedding route, set the vendor-required `input_type` under `config.passthrough` after verifying the route's schema. Use separate query and document modes where the model requires them.
 
 ### Multimodal Embeddings (Vertex AI)
 
-TrueFoundry's gateway supports [Vertex AI image and video embeddings](https://www.truefoundry.com/docs/ai-gateway/embed#multimodal-embeddings-vertex-ai). Promptfoo's TrueFoundry embedding adapter accepts text strings and reads the text embedding vector. Image/video payloads and their additional output vectors require a [custom provider](/docs/providers/custom-api/).
+The Promptfoo TrueFoundry embedding adapter accepts text and reads a text embedding vector. Vertex image or video payloads and their output vectors require a separately compatible integration.
 
 ## Tool Use and Function Calling
 
-TrueFoundry supports tool use and function calling, compatible with the OpenAI tools format:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - id: truefoundry:openai-main/gpt-5
-    config:
-      tools:
-        - type: function
-          function:
-            name: get_weather
-            description: 'Get the current weather in a given location'
-            parameters:
-              type: object
-              properties:
-                location:
-                  type: string
-                  description: 'The city and state, e.g. San Francisco, CA'
-                unit:
-                  type: string
-                  enum:
-                    - celsius
-                    - fahrenheit
-              required:
-                - location
-      tool_choice: auto
-prompts:
-  - 'What is the weather in {{location}}?'
-tests:
-  - vars:
-      location: 'San Francisco, CA'
-```
+A Chat-style `tools` declaration asks the upstream model to propose a function call; it does not prove that any function executed. Validate native typed tool-call fields before making a routing assertion. A separate local callback runs trusted code with the process's privileges and can be replayed on a cached response or retry.
 
 ## MCP Servers (Model Context Protocol)
 
-TrueFoundry supports MCP servers for tool capabilities. MCP servers provide access to integrated tools like web search, code execution, and more:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - id: truefoundry:openai-main/gpt-5
-    config:
-      temperature: 0.7
-      mcp_servers:
-        - integration_fqn: 'common-tools'
-          enable_all_tools: false
-          tools:
-            - name: 'web_search'
-            - name: 'code_executor'
-      iteration_limit: 20
-      metadata:
-        user_id: 'mcp-test'
-      loggingConfig:
-        enabled: true
-prompts:
-  - 'Search the web for {{query}} and summarize the findings'
-tests:
-  - vars:
-      query: 'latest AI developments 2025'
-```
+`mcp_servers` and `iteration_limit` are forwarded to TrueFoundry, which can execute authorized remote tools. Do not enable `code_executor`, broad tool access, or a production integration in a default eval. Start with one reviewed, read-only fixture tool, an explicit allowlist, and a small iteration limit. Text that says a tool was used is not dispatch evidence; this adapter does not establish an independently observed hosted MCP dispatch record.
 
 ### MCP Configuration Options
 
-- `mcp_servers`: Array of MCP server configurations
-  - `integration_fqn`: Fully qualified name of the integration (e.g., 'common-tools')
-  - `enable_all_tools`: Whether to enable all tools in the integration (boolean)
-  - `tools`: Array of specific tools to enable (each with a `name` field)
-- `iteration_limit`: Maximum number of iterations for tool calling (default: 20)
+- `mcp_servers`: gateway integration definitions, including `integration_fqn`, `enable_all_tools`, and an explicit `tools` list.
+- `iteration_limit`: requested gateway iteration limit; it is not a bill cap or proof of the number of tool calls within an iteration.
 
 ### Available MCP Integrations
 
-Common integrations include:
-
-- `common-tools`: Provides web_search, code_executor, and other utilities
-- Custom integrations can be configured through your TrueFoundry account
+Integrations and tool permissions are account-specific. Discover them through the authorized gateway operator; do not assume a shared `common-tools` integration exists.
 
 ## Complete Example
 
-Here's an example demonstrating TrueFoundry's capabilities:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: TrueFoundry AI Gateway evaluation
-
-providers:
-  - id: truefoundry:openai-main/gpt-5
-    label: 'GPT-5 via TrueFoundry'
-    config:
-      temperature: 0.7
-      max_completion_tokens: 1000
-      metadata:
-        user_id: 'eval-user'
-        environment: 'testing'
-      loggingConfig:
-        enabled: true
-      mcp_servers:
-        - integration_fqn: 'common-tools'
-          enable_all_tools: false
-          tools:
-            - name: 'web_search'
-      iteration_limit: 10
-
-  - id: truefoundry:anthropic-main/claude-sonnet-5
-    label: 'Claude Sonnet 5 via TrueFoundry'
-    config:
-      omitDefaults: true
-      max_tokens: 1000
-      metadata:
-        user_id: 'eval-user'
-        environment: 'testing'
-      loggingConfig:
-        enabled: true
-
-prompts:
-  - |
-    You are a helpful assistant. Answer the following question:
-    {{question}}
-
-tests:
-  - vars:
-      question: 'What is the capital of France?'
-    assert:
-      - type: contains
-        value: 'Paris'
-
-  - vars:
-      question: 'Explain quantum computing in simple terms'
-    assert:
-      - type: llm-rubric
-        value: 'Provides a clear, simple explanation of quantum computing'
-
-  - vars:
-      question: 'Search for the latest news about AI and summarize'
-    assert:
-      - type: llm-rubric
-        value: 'Successfully searches and summarizes recent AI news'
-```
+Use the single-route configuration above first. Add hosted grading, tool execution, or comparison routes only as separate opt-in workflows with their recipients, call counts, and permissions stated explicitly.
 
 ## Observability and Monitoring
 
-TrueFoundry provides built-in observability features. When `loggingConfig.enabled` is set to `true`, all requests are logged and can be monitored through the TrueFoundry dashboard.
-
-Key observability features:
-
-- Request and response logging
-- Performance metrics (latency, tokens used)
-- Cost tracking
-- Error monitoring
-- Custom metadata for filtering and analysis
+Logging and payload retention depend on TrueFoundry's gateway settings and the upstream's policy. A logging header alone is not proof of deletion, redaction, or zero retention. Metadata headers can themselves contain sensitive identifiers.
 
 ## Best Practices
 
-1. **Use Metadata**: Add meaningful metadata to track requests by user, environment, or feature
-2. **Enable Logging**: Set `loggingConfig.enabled: true` for production monitoring
-3. **Model Selection**: Choose models based on your use case (speed vs. quality tradeoff)
-4. **MCP Servers**: Use MCP servers for enhanced capabilities like web search and code execution
-5. **Cost Management**: Monitor token usage through TrueFoundry's dashboard
+Keep gateway and upstream credentials separate, verify the active route and model, inspect logging settings, and use synthetic inputs while testing tool or schema behavior. Cache bypass, local-write controls, Cloud sharing, exports, and provider-side storage each need their own policy.
 
 ## Additional Resources
 
-- [TrueFoundry Documentation](https://docs.truefoundry.com/docs/ai-gateway)
-- [TrueFoundry Blog](https://www.truefoundry.com/blog)
-- [OpenAI Provider Documentation](/docs/providers/openai/) (for additional configuration options)
-
-For more information about TrueFoundry's AI Gateway, visit [truefoundry.com/ai-gateway](https://www.truefoundry.com/ai-gateway).
+- [TrueFoundry AI Gateway](https://www.truefoundry.com/ai-gateway)
+- [TrueFoundry documentation](https://www.truefoundry.com/docs)

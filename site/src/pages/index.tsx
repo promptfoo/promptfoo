@@ -31,7 +31,7 @@ function HomepageHeader() {
         <div className={styles.heroContent}>
           <h1 className={styles.heroTitle}>Ship agents, not vulnerabilities</h1>
           <p className={styles.heroSubtitle}>
-            Automated testing that finds & fixes AI risk in development
+            Evaluate model responses and test AI applications for potential security issues.
           </p>
           <div className={styles.heroButtons}>
             <Link className="button button--primary button--lg" to="/contact/">
@@ -52,29 +52,22 @@ function HomepageHeader() {
 
 function TrustBar() {
   const marqueeItems = [
-    { text: 'Top 5 global retailer', icon: <StorefrontIcon /> },
-    { text: 'Top 3 U.S. wireless carrier', icon: <SignalCellularAltIcon /> },
-    { text: 'Top 3 global strategy consultancy', icon: <BusinessCenterIcon /> },
-    { text: 'Public legal & tax provider', icon: <AccountBalanceIcon /> },
-    { text: 'Top 5 U.S. healthcare company', icon: <HealthAndSafetyIcon /> },
-    { text: 'Nationwide 5G network operator', icon: <RouterIcon /> },
-    { text: 'Top foundation model lab', icon: <PsychologyIcon /> },
-    { text: 'Top 3 U.K. insurance provider', icon: <ShieldIcon /> },
-    { text: 'Global ERP leader', icon: <DashboardIcon /> },
-    { text: 'Top 3 travel site', icon: <FlightIcon /> },
+    { text: 'Retail', icon: <StorefrontIcon /> },
+    { text: 'Wireless networks', icon: <SignalCellularAltIcon /> },
+    { text: 'Consulting', icon: <BusinessCenterIcon /> },
+    { text: 'Legal and tax', icon: <AccountBalanceIcon /> },
+    { text: 'Healthcare', icon: <HealthAndSafetyIcon /> },
+    { text: 'Telecommunications', icon: <RouterIcon /> },
+    { text: 'Model development', icon: <PsychologyIcon /> },
+    { text: 'Insurance', icon: <ShieldIcon /> },
+    { text: 'Enterprise software', icon: <DashboardIcon /> },
+    { text: 'Travel', icon: <FlightIcon /> },
   ];
 
   return (
     <section className={styles.trustBar}>
       <div className="container">
-        {/*<div className={styles.trustBarHeading}>
-          Trusted by {SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 to test AI before deployment
-        </div>*/}
-        <div
-          className={styles.marquee}
-          role="region"
-          aria-label="Trusted by leading enterprises across industries"
-        >
+        <div className={styles.marquee} role="region" aria-label="Industries">
           <div className={styles.marqueeTrack}>
             {[...marqueeItems, ...marqueeItems].map((item, idx) => (
               <span key={idx} className={styles.marqueeItem}>
@@ -94,8 +87,7 @@ function BridgeSection() {
     <section className={styles.bridgeSection}>
       <div className="container">
         <div className={styles.bridgeStatement}>
-          <strong>{SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500</strong> use Promptfoo in
-          their AI development lifecycle. Here's how:
+          Evaluate configured AI applications, inspect the results, and retest after a change.
         </div>
       </div>
     </section>
@@ -212,11 +204,12 @@ function HomepageWalkthrough() {
       description: (
         <>
           <p className={styles.walkthroughHeading}>Build reliable prompts, RAGs, and agents</p>
-          <p>Start testing the performance of your models, prompts, and tools in minutes:</p>
+          <p>Initialize an eval for your models, prompts, or tools:</p>
           <CopyCodeBox command="npx promptfoo@latest init" />
           <p>
-            Promptfoo runs locally and integrates directly with your app - no SDKs, cloud
-            dependencies, or logins.
+            The CLI runs locally. The command may download Promptfoo from the package registry;
+            configured targets, model graders, and hosted services can receive test inputs or
+            responses. Review those destinations and sharing settings before using private data.
           </p>
           <WalkthroughLink to="/docs/intro/">Get Started with Evaluations</WalkthroughLink>
         </>
@@ -232,23 +225,22 @@ function HomepageWalkthrough() {
       description: (
         <>
           <p className={styles.walkthroughHeading}>Find AI vulnerabilities before they're merged</p>
-          <p>
-            SAST for AI workflows catches prompt injection, PII exposure, and jailbreak risks in
-            your development workflow:
-          </p>
+          <p>Run code scans to investigate potential issues in AI application code:</p>
           <ul>
             <li>
-              <strong>IDE:</strong> Real-time scanning with inline fixes
+              <strong>IDE:</strong> Review diagnostics and proposed changes
             </li>
             <li>
               <strong>PR Review:</strong> Automated findings in pull requests
             </li>
             <li>
-              <strong>CI/CD:</strong> CLI integration for any pipeline
+              <strong>CI/CD:</strong> Run the scanner CLI from a pipeline
             </li>
           </ul>
           <p>
-            Deep data flow analysis finds LLM-specific risks that general security scanners miss.
+            Default hosted scans can request repository files beyond a pull request diff; use a
+            clean checkout. Direct CLI <code>--diffs-only</code> skips the filesystem bridge but
+            still sends the diff and repository metadata.
           </p>
           <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
         </>
@@ -263,13 +255,13 @@ function HomepageWalkthrough() {
       image2x: '/img/model-ranking-framed.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>Complete lifecycle model security</p>
-          <p>Secure models from development through deployment:</p>
+          <p className={styles.walkthroughHeading}>Model file and behavioral checks</p>
+          <p>Investigate model files and behavior using separate checks:</p>
           <ul>
-            <li>Scan model files for malicious code and backdoors</li>
-            <li>Test foundation model behavior against real attacks</li>
+            <li>Scan supported model files for suspicious patterns</li>
+            <li>Run adversarial tests against configured models</li>
             <li>Compare security across models and versions</li>
-            <li>Generate compliance reports (OWASP, NIST, EU AI Act)</li>
+            <li>Map selected test results to OWASP, NIST, or EU AI Act categories</li>
           </ul>
           <p>
             Works with open-weight models (PyTorch, TensorFlow, ONNX) and proprietary foundation
@@ -288,20 +280,16 @@ function HomepageWalkthrough() {
       image2x: '/img/guardrails-framed.png',
       description: (
         <>
-          <p className={styles.walkthroughHeading}>
-            Self-improving guardrails that learn from attacks
-          </p>
-          <p>
-            Unlike static guardrails, our system continuously improves through red team feedback:
-          </p>
+          <p className={styles.walkthroughHeading}>Test and refine guardrail policies</p>
+          <p>Use red team findings to inform guardrail policies and test changes:</p>
           <ul>
-            <li>Automatically adapts to new attack patterns</li>
-            <li>Enforces custom company policies</li>
-            <li>Learns from real-world usage and attack attempts</li>
+            <li>Review failures from configured tests</li>
+            <li>Configure policies for your application</li>
+            <li>Retest after changing a policy</li>
           </ul>
           <p>
-            Deploy in minutes on cloud or on-premises with seamless integration into any AI
-            workflow.
+            A guardrail decision applies only where your application calls and enforces it. Check
+            the input destination, failure behavior, and logging policy for your deployment.
           </p>
           <WalkthroughLink to="/guardrails">Learn more about Guardrails</WalkthroughLink>
         </>
@@ -323,11 +311,12 @@ function HomepageWalkthrough() {
           <ul>
             <li>Whitelist approved MCP servers for enterprise use</li>
             <li>Grant access to approved MCP servers to your applications and users</li>
-            <li>Real-time monitoring for PII and sensitive data</li>
-            <li>Prevent security risks from untrusted MCP servers</li>
+            <li>Monitor routed MCP traffic for configured policy signals</li>
+            <li>Review access to untrusted MCP servers</li>
           </ul>
           <p>
-            Restrict AI access to approved tools and data, with complete oversight of MCP activity.
+            The proxy governs traffic routed through it. Approving a server does not verify its
+            implementation or cover clients that bypass the proxy.
           </p>
           <WalkthroughLink to="/mcp">Learn more about MCP Security</WalkthroughLink>
         </>
@@ -441,11 +430,11 @@ function SolutionSection() {
               <AutoFixHighIcon className={styles.solutionIcon} />
               Attack
             </h3>
-            <h4>Test Everything</h4>
-            <p>Create thousands of context-aware attacks tailored to your application.</p>
+            <h4>Choose test cases</h4>
+            <p>Select attack categories and strategies for the target you configure.</p>
             <ul className={styles.solutionList}>
-              <li>Real-time threat intel from {SITE_CONSTANTS.USER_COUNT_SHORT}+ user community</li>
-              <li>Deep automation that scales beyond human-curated tests</li>
+              <li>Use supported plugins and strategies</li>
+              <li>Run reviewed, trusted evaluation cases</li>
               <li>Customize attack flows to your business</li>
             </ul>
             <Link to="/red-teaming/" className={styles.solutionLink}>
@@ -465,7 +454,7 @@ function SolutionSection() {
               <li>Security findings in PRs</li>
               <li>Actionable remediation steps</li>
               <li>Track fixes across teams</li>
-              <li>Continuous monitoring</li>
+              <li>Retest after changes</li>
             </ul>
             <Link to="/docs/enterprise/remediation-reports/" className={styles.solutionLink}>
               Learn more about remediation →
@@ -497,118 +486,37 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>
-          Built on the world's largest
-          <br />
-          AI security community
-        </h2>
+        <h2 className={styles.sectionTitle}>AI security community</h2>
         <p className={styles.sectionSubtitle}>
-          Get real-time threat intelligence and innovation you can't find anywhere else.
-          <br />
-          Our contributors are from companies like OpenAI, Google, Microsoft, and Amazon.
+          The open-source project publishes its code, issues, and examples. The counts below come
+          from GitHub and npm when available; if a refresh fails, an older figure may appear.
         </p>
 
         <div className={styles.communityStats}>
           <div className={styles.communityStatCard}>
-            <AnimatedCounter
-              className={styles.communityStatNumber}
-              target={SITE_CONSTANTS.USER_COUNT_DISPLAY}
-              suffix="+"
-            />
-            <div className={styles.communityStatLabel}>Open Source Users</div>
-            <p>Developers securing AI applications with Promptfoo</p>
+            <span className={styles.communityStatNumber}>
+              {SITE_CONSTANTS.GITHUB_STARS_DISPLAY}
+            </span>
+            <div className={styles.communityStatLabel}>GitHub stars</div>
+            <p>Approximate repository stargazers</p>
           </div>
           <div className={styles.communityStatCard}>
             <AnimatedCounter
               className={styles.communityStatNumber}
               target={String(SITE_CONSTANTS.CONTRIBUTOR_COUNT)}
-              suffix="+"
             />
             <div className={styles.communityStatLabel}>Contributors</div>
-            <p>From major foundation labs and tech companies</p>
+            <p>Project contributors</p>
           </div>
           <div className={styles.communityStatCard}>
             <AnimatedCounter
               className={styles.communityStatNumber}
               target={SITE_CONSTANTS.WEEKLY_DOWNLOADS_DISPLAY}
-              suffix="+"
             />
-            <div className={styles.communityStatLabel}>Weekly Downloads</div>
-            <p>Active deployments in production workflows worldwide</p>
+            <div className={styles.communityStatLabel}>Weekly npm downloads</div>
+            <p>Rounded downloads, not active deployments</p>
           </div>
         </div>
-
-        {/*
-        <div className={styles.communityGrid}>
-          <div className={styles.communityCard}>
-            <h3>
-              <GroupsIcon /> Open Source Foundation
-            </h3>
-            <p>
-              Promptfoo's open source core is trusted by {SITE_CONSTANTS.USER_COUNT_DISPLAY}+
-              developers worldwide—from solo developers to Fortune 100 security teams.
-            </p>
-            <h4>What This Means For You:</h4>
-            <ul>
-              <li>
-                <strong>No vendor lock-in</strong> - Open source foundation gives you control
-              </li>
-              <li>
-                <strong>Continuous innovation</strong> - New threats detected and addressed in
-                real-time
-              </li>
-              <li>
-                <strong>Battle-tested reliability</strong> - Millions of tests run daily across
-                thousands of applications
-              </li>
-              <li>
-                <strong>Transparency</strong> - See exactly how security decisions are made
-              </li>
-            </ul>
-            <Link to="https://github.com/promptfoo/promptfoo#readme" className="button button--secondary">
-              Try Open Source
-            </Link>
-          </div>
-
-          <div className={styles.communityCard}>
-            <h3>
-              <SecurityIcon /> Enterprise-Ready Platform
-            </h3>
-            <p>
-              Trusted by Fortune 100 companies in healthcare, finance, retail, and technology.
-            </p>
-            <h4>What This Means For You:</h4>
-            <ul>
-              <li>
-                <strong>Air-gapped on-premise deployments</strong> - For regulated industries with
-                strict data governance
-              </li>
-              <li>
-                <strong>SSO, RBAC, and team collaboration</strong> - Built-in enterprise identity and
-                access management
-              </li>
-              <li>
-                <strong>Framework reporting</strong> - NIST, OWASP, AI Act, ISO 42001 out of the box
-              </li>
-              <li>
-                <strong>Security stack integration</strong> - Works with Datadog, Splunk, Jira, and
-                your existing tools
-              </li>
-              <li>
-                <strong>Scale without headcount</strong> - From 10 to 100+ AI applications with the
-                same team
-              </li>
-              <li>
-                <strong>Priority support with SLA</strong> - Dedicated security engineering when you
-                need it
-              </li>
-            </ul>
-            <Link to="/contact/" className="button button--secondary">
-              Schedule Enterprise Demo
-            </Link>
-          </div>
-        </div>
-        */}
       </div>
     </section>
   );
@@ -689,28 +597,25 @@ function PersonaSection() {
     ciso: {
       title: 'For CISOs & Security Leadership',
       subtitle: 'Strategy & Risk Management',
-      description:
-        "You're responsible for securing AI across the enterprise while enabling innovation. Promptfoo gives you the platform to scale security without scaling headcount.",
+      description: 'Review test results and track security work across configured AI applications.',
       benefits: [
         {
-          title: 'Comprehensive AI security posture',
-          description:
-            'Red teaming + guardrails + compliance in one platform. Cover prevention, detection, and governance.',
+          title: 'Test scope',
+          description: 'See which applications, risk categories, and cases your team has tested.',
         },
         {
-          title: 'Board-ready reporting',
+          title: 'Reporting',
           description:
-            'Executive dashboards showing risk across all AI deployments. Compliance status against NIST, OWASP, AI Act frameworks.',
+            'Review recorded findings and selected framework mappings. These are not compliance determinations.',
         },
         {
-          title: 'Scale without linear cost growth',
-          description:
-            'Automation enables security to grow with AI adoption. From 10 to 100+ AI applications with the same team.',
+          title: 'Repeatable checks',
+          description: 'Run trusted cases again after an application or policy changes.',
         },
         {
-          title: 'Accelerate AI deployment timelines',
+          title: 'Review decisions',
           description:
-            'Security embedded in development = faster, safer launches. Reduce security review cycles from weeks to days.',
+            'Use findings alongside manual review and application evidence when deciding what to release.',
         },
       ],
       cta: { text: 'Schedule Demo', link: '/contact/' },
@@ -718,27 +623,27 @@ function PersonaSection() {
     director: {
       title: 'For Security Directors',
       subtitle: 'Depth & Automation',
-      description:
-        'You need a solution that actually works at enterprise scale, integrates with your existing tools, and your team will adopt. Promptfoo delivers the depth you need without the complexity.',
+      description: 'Configure targeted tests, investigate failures, and track follow-up work.',
       benefits: [
         {
-          title: `Proven at global scale - ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500`,
+          title: 'Target configuration',
           description:
-            'Leading healthcare, telecommunications, retail, and enterprise software companies trust us with their AI security.',
+            'Choose the application endpoint and describe the behavior you want to check.',
         },
         {
-          title: 'Application-focused, not just model testing',
+          title: 'Application testing',
           description:
-            'Tests understand your business logic, RAG, agents, integrations. Covers 50+ vulnerability types from injection to jailbreaks.',
+            'Select relevant cases for the model, retrieval path, or agent interface under test.',
         },
         {
-          title: 'Deep automation that actually scales',
+          title: 'CI checks',
           description:
-            'No manual scenario writing required. Continuous testing in CI/CD. Scales from 1 to 100+ applications.',
+            'Run trusted evaluations in a pipeline and inspect failed or incomplete results.',
         },
         {
-          title: 'Real-time threat intelligence',
-          description: `Community of ${SITE_CONSTANTS.USER_COUNT_SHORT}+ users provides early warning. New attack vectors deployed automatically.`,
+          title: 'Case generation',
+          description:
+            'Use selected plugins and strategies to generate cases, then review their scope and destinations.',
         },
       ],
       cta: { text: 'Schedule Demo', link: '/contact/' },
@@ -747,23 +652,26 @@ function PersonaSection() {
       title: 'For Developers & AI Engineers',
       subtitle: 'Speed & Enablement',
       description:
-        "You're building AI applications and need security testing that fits your workflow—not another blocker. Promptfoo was built by developers, for developers.",
+        'Define evaluations in configuration files and inspect the results during development.',
       benefits: [
         {
           title: 'Security feedback in your pull requests',
-          description:
-            'See vulnerabilities before merging. Actionable remediation guidance in GitHub/GitLab. No context switching.',
+          description: 'Run checks in CI and review the findings before merging.',
         },
         {
           title: 'Visual config + code flexibility',
           description:
-            'No-code UI for quick setup. Full Python/Node.js SDK for advanced use cases. YAML configuration for IaC.',
+            'Use YAML configuration, the web viewer, or supported Python and JavaScript integrations.',
         },
         {
           title: 'Built on open source',
-          description: `${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers in the community. ${SITE_CONSTANTS.CONTRIBUTOR_COUNT}+ contributors from companies like OpenAI, Google, Microsoft, Amazon.`,
+          description: 'Inspect the CLI source and contribute fixes or examples.',
         },
-        { title: 'Fast and unblocking', description: 'Run incremental tests locally in seconds.' },
+        {
+          title: 'Incremental checks',
+          description:
+            'Choose a small set of trusted cases for local development; configured services may still receive data.',
+        },
       ],
       cta: { text: 'View Documentation', link: '/docs/intro/' },
     },
@@ -822,74 +730,14 @@ function PersonaSection() {
   );
 }
 
-/*
-function FAQSection() {
-  const [openFaq, setOpenFaq] = React.useState<number | null>(0);
-
-  const faqs = [
-    {
-      question: 'How is Promptfoo different from runtime security tools?',
-      answer:
-        "Promptfoo shifts left to catch vulnerabilities in development, not after deployment. We integrate with CI/CD to provide security feedback in pull requests. Runtime tools only protect production—by then, fixes are 10x more expensive and time-consuming. We also offer runtime guardrails, but they're informed by red team testing—creating a feedback loop that makes protection smarter.",
-    },
-    {
-      question: "What's the difference between open source and enterprise?",
-      answer:
-        'Open Source includes full red teaming capabilities, self-hosted local testing, community support, but is limited to 10,000 probes/month. Enterprise adds unlimited testing, cloud or on-premise deployment, team collaboration with SSO and RBAC, remediation tracking & validation, runtime guardrails integration, priority support with SLA, and compliance reporting.',
-    },
-    {
-      question: 'How long does implementation take?',
-      answer:
-        'Initial setup takes 30 minutes to 2 hours. Your first application can be tested the same day. CI/CD integration typically takes 1-2 days, and team-wide rollout is usually 2-4 weeks. Most customers run their first meaningful test within 24 hours.',
-    },
-    {
-      question: 'Do you support on-premise deployment?',
-      answer:
-        'Yes. We support fully air-gapped on-premise deployments for organizations with strict data governance requirements (healthcare, financial services, government). Your data never leaves your infrastructure.',
-    },
-    {
-      question: "What if we're already using another AI security tool?",
-      answer:
-        'Great! Many customers use Promptfoo alongside existing tools. We integrate with your security stack (Datadog, Splunk, Jira, etc.) and often find vulnerabilities other tools miss. Many customers run head-to-head evaluations and choose Promptfoo for our depth, automation, and application-focused approach.',
-    },
-    {
-      question: 'How do you stay current with new threats?',
-      answer: `Our open source community of ${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ users provides real-time threat intelligence. When new attack vectors emerge, they're rapidly integrated into the platform. Contributors from companies like OpenAI, Anthropic, Google, Microsoft, and Amazon help us stay ahead.`,
-    },
-  ];
-
-  return (
-    <section className={styles.faqSection}>
-      <div className="container">
-        <h2 className={styles.sectionTitle}>Frequently Asked Questions</h2>
-        <div className={styles.faqList}>
-          {faqs.map((faq, idx) => (
-            <div key={idx} className={styles.faqItem}>
-              <button
-                className={styles.faqQuestion}
-                onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-              >
-                <span>{faq.question}</span>
-                <span className={styles.faqToggle}>{openFaq === idx ? '−' : '+'}</span>
-              </button>
-              {openFaq === idx && <div className={styles.faqAnswer}>{faq.answer}</div>}
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-*/
-
 function FinalCTA() {
   return (
     <section className={styles.finalCTA}>
       <div className="container">
         <h2 className={styles.finalCTATitle}>Ship Secure, Stay Secure</h2>
         <p className={styles.finalCTASubtitle}>
-          Join hundreds of enterprises and thousands of developers securing AI applications from day
-          one.
+          Evaluate model responses, investigate adversarial test results, and review findings with
+          your team.
         </p>
         <div className={styles.finalCTAButtons}>
           <Link className="button button--primary button--lg" to="/contact/">
@@ -903,10 +751,7 @@ function FinalCTA() {
           </Link>
         </div>
         <div className={styles.finalCTATrust}>
-          <p>
-            ✓ {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers • ✓ Enterprise trusted • ✓ Zero vendor
-            lock-in
-          </p>
+          <p>Open-source CLI • Configurable targets • Team workflows</p>
         </div>
       </div>
     </section>
@@ -917,7 +762,7 @@ export default function Home(): React.ReactElement {
   return (
     <Layout
       title="Build Secure AI Applications"
-      description={`The AI Security Platform that catches vulnerabilities in development. Trusted by ${SITE_CONSTANTS.FORTUNE_500_COUNT} of the Fortune 500 and ${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers worldwide.`}
+      description="Evaluate model responses and run security tests against configured AI applications."
       wrapperClassName="homepage-wrapper"
     >
       <Head>

@@ -9,8 +9,7 @@ export default function CallToAction(): React.ReactElement {
       <div className={styles.container}>
         <h2 className={styles.ctaTitle}>Ready to Secure Your LLM Applications?</h2>
         <p className={styles.ctaDescription}>
-          Try Promptfoo today and contact us to discuss how Promptfoo can improve your LLM security
-          posture.
+          Start with an authorized, bounded test or contact the team about your application.
         </p>
         <div className={styles.ctaButtons}>
           <Link

@@ -1,6 +1,6 @@
 ---
 title: Nscale
-description: Use Nscale Serverless Inference API with promptfoo for cost-effective AI model evaluation and testing
+description: 'Configure Nscale chat, completion, embedding, or image requests in Promptfoo, select a scoped credential, and check model availability and cost estimates.'
 ---
 
 # Nscale
@@ -21,7 +21,7 @@ Alternatively, you can add it to your `.env` file:
 NSCALE_SERVICE_TOKEN=your_service_token_here
 ```
 
-You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. The same credential rules apply when you set a custom `apiBaseUrl`.
+You can also supply `config.apiKey` or select a credential variable with `config.apiKeyEnvar`. Nscale does not fall back to `OPENAI_API_KEY` by default; set `apiKeyEnvar: OPENAI_API_KEY` to use that variable explicitly. A custom `apiBaseUrl` receives the selected credential and prompt. Use a destination-specific key, verify the origin, and clear the unrelated ambient `OPENAI_ORGANIZATION` value before using a third-party gateway. A missing named selector fails instead of falling back to the default Nscale token.
 
 ### Obtaining Credentials
 
@@ -88,63 +88,19 @@ providers:
 
 ## Popular Models
 
-The authoritative list for your account is `GET https://inference.api.nscale.com/v1/models`,
-which also returns pricing and context length:
-
-```bash
-curl -fsS https://inference.api.nscale.com/v1/models \
-  -H "Authorization: Bearer $NSCALE_SERVICE_TOKEN"
-```
+Use Nscale’s authenticated [`GET /v1/models` endpoint](https://docs.nscale.com/api-reference/models/list-endpoints) to check exact model IDs, context limits, and prices for your organization before running. A model named in an example is not a guarantee of deployment or entitlement.
 
 ### Text Generation Models
 
-Use a returned `id` after the `nscale:` or `nscale:chat:` prefix.
-
-| Model                          | Provider Format                                    | Use Case                            |
-| ------------------------------ | -------------------------------------------------- | ----------------------------------- |
-| GPT OSS 120B                   | `nscale:openai/gpt-oss-120b`                       | General-purpose reasoning and tasks |
-| GPT OSS 20B                    | `nscale:openai/gpt-oss-20b`                        | Lightweight general-purpose model   |
-| Kimi K2.5                      | `nscale:moonshotai/Kimi-K2.5`                      | Large-scale agentic reasoning       |
-| Qwen 3 235B A22B               | `nscale:Qwen/Qwen3-235B-A22B`                      | Large-scale language understanding  |
-| Qwen 3 235B A22B Instruct 2507 | `nscale:Qwen/Qwen3-235B-A22B-Instruct-2507`        | Qwen 3 235B 2507 variant            |
-| Qwen 3 4B Instruct 2507        | `nscale:Qwen/Qwen3-4B-Instruct-2507`               | Lightweight instruction following   |
-| Qwen 3 4B Thinking 2507        | `nscale:Qwen/Qwen3-4B-Thinking-2507`               | Reasoning and thinking tasks        |
-| Qwen 3 8B                      | `nscale:Qwen/Qwen3-8B`                             | Mid-size general-purpose model      |
-| Qwen 3 14B                     | `nscale:Qwen/Qwen3-14B`                            | Enhanced reasoning capabilities     |
-| Qwen 3 32B                     | `nscale:Qwen/Qwen3-32B`                            | Large-scale reasoning and analysis  |
-| Qwen 2.5 Coder 3B Instruct     | `nscale:Qwen/Qwen2.5-Coder-3B-Instruct`            | Lightweight code generation         |
-| Qwen 2.5 Coder 7B Instruct     | `nscale:Qwen/Qwen2.5-Coder-7B-Instruct`            | Code generation and programming     |
-| Qwen 2.5 Coder 32B Instruct    | `nscale:Qwen/Qwen2.5-Coder-32B-Instruct`           | Advanced code generation            |
-| Qwen QwQ 32B                   | `nscale:Qwen/QwQ-32B`                              | Specialized reasoning model         |
-| Llama 3.3 70B Instruct         | `nscale:meta-llama/Llama-3.3-70B-Instruct`         | High-quality instruction following  |
-| Llama 3.1 8B Instruct          | `nscale:meta-llama/Llama-3.1-8B-Instruct`          | Efficient instruction following     |
-| Llama 3.2 11B Vision Instruct  | `nscale:meta-llama/Llama-3.2-11B-Vision-Instruct`  | Vision-language tasks               |
-| Llama 4 Scout 17B              | `nscale:meta-llama/Llama-4-Scout-17B-16E-Instruct` | Image-Text-to-Text capabilities     |
-| DeepSeek R1 Distill Llama 70B  | `nscale:deepseek-ai/DeepSeek-R1-Distill-Llama-70B` | Efficient reasoning model           |
-| DeepSeek R1 Distill Llama 8B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Llama-8B`  | Lightweight reasoning model         |
-| DeepSeek R1 Distill Qwen 1.5B  | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` | Ultra-lightweight reasoning         |
-| DeepSeek R1 Distill Qwen 7B    | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-7B`   | Compact reasoning model             |
-| DeepSeek R1 Distill Qwen 14B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-14B`  | Mid-size reasoning model            |
-| DeepSeek R1 Distill Qwen 32B   | `nscale:deepseek-ai/DeepSeek-R1-Distill-Qwen-32B`  | Large reasoning model               |
-| Devstral Small 2505            | `nscale:mistralai/Devstral-Small-2505`             | Code generation and development     |
-| Mixtral 8x22B Instruct         | `nscale:mistralai/Mixtral-8x22B-Instruct-v0.1`     | Large mixture-of-experts model      |
+Use an available catalog `id` after `nscale:` or `nscale:chat:`. Check accepted sampling and output-limit parameters for that model.
 
 ### Embedding Models
 
-Nscale's embedding API reference shows `Qwen3-Embedding-8B`. Confirm it in
-your organization's `/v1/models` response before running an eval.
+Select a catalog model that supports the embedding route; Nscale’s API reference uses `Qwen3-Embedding-8B` as an example.
 
 ### Text-to-Image Models
 
-Nscale's image API reference shows
-`nscale:image:black-forest-labs/FLUX.1-schnell`. Confirm it in your organization's catalog before
-running an eval.
-
-| Model               | Provider Format                                         | Use Case                      |
-| ------------------- | ------------------------------------------------------- | ----------------------------- |
-| Flux.1 Schnell      | `nscale:image:black-forest-labs/FLUX.1-schnell`         | Fast image generation         |
-| Stable Diffusion XL | `nscale:image:stabilityai/stable-diffusion-xl-base-1.0` | High-quality image generation |
-| SDXL Lightning      | `nscale:image:ByteDance/SDXL-Lightning`                 | Ultra-fast image generation   |
+Select a catalog model that supports image generation. The image route has separate settings and billing from chat or embeddings.
 
 ## Configuration Options
 
@@ -171,7 +127,7 @@ providers:
 - `frequency_penalty`: Reduces repetition based on frequency
 - `presence_penalty`: Reduces repetition based on presence
 - `stop`: Stop sequences to halt generation
-- `seed`: Deterministic sampling seed
+- `seed`: Sampling seed; reproducibility depends on the model and service
 
 Any other parameter is forwarded to the Nscale API unchanged.
 
@@ -194,15 +150,9 @@ providers:
     config:
       temperature: 0.7
       max_tokens: 512
-  - id: nscale:meta-llama/Llama-3.3-70B-Instruct
-    label: nscale-llama
-    config:
-      temperature: 0.5
-      max_tokens: 1024
 
 prompts:
   - 'Explain {{concept}} in simple terms'
-  - 'What are the key benefits of {{concept}}?'
 
 tests:
   - vars:
@@ -211,6 +161,8 @@ tests:
       - type: contains
         value: 'quantum'
 ```
+
+An uncached run normally makes one Nscale target request and no hosted judge request. The substring check is a connectivity/content check, not a quality or factuality measure. Run with `--no-share` if results should not be shared automatically.
 
 ## Pricing
 

@@ -1,11 +1,11 @@
 ---
 sidebar_label: Custom Go (Golang)
-description: Configure custom Go providers to integrate your own Go-based LLM clients, models, and APIs with promptfoo's testing framework for evaluation
+description: Write an experimental custom Go provider for Promptfoo, implement the exported CallApi function, and run a local fixture from an importable Go module.
 ---
 
 # Custom Go Provider
 
-The Go (`golang`) provider allows you to use Go code as an API provider for evaluating prompts. This is useful when you have custom logic, API clients, or models implemented in Go that you want to integrate with your test suite.
+The experimental Go provider loads trusted local Go code and calls its exported `CallApi` function for each prompt. The function can execute host code or call external services; review the provider and its dependencies before running it. The current generated wrapper supports `CallApi`, not embedding or classification methods.
 
 :::info
 The golang provider is experimental
@@ -16,7 +16,7 @@ The golang provider is experimental
 You can initialize a new Go provider project using:
 
 ```sh
-promptfoo init --example provider-golang
+npx promptfoo@latest init --example provider-golang
 ```
 
 ## Provider Interface
@@ -47,51 +47,25 @@ providers:
 
 ## Example Implementation
 
-Here's a complete example using the OpenAI API:
+Create an importable module in a disposable directory:
 
-```go
-// Package provider implements a promptfoo provider that uses OpenAI's API.
+```bash
+go mod init example.invalid/promptfoo-fixture
+```
+
+```go title="provider.go"
 package provider
 
 import (
-    "fmt"
-    "os"
-    "github.com/sashabaranov/go-openai"
+    "errors"
+    "strings"
 )
 
-// client is the shared OpenAI client instance.
-var client = openai.NewClient(os.Getenv("OPENAI_API_KEY"))
-
-// CallApi processes prompts with configurable options.
 func CallApi(prompt string, options map[string]interface{}, ctx map[string]interface{}) (map[string]interface{}, error) {
-    // Extract configuration
-    temp := 0.7
-    if val, ok := options["config"].(map[string]interface{})["temperature"].(float64); ok {
-        temp = val
+    if strings.TrimSpace(prompt) == "" {
+        return nil, errors.New("prompt is empty")
     }
-
-    // Call the API
-    resp, err := client.CreateChatCompletion(
-        context.Background(),
-        openai.ChatCompletionRequest{
-            Model: openai.GPT4o,
-            Messages: []openai.ChatCompletionMessage{
-                {
-                    Role:    openai.ChatMessageRoleUser,
-                    Content: prompt,
-                },
-            },
-            Temperature: float32(temp),
-        },
-    )
-
-    if err != nil {
-        return nil, fmt.Errorf("chat completion error: %v", err)
-    }
-
-    return map[string]interface{}{
-        "output": resp.Choices[0].Message.Content,
-    }, nil
+    return map[string]interface{}{"output": prompt}, nil
 }
 ```
 
@@ -103,17 +77,15 @@ without its own `main` function cannot also be built as a standalone command.
 
 ## Using the Provider
 
-To use the Go provider in your promptfoo configuration:
-
-```yaml
+```yaml title="promptfooconfig.yaml"
 providers:
-  - id: 'file://path/to/your/script.go'
-    config:
-      # Any additional configuration options
+  - file://./provider.go
+prompts:
+  - 'synthetic fixture'
+tests:
+  - assert:
+      - type: equals
+        value: synthetic fixture
 ```
 
-Or in the CLI:
-
-```
-promptfoo eval -p prompt1.txt prompt2.txt -o results.csv -v vars.csv -r 'file://path/to/your/script.go'
-```
+Run `npx promptfoo eval --no-share`. This fixture executes local Go code and makes no model or grader request. If you add a hosted API client, configure its credential outside persisted provider options, validate failures without returning raw upstream data, and disclose the recipient and billing.

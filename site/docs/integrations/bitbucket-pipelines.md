@@ -1,11 +1,11 @@
 ---
 sidebar_label: Bitbucket Pipelines
-description: Integrate promptfoo LLM testing with Bitbucket Pipelines CI/CD to automate evaluations, track results, and catch regressions in your AI models using built-in assertions
+description: Use Bitbucket Pipelines to evaluate trusted Promptfoo suites, keep provider keys in secured variables, and control who can read reports and response caches.
 ---
 
 # Bitbucket Pipelines Integration
 
-This guide demonstrates how to set up promptfoo with Bitbucket Pipelines to run evaluations as part of your CI pipeline.
+Run `promptfoo eval` in a Bitbucket Pipelines step and retain the reports you need as artifacts. Restrict provider credentials to trusted pipeline contexts; reports and response caches can contain test inputs and model outputs.
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ pipelines:
         script:
           - npm ci
           - npm install -g promptfoo
-          - npx promptfoo eval -o promptfoo-results.json -o promptfoo-results.junit.xml
+          - npx promptfoo eval --no-share -o promptfoo-results.json -o promptfoo-results.junit.xml
         artifacts:
           - promptfoo-results.json
           - promptfoo-results.junit.xml
@@ -42,19 +42,19 @@ Store your LLM provider API keys as repository variables in Bitbucket:
 1. Navigate to your repository in Bitbucket
 2. Go to Repository settings > Pipelines > Repository variables
 3. Add variables for each provider API key (e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)
-4. Mark them as "Secured" to ensure they're not displayed in logs
+4. Mark them as "Secured," and check that scripts and artifacts do not expose their values.
 
 ## Advanced Configuration
 
 ### Fail the Pipeline on Failed Assertions
 
-You can configure the pipeline to fail when promptfoo assertions don't pass:
+The eval command exits nonzero when its pass rate falls below the configured threshold (100% by default):
 
 ```yaml
 script:
   - npm ci
   - npm install -g promptfoo
-  - npx promptfoo eval --fail-on-error
+  - npx promptfoo eval --no-share
 ```
 
 ### Custom Evaluation Configurations
@@ -65,7 +65,7 @@ Run evaluations with specific configuration files:
 script:
   - npm ci
   - npm install -g promptfoo
-  - npx promptfoo eval --config custom-config.yaml
+  - npx promptfoo eval --no-share --config custom-config.yaml
 ```
 
 ### Run on Pull Requests
@@ -80,7 +80,7 @@ pipelines:
         script:
           - npm ci
           - npm install -g promptfoo
-          - npx promptfoo eval
+          - npx promptfoo eval --no-share
   pull-requests:
     '**':
       - step:
@@ -88,7 +88,7 @@ pipelines:
           script:
             - npm ci
             - npm install -g promptfoo
-            - npx promptfoo eval --fail-on-error
+            - npx promptfoo eval --no-share
 ```
 
 ### Scheduled Evaluations
@@ -103,7 +103,7 @@ pipelines:
         script:
           - npm ci
           - npm install -g promptfoo
-          - npx promptfoo eval
+          - npx promptfoo eval --no-share
   custom:
     nightly-evaluation:
       - step:
@@ -111,7 +111,7 @@ pipelines:
           script:
             - npm ci
             - npm install -g promptfoo
-            - npx promptfoo eval
+            - npx promptfoo eval --no-share
   schedules:
     - cron: '0 0 * * *' # Run at midnight UTC every day
       pipeline: custom.nightly-evaluation
@@ -135,7 +135,7 @@ pipelines:
             script:
               - npm ci
               - npm install -g promptfoo
-              - npx promptfoo eval --providers openai:gpt-4 -o promptfoo-results-gpt4.json
+              - npx promptfoo eval --no-share --providers openai:gpt-4 -o promptfoo-results-gpt4.json
             artifacts:
               - promptfoo-results-gpt4.json
         - step:
@@ -143,7 +143,7 @@ pipelines:
             script:
               - npm ci
               - npm install -g promptfoo
-              - npx promptfoo eval --providers anthropic:claude-opus-5 -o promptfoo-results-claude.json
+              - npx promptfoo eval --no-share --providers anthropic:claude-opus-5 -o promptfoo-results-claude.json
             artifacts:
               - promptfoo-results-claude.json
 ```
@@ -162,7 +162,7 @@ pipelines:
         script:
           - npm ci
           - npm install -g promptfoo
-          - npx promptfoo eval -o promptfoo-results.junit.xml
+          - npx promptfoo eval --no-share -o promptfoo-results.junit.xml
         after-script:
           - pipe: atlassian/junit-report:0.3.0
             variables:

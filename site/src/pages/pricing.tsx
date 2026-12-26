@@ -20,12 +20,12 @@ function PricingTable() {
   const plans = [
     {
       name: 'Community',
-      price: 'Free Forever',
-      description: 'Our open-source tool, perfect for individual developers and small teams.',
+      price: 'Free',
+      description: 'Open-source evaluations and red-team tooling.',
       features: [
-        'All LLM evaluation features',
-        'All model providers and integrations',
-        'Red teaming (10k probes/month)',
+        'Core LLM evaluation features',
+        'Supported model providers and integrations',
+        'Red teaming with a monthly probe limit when signed out',
         'Custom integration with your own app',
         //'Data visualizations',
         //'Dataset generation',
@@ -49,8 +49,8 @@ function PricingTable() {
         'All Community features',
         'Custom red teaming limits',
         'Team sharing & collaboration',
-        'Continuous monitoring',
-        'Centralized security/compliance dashboard',
+        'Recorded run history and result comparison',
+        'Centralized findings dashboard',
         'Customizable attack profiles and target settings',
         'SSO and granular permission profiles',
         'Promptfoo API access',
@@ -69,7 +69,7 @@ function PricingTable() {
       features: [
         'All Enterprise features',
         'Deployment on your own infrastructure',
-        'Complete data isolation',
+        'Self-managed infrastructure; review external provider and service destinations',
         'Dedicated runner',
         'Assigned deployment engineer',
       ],
@@ -131,7 +131,7 @@ function FeatureComparisonTable() {
         { name: 'Advanced vulnerability detection', ...bothEnterprisePlans },
         { name: 'Remediation recommendations', ...bothEnterprisePlans },
         { name: 'Centralized guardrail dashboard', ...bothEnterprisePlans },
-        { name: 'Customized red teaming plugins', ...bothEnterprisePlans },
+        { name: 'Organization-managed plugin collections', ...bothEnterprisePlans },
         { name: 'Organization-specific attack profiles', ...bothEnterprisePlans },
         { name: 'Saved target configurations', ...bothEnterprisePlans },
         { name: 'Searchable scan history', ...bothEnterprisePlans },
@@ -150,7 +150,7 @@ function FeatureComparisonTable() {
       category: 'Integrations',
       items: [
         { name: 'CI/CD integration', ...allPlans },
-        { name: 'Promptfoo API integration', ...bothEnterprisePlans },
+        { name: 'Promptfoo Cloud API access', ...bothEnterprisePlans },
         { name: 'Webhooks', ...bothEnterprisePlans },
       ],
     },
@@ -159,7 +159,10 @@ function FeatureComparisonTable() {
       items: [
         { name: 'Cloud deployment', ...cloudOnly },
         { name: 'On-premise deployment', ...onPremOnly },
-        { name: 'Complete data isolation', ...onPremOnly },
+        {
+          name: 'Self-managed infrastructure; review external provider and service destinations',
+          ...onPremOnly,
+        },
       ],
     },
     {
@@ -218,9 +221,9 @@ function FeatureComparisonTable() {
 function EnterpriseFeatures() {
   const features = [
     {
-      title: 'Reports & Continuous Monitoring',
+      title: 'Reports and run history',
       description:
-        'Understand your LLM security status across all projects with real-time alerts and automated evaluations.',
+        'Review recorded results for configured projects and compare evaluations over time.',
       image: '/img/continuous-monitoring-framed.png',
     },
     {
@@ -229,8 +232,9 @@ function EnterpriseFeatures() {
       image: '/img/vulnerability-list-framed.png',
     },
     {
-      title: 'Comprehensive Scanning & Compliance',
-      description: 'Verify compliance with industry frameworks and standards.',
+      title: 'Framework mappings',
+      description:
+        'Map selected findings to supported framework categories. A report does not verify legal compliance or certification.',
       image: '/img/compliance-frameworks.png',
     },
     {
@@ -269,21 +273,22 @@ function FAQSection() {
   const faqs = [
     {
       question: `What's included in the Community version?`,
-      answer: `The Community version includes all core features for local testing, evaluation, and vulnerability scanning.`,
+      answer: `The open-source CLI supports configured evaluations and red-team testing. Local orchestration does not make hosted targets, generators, or graders local.`,
     },
     {
       question: 'What is a probe?',
-      answer: 'A probe is a single request made to your target system during red team testing.',
+      answer:
+        'A probe is a request to your target during a red team eval. A multi-turn attack can make several requests. If the target does not report request counts, the CLI counts one probe per result row.',
     },
     {
-      question: 'Why are there usage limits on red teaming?',
+      question: 'Which red team usage limits apply?',
       answer:
-        'Certain red teaming plugins require inference for dynamic test generation and grading. The open-source Community version includes up to 10k probes per month at no charge. Enterprise customers can purchase additional probes for larger scale testing.',
+        'When you are signed out, the CLI stops generating new cases once it records 100,000 probes in a calendar month. Signing in removes that local limit. Hosted services and model providers set their own limits and charges.',
     },
     {
       question: 'Who needs the Enterprise version?',
       answer:
-        'Larger teams and organizations that want to continuously monitor risk in development and production.',
+        'Teams that need shared configurations, access controls, collaboration, or managed deployment options.',
     },
     {
       question: 'How does Enterprise pricing work?',

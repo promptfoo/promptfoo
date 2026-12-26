@@ -298,7 +298,7 @@ export function CartDrawer() {
           )}
 
           <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 2 }}>
-            Shipping and taxes calculated at checkout
+            Fourthwall calculates shipping and taxes at checkout
           </Typography>
 
           <Divider sx={{ mb: 2 }} />

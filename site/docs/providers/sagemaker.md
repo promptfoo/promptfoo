@@ -6,7 +6,13 @@ description: Evaluate Amazon SageMaker AI endpoints with promptfoo, including Ju
 
 # Amazon SageMaker AI
 
-Use the `sagemaker` provider to test models on your Amazon SageMaker AI endpoints, including Hugging Face, custom, and JumpStart models. For AWS-managed foundation models without a custom endpoint, use the [AWS Bedrock provider](./aws-bedrock.md).
+Send prompts or embedding inputs to an endpoint deployed in your AWS account through the SageMaker Runtime API. The endpoint's container receives the request; AWS endpoint, instance, and inference charges are separate from Promptfoo's estimates. For AWS-managed foundation models without a custom endpoint, use [Bedrock](./aws-bedrock.md).
+
+:::warning[Current transformation and retention limits]
+Do not use the provider's prompt transform as a privacy or redaction boundary. An inline-string or file transform can fail and send the original prompt; unusable results also fall back to the original. Transformed requests can retain the original prompt or embedding text in response metadata, while successful text responses retain the full endpoint body in `raw`. Failed response-path extraction can return the whole body. Debug and error diagnostics may contain payload excerpts or upstream text.
+
+The response cache does not identify the effective AWS principal, so identical requests can be reused across accounts or roles. Use `--no-cache --no-share` when changing AWS identities or handling sensitive input, and use `--no-write` and no export if local result persistence is also unwanted. These flags do not control AWS retention or billing.
+:::
 
 ## Setup
 
@@ -15,7 +21,7 @@ Use the `sagemaker` provider to test models on your Amazon SageMaker AI endpoint
 2. Install the `@aws-sdk/client-sagemaker-runtime` package:
 
    ```bash
-   npm install @aws-sdk/client-sagemaker-runtime
+   npm install promptfoo @aws-sdk/client-sagemaker-runtime
    ```
 
 3. The AWS SDK will automatically pull credentials from the following locations:
@@ -25,7 +31,7 @@ Use the `sagemaker` provider to test models on your Amazon SageMaker AI endpoint
 
    :::info
 
-   See [setting node.js credentials (AWS)](https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-credentials-node.html) for more details.
+   See [setting node.js credentials (AWS)](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html) for more details.
 
    :::
 
@@ -46,8 +52,6 @@ Use the `sagemaker` provider to test models on your Amazon SageMaker AI endpoint
    providers:
      - id: sagemaker:my-sagemaker-endpoint
        config:
-         accessKeyId: YOUR_ACCESS_KEY_ID
-         secretAccessKey: YOUR_SECRET_ACCESS_KEY
          region: 'us-west-2'
          modelType: 'jumpstart'
          maxTokens: 256
@@ -56,33 +60,16 @@ Use the `sagemaker` provider to test models on your Amazon SageMaker AI endpoint
 
 ## Authentication
 
-Configure Amazon SageMaker authentication in your provider's `config` section using one of these methods:
-
-1. Access key authentication:
+Prefer the AWS SDK v3 default credential chain, including environment credentials, workload roles, or a named profile selected through `AWS_PROFILE`. Set the region to the deployed endpoint's region. For an SSO profile selected through `config.profile`, install `@aws-sdk/credential-provider-sso`; this provider explicitly calls `fromSSO`, so do not assume that field loads every ordinary shared-credentials profile.
 
 ```yaml
 providers:
-  - id: sagemaker:custom:my-sagemaker-endpoint
+  - id: sagemaker:custom:YOUR_ENDPOINT_NAME
     config:
-      accessKeyId: 'YOUR_ACCESS_KEY_ID'
-      secretAccessKey: 'YOUR_SECRET_ACCESS_KEY'
-      sessionToken: 'YOUR_SESSION_TOKEN' # Optional
-      region: 'us-east-1' # Optional, defaults to us-east-1
+      region: us-east-1
 ```
 
-2. Profile authentication:
-
-```yaml
-providers:
-  - id: sagemaker:custom:my-sagemaker-endpoint
-    config:
-      profile: 'YOUR_PROFILE_NAME'
-      region: 'us-east-1' # Optional, defaults to us-east-1
-```
-
-Setting `profile: 'YourProfileName'` will use that profile from your AWS credentials/config files. This works for AWS SSO profiles as well as standard profiles with access keys.
-
-The AWS SDK uses the standard credential chain ([Setting Credentials in Node.js - AWS SDK for JavaScript](https://docs.aws.amazon.com/sdk-for-javascript/v2/developer-guide/setting-credentials-node.html)). If no region is specified, the provider defaults to `us-east-1`. It's recommended to set `region` to the region where your endpoint is deployed (or use the `AWS_REGION` environment variable) to avoid misrouting requests.
+The provider also accepts literal `accessKeyId`, `secretAccessKey`, and `sessionToken` fields, but those values can enter persisted configuration. Avoid putting resolved credentials in YAML. See the [AWS SDK v3 credential guide](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html).
 
 ## Provider Syntax
 
@@ -134,31 +121,22 @@ two-segment form, set `config.modelType`.
 
 ### Standard Example
 
+Replace `YOUR_ENDPOINT_NAME` with an endpoint you own and verify its container format before running:
+
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - 'Write a tweet about {{topic}}'
-
 providers:
-  - id: sagemaker:jumpstart:my-llama-endpoint
+  - id: sagemaker:custom:YOUR_ENDPOINT_NAME
     config:
-      region: 'us-east-1'
-      temperature: 0.7
-      maxTokens: 256
-  - id: sagemaker:huggingface:my-mistral-endpoint
-    config:
-      region: 'us-east-1'
-      temperature: 0.7
-      maxTokens: 256
-
+      region: us-east-1
+prompts:
+  - 'Reply with exactly: ready'
 tests:
-  - vars:
-      topic: Our eco-friendly packaging
-  - vars:
-      topic: A sneak peek at our secret menu item
-  - vars:
-      topic: Behind-the-scenes at our latest photoshoot
+  - assert:
+      - type: equals
+        value: ready
 ```
+
+Run `npx promptfoo eval --no-cache --no-share`. An uncached run normally invokes one SageMaker endpoint and no hosted grader; AWS SDK retries can add attempts. The equality check measures only this fixture response.
 
 ### Llama Model Example (JumpStart)
 
@@ -210,7 +188,7 @@ providers:
       modelType: jumpstart
       # Use a custom transform file to extract and process the response
       responseFormat:
-        path: 'file://transforms/extract-baseball-info.js'
+        path: 'file://transforms/extract-baseball-info.cjs'
 
 tests:
   - vars:
@@ -222,26 +200,15 @@ tests:
 With a custom transform file that extracts and enhances the response:
 
 ```javascript
-// transforms/extract-baseball-info.js
+// transforms/extract-baseball-info.cjs
 module.exports = function (json) {
-  // Get the raw generated text
-  const rawText = json.generated_text || '';
-
-  // Extract the team name using regex
-  const teamMatch = rawText.match(/the\s+([A-Za-z\s]+)\s+won/i);
-  const team = teamMatch ? teamMatch[1].trim() : 'Unknown team';
-
-  // Format the response nicely
-  return {
-    rawResponse: rawText,
-    extractedTeam: team,
-    year: rawText.match(/(\d{4})/)?.[1] || 'unknown year',
-    confidence: rawText.includes('I am certain') ? 'high' : 'medium',
-  };
+  if (typeof json.generated_text !== 'string') throw new Error('Missing generated text');
+  const match = json.generated_text.match(/the\s+([A-Za-z\s]+)\s+won/i);
+  return match ? match[1].trim() : 'No matching team';
 };
 ```
 
-This transform not only extracts the content but also parses it to identify specific information and formats the response with added context.
+This is a format-specific parser, not a confidence or factuality measure. A parser failure can expose the unprojected endpoint body through the current fallback, and `raw` retains the original response even on success.
 
 ### Mistral Model Example (Hugging Face)
 
@@ -278,64 +245,7 @@ tests:
 
 ### Comparing Multiple Models
 
-This example shows how to compare Llama and Mistral models side-by-side:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Comparison between Mistral 7B and Llama 3 on SageMaker'
-
-prompts:
-  - 'Generate a creative name for a coffee shop that specializes in {{flavor}} coffee.'
-  - 'Write a short story about {{topic}} in {{style}} style. Aim for {{length}} words.'
-  - 'Explain the concept of {{concept}} to {{audience}} in a way they can understand.'
-
-providers:
-  # Llama 3.2 provider
-  - id: sagemaker:jumpstart:llama-3-2-1b-instruct
-    label: 'Llama 3.2 (1B)'
-    delay: 500 # Add 500ms delay between requests
-    config:
-      region: us-west-2
-      modelType: jumpstart
-      temperature: 0.7
-      maxTokens: 256
-      topP: 0.9
-      contentType: 'application/json'
-      acceptType: 'application/json'
-      responseFormat:
-        path: 'json.generated_text'
-
-  # Mistral 7B provider
-  - id: sagemaker:huggingface:mistral-7b-v3
-    label: 'Mistral 7B v3'
-    delay: 500 # Add 500ms delay between requests
-    config:
-      region: us-west-2
-      modelType: huggingface
-      temperature: 0.7
-      maxTokens: 256
-      topP: 0.9
-      contentType: 'application/json'
-      acceptType: 'application/json'
-      responseFormat:
-        path: 'json[0].generated_text'
-
-tests:
-  - vars:
-      flavor: caramel
-      topic: a robot that becomes self-aware
-      style: science fiction
-      length: '250'
-      concept: artificial intelligence
-      audience: a 10-year-old
-  - vars:
-      flavor: lavender
-      topic: a barista who can read customers' minds
-      style: mystery
-      length: '300'
-      concept: machine learning
-      audience: a senior citizen
-```
+To compare two deployed containers, list two endpoint providers under `providers` and use one shared synthetic prompt. One test then makes two endpoint invocations on an uncached run, before retries. Confirm that each model type matches its container's request and response format; endpoint names alone do not establish that format or model availability.
 
 ## Model Types
 
@@ -450,7 +360,7 @@ providers:
   - id: sagemaker:custom:my-custom-endpoint
     config:
       responseFormat:
-        path: 'file://transforms/custom-parser.js'
+        path: 'file://transforms/custom-parser.cjs'
 ```
 
 See the [Response Path Expressions](#response-path-expressions) section for more details on using JavaScript expressions and file-based transformers.
@@ -483,12 +393,14 @@ providers:
         path: 'json.embedding'
 ```
 
-Or if it returns a raw array:
+For a flat numeric array use `json`; for a single nested vector such as `[[0.1, 0.2]]`, use `json[0]`:
 
 ```yaml
 responseFormat:
-  path: 'json[0]' # first element of the returned array
+  path: 'json' # a flat vector such as [0.1, 0.2]
 ```
+
+A configured embedding path is a preferred extraction attempt, not an enforced boundary: if it is missing or invalid, the provider may try other response fields. It can also accept an empty array or nonfinite numeric values. Validate that the resulting vector is nonempty and contains only finite numbers before using it.
 
 The `embedding:` prefix tells Promptfoo to treat the output as an embedding vector rather than text. This is useful for similarity metrics. You should deploy an embedding model to SageMaker that outputs numerical vectors.
 
@@ -518,30 +430,13 @@ These serve as global defaults for your eval runs. You can use them to avoid rep
 
 ## Caching Support
 
-The SageMaker provider supports the promptfoo caching system, which speeds up repeated evals and reduces cost:
-
-```yaml
-# Caching is enabled by default. To explicitly configure it:
-evaluateOptions:
-  cache: true
-
-providers:
-  - id: sagemaker:custom:my-endpoint
-    config:
-      region: us-east-1
-```
-
-When caching is enabled:
-
-- Responses for identical prompts are stored and reused
-- Token usage statistics are maintained with a `cached` flag
-- Debug mode will bypass the cache when needed
-
-To disable caching for specific test runs:
+Use approved data and a trusted SageMaker endpoint configuration. Review authentication, logs, stored results, and AWS charges before a live run. Disable caching when responses should not be reused.
 
 ```bash
-promptfoo eval --no-cache
+npx promptfoo eval --no-cache --no-share
 ```
+
+A cache miss or disabled cache can incur a fresh endpoint invocation. Text token counts are rough character-based estimates, not service-reported usage or measured dollar cost; cached usage fields are not a billing receipt.
 
 ## Rate Limiting with Delays
 
@@ -596,24 +491,23 @@ For more complex transformations, use a file:
 
 ```yaml
 providers:
-  - id: sagemaker:jumpstart:my-llama-endpoint
+  - id: sagemaker:custom:my-json-endpoint
     config:
       region: us-west-2
-      modelType: jumpstart
-      transform: file://transform.js
+      transform: file://transform.cjs
 ```
 
-Where `transform.js` might contain:
+The transform context contains `vars`, `prompt`, and `uuid`; it does not expose `context.config`. The `custom` format parses the JSON-stringified transform result as the request payload. For a custom container that expects this shape, `transform.cjs` might contain:
 
 ```javascript
-// Transform function for formatting Llama prompts
+// Transform function for a custom container
 module.exports = function (prompt, context) {
   return {
     inputs: prompt,
     parameters: {
-      max_new_tokens: context.config?.maxTokens || 256,
-      temperature: context.config?.temperature || 0.7,
-      top_p: context.config?.topP || 0.9,
+      max_new_tokens: context.vars.maxTokens ?? 256,
+      temperature: context.vars.temperature ?? 0.7,
+      top_p: context.vars.topP ?? 0.9,
       do_sample: true,
     },
   };
@@ -630,7 +524,7 @@ providers:
       region: us-east-1
 ```
 
-Transformed prompts maintain proper caching and include metadata about the transformation in the response.
+Transform code runs locally as trusted code. Inline/file failure may send the original input, and metadata may retain that original input. Do not use these transforms to enforce redaction.
 
 ## Response Path Expressions
 
@@ -662,4 +556,4 @@ If you're getting unusual responses from your endpoint, try:
    - For Llama models (JumpStart): Use `responseFormat.path: "json.generated_text"`
    - For Mistral models (Hugging Face): Use `responseFormat.path: "json[0].generated_text"`
 3. Checking that your endpoint is correctly processing the input format
-4. Adding a delay parameter (e.g., `delay: 500`) to prevent endpoint saturation
+4. Adding a delay parameter (for example, `delay: 500`) to space requests; this does not guarantee quota or saturation protection

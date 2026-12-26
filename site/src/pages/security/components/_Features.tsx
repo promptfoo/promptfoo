@@ -11,9 +11,9 @@ import styles from '../styles.module.css';
 const features = [
   {
     icon: <AssessmentIcon className={styles.featureIcon} />,
-    title: 'Adaptive Scans',
+    title: 'Adversarial test generation',
     description: dedent`
-      Our LLM models generate thousands of dynamic probes tailored to your specific use case and architecture, outperforming generic fuzzing and guardrails.
+      Selected plugins and strategies can use a configured generator to create adversarial inputs. Case counts, target requests, and coverage depend on the configuration and run.
     `,
     image: '/img/riskreport-1.png',
     infoLink: '/docs/red-team/quickstart/',
@@ -21,9 +21,9 @@ const features = [
   },
   {
     icon: <TimelineIcon className={styles.featureIcon} />,
-    title: 'Continuous Monitoring',
+    title: 'Tests in CI',
     description: dedent`
-      Integrate with your CI/CD pipeline for ongoing risk assessment, catching new vulnerabilities before they reach production.
+      Run trusted cases in CI/CD and compare the recorded results across versions. A passing run does not rule out untested risks.
     `,
     image: '/img/continuous-monitoring.png',
     //infoLink: '/continuous-monitoring',
@@ -33,7 +33,7 @@ const features = [
     icon: <SecurityIcon className={styles.featureIcon} />,
     title: 'Guided Mitigation',
     description: dedent`
-      Manage issues, track progress, and receive actionable recommendations to address vulnerabilities.
+      Track findings and proposed changes, then retest the affected behavior.
     `,
     image: '/img/issues.png',
     //infoLink: '/docs/red-team/',
@@ -41,11 +41,9 @@ const features = [
   },
   {
     icon: <SearchIcon className={styles.featureIcon} />,
-    title: 'Comprehensive Coverage',
+    title: 'Selected risk categories',
     description: dedent`
-      Cover 30+ areas of harm including prompt injections, jailbreaks, data/PII leaks, and bias/toxicity. 
-      
-      Adhere to OWASP, NIST, and EU AI frameworks, or create custom policies to enforce your own organizational standards.
+      Select cases for risks such as prompt injection, jailbreaks, sensitive-data disclosure, or bias. Map selected findings to supported framework categories or custom policies; a mapping does not establish compliance or enforce a runtime policy.
     `,
     image: '/img/riskreport-2.png',
     infoLink: '/docs/red-team/llm-vulnerability-types/',
@@ -59,8 +57,7 @@ export default function Features(): React.ReactElement {
       <div className={styles.container}>
         <h2 className={styles.sectionTitle}>How it works</h2>
         <p className={styles.featuresSummary}>
-          Promptfoo provides a comprehensive solution for managing LLM vulnerabilities throughout
-          your development lifecycle.
+          Configure tests, inspect the results, and retest after making a change.
         </p>
         <div className={styles.featuresTimeline}>
           {features.map((feature, index) => (

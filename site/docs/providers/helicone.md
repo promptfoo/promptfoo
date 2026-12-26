@@ -1,244 +1,116 @@
 ---
 title: Helicone AI Gateway
-description: Route Promptfoo eval requests through a local Helicone AI Gateway. Configure OpenAI-compatible providers, caching, load balancing, and optional observability.
+description: Route a bounded chat request through a trusted Helicone gateway, with separate gateway and upstream credentials and explicit logging and cache limits.
 ---
 
 # Helicone AI Gateway
 
-The Helicone provider routes Promptfoo requests through a local [Helicone AI Gateway](https://github.com/Helicone/ai-gateway), an open-source gateway with an OpenAI-compatible API.
+The Helicone adapter sends OpenAI-compatible chat requests to a gateway, which selects and calls its configured upstream model. The gateway receives the prompt and response; any configured Helicone observability service and upstream provider are additional recipients.
 
 ## Benefits
 
-- **Unified Interface**: Use OpenAI-compatible requests with gateway-supported providers
-- **Load Balancing**: Route requests using gateway-defined strategies
-- **Caching**: Cache responses when a cache store and layer are configured
-- **Rate Limiting**: Apply limits configured on the gateway
-- **Observability**: Optional integration with Helicone's observability platform
-- **Self-Hosted**: Run your own gateway instance for full control
+Routing, caching, logging, and rate limits are gateway features that an operator must configure. The Promptfoo adapter does not enable them or guarantee a particular retention policy.
 
 ## Setup
 
 ### Start Helicone AI Gateway
 
-First, start a local Helicone AI Gateway instance:
-
-```bash
-# Set your provider API keys
-export OPENAI_API_KEY=your_openai_key
-export GROQ_API_KEY=your_groq_key
-
-# Start the gateway
-npx @helicone/ai-gateway@latest
-```
-
-The gateway will start on `http://localhost:8080` by default.
+Install a reviewed, pinned gateway release using [Helicone's instructions](https://github.com/Helicone/ai-gateway), and run it with its upstream credentials in a separate process. For a local test, bind the gateway to loopback and configure an authorized route. Do not expose an unauthenticated gateway on a public interface.
 
 ### Installation
 
-No additional dependencies are required. The Helicone provider is built into promptfoo and works with any running Helicone AI Gateway instance.
+The Promptfoo adapter is built in. Its default base is `http://localhost:8080`; set `baseUrl: http://127.0.0.1:8080` to pin an IPv4 loopback destination explicitly.
 
 ## Usage
 
 ### Basic Usage
 
-To route requests through your local Helicone AI Gateway:
+This illustrative config assumes your loopback gateway accepts the nonsecret demo bearer value and has an `openai/gpt-6-luna` route. Confirm the actual route in your gateway first. An uncached run normally makes one gateway request and an upstream model request; retries may add calls.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'Name one primary color.'
 providers:
-  - helicone:openai/gpt-5-mini
-  - id: helicone:anthropic/claude-sonnet-5
+  - id: helicone:openai/gpt-6-luna
     config:
-      omitDefaults: true
-  - helicone:groq/llama-3.1-8b-instant
+      baseUrl: http://127.0.0.1:8080
+      apiKey: local-demo-only
+      headers:
+        OpenAI-Organization: ''
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
 
-The model format is `provider/model` as supported by the Helicone AI Gateway.
+```sh
+promptfoo eval --no-share
+```
 
-For Claude 5, `omitDefaults: true` omits Promptfoo's default `temperature: 0`.
-Leave sampling parameters unset in your config and environment; explicit values still apply.
+The explicit demo key prevents an ambient `HELICONE_API_KEY` from being sent to the local demo, and the empty organization header suppresses an ambient OpenAI organization ID. The local assertion checks only nonblank output.
 
 ### Custom Configuration
 
-For more advanced configuration:
-
-```yaml
-providers:
-  - id: helicone:openai/gpt-4o
-    config:
-      # Gateway configuration
-      baseUrl: http://localhost:8080 # Custom gateway URL
-      router: production # Use specific router
-      # Standard OpenAI options
-      temperature: 0.7
-      max_tokens: 1500
-      headers:
-        Custom-Header: 'custom-value'
-```
+A different `baseUrl` changes the recipient of requests and the gateway bearer key. The adapter reads `config.apiKey`, then `HELICONE_API_KEY`, then a placeholder. It does **not** honor `apiKeyEnvar` as an exclusive selector. Do not point a process carrying an ambient Helicone key at an unrelated custom gateway, and do not put resolved real keys in a configuration that will be stored, exported, or shared. The compatible transport may follow redirects; enforce origin and redirect policy outside the adapter when required.
 
 ### Using Custom Router
 
-If your Helicone AI Gateway is configured with custom routers:
-
-```yaml
-providers:
-  - id: helicone:openai/gpt-4o
-    config:
-      router: production
-  - id: helicone:openai/gpt-4o-mini
-    config:
-      router: development
-```
+`router` appends `/router/<router>` to the configured gateway base instead of `/ai`. Confirm the route and its upstream destination with the gateway operator.
 
 ## Configuration Options
 
 ### Provider Format
 
-The Helicone provider uses the format: `helicone:provider/model`
-
-Examples:
-
-- `helicone:openai/gpt-4o`
-- `helicone:anthropic/claude-sonnet-5`
-- `helicone:groq/llama-3.1-8b-instant`
+Use `helicone:<provider>/<model>` for a model route actually configured on your gateway.
 
 ### Supported Models
 
-The Helicone AI Gateway supports 100+ models across providers. Some popular examples:
-
-| Provider  | Example Models                                                    |
-| --------- | ----------------------------------------------------------------- |
-| OpenAI    | `openai/gpt-4o`, `openai/gpt-5-mini`                              |
-| Anthropic | `anthropic/claude-sonnet-5`, `anthropic/claude-haiku-4-5`         |
-| Groq      | `groq/llama-3.1-8b-instant`, `groq/llama-3.1-70b-versatile`       |
-| Meta      | `meta-llama/Llama-3-8b-chat-hf`, `meta-llama/Llama-3-70b-chat-hf` |
-| Google    | `google/gemma-7b-it`, `google/gemma-2b-it`                        |
-
-For a complete list, see the [Helicone AI Gateway documentation](https://github.com/Helicone/ai-gateway).
+The gateway's current route catalog determines what is available. A model ID in Promptfoo or an old example is not proof that the gateway or upstream still serves it.
 
 ### Configuration Parameters
 
 #### Gateway Options
 
-- `baseUrl` (string): Helicone AI Gateway URL (defaults to `http://localhost:8080`)
-- `router` (string): Custom router name (optional, uses `/ai` endpoint if not specified)
-- `model` (string): Override the model name from the provider specification
-- `apiKey` (string): Custom API key (defaults to `placeholder-api-key`)
+- `baseUrl`: gateway base; defaults to `http://localhost:8080`.
+- `router`: optional gateway router name.
+- `model`: override the route model name.
+- `apiKey`: explicit gateway bearer key; otherwise `HELICONE_API_KEY` or a placeholder is used.
 
 #### OpenAI-Compatible Options
 
-Since the provider extends OpenAI's chat completion provider, all standard OpenAI options are supported:
-
-- `temperature`: Controls randomness (0.0 to 1.0)
-- `max_tokens`: Maximum number of tokens to generate
-- `top_p`: Nucleus sampling parameter
-- `frequency_penalty`: Penalizes frequent tokens
-- `presence_penalty`: Penalizes new tokens based on presence
-- `stop`: Stop sequences
-- `headers`: Additional HTTP headers
+Use only chat options emitted by Promptfoo's compatible adapter and accepted by the selected route. A configured `Authorization` header can override the adapter's bearer header; do not set competing gateway and upstream bearer values. Keep upstream credentials on the gateway rather than passing them from Promptfoo unless the gateway's documented protocol explicitly requires that handoff.
 
 ## Examples
 
 ### Basic OpenAI Integration
 
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - helicone:openai/gpt-4o-mini
-
-prompts:
-  - "Translate '{{text}}' to French"
-
-tests:
-  - vars:
-      text: 'Hello world'
-    assert:
-      - type: contains
-        value: 'Bonjour'
-```
+The basic config above uses an OpenAI route on the gateway. It does not send the request directly to OpenAI.
 
 ### Multi-Provider Comparison with Observability
 
-Configure observability on the gateway, then compare its upstream providers:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - helicone:openai/gpt-4o-mini
-  - id: helicone:anthropic/claude-sonnet-5
-    config:
-      omitDefaults: true
-
-prompts:
-  - 'Write a creative story about {{topic}}'
-
-tests:
-  - vars:
-      topic: 'a robot learning to paint'
-```
+Adding a second route doubles the normal target attempts for one prompt. If observability is enabled, review where request and response bodies are logged before testing private content.
 
 ### Custom Provider with Full Configuration
 
-```yaml
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - id: helicone:openai/gpt-4o
-    config:
-      baseUrl: https://custom-gateway.example.com:8080
-      router: production
-      apiKey: your_custom_api_key
-      temperature: 0.7
-      max_tokens: 1000
-      headers:
-        Authorization: Bearer your_target_provider_api_key
-        Custom-Header: custom-value
-
-prompts:
-  - 'Answer the following question: {{question}}'
-
-tests:
-  - vars:
-      question: 'What is artificial intelligence?'
-```
+Configure a remote gateway only after verifying its HTTPS origin, gateway authentication, upstream routing, and retention. No credential-bearing custom-host recipe is provided because the adapter lacks a verified exclusive selector and redirect boundary.
 
 ### Caching and Performance Optimization
 
-Configure a cache store and cache layer on the gateway first. The request headers below opt this
-provider into that existing cache layer and set a one-hour freshness lifetime; they do not create a
-cache store.
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-providers:
-  - id: helicone:openai/gpt-4o-mini
-    config:
-      headers:
-        Helicone-Cache-Enabled: 'true'
-        Cache-Control: 'max-age=3600'
-
-prompts:
-  - 'Summarize: {{text}}'
-
-tests:
-  - vars:
-      text: 'Large text content to summarize...'
-```
+Gateway caching requires an operator-configured cache store and layer. Promptfoo's response cache is separate. A cache hit can change request counts; bypassing caches can trigger additional paid upstream calls.
 
 ## Features
 
 ### Request Monitoring
 
-Request logging depends on the gateway's optional Helicone integration. Configure it on the gateway;
-the promptfoo provider does not enable logging or add Helicone properties by itself.
+Monitoring depends on the gateway's optional Helicone integration and payload settings.
 
 ### Cost Analytics
 
-Cost analytics also depend on the gateway's optional Helicone integration. They are not enabled by
-the promptfoo provider alone.
+Analytics depend on the gateway integration and reported usage; missing usage is not a zero bill.
 
 ### Caching
 
-Caching depends on the gateway's cache store and middleware configuration. Request headers can
-override an existing cache layer for one provider request.
+Configure gateway storage and middleware before relying on cache headers.
 
 ### Rate Limiting
 
@@ -246,29 +118,20 @@ Gateway rate limits are configured by the operator, not by the Promptfoo provide
 
 ## Best Practices
 
-1. Check both the gateway catalog and the upstream provider catalog before pinning a model ID.
-2. Configure routers, caching, logging, and rate limits on the gateway before using related request options.
-3. Keep upstream provider credentials in environment variables instead of tracked promptfoo configs.
+Use a dedicated gateway credential, separate upstream credentials, and synthetic prompts while validating a route. `--no-share` disables automatic Promptfoo Cloud sharing; local records, caches, explicit exports, gateway logs, and upstream retention require separate controls.
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **Authentication Failed**: Ensure your `HELICONE_API_KEY` is set correctly
-2. **Unknown Provider**: Check that the provider is in the supported list or use a custom `targetUrl`
-3. **Request Timeout**: Check your network connection and target provider availability
+Check the configured route and gateway authentication scheme. An absent `HELICONE_API_KEY` does not fail closed: the adapter sends a placeholder key instead.
 
 ### Debug Mode
 
-Enable debug logging to see detailed request/response information:
-
-```bash
-LOG_LEVEL=debug promptfoo eval
-```
+Debug logs can include request or response data. Use synthetic inputs, protect logs, and avoid printing credentials.
 
 ## Related Links
 
 - [Helicone Documentation](https://docs.helicone.ai/)
-- [Helicone Dashboard](https://helicone.ai/dashboard)
-- [Helicone GitHub](https://github.com/Helicone/helicone)
-- [promptfoo Provider Guide](/docs/providers/)
+- [Helicone AI Gateway](https://github.com/Helicone/ai-gateway)
+- [Promptfoo provider guide](/docs/providers/)

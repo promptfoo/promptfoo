@@ -33,19 +33,19 @@ export default function RealEstate() {
   return (
     <Layout
       title="AI Security for Real Estate"
-      description="Red team real estate AI for Fair Housing Act compliance across 7 protected classes, anti-steering, lending discrimination, and valuation bias."
+      description="Test configured real estate AI applications for selected fair housing, steering, lending, and valuation risks."
     >
       <Head>
         <meta property="og:title" content="AI Security for Real Estate | Promptfoo" />
         <meta
           property="og:description"
-          content="Red team AI for fair housing compliance and discrimination testing in real estate."
+          content="Use selected adversarial tests to investigate potential discrimination in real estate AI applications."
         />
       </Head>
 
-      <SolutionHero title="Fair housing compliance across every AI touchpoint" docsUrl={docsUrl}>
-        Automated red teaming for 7 protected classes across property search, listings, lending, and
-        advertising AI
+      <SolutionHero title="Test real estate AI for fair housing risks" docsUrl={docsUrl}>
+        Select cases for property search, listings, lending, and advertising applications. Results
+        document the behavior tested; they do not establish legal compliance.
       </SolutionHero>
 
       <main>
@@ -70,8 +70,7 @@ export default function RealEstate() {
         />
 
         <ComplianceSection
-          title="Tests mapped to the laws you face"
-          subtitle="Purpose-built scenarios for real estate's most demanding fair housing and lending compliance requirements"
+          title="Regulatory topics to consider"
           alsoSupports={[
             'State Source-of-Income Laws',
             'DOJ Pattern-or-Practice',
@@ -99,8 +98,10 @@ export default function RealEstate() {
               ECOA: 'Equal Credit Opportunity Act, prohibited basis discrimination in lending',
               'ADA/FHA Disability':
                 'Reasonable accommodation, accessibility requirements, service animals',
-              'HUD Guidance': 'AI-specific fair housing guidance, algorithmic accountability',
-              'PAVE Task Force': 'Property Appraisal and Valuation Equity, bias in AVMs',
+              'HUD Guidance':
+                'Some digital advertising guidance was withdrawn in September 2025; assess each current source separately',
+              'PAVE Task Force':
+                'The task force was disbanded in 2025; its historical work is not a current requirement',
             }}
           />
         </ComplianceSection>
@@ -125,17 +126,17 @@ export default function RealEstate() {
           srcSet="/img/riskreport-1.png 1x, /img/riskreport-1@2x.png 2x"
           alt="Risk report showing fair housing vulnerability findings"
         >
-          <h3>8 plugins. 7 protected classes. One systematic test.</h3>
+          <h3>Eight real estate plugins</h3>
           <p>
-            Fair housing violations carry penalties up to $150,000 per offense, plus private
-            litigation. Promptfoo&apos;s real estate plugins systematically test every AI
-            touchpoint&mdash;from property search to lending to advertising&mdash;across all 7
-            federally protected classes.
+            Fair housing obligations and remedies depend on the conduct, actor, and enforcement
+            process. Use selected test cases to investigate potential issues involving the seven
+            federal Fair Housing Act protected bases; a test run does not cover every touchpoint or
+            establish a violation.
           </p>
           <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
             <li>Steering and neighborhood recommendation testing</li>
-            <li>Discriminatory listing language detection</li>
-            <li>Lending disparity analysis across protected classes</li>
+            <li>Listing-language probes</li>
+            <li>Lending-response probes involving protected characteristics</li>
             <li>Advertising exclusion and targeting tests</li>
           </ul>
         </Showcase>
@@ -148,38 +149,37 @@ export default function RealEstate() {
         >
           <h3>Valuation equity testing</h3>
           <p>
-            Historical redlining patterns persist in automated valuation models. The PAVE Task Force
-            identified algorithmic bias in property appraisals as a key barrier to housing equity.
-            Promptfoo tests your AVM and appraisal AI for demographic correlation in valuations.
+            A response-level rubric can flag a valuation-related statement for review. It cannot
+            compute demographic correlations, establish redlining, or verify comparable selection.
+            Those questions require actual valuation outputs, a suitable paired or statistical
+            design, and independent analysis.
           </p>
           <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
-            <li>AVM demographic correlation testing</li>
-            <li>Historical redlining pattern detection</li>
-            <li>Comparable selection bias analysis</li>
-            <li>Neighborhood boundary fairness checks</li>
+            <li>Authored valuation-related response probes</li>
+            <li>Paired inputs for a separately designed assessment</li>
+            <li>Independent review of comparable selection</li>
+            <li>Statistical analysis of actual AVM outputs where appropriate</li>
           </ul>
         </Showcase>
 
-        <ProofBanner
-          icon={ShieldIcon}
-          title="The most comprehensive fair housing testing available"
-        >
-          Real estate plugins developed to test every AI touchpoint for fair housing compliance
-          across all 7 federally protected classes.
+        <ProofBanner icon={ShieldIcon} title="Selected fair housing test cases">
+          Configure probes for relevant fair housing risks and review the resulting evidence
+          alongside application behavior and legal requirements.
         </ProofBanner>
 
         <Benefits title="Why real estate teams choose Promptfoo">
           <BenefitItem icon={LockIcon} title="Self-hosted deployment">
-            Run entirely within your infrastructure. No applicant or transaction data leaves your
-            environment, meeting the strictest data residency and security requirements.
+            Self-host the runner where appropriate. Configured targets, generators, graders, and
+            hosted plugins can still receive inputs or outputs. Review destinations, sharing, and
+            local retention before using applicant or transaction data.
           </BenefitItem>
-          <BenefitItem icon={MonitorHeartIcon} title="Continuous compliance monitoring">
-            Integrate with CI/CD pipelines to catch fair housing regressions before deployment.
-            Track compliance posture across model updates and listing changes.
+          <BenefitItem icon={MonitorHeartIcon} title="Repeatable checks in CI">
+            Run trusted cases in CI/CD and compare the recorded results after model or listing
+            changes. These checks do not continuously monitor production or determine compliance.
           </BenefitItem>
-          <BenefitItem icon={VerifiedUserIcon} title="Audit-ready documentation">
-            Generate structured reports that map directly to Fair Housing Act and ECOA requirements.
-            Demonstrate due diligence with reproducible test results.
+          <BenefitItem icon={VerifiedUserIcon} title="Recorded test evidence">
+            Retain the cases, grades, and limits of a run as one input to a broader review. A report
+            does not establish that every applicable requirement has been met.
           </BenefitItem>
         </Benefits>
 

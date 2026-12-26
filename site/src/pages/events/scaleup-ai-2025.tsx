@@ -13,7 +13,6 @@ import {
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import page from '../../components/Events/EventPage.module.css';
-import { SITE_CONSTANTS } from '../../constants';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
 import styles from './scaleup-ai-2025.module.css';
 
@@ -22,13 +21,13 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
   return (
     <Layout
-      title="Promptfoo at ScaleUp:AI 2025"
-      description="How Promptfoo is restoring trust and security in generative AI. Featured in Insight Partners' ScaleUp:AI 2025 Partner Series."
+      title="Promptfoo in Insight Partners' ScaleUp:AI series"
+      description="A December 2025 profile of Promptfoo published by investor Insight Partners."
     >
       <EventHead
         slug="scaleup-ai-2025"
-        title="Promptfoo at ScaleUp:AI 2025 - Insight Partners"
-        description="How Promptfoo is restoring trust and security in generative AI. Ian Webster discusses the future of AI security."
+        title="Promptfoo in Insight Partners' ScaleUp:AI series - Insight Partners"
+        description="A December 2025 profile of Promptfoo published by investor Insight Partners."
         keywords="ScaleUp:AI 2025, Insight Partners, AI security, Promptfoo, Ian Webster, venture capital, AI investment"
       />
 
@@ -46,8 +45,8 @@ export default function ScaleUpAI2025(): React.ReactElement {
         <section className={page.heroContent}>
           <div className={page.container}>
             <p className={page.heroSubtitle}>
-              Featured in Insight Partners' ScaleUp:AI 2025 Partner Series. CEO Ian Webster shares
-              how Promptfoo is defining the standard for enterprise AI security.
+              Insight Partners published this profile of Promptfoo and CEO Ian Webster on December
+              3, 2025. Insight led Promptfoo's Series A and has a financial interest in the company.
             </p>
 
             <div className={page.eventDetails}>
@@ -90,8 +89,8 @@ export default function ScaleUpAI2025(): React.ReactElement {
           <div className={page.container}>
             <div className={styles.quoteContent}>
               <blockquote className={styles.quote}>
-                "AI is underhyped. The software industry looks so different five to ten years from
-                now."
+                In the profile, Webster discusses how AI could change software development over the
+                coming years.
               </blockquote>
               <div className={styles.quoteAttribution}>
                 <div className={styles.quoteAuthor}>Ian Webster</div>
@@ -108,20 +107,21 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
             <div className={page.cardGrid}>
               <EventCard icon="🔐" title="Closing the Security Gap">
-                Traditional cybersecurity tools were built for predictable software. LLMs operate in
-                natural language—attackers can manipulate them simply by talking to them.
+                The profile discusses risks introduced when applications use model responses and
+                natural-language instructions.
               </EventCard>
               <EventCard icon="🤖" title="Machines Testing Machines">
-                Promptfoo's AI models behave like attackers, red teaming applications through chat
-                interfaces and APIs to uncover vulnerabilities before deployment.
+                Promptfoo can generate adversarial test inputs and evaluate how a target responds. A
+                test result still needs interpretation in the application's context.
               </EventCard>
               <EventCard icon="📈" title="Rapid Adoption">
-                As featured by Insight Partners: 200,000+ developers and 80+ Fortune 500 companies
-                use Promptfoo, backed by an $18.4M Series A led by Insight.
+                The December 2025 profile reported more than 200,000 developers and 80 Fortune 500
+                companies using Promptfoo. These were company-reported figures, not an independently
+                audited usage measure.
               </EventCard>
               <EventCard icon="🔮" title="Future of AI Security">
-                As AI systems evolve into autonomous multi-agent systems, observability and
-                continuous security testing become critical for enterprise deployments.
+                The article discusses testing and observability for applications that connect models
+                to tools and other agents.
               </EventCard>
             </div>
           </div>
@@ -134,23 +134,20 @@ export default function ScaleUpAI2025(): React.ReactElement {
 
             <div className={page.pointsGrid}>
               <EventPoint number="01" title="The Problem">
-                "Old-school defenses aren't reliable because they're designed to read code, not
-                conversation." Traditional security can't protect systems that operate in natural
-                language.
+                The feature argues that code review alone does not capture every risk introduced by
+                model behavior and application context.
               </EventPoint>
               <EventPoint number="02" title="The Origin">
-                Ian Webster built the first version of Promptfoo while leading AI products at
-                Discord—shipping to 200 million users taught him "all of the wonderful things, and
-                also the terrible things" that follow.
+                Webster describes building the first version of Promptfoo while working on AI
+                products at Discord.
               </EventPoint>
               <EventPoint number="03" title="The Urgency">
-                "Global 2000 companies are going to be buying or making decisions in the AI security
-                space in the next 12 months. There's no time to lose."
+                The profile describes Webster's 2025 expectation that large companies would make AI
+                security purchasing decisions during the following year.
               </EventPoint>
               <EventPoint number="04" title="The Vision">
-                "If we want to see a world where AI really benefits people and companies, we need to
-                put those tools in the hands of developers." Building AI that's intelligent and
-                accountable.
+                Webster describes making evaluation and security testing tools available to
+                developers.
               </EventPoint>
             </div>
           </div>
@@ -163,10 +160,9 @@ export default function ScaleUpAI2025(): React.ReactElement {
               <div className={styles.aboutText}>
                 <h3>About ScaleUp:AI</h3>
                 <p>
-                  ScaleUp:AI is Insight Partners' premier content series highlighting insights from
-                  the companies and leaders shaping the future of AI. As a global software investor
-                  and operational partner, Insight Partners has backed many of the world's most
-                  transformative technology companies.
+                  ScaleUp:AI is a content series published by Insight Partners, a Promptfoo
+                  investor. This page summarizes a profile in that series; it is not an independent
+                  review or an in-person event listing.
                 </p>
                 <a
                   href="https://www.insightpartners.com/ideas/promptfoo-scale-up-ai/"
@@ -187,9 +183,7 @@ export default function ScaleUpAI2025(): React.ReactElement {
             <div className={page.ctaContent}>
               <h2 className={page.ctaTitle}>Ready to Secure Your AI?</h2>
               <p className={page.ctaText}>
-                Join {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers and{' '}
-                {SITE_CONSTANTS.FORTUNE_500_COUNT}+ Fortune 500 companies who trust Promptfoo to
-                find and fix vulnerabilities in their AI applications.
+                Read the evaluation docs or contact the team about your use case.
               </p>
               <div className={page.ctaButtons}>
                 <Link to="/docs/intro" className={page.primaryCta}>

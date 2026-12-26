@@ -14,7 +14,7 @@ export default function SecurityLandingPage(): React.ReactElement {
   return (
     <Layout
       title="Generative AI Security"
-      description="Detect, mitigate, and monitor risks for LLM-based systems before deployment with Promptfoo's comprehensive security solution."
+      description="Run selected adversarial tests for AI applications and investigate the recorded findings."
     >
       <main className={styles.securityLandingPage}>
         <Hero />

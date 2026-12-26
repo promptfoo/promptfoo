@@ -52,12 +52,12 @@ For OpenAI models hosted on Google Cloud, use the [Vertex provider](./vertex.md#
 3. Run the eval from the directory containing the configuration:
 
    ```sh
-   npx promptfoo@latest eval --no-cache -o results.json
+   npx promptfoo@latest eval --no-share --no-cache -o results.json
    ```
 
-The expected outputs are `billing` and `technical`. Check the pass/fail results and any provider errors in `results.json`. To compare models, add another entry under `providers`.
+The expected outputs are `billing` and `technical`. Check the pass/fail results and any provider errors in `results.json`; the export can contain prompts and model outputs. `--no-share` prevents automatic Cloud sharing, while `--no-cache` forces fresh, potentially billable requests. Neither disables local result storage or the explicit export. To compare models, add another entry under `providers`.
 
-If you keep your key in a local `.env` file, add `--env-file .env` to the command. Keep that file out of version control.
+The CLI loads `.env` from its working directory. Use `--env-file` for a different trusted file, and keep credential files out of version control.
 
 For TypeScript or API authoring, `promptfoo/contracts` exports portable config schemas and types for explicit Chat Completions, Responses, Completions, and embedding routes:
 
@@ -358,10 +358,12 @@ providers:
     config:
       apiBaseUrl: https://gateway.example.com/v1
       apiKeyEnvar: GATEWAY_API_KEY
+      headers:
+        OpenAI-Organization: ''
       omitDefaults: true
 ```
 
-Use the model ID exactly as listed by your gateway after `openai:chat:`. `apiBaseUrl` includes the API prefix, such as `/v1`, but not `/chat/completions` or `/responses`. Promptfoo appends the endpoint path and preserves base URL query parameters.
+Use only approved API endpoints and credentials dedicated to the selected destination. Review the request recipient, headers, logging, billing, and data retention before a live run.
 
 Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
 
@@ -385,6 +387,8 @@ defaultTest:
       config:
         apiBaseUrl: https://gateway.example.com/v1
         apiKeyEnvar: GATEWAY_API_KEY
+        headers:
+          OpenAI-Organization: ''
 ```
 
 | Option             | Use                                                                                                                                                                                 |
@@ -756,7 +760,7 @@ export function getOrderStatus(args) {
 }
 ```
 
-Keep callback files inside the configuration's base directory. Promptfoo rejects callback paths that escape it. Only run configurations and callbacks you trust.
+Keep callback files inside the configuration's base directory. Promptfoo rejects callback paths that escape it. Only run configurations and callbacks you trust. Cached model responses, retries, or reruns can invoke a callback again; the callback is not sandboxed or made idempotent by Promptfoo. Validate arguments and enforce authorization before side effects.
 
 </details>
 
@@ -868,7 +872,7 @@ providers:
               tool_names: [ask_wiki_question]
 ```
 
-Use `headers` inside the MCP tool for authentication, with secret values supplied through environment variables. Approval requests appear in the output; this provider does not interactively approve them. Configure approvals deliberately for automated evals. See [OpenAI's MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp#approvals) and the [Promptfoo MCP example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-mcp).
+If you add authentication, OpenAI receives the configured tool credentials and connects to the MCP server. An environment template in `authorization` or `headers` may be resolved into the stored eval configuration; do not assume it stays secret merely because the source YAML uses a template. Authenticated runs should avoid local result writes, Cloud sharing, caches, and exports (`--no-write --no-share --no-cache`, without `-o`). Successful `raw.output` can intentionally retain tool arguments, results, and approval requests. OpenAI, the MCP server, and local storage each have separate retention policies. Approval requests appear in the output; this provider does not interactively approve them. Configure approvals deliberately for automated evals. See [OpenAI's MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp#approvals) and the [Promptfoo MCP example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-mcp).
 
 ## Images
 
@@ -1128,9 +1132,9 @@ Promptfoo sends the generated audio to this grader and requests a text grade. Te
 | `toolCallTimeout`                           | Per-tool timeout; falls back to `websocketTimeout`, then 30,000 milliseconds                   |
 | `maxToolIterations`                         | Maximum tool follow-up rounds in one turn; defaults to 8, allowed range 1 to 64                |
 
-Realtime function definitions have top-level `name`, `description`, and `parameters`. Promptfoo also accepts nested Chat-style definitions and converts them. A `functionCallHandler` can return results to the model; validate the tool name and arguments before any side effects.
+Realtime function definitions have top-level `name`, `description`, and `parameters`. Promptfoo also accepts nested Chat-style definitions and converts them. A `functionCallHandler` can return results to the model; validate the tool name and arguments before any side effects. `maxToolIterations` limits follow-up rounds, not the number of parallel tool calls within a round.
 
-Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. Multi-turn evals use `test.metadata.conversationId` to identify the conversation. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime) for message formats, session management, and a function handler.
+Structured user messages use `input_text`, `input_audio`, or `input_image` blocks. The current provider maintains one persistent connection per provider instance and does not partition it by `conversationId`. Different IDs can therefore share upstream conversation state. For isolated users or tests, use separate provider instances or `maintainContext: false`; do not treat the metadata ID as an isolation boundary. A call without an ID also changes the instance's context setting. See the [Realtime example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-realtime) for message formats, session management, and a function handler.
 
 Failed, incomplete, and cancelled Realtime responses return the server status or reason as an error. Promptfoo executes tool calls only on a completed turn.
 
@@ -1142,7 +1146,7 @@ This provider creates conversational sessions. Dedicated Realtime transcription 
 
 ### Custom endpoints and proxies (Realtime)
 
-Set `apiBaseUrl` as for other OpenAI providers. Promptfoo converts `https://` to `wss://` and `http://` to `ws://`, then appends `/realtime`. For example, `https://gateway.example.com/v1` becomes `wss://gateway.example.com/v1/realtime`.
+For a deliberate proxy, configure a destination-specific `apiKeyEnvar` and override any ambient organization header; never send an ambient OpenAI key to an unrelated host. Use secure `wss://` transport and independently verify the destination. Promptfoo converts `https://` to `wss://` and `http://` to `ws://`, then appends `/realtime`. For example, `https://gateway.example.com/v1` becomes `wss://gateway.example.com/v1/realtime`.
 
 ## Environment variables {#supported-environment-variables}
 

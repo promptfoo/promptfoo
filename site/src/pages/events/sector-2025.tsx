@@ -102,7 +102,7 @@ export default function SecTor2025(): React.ReactElement {
                   <div className={styles.featureIcon}>🔓</div>
                   <div>
                     <h4>Live Jailbreaking</h4>
-                    <p>Real-time demonstrations against production guardrails</p>
+                    <p>Demonstrations of guardrail evaluation with configured test cases</p>
                   </div>
                 </div>
                 <div className={styles.arsenalFeature}>
@@ -125,17 +125,14 @@ export default function SecTor2025(): React.ReactElement {
               <div className={styles.whyCard}>
                 <div className={styles.whyEmoji}>🇨🇦</div>
                 <h3>Canadian Enterprise</h3>
-                <p>
-                  SecTor brings together Canada's largest financial institutions, government
-                  agencies, and technology companies under one roof.
-                </p>
+                <p>We met practitioners from financial services, government, and technology.</p>
               </div>
               <div className={styles.whyCard}>
                 <div className={styles.whyEmoji}>🛡️</div>
                 <h3>Security-First Culture</h3>
                 <p>
-                  The Canadian security community takes compliance and data protection seriously.
-                  Perfect audience for enterprise AI security tools.
+                  Conversations touched on how teams handle privacy and security requirements in
+                  their own deployments.
                 </p>
               </div>
               <div className={styles.whyCard}>
@@ -191,6 +188,7 @@ export default function SecTor2025(): React.ReactElement {
         <section className={styles.themesSection}>
           <div className={page.container}>
             <SectionHeader title="Common Themes" />
+            <p>These summaries paraphrase conversations at the event.</p>
             <div className={styles.themesGrid}>
               <blockquote className={styles.themeQuote}>
                 <p>

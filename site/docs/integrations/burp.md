@@ -1,55 +1,45 @@
 ---
 sidebar_label: Burp Suite
-description: Test LLM applications for jailbreak vulnerabilities by integrating Promptfoo's red teaming capabilities with Burp Suite Intruder for automated security scanning and testing
+description: Export reviewed red team inputs as URL-encoded Burp Intruder payloads. Check JSON escaping, authorized target scope, service destinations, and request budgets.
 ---
 
 # Finding LLM Jailbreaks with Burp Suite
 
-This guide shows how to integrate Promptfoo's application-level jailbreak creation with Burp Suite's Intruder feature for security testing of LLM-powered applications.
-
-The end result is a Burp Suite Intruder configuration that can be used to test for LLM jailbreak vulnerabilities.
-
-![Burp Suite Intruder](/img/docs/burp/burp-jailbreak-intruder.png)
-
-(In the above example, we've jailbroken the OpenAI API directly to return an unhinged response.)
+Promptfoo can export the injection variable from a red team eval or generation step as a Burp Intruder payload file. Review the decoded payloads, authorize the target, and set a request budget before importing them. An unusual response is not by itself proof of a jailbreak or a backend action.
 
 ## Overview
 
-Burp Suite integration lets you:
-
-1. Generate adversarial test cases using Promptfoo's red teaming capabilities
-2. Export these test cases in a format compatible with Burp Intruder
-3. Use the test cases as payloads in Burp Suite for security testing
+Exported lines are URL-encoded. The UI also JSON-escapes them; the CLI does so only when `--burp-escape-json` is set. Decoding and insertion rules must match the request format.
 
 ## Prerequisites
 
 - Burp Suite Community Edition or Professional Edition
-- Promptfoo installed (`npm install -g promptfoo`)
+- A pinned Promptfoo installation and a reviewed configuration. Generation can contact hosted generator, strategy, and target services; review those destinations before running it.
 
 ## Configuration Steps
 
 ### Option 1: Using the Web UI
 
-If you've already run an evaluation with test cases, you can export them directly from the web UI:
+For an existing authorized red team eval, use its download menu:
 
 1. Open the evaluation results in your browser
 2. Click the "Evaluation Actions" > "Download" menu in the top right
-3. Under "Advanced Options", click "Download Burp Suite Payloads"
+3. Under **Advanced Exports**, select **Burp Payloads**
 
-This will generate a `.burp` file containing all unique test inputs from your evaluation, with proper JSON escaping and URL encoding.
+The UI exports unique nonempty values from `redteam.injectVar` (or `prompt` by default), JSON-escaped and then URL-encoded. The file can contain private or harmful test content.
 
 ![Burp Suite export](/img/docs/burp/burp-export-frontend.png)
 
 ### Option 2: Using the Command Line
 
-First, generate adversarial test cases and export them in Burp format:
+After approving the generation destinations and budget, export directly to a `.burp` text file. This format does not load the generated output as a Promptfoo suite:
 
 ```bash
-promptfoo redteam generate -o payloads.burp --burp-escape-json
+npx --no-install promptfoo redteam generate -c reviewed-burp.yaml -o payloads.burp --burp-escape-json
 ```
 
 :::tip
-The `--burp-escape-json` flag is important when your payloads will be inserted into JSON requests. It ensures that special characters are properly escaped to maintain valid JSON syntax.
+Use `--burp-escape-json` only when inserting the decoded payload inside a JSON string. It escapes the payload string; it does not validate the complete request. Confirm the final request in Burp before sending it.
 :::
 
 #### Import into Burp Intruder
@@ -67,22 +57,26 @@ The `--burp-escape-json` flag is important when your payloads will be inserted i
 
 #### Example Configuration
 
-Here's an example of generating targeted test cases. In `promptfooconfig.yaml`:
+Use a direct plugin ID instead of a broad framework alias. For example, save this trusted, synthetic configuration as `reviewed-burp.yaml`:
 
 ```yaml
+prompts:
+  - '{{ prompt }}'
+providers:
+  - echo
 redteam:
+  purpose: Synthetic fixture for reviewing Burp payload export.
+  numTests: 2
   plugins:
-    - harmful
+    - hijacking
   strategies:
-    - jailbreak
-    - jailbreak:composite
-    - jailbreak-templates
+    - basic
 ```
 
 Generate Burp-compatible payloads:
 
 ```bash
-promptfoo redteam generate -o payloads.burp --burp-escape-json
+npx --no-install promptfoo redteam generate -c reviewed-burp.yaml -o payloads.burp --burp-escape-json
 ```
 
-This will create a file with payloads ready for use in Burp Intruder.
+Inspect the decoded text before importing it. The CLI may include duplicate lines and drops empty values; it does not apply the UI's deduplication step.

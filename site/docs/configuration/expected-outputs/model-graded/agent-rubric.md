@@ -5,13 +5,13 @@ description: 'Use coding-agent graders to verify outputs against files, tools, a
 
 # Agent Rubric
 
-`agent-rubric` is an agentic variant of [`llm-rubric`](/docs/configuration/expected-outputs/model-graded/llm-rubric). It grades an output against a natural-language rubric, but requires a coding-agent provider that can gather evidence using its configured tools and workspace.
+`agent-rubric` uses a coding agent to inspect files or call tools while grading an output against a natural-language rubric. The grader acts with its configured permissions; its findings depend on the evidence it can access.
 
 Use it when the judge needs to inspect an artifact rather than only read the target output, for example to verify a claimed code change, locate a generated file, or check a repository-level requirement.
 
 ## Basic usage
 
-Without an explicit grading provider, `agent-rubric` uses `openai:codex-sdk` in an isolated temporary working directory with read-only sandboxing, no approvals, and structured JSON grading output:
+Without an explicit grading provider, `agent-rubric` uses `openai:codex-sdk` in a temporary working directory with a read-only sandbox, no approvals, and structured JSON grading output:
 
 ```yaml
 tests:
@@ -20,7 +20,7 @@ tests:
         value: Verify any claims in the output using the evidence available to the grader.
 ```
 
-The isolated default is useful for agent behavior and tool availability checks, but it does not expose your project files. To let the grader inspect a fixture or repository, explicitly configure a working directory:
+The temporary working directory is not a filesystem read boundary: the sandbox may permit reads outside it. Restrict access with OS or container controls when grading untrusted content. To point the grader at a fixture or repository, configure its working directory:
 
 ```yaml
 tests:

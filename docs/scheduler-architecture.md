@@ -2,7 +2,7 @@
 
 ## Overview
 
-The adaptive rate limit scheduler automatically handles provider rate limits during evaluations. It's **zero-configuration** - users don't need to change anything. The scheduler transparently wraps all provider calls with intelligent rate limit detection, retry logic, and adaptive concurrency management.
+The evaluator uses the adaptive rate-limit scheduler for provider calls when a registry is available. The scheduler detects supported rate-limit signals, retries eligible failures, and adjusts concurrency. It is enabled by default, but provider retry settings and `PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER` can change its behavior; calls made outside the registry are not covered.
 
 ## Design Goals
 
@@ -53,13 +53,10 @@ Central coordinator that:
 - Aggregates metrics across all providers
 - Emits events for monitoring
 
+For a provider, prompt, and registry already in scope, a minimal call looks like:
+
 ```typescript
-// Usage (automatic in evaluator)
-const result = await registry.execute(provider, () => provider.callApi(...), {
-  getHeaders: (result) => result.metadata?.headers,
-  isRateLimited: (result, error) => error?.message?.includes('429'),
-  getRetryAfter: (result, error) => parseRetryAfter(headers['retry-after']),
-});
+const result = await registry.execute(provider, () => provider.callApi(prompt));
 ```
 
 ### ProviderRateLimitState
@@ -85,7 +82,7 @@ FIFO queue with concurrency limiting:
 - Tracks remaining requests/tokens from headers
 - Schedules queue processing after rate limit windows
 
-Key insight: **Race-condition-free** slot allocation. All requests queue, then slots are allocated in FIFO order.
+Requests queue before slots are allocated in FIFO order.
 
 ### AdaptiveConcurrency
 
@@ -154,17 +151,17 @@ Determines retry behavior:
 
 ## Rate Limit Key Generation
 
-Each provider gets a unique "rate limit key" based on:
+The registry groups calls by a rate-limit key based on:
 
 - Provider ID (e.g., "openai:chat:gpt-4o")
-- API key hash (different keys = different rate limits)
-- Organization ID (if applicable)
+- The last four characters of `config.apiKey`, if that configured key has more than four characters
+- Configured API base URL, region, and organization, when present
 
-This ensures:
+When those configuration values are present, the key appends a truncated SHA-256 digest of the selected values to the provider ID. This is a grouping heuristic:
 
-- Same provider + same key = shared rate limit state
-- Same provider + different keys = separate rate limits
-- Different providers = completely isolated
+- Calls with the same provider ID and selected configuration share state.
+- Different API keys with the same suffix can share state. Credentials resolved outside `config.apiKey` do not distinguish pools here.
+- Different provider IDs create separate scheduler state, even if the upstream service imposes a shared quota.
 
 ## Key Design Decisions
 
@@ -175,7 +172,7 @@ Users shouldn't need to tune rate limit settings. The scheduler learns from resp
 ### 2. Fail-Safe Defaults
 
 - Default max concurrency: 4 (conservative)
-- Default retry delay: 60 seconds (when no header)
+- Default retry backoff: 1 second initially, increasing exponentially with jitter up to 60 seconds when no server delay is supplied
 - Max retries: 3 (prevents infinite loops)
 
 ### 3. Proactive Throttling
@@ -194,11 +191,11 @@ The scheduler wraps `provider.callApi()` without changing the interface. Existin
 
 The scheduler tracks:
 
-- `totalRequests` - All requests attempted
+- `totalRequests` - Calls submitted to the state, counted once before retries
 - `completedRequests` - Successful completions
 - `failedRequests` - Permanent failures (after retries)
 - `rateLimitHits` - Times 429 was encountered
-- `retriedRequests` - Requests that required retry
+- `retriedRequests` - Retry events, which can exceed the number of submitted calls
 - `avgLatencyMs`, `p50LatencyMs`, `p99LatencyMs` - Latency distribution
 
 ## Events
@@ -214,7 +211,7 @@ For monitoring/debugging, the scheduler emits:
 
 ## Testing
 
-256 tests covering:
+Scheduler tests cover:
 
 - Unit tests for each component
 - Edge cases (negative values, zero values, overflow)
@@ -223,6 +220,6 @@ For monitoring/debugging, the scheduler emits:
 
 ## Performance Characteristics
 
-- **Overhead**: Minimal - just slot acquisition and header parsing
-- **Memory**: O(providers) - one state object per unique rate limit key
+- **Overhead**: Slot acquisition, header parsing, and any retry/backoff work
+- **Memory**: One state object per unique rate-limit key
 - **Latency buffer**: Circular buffer, last 100 requests, O(1) insertion

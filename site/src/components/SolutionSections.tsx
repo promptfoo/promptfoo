@@ -102,7 +102,7 @@ export function ComplianceSection(props: SectionProps & { alsoSupports: string[]
         <p className={styles.sectionSubtitle}>{subtitle}</p>
         <div className={styles.complianceGridTwo}>{children}</div>
         <div className={styles.alsoSupportsSection}>
-          <p className={styles.alsoSupportsLabel}>Also supports</p>
+          <p className={styles.alsoSupportsLabel}>Related topics</p>
           <div className={styles.alsoSupportsBadges}>
             {alsoSupports.map((name) => (
               <span key={name} className={styles.alsoSupportsBadge}>

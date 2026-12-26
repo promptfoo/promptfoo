@@ -5,7 +5,7 @@ description: "Access Atlas Cloud's OpenAI-compatible LLM API to evaluate models 
 
 # Atlas Cloud
 
-[Atlas Cloud](https://www.atlascloud.ai/) is an AI API aggregation platform that provides unified access to 300+ AI models through one API key and billing account. Its LLM chat API is OpenAI-compatible, so it integrates with promptfoo using the same request shape as the OpenAI chat provider.
+[Atlas Cloud](https://www.atlascloud.ai/) is an API aggregator. It receives the prompt and routes it to the selected hosted model; check the current catalog and upstream recipient before sending private data. Its chat API uses an OpenAI-compatible request shape.
 
 ## Setup
 
@@ -41,6 +41,8 @@ tests:
         value: 'Paris'
 ```
 
+An uncached run normally makes one Atlas Cloud target request with no hosted judge. Run with `--no-share` to prevent automatic Cloud sharing. The shared adapter can forward ambient `OPENAI_ORGANIZATION`; unset that value unless it is deliberately intended for Atlas Cloud.
+
 The default `apiBaseUrl` is `https://api.atlascloud.ai/v1`; promptfoo appends `/chat/completions` when sending chat requests. Atlas Cloud's image and video APIs use separate endpoints and asynchronous prediction handling; the `atlascloud:` provider implements the chat API.
 
 ## Configuration Options
@@ -61,13 +63,13 @@ For the full shared option set, see the [OpenAI provider documentation](/docs/pr
 
 ## Custom Base URL or API Key Variable
 
-If you route Atlas Cloud through a proxy or internal gateway, override `apiBaseUrl`. You can also instruct promptfoo to read the Bearer token from a different environment variable by setting `apiKeyEnvar`.
+If you route Atlas Cloud through a proxy or internal gateway, override `apiBaseUrl`. Select a dedicated credential for the gateway with `apiKeyEnvar` and verify the destination first. A missing named variable fails instead of falling back to the Atlas Cloud token.
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 providers:
   - id: atlascloud:deepseek-v3
     config:
-      apiBaseUrl: https://proxy.example.com/atlas/v1
+      apiBaseUrl: https://atlas-gateway.example.invalid/v1
       apiKeyEnvar: MY_ATLASCLOUD_TOKEN
       temperature: 0.7
 ```

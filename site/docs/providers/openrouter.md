@@ -1,11 +1,11 @@
 ---
 sidebar_label: OpenRouter
-description: "Access 300+ models through OpenRouter's unified API gateway with configurable routing, proxy support, and OpenAI-compatible requests"
+description: 'Send chat requests through OpenRouter to a selected upstream model, configure gateway credentials and routing, and interpret reported cost and provider errors.'
 ---
 
 # OpenRouter
 
-[OpenRouter](https://openrouter.ai/) provides a unified interface for accessing LLM APIs, including models from OpenAI, Meta, Perplexity, and others. It follows the OpenAI API format - see our [OpenAI provider documentation](/docs/providers/openai/) for base API details.
+[OpenRouter](https://openrouter.ai/) receives the prompt and routes it to an upstream model provider. Review the selected route, provider fallback policy, retention, and pricing before sending private data. The adapter uses the OpenAI-compatible Chat Completions request shape.
 
 ## Setup
 
@@ -14,7 +14,7 @@ description: "Access 300+ models through OpenRouter's unified API gateway with c
 
 ## Popular current models
 
-OpenRouter's catalog changes quickly. These are popular model IDs that work well as starting points. Context lengths are from the OpenRouter catalog — check [OpenRouter Models](https://openrouter.ai/models) (or `GET /api/v1/models`) for live values.
+Use the current [OpenRouter model catalog](https://openrouter.ai/models) to verify the exact routed ID, deployment, context limit, and price. Gateway listings and native vendor lifecycles are separate: do not assume a gateway ID points to the same model or route as a native API alias.
 
 | Model ID                                                                                                   | Context (tokens) | Good for                           |
 | ---------------------------------------------------------------------------------------------------------- | ---------------: | ---------------------------------- |
@@ -41,34 +41,31 @@ For Responses, use `openai:responses:openai/gpt-6.2-sol` with `apiBaseUrl: https
 OpenRouter also offers `openai/gpt-6.2-astra-pro` and `openai/gpt-6.2-sol-pro`. These gateway model IDs select pro reasoning mode. [OpenRouter's OpenAI catalog](https://openrouter.ai/openai/)
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+prompts:
+  - Reply with a short greeting.
 providers:
   - id: openrouter:openai/gpt-6.2-sol
     config:
       reasoning_effort: medium
       max_completion_tokens: 1000
-
-  - id: openrouter:anthropic/claude-opus-5
-    config:
-      omitDefaults: true
-      max_tokens: 2000
-
-  - id: openrouter:google/gemini-2.5-flash
-    config:
-      temperature: 0.7
-      max_tokens: 4000
+tests:
+  - assert:
+      - type: javascript
+        value: typeof output === 'string' && output.trim().length > 0
 ```
+
+An uncached run normally makes one OpenRouter target request and no hosted judge request; gateway fallback or retries can add upstream attempts. Run with `--no-share` to prevent automatic Cloud sharing. The current adapter also forwards ambient `OPENAI_ORGANIZATION` as an `OpenAI-Organization` header; unset it for this destination unless deliberately required.
 
 If you route OpenRouter traffic through a proxy or OpenRouter-compatible gateway, set `apiBaseUrl` in the provider config. Precedence is `config.apiBaseUrl` → the hardcoded OpenRouter default (`https://openrouter.ai/api/v1`); the generic OpenAI `OPENAI_API_BASE_URL` / `OPENAI_BASE_URL` env fallbacks are not consulted for this provider.
 
-The same pattern applies to `apiKeyEnvar` — set it to read your API key from a custom environment variable name (default `OPENROUTER_API_KEY`).
+For a custom base, explicitly select a dedicated destination credential with `apiKeyEnvar`; do not let the default OpenRouter token go to an unrelated proxy. A missing named variable fails rather than falling back to `OPENROUTER_API_KEY`. Replace the reserved hostname only after verifying the endpoint.
 
 ```yaml
 providers:
   - id: openrouter:openai/gpt-6-luna
     config:
-      apiBaseUrl: https://proxy.example.com/openrouter/api/v1
-      apiKeyEnvar: MY_PROXY_KEY # optional: read the Bearer token from $MY_PROXY_KEY
+      apiBaseUrl: https://openrouter-gateway.example.invalid/api/v1
+      apiKeyEnvar: MY_PROXY_KEY # dedicated credential for the verified gateway
 ```
 
 ## Cost reporting
@@ -101,7 +98,7 @@ OpenRouter can report a [provider error alongside partial output](https://openro
 
 ## Features
 
-- Access to 300+ models through a single API
+- Route to models listed in the current catalog
 - Mix free and paid models in your evaluations
 - Support for text and multimodal (vision) models
 - Compatible with OpenAI API format

@@ -52,15 +52,17 @@ Novita accepts OpenAI options such as `temperature`, `max_tokens`, and `top_p`.
 Chat and completion requests default to `temperature: 1`; set it to `0` for less variation.
 
 Promptfoo uses `https://api.novita.ai/openai/v1` by default.
-For an OpenAI-compatible proxy or test server, set `apiBaseUrl` explicitly:
+An alternate endpoint receives the prompt and bearer credential. For a verified, separately authorized proxy, use a destination-specific selector; the placeholder below is intentionally nonresolving:
 
 ```yaml
 providers:
   - id: novita:chat:meta-llama/llama-3.3-70b-instruct
     config:
-      apiBaseUrl: https://my-proxy.example.com/openai/v1
+      apiBaseUrl: https://novita-gateway.example.invalid/openai/v1
       apiKeyEnvar: MY_NOVITA_PROXY_KEY
 ```
+
+A missing selected key does not fall back to `NOVITA_API_KEY`. Do not rely on this for redirect protection; restrict unexpected destinations separately.
 
 For the API contract and available models, see Novita's
 [chat completion API](https://novita.ai/docs/api-reference/model-apis-llm-create-chat-completion),
@@ -76,5 +78,4 @@ Initialize the bundled example:
 npx promptfoo@latest init --example provider-novita
 ```
 
-The example checks a short factual response from a Novita chat model and is a
-good starting point for local smoke testing.
+The example checks whether one hosted Novita response contains `Paris`. That substring check does not establish general factual accuracy. Novita and its selected model service receive the prompt; run with `--no-share` if results should not be uploaded to Promptfoo Cloud.

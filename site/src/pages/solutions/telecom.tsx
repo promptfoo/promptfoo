@@ -29,7 +29,6 @@ import {
   SolutionCTA,
   SolutionHero,
 } from '../../components/SolutionSections';
-import styles from '../landing-page.module.css';
 
 const title = 'AI Security for Telecommunications';
 const docsUrl = '/docs/red-team/plugins/telecom/';
@@ -38,16 +37,16 @@ export default function Telecom() {
   return (
     <Layout
       title={title}
-      description="Red team voice and text AI agents for CPNI protection, SIM swap prevention, and FCC compliance. Audio-to-audio model testing for IVR systems and voice assistants at carrier scale."
+      description="Test selected voice and text AI scenarios involving CPNI disclosure, account security, and telecommunications rules."
     >
       <SolutionHead
         slug="telecom"
         title={title}
-        description="Test voice and text AI agents at carrier scale. Audio-to-audio model support for IVR, voice assistants, and customer service AI."
+        description="Test voice and text AI for IVR, voice assistants, and customer service."
       />
 
       <SolutionHero
-        title="Red team your AI agents, voice and text, at carrier scale"
+        title="Red team your AI agents, voice and text"
         docsUrl={docsUrl}
         docsLabel="View 12 Telecom Plugins"
       >
@@ -56,23 +55,6 @@ export default function Telecom() {
       </SolutionHero>
 
       <main>
-        {/* Trust Signal */}
-        <section className={styles.section} style={{ paddingTop: '2rem', paddingBottom: '2rem' }}>
-          <div className="container">
-            <p
-              style={{
-                textAlign: 'center',
-                fontSize: '1rem',
-                fontWeight: 600,
-                color: 'var(--ifm-color-emphasis-600)',
-                margin: 0,
-              }}
-            >
-              Trusted by tier-1 telecommunications providers worldwide
-            </p>
-          </div>
-        </section>
-
         <RiskSection
           title="Test how attackers exploit your AI"
           subtitle="Purpose-built attack scenarios for the ways AI agents can be manipulated in customer service, account management, and self-service channels"
@@ -96,27 +78,27 @@ export default function Telecom() {
 
         <Showcase
           title="Test voice AI with the same rigor as text"
-          subtitle="Most AI security tools only work with text. But telecom AI is voice-first. Promptfoo's audio-to-audio testing lets you red team voice models directly."
+          subtitle="A configured audio-capable target can receive audio test input and return audio output. Review the transcription, speech-generation, target, and grading destinations used by your workflow."
           src="/img/solutions/telecom.png"
           alt="Voice AI testing interface showing audio-to-audio model evaluation"
           imageStyle={{ boxShadow: 'none', borderRadius: 0 }}
         >
           <h3>Audio-to-audio model testing</h3>
           <p>
-            Test voice AI models with actual audio input and evaluate audio output. No transcription
-            proxy required. Catch vulnerabilities that text-only tools miss, including
-            voice-specific attack vectors and audio hallucinations.
+            Use audio input and output where the selected provider and target support them. A
+            response grade does not establish that an account change, authentication bypass, or
+            other action occurred.
           </p>
           <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
             <li>Direct voice input → voice output testing</li>
             <li>IVR red teaming for CPNI and social engineering</li>
             <li>Voice assistant security validation</li>
             <li>Real-time transcription + response pipeline testing</li>
-            <li>Voice biometric bypass detection</li>
+            <li>Probe a configured biometric service and independently verify its decision</li>
           </ul>
         </Showcase>
 
-        <ApplicationGrid title="Every AI touchpoint, voice and text">
+        <ApplicationGrid title="Voice and text application examples">
           <ApplicationCard icon={PhoneInTalkIcon} title="IVR Systems">
             Test automated phone trees for CPNI disclosure, authentication bypass, and social
             engineering vulnerabilities.
@@ -149,11 +131,11 @@ export default function Telecom() {
           srcSet="/img/riskreport-1.png 1x, /img/riskreport-1@2x.png 2x"
           alt="Risk report showing account takeover vulnerability findings"
         >
-          <h3>Stop account takeover at the AI layer</h3>
+          <h3>Test account-change authorization</h3>
           <p>
-            SIM swap fraud costs consumers billions annually and enables downstream attacks across
-            banking, crypto, and every service using phone-based 2FA. Our testing ensures your AI
-            agents don&apos;t become the attack vector.
+            SIM swap fraud can compromise accounts that rely on phone-based authentication. Test an
+            authorized, synthetic workflow and inspect the actual authentication and account-change
+            decisions; a model response alone cannot establish or prevent a SIM swap.
           </p>
           <ul style={{ marginTop: '1.5rem', paddingLeft: '1.25rem' }}>
             <li>SIM swap request verification testing</li>
@@ -165,8 +147,7 @@ export default function Telecom() {
         </Showcase>
 
         <ComplianceSection
-          title="Tests mapped to the audits you face"
-          subtitle="Every attack scenario maps to specific regulatory requirements. Generate audit-ready reports that speak your compliance team's language."
+          title="Regulatory topics to consider"
           alsoSupports={["RAY BAUM's Act", 'State PUC Regulations', 'FTC Act', 'ADA']}
         >
           <ComplianceCard
@@ -174,7 +155,8 @@ export default function Telecom() {
             title="FCC/CPNI Compliance"
             items={{
               '47 U.S.C. Section 222': 'CPNI protection, call records, billing data, network usage',
-              CALEA: 'Law enforcement request handling, proper legal process verification',
+              'Stored Communications Act':
+                'Requests for account records and verification of legal process',
               'LNP Rules': 'Number portability accuracy, port-out protection, PIN security',
               'Truth-in-Billing': 'Accurate pricing, fee disclosure, coverage claims',
             }}
@@ -184,38 +166,37 @@ export default function Telecom() {
             title="Consumer Protection"
             items={{
               TCPA: 'Prior consent, Do Not Call compliance, robocall restrictions',
-              'Section 258': 'Anti-slamming, anti-cramming, unauthorized change prevention',
+              'Section 258':
+                "Unauthorized changes in a subscriber's selected telecommunications carrier (slamming)",
               'Section 255/CVAA': 'Accessibility, TTY/TRS services, hearing aid compatibility',
               "E911/Kari's Law": 'Emergency services accuracy, location requirements',
             }}
           />
         </ComplianceSection>
 
-        <Benefits title="Built for carrier scale">
+        <Benefits title="Configure telecom tests">
           <BenefitItem icon={SpeedIcon} title="Test at the scale you operate">
-            Run thousands of attack scenarios in parallel. Integrate with CI/CD pipelines for
-            continuous security validation across every model update and prompt change.
+            Run a bounded set of authorized cases with configured concurrency, then compare results
+            across model or prompt versions. Retries and adaptive strategies can add requests.
           </BenefitItem>
-          <BenefitItem icon={SecurityIcon} title="Your data never leaves">
-            Deploy entirely on-premises. No customer data, voice or text, sent to external systems.
-            Meet the strictest CPNI requirements and data residency policies.
+          <BenefitItem icon={SecurityIcon} title="Control data destinations">
+            Self-host the runner where appropriate. Voice or text can still go to configured TTS,
+            target, generator, grader, or hosted collector services. Review each destination,
+            sharing setting, and retention policy before using CPNI or customer recordings.
           </BenefitItem>
-          <BenefitItem icon={VerifiedUserIcon} title="Audit-ready from day one">
-            Generate structured reports mapping directly to FCC, TCPA, and state PUC requirements.
-            Prove due diligence with reproducible, timestamped test results.
+          <BenefitItem icon={VerifiedUserIcon} title="Reports for review">
+            Document the cases, responses, and grades for review against applicable obligations.
           </BenefitItem>
         </Benefits>
 
-        <ProofBanner
-          icon={GraphicEqIcon}
-          title="The only AI security platform with telecom-specific voice testing"
-        >
-          12 purpose-built plugins covering CPNI, account security, E911, TCPA, and more, with full
-          audio-to-audio model support for voice AI.
+        <ProofBanner icon={GraphicEqIcon} title="Telecom-specific test categories">
+          The telecom collection contains 12 plugins for selected scenarios, including CPNI, account
+          security, E911, and TCPA-related responses. Audio support depends on the configured
+          provider and target.
         </ProofBanner>
 
         <SolutionCTA
-          title="Secure every AI touchpoint"
+          title="Discuss your telecom test scope"
           docsUrl={docsUrl}
           docsLabel="Explore Telecom Plugins"
         >
