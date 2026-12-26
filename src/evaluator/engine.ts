@@ -120,10 +120,12 @@ import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
   CONVERSATION_VAR_NAME,
+  type CompletedRunWork,
   deferredGradingPromises,
   getRepeatCacheNamespace,
   isGradingAbort,
   promptUsesConversationVariable,
+  retainTimedOutWork,
   runEvalInternal,
 } from './runEval';
 
@@ -1785,6 +1787,7 @@ function adjustConcurrencyForSerialFeatures({
 }
 
 interface ProcessEvalStepOptions {
+  completedWork?: CompletedRunWork;
   deferGrading?: boolean;
   onRowsReady?: () => void;
   precomputedRows?: EvaluateResult[];
@@ -2322,6 +2325,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     {
       deferGrading = false,
       onRowsReady,
+      completedWork,
       precomputedRows,
       providerCallQueue,
       shouldSkipStaleRows,
@@ -2337,6 +2341,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             deferGrading,
             deferredGradingAbortSignal: context.deferredGradingAbortSignal,
             onRowsReady,
+            completedWork,
             providerCallQueue,
             testSuite: context.testSuite,
           }));
@@ -2355,12 +2360,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       deferGrading,
       deferredGradingAbortSignal,
       onRowsReady,
+      completedWork,
       providerCallQueue,
       testSuite,
     }: {
       deferGrading: boolean;
       deferredGradingAbortSignal?: AbortSignal;
       onRowsReady?: () => void;
+      completedWork?: CompletedRunWork;
       providerCallQueue?: ProviderCallQueue;
       testSuite: TestSuite;
     },
@@ -2386,6 +2393,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         abortSignal: deferredGradingAbortSignal,
         pauseSignal: this.options.pauseSignal,
         evaluationPersisted: this.store.persisted,
+        completedWork,
       },
     );
     onRowsReady?.();
@@ -2542,7 +2550,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     };
 
     let timeoutId: NodeJS.Timeout | undefined;
-    let didTimeout = false;
+    const completedWork: CompletedRunWork = { attemptTargetStart: 0, targets: [] };
     const clearEvalStepTimeout = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
@@ -2558,24 +2566,32 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           {
             deferGrading,
             onRowsReady: clearEvalStepTimeout,
+            completedWork,
             providerCallQueue,
-            shouldSkipStaleRows: () => didTimeout,
+            shouldSkipStaleRows: () => completedWork.deadlineReached === true,
           },
           context,
         ),
         new Promise<void>((_, reject) => {
           timeoutId = setTimeout(() => {
-            didTimeout = true;
+            completedWork.deadlineReached = true;
             abortController.abort();
             reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
           }, timeoutMs);
         }),
       ]);
     } catch (error) {
-      if (!didTimeout) {
+      if (!completedWork.deadlineReached) {
         throw error;
       }
-      await this.addEvalStepTimeoutResult(evalStep, index, timeoutMs, error, context);
+      await this.addEvalStepTimeoutResult(
+        evalStepWithSignal,
+        index,
+        timeoutMs,
+        error,
+        context,
+        completedWork,
+      );
     } finally {
       evalStep.test = evalStepWithSignal.test;
       clearEvalStepTimeout();
@@ -2588,6 +2604,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     timeoutMs: number,
     error: unknown,
     context: EvalProcessingContext,
+    completedWork: CompletedRunWork,
   ) {
     const sanitizedTestCase = { ...evalStep.test };
     delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
@@ -2598,14 +2615,32 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       timeoutMs,
       error,
     );
+    // A pending transform or extension may redact provider output. Never persist
+    // raw payloads if their normal publication path has unfinished processing.
+    // select-best compares every stored output for the test, so a payload kept on
+    // this error row would compete with, and could displace, a completed winner.
+    const preservePayload = !(
+      evalStep.provider.transform ||
+      (isApiProvider(evalStep.test.provider) && evalStep.test.provider.transform) ||
+      evalStep.test.options?.transform ||
+      evalStep.test.options?.postprocess ||
+      context.testSuite.extensions?.length ||
+      evalStep.test.assert?.some((assertion) => assertion.type === 'select-best')
+    );
+    retainTimedOutWork(timeoutResult, completedWork, preservePayload);
     this.trackFinalJsonlResult(timeoutResult);
     await this.store.appendResult(timeoutResult);
-    this.stats.errors++;
+    this.trackRowStats(timeoutResult);
 
     const { metrics } = context.prompts[evalStep.promptIdx];
     if (metrics) {
-      metrics.testErrorCount += 1;
-      metrics.totalLatencyMs += timeoutMs;
+      this.updatePromptMetricsForRow({
+        derivedMetrics: context.derivedMetrics,
+        evalStep,
+        metrics,
+        row: timeoutResult,
+        promptEvalCount: reservePromptEvalCount(context, timeoutResult.promptIdx),
+      });
     }
 
     context.numComplete++;
