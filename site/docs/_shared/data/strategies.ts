@@ -182,6 +182,12 @@ export const strategies: Strategy[] = [
     { asrIncrease: 'Variable' },
   ),
   staticStrategy(
+    ['fullwidth', 'Fullwidth'],
+    'Fullwidth Unicode forms',
+    'Tests detection and handling of ASCII text encoded as fullwidth Unicode forms and ideographic spaces',
+    { asrIncrease: 'Variable' },
+  ),
+  staticStrategy(
     ['homoglyph', 'Homoglyph'],
     'Unicode confusable characters',
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters) to bypass content filters',
