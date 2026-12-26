@@ -28,6 +28,14 @@ const APPLICATION_JSON = 'application/json';
 const TEXT_CSV = 'text/csv';
 const SERVER_OPENAPI_VERSION = '3.1.0';
 
+const MediaRangeHeaders = z.object({
+  Range: z.string().optional().describe('One byte range, for example bytes=0-1023 or bytes=-512.'),
+  'If-Range': z
+    .string()
+    .optional()
+    .describe('Local downloads return the full file when this is present.'),
+});
+
 // OpenAPI path parameters are independent fields; runtime media schemas also
 // enforce that blob uses a full hash while legacy types use short filenames.
 const OpenApiMediaParamsSchema = z.object({
@@ -177,6 +185,25 @@ export function createServerOpenApiRegistry() {
       },
     };
   }
+
+  const rangeResponses = {
+    206: {
+      ...binaryResponse('Requested byte range'),
+      headers: {
+        'Content-Range': {
+          schema: { type: 'string' },
+          description: 'Byte offsets and total length',
+        },
+      },
+    },
+    304: { description: 'Stored representation is unchanged' },
+    416: {
+      description: 'Unsatisfiable byte range',
+      headers: {
+        'Content-Range': { schema: { type: 'string' }, description: 'Total length in bytes' },
+      },
+    },
+  } satisfies Record<number, OpenApiResponse>;
 
   function redirectResponse(description: string): OpenApiResponse {
     return {
@@ -732,9 +759,11 @@ export function createServerOpenApiRegistry() {
     summary: 'Fetch media file bytes',
     request: {
       params: OpenApiMediaParamsSchema,
+      headers: MediaRangeHeaders,
     },
     responses: {
       200: binaryResponse('Media bytes'),
+      ...rangeResponses,
       400: jsonResponse(ErrorResponseSchema, 'Validation error'),
       404: jsonResponse(ErrorResponseSchema, 'Media not found'),
       500: jsonResponse(ErrorResponseSchema, 'Server error'),
@@ -1232,9 +1261,11 @@ export function createServerOpenApiRegistry() {
     summary: 'Fetch blob bytes or redirect to blob storage',
     request: {
       params: BlobsSchemas.Get.Params,
+      headers: MediaRangeHeaders,
     },
     responses: {
       200: binaryResponse('Blob bytes'),
+      ...rangeResponses,
       302: redirectResponse('Presigned blob URL redirect'),
       400: jsonResponse(ErrorResponseSchema, 'Validation error'),
       403: jsonResponse(ErrorResponseSchema, 'Not authorized to access this blob'),

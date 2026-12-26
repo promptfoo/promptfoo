@@ -92,21 +92,48 @@ describe('serving stored bytes', () => {
     await download(hash).expect(404, { error: 'Blob not found' });
     await save(png, 'image/png');
     await download(hash).expect(403, { error: 'Not authorized to access this blob' });
+    const denied = await download(hash).set('Range', 'bytes=100-').expect(403);
+    expect(denied.headers['content-range']).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
 
     await save(png, 'image/png', 'local');
     const res = await download(hash)
-      .set('Range', 'bytes=2-4')
       .expect(200)
       .expect('Content-Type', 'image/png')
       .expect('Content-Length', '68')
       .expect('Cache-Control', 'public, max-age=31536000, immutable')
-      .expect('Accept-Ranges', 'none')
+      .expect('Accept-Ranges', 'bytes')
       .expect('X-Content-Type-Options', 'nosniff');
     expect(res.headers['content-range']).toBeUndefined();
     expect(res.body).toEqual(png);
     expect(read).toHaveBeenCalledExactlyOnceWith(hash);
+  });
+
+  it('returns exactly the requested bytes of a referenced asset', async () => {
+    const hash = await save(png, 'image/png', 'local');
+    const res = await download(hash)
+      .set('Range', 'bytes=2-4')
+      .expect(206)
+      .expect('Content-Range', 'bytes 2-4/68')
+      .expect('Content-Length', '3')
+      .expect('Content-Type', 'image/png')
+      .expect('X-Content-Type-Options', 'nosniff');
+    expect(res.body).toEqual(png.subarray(2, 5));
+  });
+
+  it('keeps untrusted types as attachments for large partial downloads', async () => {
+    const bytes = Buffer.from('x'.repeat(4096));
+    const hash = await save(bytes, 'image/svg+xml', 'local');
+    const res = await download(hash)
+      .set('Accept-Encoding', 'gzip')
+      .set('Range', 'bytes=1-2048')
+      .expect(206)
+      .expect('Content-Length', '2048')
+      .expect('Vary', /Accept-Encoding/i)
+      .expect('Content-Disposition', 'attachment')
+      .expect('X-Content-Type-Options', 'nosniff');
+    expect(res.headers['content-encoding']).toBeUndefined();
   });
 
   it('serves registered MIME with retained bytes when the passive types disagree', async () => {
