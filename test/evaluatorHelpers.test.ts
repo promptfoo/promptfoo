@@ -251,6 +251,73 @@ describe('resolveVariables', () => {
     expect(await render('{{alias}} {{sum}}', vars)).toBe('{{a}} 5');
   });
 
+  it('bounds downstream Nunjucks expansion for acyclic variable templates', async () => {
+    const vars = {
+      a: '{{part}}'.repeat(12_000),
+      part: '{{payload | safe}}',
+      payload: 'x'.repeat(50_000),
+    };
+    await expect(render('{{a}}', vars)).rejects.toThrow(/Variable expansion exceeded .*a/);
+  });
+
+  it('allows shrinking filters and single-use large input variables in text prompts', async () => {
+    const payload = 'x'.repeat(100_000);
+    expect(
+      await render('{{a}}', {
+        a: '{{ payload | length }}'.repeat(100),
+        payload,
+      }),
+    ).toBe('100000'.repeat(100));
+
+    const largeInput = 'x'.repeat(9 * 1024 * 1024);
+    const rendered = await render('prefix:{{largeInput}}', { largeInput });
+    expect(rendered.length).toBe('prefix:'.length + largeInput.length);
+  });
+
+  it('excludes template-local bindings from cycle detection and phase-1 substitution', async () => {
+    expect(await render('{{a}}', { a: '{% set a = "Hello" %}{{a}}' })).toBe('Hello');
+    expect(
+      await render('{{a}}', {
+        a: '{% set b = "Local" %}{{b}} {{c}}',
+        b: 'Global',
+        c: 'World',
+      }),
+    ).toBe('Local World');
+    expect(
+      await render('{{a}}', {
+        a: '{{a}}{% set a = "Hello" %}{{a}}',
+      }),
+    ).toBe('{{a}}{% set a = "Hello" %}{{a}}');
+  });
+
+  it('resolves many fragment-assembled references without quadratic cycle rescans', () => {
+    const count = 4_000;
+    const variables: Record<string, string> = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`value${index}`, '{{open}}{{label}}{{close}}']),
+    );
+    variables.open = '{{';
+    variables.label = 'known';
+    variables.close = '}}';
+    variables.known = 'Alice';
+
+    const result = resolveVariables(variables);
+    expect(result.value0).toBe('Alice');
+    expect(result[`value${count - 1}`]).toBe('Alice');
+  });
+
+  it('marks ancestors cyclic when a fragment-assembled reference closes an indirect cycle', async () => {
+    const vars = {
+      alias: '{{a}}',
+      a: '{{b}}',
+      b: '{{open}}{{name}}{{close}}'.repeat(4),
+      open: '{{',
+      name: 'a',
+      close: '}}',
+      sum: '{{ 2 + 3 }}',
+    };
+    expect(await render('{{alias}} {{sum}}', vars)).toBe('{{a}}'.repeat(4) + ' 5');
+  });
+
   it('should resolve a defined placeholder that follows an unresolved one', () => {
     const variables = {
       message: 'Hello {{ undefined_var }} and {{ name }}',

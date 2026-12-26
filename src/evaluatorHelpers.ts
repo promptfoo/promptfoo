@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import * as path from 'path';
 
+import nunjucksLib from 'nunjucks';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
@@ -28,7 +29,11 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingPro
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
-import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  templateReferencesVariable,
+} from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -57,12 +62,203 @@ export async function extractTextFromPDF(pdfPath: string): Promise<string> {
 // strings themselves do not count toward this budget.
 const MAX_VARIABLE_EXPANSION = 8 * 1024 * 1024;
 
+type NunjucksRuntimeWithSuppress = {
+  suppressValue?: (val: unknown, autoescape: boolean) => unknown;
+};
+
+class VariableExpansionError extends Error {}
+
+type ExpansionBudget = {
+  charge: (key: string, addedLength: number) => void;
+};
+
+function createExpansionBudget(limit = MAX_VARIABLE_EXPANSION): ExpansionBudget {
+  let remaining = limit;
+  return {
+    charge(key: string, addedLength: number): void {
+      remaining -= Math.max(0, addedLength);
+      if (remaining < 0) {
+        throw new VariableExpansionError(
+          `Variable expansion exceeded ${limit} characters while resolving "${key}". Reduce repeated variable references or the size of substituted values.`,
+        );
+      }
+    },
+  };
+}
+
+function getPromptExpansionLimit(vars: Record<string, VarValue>): number {
+  let inputSize = 0;
+  for (const value of Object.values(vars)) {
+    if (typeof value === 'string') {
+      inputSize += value.length;
+    }
+  }
+  return MAX_VARIABLE_EXPANSION + inputSize;
+}
+
+function renderStringBounded(
+  nunjucks: ReturnType<typeof getNunjucksEngine>,
+  template: string,
+  vars: Record<string, VarValue>,
+  key: string,
+  budget: ExpansionBudget,
+): string {
+  const runtime = (nunjucksLib as unknown as { runtime?: NunjucksRuntimeWithSuppress }).runtime;
+  const originalSuppressValue =
+    runtime && typeof runtime.suppressValue === 'function' ? runtime.suppressValue : undefined;
+  let meteredOutput = 0;
+  let budgetError: VariableExpansionError | undefined;
+
+  if (runtime && originalSuppressValue) {
+    runtime.suppressValue = function boundedSuppressValue(val: unknown, autoescape: boolean) {
+      const result = originalSuppressValue.call(this, val, autoescape);
+      const length =
+        typeof result === 'string' ? result.length : result == null ? 0 : String(result).length;
+      if (length > 0) {
+        meteredOutput += length;
+        try {
+          budget.charge(key, length);
+        } catch (error) {
+          if (error instanceof VariableExpansionError) {
+            budgetError = error;
+          }
+          throw error;
+        }
+      }
+      return result;
+    };
+  }
+
+  let rendered: string;
+  try {
+    rendered = nunjucks.renderString(template, vars);
+  } catch (error) {
+    if (budgetError) {
+      throw budgetError;
+    }
+    throw error;
+  } finally {
+    if (runtime && originalSuppressValue) {
+      runtime.suppressValue = originalSuppressValue;
+    }
+  }
+
+  const extraGrowth = rendered.length - template.length - meteredOutput;
+  if (extraGrowth > 0) {
+    budget.charge(key, extraGrowth);
+  }
+  return rendered;
+}
+
 function getVariableDependencies(value: string, regex: RegExp): Set<string> {
   const references = new Set<string>();
+  const hasNunjucksSyntax = value.includes('{%') || value.includes('{#');
+  const checked = hasNunjucksSyntax ? new Set<string>() : undefined;
   for (const [, name] of value.matchAll(regex)) {
+    if (checked) {
+      if (checked.has(name)) {
+        continue;
+      }
+      checked.add(name);
+      if (!templateReferencesVariable(value, name)) {
+        continue;
+      }
+    }
     references.add(name);
   }
   return references;
+}
+
+function addDependent(dependents: Map<string, Set<string>>, target: string, parent: string): void {
+  let parents = dependents.get(target);
+  if (!parents) {
+    parents = new Set<string>();
+    dependents.set(target, parents);
+  }
+  parents.add(parent);
+}
+
+function updateVariableDependencies(
+  key: string,
+  previousReferences: Set<string>,
+  nextReferences: Set<string>,
+  dependencies: Map<string, Set<string>>,
+  dependents: Map<string, Set<string>>,
+): void {
+  dependencies.set(key, nextReferences);
+  for (const oldRef of previousReferences) {
+    if (!nextReferences.has(oldRef)) {
+      dependents.get(oldRef)?.delete(key);
+    }
+  }
+  for (const newRef of nextReferences) {
+    if (!previousReferences.has(newRef) && dependencies.has(newRef)) {
+      addDependent(dependents, newRef, key);
+    }
+  }
+}
+
+function canReach(
+  dependencies: Map<string, Set<string>>,
+  dependents: Map<string, Set<string>>,
+  start: string,
+  target: string,
+): boolean {
+  if (start === target) {
+    return true;
+  }
+  const targetParents = dependents.get(target);
+  const startDeps = dependencies.get(start);
+  if (!targetParents || targetParents.size === 0 || !startDeps || startDeps.size === 0) {
+    return false;
+  }
+  const visited = new Set<string>([target]);
+  const stack = [...targetParents];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === start) {
+      return true;
+    }
+    if (visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+    const parents = dependents.get(current);
+    if (parents) {
+      for (const parent of parents) {
+        if (!visited.has(parent)) {
+          stack.push(parent);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function markCyclicAncestors(
+  start: string,
+  dependents: Map<string, Set<string>>,
+  cyclicVars: Set<string>,
+): void {
+  if (cyclicVars.has(start)) {
+    return;
+  }
+  const stack = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (cyclicVars.has(current)) {
+      continue;
+    }
+    cyclicVars.add(current);
+    const parents = dependents.get(current);
+    if (parents) {
+      for (const parent of parents) {
+        if (!cyclicVars.has(parent)) {
+          stack.push(parent);
+        }
+      }
+    }
+  }
 }
 
 function buildVariableDependencies(
@@ -79,8 +275,10 @@ function buildVariableDependencies(
   return dependencies;
 }
 
-function findCyclicVariables(dependencies: Map<string, Set<string>>): Set<string> {
-  const dependents = new Map<string, string[]>();
+function findCyclicVariables(
+  dependencies: Map<string, Set<string>>,
+  dependents: Map<string, Set<string>>,
+): Set<string> {
   const remainingReferences = new Map<string, number>();
   const ready: string[] = [];
   for (const [key, references] of dependencies) {
@@ -91,9 +289,7 @@ function findCyclicVariables(dependencies: Map<string, Set<string>>): Set<string
         continue;
       }
       count++;
-      const parents = dependents.get(name) ?? [];
-      parents.push(key);
-      dependents.set(name, parents);
+      addDependent(dependents, name, key);
     }
     remainingReferences.set(key, count);
     if (count === 0) {
@@ -131,23 +327,15 @@ function resolveVariableReferences(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
+  budget: ExpansionBudget = createExpansionBudget(),
 ): ReadonlySet<string> {
   const regex = /\{\{\s*(\w+)\s*\}\}/g; // Matches {{variableName}}, {{ variableName }}, etc.
   const skippedVars = new Set(skipResolveVars);
   const resolvedFromSkipped = varsResolvedFromSkipped ?? new Set<string>();
   const isSkipped = (key: string) => skippedVars.has(key) || resolvedFromSkipped.has(key);
   const dependencies = buildVariableDependencies(variables, regex, isSkipped);
-  let cyclicVars = findCyclicVariables(dependencies);
-  let remainingExpansion = MAX_VARIABLE_EXPANSION;
-
-  function chargeExpansion(key: string, addedLength: number): void {
-    remainingExpansion -= Math.max(0, addedLength);
-    if (remainingExpansion < 0) {
-      throw new Error(
-        `Variable expansion exceeded ${MAX_VARIABLE_EXPANSION} characters while resolving "${key}". Reduce repeated variable references or the size of substituted values.`,
-      );
-    }
-  }
+  const dependents = new Map<string, Set<string>>();
+  const cyclicVars = findCyclicVariables(dependencies, dependents);
 
   // Finish ordinary aliases before copying skipped values. Once copied, their
   // contents must remain opaque, even when they contain valid variable names.
@@ -165,6 +353,9 @@ function resolveVariableReferences(
         let referencesSkipped = false;
         // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
         const newValue = value.replace(regex, (placeholder: string, varName: string) => {
+          if (!previousReferences.has(varName)) {
+            return placeholder;
+          }
           const replacement = Object.prototype.hasOwnProperty.call(variables, varName)
             ? variables[varName]
             : undefined;
@@ -182,7 +373,7 @@ function resolveVariableReferences(
           }
           const text = String(replacement);
           // Charge before replace can assemble the expanded string.
-          chargeExpansion(key, text.length - placeholder.length);
+          budget.charge(key, text.length - placeholder.length);
           return text;
         });
         if (referencesSkipped) {
@@ -198,13 +389,23 @@ function resolveVariableReferences(
           continue;
         }
         const references = getVariableDependencies(newValue, regex);
-        dependencies.set(key, references);
+        updateVariableDependencies(key, previousReferences, references, dependencies, dependents);
         // Inlining an acyclic dependency can only carry over existing
-        // paths. A newly assembled reference can introduce a cycle.
-        if (
-          [...references].some((name) => dependencies.has(name) && !inheritedDependencies.has(name))
-        ) {
-          cyclicVars = findCyclicVariables(dependencies);
+        // paths. Only mark `key` and its ancestors cyclic when a newly
+        // assembled reference reaches `key` or enters an already-cyclic
+        // subgraph.
+        let newlyCyclic = false;
+        for (const name of references) {
+          if (!dependencies.has(name) || inheritedDependencies.has(name)) {
+            continue;
+          }
+          if (cyclicVars.has(name) || canReach(dependencies, dependents, name, key)) {
+            newlyCyclic = true;
+            break;
+          }
+        }
+        if (newlyCyclic) {
+          markCyclicAncestors(key, dependents, cyclicVars);
         }
       }
       iterations++;
@@ -562,7 +763,13 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  const cyclicVars = resolveVariableReferences(vars, skipRenderVars, varsResolvedFromSkipped);
+  const expansionBudget = createExpansionBudget();
+  const cyclicVars = resolveVariableReferences(
+    vars,
+    skipRenderVars,
+    varsResolvedFromSkipped,
+    expansionBudget,
+  );
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -642,7 +849,13 @@ export async function renderPrompt(
     if (getEnvBool('PROMPTFOO_DISABLE_JSON_AUTOESCAPE')) {
       // Pre-process: auto-wrap in {% raw %} if partial Nunjucks tags detected
       basePrompt = autoWrapRawIfPartialNunjucks(basePrompt);
-      return nunjucks.renderString(basePrompt, vars);
+      return renderStringBounded(
+        nunjucks,
+        basePrompt,
+        vars,
+        'prompt',
+        createExpansionBudget(getPromptExpansionLimit(vars)),
+      );
     }
 
     const parsed = JSON.parse(basePrompt);
@@ -651,7 +864,7 @@ export async function renderPrompt(
     return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
   } catch (error) {
     // Retrying with the whole prompt would run the failed custom filter again.
-    if (inCustomFilter) {
+    if (inCustomFilter || error instanceof VariableExpansionError) {
       throw error;
     }
     // Vars values can be template strings, so we need to render them first:
@@ -661,7 +874,8 @@ export async function renderPrompt(
           typeof value !== 'string' ||
           skipRenderVars?.includes(key) ||
           varsResolvedFromSkipped.has(key) ||
-          cyclicVars.has(key)
+          cyclicVars.has(key) ||
+          (!value.includes('{{') && !value.includes('{%') && !value.includes('{#'))
         ) {
           return [key, value];
         }
@@ -670,7 +884,16 @@ export async function renderPrompt(
           return [key, value];
         }
 
-        return [key, nunjucks.renderString(autoWrapRawIfPartialNunjucks(value), vars)];
+        return [
+          key,
+          renderStringBounded(
+            nunjucks,
+            autoWrapRawIfPartialNunjucks(value),
+            vars,
+            key,
+            expansionBudget,
+          ),
+        ];
       }),
     );
 
@@ -679,7 +902,13 @@ export async function renderPrompt(
     // Note: Explicitly not using `renderVarsInObject` as it will re-call `renderString`; each call will
     // strip Nunjucks Tags, which breaks using raw (https://mozilla.github.io/nunjucks/templating.html#raw) e.g.
     // {% raw %}{{some_string}}{% endraw %} -> {{some_string}} -> ''
-    return nunjucks.renderString(basePrompt, renderedVars);
+    return renderStringBounded(
+      nunjucks,
+      basePrompt,
+      renderedVars,
+      'prompt',
+      createExpansionBudget(getPromptExpansionLimit(renderedVars)),
+    );
   }
 }
 
