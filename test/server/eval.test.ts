@@ -52,41 +52,36 @@ afterEach(async () => {
 });
 
 it.each([
-  [{}, 'table'],
-  [{ table: {} }, 'head'],
-  [{ table: { head: {} } }, 'prompts'],
-  [{ table: { head: { prompts: 'invalid' } } }, 'prompts'],
-] as const)('rejects incomplete legacy save %j before persistence', async (results, field) => {
+  ['table', { data: { config: {}, results: {} } }],
+  ['head', { data: { config: {}, results: { table: {} } } }],
+  ['prompts', { data: { config: {}, results: { table: { head: {} } } } }],
+  [
+    'prompts[0]',
+    { data: { config: {}, results: { table: { head: { prompts: Array(500).fill(null) } } } } },
+  ],
+  ['createdAt', { config: {}, results: [], createdAt: 'not a date' }],
+  ['prompts[0]', { config: {}, results: [], prompts: [{}] }],
+  ['results[0].promptIdx', { config: {}, results: Array(500).fill({}) }],
+  ...[{ testIdx: -1 }, { promptIdx: 0.5 }, { testIdx: '0' }, { promptIdx: null }].map(
+    (indices) =>
+      [
+        `results[1].${Object.keys(indices)[0]}`,
+        {
+          config: {},
+          results: [createEvaluateResult(), { ...createEvaluateResult(), ...indices }],
+        },
+      ] as const,
+  ),
+] as const)('rejects invalid %s before persistence with a bounded error', async (path, payload) => {
   isolateSignalFile();
   const db = await getDb();
   const before = await db.all('SELECT id FROM evals');
-  const { body } = await api
-    .post('/api/eval')
-    .send({ data: { config: {}, results } })
-    .expect(400);
-  expect(body.error).toContain(field);
+  const { body } = await api.post('/api/eval').send(payload).expect(400);
+  expect(body.error).toContain(path);
+  expect(body.error.length).toBeLessThan(500);
   expect(await db.all('SELECT id FROM evals')).toEqual(before);
   expect(existsSync(getDbSignalPath())).toBe(false);
 });
-
-it.each([{ testIdx: -1 }, { promptIdx: 0.5 }, { testIdx: '0' }, { promptIdx: null }])(
-  'rejects invalid v4 result indices %j without saving partial rows',
-  async (indices) => {
-    isolateSignalFile();
-    const db = await getDb();
-    const before = await db.all('SELECT id FROM evals');
-    const { body } = await api
-      .post('/api/eval')
-      .send({
-        config: {},
-        results: [createEvaluateResult(), { ...createEvaluateResult(), ...indices }],
-      })
-      .expect(400);
-    expect(body.error).toContain(Object.keys(indices)[0]);
-    expect(await db.all('SELECT id FROM evals')).toEqual(before);
-    expect(existsSync(getDbSignalPath())).toBe(false);
-  },
-);
 
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
@@ -215,6 +210,7 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
 });
 
 it('returns a JSON error and redacts provider credentials when the initial prompt write fails', async () => {
+  const before = await (await getDb()).all('SELECT id FROM evals');
   const secret = 'sk-test-12345678901234567890';
   const error = vi.spyOn(logger, 'error');
   const config = (apiKey: string) => ({ providers: [{ id: 'openai:gpt-4o', config: { apiKey } }] });
@@ -227,6 +223,7 @@ it('returns a JSON error and redacts provider credentials when the initial promp
       results: [],
     })
     .expect(500);
+  expect(await (await getDb()).all('SELECT id FROM evals')).toEqual(before);
   expect(response.body).toEqual({ error: 'Failed to write eval to database' });
   expect(error.mock.calls).toContainEqual([
     'Failed to write eval to database',

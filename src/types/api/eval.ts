@@ -217,19 +217,27 @@ export type UpdateEvalResponse = z.infer<typeof UpdateEvalResponseSchema>;
 
 export const AddResultsParamsSchema = EvalIdParamSchema;
 
-/** Schema for eval results with minimal required fields.
- * EvaluateResult has many optional fields, but these core fields are required
- * for the result to be usable. Using passthrough to preserve all extra fields.
- */
-export const AddResultsRequestSchema = z.array(
-  z
-    .object({
-      promptIdx: z.number().int().nonnegative(),
-      testIdx: z.number().int().nonnegative(),
-      success: z.boolean(),
-      score: z.number(),
-    })
-    .passthrough(),
+// Zod normally accumulates errors for every row. Keep the first invalid
+// row in place for its indexed error path, without parsing the rest.
+function uploadArray<T extends z.ZodType>(row: T) {
+  return z.preprocess((value) => {
+    if (Array.isArray(value)) {
+      const invalid = value.findIndex((item) => !row.validate(item));
+      if (invalid >= 0) {
+        return value.slice(0, invalid + 1);
+      }
+    }
+    return value;
+  }, z.array(row));
+}
+
+// Initial saves accept historical rows without a score or success flag.
+const resultIndex = z.looseObject({
+  promptIdx: z.number().int().nonnegative(),
+  testIdx: z.number().int().nonnegative(),
+});
+export const AddResultsRequestSchema = uploadArray(
+  resultIndex.extend({ success: z.boolean(), score: z.number() }),
 );
 
 export type AddResultsParams = z.infer<typeof AddResultsParamsSchema>;
@@ -291,17 +299,20 @@ export type SubmitRatingResponse = z.infer<typeof SubmitRatingResponseSchema>;
 
 // POST /api/eval (save eval to database)
 
-// Legacy imports persist the entire summary, but only need the prompt list
-// to create the evaluation's prompt relations. Preserve other table fields.
-const LegacySaveResultsSchema = z
-  .object({
-    table: z
-      .object({
-        head: EvaluateTableSchema.shape.head.pick({ prompts: true }).passthrough(),
-      })
-      .passthrough(),
-  })
-  .passthrough();
+// Prompt relations need a text label and a hashable identity (see insertEvalPrompts).
+const prompts = uploadArray(
+  EvaluateTableSchema.shape.head.shape.prompts.element.refine((prompt) => {
+    const text = prompt.label || prompt.display || prompt.raw;
+    const id = prompt.label || prompt.id || prompt.raw;
+    return (
+      typeof text === 'string' &&
+      (typeof id === 'string' || (!prompt.id && typeof prompt.raw === 'object'))
+    );
+  }, 'Expected prompt text and an identifier or raw prompt'),
+);
+const LegacySaveResultsSchema = z.looseObject({
+  table: z.looseObject({ head: z.looseObject({ prompts }) }),
+});
 
 export const SaveEvalRequestSchema = z
   .object({
@@ -314,14 +325,15 @@ export const SaveEvalRequestSchema = z
       .optional(),
     // Alternative v4 format fields
     config: z.record(z.string(), z.unknown()).optional(),
-    prompts: z.array(z.record(z.string(), z.unknown())).optional(),
-    results: z
-      .array(AddResultsRequestSchema.element.pick({ promptIdx: true, testIdx: true }))
-      .optional(),
+    prompts: prompts.optional(),
+    results: uploadArray(resultIndex).optional(),
     author: z.string().nullable().optional(),
     // createdAt can be string (ISO date) or number (Unix timestamp)
-    createdAt: z.union([z.string(), z.number()]).optional(),
-    vars: z.array(z.string()).optional(),
+    createdAt: z
+      .union([z.string(), z.number()])
+      .refine((value) => Number.isFinite(new Date(value).getTime()), 'Invalid creation date')
+      .optional(),
+    vars: uploadArray(z.string()).optional(),
   })
   .passthrough();
 
