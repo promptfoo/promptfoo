@@ -995,7 +995,7 @@ const expectedSdkErrors = {
     install: 'npm install promptfoo @opencode-ai/sdk@^1.19.6',
   },
   'openai:codex-sdk': {
-    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"',
+    install: 'npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"',
     incompatible: 'found 0.154.0',
   },
   'anthropic:claude-agent-sdk': {
@@ -1057,7 +1057,7 @@ for (const result of results) {
     installConsumerPackages(
       'install supported coding SDKs',
       [
-        '@openai/codex-sdk@^0.172.0',
+        '@openai/codex-sdk@^0.178.0',
         '@anthropic-ai/claude-agent-sdk@^0.3.273',
         '@opencode-ai/sdk@1.19.6',
       ],
@@ -1106,7 +1106,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.22.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.23.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1168,7 +1168,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.22.0'],
+      ['@openai/agents@^0.23.0'],
       consumerDir,
       npmEnv,
     );
@@ -1567,6 +1567,7 @@ async function main(): Promise<void> {
     assert.equal(installedPackageJson.version, packResult.version);
     assertExportsResolve(installedPackageDir, installedPackageJson);
     const packageRequire = createRequire(path.join(installedPackageDir, 'package.json'));
+    assert.throws(() => packageRequire.resolve('sharp'), { code: 'MODULE_NOT_FOUND' });
     timePhase('inspect declaration documentation', () =>
       assertProviderTypeDocumentation(installedPackageDir),
     );
@@ -1650,6 +1651,20 @@ async function main(): Promise<void> {
       npmEnv: consumerNpmEnv,
       withOptionalDependencies: values.profile === 'default',
     };
+    for (const [parser, version] of Object.entries({
+      'pdf-parse': '^2.4.5',
+      'node-sql-parser': '^5.4.0',
+    })) {
+      await timeAsyncPhase(`check optional ${parser}`, () =>
+        runOptionalSdkChecks(consumer, {
+          name: parser,
+          package: parser,
+          version,
+          script: 'optional-parsers.cjs',
+          env: { PARSER: parser, PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
+        }),
+      );
+    }
     await timeAsyncPhase('check optional JKS support', () => runOptionalJksChecks(consumer));
     await timeAsyncPhase('optional coding SDKs', () => runInstalledCodingSdkEval(consumer));
     await timeAsyncPhase('check optional OpenAI Agents SDK', () =>
