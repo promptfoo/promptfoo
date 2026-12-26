@@ -80,7 +80,7 @@ The config uses the `echo` provider to return each written answer, so only the j
 The YORIAI GitHub Action reads the same file and fails the job when the panel holds fewer independent judgements than you require:
 
 ```yaml
-- uses: ogasurfproject-jpg/yoriai@v0.16.3
+- uses: ogasurfproject-jpg/yoriai@e032452cc3d30a567d2c6d41fe95c41a17b4af7c # v0.16.3
   with:
     votes: results.json
     from: promptfoo
@@ -92,4 +92,4 @@ The YORIAI GitHub Action reads the same file and fails the job when the panel ho
 - Effective voters measures independence, not quality. Read it with accuracy when you have right answers.
 - With few tests the number moves a lot. The baseline that keeps each question's mix of answers shows how much of the agreement the questions alone explain.
 - A grader that returned an error has no vote. A judge that grades several criteria in one rubric is one judge; split the criteria into separate assertions to measure them separately.
-- The commands above run offline. The optional `--receipt` and `--publish` flags send the votes to the YORIAI service, which records the measurement in a public log.
+- Measurement runs locally after installation. Downloading packages, cloning the example and calling hosted judges require network access. The optional `--receipt` and `--publish` flags send the votes to the YORIAI service, which records the measurement in a public log.
