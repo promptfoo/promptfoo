@@ -85,6 +85,11 @@ describe('legacy letter parsing', () => {
       }),
     });
 
+  it('takes the reason from the option that determined the score', async () => {
+    const result = await gradeLegacyReply('(see above) (D) The dates disagree.');
+    expect(result).toMatchObject({ pass: false, score: 0, reason: 'The dates disagree.' });
+  });
+
   it.each([
     [
       'a word ending in a-e before a closing parenthesis',

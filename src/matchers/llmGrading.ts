@@ -128,12 +128,9 @@ function parseLegacyFactualityResponse(responseText: string): { option: string; 
   }
 
   const option = answerMatch[1].toUpperCase();
-  const reasonMatch = responseText.match(/\)\s*(.*)/s);
+  const reason = responseText.slice((answerMatch.index ?? 0) + answerMatch[0].length).trim();
 
-  return {
-    option,
-    reason: reasonMatch?.[1] ? reasonMatch[1].trim() : responseText,
-  };
+  return { option, reason: reason || responseText };
 }
 
 function getDataUriPayload(data: string): string | undefined {
