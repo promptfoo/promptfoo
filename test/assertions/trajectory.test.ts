@@ -521,6 +521,28 @@ describe('trajectory:step-count', () => {
   });
 });
 
+it.each([
+  'trajectory:tool-used',
+  'not-trajectory:tool-used',
+  'trajectory:step-count',
+  'not-trajectory:step-count',
+] as const)('rejects invalid bounds for %s before applying negation', async (type) => {
+  for (const bounds of [
+    { min: -1 },
+    { max: Infinity },
+    { min: 1.5 },
+    { min: 0, max: 'invalid' },
+    { max: null },
+    { min: 2, max: 1 },
+  ]) {
+    await expect(
+      runTraceAssertion({ type, value: { pattern: 'missing', ...bounds } }, trace),
+    ).rejects.toThrow(/min|max/);
+  }
+  const result = await runTraceAssertion({ type, value: { pattern: 'missing', max: 0 } }, trace);
+  expect(result.pass).toBe(!type.startsWith('not-'));
+});
+
 it('counts multiline commands that match a wildcard', async () => {
   const trace = createTrace([toolSpan('exec_command', JSON.stringify({ cmd: 'echo before\nls' }))]);
   const value = { type: 'command', pattern: 'echo*ls', min: 1 };
