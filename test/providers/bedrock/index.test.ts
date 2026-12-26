@@ -1673,6 +1673,22 @@ How about <|image|><|eot_id|><|start_header_id|>assistant<|end_header_id|>`,
   });
 
   it.each([
+    ['Llama 3', opaqueArn, { inferenceModelType: 'llama3' }, plain3],
+    ['Llama 3.2 Vision', vision, {}, plain3],
+    ['Llama 4', opaqueArn, { inferenceModelType: 'llama4' }, plain4],
+  ] as const)(
+    'sends %s message text without decoding escapes or removing indentation',
+    async (_name, model, config, plain) => {
+      for (const text of [
+        String.raw`Simplify \frac{\theta}{2} \times \beta, then explain "\n" in C:\new\temp\x41.txt`,
+        'def sign(x):\n    if x < 0:\n        return -1\n    return 1',
+      ]) {
+        expect((await request(model, config, text)).prompt).toBe(plain.replace('Hi', () => text));
+      }
+    },
+  );
+
+  it.each([
     [small, photo],
     ['us.meta.llama3-2-1b-instruct-v1:0', photo],
     [small, { image: { source: { data: 'YQ==' } } }],
