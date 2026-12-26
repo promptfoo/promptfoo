@@ -2,7 +2,7 @@ import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { io } from 'socket.io-client';
@@ -12,6 +12,12 @@ import { useResultsViewSettingsStore, useTableStore } from './store';
 
 // The grid manages its own pagination requests and detail hashes.
 vi.mock('./ResultsTable', () => ({ default: () => null }));
+vi.mock('@app/constants', async (original) => ({
+  ...(await original<typeof import('@app/constants')>()),
+  get IS_RUNNING_LOCALLY() {
+    return !import.meta.env.VITE_IS_HOSTED;
+  },
+}));
 
 type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
 const socket = {
@@ -82,6 +88,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   router.dispose();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
   useTableStore.setState(useTableStore.getInitialState(), true);
   useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
   useApiConfig.setState(useApiConfig.getInitialState(), true);
@@ -159,10 +167,14 @@ it('uses the last requested evaluation when both responses arrive after navigati
 
 it('restores the search for each evaluation on navigation and Back', async () => {
   await visit('/eval/first?search=weather');
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  fireEvent.change(screen.getByDisplayValue('weather'), { target: { value: 'pending' } });
   await go('/eval/next?search=rain');
   expect(screen.getByDisplayValue('rain')).toBeVisible();
   expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
   await act(() => router.navigate(-1));
+  await act(() => vi.advanceTimersByTimeAsync(350));
+  expect(new URLSearchParams(location.search).get('search')).toBe('weather');
   expect(screen.getByDisplayValue('weather')).toBeVisible();
   expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
 });
@@ -476,3 +488,33 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it('does not retain previous server results when a newer table request fails', async () => {
+  await visit();
+  const pending = deferred<Response>();
+  table.mockReturnValueOnce(pending.promise);
+  await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+  expect(state().table).toBeNull();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(async () => {
+    await state().fetchEvalData('first');
+    pending.resolve(result('Stale'));
+  });
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+  expect(state().table).toBeNull();
+});
+
+it('distinguishes a hosted discovery failure from an empty account', async () => {
+  vi.stubEnv('VITE_IS_HOSTED', 'true');
+  recents = null;
+  await visit('/eval');
+  expect(screen.getByText('Unable to load evaluations')).toBeVisible();
+});
+
+it.each([0, 7])('preserves numeric metadata equality for %s', async (value) => {
+  const numeric = { ...filter, field: 'rank', value };
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([numeric])));
+  expect(JSON.parse(table.mock.calls[0][1].searchParams.get('filter')!)).toMatchObject(numeric);
+  act(() => state().addFilter(filter));
+  expect(JSON.parse(new URLSearchParams(location.search).get('filter')!)[0]).toMatchObject(numeric);
+});

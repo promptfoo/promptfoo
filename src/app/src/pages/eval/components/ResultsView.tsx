@@ -64,6 +64,7 @@ interface ResultsViewProps {
   recentEvals: ResultLightweightWithLabel[];
   onRecentEvalSelected: (file: string) => void;
   defaultEvalId?: string;
+  requestedEvalId?: string | null;
 }
 
 interface ResultsChartsSectionProps {
@@ -96,7 +97,7 @@ function getAppliedFilterLabel(
     return `Metric: ${filter.field}`;
   }
 
-  const filterValue = filter.value;
+  const filterValue = String(filter.value);
   const truncatedValue =
     filterValue.length > MAX_FILTER_VALUE_LENGTH
       ? `${filterValue.slice(0, MAX_FILTER_VALUE_LENGTH)}...`
@@ -128,11 +129,11 @@ function getAppliedFilterLabel(
   }
 
   if (filter.type === 'severity') {
-    return `Severity: ${filter.value.charAt(0).toUpperCase() + filter.value.slice(1)}`;
+    return `Severity: ${filterValue.charAt(0).toUpperCase() + filterValue.slice(1)}`;
   }
 
   if (filter.type === 'policy') {
-    return formatPolicyIdentifierAsMetric(policyIdToNameMap?.[filter.value] ?? filter.value);
+    return formatPolicyIdentifierAsMetric(policyIdToNameMap?.[filterValue] ?? filterValue);
   }
 
   return `${filter.field} ${filter.operator.replace('_', ' ')} "${truncatedValue}"`;
@@ -155,7 +156,12 @@ function AppliedFilterBadges({
     }
 
     return (
-      <Badge key={filter.id} variant="secondary" className="text-xs h-5 gap-1" title={filter.value}>
+      <Badge
+        key={filter.id}
+        variant="secondary"
+        className="text-xs h-5 gap-1"
+        title={String(filter.value)}
+      >
         {label}
         <button
           type="button"
@@ -239,6 +245,7 @@ export default function ResultsView({
   recentEvals,
   onRecentEvalSelected,
   defaultEvalId,
+  requestedEvalId,
 }: ResultsViewProps) {
   const navigate = useNavigate();
   const replaceEvalParam = useReplaceEvalParam();
@@ -277,27 +284,17 @@ export default function ResultsView({
   const { updateConfig } = useMainStore();
 
   const { showToast } = useToast();
-  const initialSearchText = searchParams.get('search') || '';
-  const [searchInputValue, setSearchInputValue] = React.useState(initialSearchText); // local, for responsive input
-  const [debouncedSearchText, setDebouncedSearchText] = React.useState(initialSearchText); // debounced, for table/URL/pill
+  const debouncedSearchText = searchParams.get('search') || '';
+  const [searchInputValue, setSearchInputValue] = React.useState(debouncedSearchText);
+  const updateSearch = (text: string) => replaceEvalParam('search', text || null);
+  const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
 
-  const updateSearch = (text: string) => {
-    setDebouncedSearchText(text);
-    replaceEvalParam('search', text || null);
-  };
-  const debouncedUpdate = useDebouncedCallback((text: string, source: typeof evalId) => {
-    if (source === evalId) {
-      updateSearch(text);
-    }
-  }, 300);
-
-  // Reset before rendering a new grid so it doesn't request the previous search.
-  const [searchEvalId, setSearchEvalId] = React.useState(evalId);
-  if (searchEvalId !== evalId) {
-    setSearchEvalId(evalId);
-    setSearchInputValue(initialSearchText);
-    setDebouncedSearchText(initialSearchText);
-  }
+  // A link owns the committed query. Cancel pending edits even on a quick round trip.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on evaluation navigation
+  React.useLayoutEffect(() => {
+    setSearchInputValue(debouncedSearchText);
+    return () => debouncedUpdate.cancel();
+  }, [requestedEvalId, evalId, debouncedSearchText, debouncedUpdate]);
 
   const handleClearSearch = () => {
     setSearchInputValue('');
@@ -305,6 +302,7 @@ export default function ResultsView({
     updateSearch('');
   };
 
+  const switching = requestedEvalId && requestedEvalId !== evalId;
   const viewParam = searchParams.get('view');
   const activeView: ActiveView = viewParam === 'report' ? 'report' : 'results';
   const setActiveView = React.useCallback(
@@ -677,6 +675,7 @@ export default function ResultsView({
     </>
   );
 
+  const actions = activeView === 'report' ? reportActions : config && evalActionsMenuItems;
   return (
     <>
       <div
@@ -692,12 +691,10 @@ export default function ResultsView({
           defaultEvalId={defaultEvalId}
           activeView={activeView}
           onActiveViewChange={setActiveView}
-          actions={
-            activeView === 'report' ? reportActions : config ? evalActionsMenuItems : undefined
-          }
+          actions={switching ? undefined : actions}
           contentClassName={activeView === 'report' ? 'max-w-7xl mx-auto w-full' : undefined}
         >
-          {activeView === 'results' && (
+          {!switching && activeView === 'results' && (
             <ResultsChartsSection
               key={`${currentEvalId}:${isRedteamEval ? 'redteam' : resultsChartsUnavailableReasons.length ? 'ineligible' : 'eligible'}`}
               isRedteamEval={isRedteamEval}
@@ -713,7 +710,7 @@ export default function ResultsView({
                       value={searchInputValue}
                       onChange={(value) => {
                         setSearchInputValue(value);
-                        debouncedUpdate(value, evalId);
+                        debouncedUpdate(value);
                       }}
                       onClear={handleClearSearch}
                       containerClassName="w-full sm:w-72"
@@ -825,7 +822,8 @@ export default function ResultsView({
             </div>
           )}
         </EvalHeader>
-        {activeView === 'results' && (
+        {switching && <Spinner className="size-5" />}
+        {!switching && activeView === 'results' && (
           <div className="px-4 flex flex-1 min-h-0 flex-col">
             <ResultsTable
               key={currentEvalId}
@@ -839,7 +837,7 @@ export default function ResultsView({
             />
           </div>
         )}
-        {activeView === 'report' && validEvalId && (
+        {!switching && activeView === 'report' && validEvalId && (
           <React.Suspense
             fallback={
               <div className="flex flex-col gap-3 justify-center items-center h-36">

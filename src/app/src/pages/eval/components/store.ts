@@ -196,7 +196,7 @@ export const resultsFilterSchema = z.object({
     'lt',
     'lte',
   ]),
-  value: z.union([z.string(), z.number()]).transform(String).default(''),
+  value: z.union([z.string(), z.number()]).default(''),
   logicOperator: z.enum(['and', 'or']).optional(),
   field: z.string().optional(),
 });
@@ -218,7 +218,7 @@ type MetadataValues =
 
 interface TableState {
   evalId: string | null;
-  setEvalId: (evalId: string) => void;
+  setEvalId: (evalId: string | null) => void;
 
   author: string | null;
   setAuthor: (author: string | null) => void;
@@ -253,6 +253,7 @@ interface TableState {
 
   fetchEvalData: (id: string, options?: FetchEvalOptions) => Promise<EvalTableDTO | null>;
   activeEvalQuery: EvalTableQuery | null;
+  tableError: string | null;
   isFetching: boolean;
   isStreaming: boolean;
   setIsStreaming: (isStreaming: boolean) => void;
@@ -425,7 +426,7 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
     return Boolean(filter.field);
   }
   if (filter.type === 'metadata' || filter.type === 'metric') {
-    return Boolean(filter.value && filter.field);
+    return Boolean(filter.field) && filter.value != null && filter.value !== '';
   }
   return Boolean(filter.value);
 }
@@ -463,7 +464,13 @@ export const useTableStore = create<TableState>()(
       set((state) => ({
         evalId,
         filteredMetrics: null,
-        activeEvalQuery: state.evalId === evalId ? state.activeEvalQuery : null,
+        ...((!evalId || state.evalId !== evalId) && {
+          table: null,
+          config: null,
+          author: null,
+          activeEvalQuery: null,
+          tableError: null,
+        }),
       })),
 
     author: null,
@@ -505,6 +512,7 @@ export const useTableStore = create<TableState>()(
 
     shouldHighlightSearchText: false,
     activeEvalQuery: null,
+    tableError: null,
 
     fetchEvalData: async (id: string, options: FetchEvalOptions = {}) => {
       const {
@@ -516,7 +524,7 @@ export const useTableStore = create<TableState>()(
         filters = [],
       } = options;
 
-      let query: EvalTableQuery = {
+      const query: EvalTableQuery = {
         evalId: id,
         options: { pageIndex, pageSize, filterMode, searchText, filters },
       };
@@ -524,6 +532,7 @@ export const useTableStore = create<TableState>()(
       if (
         skipLoadingState &&
         pendingForeground?.query.evalId === id &&
+        get().activeEvalQuery === pendingForeground.query &&
         JSON.stringify(pendingForeground.query.options) === JSON.stringify(query.options)
       ) {
         // Let the selected page commit before refreshing it. A failed refresh
@@ -532,8 +541,6 @@ export const useTableStore = create<TableState>()(
         if (get().activeEvalQuery !== pendingForeground.query) {
           return null;
         }
-        // This refresh follows the same query. Let the page observe its foreground result.
-        query = pendingForeground.query;
       }
 
       let request: ForegroundEvalRequest | null = null;
@@ -559,6 +566,13 @@ export const useTableStore = create<TableState>()(
         currentMetadataKeysRequest: null,
         metadataValues: new Map(),
       });
+
+      const fail = (status?: number) => {
+        if (get().activeEvalQuery === query && (!skipLoadingState || !get().table)) {
+          set({ tableError: status === 404 ? '404 Eval not found' : 'Unable to load evaluation' });
+        }
+        return null;
+      };
 
       try {
         logger.debug('[EvalStore] Fetching eval table data', { evalId: id, options });
@@ -609,7 +623,9 @@ export const useTableStore = create<TableState>()(
           }
 
           set((prevState) => ({
+            evalId: id,
             table: data.table,
+            tableError: null,
             filteredResultsCount: data.filteredCount,
             totalResultsCount: data.totalCount,
             highlightedResultsCount: computeHighlightCount(data.table),
@@ -638,7 +654,7 @@ export const useTableStore = create<TableState>()(
           return data;
         }
 
-        return null;
+        return fail(resp.status);
       } catch (error) {
         console.error('Error fetching eval data:', error);
         if (get().activeEvalQuery === query) {
@@ -647,7 +663,7 @@ export const useTableStore = create<TableState>()(
             currentMetadataKeysRequest: null,
           });
         }
-        return null;
+        return fail();
       } finally {
         if (request) {
           if (foregroundEvalRequest === request) {

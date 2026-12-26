@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
 import { Spinner } from '@app/components/ui/spinner';
@@ -48,9 +48,14 @@ function parseFiltersParam(filtersParam: string | null) {
       .map((filter) => {
         // Older metric links stored the metric name in the value.
         if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
-          return { ...filter, operator: 'is_defined' as const, field: filter.value, value: '' };
+          return {
+            ...filter,
+            operator: 'is_defined' as const,
+            field: String(filter.value),
+            value: '',
+          };
         }
-        return filter;
+        return filter.type === 'metadata' ? filter : { ...filter, value: String(filter.value) };
       });
   } catch {
     return null;
@@ -75,17 +80,8 @@ export default function Eval({ fetchId }: EvalOptions) {
   const { apiBaseUrl } = useApiConfig();
   const { showToast } = useToast();
 
-  const {
-    table,
-    setTable,
-    config,
-    setConfig,
-    evalId,
-    setEvalId,
-    setAuthor,
-    fetchEvalData,
-    setIsStreaming,
-  } = useTableStore();
+  const { table, tableError, config, evalId, setEvalId, fetchEvalData, setIsStreaming } =
+    useTableStore();
 
   const { filterMode } = useFilterMode();
 
@@ -95,13 +91,11 @@ export default function Eval({ fetchId }: EvalOptions) {
   // State
   // ================================
 
-  const [loaded, setLoaded] = useState(false);
+  const discovery = useRef(new AbortController());
   const [failed, setFailed] = useState(false);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const [defaultEvalId, setDefaultEvalId] = useState<string | undefined>(undefined);
   const isHydratingFiltersRef = useRef(false);
-  const currentEvalIdRef = useRef(evalId);
-  currentEvalIdRef.current = evalId;
 
   // ================================
   // Handlers
@@ -112,21 +106,28 @@ export default function Eval({ fetchId }: EvalOptions) {
   }: {
     reportFailure?: boolean;
   } = {}) => {
-    const resp = await callApi(`/results`, { cache: 'no-store' });
-    if (!resp.ok) {
-      if (reportFailure) {
-        setFailed(true);
+    const { signal } = discovery.current;
+    try {
+      const resp = await callApi('/results', { cache: 'no-store', signal });
+      if (resp.ok) {
+        const { data } = (await resp.json()) as { data: ResultLightweightWithLabel[] };
+        if (!signal.aborted) {
+          setRecentEvals(data);
+          return data;
+        }
       }
-      return;
+    } catch (error) {
+      if (!signal.aborted) {
+        logger.error('[Eval] Error loading recent evaluations', { error });
+      }
     }
-    const body = (await resp.json()) as { data: ResultLightweightWithLabel[] };
-    setRecentEvals(body.data);
-    return body.data;
+    if (reportFailure && !signal.aborted) {
+      setFailed(true);
+    }
   };
 
   const loadEvalById = useCallback(
     async (id: string, isBackgroundUpdate = false) => {
-      setEvalId(id);
       const { filters, activeEvalQuery } = useTableStore.getState();
       const options =
         isBackgroundUpdate && activeEvalQuery?.evalId === id
@@ -137,32 +138,29 @@ export default function Eval({ fetchId }: EvalOptions) {
               filters: filters.values.filter(isFilterApplied),
             };
 
-      const pending = fetchEvalData(id, {
-        ...options,
-        skipLoadingState: isBackgroundUpdate,
-      });
-      const query = useTableStore.getState().activeEvalQuery;
-      const data = await pending;
-      if (useTableStore.getState().activeEvalQuery !== query) {
-        return false;
-      }
-      // A refresh may recover a failed load, but cannot hide a valid table on failure.
-      if (data || !isBackgroundUpdate) {
-        setFailed(!data);
-      }
-      return Boolean(data);
+      const data = await fetchEvalData(id, { ...options, skipLoadingState: isBackgroundUpdate });
+      return Boolean(data && useTableStore.getState().table === data.table);
     },
-    [fetchEvalData, setEvalId, filterMode],
+    [fetchEvalData, filterMode],
   );
 
   const clearEvalState = useCallback(() => {
     setFailed(false);
-    setTable(null);
-    setConfig(null);
     setEvalId('');
-    setAuthor(null);
-    setLoaded(true);
-  }, [setAuthor, setConfig, setEvalId, setTable]);
+  }, [setEvalId]);
+
+  // Reload the displayed table in the background, suppressing the page-level loading
+  // flash. Streaming is scoped to the actual reload so signals that don't change the
+  // current view (e.g. a scoped update for a different pinned eval) never toggle the
+  // streaming indicator.
+  const reloadInBackground = async (id: string) => {
+    setIsStreaming(true);
+    try {
+      await loadEvalById(id, true);
+    } finally {
+      setIsStreaming(false);
+    }
+  };
 
   /**
    * Populates the table store from a websocket signal. Explicit /eval/:id routes stay
@@ -178,21 +176,8 @@ export default function Eval({ fetchId }: EvalOptions) {
       return;
     }
 
-    const deletedEvalIds = 'deletedEvalIds' in data ? data.deletedEvalIds : undefined;
-    const scopedEvalId = 'evalId' in data ? data.evalId : undefined;
-
-    // Reload the displayed table in the background, suppressing the page-level loading
-    // flash. Streaming is scoped to the actual reload so signals that don't change the
-    // current view (e.g. a scoped update for a different pinned eval) never toggle the
-    // streaming indicator. loadEvalById sets the eval id itself.
-    const reloadInBackground = async (id: string) => {
-      setIsStreaming(true);
-      try {
-        await loadEvalById(id, true);
-      } finally {
-        setIsStreaming(false);
-      }
-    };
+    const { signal } = discovery.current;
+    const { deletedEvalIds, evalId: scopedEvalId } = data;
 
     // Pinned /eval/:id route + a scoped update for THIS eval: reload it directly via
     // /eval/:id/table. The recent-evals list is only needed for the dropdown, so fetch it
@@ -202,58 +187,36 @@ export default function Eval({ fetchId }: EvalOptions) {
         fetchRecentFileEvals({ reportFailure: false }),
         reloadInBackground(fetchId),
       ]);
-      if (recents && recents.length > 0) {
+      if (!signal.aborted && recents?.length) {
         setDefaultEvalId(recents[0].evalId);
       }
       return;
     }
 
     const newRecentEvals = await fetchRecentFileEvals({ reportFailure: false });
-    if (!newRecentEvals) {
-      // Recents are unavailable. If the socket told us the pinned eval was deleted, don't strand
-      // the user on a now-gone /eval/:id — fall back to the root route, which reconciles on load.
-      if (
-        fetchId &&
-        deletedEvalIds !== undefined &&
-        displayedEvalWasDeleted(fetchId, deletedEvalIds)
-      ) {
-        clearEvalState();
-        navigate(EVAL_ROUTES.ROOT, { replace: true });
-      }
+    if (signal.aborted) {
       return;
     }
-    if (newRecentEvals.length === 0) {
+    const displayed = fetchId ?? useTableStore.getState().evalId;
+    const deleted = deletedEvalIds && displayedEvalWasDeleted(displayed, deletedEvalIds);
+    if (!newRecentEvals && !deleted) {
+      return;
+    }
+    const latest = newRecentEvals?.[0]?.evalId;
+    setDefaultEvalId(latest);
+    if (!latest) {
       clearEvalState();
-      if (fetchId) {
-        navigate(EVAL_ROUTES.ROOT, { replace: true });
-      }
+    }
+    // A pin follows the latest evaluation only when it no longer exists.
+    if (fetchId && (deleted || !latest)) {
+      navigate(latest ? EVAL_ROUTES.DETAIL(latest) : EVAL_ROUTES.ROOT, { replace: true });
+    }
+    if (fetchId || !latest || (deletedEvalIds && !deleted)) {
       return;
     }
-
-    const latestEvalId = newRecentEvals[0].evalId;
-    const displayedEvalId = fetchId ?? currentEvalIdRef.current;
-    setDefaultEvalId(latestEvalId);
-
-    if (deletedEvalIds) {
-      if (displayedEvalWasDeleted(displayedEvalId, deletedEvalIds)) {
-        if (fetchId) {
-          navigate(EVAL_ROUTES.DETAIL(latestEvalId), { replace: true });
-        } else {
-          await reloadInBackground(latestEvalId);
-        }
-      }
-      return;
-    }
-
-    const updatedEvalId = scopedEvalId ?? latestEvalId;
-    const shouldReload =
-      fetchId === null
-        ? scopedEvalId === undefined ||
-          scopedEvalId === currentEvalIdRef.current ||
-          scopedEvalId === latestEvalId
-        : scopedEvalId === fetchId;
-    if (shouldReload) {
-      await reloadInBackground(updatedEvalId);
+    const updated = deleted ? latest : (scopedEvalId ?? latest);
+    if (updated === latest || updated === displayed) {
+      await reloadInBackground(updated);
     }
   };
 
@@ -314,6 +277,23 @@ export default function Eval({ fetchId }: EvalOptions) {
     return () => unsubscribe();
   }, [replaceEvalParam]);
 
+  // IDs are only unique within a server.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: invalidate the store on server changes
+  useLayoutEffect(() => {
+    setEvalId(null);
+    setRecentEvals([]);
+    setDefaultEvalId(undefined);
+  }, [apiBaseUrl, setEvalId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on route or server changes
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    discovery.current = controller;
+    setInComparisonMode(false);
+    setComparisonEvalIds([]);
+    return () => controller.abort();
+  }, [apiBaseUrl, fetchId, setInComparisonMode, setComparisonEvalIds]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {
     const _searchParams = new URLSearchParams(window.location.search);
@@ -321,9 +301,6 @@ export default function Eval({ fetchId }: EvalOptions) {
     // Use getState() to avoid adding functions to dependencies
     const { resetFilters: doResetFilters, addFilter: doAddFilter } = useTableStore.getState();
 
-    // Clear a previous comparison before constructing the initial table request.
-    setInComparisonMode(false);
-    setComparisonEvalIds([]);
     setFailed(false);
 
     const filters = parseFiltersParam(_searchParams.get('filter'));
@@ -342,47 +319,31 @@ export default function Eval({ fetchId }: EvalOptions) {
       showToast('Invalid filters in the URL were ignored', 'error');
     }
 
-    if (fetchId) {
-      logger.debug('[Eval] Fetching eval by id', { fetchId });
-      const run = async () => {
-        const success = await loadEvalById(fetchId);
-        if (success) {
-          setDefaultEvalId(fetchId);
-          // Load other recent eval runs
-          fetchRecentFileEvals({ reportFailure: false });
-          // Note: setLoaded(true) is handled by the useEffect that watches for table updates
+    const load = async () => {
+      let id = fetchId;
+      if (!id) {
+        if (IS_RUNNING_LOCALLY && !useTableStore.getState().activeEvalQuery) {
+          return; // The socket supplies the latest evaluation.
         }
-      };
-      run();
-    } else if (!IS_RUNNING_LOCALLY) {
-      logger.debug('[Eval] Fetching eval via recent', {});
-      // Fetch from server
-      const run = async () => {
         const evals = await fetchRecentFileEvals();
-        if (evals && evals.length > 0) {
-          const defaultEvalId = evals[0].evalId;
-          const success = await loadEvalById(defaultEvalId);
-          if (success) {
-            setDefaultEvalId(defaultEvalId);
-            // Note: setLoaded(true) is handled by the useEffect that watches for table updates
-          }
-        } else {
-          // No evals exist - clear stale state and show empty state
-          clearEvalState();
+        if (!evals) {
+          return;
         }
-      };
-      run();
-    }
-  }, [
-    apiBaseUrl,
-    clearEvalState,
-    fetchId,
-    loadEvalById,
-    setDefaultEvalId,
-    setInComparisonMode,
-    setComparisonEvalIds,
-    // Note: resetFilters and addFilter are accessed via getState() to avoid dependency issues
-  ]);
+        if (!evals.length) {
+          clearEvalState();
+          return;
+        }
+        id = evals[0].evalId;
+      }
+      if (await loadEvalById(id)) {
+        setDefaultEvalId(id);
+        if (fetchId) {
+          fetchRecentFileEvals({ reportFailure: false });
+        }
+      }
+    };
+    load();
+  }, [apiBaseUrl, clearEvalState, fetchId, loadEvalById]);
 
   // The websocket only needs to be rebuilt when its connection target (apiBaseUrl) changes.
   // The message handler is read from handleResultsFileRef, so filterMode / fetchId / eval
@@ -430,10 +391,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     // would otherwise run their async table reloads concurrently — and whichever DB response
     // landed last, possibly an OLDER eval's, would win the table. Serialize the handler runs so
     // events apply in arrival order. The returned promise lets tests await the queued work.
+    let connected = true;
     let pending: Promise<void> = Promise.resolve();
     const enqueue = (data: EvalRefreshSignal): Promise<void> => {
       pending = pending
-        .then(() => handleResultsFileRef.current(data))
+        .then(() => (connected ? handleResultsFileRef.current(data) : undefined))
         .catch((error) => {
           logger.error('[Eval] Error handling socket update', { error });
         });
@@ -455,6 +417,7 @@ export default function Eval({ fetchId }: EvalOptions) {
       });
 
     return () => {
+      connected = false;
       socket.disconnect();
       setIsStreaming(false);
     };
@@ -465,28 +428,11 @@ export default function Eval({ fetchId }: EvalOptions) {
     description: 'View evaluation results',
   });
 
-  /**
-   * If and when a table is available, set loaded to true.
-   *
-   * Constructing the table is a time-expensive operation; therefore `setLoaded(true)` is not called
-   * immediately after the table store is populated. Otherwise, `loaded` will be true before
-   * the table is defined resulting in a race condition.
-   */
-  useEffect(() => {
-    if (table && !loaded) {
-      setLoaded(true);
-    }
-  }, [table, loaded]);
-
-  // ================================
-  // Rendering
-  // ================================
-
-  if (failed) {
-    return <div className="notice">404 Eval not found</div>;
+  if (failed || tableError) {
+    return <div className="notice">{tableError ?? 'Unable to load evaluations'}</div>;
   }
 
-  if (!loaded) {
+  if (!table && evalId !== '') {
     return (
       <div className="notice">
         <div>
@@ -508,6 +454,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     <ShiftKeyProvider>
       {isRedteam && evalId && <EnterpriseBanner evalId={evalId} className="mb-4 mt-4 mx-4" />}
       <ResultsView
+        requestedEvalId={fetchId}
         defaultEvalId={defaultEvalId}
         recentEvals={recentEvals}
         onRecentEvalSelected={handleRecentEvalSelection}
