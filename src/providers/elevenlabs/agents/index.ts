@@ -55,7 +55,6 @@ export class ElevenLabsAgentsProvider
         ...getElevenLabsBaseConfig(config, 180_000),
         cache: config?.cache,
         cacheTTL: config?.cacheTTL,
-        retries: config?.retries ?? 3,
 
         agentId: config?.agentId,
         agentConfig: config?.agentConfig,

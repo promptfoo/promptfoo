@@ -45,7 +45,6 @@ export class ElevenLabsTTSProvider
         ...getElevenLabsBaseConfig(config),
         cache: config?.cache,
         cacheTTL: config?.cacheTTL,
-        retries: config?.retries ?? 3,
 
         voiceId: config?.voiceId || voiceNameFromId || '21m00Tcm4TlvDq8ikWAM', // Rachel (default)
         modelId: config?.modelId || 'eleven_multilingual_v2',

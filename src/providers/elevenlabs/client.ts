@@ -1,6 +1,6 @@
-import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
+import { resolveProviderApiKey } from '../credentials';
 import { ElevenLabsAPIError, ElevenLabsAuthError, ElevenLabsRateLimitError } from './errors';
 
 import type { EnvOverrides } from '../../contracts/env';
@@ -15,21 +15,6 @@ export interface ElevenLabsProviderOptions<Config> {
   env?: EnvOverrides;
 }
 
-/** Resolve provider credentials in order, reading the private environment only when needed. */
-export function getElevenLabsApiKey(
-  provider: { config: ElevenLabsBaseConfig },
-  readEnv: () => EnvOverrides | undefined,
-): string | undefined {
-  return (
-    provider.config.apiKey ||
-    (provider.config.apiKeyEnvar &&
-      readEnv()?.[provider.config.apiKeyEnvar as keyof EnvOverrides]) ||
-    (provider.config.apiKeyEnvar && getEnvString(provider.config.apiKeyEnvar as any)) ||
-    readEnv()?.ELEVENLABS_API_KEY ||
-    getEnvString('ELEVENLABS_API_KEY')
-  );
-}
-
 export function getElevenLabsBaseConfig(
   config: ElevenLabsBaseConfig | undefined,
   defaultTimeout = DEFAULT_TIMEOUT_MS,
@@ -37,6 +22,7 @@ export function getElevenLabsBaseConfig(
   return {
     apiKey: config?.apiKey,
     apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+    retries: config?.retries ?? 3,
     baseUrl: config?.baseUrl,
     timeout: config?.timeout || defaultTimeout,
   };
@@ -53,7 +39,7 @@ export abstract class ElevenLabsProvider<Config extends ElevenLabsBaseConfig> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
-        `ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs ${service}.`,
+        `${config.apiKeyEnvar || 'ELEVENLABS_API_KEY'} environment variable is not set. Please set it to use ElevenLabs ${service}.`,
       );
     }
     const { baseUrl, timeout, retries } = config;
@@ -62,7 +48,7 @@ export abstract class ElevenLabsProvider<Config extends ElevenLabsBaseConfig> {
 
   // Preflight and streaming can run after the environment has changed.
   protected getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
+    return resolveProviderApiKey(this.config, this.env, ['ELEVENLABS_API_KEY']);
   }
 }
 
