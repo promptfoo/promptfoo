@@ -304,7 +304,12 @@ export class QuiverAiProvider implements ApiProvider {
         reader = lastResp.body.getReader();
         return await readSSEStream(reader);
       } finally {
-        reader?.cancel().catch(() => {});
+        if (reader) {
+          // Stop the transport too: the fetch logger may still hold a cloned response.
+          controller.abort();
+          void reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
         clearTimeout(timeout);
       }
     }
@@ -363,11 +368,7 @@ async function readSSEStream(
   let lastUsage: SvgUsage | undefined;
   let responseId: string | undefined;
 
-  const ingest = (line: string) => {
-    const data = parseSSEData(line);
-    if (!data) {
-      return;
-    }
+  const ingest = (data: StreamEventData) => {
     if (data.type === 'content' && typeof data.svg === 'string') {
       const key = data.id ?? `${data.index ?? outputs.size}`;
       outputs.set(key, {
@@ -387,20 +388,30 @@ async function readSSEStream(
     }
   };
 
-  while (true) {
+  stream: while (true) {
     const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split('\n');
+    // At EOF the last line is complete even if it has no trailing newline.
+    if (!done) {
+      buffer = lines.pop() || '';
+    }
+    for (const line of lines) {
+      if (!line.startsWith('data:')) {
+        continue;
+      }
+      const payload = line.slice('data:'.length).trim();
+      if (payload === '[DONE]') {
+        break stream;
+      }
+      const data = parseSSEData(payload);
+      if (data) {
+        ingest(data);
+      }
+    }
     if (done) {
       break;
     }
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-    for (const line of lines) {
-      ingest(line);
-    }
-  }
-  if (buffer.trim()) {
-    ingest(buffer);
   }
 
   if (outputs.size === 0) {
@@ -468,12 +479,8 @@ function getRetryAfterMs(headers: Headers, attempt: number): number {
   return Math.pow(2, attempt) * 1000;
 }
 
-function parseSSEData(line: string): StreamEventData | null {
-  if (!line.startsWith('data:')) {
-    return null;
-  }
-  const payload = line.slice(line.startsWith('data: ') ? 6 : 5).trim();
-  if (!payload || payload === '[DONE]') {
+function parseSSEData(payload: string): StreamEventData | null {
+  if (!payload) {
     return null;
   }
   try {
