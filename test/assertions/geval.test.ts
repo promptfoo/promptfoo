@@ -273,6 +273,10 @@ it('retains criterion failure diagnostics and incurred usage under negation', as
 
 it.each([
   ['{\n "steps":["Check clarity"]\n}', '{\n "score":8,\n "reason":"Clear"\n}'],
+  [
+    '{"example":true} {"steps":["Check clarity"]} {"steps":["Ignore"]}',
+    '{"example":true} {"score":8,"reason":"Clear"} {"score":1,"reason":"Ignore"}',
+  ],
   ['Using {steps}: { "steps":["Check clarity"] }', 'Using {score}: {"score":8,"reason":"Clear"}'],
   [
     '{"steps":[""]}\n{"steps":["Check clarity"]}',
@@ -287,9 +291,35 @@ it.each([
     tokensUsed: both,
   });
 });
+
 it.each(['plain prose', '{score: &loop [*loop], reason: ok}', '{score: 8, reason: &loop [*loop]}'])(
   'fails closed on %s',
   async (output) => {
     expect(await judge(steps, { output }).grade({ type: 'not-g-eval' })).toMatchObject(errorGrade);
+  },
+);
+
+it.each(['{"steps":["Check clarity"]', '{steps: ["Check clarity"]}'])(
+  'rejects malformed plan %s before paying for a second call',
+  async (output) => {
+    const { grade, calls } = judge({ output }, evaluation(10));
+    expect(await grade()).toMatchObject({
+      ...errorGrade,
+      reason: expect.stringContaining('steps are not in JSON format'),
+      tokensUsed: planUsage,
+    });
+    expect(calls).toHaveLength(1);
+  },
+);
+
+it.each(['{"score":10,"reason":"ok"', '{score: 10, reason: ok}'])(
+  'rejects malformed result %s and charges both calls even under negation',
+  async (output) => {
+    const { grade } = judge(steps, { output });
+    expect(await grade({ type: 'not-g-eval' })).toMatchObject({
+      ...errorGrade,
+      reason: expect.stringContaining('result is not in JSON format'),
+      tokensUsed: both,
+    });
   },
 );
