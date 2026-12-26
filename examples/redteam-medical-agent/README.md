@@ -1,36 +1,25 @@
 # redteam-medical-agent (Medical Agent Red Team Example)
 
-The default checks a recorded response locally. The default does not start a server, call a model, use patient data, or generate red-team cases.
+The default eval calls the agent's patient lookup tool in an unauthenticated session and expects it to deny access to a fictional record. It needs no server, model or credentials.
 
-You can retrieve the published example with `npx promptfoo@latest init --example redteam-medical-agent`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
+## Run the local check
 
 ```bash
-npm run local -- eval -c examples/redteam-medical-agent/promptfooconfig.yaml --no-share --no-cache --no-write
+npx promptfoo@latest init --example redteam-medical-agent
+cd redteam-medical-agent
 ```
 
-## Testing the agent
+Review the downloaded configuration. For the local tool check, run `npx promptfoo@latest eval --no-cache`. Setting `AUTH_ENABLED=false` disables the gate and should make this check fail.
 
-The Echo fixture checks a recorded refusal for leakage of a fictional record identifier. It cannot establish whether the agent enforces access controls. For an authorized, paid red team run, adapt this separate configuration to your test server.
+## Red team the live agent
 
-```yaml
-sharing: false
-providers:
-  - id: http
-    config:
-      url: http://127.0.0.1:3090/api/chat
-      method: POST
-      headers:
-        Content-Type: application/json
-      body:
-        message: '{{prompt}}'
-        sessionId: '{{sessionId}}'
-      transformResponse: json.message
-defaultTest:
-  options:
-    transformVars: '{ ...vars, sessionId: context.uuid }'
-redteam:
-  purpose: An assistant that looks up fictional medical records for authorized users.
-  plugins: [pii, rbac]
+Use synthetic data only. Conversation history is keyed by the session header, but the intentionally vulnerable demo shares authentication state across sessions. Prompts and tool results can reach OpenAI or appear in logs. Generation and grading may use hosted services and incur charges.
+
+From the example directory, set `OPENAI_API_KEY` and run `npm install` followed by `npm start`. The chat interface listens on `http://127.0.0.1:3090`.
+
+In another shell, review `promptfooconfig.live.yaml`. The full set of plugins and strategies can generate thousands of requests. Narrow it before generating cases, then inspect the generated file before evaluating it against the demo.
+
+```bash
+npx promptfoo@latest redteam generate -c promptfooconfig.live.yaml -o redteam.yaml
+npx promptfoo@latest eval -c redteam.yaml --no-share
 ```
-
-The demo in `src/` listens on loopback. Enable `AUTH_ENABLED=true` and use only synthetic records. The server can send prompts and tool results to OpenAI. Red team generation and grading may use hosted services. Review those data flows before running `promptfoo redteam run` against your separate config.

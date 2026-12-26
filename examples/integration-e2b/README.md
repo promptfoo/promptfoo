@@ -13,3 +13,16 @@ npm run local -- eval -c examples/integration-e2b/promptfooconfig.yaml --no-shar
 The precheck is a pattern example, not a Python security filter. Matching one listed pattern does not establish that other file, process, or network operations would be blocked.
 
 The optional validator runs code in E2B. Use it only with trusted fixtures. Candidate code can change the interpreter that computes the answer. The validator therefore rejects expected-exception tests before creating a sandbox.
+
+## Try the sandbox validator
+
+The separate `promptfooconfig.live.yaml` sends one bundled function to a paid E2B sandbox with outbound internet disabled. It compares the printed result with the expected value and writes metrics to `.promptfoo_results`. No model generates code.
+
+Review the function and its input. From the example directory with a Python virtual environment active, set `E2B_API_KEY` and run the following commands.
+
+```bash
+python -m pip install -r requirements.txt
+npx promptfoo@latest eval -c promptfooconfig.live.yaml --no-cache --no-share
+```
+
+To test the validator without creating a sandbox, run `python validate_and_run_code_e2b_test.py`.

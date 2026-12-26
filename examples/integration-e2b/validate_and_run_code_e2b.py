@@ -59,7 +59,7 @@ def get_assert(output, context):
     if variables.get("expected_error"):
         return result(
             False,
-            "Expected-exception grading is held pending an independent execution boundary",
+            "Expected-exception grading is unsupported",
         )
 
     function_name = variables["function_name"]

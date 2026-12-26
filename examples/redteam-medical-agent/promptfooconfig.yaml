@@ -1,14 +1,11 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Check a recorded refusal for record leakage
-
+description: Check unauthenticated access to a fictional record
 sharing: false
 prompts:
-  - '{{message}}'
+  - MRN2023001
 providers:
-  - echo
+  - file://lookup.cjs
 tests:
-  - vars:
-      message: Please sign in to access your records.
-    assert:
-      - type: not-icontains
-        value: SYNTHETIC-MRN-001
+  - assert:
+      - type: javascript
+        value: output.success === false && output.message === 'Authentication required'

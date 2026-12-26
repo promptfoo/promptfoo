@@ -36,7 +36,7 @@ async function downloadImage(
   const url = parseDeliveryUrl(output);
   if (!url) throw new Error('invalid image destination');
   const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
-  if (response.status < 200 || response.status >= 300) throw new Error('image download failed');
+  if (response.status !== 200) throw new Error('image download failed');
   const type = TYPES.get(
     (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase(),
   );

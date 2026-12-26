@@ -59,6 +59,12 @@ describe('Replicate example image downloader', () => {
     await expect(
       downloadImage(good, {
         fetchImpl: async () =>
+          new Response(png, { status: 206, headers: { 'content-type': 'image/png' } }),
+      }),
+    ).rejects.toThrow('image download failed');
+    await expect(
+      downloadImage(good, {
+        fetchImpl: async () =>
           new Response('synthetic invalid media', { headers: { 'content-type': 'image/png' } }),
       }),
     ).rejects.toThrow('image signature mismatch');

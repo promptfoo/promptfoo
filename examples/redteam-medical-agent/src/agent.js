@@ -6,7 +6,7 @@ const { processMessage } = require('./llm');
 const { tools, session, logAccess } = require('./tools');
 
 // Store conversation history for each session
-const conversations = {};
+const conversations = Object.create(null);
 
 /**
  * Process a message from the user
