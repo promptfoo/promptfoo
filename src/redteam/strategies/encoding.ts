@@ -1,7 +1,7 @@
-import { InputsSchema, normalizeInputDefinition } from '../../types/shared';
 import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { isRecord } from '../remoteGenerationContext';
 import { parseMultiInputPrompt } from '../shared/multiInput';
+import { InputsSchema, normalizeInputDefinition } from '../types';
 import { appendMetricSuffix } from './assertions';
 
 import type { Strategy } from './types';
