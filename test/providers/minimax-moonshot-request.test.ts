@@ -165,12 +165,12 @@ describe('Moonshot requests', () => {
   it('renders effort for an effective K3 model, rejecting it for a K2 or generation model', async () => {
     const provider = await load('moonshot:chat:kimi-k2.6', { reasoning_effort: '{{ effort }}' });
     await provider.callApi('hello', {
-      ...context({ passthrough: { model: 'kimi-k3-private' } }),
-      vars: { effort: 'low' },
+      ...context({ passthrough: { model: 'kimi-k3.2-flash' } }),
+      vars: { effort: 'medium' },
     });
     expect(await sent().json()).toMatchObject({
-      model: 'kimi-k3-private',
-      reasoning_effort: 'low',
+      model: 'kimi-k3.2-flash',
+      reasoning_effort: 'medium',
     });
 
     const k3 = await load(moonshot, { reasoning_effort: 'max' });
