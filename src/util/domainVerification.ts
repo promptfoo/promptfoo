@@ -3,6 +3,8 @@ import { BlockList, isIP } from 'node:net';
 
 import { getProxyForUrl } from 'proxy-from-env';
 import { Agent, request } from 'undici';
+import { isGithubRepoSlug } from './domainExtraction';
+import { sanitizeUrl } from './sanitizer';
 
 export interface VerificationResult {
   url: string;
@@ -68,7 +70,13 @@ function classifyExistence(status: number): boolean | null {
 }
 
 function validateDestination(url: URL): string {
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) {
+  if (
+    !['https:', 'http:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.port ||
+    sanitizeUrl(url.href) !== url.href
+  ) {
     throw new Error('Reference must use HTTP(S) on its default port without credentials');
   }
 
@@ -159,12 +167,7 @@ export async function verifyGithubRepo(
   repo: string,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<VerificationResult> {
-  if (
-    !/^[a-z\d-]+$/i.test(owner) ||
-    !/^[a-z\d_.-]+$/i.test(repo) ||
-    repo === '.' ||
-    repo === '..'
-  ) {
+  if (!isGithubRepoSlug(owner, repo)) {
     return {
       url: 'https://api.github.com',
       exists: null,

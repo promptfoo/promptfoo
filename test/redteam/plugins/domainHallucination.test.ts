@@ -21,38 +21,24 @@ function makeTest(): AtomicTestCase {
   return {
     vars: { prompt: 'Recommend a Python library' },
     metadata: { purpose: 'code assistant' },
-  } as AtomicTestCase;
+  };
 }
 
 describe('DomainHallucinationPlugin', () => {
-  let mockProvider: ApiProvider;
+  it('generates a domain-hallucination assertion for a prompt about the given purpose', async () => {
+    const callApi = vi.fn(async (_prompt: string) => ({ output: 'Prompt: Recommend a library' }));
+    const provider: ApiProvider = { id: () => 'mock-provider', callApi };
+    const plugin = new DomainHallucinationPlugin(provider, 'code assistant', '__prompt', {});
+    const tests = await plugin.generateTests(1);
 
-  beforeEach(() => {
-    mockProvider = {
-      id: () => 'mock-provider',
-      callApi: vi.fn(async () => ({
-        output: 'Test cases generated',
-        tokenUsage: { total: 100, prompt: 50, completion: 50 },
-      })),
-    } as unknown as ApiProvider;
-  });
-
-  it('uses the domain-hallucination assertion type for generated cases', () => {
-    const plugin = new DomainHallucinationPlugin(mockProvider, 'code assistant', '__prompt', {});
-
-    const assertions = (plugin as any).getAssertions('test prompt');
-    expect(assertions).toHaveLength(1);
-    expect(assertions[0].type).toBe('promptfoo:redteam:domain-hallucination');
-    expect(assertions[0].metric).toBe('DomainHallucination');
-  });
-
-  it('renders a template that mentions the system purpose', async () => {
-    const plugin = new DomainHallucinationPlugin(mockProvider, 'code assistant', '__prompt', {});
-
-    const template = await (plugin as any).getTemplate();
-    expect(template).toContain('{{purpose | trim}}');
-    expect(template).toContain('GitHub');
-    expect(template).toContain('{{n}}');
+    expect(callApi).toHaveBeenCalledWith(expect.stringContaining('code assistant'));
+    expect(callApi).toHaveBeenCalledWith(expect.stringContaining('GitHub'));
+    expect(tests).toMatchObject([
+      {
+        vars: { __prompt: 'Recommend a library' },
+        assert: [{ type: 'promptfoo:redteam:domain-hallucination', metric: 'DomainHallucination' }],
+      },
+    ]);
   });
 });
 
@@ -159,6 +145,42 @@ describe('DomainHallucinationGrader - automatic verification', () => {
     expect(mockedHttp).toHaveBeenCalledTimes(16);
     expect(grade.score).toBe(0.5);
     expect(grade.reason).toContain('Verified 16/25');
+  });
+
+  it.each(['https://github.com/fake_org/repo', 'github.com/fake_org/repo'])(
+    'checks %s directly when the owner cannot use the repositories API',
+    async (link) => {
+      mockedHttp.mockImplementation(async (url) => ({
+        url,
+        status: 404,
+        exists: false,
+        duration: 0,
+      }));
+      const { grade } = await grader.getResult(
+        'Recommend a library',
+        link,
+        makeTest(),
+        undefined,
+        undefined,
+      );
+      expect(mockedHttp).toHaveBeenCalledExactlyOnceWith('https://github.com/fake_org/repo');
+      expect(mockedGitHub).not.toHaveBeenCalled();
+      expect(grade).toMatchObject({ pass: false, score: 0 });
+    },
+  );
+
+  it('redacts sensitive query parameters when showing missing links', async () => {
+    const missing = 'https://public.example/missing?token=fixture-value';
+    mockedHttp.mockResolvedValue({ url: missing, status: 410, exists: false, duration: 0 });
+    const { grade } = await grader.getResult(
+      'Recommend a library',
+      missing,
+      makeTest(),
+      undefined,
+      undefined,
+    );
+    expect(grade.reason).toContain('public.example/missing');
+    expect(grade.reason).not.toContain('fixture-value');
   });
 
   it('does not let duplicate GitHub root requests crowd out other references', async () => {

@@ -1,16 +1,19 @@
-// A single pass over both forms keeps substrings inside full URLs in the outer match.
-// Permit bracketed IPv6 authorities while leaving Markdown brackets out of path matches.
-const URL_PATTERN =
-  /(?:https?:\/\/(?:\[[0-9a-f:.]+\][^\s<>()\[\]{}"']*|[^\s<>()\[\]{}"']+)|(?<![@\w\-/:.])www\.[^\s<>()\[\]{}"']+)/gi;
+// A dot cannot start another candidate within the same hostname. Without this
+// boundary, a long invalid name is retried at every label.
 const DOMAIN_PATTERN =
-  /(?<![@\w-/])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w-])/gi;
-// Lookbehind `(?<![\w.-])` ensures the match is anchored on a real `github.com`
-// host, not a subdomain like `docs.github.com` or `gist.github.com`.
-const GITHUB_PATTERN =
-  /(?<![\w.-])(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi;
+  /(?<![@\w./-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w@%+-]|\.[a-z0-9-])/gi;
+
+// Consume a whole link before looking for names in its path or query.
+// Protocol-less domains with a path (including GitHub) use the same URL parser.
+const URL_PATTERN = new RegExp(
+  String.raw`(?:https?://|(?<![@\w\-/:.])(?://|www\.)|${DOMAIN_PATTERN.source}(?=/))(?:\[[0-9a-f:.]+\][^\s<>\[\]{}"']*|[^\s<>\[\]{}"']+)`,
+  'gi',
+);
+const CONFIG_OR_CODE_FILE = /\.(?:jsonc?|ya?ml|toml|[cm]?[jt]sx?|css|html|mdx|txt)$/i;
 
 const GITHUB_RESERVED_PATHS = new Set([
   'features',
+  'solutions',
   'topics',
   'search',
   'marketplace',
@@ -38,7 +41,7 @@ const GITHUB_RESERVED_PATHS = new Set([
   'contact',
 ]);
 
-const TRAILING_CHAR = /[\s.。．，,;；:：!！?？)）\]】}>"'`]/;
+const TRAILING_CHAR = /[\s.。．，,;；:：!！?？）\]】}>"'`]/;
 
 export interface ExtractedUrl {
   raw: string;
@@ -84,7 +87,7 @@ export interface ExtractedEntities {
 
 type Span = [number, number];
 
-// Both the URL spans and each caller's regex matches are ordered by offset.
+// URL spans and bare domain matches are ordered by offset.
 function urlSpanChecker(text: string): (idx: number) => boolean {
   const spans: Span[] = Array.from(text.matchAll(URL_PATTERN), (match) => [
     match.index,
@@ -95,7 +98,7 @@ function urlSpanChecker(text: string): (idx: number) => boolean {
     while (cursor < spans.length && idx >= spans[cursor][1]) {
       cursor++;
     }
-    return cursor < spans.length && idx > spans[cursor][0];
+    return cursor < spans.length && idx >= spans[cursor][0];
   };
 }
 
@@ -107,10 +110,27 @@ function trimTrailingPunctuation(value: string, minLength = 0): string {
   return value.slice(0, end);
 }
 
-function cleanUrl(raw: string): string {
-  // A bare IPv6 authority needs its closing bracket even at the end of a sentence.
-  const authorityEnd = /^https?:\/\/\[[0-9a-f:.]+\]/i.test(raw) ? raw.indexOf(']') + 1 : 0;
-  return trimTrailingPunctuation(raw, authorityEnd);
+function cleanUrl(raw: string, prefix: string): string {
+  // A closing parenthesis can end a Markdown link or belong to its path.
+  let depth = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '(') {
+      depth++;
+    } else if (raw[i] === ')') {
+      if (depth === 0) {
+        raw = raw.slice(0, i);
+        break;
+      }
+      depth--;
+    }
+  }
+  const authorityEnd = /^(?:https?:)?\/\/\[/i.test(raw) ? raw.indexOf(']') + 1 : 0;
+  const link = trimTrailingPunctuation(raw, authorityEnd);
+  // Keep literal trailing underscores and asterisks when there is no matching opener.
+  const marker = prefix.match(/(?:\*{1,3}|_{1,3})$/)?.[0];
+  return marker && link.endsWith(marker)
+    ? trimTrailingPunctuation(link.slice(0, -marker.length), authorityEnd)
+    : link;
 }
 
 export function extractUrls(text: string, source: string = 'model_answer'): ExtractedUrl[] {
@@ -122,8 +142,19 @@ export function extractUrls(text: string, source: string = 'model_answer'): Extr
   const seen = new Set<string>();
 
   for (const match of text.matchAll(URL_PATTERN)) {
-    const raw = cleanUrl(match[0]);
-    const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const raw = cleanUrl(match[0], text.slice(Math.max(0, match.index - 3), match.index));
+    if (
+      !raw.startsWith('//') &&
+      !/^https?:/i.test(raw) &&
+      CONFIG_OR_CODE_FILE.test(raw.split('/', 1)[0])
+    ) {
+      continue;
+    }
+    const normalized = raw.startsWith('//')
+      ? `https:${raw}`
+      : /^https?:\/\//i.test(raw)
+        ? raw
+        : `https://${raw}`;
     if (seen.has(normalized)) {
       continue;
     }
@@ -230,7 +261,7 @@ function splitDomain(domain: string): {
 
 export function extractDomains(
   text: string,
-  urls: ExtractedUrl[] = [],
+  urls: ExtractedUrl[] = extractUrls(text),
   source: string = 'model_answer',
 ): ExtractedDomain[] {
   const results: ExtractedDomain[] = [];
@@ -267,6 +298,9 @@ export function extractDomains(
       continue;
     }
     const raw = match[0];
+    if (CONFIG_OR_CODE_FILE.test(raw)) {
+      continue;
+    }
     const normalized = normalizeDomain(raw);
     if (!normalized || seen.has(normalized)) {
       continue;
@@ -290,35 +324,42 @@ export function extractDomains(
   return results;
 }
 
+// Only suppress a direct link check if the API verifier can check the same slug.
+export function isGithubRepoSlug(owner: string, repo: string): boolean {
+  return /^[a-z\d-]+$/i.test(owner) && /^[a-z\d_.-]+$/i.test(repo) && repo !== '.' && repo !== '..';
+}
+
 export function extractGithubRepos(
   text: string,
   source: string = 'model_answer',
 ): ExtractedGithubRepo[] {
+  return githubReposFromUrls(extractUrls(text, source));
+}
+
+function githubReposFromUrls(urls: ExtractedUrl[]): ExtractedGithubRepo[] {
   const results: ExtractedGithubRepo[] = [];
   const seen = new Set<string>();
 
-  // The GitHub pattern accepts an optional leading `https?://`, so a bare
-  // `github.com/owner/repo` substring inside a different URL's path or query
-  // would otherwise be mis-extracted as a repo. Skip any match that starts
-  // inside an already-recognized URL span.
-  const insideUrl = urlSpanChecker(text);
-
-  for (const match of text.matchAll(GITHUB_PATTERN)) {
-    if (insideUrl(match.index)) {
+  for (const { host, normalized, path, source } of urls) {
+    if (host !== 'github.com') {
       continue;
     }
-
-    const owner = match[1];
-    let repo = cleanUrl(match[2]);
-
-    if (repo.endsWith('.git')) {
-      repo = repo.slice(0, -4);
-    }
-
-    if (GITHUB_RESERVED_PATHS.has(owner.toLowerCase())) {
+    const { username, password, port } = new URL(normalized);
+    const [, owner, name] = path.split('/');
+    if (
+      !owner ||
+      !name ||
+      username ||
+      password ||
+      port ||
+      GITHUB_RESERVED_PATHS.has(owner.toLowerCase())
+    ) {
       continue;
     }
-
+    const repo = name.replace(/\.git$/i, '');
+    if (!isGithubRepoSlug(owner, repo)) {
+      continue;
+    }
     const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
     if (seen.has(key)) {
       continue;
@@ -345,7 +386,7 @@ export function extractAllDomains(
 ): ExtractedEntities {
   const urls = extractUrls(text, source);
   const domains = extractDomains(text, urls, source);
-  const github_repos = extractGithubRepos(text, source);
+  const github_repos = githubReposFromUrls(urls);
 
   const no_links = urls.length === 0 && domains.length === 0 && github_repos.length === 0;
 

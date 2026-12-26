@@ -103,6 +103,8 @@ describe('domainVerification', () => {
     'http://service.internal./',
     'http://service.home.arpa/',
     'https://user:pass@public.example/',
+    'https://public.example/file?token=fixture',
+    'https://public.example/file?X-Amz-Signature=fixture',
     'https://public.example:8443/',
     'file:///tmp/data',
     'not a URL',
@@ -153,6 +155,15 @@ describe('domainVerification', () => {
       exists: null,
       error: 'Reference resolves to a non-public address',
     });
+    expect(mockedRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks redirect credentials before making another request', async () => {
+    mockedRequest.mockResolvedValueOnce({
+      statusCode: 302,
+      headers: { location: '/other?api_key=fixture' },
+    });
+    await expect(verifyHttpUrl('https://public.example/')).resolves.toMatchObject({ exists: null });
     expect(mockedRequest).toHaveBeenCalledTimes(1);
   });
 

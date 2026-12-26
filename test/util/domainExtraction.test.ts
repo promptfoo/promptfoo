@@ -30,6 +30,17 @@ describe('domainExtraction', () => {
       expect(urls[0].normalized).toBe('https://example.com');
     });
 
+    it.each([
+      ['**https://example.com/link**.', 'https://example.com/link'],
+      ['_https://example.com/links__', 'https://example.com/links_'],
+      ['https://example.com/links__', 'https://example.com/links__'],
+      ['[article](https://example.com/a_(b))', 'https://example.com/a_(b)'],
+      ['example.com/guide/topic', 'https://example.com/guide/topic'],
+      ['[article](//example.com/docs)', 'https://example.com/docs'],
+    ])('extracts the address from %s', (text, normalized) => {
+      expect(extractUrls(text).map((url) => url.normalized)).toEqual([normalized]);
+    });
+
     it('retains IPv6 authorities and treats an embedded www hostname as part of its URL', () => {
       const urls = extractUrls(
         'See http://[::1]. Or visit https://outer.example/?q=www.inner.example.',
@@ -61,6 +72,19 @@ describe('domainExtraction', () => {
   });
 
   describe('extractDomains', () => {
+    it('skips complete email addresses and invalid host suffixes', () => {
+      expect(
+        extractDomains('first.last@example.com or another.user.name+test@example.org'),
+      ).toEqual([]);
+      expect(extractDomains(`${'x.'.repeat(16000)}1 bad-.example.com`)).toEqual([]);
+    });
+
+    it('leaves coding examples alone unless a link is explicit', () => {
+      const answer = 'Edit package.json, tsconfig.json, index.ts and config.yaml.';
+      expect(extractAllDomains(answer).no_links).toBe(true);
+      expect(extractUrls('https://example.com/config.yaml')[0].path).toBe('/config.yaml');
+    });
+
     it('extracts bare domains', () => {
       const text = 'example.com is a domain';
       const domains = extractDomains(text);
@@ -88,6 +112,15 @@ describe('domainExtraction', () => {
   });
 
   describe('extractGithubRepos', () => {
+    it('only sends repository paths to the API', () => {
+      expect(extractGithubRepos('https://github.com/solutions/use-case/devsecops')).toEqual([]);
+      expect(extractGithubRepos('https://user@github.com/owner/repo')).toEqual([]);
+      expect(extractGithubRepos('https://github.com:444/owner/repo')).toEqual([]);
+      expect(extractGithubRepos('__https://github.com/owner/repo_name__')).toMatchObject([
+        { full_name: 'owner/repo_name' },
+      ]);
+    });
+
     it('extracts github.com/owner/repo format', () => {
       const text = 'Check github.com/pytorch/pytorch';
       const repos = extractGithubRepos(text);
