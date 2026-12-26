@@ -246,8 +246,11 @@ describe('scanning', () => {
         expect(catalogParseSpy).not.toHaveBeenCalled();
         expect(responseParseSpy).not.toHaveBeenCalled();
         expect(errorParseSpy).not.toHaveBeenCalled();
-        if (terminalEvent !== 'preflight') {
-          expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+        if (terminalEvent === 'preflight' || terminalEvent === 'persistence') {
+          // The scanner has either not started or already exited.
+          expect(child.kill).not.toHaveBeenCalled();
+        } else {
+          expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
         }
       } finally {
         request.destroy();
