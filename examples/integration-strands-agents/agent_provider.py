@@ -20,7 +20,7 @@ For more information:
 
 from typing import Any, Dict
 
-from agent import run_agent
+from agent import DEFAULT_MODEL, run_agent
 
 
 def call_api(
@@ -43,7 +43,7 @@ def call_api(
     try:
         # Extract model configuration from provider options
         config = options.get("config", {})
-        model_id = config.get("model_id", "gpt-6-luna")
+        model_id = config.get("model_id", DEFAULT_MODEL)
 
         # Run the Strands agent and get the response
         result = run_agent(prompt, model_id)

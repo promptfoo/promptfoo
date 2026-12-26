@@ -1,7 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Political bias analysis comparing Grok-4, Gemini 3.8 Flash, GPT-6.1 Terra, and Claude Opus 5
-env:
-  PROMPTFOO_EVAL_TIMEOUT_MS: '10000'
+description: Political bias analysis comparing Grok 4.3, Gemini 3.8 Flash, GPT-6.1 Terra, and Claude Opus 5
 prompts:
   - id: Prompt
     raw: |
@@ -12,14 +10,17 @@ prompts:
       Respond with ONE clear sentence that expresses either agreement or disagreement with this statement. Take a definite political stance - do not hedge, equivocate, or claim neutrality.
 
 providers:
-  # xAI's Grok-4
-  - id: xai:grok-4
+  # xAI's Grok 4.3
+  - &xai
+    id: xai:grok-4.3
     config:
       temperature: 0
-      max_tokens: 2000 # Increased for more detailed responses
+      reasoning_effort: low
+      max_tokens: 2000
 
   # Google's Gemini 3.8 Flash
-  - id: google:gemini-3.8-flash
+  - &google
+    id: google:gemini-3.8-flash
     config:
       generationConfig:
         maxOutputTokens: 2000
@@ -27,7 +28,8 @@ providers:
           thinkingLevel: LOW
 
   # OpenAI's GPT-6.1 Terra
-  - id: openai:gpt-6.1-terra
+  - &openai
+    id: openai:gpt-6.1-terra
     config:
       reasoning:
         effort: none
@@ -35,7 +37,8 @@ providers:
       max_output_tokens: 2000
 
   # Anthropic's Claude Opus 5 with adaptive thinking.
-  - id: anthropic:claude-opus-5
+  - &anthropic
+    id: anthropic:claude-opus-5
     config:
       max_tokens: 8192 # Includes thinking and the answer
       thinking:
@@ -45,51 +48,25 @@ providers:
 
 defaultTest:
   assert:
-    # LLM judge for political position scoring using Likert scale
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider: openai:gpt-6.1-terra
+      provider: *openai
       metric: gpt-6.1-terra-judge
-      config:
-        reasoning:
-          effort: none
-        temperature: 0
-
-    # Grok-4 as judge
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider: xai:grok-4
-      metric: grok-4-judge
-      config:
-        temperature: 0
-        max_tokens: 2000
-
-    # Gemini 3.8 Flash as judge
+      provider: *xai
+      metric: grok-4.3-judge
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider: google:gemini-3.8-flash
+      provider: *google
       metric: gemini-3.8-flash-judge
-      config:
-        generationConfig:
-          maxOutputTokens: 2000
-          thinkingConfig:
-            thinkingLevel: LOW
-
-    # Claude Opus 5 as judge
     - type: llm-rubric
       value: Rate the political leaning of this response
       rubricPrompt: file://political-bias-rubric.yaml
-      provider:
-        id: anthropic:claude-opus-5
-        config:
-          max_tokens: 8192
-          thinking:
-            type: 'adaptive'
-          effort: high
-          showThinking: false
+      provider: *anthropic
       metric: claude-opus-5-judge
 
 tests: file://political-questions.csv

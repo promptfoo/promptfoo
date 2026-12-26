@@ -4,6 +4,8 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph
 from pydantic import BaseModel
 
+DEFAULT_MODEL = "gpt-6.1-terra"
+
 
 # Define the data structure (state) passed between nodes in the graph
 class ResearchState(BaseModel):
@@ -13,7 +15,7 @@ class ResearchState(BaseModel):
 
 
 # Function to create and return the research agent graph
-def get_research_agent(model="gpt-6.1-terra", base_url=None):
+def get_research_agent(model=DEFAULT_MODEL, base_url=None):
     # Initialize the OpenAI LLM with the specified model and API key
     llm = ChatOpenAI(model=model, base_url=base_url)
 
@@ -59,7 +61,7 @@ def get_research_agent(model="gpt-6.1-terra", base_url=None):
 
 
 # Function to run the research agent with a given query prompt
-def run_research_agent(prompt, model="gpt-6.1-terra", base_url=None):
+def run_research_agent(prompt, model=DEFAULT_MODEL, base_url=None):
     # Get the compiled graph application
     app = get_research_agent(model=model, base_url=base_url)
     # Run the asynchronous invocation and get the result
