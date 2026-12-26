@@ -1,16 +1,9 @@
 import { getEnvBool } from '../envars';
 import logger from '../logger';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { getNunjucksEngine } from './templates';
 
-import type { TestCase, VarValue } from '../types';
-import type { EnvOverrides } from '../types/env';
-
-/** Values from --model-outputs are literal data, even after a saved config is reloaded. */
-export function recordedOutputKeys(test: Pick<TestCase, 'metadata'>): string[] | undefined {
-  return test.metadata?.__promptfoo?.standaloneModelOutput === true
-    ? ['output', 'tags']
-    : undefined;
-}
+import type { EnvOverrides, TestCase, VarValue } from '../types';
 
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the

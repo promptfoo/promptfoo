@@ -34,13 +34,18 @@ import {
   type RunEvalOptions,
   type TestSuite,
 } from '../types/index';
-import { type ApiProvider, isApiProvider } from '../types/providers';
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  isApiProvider,
+} from '../types/providers';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { isAbortError } from '../util/fetch/errors';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
-import { recordedOutputKeys } from '../util/render';
 import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import {
@@ -58,7 +63,6 @@ import type {
   Vars,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
-import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
 export const CONVERSATION_VAR_NAME = '_conversation';
 const PROMPT_CONVERSATION_CACHE_MAX = 1024;

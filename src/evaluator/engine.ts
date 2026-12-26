@@ -64,7 +64,8 @@ import {
   type TestSuite,
   TestSuiteConfigSchema,
 } from '../types/index';
-import { type ApiProvider, isApiProvider } from '../types/providers';
+import { type ApiProvider, type CallApiContextParams, isApiProvider } from '../types/providers';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange } from '../util/filterRange';
@@ -90,7 +91,6 @@ import {
   sanitizeProviderIdForLog,
 } from '../util/provider';
 import { promptYesNo } from '../util/readline';
-import { recordedOutputKeys } from '../util/render';
 import {
   isNonCredentialHeader,
   isSecretEnvVarName,
@@ -137,7 +137,6 @@ import type {
   VarValue,
 } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
-import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
   EvaluationStore,
