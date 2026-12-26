@@ -28,13 +28,14 @@ import {
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from './evalDb';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from './utils';
+import type { Page } from 'playwright';
 
 vi.mock('../../src/googleSheets', () => ({ writeCsvToGoogleSheet: vi.fn() }));
 
 const playwright = vi.hoisted(() => ({
   launch: vi.fn(),
   newPage: vi.fn(),
-  setContent: vi.fn(),
+  setContent: vi.fn<Page['setContent']>(),
   pdf: vi.fn(),
   close: vi.fn(),
 }));
@@ -1112,7 +1113,7 @@ it('renders the HTML report to PDF through Playwright', async () => {
   await writeOutput(file('pdf'), await pdfRecord(), null);
 
   expect(playwright.launch).toHaveBeenCalledWith({ headless: true });
-  const html = playwright.setContent.mock.calls[0][0] as string;
+  const html = playwright.setContent.mock.calls[0][0];
   expect(html).toContain('PDF report');
   expect(html).toContain('Passing output');
   expect(playwright.pdf).toHaveBeenCalledTimes(1);
@@ -1143,7 +1144,7 @@ it('includes escaped row errors in the HTML handed to the PDF renderer', async (
   });
   await writeOutput(file('pdf'), record, null);
 
-  const html = playwright.setContent.mock.calls[0][0] as string;
+  const html = playwright.setContent.mock.calls[0][0];
   expect(html).toContain('<div class="output-section output-error-print">');
   expect(html).toContain('provider exploded &lt;img src=x&gt;');
   expect(html).not.toContain('provider exploded <img src=x>');
@@ -1159,10 +1160,11 @@ it('explains how to install Chromium when the PDF renderer cannot launch', async
 });
 
 it('closes the browser and suggests HTML when PDF rendering fails', async () => {
-  const record = await pdfRecord();
+  const record = await pdfRecord({ response: { output: 'こんにちは' } });
   playwright.pdf.mockRejectedValue(new Error('render failed'));
-  await expect(writeOutput(file('pdf'), record, null)).rejects.toThrow(
-    /bytes of HTML: render failed[\s\S]*--output report\.html/,
-  );
+  const write = writeOutput(file('pdf'), record, null);
+  await expect(write).rejects.toThrow(/render failed[\s\S]*--output report\.html/);
+  const html = playwright.setContent.mock.calls[0][0];
+  await expect(write).rejects.toThrow(`${Buffer.byteLength(html)} bytes of HTML`);
   expect(playwright.close).toHaveBeenCalledTimes(1);
 });

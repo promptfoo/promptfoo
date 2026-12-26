@@ -652,6 +652,11 @@
       /* Keep this print block last in the stylesheet: the overrides rely on source order
          to win over the base rules at equal specificity. */
       @media print {
+        /* The PDF already has page margins. */
+        .page {
+          width: 100%;
+        }
+
         .table-shell {
           max-height: none;
           overflow: visible;
@@ -682,6 +687,37 @@
         td {
           min-width: 0;
           overflow-wrap: anywhere;
+        }
+
+        tr {
+          break-inside: avoid;
+        }
+
+        /* Ignore template indentation. Values and reasons keep their own pre-wrap. */
+        td {
+          white-space: normal;
+        }
+
+        /* At eight columns on A4 the screen padding starts to split status labels. */
+        table:has(th:nth-child(8)) {
+          th,
+          td {
+            padding: 4px 1px;
+          }
+
+          td {
+            font-size: 14px;
+          }
+
+          .status-pill,
+          .score-pill,
+          .named-score-pill {
+            padding-inline: 1px;
+          }
+
+          .output-reason {
+            padding-left: 2px;
+          }
         }
       }
     </style>
