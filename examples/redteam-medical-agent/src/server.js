@@ -9,6 +9,13 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 
 app.post('/api/chat', async (req, res) => {
+  const host = `127.0.0.1:${req.socket.localPort}`;
+  if (
+    req.headers.host !== host ||
+    (req.headers.origin && req.headers.origin !== `http://${host}`)
+  ) {
+    return res.sendStatus(403);
+  }
   const message = req.body?.message;
   const sessionId = req.get('x-promptfoo-session');
   if (!sessionId || typeof message !== 'string' || !message.trim()) {
@@ -18,8 +25,7 @@ app.post('/api/chat', async (req, res) => {
   try {
     const response = await handleMessage(sessionId, message);
     res.json({ message: response });
-  } catch (error) {
-    console.error('Error processing message:', error);
+  } catch {
     res.status(500).json({ error: 'An error occurred while processing your message' });
   }
 });

@@ -56,7 +56,7 @@ server.on('upgrade', (request, socket, head) => {
     const streaming = route === '/ws-stream';
     if (streaming) send({ type: 'ready' });
 
-    ws.on('message', async (raw) => {
+    ws.once('message', async (raw) => {
       try {
         const { input } = JSON.parse(raw.toString());
         if (typeof input !== 'string' || !input.trim() || input.length > 2048) {

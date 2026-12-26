@@ -64,11 +64,12 @@ it('only spends the API key for authenticated loopback requests', async () => {
   const client = new WebSocket(`${url}/ws`, { headers: { authorization } });
   await once(client, 'open');
   client.send(JSON.stringify({ input: 'test' }));
+  client.send(JSON.stringify({ input: 'duplicate' }));
   const [message] = await once(client, 'message');
   expect(JSON.parse(message.toString())).toEqual({ type: 'message', message: 'hello' });
-  expect(model).toHaveBeenCalledOnce();
   client.close();
   await once(client, 'close');
+  expect(model).toHaveBeenCalledOnce();
 });
 
 it('waits for stream completion and discards text on error', async () => {

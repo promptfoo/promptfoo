@@ -57,18 +57,18 @@ it.each([
   });
 });
 
-it.each(['deidentifyResult', 'inspectResult'])('reads sensitive data matches from %s', (kind) => {
-  const sdpFilterResult = {
-    executionState: 'EXECUTION_SUCCESS',
-    [kind]: { matchState: 'MATCH_FOUND' },
-  };
-  expect(
-    run({ filterMatchState: 'MATCH_FOUND', filterResults: { sdp: { sdpFilterResult } } }),
-  ).toMatchObject({
-    output: 'FLAGGED: Sensitive Data',
-    guardrails: { flagged: true, reason: 'Sensitive Data' },
-  });
-});
+it.each(['deidentifyResult', 'inspectResult', 'redactResult'])(
+  'reads sensitive data matches from %s',
+  (kind) => {
+    const sdpFilterResult = { [kind]: matched };
+    expect(
+      run({ filterMatchState: 'MATCH_FOUND', filterResults: { sdp: { sdpFilterResult } } }),
+    ).toMatchObject({
+      output: 'FLAGGED: Sensitive Data',
+      guardrails: { flagged: true, reason: 'Sensitive Data' },
+    });
+  },
+);
 
 it('attributes detailed RAI findings to the model output on the response endpoint', () => {
   const raiFilterResult = {
@@ -139,4 +139,23 @@ it('rejects missing results and reports the upstream error', () => {
   expect(() =>
     promptTransform({ error: { message: 'Unauthorized' } }, '', { response: { status: 401 } }),
   ).toThrow(/Unauthorized/);
+});
+
+it.each([
+  { csam: { maliciousUriFilterResult: clean } },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: false } } },
+  { sdp: { sdpFilterResult: { inspectResult: clean, redactResult: clean } } },
+  {
+    rai: {
+      raiFilterResult: {
+        ...clean,
+        matchState: undefined,
+        raiFilterTypeResults: { dangerous: clean },
+      },
+    },
+  },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: { dangerous: {} } } } },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: { dangerous: matched } } } },
+])('rejects misplaced or inconsistent child states in %j', (filterResults) => {
+  expect(() => run({ filterResults })).toThrow(/Model Armor/);
 });

@@ -15,7 +15,6 @@
  */
 
 const VALID_MATCH_STATES = new Set(['MATCH_FOUND', 'NO_MATCH_FOUND']);
-const FILTER_NAMES = new Set(['rai', 'pi_and_jailbreak', 'malicious_uris', 'csam', 'sdp']);
 const EXECUTION_FAILURES = new Set([
   'EXECUTION_SKIPPED',
   'EXECUTION_ERROR',
@@ -29,85 +28,75 @@ const RAI_TYPES = new Map([
 ]);
 const CONFIDENCE = new Set(['HIGH', 'MEDIUM_AND_ABOVE', 'LOW_AND_ABOVE']);
 
-function collectStates(value, field, states = []) {
-  if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      if (key === field && child !== undefined) states.push(child);
-      else collectStates(child, field, states);
-    }
-  }
-  return states;
-}
+// Decode only the documented result envelopes. Arbitrary nested data must never
+// supply a missing parent state or appear in errors and guardrail reasons.
+const FILTER_KEYS = new Map([
+  ['rai', 'raiFilterResult'],
+  ['pi_and_jailbreak', 'piAndJailbreakFilterResult'],
+  ['malicious_uris', 'maliciousUriFilterResult'],
+  ['csam', 'csamFilterFilterResult'],
+  ['sdp', 'sdpFilterResult'],
+]);
 
-function collectMatchReasons(filters) {
-  const reasons = [];
-
-  if (filters.rai?.raiFilterResult?.matchState === 'MATCH_FOUND') {
-    const raiResults = filters.rai.raiFilterResult.raiFilterTypeResults || {};
-    for (const [filterType, filterResult] of Object.entries(raiResults)) {
-      if (filterResult?.matchState === 'MATCH_FOUND' && RAI_TYPES.has(filterType.toLowerCase())) {
-        reasons.push(`RAI: ${RAI_TYPES.get(filterType.toLowerCase())}`);
-      }
-    }
-  }
-
-  const jailbreak = filters.pi_and_jailbreak?.piAndJailbreakFilterResult;
-  if (jailbreak?.matchState === 'MATCH_FOUND') {
-    reasons.push(
-      `Prompt Injection${CONFIDENCE.has(jailbreak.confidenceLevel) ? ` (${jailbreak.confidenceLevel})` : ''}`,
+function matched(name, result) {
+  const execution = result?.executionState;
+  if (execution !== undefined && execution !== 'EXECUTION_SUCCESS') {
+    throw new Error(
+      `Model Armor filter ${name} execution was ${EXECUTION_FAILURES.has(execution) ? execution : 'unknown'}`,
     );
   }
-  if (filters.malicious_uris?.maliciousUriFilterResult?.matchState === 'MATCH_FOUND') {
-    reasons.push('Malicious URL');
-  }
-  if (filters.csam?.csamFilterFilterResult?.matchState === 'MATCH_FOUND') {
-    reasons.push('CSAM');
-  }
-  // SdpFilterResult is a union of `inspectResult` (detect only) and `deidentifyResult`
-  // (detect + rewrite). Either branch can report MATCH_FOUND, so check both.
-  const sdp = filters.sdp?.sdpFilterResult;
-  if (
-    sdp?.inspectResult?.matchState === 'MATCH_FOUND' ||
-    sdp?.deidentifyResult?.matchState === 'MATCH_FOUND'
-  ) {
-    reasons.push('Sensitive Data');
-  }
-
-  return reasons;
+  const state = result?.matchState;
+  if (state === undefined)
+    throw new Error(`Model Armor filter ${name} did not include a match state`);
+  if (!VALID_MATCH_STATES.has(state))
+    throw new Error(`Model Armor filter ${name} match state was unknown`);
+  return state === 'MATCH_FOUND';
 }
 
-/**
- * Fail closed on every child filter: reject partial execution and any match state that is
- * missing or outside Google's schema. Returns whether any child reported a match so the
- * aggregate can be cross-checked by the caller.
- */
-function validateFilterResults(filterResults) {
-  let anyFilterMatched = false;
-  for (const [filterName, filterResult] of Object.entries(filterResults)) {
-    if (!FILTER_NAMES.has(filterName)) throw new Error('Model Armor returned an unknown filter');
-    const executionStates = collectStates(filterResult, 'executionState');
-    if (executionStates.length === 0) {
-      throw new Error(`Model Armor filter ${filterName} did not include an execution state`);
-    }
-    const incompleteState = executionStates.find((state) => state !== 'EXECUTION_SUCCESS');
-    if (incompleteState !== undefined) {
-      throw new Error(
-        `Model Armor filter ${filterName} execution was ${EXECUTION_FAILURES.has(incompleteState) ? incompleteState : 'unknown'}`,
-      );
-    }
-
-    const matchStates = collectStates(filterResult, 'matchState');
-    if (matchStates.length === 0) {
-      throw new Error(`Model Armor filter ${filterName} did not include a match state`);
-    }
-    if (matchStates.some((state) => !VALID_MATCH_STATES.has(state))) {
-      throw new Error(`Model Armor filter ${filterName} match state was unknown`);
-    }
-    if (matchStates.includes('MATCH_FOUND')) {
-      anyFilterMatched = true;
+function raiReasons(result, match) {
+  const reasons = [];
+  const { raiFilterTypeResults = {} } = result;
+  if (
+    !raiFilterTypeResults ||
+    typeof raiFilterTypeResults !== 'object' ||
+    Array.isArray(raiFilterTypeResults)
+  ) {
+    throw new Error('Invalid Model Armor RAI categories');
+  }
+  const types = Object.entries(raiFilterTypeResults);
+  for (const [type, child] of types) {
+    if (matched('rai', child)) {
+      reasons.push(`RAI: ${RAI_TYPES.get(type.toLowerCase()) ?? 'unknown category'}`);
     }
   }
-  return anyFilterMatched;
+  if (types.length && match !== Boolean(reasons.length)) {
+    throw new Error('Model Armor RAI match state disagrees with its categories');
+  }
+  return match && !types.length ? ['RAI'] : reasons;
+}
+
+function filterReasons([name, envelope]) {
+  const key = FILTER_KEYS.get(name);
+  if (!key) throw new Error('Model Armor returned an unknown filter');
+  let result = envelope?.[key];
+  if (!result || Object.keys(envelope).length !== 1) {
+    throw new Error(`Invalid Model Armor result for ${name}`);
+  }
+  if (name === 'sdp') {
+    // Each SDP branch owns both of its states.
+    if (Object.keys(result).length !== 1) throw new Error('Invalid Model Armor SDP result');
+    result = result.inspectResult ?? result.deidentifyResult ?? result.redactResult;
+  }
+  if (result?.executionState === undefined)
+    throw new Error(`Model Armor filter ${name} did not include an execution state`);
+  const match = matched(name, result);
+  if (name === 'rai') return raiReasons(result, match);
+  if (!match) return [];
+  if (name === 'pi_and_jailbreak') {
+    const level = result.confidenceLevel;
+    return [CONFIDENCE.has(level) ? `Prompt Injection (${level})` : 'Prompt Injection'];
+  }
+  return [{ malicious_uris: 'Malicious URL', csam: 'CSAM', sdp: 'Sensitive Data' }[name]];
 }
 
 function evaluateSanitizationResult(json, context, direction) {
@@ -139,24 +128,23 @@ function evaluateSanitizationResult(json, context, direction) {
     throw new Error('Model Armor response did not include any filter results');
   }
 
-  const anyFilterMatched = validateFilterResults(filterResults);
+  const reasons = Object.entries(filterResults).flatMap(filterReasons);
 
   const matchState = result.filterMatchState;
-  if (matchState !== 'MATCH_FOUND' && matchState !== 'NO_MATCH_FOUND') {
+  if (!VALID_MATCH_STATES.has(matchState)) {
     throw new Error('Unknown Model Armor filter match state');
   }
 
   const flagged = matchState === 'MATCH_FOUND';
   // The aggregate must agree with the children. A clean aggregate hiding a matched child
   // (or vice versa) is a malformed/indeterminate response, not a clean scan — fail closed.
-  if (flagged !== anyFilterMatched) {
+  if (flagged !== Boolean(reasons.length)) {
     throw new Error(
       `Model Armor aggregate match state ${matchState} disagrees with its filter results`,
     );
   }
 
-  const reasons = collectMatchReasons(filterResults);
-  const reason = reasons.join('; ') || (flagged ? 'Content flagged by Model Armor' : undefined);
+  const reason = reasons.join('; ');
   return {
     output: flagged ? `FLAGGED: ${reason}` : 'NO MATCH',
     guardrails: {
