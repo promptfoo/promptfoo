@@ -50,10 +50,66 @@ import type {
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../../types/index';
-import type { CompletionOptions, GoogleProviderConfig } from './types';
+import type { CompletionOptions, GoogleProviderConfig, Part } from './types';
 import type { GeminiResponseData } from './util';
 
 const DEFAULT_API_HOST = 'generativelanguage.googleapis.com';
+
+// Lyria music models are billed per generated song, not per token.
+// https://ai.google.dev/gemini-api/docs/pricing#lyria-3-5
+const LYRIA_SONG_COSTS: Record<string, number> = {
+  'lyria-3.5': 0.08,
+  'lyria-3-pro-preview': 0.08,
+  'lyria-3-clip-preview': 0.04,
+};
+
+// The normal audio field is stored separately. Do not retain a second copy of
+// the song in raw candidates or change the cached API payload.
+function withoutSongData(data: GeminiResponseData) {
+  if (!data.candidates?.length) {
+    return data;
+  }
+  return {
+    ...data,
+    candidates: data.candidates.map((candidate) => {
+      const content = candidate.content;
+      if (!Array.isArray(content?.parts)) {
+        return candidate;
+      }
+      const parts = content.parts.filter(
+        (part) => !part.inlineData?.mimeType?.startsWith('audio/'),
+      );
+      return { ...candidate, content: { ...content, parts } };
+    }),
+  };
+}
+
+/**
+ * Lyria returns lyrics (or `<instrumental>`) as text parts alongside the song. Expose the
+ * lyrics as text output and keep the song in `audio` for playback.
+ */
+function formatLyriaResponse(
+  modelName: string,
+  output: Part[] | string | undefined,
+  audio: ProviderResponse['audio'],
+  tokenCost: number | undefined,
+): Pick<ProviderResponse, 'output' | 'audio' | 'cost'> {
+  const lyrics =
+    typeof output === 'string'
+      ? output
+      : (output ?? [])
+          .filter((part) => typeof part.text === 'string')
+          .map((part) => part.text)
+          .join('\n');
+  if (!audio) {
+    return { output: lyrics, audio, cost: tokenCost };
+  }
+  return {
+    output: lyrics,
+    audio: { ...audio, ...(lyrics && { transcript: lyrics }) },
+    cost: LYRIA_SONG_COSTS[modelName] ?? tokenCost,
+  };
+}
 
 /**
  * Google AI Studio provider for Gemini models.
@@ -540,14 +596,23 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         responseTimestamp,
       );
       const audio = normalizeGeminiAudio(output);
+      const isLyria = this.modelName.startsWith('lyria');
+      const media = isLyria
+        ? formatLyriaResponse(this.modelName, output, audio, cost)
+        : { output, audio, cost };
 
       const response = withResponseCacheMetadata(
         {
-          output,
-          ...(audio && { audio }),
+          output: media.output,
+          ...(media.audio && { audio: media.audio }),
           tokenUsage,
-          cost,
-          raw: data,
+          cost: media.cost,
+          raw:
+            isLyria && audio
+              ? Array.isArray(data)
+                ? dataWithResponse.map(withoutSongData)
+                : withoutSongData(data)
+              : data,
           ...(guardrails && { guardrails }),
           metadata: {
             ...grounding,
@@ -559,7 +624,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       );
       try {
         response.output = await this.executeFunctionToolCallbacks(
-          output,
+          media.output,
           {
             ...config,
             basePath:

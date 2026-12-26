@@ -707,7 +707,9 @@ function buildAudioGradingPart(
       'Audio grading requires inline base64 audio; blob references are not supported.',
     );
   }
-  if (audio.format !== 'wav' && audio.format !== 'mp3') {
+  // Google reports MP3 as audio/mpeg; the grading API calls the same format mp3.
+  const format = audio.format === 'mpeg' ? 'mp3' : audio.format;
+  if (format !== 'wav' && format !== 'mp3') {
     throw new Error('Audio grading requires WAV or MP3 output. Configure the target audio format.');
   }
   const data = audio.data?.replace(/\s/g, '') || '';
@@ -720,7 +722,7 @@ function buildAudioGradingPart(
   if (getBase64DecodedBytes(data) > GRADING_AUDIO_MAX_BYTES) {
     throw new Error('Audio output exceeds the 20 MiB grading size limit.');
   }
-  return { type: 'input_audio', input_audio: { data, format: audio.format } };
+  return { type: 'input_audio', input_audio: { data, format } };
 }
 
 async function buildGradingProviderPrompt(
