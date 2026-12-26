@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -24,20 +25,6 @@ type PackResult = {
   filename: string;
   name: string;
   version: string;
-};
-
-type ArtifactEvalOutput = {
-  results?: {
-    results?: Array<{
-      error?: string;
-      response?: {
-        error?: string;
-        output?: unknown;
-      };
-      success?: boolean;
-      score?: number;
-    }>;
-  };
 };
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -751,6 +738,34 @@ ${script}
   }
 }
 
+function assertInstalledEval(
+  file: string,
+  count: number,
+  expectedOutput: string,
+  expectedScore?: number,
+): void {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const data: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert(
+    isRecord(data) && isRecord(data.results) && Array.isArray(data.results.results),
+    `Missing evaluation results in ${file}`,
+  );
+  const results: unknown[] = data.results.results;
+  assert.equal(results.length, count, file);
+  for (const result of results) {
+    const message = `Unexpected result in ${file}: ${JSON.stringify(result)}`;
+    assert(isRecord(result) && isRecord(result.response), message);
+    assert.equal(result.error, undefined, message);
+    assert.equal(result.response.error, undefined, message);
+    assert.equal(result.success, true, message);
+    assert.equal(result.response.output, expectedOutput, message);
+    if (expectedScore !== undefined) {
+      assert.equal(result.score, expectedScore, message);
+    }
+  }
+}
+
 async function runInstalledCompressionEval(consumerDir: string, configDir: string): Promise<void> {
   const expectedOutput = 'compressed response';
   const requestedPaths: string[] = [];
@@ -859,25 +874,7 @@ async function runInstalledCompressionEval(consumerDir: string, configDir: strin
     );
 
     assert(fs.existsSync(outputPath), `Installed promptfoo did not write results: ${outputPath}`);
-    const evalOutput = JSON.parse(fs.readFileSync(outputPath, 'utf8')) as ArtifactEvalOutput;
-    const results = evalOutput.results?.results;
-    assert(Array.isArray(results), 'Installed promptfoo output is missing evaluation results');
-    assert.equal(results.length, 2, 'Expected one result for each compressed provider');
-    for (const result of results) {
-      assert.equal(result.score, 1);
-      assert.equal(result.success, true, `Compressed provider failed: ${JSON.stringify(result)}`);
-      assert.equal(
-        result.error,
-        undefined,
-        `Compressed provider errored: ${JSON.stringify(result)}`,
-      );
-      assert.equal(
-        result.response?.error,
-        undefined,
-        `Compressed provider response errored: ${JSON.stringify(result)}`,
-      );
-      assert.equal(result.response?.output, expectedOutput);
-    }
+    assertInstalledEval(outputPath, 2, expectedOutput, 1);
     assert.deepEqual(requestedPaths.sort(), ['/br', '/gzip']);
   } finally {
     if (server.listening) {
@@ -886,6 +883,58 @@ async function runInstalledCompressionEval(consumerDir: string, configDir: strin
       });
     }
   }
+}
+
+async function runInstalledNoCacheExtensionEval(
+  consumerDir: string,
+  consumerEnv: NodeJS.ProcessEnv,
+): Promise<void> {
+  let requests = 0;
+  await using server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ output: ++requests === 1 ? 'A' : 'B' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  fs.writeFileSync(
+    path.join(consumerDir, 'hook-config.json'),
+    JSON.stringify({
+      prompts: ['fallback echo output'],
+      providers: ['echo'],
+      extensions: ['file://./cache-hook.mjs:beforeEach'],
+      tests: [{ vars: { url: `http://127.0.0.1:${address.port}` } }],
+    }),
+  );
+
+  const entrypoint = path.join('node_modules', 'promptfoo', 'dist', 'src', 'entrypoint.js');
+  for (const [name, expected, ...flags] of [
+    ['warm', 'A'],
+    ['bypass', 'B', '--no-cache'],
+    ['cached', 'A'],
+  ]) {
+    const output = `${name}-results.json`;
+    await runAsync(
+      process.execPath,
+      [entrypoint, 'eval', '-c', 'hook-config.json', '-o', output, '--no-write', ...flags],
+      consumerDir,
+      {
+        ...consumerEnv,
+        NO_PROXY: '127.0.0.1',
+        no_proxy: '127.0.0.1',
+        DOTENV_PATH: os.devNull,
+        PROMPTFOO_API_KEY: '',
+        PROMPTFOO_DISABLE_SHARING: 'true',
+        PROMPTFOO_CACHE_TTL: '3600',
+        PROMPTFOO_CACHE_ENABLED: 'true',
+        PROMPTFOO_CACHE_TYPE: 'disk',
+        PROMPTFOO_CACHE_PATH: path.join(consumerDir, 'hook-cache'),
+      },
+    );
+    assertInstalledEval(path.join(consumerDir, output), 1, expected);
+  }
+  assert.equal(requests, 2);
 }
 
 async function runInstalledCodingSdkEval(
@@ -1779,6 +1828,9 @@ async function main(): Promise<void> {
       );
       await timeAsyncPhase('check response compression', () =>
         runInstalledCompressionEval(consumerDir, configDir),
+      );
+      await timeAsyncPhase('check no-cache extension provider', () =>
+        runInstalledNoCacheExtensionEval(consumerDir, consumerEnv),
       );
     }
     await timeAsyncPhase('check optional browser dependencies', () =>
