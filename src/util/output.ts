@@ -313,14 +313,17 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
 
 /** Name one Google Sheets column per prompt, numbering repeats such as a provider listed twice. */
 function getSheetOutputColumns({ prompts, vars }: EvaluateTable['head']): string[] {
-  const usedNames = new Set(vars);
+  // A key reserves a column. Its value skips suffixes already tried for that name.
+  const nextSuffix = new Map<string, number>(vars.map((name) => [name, 2]));
   return prompts.map((prompt) => {
     const name = `[${prompt.provider}] ${prompt.label}`;
     let column = name;
-    for (let count = 2; usedNames.has(column); count++) {
-      column = `${name} (${count})`;
+    let suffix = nextSuffix.get(name) ?? 2;
+    while (nextSuffix.has(column)) {
+      column = `${name} (${suffix++})`;
     }
-    usedNames.add(column);
+    nextSuffix.set(column, 2);
+    nextSuffix.set(name, suffix);
     return column;
   });
 }

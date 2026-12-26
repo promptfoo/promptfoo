@@ -1047,6 +1047,38 @@ it('keeps every Sheets column when a provider runs twice or a test skips one', a
   );
 });
 
+it('reserves variable names and existing suffixes in Sheets exports', async () => {
+  const destination = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=2';
+  const prompts = ['same', 'same', 'same (3)'].map((label) =>
+    createCompletedPrompt('Template', { label, provider: 'echo' }),
+  );
+  const vars = { '[echo] same': 'base', '[echo] same (2)': 'suffix' };
+  const record = new Eval({}, { prompts, vars: Object.keys(vars) });
+  for (const [promptIdx, prompt] of prompts.entries()) {
+    await add(record, {
+      vars,
+      testCase: { vars },
+      promptIdx,
+      prompt,
+      response: { output: `value-${promptIdx}` },
+    });
+  }
+
+  await writeOutput(destination, record, null);
+
+  expect(writeCsvToGoogleSheet).toHaveBeenCalledExactlyOnceWith(
+    [
+      {
+        ...vars,
+        '[echo] same (3)': expect.stringContaining('value-0'),
+        '[echo] same (4)': expect.stringContaining('value-1'),
+        '[echo] same (3) (2)': expect.stringContaining('value-2'),
+      },
+    ],
+    destination,
+  );
+});
+
 it('warns once only when a failed save affects a JSONL artifact', () => {
   const warning = vi.spyOn(logger, 'warn');
   const record = new Eval({});
