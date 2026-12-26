@@ -4,6 +4,13 @@
 
 ## Run the tests
 
+Download this example with
+
+```bash
+npx promptfoo@latest init --example integration-jest
+cd integration-jest
+```
+
 From this directory with a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support), run:
 
 ```bash
