@@ -99,3 +99,21 @@ it('retains an unrelated transport failure when cancellation happens concurrentl
     error: expect.stringContaining('independent JSON parse failure'),
   });
 });
+
+it('keeps a completed HTTP failure when the caller cancels concurrently', async () => {
+  const controller = new AbortController();
+  fetch.mockImplementation(async () => {
+    controller.abort();
+    return {
+      ...createMockFetchResponse({ output: 'ignore' }, { status: 503, statusText: 'Unavailable' }),
+      latencyMs: 42,
+    };
+  });
+  await expect(
+    new WebhookProvider(url).callApi('prompt', undefined, { abortSignal: controller.signal }),
+  ).resolves.toEqual({
+    error: 'Webhook response error: HTTP 503 Unavailable',
+    cached: false,
+    latencyMs: 42,
+  });
+});

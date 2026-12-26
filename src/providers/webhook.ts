@@ -66,7 +66,6 @@ export class WebhookProvider implements ApiProvider {
         error: `Webhook call error: ${String(err)}`,
       };
     }
-    throwIfAborted(signal);
 
     const { data, cached, status, statusText, latencyMs } = response;
     if (status < 200 || status >= 300) {
@@ -77,6 +76,7 @@ export class WebhookProvider implements ApiProvider {
       };
     }
 
+    throwIfAborted(signal);
     if (data && typeof data.output === 'string') {
       return {
         output: data.output,
