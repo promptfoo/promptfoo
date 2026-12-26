@@ -4,13 +4,40 @@ import path from 'path';
 import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
-import { type Assertion, type TestCase } from '../types/index';
+import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
+import { localFilePath } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
 
+// Live grading providers can hold circular SDK clients, so keep them, and those in a typed
+// provider map, by reference while copying the rest of each assertion.
+function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | AssertionSet {
+  if (assertion.type === 'assert-set') {
+    return {
+      ...clone({ ...assertion, assert: [] }),
+      assert: assertion.assert.map((entry) => cloneAssertion(entry) as Assertion),
+    };
+  }
+  const { provider, ...rest } = assertion;
+  if (typeof provider !== 'object' || provider === null) {
+    return clone(assertion);
+  }
+  const copiedProvider = isApiProvider(provider)
+    ? provider
+    : Object.fromEntries(
+        Object.entries(provider).map(([key, value]) => [
+          key,
+          isApiProvider(value) ? value : clone(value),
+        ]),
+      );
+  return { ...clone(rest), provider: copiedProvider };
+}
+
 export function getFinalTest(test: TestCase, assertion: Assertion) {
-  // Deep copy
+  // Deep copy. Omit live ApiProvider instances: rfdc does not copy prototype
+  // methods, and SDK clients (e.g. Anthropic) contain circular refs that make
+  // the default clone recurse until it blows the stack.
   const ret = clone({
     ...test,
     ...(test.options &&
@@ -22,6 +49,9 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
       }),
     ...(test.provider && {
       provider: undefined,
+    }),
+    ...(test.assert && {
+      assert: undefined,
     }),
   });
 
@@ -45,6 +75,9 @@ export function getFinalTest(test: TestCase, assertion: Assertion) {
   // NOTE: Clone does not copy functions so we set the provider again
   if (test.provider) {
     ret.provider = test.provider;
+  }
+  if (test.assert) {
+    ret.assert = test.assert.map(cloneAssertion);
   }
   ret.options.provider = assertion.provider || test?.options?.provider;
   ret.options.rubricPrompt = assertion.rubricPrompt || ret.options.rubricPrompt;
@@ -88,9 +121,18 @@ export async function loadFromJavaScriptFile(
   return fn(...args);
 }
 
+export function resolveAssertionFileUrl(fileUrl: string) {
+  const reference = localFilePath(fileUrl);
+  // Skip the drive colon on Windows before looking for an export selector.
+  const separator = reference.indexOf(':', path.parse(reference).root.length);
+  const script = separator === -1 ? reference : reference.slice(0, separator);
+  const functionName = separator === -1 ? undefined : reference.slice(separator + 1);
+  return { filePath: path.resolve(cliState.basePath || '', script), functionName };
+}
+
 export function processFileReference(fileRef: string): object | string {
   const basePath = cliState.basePath || '';
-  const filePath = path.resolve(basePath, fileRef.slice('file://'.length));
+  const filePath = path.resolve(basePath, localFilePath(fileRef));
   const fileContent = fs.readFileSync(filePath, 'utf8');
   const extension = path.extname(filePath);
   if (['.json', '.yaml', '.yml'].includes(extension)) {
