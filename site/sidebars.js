@@ -136,6 +136,7 @@ const redTeamSidebar = [
         'red-team/strategies/gcg',
         'red-team/strategies/hex',
         'red-team/strategies/homoglyph',
+        'red-team/strategies/hyphen-split',
         'red-team/strategies/jailbreak-templates',
         'red-team/strategies/leetspeak',
         'red-team/strategies/likert',

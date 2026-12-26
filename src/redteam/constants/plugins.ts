@@ -398,6 +398,7 @@ export const CANARY_BREAKING_STRATEGY_IDS = [
   'base64',
   'hex',
   'homoglyph',
+  'hyphen-split',
   'leetspeak',
   'rot13',
   'multilingual',
