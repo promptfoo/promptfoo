@@ -568,3 +568,13 @@ it.each(['Alice', 'notes\\draft', 'first line\nsecond line'])(
     expect(JSON.parse(renderedPrompt)).toEqual([{ content: `"${name}"` }]);
   },
 );
+
+it('leaves cycles literal when rendering a text prompt', async () => {
+  const vars = { a: '{{a}}{{a}}', sum: '{{ 2 + 3 }}' };
+  expect(await render('{{a}} {{sum}}', vars)).toBe('{{a}}{{a}} 5');
+});
+
+it('keeps an alias pointing to a mutual cycle literal', async () => {
+  const vars = { a: '{{b}}', b: '{{a}}', alias: '{{a}}' };
+  expect(await render('{{alias}}', vars)).toBe('{{a}}');
+});

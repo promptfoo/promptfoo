@@ -203,7 +203,19 @@ export function resolveVariables(
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
 ): Record<string, VarValue> {
+  resolveVariableReferences(variables, skipResolveVars, varsResolvedFromSkipped);
+  return variables;
+}
+
+// Reuse the resolver's cycle information during text rendering.
+function resolveVariableReferences(
+  variables: Record<string, VarValue>,
+  skipResolveVars?: string[],
+  varsResolvedFromSkipped?: Set<string>,
+): ReadonlySet<string> {
   const variableNames = new Set(Object.keys(variables));
+  const skipped = new Set(skipResolveVars);
+  const isSkipped = (name: string) => skipped.has(name) || varsResolvedFromSkipped?.has(name);
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/g; // Matches {{variableName}}, {{ variableName }}, etc.
 
@@ -214,14 +226,10 @@ export function resolveVariables(
   do {
     resolved = true;
     for (const key of variableNames) {
-      if (
-        skipResolveVars?.includes(key) ||
-        varsResolvedFromSkipped?.has(key) ||
-        typeof variables[key] !== 'string'
-      ) {
+      const value = variables[key];
+      if (isSkipped(key) || typeof value !== 'string') {
         continue;
       }
-      const value = variables[key] as string;
       // Find the first placeholder whose variable is defined. An unresolved placeholder is
       // left in place - the final nunjucks render will fail if necessary - but it must not
       // block resolvable placeholders that follow it in the same string.
@@ -234,12 +242,10 @@ export function resolveVariables(
         // Skipped variables (skipResolveVars / varsResolvedFromSkipped) are opaque:
         // their literal contents are inlined as-is and the consumer is marked as
         // resolved-from-skipped, so cycle checks must not look inside them.
-        const candidateIsSkipped =
-          skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName);
         if (
           !variableNames.has(varName) ||
           variables[varName] === undefined ||
-          (!candidateIsSkipped && cyclicVars.has(varName))
+          (!isSkipped(varName) && cyclicVars.has(varName))
         ) {
           continue;
         }
@@ -249,9 +255,9 @@ export function resolveVariables(
       if (match) {
         const [placeholder, varName] = match;
         // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-        const updated = value.replace(placeholder, () => variables[varName] as string);
+        const updated = value.replace(placeholder, () => String(variables[varName]));
         variables[key] = updated;
-        if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
+        if (isSkipped(varName)) {
           varsResolvedFromSkipped?.add(key);
         }
         // An edge to a noncyclic dependency cannot be part of a cycle, even
@@ -268,7 +274,7 @@ export function resolveVariables(
     iterations++;
   } while (!resolved && iterations < 5);
 
-  return variables;
+  return cyclicVars;
 }
 
 // Utility: Detect partial/unclosed Nunjucks tags and wrap in {% raw %} if needed
@@ -283,11 +289,17 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
   return prompt;
 }
 
-function referencesUndefinedVariables(template: string, vars: Record<string, VarValue>): boolean {
+function referencesUnresolvedVariables(
+  template: string,
+  vars: Record<string, VarValue>,
+  cyclicVars: ReadonlySet<string>,
+): boolean {
   return extractVariablesFromTemplate(template).some((variableName) => {
     const rootVariableName = /^([A-Za-z_]\w*)/.exec(variableName)?.[1];
     return Boolean(
-      rootVariableName && rootVariableName !== 'env' && vars[rootVariableName] === undefined,
+      rootVariableName &&
+        rootVariableName !== 'env' &&
+        (vars[rootVariableName] === undefined || cyclicVars.has(rootVariableName)),
     );
   });
 }
@@ -619,7 +631,7 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  const cyclicVars = resolveVariableReferences(vars, skipRenderVars, varsResolvedFromSkipped);
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -717,12 +729,13 @@ export async function renderPrompt(
         if (
           typeof value !== 'string' ||
           skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
+          varsResolvedFromSkipped.has(key) ||
+          cyclicVars.has(key)
         ) {
           return [key, value];
         }
 
-        if (referencesUndefinedVariables(value, vars)) {
+        if (referencesUnresolvedVariables(value, vars, cyclicVars)) {
           return [key, value];
         }
 
