@@ -59,6 +59,10 @@ By default, eval results are stored locally. Inputs and outputs may leave your m
 
 When CLI or backend product analytics are enabled, telemetry events include your local Promptfoo user ID and, if configured, your email address. Signing in to Promptfoo Cloud, sharing evals, and using Cloud-backed features can also send account identifiers to Promptfoo-operated endpoints. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for the full list of Cloud-backed features and the data each one sends.
 
+### Why do I still see one request after setting `PROMPTFOO_DISABLE_TELEMETRY`?
+
+The CLI and local server no longer send an opt-out acknowledgment. The setting disables product analytics. Update checks, account requests, and hosted features have separate controls.
+
 ### How do I disable telemetry in the Web UI?
 
 Start the local server with `PROMPTFOO_DISABLE_TELEMETRY=1` or `true` and reload the page. The bundled Web UI checks the server setting before starting browser analytics. Session replay stays disabled even when analytics are enabled.
