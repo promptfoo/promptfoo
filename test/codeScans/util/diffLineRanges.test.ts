@@ -16,7 +16,7 @@ it.each([
   expect(extractValidLineRanges(diff)).toEqual(new Map());
 });
 
-it('keeps overlapping lines visible and uses the last hunk with the preceding start for gaps', () => {
+it('keeps overlapping lines visible without spanning separate hunks', () => {
   const hunks = [
     { start: 30, end: 32 },
     { start: 12, end: 18 },
@@ -27,5 +27,6 @@ it('keeps overlapping lines visible and uses the last hunk with the preceding st
   const ranges = new Map([['file.ts', hunks]]);
 
   expect(clampCommentLines('file.ts', 8, 19, ranges)).toEqual({ startLine: 10, line: 19 });
-  expect(clampCommentLines('file.ts', 24, 31, ranges)).toEqual({ startLine: 15, line: 31 });
+  expect(clampCommentLines('file.ts', 15, 24, ranges)).toEqual({ startLine: 15, line: 19 });
+  expect(clampCommentLines('file.ts', 24, 31, ranges)).toEqual({ startLine: null, line: 31 });
 });

@@ -1,8 +1,6 @@
-import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { StringDecoder } from 'string_decoder';
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -10,8 +8,9 @@ import logger from '../../logger';
 import ModelAudit from '../../models/modelAudit';
 import telemetry from '../../telemetry';
 import { ModelAuditSchemas } from '../../types/api/modelAudit';
-import { getModelAuditDelegationEnv, parseModelAuditArgs } from '../../util/modelAuditCliParser';
+import { parseModelAuditArgs } from '../../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../../util/modelAuditInstall';
+import { startModelAudit } from '../../util/modelAuditProcess';
 import { parseCompleteModelAuditResults } from '../../util/modelAuditResults';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
@@ -25,48 +24,16 @@ const LIST_SCANNERS_ARGS = parseModelAuditArgs([], {
   format: 'json',
 });
 
-function spawnModelAuditCapture(
-  args: string[],
-  res: Response,
-): Promise<{
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-}> {
-  // Keep synchronous launch failures distinct from the child's error event.
-  const child = spawn('modelaudit', args, { env: getModelAuditDelegationEnv() });
-  // The request can close when its body is consumed. Only the response tells
-  // us whether the client disconnected while waiting for the result.
-  res.once('close', () => {
+function spawnModelAuditCapture(args: string[], res: Response) {
+  const { child, result } = startModelAudit(args);
+  // The request can close once its body is consumed. Track the response instead.
+  const disconnect = () => {
     if (!res.writableEnded && !child.killed) {
-      logger.debug('Client disconnected, killing modelaudit process');
       child.kill('SIGTERM');
     }
-  });
-
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-    const stdoutDecoder = new StringDecoder('utf8');
-    const stderrDecoder = new StringDecoder('utf8');
-
-    child.stdout?.on('data', (data) => {
-      stdout += stdoutDecoder.write(data);
-    });
-
-    child.stderr?.on('data', (data) => {
-      stderr += stderrDecoder.write(data);
-    });
-
-    // A failed launch can emit both events. Only the first can settle the scan.
-    child.on('error', reject);
-    child.once('close', (code, signal) => {
-      stdout += stdoutDecoder.end();
-      stderr += stderrDecoder.end();
-      resolve({ code, signal: signal ?? null, stdout, stderr });
-    });
-  });
+  };
+  res.once('close', disconnect);
+  return result.finally(() => res.off('close', disconnect));
 }
 
 // Check if modelaudit is installed
@@ -387,7 +354,6 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
-      logger.error(`Failed to start modelaudit: ${message}`);
 
       let errorMessage = 'Failed to start model scan';
       let suggestion = 'Make sure Python and modelaudit are installed and available in your PATH.';
@@ -436,7 +402,6 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     }
     // ModelAudit returns exit code 1 when it finds issues, which is expected
     if (code !== 0 && code !== 1) {
-      logger.error(`Model scan process exited with code ${code}`);
       logger.error('Model scan failed', {
         exitCode: code,
         stderr: stderr || undefined,

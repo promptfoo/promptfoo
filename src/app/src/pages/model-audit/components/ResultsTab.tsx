@@ -42,6 +42,8 @@ export function SavedResultsCard({
   scan: HistoricalScan;
   summary: CheckSummary;
 }) {
+  const paths = scan.metadata?.originalPaths ?? scan.metadata?.paths;
+  const savedPaths = Array.isArray(paths) ? paths.filter((path) => typeof path === 'string') : [];
   return (
     <Card className="bg-white dark:bg-zinc-900">
       <CardContent className="pt-6">
@@ -49,7 +51,7 @@ export function SavedResultsCard({
           <ResultsTab
             scanResults={scan.results}
             summary={summary}
-            paths={((scan.metadata?.originalPaths as string[] | undefined) ?? []).map((path) => ({
+            paths={savedPaths.map((path) => ({
               path,
               type: path.endsWith('/') ? 'directory' : 'file',
             }))}

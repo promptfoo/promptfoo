@@ -335,6 +335,20 @@ it.each([
   },
 );
 
+it('preserves UTF-8 findings split across stdout chunks', async () => {
+  installed.mockResolvedValue('0.2.19');
+  const results = { ...clean, issues: [{ severity: 'info', message: 'étiquette' }] };
+  const bytes = Buffer.from(JSON.stringify(results));
+  const split = bytes.indexOf('é') + 1;
+  vi.mocked(spawn).mockImplementation(() =>
+    createMockChildProcess({
+      stdoutData: [bytes.subarray(0, split), bytes.subarray(split)],
+    }),
+  );
+  expect(await scan(filename)).toBe(0);
+  expect(await ModelAudit.getMany()).toMatchObject([{ results }]);
+});
+
 it('persists critical findings from stdout and fails the command despite a zero scanner exit', async () => {
   const results: ModelAuditScanResults = {
     ...clean,
@@ -417,7 +431,7 @@ it.each([
   expect(await ModelAudit.count()).toBe(0);
 });
 
-it('writes the requested report and keeps informational results clean when temporary cleanup fails', async () => {
+it('writes the requested report and keeps informational results clean', async () => {
   installed.mockResolvedValue('0.10.0');
   const results: ModelAuditScanResults = {
     ...clean,
@@ -428,7 +442,6 @@ it('writes the requested report and keeps informational results clean when tempo
   onTestFinished(() => removeTempDir(dir));
   const report = path.join(dir, 'chosen report.json');
   writeFileSync(report, '{}');
-  vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
   expect(await scan(filename, '-o', report)).toBe(0);
   expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(results);
   expect(logger.error).not.toHaveBeenCalled();

@@ -49,6 +49,18 @@ export default function ScannedFilesDialog(props: ScannedFilesDialogProps) {
 
 // Only count issues per file once the dialog content mounts.
 function ScannedFiles({ scanResults, paths }: ScannedFilesDialogProps) {
+  const counts = new Map<string, { critical: number; warning: number }>();
+  for (const issue of scanResults.issues ?? []) {
+    const file = getIssueFilePath(issue);
+    const count = counts.get(file) ?? { critical: 0, warning: 0 };
+    if (isCriticalSeverity(issue.severity)) {
+      count.critical++;
+    } else if (issue.severity === 'warning') {
+      count.warning++;
+    }
+    counts.set(file, count);
+  }
+
   return (
     <div className="overflow-y-auto">
       {scanResults.scannedFilesList && scanResults.scannedFilesList.length > 0 ? (
@@ -58,13 +70,7 @@ function ScannedFiles({ scanResults, paths }: ScannedFilesDialogProps) {
           </p>
           <div className="space-y-1 max-h-96 overflow-y-auto border border-border rounded-lg">
             {scanResults.scannedFilesList.map((file, index) => {
-              // Count issues for this file
-              const fileIssues = (scanResults.issues || []).filter((issue) => {
-                const issueFile = getIssueFilePath(issue);
-                return issueFile !== 'Unknown' && issueFile.startsWith(file);
-              });
-              const criticalCount = fileIssues.filter((i) => isCriticalSeverity(i.severity)).length;
-              const warningCount = fileIssues.filter((i) => i.severity === 'warning').length;
+              const { critical = 0, warning = 0 } = counts.get(file) ?? {};
 
               return (
                 <div
@@ -76,11 +82,11 @@ function ScannedFiles({ scanResults, paths }: ScannedFilesDialogProps) {
                     <p className="text-sm font-medium truncate">{file.split('/').pop()}</p>
                     <div className="flex items-center gap-2 mt-0.5">
                       <p className="text-xs font-mono text-muted-foreground truncate">{file}</p>
-                      {fileIssues.length > 0 && (
+                      {critical + warning > 0 && (
                         <span className="text-xs text-muted-foreground">
-                          • {criticalCount > 0 && `${criticalCount} critical`}
-                          {criticalCount > 0 && warningCount > 0 && ', '}
-                          {warningCount > 0 && `${warningCount} warnings`}
+                          • {critical > 0 && `${critical} critical`}
+                          {critical > 0 && warning > 0 && ', '}
+                          {warning > 0 && `${warning} warning${warning === 1 ? '' : 's'}`}
                         </span>
                       )}
                     </div>

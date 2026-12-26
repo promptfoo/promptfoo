@@ -1,11 +1,10 @@
-import { spawn } from 'child_process';
-import crypto from 'crypto';
-import { mkdtempSync, rmSync, unlinkSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
 import chalk from 'chalk';
+import ora from 'ora';
 import semver from 'semver';
 import { z } from 'zod';
 import { getEnvBool, isCI } from '../envars';
@@ -13,12 +12,12 @@ import { getAuthor } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import ModelAudit from '../models/modelAudit';
-import { finishShare } from '../node/shareInstructions';
 import { createShareableModelAuditUrl, isModelAuditSharingEnabled } from '../share';
 import { checkModelAuditUpdates } from '../updates';
 import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceMetadata';
-import { getModelAuditDelegationEnv, parseModelAuditArgs } from '../util/modelAuditCliParser';
+import { parseModelAuditArgs } from '../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../util/modelAuditInstall';
+import { type ModelAuditExit, startModelAudit } from '../util/modelAuditProcess';
 import { getModelAuditVerdict, parseCompleteModelAuditResults } from '../util/modelAuditResults';
 import type { Command } from 'commander';
 
@@ -30,13 +29,6 @@ export { checkModelAuditInstalled };
 // ============================================================================
 // Types
 // ============================================================================
-
-interface SpawnResult {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-}
 
 interface RevisionInfo {
   modelId?: string;
@@ -82,39 +74,20 @@ interface ScanOptions {
 
 // A private directory prevents the child from following a pre-existing output symlink.
 function createTempReport() {
-  const directory = mkdtempSync(
-    path.join(os.tmpdir(), `promptfoo-modelscan-${crypto.randomUUID()}-`),
-  );
-  const file = path.join(directory, 'results.json');
-  // Exit handlers must finish synchronously, including when the async removal failed.
-  let cleaned = false;
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'promptfoo-modelscan-'));
   const remove = () => {
-    if (cleaned) {
-      return;
-    }
-    cleaned = true;
-    try {
-      unlinkSync(file);
-    } catch {
-      // The report may not have been written.
-    }
     try {
       rmSync(directory, { recursive: true, force: true });
-    } catch {
-      // Best effort on exit.
+    } catch (error) {
+      logger.debug(`Failed to clean up temporary directory: ${error}`);
     }
   };
-  const events = ['exit', 'SIGINT', 'SIGTERM'] as const;
-  for (const event of events) {
-    process.once(event, remove);
-  }
+  process.once('exit', remove);
   return {
-    file,
+    file: path.join(directory, 'results.json'),
     close() {
+      process.off('exit', remove);
       remove();
-      for (const event of events) {
-        process.removeListener(event, remove);
-      }
     },
   };
 }
@@ -139,7 +112,7 @@ function supportsCliUiWithOutput(version: string): boolean {
  * Child processes that terminate by signal report `code === null`, so they must be
  * handled separately instead of collapsing to a successful wrapper exit.
  */
-function logProcessError({ code, signal }: SpawnResult): number | null {
+function logProcessError({ code, signal }: ModelAuditExit): number | null {
   if (signal !== null) {
     logger.error(`Model scan process terminated by signal ${signal}`);
     return 1;
@@ -155,68 +128,18 @@ function logProcessError({ code, signal }: SpawnResult): number | null {
   return null;
 }
 
-/**
- * Spawn modelaudit with proper signal handling and Promise wrapper.
- * Returns stdout/stderr content when capturing output, or empty strings for inherited stdio.
- *
- * Signal handling note: Node.js does NOT automatically forward signals to child
- * processes, even with inherited stdio. When the parent receives SIGINT (Ctrl+C)
- * or SIGTERM, the child keeps running unless we explicitly kill it. This affects
- * ALL code paths that use this function (--no-write, saveToDatabase, etc.).
- */
-function spawnModelAudit(
-  args: string[],
-  options: {
-    captureOutput: boolean;
-    env: NodeJS.ProcessEnv;
-  },
-): Promise<SpawnResult> {
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-
-    const spawnOptions = options.captureOutput
-      ? { env: options.env }
-      : { stdio: 'inherit' as const, env: options.env };
-
-    const childProcess = spawn('modelaudit', args, spawnOptions);
-
-    // Graceful shutdown - forward SIGINT/SIGTERM to child process
-    const forwardSignal = (signal: NodeJS.Signals) => () => {
-      if (!childProcess.killed) {
-        childProcess.kill(signal);
-      }
-    };
-    const forwardSigint = forwardSignal('SIGINT');
-    const forwardSigterm = forwardSignal('SIGTERM');
-    process.once('SIGINT', forwardSigint);
-    process.once('SIGTERM', forwardSigterm);
-
-    const removeListeners = () => {
-      process.removeListener('SIGINT', forwardSigint);
-      process.removeListener('SIGTERM', forwardSigterm);
-    };
-
-    if (options.captureOutput) {
-      childProcess.stdout?.on('data', (data: Buffer) => {
-        stdout += data.toString();
-      });
-
-      childProcess.stderr?.on('data', (data: Buffer) => {
-        stderr += data.toString();
-      });
-    }
-
-    childProcess.on('error', (error: Error) => {
-      removeListeners();
-      reject(error);
-    });
-
-    childProcess.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      removeListeners();
-      resolve({ code, signal: signal ?? null, stdout, stderr });
-    });
-  });
+async function spawnModelAudit(args: string[], captureOutput: boolean) {
+  const { child, result } = startModelAudit(args, captureOutput);
+  const interrupt = () => child.kill('SIGINT');
+  const terminate = () => child.kill('SIGTERM');
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', terminate);
+  try {
+    return await result;
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+  }
 }
 
 function collectRepeatableOption(value: string, previous: string[] = []): string[] {
@@ -538,32 +461,6 @@ async function processJsonResults(
     revisionInfo,
   );
 
-  // Determine if we should share (matches eval command behavior)
-  const hasExplicitDisable =
-    options.share === false || options.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
-
-  let wantsToShare: boolean;
-  if (hasExplicitDisable) {
-    wantsToShare = false;
-  } else if (options.share === true) {
-    wantsToShare = true;
-  } else {
-    // Default: auto-share when cloud is enabled
-    wantsToShare = cloudConfig.isEnabled();
-  }
-
-  // Check if sharing is actually possible (cloud enabled or custom share URL configured)
-  const canShare = isModelAuditSharingEnabled();
-
-  logger.debug(`Model audit sharing decision: wantsToShare=${wantsToShare}, canShare=${canShare}`);
-
-  // Start sharing in background (don't await yet - non-blocking like evals!)
-  let sharePromise: Promise<string | null> | null = null;
-  if (wantsToShare && canShare) {
-    sharePromise = createShareableModelAuditUrl(audit);
-  }
-
-  // Display summary immediately (don't wait for upload)
   if (options.format !== 'json') {
     displayScanSummary(results, audit.id, currentScannerVersion, audit.id === existingAudit?.id);
   }
@@ -580,9 +477,27 @@ async function processJsonResults(
     }
   }
 
-  if (sharePromise != null) {
-    const text = process.stdout.isTTY && !isCI() ? 'Sharing model audit...' : undefined;
-    await finishShare(sharePromise, text);
+  if (
+    (options.share ?? cloudConfig.isEnabled()) &&
+    !options.noShare &&
+    !getEnvBool('PROMPTFOO_DISABLE_SHARING') &&
+    isModelAuditSharingEnabled()
+  ) {
+    const spinner =
+      process.stdout.isTTY && !isCI() ? ora('Sharing model audit...').start() : undefined;
+    try {
+      const url = await createShareableModelAuditUrl(audit);
+      if (!url) {
+        spinner?.fail('Share failed');
+      } else if (spinner) {
+        spinner.succeed(url);
+      } else {
+        logger.info(url);
+      }
+    } catch (error) {
+      spinner?.fail('Share failed');
+      logger.debug('Share error', { error });
+    }
   }
 
   return exitCode === 0 && getModelAuditVerdict(results).hasFindings ? 1 : exitCode;
@@ -595,24 +510,17 @@ async function readTempReport(file: string, failed: boolean) {
   } catch (error) {
     logger.error(`Failed to read scan results from file: ${error}`);
     return undefined;
-  } finally {
-    try {
-      await fs.rm(path.dirname(file), { recursive: true, force: true });
-    } catch (error) {
-      logger.debug(`Failed to cleanup temp file ${file}: ${error}`);
-    }
   }
 }
 
 async function runModelAudit(paths: string[], options: ScanOptions, currentScannerVersion: string) {
-  const env = getModelAuditDelegationEnv();
   const persist = !options.listScanners && options.write !== false;
-  const audit = persist ? await checkExistingScan(paths) : undefined;
   const args = buildCliArgs(paths, options, persist);
   if (!args) {
     return;
   }
 
+  const audit = persist ? await checkExistingScan(paths) : undefined;
   let report: ReturnType<typeof createTempReport> | undefined;
   try {
     if (audit) {
@@ -624,7 +532,7 @@ async function runModelAudit(paths: string[], options: ScanOptions, currentScann
         logger.debug('Using stdout capture (modelaudit < 0.2.20)');
       }
     }
-    const result = await spawnModelAudit(args, { captureOutput: persist && !report, env });
+    const result = await spawnModelAudit(args, persist && !report);
     const failure = logProcessError(result);
     if (!audit) {
       // Exit 1 means findings for a scan, but is an error when listing scanners.

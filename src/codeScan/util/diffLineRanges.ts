@@ -140,21 +140,21 @@ function decodeNewFilePath(rawHeader: string): string | null {
   return filePath.startsWith('b/') ? filePath.slice(2) : null;
 }
 
-// A visible line wins even when hunks overlap. In a gap use the end of the
-// preceding hunk by start line, taking the last hunk for equal starts.
+// Keep a visible end line, otherwise anchor at the preceding hunk (or the first
+// hunk when the finding precedes the diff). Equally valid hunks can overlap.
 function clampLine(line: number, ranges: readonly LineRange[]): number {
-  let firstStart = ranges[0].start;
-  let previous: LineRange | undefined;
-  for (const range of ranges) {
-    if (line < range.start) {
-      firstStart = Math.min(firstStart, range.start);
-    } else if (line <= range.end) {
+  let first = Infinity;
+  let previous = 0;
+  for (const { start, end } of ranges) {
+    if (line >= start && line <= end) {
       return line;
-    } else if (!previous || range.start >= previous.start) {
-      previous = range;
+    }
+    first = Math.min(first, start);
+    if (end < line) {
+      previous = Math.max(previous, end);
     }
   }
-  return previous?.end ?? firstStart;
+  return previous || first;
 }
 
 /** Return null if an inline comment cannot be placed in the diff. */
@@ -176,7 +176,11 @@ export function clampCommentLines(
 
   const start = clampLine(startLine, fileRanges);
   return {
-    startLine: start > line || start === line ? null : start,
+    // GitHub rejects a multi-line review spanning separate hunks.
+    startLine:
+      start < line && fileRanges.some((range) => range.start <= start && line <= range.end)
+        ? start
+        : null,
     line,
   };
 }
