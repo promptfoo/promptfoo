@@ -82,7 +82,7 @@ tests:
       instructions: Complete payment with PayPal
 ```
 
-Initial messages support Nunjucks templating in both `role` and `content` fields. Define them in `config.initialMessages` (shared) or `vars.initialMessages` (per-test, takes precedence).
+Initial messages support Nunjucks templating in both `role` and `content` fields. Custom `nunjucksFilters` apply to these fields, the agent prompt and `instructions`. Define them in `config.initialMessages` (shared) or `vars.initialMessages` (per-test, takes precedence).
 
 ### Loading from Files
 
