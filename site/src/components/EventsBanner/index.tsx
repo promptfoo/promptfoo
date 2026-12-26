@@ -4,19 +4,11 @@ import Link from '@docusaurus/Link';
 import { useLocation } from '@docusaurus/router';
 import styles from './styles.module.css';
 
-type EventBannerItem = {
-  badge: string;
-  cta: string;
-  date: string;
-  href: string;
-  location: string;
-};
+type EventBannerItem = { badge: string; cta: string; date: string; href: string; location: string };
 
 const ACTIVE_EVENTS: EventBannerItem[] = [];
 
-function getActiveEvents(): EventBannerItem[] {
-  return ACTIVE_EVENTS;
-}
+const getActiveEvents = (): EventBannerItem[] => ACTIVE_EVENTS;
 
 export default function EventsBanner(): React.ReactElement | null {
   const [isVisible, setIsVisible] = useState(true);
