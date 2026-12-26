@@ -102,7 +102,7 @@ it.each([
   expect(result.map(({ score }) => score)).toEqual([0, 0, 1]);
 });
 
-it.each(['-1', '+1', '−1', '0.9', '.9', '1e2', 'v1', '0,1', '0-2'])(
+it.each(['-1', '+1', '−1', '0.9', '.9', '1e2', 'v1', '0,1', '0-2', 'a\u03011', '1\u203Fword'])(
   'does not read a numeric fragment in %j as an output index',
   async (output) => {
     const result = await compare({ output }, ['A', 'B', 'C']);

@@ -72,14 +72,22 @@ export async function matchesSelectBest(
 
   // Keep single-index prose compatible, without reading parts of words, signed values,
   // or decimals as indexes. Several distinct valid indexes do not identify a winner.
-  const indexes = (
-    resp.output.match(/(?<![\p{L}\p{N}_.,+−-])\d+(?![\p{L}\p{N}_+−-]|[.,]\d)/gu) ?? []
-  ).map(Number);
-  const validIndexes = [...new Set(indexes.filter((index) => index < outputs.length))];
-  if (validIndexes.length > 1) {
-    return failureResults(() => 'Ambiguous select-best verdict: multiple output indexes');
+  const indexPattern =
+    /(?<![\p{L}\p{M}\p{N}\p{Pc}.,+−-])\d+(?![\p{L}\p{M}\p{N}\p{Pc}+−-]|[.,]\d)/gu;
+  let firstIndex: number | undefined;
+  let winner: number | undefined;
+  for (const [token] of resp.output.matchAll(indexPattern)) {
+    const index = Number(token);
+    firstIndex ??= index;
+    if (index >= outputs.length) {
+      continue;
+    }
+    if (winner !== undefined && winner !== index) {
+      return failureResults(() => 'Ambiguous select-best verdict: multiple output indexes');
+    }
+    winner = index;
   }
-  const verdict = validIndexes[0] ?? indexes[0] ?? Number.NaN;
+  const verdict = winner ?? firstIndex ?? Number.NaN;
 
   if (Number.isNaN(verdict) || verdict < 0 || verdict >= outputs.length) {
     return failureResults(() => `Invalid select-best verdict: ${verdict}`);
