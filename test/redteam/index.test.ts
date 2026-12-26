@@ -782,6 +782,28 @@ describe('operator feedback', () => {
     });
   });
 
+  it('checks health once for all plugins and languages, then checks again on the next synthesis', async () => {
+    serveRemote(async (request) => {
+      const { task, config } = await request.json();
+      return { result: [row(`${task} ${config.language}`)] };
+    });
+    const result = await generate({
+      plugins: [
+        { id: 'contracts', numTests: 1 },
+        { id: 'hallucination', numTests: 1 },
+      ],
+      language: ['de', 'fr'],
+      maxConcurrency: 2,
+    });
+    expect(result.testCases).toHaveLength(4);
+    expect(posts()).toHaveLength(4);
+    expect(http.mock.calls.filter(([r]) => r.url === health)).toHaveLength(1);
+
+    http.mockResolvedValueOnce(Response.json({ status: 'ERROR', message: 'API offline' }));
+    await expect(generate()).rejects.toThrow('API offline');
+    expect(posts()).toHaveLength(4);
+  });
+
   it('stops before any plugin request when the configured health endpoint fails', async () => {
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
     http.mockResolvedValueOnce(Response.json({ status: 'ERROR', message: 'API offline' }));
