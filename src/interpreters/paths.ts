@@ -13,13 +13,17 @@ export function interpreterPaths(language: 'Python' | 'Ruby') {
   const command = language.toLowerCase();
   const validations = new WeakMap<object, Map<string, Promise<string>>>();
 
+  function probe(executable: string, args: string[]) {
+    return execFileAsync(executable, args, {
+      env: getProcessEnv(),
+      timeout: 2500,
+      killSignal: 'SIGKILL',
+    });
+  }
+
   async function tryPath(path: string): Promise<string | null> {
     try {
-      const { stdout } = await execFileAsync(path, ['--version'], {
-        env: getProcessEnv(),
-        timeout: 2500,
-        killSignal: 'SIGKILL',
-      });
+      const { stdout } = await probe(path, ['--version']);
       const version = stdout.trim();
       const valid = python ? version.startsWith('Python') : version.toLowerCase().includes('ruby');
       return valid ? path : null;
@@ -30,7 +34,7 @@ export function interpreterPaths(language: 'Python' | 'Ruby') {
 
   async function tryWindowsWhere(): Promise<string | null> {
     try {
-      const { stdout } = await execFileAsync('where', [command], { env: getProcessEnv() });
+      const { stdout } = await probe('where', [command]);
       if (!stdout.trim()) {
         logger.debug(`Windows 'where ${command}' returned empty output`);
         return null;
@@ -38,7 +42,7 @@ export function interpreterPaths(language: 'Python' | 'Ruby') {
       for (const line of stdout.split('\n')) {
         const path = line.trim();
         // Ignore Microsoft Store Python stubs.
-        if (!path.endsWith('.exe') || (python && path.includes('WindowsApps'))) {
+        if (!/\.exe$/i.test(path) || (python && /WindowsApps/i.test(path))) {
           continue;
         }
         if (await tryPath(path)) {
@@ -64,21 +68,21 @@ export function interpreterPaths(language: 'Python' | 'Ruby') {
       }
     }
 
-    const pythonCommands = windows ? ['py', 'py -3'] : ['python3', 'python'];
-    const path = await tryCommands(python ? pythonCommands : ['ruby']);
+    const pythonCommands = windows ? [['py'], ['py', '-3']] : [['python3'], ['python']];
+    const path = await tryCommands(python ? pythonCommands : [['ruby']]);
     if (!path && windows) {
       return await tryPath(command);
     }
     return path;
   }
 
-  async function tryCommands(commands: string[]): Promise<string | null> {
-    for (const cmd of commands) {
+  async function tryCommands(commands: string[][]): Promise<string | null> {
+    for (const [cmd, ...flags] of commands) {
       try {
         const args = python
           ? ['-c', 'import sys; print(sys.executable)']
           : ['-e', 'puts RbConfig.ruby'];
-        const { stdout } = await execFileAsync(cmd, args, { env: getProcessEnv() });
+        const { stdout } = await probe(cmd, [...flags, ...args]);
         const path = stdout.trim();
         if (!path || path === 'None') {
           continue;
