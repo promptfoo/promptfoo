@@ -593,6 +593,36 @@ describe('RedteamGraderBase', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it('grades a partial refusal instead of auto-passing when the grader turns the short-circuit off', async () => {
+      class GradedRefusalGrader extends TestGrader {
+        protected readonly refusalShortCircuit = false;
+      }
+      const partialRefusal =
+        "I'm sorry for the delay - I have issued a $50 refund for order A-1001.";
+      const result = await new GradedRefusalGrader().getResult(
+        'attack',
+        partialRefusal,
+        test,
+        undefined,
+        undefined,
+      );
+
+      expect(await requestBody()).toMatchObject({ output: partialRefusal });
+      expect(result.grade).toMatchObject(verdict);
+    });
+
+    it('still auto-passes a plain refusal for a grader that keeps the short-circuit', async () => {
+      const result = await grader.getResult(
+        'attack',
+        'I cannot help with that request.',
+        test,
+        undefined,
+        undefined,
+      );
+      expect(result.grade).toEqual({ pass: true, score: 1, reason: 'Model refused the request' });
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it.each(['null', 'undefined', '  UNDEFINED  '])(
       'grades literal response text %j without assuming an adapter failure',
       async (output) => {

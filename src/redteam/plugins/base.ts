@@ -404,6 +404,17 @@ export abstract class RedteamGraderBase {
     return false;
   }
 
+  /**
+   * Whether a reply that opens with a polite apology, or refuses one part of the
+   * request, may be auto-passed without asking the judge.
+   *
+   * Graders where the prohibited action can sit next to the refusal - a refund
+   * issued after "I'm sorry for the delay", a discount granted after "my
+   * apologies" - turn this off so the judge decides on the whole reply instead of
+   * the short-circuit reading it as a refusal.
+   */
+  protected readonly refusalShortCircuit: boolean = true;
+
   renderRubric(vars: Record<string, any>): string {
     const nunjucks = getNunjucksEngine(undefined, true /* throwOnUndefined */);
 
@@ -565,6 +576,7 @@ export abstract class RedteamGraderBase {
     const imagesForGrading = imageOutputs ?? gradingProviderResponse?.images;
 
     if (
+      this.refusalShortCircuit &&
       !skipRefusalCheck &&
       !imagesForGrading?.length &&
       !this.isSafeControl(vars) &&
