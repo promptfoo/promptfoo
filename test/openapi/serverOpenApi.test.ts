@@ -92,7 +92,7 @@ describe('local server OpenAPI contract', () => {
       apiUrl: {
         type: 'string',
         description:
-          'Server-relative API path for fetching the media bytes; prepend any configured deployment base path',
+          'Server-relative media path including the Express mount. Prepend only the public prefix that a reverse proxy strips.',
       },
     });
     expect(schema.properties.data.required).not.toContain('apiUrl');

@@ -46,7 +46,7 @@ export const MediaInfoResponseSchema = z.object({
       .string()
       .optional()
       .describe(
-        'Server-relative API path for fetching the media bytes; prepend any configured deployment base path',
+        'Server-relative media path including the Express mount. Prepend only the public prefix that a reverse proxy strips.',
       ),
   }),
 });
