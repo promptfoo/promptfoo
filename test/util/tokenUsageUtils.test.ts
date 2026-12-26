@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
+  accumulateComparisonTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
@@ -14,6 +15,13 @@ import {
 import type { TokenUsage } from '../../src/types/shared';
 
 describe('tokenUsageUtils', () => {
+  it('preserves prior grading when a comparison reports partial incurred usage', () => {
+    const usage: TokenUsage = { assertions: { total: 5 } };
+    accumulateComparisonTokenUsage(usage, { total: 8, incurredTokenUsage: { total: 3 } });
+    expect(usage.assertions?.total).toBe(13);
+    expect(usage.incurredTokenUsage?.assertions?.total).toBe(8);
+  });
+
   it('initializes empty usage and normalizes absent usage to zero in every counter', () => {
     const empty = {
       total: 0,
@@ -52,6 +60,36 @@ describe('tokenUsageUtils', () => {
         assertions: { total: 25 },
         generation: { total: 40 },
       });
+    });
+
+    it('reads incurred counters exposed by provider getters', () => {
+      class Usage {
+        get total() {
+          return 2;
+        }
+        get numRequests() {
+          return 1;
+        }
+      }
+      const target: TokenUsage = {};
+      accumulateTokenUsage(target, { total: 100, incurredTokenUsage: new Usage() });
+      expect(target.incurredTokenUsage).toMatchObject({ total: 2, numRequests: 1 });
+    });
+
+    it('counts an incurred breakdown referencing the accumulator before adding logical usage', () => {
+      const target: TokenUsage = { total: 2, assertions: { total: 1 } };
+      accumulateTokenUsage(target, {
+        total: 3,
+        assertions: { total: 2 },
+        incurredTokenUsage: target,
+      });
+
+      expect(target).toMatchObject({
+        total: 5,
+        assertions: { total: 3 },
+        incurredTokenUsage: { total: 4, assertions: { total: 2 } },
+      });
+      expect(target.incurredTokenUsage).not.toHaveProperty('incurredTokenUsage');
     });
 
     it('preserves explicit zero totals and does not recharge cached-only usage', () => {
@@ -154,6 +192,18 @@ describe('tokenUsageUtils', () => {
         cached: 100,
         incurredTokenUsage: { total: 0, prompt: 0, completion: 0, numRequests: 0, attacker },
       });
+    });
+
+    it('retains incurred usage exposed by a provider getter on a cached response', () => {
+      class Usage {
+        total = 100;
+        get incurredTokenUsage() {
+          return { total: 2, numRequests: 1 };
+        }
+      }
+      const target = createEmptyTokenUsage();
+      accumulateResponseTokenUsage(target, { cached: true, tokenUsage: new Usage() });
+      expect(target.incurredTokenUsage).toMatchObject({ total: 2, numRequests: 1 });
     });
 
     it('includes provider prompt caching in incurred usage and excludes a replay with no usage', () => {

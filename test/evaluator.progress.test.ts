@@ -1,8 +1,10 @@
 import { PassThrough } from 'node:stream';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ProgressBarManager } from '../src/evaluator';
+import * as env from '../src/envars';
+import { evaluate, ProgressBarManager } from '../src/evaluator';
 import { globalLogCallback, setLogCallback } from '../src/logger';
+import Eval from '../src/models/eval';
 import { createPromptMetrics } from './factories/eval';
 import { createMockProvider } from './factories/provider';
 
@@ -109,4 +111,21 @@ it('keeps the terminal and callbacks available to the web UI', async () => {
   manager.stop();
   expect(read()).toBe('');
   expect(globalLogCallback).toBe(original);
+});
+
+it('restores the terminal log callback when a target stops the run', async () => {
+  vi.useRealTimers();
+  vi.spyOn(env, 'isCI').mockReturnValue(false);
+  const listener = vi.fn();
+  setLogCallback(listener);
+  const provider = createMockProvider({
+    callApi: async () => {
+      expect(globalLogCallback).not.toBe(listener);
+      return { output: 'denied', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+    },
+  });
+  const suite = { providers: [provider], prompts: [row().prompt], tests: [{}, {}] };
+  await evaluate(suite, new Eval({}), { showProgressBar: true, maxConcurrency: 1 });
+  expect(provider.callApi).toHaveBeenCalledOnce();
+  expect(globalLogCallback).toBe(listener);
 });

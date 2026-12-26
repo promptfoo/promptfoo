@@ -43,6 +43,24 @@ describe('evaluator transforms', () => {
     expect(results[0]).toMatchObject({ success: true, response: { output: 'raw-provider-test' } });
   });
 
+  it('uses the original prompt for transforms and the rendered prompt for grading', async () => {
+    const { results } = await evaluateTransforms({
+      prompts: [{ raw: 'Hello {{name}}', label: 'greeting' }],
+      providers: [{ ...provider, transform: 'context.prompt.raw' }],
+      tests: [
+        {
+          vars: { name: 'Ada' },
+          options: { transform: '[output, context.prompt.raw]' },
+          assert: [{ type: 'javascript', value: 'context.prompt === "Hello Ada"' }],
+        },
+      ],
+    });
+    expect(results[0]).toMatchObject({
+      success: true,
+      response: { output: ['Hello {{name}}', 'Hello {{name}}'] },
+    });
+  });
+
   it.each([
     { maxConcurrency: 2, transform: undefined, context: 'Original context.' },
     {

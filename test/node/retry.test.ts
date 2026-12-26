@@ -110,7 +110,11 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
   await seed(first, ASSERT, 3);
   const other = await seed(second);
   await recalculatePromptMetrics(second);
-  expect(second.prompts[0].metrics).toMatchObject({ testErrorCount: 1, cost: 0.25 });
+  expect(second.prompts[0].metrics).toMatchObject({
+    testErrorCount: 1,
+    cost: 0.25,
+    tokenUsage: { numRequests: 1 },
+  });
   expect((await getErrorResultIds(first.id)).sort()).toEqual([deleted, kept].sort());
   expect(await getTotalResultRowCount(first.id)).toBe(4);
   expect(await getTotalResultRowCount(second.id)).toBe(1);

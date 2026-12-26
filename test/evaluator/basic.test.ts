@@ -151,29 +151,33 @@ it('reports final comparison verdicts for repeated tests', async () => {
   expect(await record.getObservedRepeatStability()).toEqual(summary.repeatStability);
 });
 
-it('uses the test repeat for each expanded combination and groups its persisted verdicts', async () => {
+it('preserves row indices and repeat groups after a filtered test and variable expansion', async () => {
   const provider = createMockProvider();
   const record = await evaluateSuite(
     {
       providers: [provider],
       prompts: [toPrompt('{{topic}}')],
-      tests: [{ vars: { topic: ['books', 'food'] }, options: { repeat: 3 } }],
+      tests: [
+        { providers: [], options: { repeat: 1 } },
+        { vars: { topic: ['books', 'food'] }, options: { repeat: 3 } },
+      ],
     },
     { repeat: 2 },
   );
   const summary = (await record.toEvaluateSummary()) as EvaluateSummaryV3;
-  const groupIds = new Set();
-  for (const topic of ['books', 'food']) {
+  expect(summary.results).toHaveLength(6);
+  for (const [topicIndex, topic] of ['books', 'food'].entries()) {
     const calls = provider.callApi.mock.calls.filter(([prompt]) => prompt === topic);
     expect(calls.map(([, context]) => context?.repeatIndex).sort()).toEqual([0, 1, 2]);
     const rows = summary.results.filter((r) => r.prompt.raw === topic);
-    expect(rows.map((r) => r.repeatIndex).sort()).toEqual([0, 1, 2]);
-    const id = rows[0].repeatGroupId;
-    expect(id).toEqual(expect.any(String));
-    expect(rows.map((r) => r.repeatGroupId)).toEqual([id, id, id]);
-    groupIds.add(id);
+    expect(rows.sort((a, b) => a.testIdx - b.testIdx)).toMatchObject(
+      [0, 1, 2].map((repeatIndex) => ({
+        testIdx: 1 + topicIndex + 2 * repeatIndex,
+        repeatIndex,
+        repeatGroupId: `test-1-vars-${topicIndex}`,
+      })),
+    );
   }
-  expect(groupIds.size).toBe(2);
   const group = { repetitions: 3, passed: 3, failed: 0, errors: 0 };
   expect(summary.repeatStability).toMatchObject({
     totalGroups: 2,

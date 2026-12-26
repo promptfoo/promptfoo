@@ -17,8 +17,10 @@ import {
   withProviderCallExecutionContext,
   withProviderCallTracingContext,
 } from '../scheduler/providerCallExecutionContext';
-import { type ProviderCallQueue } from '../scheduler/providerCallQueue';
-import { generateTraceContextIfNeeded } from '../tracing/evaluatorTracing';
+import {
+  type EvaluationTraceContext,
+  generateTraceContextIfNeeded,
+} from '../tracing/evaluatorTracing';
 import { flushOtel } from '../tracing/otelSdk';
 import { isExternalTraceProvider } from '../tracing/providers';
 import { getActiveTraceparent } from '../tracing/spanRoles';
@@ -35,8 +37,7 @@ import {
   type TestSuite,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
-import { isAbortError } from '../util/fetch/errors';
-import { isCallerAbortError } from '../util/fetch/requestSignal';
+import { isAbortError, isCallerAbortError } from '../util/fetch/requestSignal';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
@@ -50,12 +51,7 @@ import {
 import { transform } from '../util/transform';
 import type winston from 'winston';
 
-import type {
-  EvalConversations,
-  RateLimitRegistryRef,
-  ScoringFunction,
-  Vars,
-} from '../types/index';
+import type { EvalConversations, ScoringFunction, Vars } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams, CallApiOptionsParams } from '../types/providers';
 
@@ -233,77 +229,6 @@ export function applyGradingError(
   row.namedScores = {};
 }
 
-type RunEvalSetup = Pick<EvaluateResult, 'prompt' | 'vars'> & {
-  provider: EvaluateResult['provider'] & { config?: ApiProvider['config'] };
-};
-
-interface RunEvalState {
-  conversationKey: string;
-  fileMetadata: Record<string, unknown>;
-  promptForRender: Prompt;
-  setup: RunEvalSetup;
-  vars: Vars;
-}
-
-interface RenderedRunEvalPrompt {
-  renderedJson: unknown;
-  renderedPrompt: string;
-  setup: RunEvalSetup;
-}
-
-interface ProviderCallResult {
-  latencyMs: number;
-  response: ProviderResponse;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-}
-
-function mergeProviderPromptConfig(
-  promptConfig: Prompt['config'],
-  testOptions: AtomicTestCase['options'],
-): Prompt['config'] {
-  const { repeat: _repeat, ...providerOptions } = testOptions ?? {};
-  return {
-    ...(promptConfig ?? {}),
-    ...providerOptions,
-  };
-}
-
-function createRunEvalState({
-  provider,
-  prompt,
-  promptIndex,
-  test,
-}: Pick<RunEvalOptions, 'provider' | 'prompt' | 'test'> & {
-  promptIndex: number;
-}): RunEvalState {
-  const vars = structuredClone(test.vars || {});
-  const fileMetadata = collectFileMetadata(vars);
-  // Provider identifiers and prompt ids can both collide, but every result-table
-  // column has a unique index. Encode the components as a tuple because identifiers
-  // can contain separators that would make concatenated keys ambiguous.
-  const conversationKey = JSON.stringify([
-    getProviderIdentifier(provider),
-    prompt.id,
-    promptIndex,
-    test.metadata?.conversationId,
-  ]);
-
-  const setup = createRunEvalSetup({
-    provider,
-    prompt,
-    promptConfig: mergeProviderPromptConfig(prompt.config, test.options),
-    vars,
-  });
-
-  return {
-    conversationKey,
-    fileMetadata,
-    promptForRender: { ...prompt },
-    setup,
-    vars,
-  };
-}
-
 /**
  * Reserved keys for eval-step runtime vars. `EvalRuntimeVars` below is keyed by
  * this tuple, so adding a new key to {@link getEvalRuntimeVars} fails to
@@ -349,52 +274,23 @@ function omitEvalRuntimeVars(vars: Vars): Vars {
   return result;
 }
 
-function attachConversationVar({
-  conversations,
-  conversationKey,
-  prompt,
-  test,
-  vars,
-}: {
-  conversations?: EvalConversations;
-  conversationKey: string;
-  prompt: Prompt;
-  test: AtomicTestCase;
-  vars: Vars;
-}) {
-  const usesConversation = promptUsesConversationVariable(prompt);
-  if (
-    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
-    !test.options?.disableConversationVar &&
-    usesConversation
-  ) {
-    vars._conversation = conversations?.[conversationKey] || [];
-  }
-}
+function createRunEvalSetup(
+  provider: ApiProvider,
+  prompt: Prompt,
+  test: AtomicTestCase,
+  raw: string,
+) {
+  const promptConfig = prompt.config;
+  const { repeat: _repeat, ...providerOptions } = test.options ?? {};
+  const config = { ...(promptConfig ?? {}), ...providerOptions };
 
-function createRunEvalSetup({
-  provider,
-  prompt,
-  promptConfig,
-  vars,
-}: {
-  provider: ApiProvider;
-  prompt: Prompt;
-  promptConfig: Prompt['config'];
-  vars: Vars;
-}): RunEvalSetup {
   return {
     provider: {
       id: provider.id(),
       label: provider.label,
       config: provider.config,
     },
-    prompt: {
-      raw: '',
-      label: prompt.label,
-      config: promptConfig,
-    },
-    vars,
+    prompt: { raw, label: prompt.label, config },
   };
 }
 
@@ -414,7 +310,7 @@ async function renderRunEvalPrompt({
   test: AtomicTestCase;
   testSuite?: TestSuite;
   vars: Vars;
-}): Promise<RenderedRunEvalPrompt> {
+}) {
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
     ? [getRedteamInjectVar(test, promptForRender, testSuite)]
     : undefined;
@@ -428,12 +324,9 @@ async function renderRunEvalPrompt({
   if (isRedteam) {
     throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
   }
-  const promptConfig = mergeProviderPromptConfig(promptForRender.config, test.options);
-  const setup = createRunEvalSetup({ provider, prompt: promptForRender, promptConfig, vars });
-  setup.prompt.raw = renderedPrompt;
+  const setup = createRunEvalSetup(provider, promptForRender, test, renderedPrompt);
   return {
     renderedJson: tryParseJson(renderedPrompt),
-    renderedPrompt,
     setup,
   };
 }
@@ -553,33 +446,9 @@ export function retainTimedOutWork(
   accumulateResponseTokenUsage(row.tokenUsage, row.response);
 }
 
-async function callProviderForRunEval({
-  abortSignal,
-  pauseSignal,
-  completedWork,
-  evalId,
-  evaluationPersisted,
-  filters,
-  promptForRender,
-  provider,
-  rateLimitRegistry,
-  renderedPrompt,
-  repeatIndex,
-  test,
-  testIndex,
-  testSuite,
-  traceContext,
-  vars,
-}: Pick<
+type ProviderCall = Pick<
   RunEvalOptions,
-  | 'abortSignal'
-  | 'evalId'
-  | 'nunjucksFilters'
-  | 'provider'
-  | 'rateLimitRegistry'
-  | 'repeatIndex'
-  | 'test'
-  | 'testSuite'
+  'abortSignal' | 'evalId' | 'provider' | 'rateLimitRegistry' | 'repeatIndex' | 'test' | 'testSuite'
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
@@ -588,9 +457,12 @@ async function callProviderForRunEval({
   promptForRender: Prompt;
   renderedPrompt: string;
   testIndex: number;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
+  traceContext: EvaluationTraceContext | null;
   vars: Vars;
-}): Promise<ProviderCallResult> {
+};
+
+async function callProviderForRunEval(call: ProviderCall) {
+  const { abortSignal, pauseSignal, test, testSuite, traceContext } = call;
   const startTime = performance.now();
   let response: ProviderResponse | undefined;
   let providerInvoked = false;
@@ -605,26 +477,8 @@ async function callProviderForRunEval({
         cached: false,
       };
     } else {
-      response = await callActiveProvider({
-        abortSignal,
-        pauseSignal,
-        completedWork,
-        evalId,
-        evaluationPersisted,
-        filters,
-        onProviderInvoked: () => {
-          providerInvoked = true;
-        },
-        promptForRender,
-        provider,
-        rateLimitRegistry,
-        renderedPrompt,
-        repeatIndex,
-        test,
-        testIndex,
-        testSuite,
-        traceContext,
-        vars,
+      response = await callActiveProvider(call, () => {
+        providerInvoked = true;
       });
     }
 
@@ -635,7 +489,6 @@ async function callProviderForRunEval({
       // servers reject fractional values.
       latencyMs: Math.round(performance.now() - startTime),
       response,
-      traceContext,
     };
   } catch (error) {
     providerFailed = true;
@@ -679,7 +532,7 @@ async function collectExternalTraceAfterProviderCall({
   response?: ProviderResponse;
   test: AtomicTestCase;
   testSuite?: TestSuite;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
+  traceContext: EvaluationTraceContext | null;
 }): Promise<void> {
   const traceId = getTraceId(traceContext);
   if (!traceId || abortSignal?.aborted) {
@@ -734,39 +587,23 @@ async function collectExternalTraceAfterProviderCall({
   }
 }
 
-async function callActiveProvider({
-  abortSignal,
-  pauseSignal,
-  completedWork,
-  evalId,
-  evaluationPersisted,
-  filters,
-  onProviderInvoked,
-  promptForRender,
-  provider,
-  rateLimitRegistry,
-  renderedPrompt,
-  repeatIndex,
-  test,
-  testIndex,
-  testSuite,
-  traceContext,
-  vars,
-}: Pick<
-  RunEvalOptions,
-  'abortSignal' | 'evalId' | 'provider' | 'rateLimitRegistry' | 'repeatIndex' | 'test' | 'testSuite'
-> & {
-  filters: RunEvalOptions['nunjucksFilters'];
-  pauseSignal?: AbortSignal;
-  evaluationPersisted?: boolean;
-  completedWork?: CompletedRunWork;
-  onProviderInvoked: () => void;
-  promptForRender: Prompt;
-  renderedPrompt: string;
-  testIndex: number;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}): Promise<ProviderResponse> {
+async function callActiveProvider(
+  call: ProviderCall,
+  onProviderInvoked: () => void,
+): Promise<ProviderResponse> {
+  const {
+    abortSignal,
+    completedWork,
+    pauseSignal,
+    promptForRender,
+    provider,
+    rateLimitRegistry,
+    renderedPrompt,
+    test,
+    testSuite,
+    testIndex,
+    traceContext,
+  } = call;
   const originalProvider = maybeWrapMcpProviderForRedteam(provider, test);
   const cleanupOwner = isApiProvider(test.provider) ? test.provider : provider;
   const activeProvider =
@@ -775,20 +612,7 @@ async function callActiveProvider({
       : maybeWrapMcpProviderForRedteam(cleanupOwner, test);
   logger.debug(`Provider type: ${sanitizeProviderIdForLog(activeProvider.id())}`);
 
-  const callApiContext = buildCallApiContext({
-    evalId,
-    filters,
-    originalProvider,
-    promptForRender,
-    repeatIndex,
-    test,
-    testIndex,
-    traceContext,
-    vars,
-  });
-  if (evaluationPersisted !== undefined) {
-    callApiContext.evaluationPersisted = evaluationPersisted;
-  }
+  const callApiContext = buildCallApiContext(call, originalProvider);
   const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -885,27 +709,20 @@ async function callActiveProvider({
   return response;
 }
 
-function buildCallApiContext({
-  evalId,
-  filters,
-  originalProvider,
-  promptForRender,
-  repeatIndex,
-  test,
-  testIndex,
-  traceContext,
-  vars,
-}: {
-  evalId?: string;
-  filters: RunEvalOptions['nunjucksFilters'];
-  originalProvider: ApiProvider;
-  promptForRender: Prompt;
-  repeatIndex: number;
-  test: AtomicTestCase;
-  testIndex: number;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}): CallApiContextParams {
+function buildCallApiContext(
+  {
+    evalId,
+    evaluationPersisted,
+    filters,
+    promptForRender,
+    repeatIndex,
+    test,
+    testIndex,
+    traceContext,
+    vars,
+  }: ProviderCall,
+  originalProvider: ApiProvider,
+): CallApiContextParams {
   const callApiContext: CallApiContextParams = {
     vars,
     prompt: promptForRender,
@@ -933,6 +750,9 @@ function buildCallApiContext({
     callApiContext.testCaseId = traceContext.testCaseId;
   }
 
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
   return callApiContext;
 }
 
@@ -1002,73 +822,6 @@ async function applyProviderDelayIfNeeded(
   }
 }
 
-function createEvaluateResult({
-  fileMetadata,
-  latencyMs,
-  prompt,
-  promptIdx,
-  repeatGroupId,
-  repeatIndex,
-  rendered,
-  response,
-  setup,
-  test,
-  testIdx,
-  traceContext,
-  evalId,
-  vars,
-}: {
-  fileMetadata: Record<string, unknown>;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  repeatGroupId?: string;
-  repeatIndex: number;
-  rendered: RenderedRunEvalPrompt;
-  response: ProviderResponse;
-  setup: RunEvalSetup;
-  test: AtomicTestCase;
-  testIdx: number;
-  traceContext?: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  evalId?: string;
-  vars: Vars;
-}): EvaluateResult {
-  const ret: EvaluateResult = {
-    ...setup,
-    // Use the caller-provided vars (which exclude the __eval* runtime vars)
-    // for the persisted result rather than setup.vars.
-    vars,
-    prompt: { ...rendered.setup.prompt, raw: rendered.renderedPrompt },
-    response,
-    success: false,
-    failureReason: ResultFailureReason.NONE,
-    score: 0,
-    namedScores: {},
-    latencyMs: response.latencyMs ?? latencyMs,
-    cost: response.cost,
-    ...(response.incurredCost !== undefined && { incurredCost: response.incurredCost }),
-    metadata: {
-      ...test.metadata,
-      ...response.metadata,
-      [FILE_METADATA_KEY]: fileMetadata,
-    },
-    promptIdx,
-    ...(repeatGroupId !== undefined && { repeatGroupId, repeatIndex }),
-    testIdx,
-    testCase: test,
-    promptId: prompt.id || '',
-    tokenUsage: createEmptyTokenUsage(),
-    ...getTraceLinkage(traceContext, evalId),
-  };
-
-  if (!ret.metadata?.sessionIds && !ret.metadata?.sessionId) {
-    ret.metadata ??= {};
-    ret.metadata.sessionId = getSessionId(response, { vars });
-  }
-
-  return ret;
-}
-
 /** Persist both the logical evaluation footprint and the work actually incurred. */
 function normalizeCachedTargetResponse(response: ProviderResponse): ProviderResponse {
   if (!response.cached && !response.tokenUsage) {
@@ -1092,149 +845,60 @@ function trackProviderUsage(provider: ApiProvider, response: ProviderResponse) {
     return;
   }
   const providerId = provider.id();
-  const trackingId = provider.constructor?.name
-    ? `${providerId} (${provider.constructor.name})`
-    : providerId;
-  TokenUsageTracker.getInstance().trackResponseUsage(trackingId, response);
+  const classSuffix = provider.constructor?.name ? ` (${provider.constructor.name})` : '';
+  TokenUsageTracker.getInstance().trackResponseUsage(providerId, response, classSuffix);
 }
 
-async function applyRunEvalResponseOutcome({
-  abortSignal,
-  deferGrading,
-  deferredGradingAbortSignal,
-  evalId,
-  latencyMs,
-  prompt,
-  promptIdx,
-  provider,
-  providerCallQueue,
-  rateLimitRegistry,
-  renderedPrompt,
-  response,
-  ret,
-  test,
-  testIdx,
-  testSuite,
-  traceContext,
-  vars,
-}: {
-  abortSignal?: AbortSignal;
-  deferGrading?: boolean;
+type ResponseRow = EvaluateResult &
+  Required<Pick<EvaluateResult, 'metadata' | 'response' | 'tokenUsage'>>;
+
+type ResponseOptions = Pick<
+  RunEvalOptions,
+  | 'abortSignal'
+  | 'deferGrading'
+  | 'evalId'
+  | 'prompt'
+  | 'provider'
+  | 'providerCallQueue'
+  | 'rateLimitRegistry'
+  | 'testSuite'
+> & {
   deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  provider: ApiProvider;
-  providerCallQueue?: ProviderCallQueue;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  renderedPrompt: string;
-  response: ProviderResponse;
-  ret: EvaluateResult;
-  test: AtomicTestCase;
-  testIdx: number;
-  testSuite?: TestSuite;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}) {
+  measuredLatencyMs: number;
+  traceContext: EvaluationTraceContext | null;
+};
+
+async function applyRunEvalResponseOutcome(row: ResponseRow, options: ResponseOptions) {
+  const { response, testCase: test, vars } = row;
+  const { abortSignal, deferredGradingAbortSignal, providerCallQueue, rateLimitRegistry } = options;
   if (response.error) {
-    ret.error = response.error;
-    ret.failureReason = ResultFailureReason.ERROR;
-    ret.success = false;
+    row.error = response.error;
+    row.failureReason = ResultFailureReason.ERROR;
     return;
   }
 
   if (response.output === null || response.output === undefined) {
     // An absent provider result is an integration error, including in redteam
     // scans. An intentional empty string still proceeds to the assertions.
-    ret.success = false;
-    ret.score = 0;
-    ret.error = response.finishReason
+    row.error = response.finishReason
       ? `No output (finish reason: ${response.finishReason})`
       : 'No output';
     if (response.finishReason === 'length') {
-      ret.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+      row.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
     }
-    ret.failureReason = ResultFailureReason.ERROR;
+    row.failureReason = ResultFailureReason.ERROR;
     return;
   }
 
-  await gradeRunEvalResponse({
-    abortSignal,
-    deferGrading,
-    deferredGradingAbortSignal,
-    evalId,
-    latencyMs,
-    prompt,
-    promptIdx,
-    provider,
-    providerCallQueue,
-    rateLimitRegistry,
-    renderedPrompt,
-    response,
-    ret,
-    test,
-    testIdx,
-    testSuite,
-    traceContext,
-    vars,
-  });
-}
-
-async function gradeRunEvalResponse({
-  abortSignal,
-  deferGrading,
-  deferredGradingAbortSignal,
-  evalId,
-  latencyMs,
-  prompt,
-  promptIdx,
-  provider,
-  providerCallQueue,
-  rateLimitRegistry,
-  renderedPrompt,
-  response,
-  ret,
-  test,
-  testIdx,
-  testSuite,
-  traceContext,
-  vars,
-}: {
-  abortSignal?: AbortSignal;
-  deferGrading?: boolean;
-  deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  provider: ApiProvider;
-  providerCallQueue?: ProviderCallQueue;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  renderedPrompt: string;
-  response: ProviderResponse;
-  ret: EvaluateResult;
-  test: AtomicTestCase;
-  testIdx: number;
-  testSuite?: TestSuite;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}) {
-  const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse({
-    evalId,
-    prompt,
-    promptIdx,
-    provider,
-    response,
-    test,
-    testIdx,
-    vars,
-  });
-  const traceId = getTraceId(traceContext);
+  const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse(
+    row,
+    options,
+  );
+  const traceId = getTraceId(options.traceContext);
   if (
     traceId &&
     hasTraceAwareAssertions(test.assert) &&
-    !isExternalTraceProvider(testSuite?.tracing?.provider)
+    !isExternalTraceProvider(options.testSuite?.tracing?.provider)
   ) {
     await flushOtel();
   }
@@ -1247,76 +911,50 @@ async function gradeRunEvalResponse({
     providerTransformedOutput,
   };
 
-  if (deferGrading) {
+  const grade = () =>
+    runAssertions({
+      prompt: row.prompt.raw,
+      provider: options.provider,
+      providerResponse: assertionProviderResponse,
+      test,
+      vars,
+      latencyMs: response.latencyMs ?? options.measuredLatencyMs,
+      assertScoringFunction: test.assertScoringFunction as ScoringFunction,
+      traceId,
+    });
+
+  if (options.deferGrading) {
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
-    ret.response = processedResponse;
+    row.response = processedResponse;
     const gradingPromise = withProviderCallExecutionContext(
       { abortSignal: deferredGradingAbortSignal, providerCallQueue, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }).then((checkResult) => applyGradingResult(ret, checkResult)),
+      () => grade().then((checkResult) => applyGradingResult(row, checkResult)),
     ).catch((error) => {
-      applyGradingError(ret, error, deferredGradingAbortSignal);
+      applyGradingError(row, error, deferredGradingAbortSignal);
     });
-    deferredGradingPromises.set(ret, gradingPromise);
+    deferredGradingPromises.set(row, gradingPromise);
     return;
   }
 
   try {
     const checkResult = await withProviderCallExecutionContext(
       { abortSignal, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }),
+      grade,
     );
-    applyGradingResult(ret, checkResult);
+    applyGradingResult(row, checkResult);
   } catch (error) {
     if (!isGradingAbort(error, abortSignal)) {
       throw error;
     }
-    applyGradingError(ret, error, abortSignal);
+    applyGradingError(row, error, abortSignal);
   }
-  ret.response = processedResponse;
+  row.response = processedResponse;
 }
 
-async function transformRunEvalResponse({
-  evalId,
-  prompt,
-  promptIdx,
-  provider,
-  response,
-  test,
-  testIdx,
-  vars,
-}: {
-  evalId?: string;
-  prompt: Prompt;
-  promptIdx: number;
-  provider: ApiProvider;
-  response: ProviderResponse;
-  test: AtomicTestCase;
-  testIdx: number;
-  vars: Vars;
-}): Promise<{
-  processedResponse: ProviderResponse;
-  providerTransformedOutput: ProviderResponse['output'];
-}> {
+async function transformRunEvalResponse(
+  { response, testCase: test, vars, testIdx, promptIdx }: ResponseRow,
+  { provider, prompt, evalId }: ResponseOptions,
+) {
   const processedResponse = { ...response };
   if (provider.transform) {
     processedResponse.output = await transform(provider.transform, processedResponse.output, {
@@ -1331,7 +969,7 @@ async function transformRunEvalResponse({
     processedResponse.output = await transform(testTransform, processedResponse.output, {
       vars,
       prompt,
-      ...(response && response.metadata && { metadata: response.metadata }),
+      ...(response.metadata && { metadata: response.metadata }),
     });
   }
 
@@ -1348,9 +986,7 @@ async function transformRunEvalResponse({
   };
 }
 
-export function getTraceId(
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined,
-) {
+export function getTraceId(traceContext: EvaluationTraceContext | null | undefined) {
   if (!traceContext?.traceparent) {
     return undefined;
   }
@@ -1377,7 +1013,7 @@ export function getTraceId(
 }
 
 export function getTraceLinkage(
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined,
+  traceContext: EvaluationTraceContext | null | undefined,
   evalId?: string,
 ) {
   const traceId = getTraceId(traceContext);
@@ -1445,24 +1081,39 @@ export async function runEvalInternal(
   } = {
     abortSignal,
   },
-): Promise<EvaluateResult[]> {
+): Promise<[] | [EvaluateResult]> {
   provider.delay ??= delay ?? getEnvInt('PROMPTFOO_DELAY_MS', 0);
   invariant(
     typeof provider.delay === 'number',
     `Provider delay should be set for ${provider.label}`,
   );
 
-  const state = createRunEvalState({ provider, prompt, promptIndex, test });
-  attachConversationVar({
-    conversations,
-    conversationKey: state.conversationKey,
-    prompt,
-    test,
-    vars: state.vars,
-  });
-  Object.assign(state.vars, registers);
+  const vars: Vars = structuredClone(test.vars || {});
+  const fileMetadata = collectFileMetadata(vars);
+  // Provider identifiers and prompt ids can both collide, but every result-table
+  // column has a unique index. Encode the components as a tuple because identifiers
+  // can contain separators that would make concatenated keys ambiguous.
+  const conversationKey = JSON.stringify([
+    getProviderIdentifier(provider),
+    prompt.id,
+    promptIndex,
+    test.metadata?.conversationId,
+  ]);
+
+  // If rendering fails, report the static config without any partial prompt-function overrides.
+  let setup = createRunEvalSetup(provider, prompt, test, '');
+  const promptForRender = { ...prompt };
+  const usesConversation = promptUsesConversationVariable(prompt);
+  if (
+    !getEnvBool('PROMPTFOO_DISABLE_CONVERSATION_VAR') &&
+    !test.options?.disableConversationVar &&
+    usesConversation
+  ) {
+    vars._conversation = conversations?.[conversationKey] || [];
+  }
+  Object.assign(vars, registers);
   Object.assign(
-    state.vars,
+    vars,
     getEvalRuntimeVars({
       evalId,
       promptIndex,
@@ -1471,13 +1122,12 @@ export async function runEvalInternal(
     }),
   );
 
-  let setup = state.setup;
   let latencyMs = 0;
   let providerCallCompleted = false;
   let providerAccounting:
     | Pick<EvaluateResult, 'cost' | 'incurredCost' | 'latencyMs' | 'tokenUsage' | 'response'>
     | undefined;
-  let traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined;
+  let traceContext: EvaluationTraceContext | null | undefined;
   // The step's copy_working_dir workspace, removed once its assertions have run.
   let workspace: AgentWorkspace | undefined;
 
@@ -1486,17 +1136,18 @@ export async function runEvalInternal(
       filters,
       isRedteam,
       provider,
-      promptForRender: state.promptForRender,
+      promptForRender,
       test,
       testSuite,
-      vars: state.vars,
+      vars,
     });
     setup = rendered.setup;
+    const { raw: renderedPrompt, config: promptConfig } = setup.prompt;
     if (!test.providerOutput) {
       const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
       workspace = await createAgentWorkspaceForConfig(
-        { ...activeProvider.config, ...rendered.setup.prompt.config },
-        state.vars,
+        { ...activeProvider.config, ...promptConfig },
+        vars,
         abortSignal,
       );
     }
@@ -1512,7 +1163,7 @@ export async function runEvalInternal(
           testSuite,
           {
             providerId: (isApiProvider(test.provider) ? test.provider : provider).id(),
-            promptLabel: state.promptForRender.label,
+            promptLabel: promptForRender.label,
             repeatIndex,
           },
         );
@@ -1520,7 +1171,7 @@ export async function runEvalInternal(
     const runExecution = () =>
       withTestCaseSpan(
         executionTraceContext?.rootSpan,
-        async () => {
+        async (): Promise<[EvaluateResult]> => {
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
@@ -1529,20 +1180,20 @@ export async function runEvalInternal(
             evalId,
             filters,
             promptForRender: {
-              ...state.promptForRender,
+              ...promptForRender,
               config: stepWorkspace
-                ? { ...rendered.setup.prompt.config, working_dir: stepWorkspace.dir }
-                : rendered.setup.prompt.config,
+                ? { ...promptConfig, working_dir: stepWorkspace.dir }
+                : promptConfig,
             },
             provider,
             rateLimitRegistry,
-            renderedPrompt: rendered.renderedPrompt,
+            renderedPrompt,
             repeatIndex,
             test,
             testIndex,
             testSuite,
             traceContext: executionTraceContext,
-            vars: state.vars,
+            vars,
           });
           providerCallCompleted = true;
           const response = normalizeCachedTargetResponse(providerCall.response);
@@ -1552,10 +1203,10 @@ export async function runEvalInternal(
           }
 
           updateConversationHistory({
-            conversationKey: state.conversationKey,
+            conversationKey,
             conversations,
             renderedJson: rendered.renderedJson,
-            renderedPrompt: rendered.renderedPrompt,
+            renderedPrompt,
             response,
           });
 
@@ -1568,34 +1219,39 @@ export async function runEvalInternal(
 
           await applyProviderDelayIfNeeded(provider, response, abortSignal);
 
-          // The __eval* runtime vars were exposed to prompt/provider rendering above.
-          // Build a copy without them for the persisted result, assertions, and
-          // graders. state.vars itself is left intact — it is shared by reference
-          // with the provider call context.
-          const persistedVars = omitEvalRuntimeVars(state.vars);
-
-          const ret = createEvaluateResult({
-            fileMetadata: state.fileMetadata,
-            latencyMs,
-            prompt,
-            promptIdx: promptIndex,
-            repeatGroupId,
-            repeatIndex,
-            rendered,
+          // Retain runtime vars on the provider context and omit them from results and grading.
+          const row: ResponseRow = {
+            ...setup,
+            vars: omitEvalRuntimeVars(vars),
             response,
-            setup,
-            test,
+            success: false,
+            failureReason: ResultFailureReason.NONE,
+            score: 0,
+            namedScores: {},
+            latencyMs: response.latencyMs ?? latencyMs,
+            cost: response.cost,
+            ...(response.incurredCost !== undefined && { incurredCost: response.incurredCost }),
+            metadata: {
+              ...test.metadata,
+              ...response.metadata,
+              [FILE_METADATA_KEY]: fileMetadata,
+            },
+            promptIdx: promptIndex,
+            ...(repeatGroupId !== undefined && { repeatGroupId, repeatIndex }),
             testIdx: testIndex,
-            traceContext: executionTraceContext,
-            evalId,
-            vars: persistedVars,
-          });
+            testCase: test,
+            promptId: prompt.id || '',
+            tokenUsage: createEmptyTokenUsage(),
+            ...getTraceLinkage(executionTraceContext, evalId),
+          };
 
-          invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
+          if (!row.metadata.sessionIds && !row.metadata.sessionId) {
+            row.metadata.sessionId = getSessionId(response, { vars: row.vars });
+          }
 
           trackProviderUsage(provider, response);
           if (response.tokenUsage) {
-            accumulateResponseTokenUsage(ret.tokenUsage, response);
+            accumulateResponseTokenUsage(row.tokenUsage, response);
           }
           // A failed transform can leave sensitive output and metadata unprocessed.
           const {
@@ -1607,10 +1263,10 @@ export async function runEvalInternal(
             tokenUsage,
           } = response;
           providerAccounting = {
-            cost: ret.cost,
+            cost: row.cost,
             ...(incurredCost !== undefined && { incurredCost }),
-            latencyMs: ret.latencyMs,
-            tokenUsage: ret.tokenUsage,
+            latencyMs: row.latencyMs,
+            tokenUsage: row.tokenUsage,
             response: {
               cached,
               cost,
@@ -1620,33 +1276,26 @@ export async function runEvalInternal(
               tokenUsage,
             },
           };
-          await applyRunEvalResponseOutcome({
+          await applyRunEvalResponseOutcome(row, {
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
             deferGrading,
             evalId,
-            latencyMs,
+            measuredLatencyMs: latencyMs,
             prompt,
-            promptIdx: promptIndex,
             provider,
             providerCallQueue,
             rateLimitRegistry,
-            renderedPrompt: rendered.renderedPrompt,
-            response,
-            ret,
-            test,
-            testIdx: testIndex,
             testSuite,
             traceContext: executionTraceContext,
-            vars: persistedVars,
           });
 
-          if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
+          if (test.options?.storeOutputAs && row.response.output != null && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            registers[test.options.storeOutputAs] = row.response.output;
           }
 
-          return [ret];
+          return [row];
         },
         (rows) => deferredGradingPromises.get(rows[0]),
       );
@@ -1694,7 +1343,7 @@ export async function runEvalInternal(
       {
         ...setup,
         // Exclude the __eval* runtime vars from the persisted error result.
-        vars: omitEvalRuntimeVars(setup.vars),
+        vars: omitEvalRuntimeVars(vars),
         error: errorWithStack,
         success: false,
         failureReason: ResultFailureReason.ERROR,

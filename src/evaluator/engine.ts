@@ -20,7 +20,6 @@ import { CIProgressReporter } from '../progress/ciProgressReporter';
 import {
   cleanupProgressAfterError,
   cleanupProgressReporters,
-  formatVarsForDisplay,
   logWebUiEvalStepStart,
   ProgressBarManager,
   updateComparisonReporterProgress,
@@ -65,7 +64,7 @@ import {
   TestSuiteConfigSchema,
 } from '../types/index';
 import { type ApiProvider, isApiProvider } from '../types/providers';
-import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
+import { createDefaultPromptMetrics, updatePromptMetrics } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
@@ -77,7 +76,7 @@ import {
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
-import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
+import { accumulateNamedMetrics, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
@@ -100,11 +99,9 @@ import {
 } from '../util/sanitizer';
 import { sleep } from '../util/time';
 import {
-  accumulateAssertionTokenUsage,
+  accumulateComparisonTokenUsage,
   accumulateGradingRequest,
-  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
-  cloneTokenUsageBreakdown,
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
@@ -157,46 +154,6 @@ export {
 const PROMPTS_FLUSH_INTERVAL_MS = 1000;
 
 /**
- * Update token usage metrics with assertion token usage
- */
-function updateAssertionMetrics(
-  metrics: { tokenUsage: Partial<TokenUsage> },
-  assertionTokens: Partial<TokenUsage>,
-  options?: { cached?: boolean },
-): void {
-  if (metrics.tokenUsage && assertionTokens) {
-    const reportedTotal =
-      assertionTokens.total ?? (assertionTokens.prompt ?? 0) + (assertionTokens.completion ?? 0);
-    const cachedTokens = assertionTokens.cached ?? 0;
-    const cachedResponse =
-      options?.cached === true ||
-      (options?.cached === undefined &&
-        assertionTokens.numRequests === 0 &&
-        cachedTokens > 0 &&
-        reportedTotal <= cachedTokens);
-
-    if (cachedResponse && !metrics.tokenUsage.incurredTokenUsage) {
-      metrics.tokenUsage.incurredTokenUsage = cloneTokenUsageBreakdown(metrics.tokenUsage);
-    }
-
-    if (!metrics.tokenUsage.assertions) {
-      metrics.tokenUsage.assertions = createEmptyAssertions();
-    }
-
-    // Accumulate assertion tokens using the specialized assertion function
-    accumulateAssertionTokenUsage(metrics.tokenUsage.assertions, assertionTokens);
-
-    if (metrics.tokenUsage.incurredTokenUsage && !cachedResponse) {
-      metrics.tokenUsage.incurredTokenUsage.assertions ??= createEmptyAssertions();
-      accumulateAssertionTokenUsage(
-        metrics.tokenUsage.incurredTokenUsage.assertions,
-        assertionTokens.incurredTokenUsage ?? assertionTokens,
-      );
-    }
-  }
-}
-
-/**
  * Validates if a given prompt is allowed based on the provided list of allowed
  * prompt references. Providers and tests can be configured with a `prompts` attribute,
  * which corresponds to an array of prompt labels or IDs. References can either match
@@ -240,46 +197,76 @@ function shouldDeferGradingForTest(test: AtomicTestCase): boolean {
   return Boolean(test.assert?.some(hasProviderGroupedAssertion));
 }
 
-function logGroupedGradingStatus({
-  concurrency,
-  hasEvalStepTimeout,
-  runEvalOptions,
-  shouldGroupGradingByProvider,
-  usesConversationVar,
-}: {
-  concurrency: number;
-  hasEvalStepTimeout: boolean;
-  runEvalOptions: RunEvalOptions[];
-  shouldGroupGradingByProvider: boolean;
-  usesConversationVar: boolean;
-}) {
-  const hasModelGradedAssertion = runEvalOptions.some(({ test }) =>
-    shouldDeferGradingForTest(test),
-  );
-  if (!hasModelGradedAssertion) {
-    return;
+function reportEvalStep(
+  context: EvalProcessingContext,
+  index: number,
+  step: RunEvalOptions,
+  metrics: PromptMetrics,
+) {
+  const { numComplete, runEvalOptions, isWebUI, progressBarManager, ciProgressReporter } = context;
+  const { progressCallback } = context.options;
+  progressCallback?.(numComplete, runEvalOptions.length, index, step, metrics);
+
+  if (isWebUI) {
+    logWebUiEvalStepStart(isWebUI, context, step);
+  } else if (progressBarManager) {
+    const phase = step.test.options?.runSerially ? 'serial' : 'concurrent';
+    progressBarManager.updateProgress(index, step, phase, metrics);
+  } else if (ciProgressReporter) {
+    ciProgressReporter.update(numComplete);
+  } else {
+    logger.debug(`Eval #${index + 1} complete (${numComplete} of ${runEvalOptions.length})`);
   }
-  if (shouldGroupGradingByProvider) {
-    logger.info(
-      'Grouping model-graded assertions by provider to minimize local-model reload overhead.',
-    );
-    return;
+}
+
+function planEvalSteps(
+  { options, concurrency, runEvalOptions }: EvalProcessingContext,
+  usesConversationVar: boolean,
+) {
+  // Keep the original positions for progress callbacks and timeout results.
+  const serialIndices: number[] = [];
+  const concurrentIndices: number[] = [];
+  for (const [index, step] of runEvalOptions.entries()) {
+    if (step.test.options?.runSerially) {
+      serialIndices.push(index);
+    } else {
+      concurrentIndices.push(index);
+    }
   }
-  if (concurrency !== 1) {
-    return;
-  }
-  const reasons: string[] = [];
-  if (hasEvalStepTimeout) {
-    reasons.push('per-eval-step timeout is configured');
+
+  const groupingBlockers: string[] = [];
+  if ((options.timeoutMs || getEvalTimeoutMs()) > 0) {
+    groupingBlockers.push('per-eval-step timeout is configured');
   }
   if (usesConversationVar) {
-    reasons.push('conversation variables require per-row ordering');
+    groupingBlockers.push('conversation variables require per-row ordering');
   }
-  if (reasons.length > 0) {
-    logger.info(
-      `Serial grading grouping disabled because ${reasons.join(' and ')}; model-graded judges may reload between rows.`,
+  const shouldGroupGradingByProvider = concurrency === 1 && groupingBlockers.length === 0;
+
+  // Print info messages before starting progress bar
+  if (!options.silent) {
+    if (serialIndices.length > 0) {
+      logger.info(`Running ${serialIndices.length} test cases serially...`);
+    }
+    if (concurrentIndices.length > 0) {
+      logger.info(
+        `Running ${concurrentIndices.length} test cases (up to ${concurrency} at a time)...`,
+      );
+    }
+
+    const hasModelGradedAssertion = runEvalOptions.some(({ test }) =>
+      shouldDeferGradingForTest(test),
     );
+    if (hasModelGradedAssertion && concurrency === 1) {
+      logger.info(
+        shouldGroupGradingByProvider
+          ? 'Grouping model-graded assertions by provider to minimize local-model reload overhead.'
+          : `Serial grading grouping disabled because ${groupingBlockers.join(' and ')}; model-graded judges may reload between rows.`,
+      );
+    }
   }
+
+  return { serialIndices, concurrentIndices, shouldGroupGradingByProvider };
 }
 
 // When an afterEach hook replaces response.metadata, a legacy top-level metadata.headers that
@@ -379,7 +366,6 @@ function updateDerivedMetrics(
   metrics: PromptMetrics,
   derivedMetrics: NonNullable<PreparedDerivedMetrics>,
   evalStep: RunEvalOptions,
-  promptEvalCount: number,
 ) {
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
@@ -387,7 +373,7 @@ function updateDerivedMetrics(
 
   const evalContext: Record<string, number> = {
     ...metrics.namedScores,
-    __count: promptEvalCount,
+    __count: metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount,
   };
   for (const metric of derivedMetrics) {
     metrics.namedScores[metric.name] ??= 0;
@@ -402,57 +388,31 @@ function updateDerivedMetrics(
   }
 }
 
-function resultHasModelGradedAssertion(result: EvaluationStoreResult) {
-  return result.testCase?.assert?.some((assertion) =>
-    MODEL_GRADED_ASSERTION_TYPES.has(assertion.type as AssertionType),
-  );
-}
-
-function mergeComparisonTokenUsage(
-  result: EvaluationStoreResult,
-  gradingResult: GradingResult,
-  evalTokenUsage: TokenUsage,
-) {
-  if (!result.gradingResult || !gradingResult.tokensUsed) {
+function mergeComparisonTokenUsage(existing: GradingResult, gradingResult: GradingResult) {
+  if (!gradingResult.tokensUsed) {
     return;
   }
 
-  result.gradingResult.tokensUsed ||= {
+  existing.tokensUsed ||= {
     total: 0,
     prompt: 0,
     completion: 0,
   };
-  const rowTokensUsed = result.gradingResult.tokensUsed;
-  const rowMetrics = {
-    tokenUsage: {
-      assertions: rowTokensUsed,
-      ...(rowTokensUsed.incurredTokenUsage && {
-        incurredTokenUsage: { assertions: rowTokensUsed.incurredTokenUsage },
-      }),
-    },
-  };
-  updateAssertionMetrics(rowMetrics, gradingResult.tokensUsed, {
-    cached: gradingResult.metadata?.cachedResponse,
-  });
-  if (rowMetrics.tokenUsage.incurredTokenUsage?.assertions) {
-    rowTokensUsed.incurredTokenUsage = rowMetrics.tokenUsage.incurredTokenUsage.assertions;
+  const rowTokensUsed = existing.tokensUsed;
+  const cached = gradingResult.metadata?.cachedResponse;
+  const rowUsage: TokenUsage = { assertions: rowTokensUsed };
+  if (rowTokensUsed.incurredTokenUsage) {
+    rowUsage.incurredTokenUsage = { assertions: rowTokensUsed.incurredTokenUsage };
   }
-
-  if (resultHasModelGradedAssertion(result)) {
-    updateAssertionMetrics({ tokenUsage: evalTokenUsage }, gradingResult.tokensUsed, {
-      cached: gradingResult.metadata?.cachedResponse,
-    });
+  accumulateComparisonTokenUsage(rowUsage, gradingResult.tokensUsed, cached);
+  if (rowUsage.incurredTokenUsage?.assertions) {
+    rowTokensUsed.incurredTokenUsage = rowUsage.incurredTokenUsage.assertions;
   }
 }
 
-function mergeSelectBestGradingResult(
-  result: EvaluationStoreResult,
-  gradingResult: GradingResult,
-  evalTokenUsage: TokenUsage,
-) {
-  mergeComparisonTokenUsage(result, gradingResult, evalTokenUsage);
-
+function mergeSelectBestGradingResult(result: EvaluationStoreResult, gradingResult: GradingResult) {
   if (result.gradingResult) {
+    mergeComparisonTokenUsage(result.gradingResult, gradingResult);
     if (
       result.gradingResult.metadata?.cachedResponse === true &&
       gradingResult.metadata?.cachedResponse !== true
@@ -1090,10 +1050,6 @@ async function prepareTestVariables(
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
     };
-    if (!testCase.vars) {
-      continue;
-    }
-
     await applyInputTransform(testCase, inputTransformDefault);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
@@ -1157,28 +1113,60 @@ async function buildRunEvalOptions({
   const runEvalOptions: RunEvalOptions[] = [];
 
   let testIdx = 0;
-  for (let index = 0; index < tests.length; index++) {
-    const testCase = tests[index];
-    await prepareTestCaseForEval(testSuite, testCase, index);
-    testIdx = appendRunEvalOptionsForTestCase({
-      concurrency,
-      conversations,
-      evalId,
-      nextTestIdx: testIdx,
-      options,
-      columnsByProvider: testCase.providers
-        ? columnsByProvider.filter(({ provider }) =>
-            isProviderAllowed(provider, testCase.providers),
-          )
-        : columnsByProvider,
-      providerAbortSignal,
-      rateLimitRegistry,
-      registers,
-      runEvalOptions,
-      testCase,
-      testCaseIndex: index,
+  for (const [testCaseIndex, testCase] of tests.entries()) {
+    await prepareTestCaseForEval(testSuite, testCase, testCaseIndex);
+    const testColumns = testCase.providers
+      ? columnsByProvider.filter(({ provider }) => isProviderAllowed(provider, testCase.providers))
+      : columnsByProvider;
+    const { promptPrefix, promptSuffix, varCombinations, repeat } = getTestRowOptions(
       testSuite,
-    });
+      testCase,
+      options,
+    );
+    const evaluateOptions = { ...options, repeat };
+
+    const appendRow = (vars: Vars | undefined, varIndex: number, repeatIndex: number) => {
+      const repeatGroupId = repeat > 1 ? `test-${testCaseIndex}-vars-${varIndex}` : undefined;
+      for (const { provider, columns } of testColumns) {
+        for (const { promptIdx, prompt } of columns) {
+          if (!isAllowedPrompt(prompt, testCase.prompts)) {
+            continue;
+          }
+          runEvalOptions.push({
+            delay: evaluateOptions.delay || 0,
+            provider,
+            prompt: {
+              ...prompt,
+              raw: promptPrefix + prompt.raw + promptSuffix,
+              template: prompt.template ?? prompt.raw,
+            },
+            testSuite,
+            test: createRunEvalTest(testSuite, testCase, vars, evalId),
+            nunjucksFilters: testSuite.nunjucksFilters,
+            testIdx,
+            promptIdx,
+            repeatGroupId,
+            repeatIndex,
+            evaluateOptions,
+            conversations,
+            registers,
+            isRedteam: testSuite.redteam != null,
+            concurrency,
+            abortSignal: providerAbortSignal,
+            evalId,
+            rateLimitRegistry,
+          });
+        }
+      }
+    };
+
+    for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex++) {
+      for (const [varIndex, vars] of varCombinations.entries()) {
+        appendRow(vars, varIndex, repeatIndex);
+        // Resume and comparison rows keep their indices even when all columns are filtered out.
+        testIdx++;
+      }
+    }
   }
 
   return runEvalOptions;
@@ -1251,35 +1239,11 @@ async function resolveDefaultTestProvider(
   return defaultProvider;
 }
 
-function appendRunEvalOptionsForTestCase({
-  concurrency,
-  conversations,
-  evalId,
-  nextTestIdx,
-  options,
-  columnsByProvider,
-  providerAbortSignal,
-  rateLimitRegistry,
-  registers,
-  runEvalOptions,
-  testCase,
-  testCaseIndex,
-  testSuite,
-}: {
-  concurrency: number;
-  conversations: EvalConversations;
-  evalId: string;
-  nextTestIdx: number;
-  options: InternalEvaluateOptions;
-  columnsByProvider: ProviderColumns[];
-  providerAbortSignal?: AbortSignal;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  registers: EvalRegisters;
-  runEvalOptions: RunEvalOptions[];
-  testCase: AtomicTestCase;
-  testCaseIndex: number;
-  testSuite: TestSuite;
-}) {
+function getTestRowOptions(
+  testSuite: TestSuite,
+  testCase: AtomicTestCase,
+  options: InternalEvaluateOptions,
+) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
   const varCombinations =
@@ -1288,233 +1252,8 @@ function appendRunEvalOptionsForTestCase({
       : generateVarCombinations(testCase.vars || {});
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
-  const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
-  const effectiveOptions = {
-    ...options,
-    repeat: testRepeat,
-  };
-  for (let repeatIndex = 0; repeatIndex < testRepeat; repeatIndex++) {
-    for (const [varCombinationIndex, vars] of varCombinations.entries()) {
-      appendRunEvalOptionsForVars({
-        concurrency,
-        conversations,
-        evalId,
-        options: effectiveOptions,
-        columnsByProvider,
-        promptPrefix,
-        promptSuffix,
-        providerAbortSignal,
-        rateLimitRegistry,
-        registers,
-        repeatGroupId:
-          testRepeat > 1 ? `test-${testCaseIndex}-vars-${varCombinationIndex}` : undefined,
-        repeatIndex,
-        runEvalOptions,
-        testCase,
-        testIdx: nextTestIdx,
-        testSuite,
-        vars,
-      });
-      nextTestIdx++;
-    }
-  }
-
-  return nextTestIdx;
-}
-
-function appendRunEvalOptionsForVars({
-  concurrency,
-  conversations,
-  evalId,
-  options,
-  columnsByProvider,
-  promptPrefix,
-  promptSuffix,
-  providerAbortSignal,
-  rateLimitRegistry,
-  registers,
-  repeatGroupId,
-  repeatIndex,
-  runEvalOptions,
-  testCase,
-  testIdx,
-  testSuite,
-  vars,
-}: {
-  concurrency: number;
-  conversations: EvalConversations;
-  evalId: string;
-  options: InternalEvaluateOptions;
-  columnsByProvider: ProviderColumns[];
-  promptPrefix: string;
-  promptSuffix: string;
-  providerAbortSignal?: AbortSignal;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  registers: EvalRegisters;
-  repeatGroupId?: string;
-  repeatIndex: number;
-  runEvalOptions: RunEvalOptions[];
-  testCase: AtomicTestCase;
-  testIdx: number;
-  testSuite: TestSuite;
-  vars: Vars | undefined;
-}) {
-  for (const { provider, columns } of columnsByProvider) {
-    appendRunEvalOptionsForProvider({
-      columns,
-      concurrency,
-      conversations,
-      evalId,
-      options,
-      promptPrefix,
-      promptSuffix,
-      provider,
-      providerAbortSignal,
-      rateLimitRegistry,
-      registers,
-      repeatGroupId,
-      repeatIndex,
-      runEvalOptions,
-      testCase,
-      testIdx,
-      testSuite,
-      vars,
-    });
-  }
-}
-
-function appendRunEvalOptionsForProvider({
-  columns,
-  concurrency,
-  conversations,
-  evalId,
-  options,
-  promptPrefix,
-  promptSuffix,
-  provider,
-  providerAbortSignal,
-  rateLimitRegistry,
-  registers,
-  repeatGroupId,
-  repeatIndex,
-  runEvalOptions,
-  testCase,
-  testIdx,
-  testSuite,
-  vars,
-}: {
-  columns: ProviderColumns['columns'];
-  concurrency: number;
-  conversations: EvalConversations;
-  evalId: string;
-  options: InternalEvaluateOptions;
-  promptPrefix: string;
-  promptSuffix: string;
-  provider: ApiProvider;
-  providerAbortSignal?: AbortSignal;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  registers: EvalRegisters;
-  repeatGroupId?: string;
-  repeatIndex: number;
-  runEvalOptions: RunEvalOptions[];
-  testCase: AtomicTestCase;
-  testIdx: number;
-  testSuite: TestSuite;
-  vars: Vars | undefined;
-}) {
-  for (const { promptIdx, prompt } of columns) {
-    if (!isAllowedPrompt(prompt, testCase.prompts)) {
-      continue;
-    }
-
-    runEvalOptions.push(
-      createRunEvalOption({
-        concurrency,
-        conversations,
-        evalId,
-        options,
-        prompt,
-        promptIdx,
-        promptPrefix,
-        promptSuffix,
-        provider,
-        providerAbortSignal,
-        rateLimitRegistry,
-        registers,
-        repeatGroupId,
-        repeatIndex,
-        testCase,
-        testIdx,
-        testSuite,
-        vars,
-      }),
-    );
-  }
-}
-
-function createRunEvalOption({
-  concurrency,
-  conversations,
-  evalId,
-  options,
-  prompt,
-  promptIdx,
-  promptPrefix,
-  promptSuffix,
-  provider,
-  providerAbortSignal,
-  rateLimitRegistry,
-  registers,
-  repeatGroupId,
-  repeatIndex,
-  testCase,
-  testIdx,
-  testSuite,
-  vars,
-}: {
-  concurrency: number;
-  conversations: EvalConversations;
-  evalId: string;
-  options: InternalEvaluateOptions;
-  prompt: Prompt;
-  promptIdx: number;
-  promptPrefix: string;
-  promptSuffix: string;
-  provider: ApiProvider;
-  providerAbortSignal?: AbortSignal;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  registers: EvalRegisters;
-  repeatGroupId?: string;
-  repeatIndex: number;
-  testCase: AtomicTestCase;
-  testIdx: number;
-  testSuite: TestSuite;
-  vars: Vars | undefined;
-}): RunEvalOptions {
-  return {
-    delay: options.delay || 0,
-    provider,
-    prompt: {
-      ...prompt,
-      raw: promptPrefix + prompt.raw + promptSuffix,
-      template: prompt.template ?? prompt.raw,
-    },
-    testSuite,
-    test: createRunEvalTest(testSuite, testCase, vars, evalId),
-    nunjucksFilters: testSuite.nunjucksFilters,
-    testIdx,
-    promptIdx,
-    repeatGroupId,
-    repeatIndex,
-    evaluateOptions: options,
-    conversations,
-    registers,
-    isRedteam: testSuite.redteam != null,
-    concurrency,
-    abortSignal: providerAbortSignal,
-    evalId,
-    rateLimitRegistry,
-  };
+  const repeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
+  return { promptPrefix, promptSuffix, varCombinations, repeat };
 }
 
 function createRunEvalTest(
@@ -1560,25 +1299,28 @@ function isTracingEnabledForTest(testSuite: TestSuite, testCase: AtomicTestCase)
   return tracingEnabled;
 }
 
-function markComparisonRows(
-  runEvalOptions: RunEvalOptions[],
-  rowsWithSelectBestAssertion: Set<number>,
-  rowsWithMaxScoreAssertion: Set<number>,
-) {
-  for (const evalOption of runEvalOptions) {
-    if (evalOption.test.assert?.some((a) => a.type === 'select-best')) {
-      rowsWithSelectBestAssertion.add(evalOption.testIdx);
-    }
-    if (evalOption.test.assert?.some((a) => a.type === 'max-score')) {
-      rowsWithMaxScoreAssertion.add(evalOption.testIdx);
+type ComparisonType = 'select-best' | 'max-score';
+type RepeatCacheContext = Pick<RunEvalOptions, 'evaluateOptions' | 'repeatIndex'>;
+type ComparisonRows = {
+  'select-best': Map<number, RepeatCacheContext>;
+  'max-score': Set<number>;
+};
+
+function markComparisonRows(rows: ComparisonRows, step: RunEvalOptions, testIdx: number) {
+  for (const { type } of step.test.assert ?? []) {
+    if (type === 'select-best' && !rows[type].has(testIdx)) {
+      // Every column in a row shares the same repeat and cache namespace.
+      rows[type].set(testIdx, {
+        evaluateOptions: step.evaluateOptions,
+        repeatIndex: step.repeatIndex,
+      });
+    } else if (type === 'max-score') {
+      rows[type].add(testIdx);
     }
   }
 }
 
-function hasCompletedComparison(
-  result: EvaluationStoreResult,
-  type: 'select-best' | 'max-score',
-): boolean {
+function hasCompletedComparison(result: EvaluationStoreResult, type: ComparisonType): boolean {
   // Target failures have no comparison component and cannot be regraded by resume.
   if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
     return true;
@@ -1790,19 +1532,6 @@ function getComparisonProviders(test: AtomicTestCase, currentResult = false) {
 
 type ComparisonProviders = ReturnType<typeof getComparisonProviders>;
 
-type RepeatCacheContext = Pick<RunEvalOptions, 'evaluateOptions' | 'repeatIndex'>;
-
-function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
-  const repeatCacheContextByTestIdx = new Map<number, RepeatCacheContext>();
-  for (const evalOption of runEvalOptions) {
-    repeatCacheContextByTestIdx.set(evalOption.testIdx, {
-      evaluateOptions: evalOption.evaluateOptions,
-      repeatIndex: evalOption.repeatIndex,
-    });
-  }
-  return repeatCacheContextByTestIdx;
-}
-
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
@@ -1860,12 +1589,12 @@ async function filterCompletedResumeSteps(
 function adjustConcurrencyForSerialFeatures({
   concurrency,
   prompts,
-  providers,
+  runEvalOptions,
   tests,
 }: {
   concurrency: number;
   prompts: CompletedPrompt[];
-  providers: ApiProvider[];
+  runEvalOptions: RunEvalOptions[];
   tests: AtomicTestCase[];
 }) {
   const usesConversationVar = prompts.some(promptUsesConversationVariable);
@@ -1874,8 +1603,9 @@ function adjustConcurrencyForSerialFeatures({
   }
 
   const usesStoreOutputAs = tests.some((t) => t.options?.storeOutputAs);
-  const usesPersistentBrowserSession = providers.some(
-    (provider) => provider.id() === 'browser-provider' && provider.config?.persistSession === true,
+  const usesPersistentBrowserSession = runEvalOptions.some(
+    ({ provider }) =>
+      provider.id() === 'browser-provider' && provider.config?.persistSession === true,
   );
   if (usesConversationVar) {
     logger.info(
@@ -1896,17 +1626,15 @@ function adjustConcurrencyForSerialFeatures({
 
 interface ProcessEvalStepOptions {
   completedWork?: CompletedRunWork;
-  deferGrading?: boolean;
-  onRowsReady?: () => void;
-  precomputedRows?: EvaluateResult[];
+  onRowReady?: () => void;
+  precomputedRow?: EvaluateResult;
   providerCallQueue?: ProviderCallQueue;
-  shouldSkipStaleRows?: () => boolean;
 }
 
-interface GroupedRows {
+interface GroupedRow {
   evalStep: RunEvalOptions;
   index: number;
-  rows: EvaluateResult[];
+  row: EvaluateResult;
 }
 
 interface EvalProcessingContext {
@@ -1916,37 +1644,35 @@ interface EvalProcessingContext {
   derivedMetrics: PreparedDerivedMetrics;
   numComplete: number;
   options: InternalEvaluateOptions;
-  promptEvalCounts: number[];
   prompts: CompletedPrompt[];
-  rowsWithMaxScoreAssertion: Set<number>;
-  rowsWithSelectBestAssertion: Set<number>;
-  runEvalOptionsLength: number;
-  targetErrorAbortController: AbortController;
+  comparisonRows: ComparisonRows;
+  runEvalOptions: RunEvalOptions[];
+  processedIndices: Set<number>;
+  ciProgressReporter: CIProgressReporter | null;
+  progressBarManager: ProgressBarManager | null;
+  isWebUI: boolean;
   targetErrorStatus?: number;
-  targetUnavailable: boolean;
   testSuite: TestSuite;
   vars: Set<string>;
 }
 
 async function runGroupedGradingForRows(
-  entries: GroupedRows[],
+  entries: GroupedRow[],
   providerCallQueue: ProviderGroupedCallQueue,
-  onRowsGraded: (entry: GroupedRows) => Promise<void>,
+  onRowGraded: (entry: GroupedRow) => Promise<void>,
 ) {
   const gradingPromises: Promise<void>[] = [];
-  for (const { rows } of entries) {
-    for (const row of rows) {
-      const gradingPromise = deferredGradingPromises.get(row);
-      if (gradingPromise) {
-        gradingPromises.push(
-          gradingPromise.finally(() => {
-            deferredGradingPromises.delete(row);
-            if (--pendingCount === 0) {
-              resolveAllDone();
-            }
-          }),
-        );
-      }
+  for (const { row } of entries) {
+    const gradingPromise = deferredGradingPromises.get(row);
+    if (gradingPromise) {
+      gradingPromises.push(
+        gradingPromise.finally(() => {
+          deferredGradingPromises.delete(row);
+          if (--pendingCount === 0) {
+            providerCallQueue.notifyChange();
+          }
+        }),
+      );
     }
   }
 
@@ -1954,27 +1680,23 @@ async function runGroupedGradingForRows(
   if (pendingCount === 0) {
     return;
   }
-  let resolveAllDone: () => void;
-  const allDone = new Promise<void>((resolve) => {
-    resolveAllDone = resolve;
-  });
   let nextEntryIndex = 0;
 
   const processReadyEntries = async () => {
     while (nextEntryIndex < entries.length) {
       const entry = entries[nextEntryIndex];
-      if (!entry.rows.every((row) => !deferredGradingPromises.has(row))) {
+      if (deferredGradingPromises.has(entry.row)) {
         break;
       }
       nextEntryIndex++;
-      await onRowsGraded(entry);
+      await onRowGraded(entry);
     }
   };
 
   let currentProviderId: string | undefined;
   while (pendingCount > 0 || providerCallQueue.hasJobs()) {
     if (!providerCallQueue.hasJobs()) {
-      await Promise.race([providerCallQueue.waitForJob(), allDone]);
+      await providerCallQueue.waitForChange();
       await processReadyEntries();
     }
 
@@ -1990,38 +1712,17 @@ async function runGroupedGradingForRows(
   await processReadyEntries();
 }
 
-function trackComparisonRowsForEvalStep(
+function createTimeoutResult(
   evalStep: RunEvalOptions,
-  row: EvaluateResult,
-  rowsWithSelectBestAssertion: Set<number>,
-  rowsWithMaxScoreAssertion: Set<number>,
-) {
-  if (evalStep.test.assert?.some((a) => a.type === 'select-best')) {
-    rowsWithSelectBestAssertion.add(row.testIdx);
-  }
-  if (evalStep.test.assert?.some((a) => a.type === 'max-score')) {
-    rowsWithMaxScoreAssertion.add(row.testIdx);
-  }
-}
-
-function createPromptEvalCounts(prompts: CompletedPrompt[]) {
-  return prompts.map((prompt) => {
-    const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
-  });
-}
-
-function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: number) {
-  context.promptEvalCounts[promptIdx] = (context.promptEvalCounts[promptIdx] ?? 0) + 1;
-  return context.promptEvalCounts[promptIdx];
-}
-
-function createEvalStepTimeoutResult(
-  evalStep: RunEvalOptions,
-  sanitizedTestCase: AtomicTestCase,
-  timeoutMs: number,
-  error: unknown,
+  timeout: { timeoutMs: number; error: unknown } | EvaluationDeadline,
 ): EvaluateResult {
+  const stepTimeout = 'timeoutMs' in timeout;
+  let sanitizedTestCase: AtomicTestCase | undefined;
+  if (stepTimeout) {
+    // A timed-out call can still hold a live provider on its test case.
+    sanitizedTestCase = { ...evalStep.test };
+    delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
+  }
   return {
     provider: {
       id: evalStep.provider.id(),
@@ -2034,76 +1735,21 @@ function createEvalStepTimeoutResult(
       config: evalStep.prompt.config,
     },
     vars: evalStep.test.vars || {},
-    error: `Evaluation timed out after ${timeoutMs}ms: ${String(error)}`,
+    error: stepTimeout
+      ? `Evaluation timed out after ${timeout.timeoutMs}ms: ${String(timeout.error)}`
+      : `Evaluation exceeded max duration of ${timeout.maxEvalTimeMs}ms`,
     success: false,
     failureReason: ResultFailureReason.ERROR,
     score: 0,
     namedScores: {},
-    latencyMs: timeoutMs,
+    latencyMs: stepTimeout ? timeout.timeoutMs : Date.now() - timeout.startTime,
     promptIdx: evalStep.promptIdx,
     ...(evalStep.repeatGroupId !== undefined && {
       repeatGroupId: evalStep.repeatGroupId,
       repeatIndex: evalStep.repeatIndex,
     }),
     testIdx: evalStep.testIdx,
-    testCase: sanitizedTestCase,
-    promptId: evalStep.prompt.id || '',
-  };
-}
-
-function createTimeoutMetrics(timeoutMs: number): PromptMetrics {
-  return {
-    score: 0,
-    testPassCount: 0,
-    testFailCount: 0,
-    testErrorCount: 1,
-    assertPassCount: 0,
-    assertFailCount: 0,
-    totalLatencyMs: timeoutMs,
-    tokenUsage: {
-      total: 0,
-      prompt: 0,
-      completion: 0,
-      cached: 0,
-      numRequests: 0,
-    },
-    namedScores: {},
-    namedScoresCount: {},
-    namedScoreWeights: {},
-    cost: 0,
-  };
-}
-
-function createMaxDurationTimeoutResult(
-  evalStep: RunEvalOptions,
-  maxEvalTimeMs: number,
-  startTime: number,
-): EvaluateResult {
-  return {
-    provider: {
-      id: evalStep.provider.id(),
-      label: evalStep.provider.label,
-      config: evalStep.provider.config,
-    } as EvaluateResult['provider'],
-    prompt: {
-      raw: evalStep.prompt.raw,
-      label: evalStep.prompt.label,
-      config: evalStep.prompt.config,
-    },
-    vars: evalStep.test.vars || {},
-    error: `Evaluation exceeded max duration of ${maxEvalTimeMs}ms`,
-    success: false,
-    failureReason: ResultFailureReason.ERROR,
-    score: 0,
-    namedScores: {},
-    latencyMs: Date.now() - startTime,
-    promptIdx: evalStep.promptIdx,
-    ...(evalStep.repeatGroupId !== undefined && {
-      repeatGroupId: evalStep.repeatGroupId,
-      repeatIndex: evalStep.repeatIndex,
-    }),
-    testIdx: evalStep.testIdx,
-    testCase: evalStep.test,
+    testCase: sanitizedTestCase ?? evalStep.test,
     promptId: evalStep.prompt.id || '',
   };
 }
@@ -2244,19 +1890,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
    */
   private updateComparisonStats(
     result: TResult,
-    passed: boolean,
-    reason: string,
-    tokensUsed: TokenUsage | undefined,
+    gradingResult: GradingResult,
     wasSuccess: boolean,
     wasScore: number,
     metrics: CompletedPrompt['metrics'] | undefined,
-    gradingCached?: boolean,
   ): void {
+    const { pass: passed, tokensUsed, metadata } = gradingResult;
     if (metrics) {
       metrics.assertPassCount += passed ? 1 : 0;
       metrics.assertFailCount += passed ? 0 : 1;
-      if (tokensUsed) {
-        updateAssertionMetrics(metrics, tokensUsed, { cached: gradingCached });
+      if (metrics.tokenUsage && tokensUsed) {
+        accumulateComparisonTokenUsage(metrics.tokenUsage, tokensUsed, metadata?.cachedResponse);
       }
       if (!passed && result.score !== wasScore) {
         metrics.score += result.score - wasScore;
@@ -2264,7 +1908,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     if (wasSuccess && !result.success) {
       result.failureReason = ResultFailureReason.ASSERT;
-      result.error = reason;
+      result.error = gradingResult.reason || '';
       if (metrics) {
         metrics.testPassCount -= 1;
         metrics.testFailCount += 1;
@@ -2377,108 +2021,44 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
-  private updatePromptMetricsForRow({
-    derivedMetrics,
-    evalStep,
-    metrics,
-    promptEvalCount,
-    row,
-  }: {
-    derivedMetrics: PreparedDerivedMetrics;
-    evalStep: RunEvalOptions;
-    metrics: PromptMetrics;
-    promptEvalCount: number;
-    row: EvaluateResult;
-  }): void {
-    metrics.score += row.score;
-    for (const [key, value] of Object.entries(row.namedScores)) {
-      accumulateNamedMetric(metrics, {
-        metricName: key,
-        metricValue: value,
-        gradingResult: row.gradingResult,
-        testVars: row.testCase?.vars || {},
-      });
-    }
-
+  private updatePromptMetricsForRow(
+    evalStep: RunEvalOptions,
+    row: EvaluateResult,
+    { prompts, derivedMetrics }: EvalProcessingContext,
+  ): PromptMetrics {
+    const metrics = (prompts[row.promptIdx].metrics ??= createDefaultPromptMetrics());
+    updatePromptMetrics(metrics, row);
+    accumulateNamedMetrics(metrics, row);
     if (derivedMetrics) {
-      updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);
+      updateDerivedMetrics(metrics, derivedMetrics, evalStep);
     }
-
-    updatePromptResultCounts(metrics, row);
-    metrics.assertPassCount +=
-      row.gradingResult?.componentResults?.filter((r) => r.pass).length || 0;
-    metrics.assertFailCount +=
-      row.gradingResult?.componentResults?.filter((r) => !r.pass).length || 0;
-    metrics.totalLatencyMs += row.latencyMs || 0;
-    accumulateResponseTokenUsage(metrics.tokenUsage, row.response, {
-      countCachedAsRequest: (row.tokenUsage?.numRequests ?? 0) > 0,
-    });
-
-    if (row.gradingResult?.tokensUsed) {
-      accumulateGradingTokenUsage(metrics.tokenUsage, row.gradingResult.tokensUsed, {
-        cached: row.gradingResult.metadata?.cachedResponse,
-      });
-    }
-
-    if (row.incurredCost !== undefined || metrics.incurredCost !== undefined) {
-      metrics.incurredCost =
-        (metrics.incurredCost ?? metrics.cost) + (row.incurredCost ?? row.cost ?? 0);
-    }
-    metrics.cost += row.cost || 0;
+    return metrics;
   }
 
   private async processEvalStep(
     evalStep: RunEvalOptions,
     index: number,
-    {
-      deferGrading = false,
-      onRowsReady,
-      completedWork,
-      precomputedRows,
-      providerCallQueue,
-      shouldSkipStaleRows,
-    }: ProcessEvalStepOptions,
+    options: ProcessEvalStepOptions,
     context: EvalProcessingContext,
   ) {
     return await withCacheNamespace(
       getRepeatCacheNamespace(evalStep.repeatIndex, evalStep.evaluateOptions),
       async () => {
-        const rows =
-          precomputedRows ||
-          (await this.runEvalStepAfterBeforeEach(evalStep, {
-            deferGrading,
-            deferredGradingAbortSignal: context.deferredGradingAbortSignal,
-            onRowsReady,
-            completedWork,
-            providerCallQueue,
-            testSuite: context.testSuite,
-          }));
-
-        if (!deferGrading) {
-          await this.processEvalRows(evalStep, index, rows, shouldSkipStaleRows, context);
+        const row =
+          options.precomputedRow ??
+          (await this.runEvalStepAfterBeforeEach(evalStep, options, context));
+        if (row && !options.providerCallQueue && !options.completedWork?.deadlineReached) {
+          await this.processEvalRow(evalStep, index, row, context);
         }
-        return rows;
+        return row;
       },
     );
   }
 
   private async runEvalStepAfterBeforeEach(
     evalStep: RunEvalOptions,
-    {
-      deferGrading,
-      deferredGradingAbortSignal,
-      onRowsReady,
-      completedWork,
-      providerCallQueue,
-      testSuite,
-    }: {
-      deferGrading: boolean;
-      deferredGradingAbortSignal?: AbortSignal;
-      onRowsReady?: () => void;
-      completedWork?: CompletedRunWork;
-      providerCallQueue?: ProviderCallQueue;
-      testSuite: TestSuite;
-    },
+    { providerCallQueue, onRowReady, completedWork }: ProcessEvalStepOptions,
+    { deferredGradingAbortSignal, testSuite }: EvalProcessingContext,
   ) {
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
@@ -2491,11 +2071,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       buildConfiguredProviderMap(testSuite.providers),
     );
 
-    const rows = await runEvalInternal(
+    const [row] = await runEvalInternal(
       {
         ...evalStep,
-        deferGrading,
-        providerCallQueue: deferGrading ? providerCallQueue : undefined,
+        deferGrading: Boolean(providerCallQueue),
+        providerCallQueue,
       },
       {
         abortSignal: deferredGradingAbortSignal,
@@ -2504,94 +2084,72 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         completedWork,
       },
     );
-    onRowsReady?.();
-    return rows;
+    onRowReady?.();
+    return row;
   }
 
-  private async processEvalRows(
+  private async processEvalRow(
     evalStep: RunEvalOptions,
     index: number,
-    rows: EvaluateResult[],
-    shouldSkipStaleRows: (() => boolean) | undefined,
+    row: EvaluateResult,
     context: EvalProcessingContext,
   ) {
-    for (const row of rows) {
-      if (shouldSkipStaleRows?.()) {
-        return;
-      }
+    // NOTE: trackCompletedRow runs before afterEach hooks intentionally. It only
+    // reads success/failureReason/tokenUsage — not namedScores or metadata — so
+    // the hook's mutations don't need to be applied first. If future changes add
+    // namedScores tracking here, move afterEach above this call.
+    this.trackCompletedRow(evalStep, row, context);
+    context.numComplete++;
 
-      // NOTE: trackCompletedRow runs before afterEach hooks intentionally. It only
-      // reads success/failureReason/tokenUsage — not namedScores or metadata — so
-      // the hook's mutations don't need to be applied first. If future changes add
-      // namedScores tracking here, move afterEach above this call.
-      this.trackCompletedRow(evalStep, row, context);
-      context.numComplete++;
-
-      // Apply afterEach hook mutations before persisting. Pass a shallow copy
-      // so in-place mutations don't corrupt the row on hook failure.
-      if (context.testSuite.extensions?.length) {
-        try {
-          const originalMetadata = row.metadata;
-          const originalResponseMetadata = row.response?.metadata;
-          const afterEachOut = await runExtensionHook(context.testSuite.extensions, 'afterEach', {
-            test: evalStep.test,
-            result: {
-              ...row,
-              namedScores: { ...row.namedScores },
-              metadata: { ...row.metadata },
-              response: row.response
-                ? { ...row.response, metadata: { ...row.response.metadata } }
-                : row.response,
-            },
-          });
-          // runExtensionHook sanitizes namedScores via filterFiniteScores;
-          // re-sanitize here to also catch in-place mutations that bypass the merge.
-          row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
-          // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
-          // from the old transport would otherwise persist as stale credentials. Re-sync it.
-          row.metadata = synchronizeLegacyTransportHeaders(
-            originalMetadata,
-            originalResponseMetadata,
-            afterEachOut.result.metadata,
-            afterEachOut.result.response?.metadata,
-          );
-          if (row.response && afterEachOut.result.response) {
-            row.response.metadata = afterEachOut.result.response.metadata;
-          }
-        } catch (error) {
-          logger.error(
-            `afterEach extension hook failed, persisting row without hook modifications`,
-            { error },
-          );
+    // Apply afterEach hook mutations before persisting. Pass a shallow copy
+    // so in-place mutations don't corrupt the row on hook failure.
+    if (context.testSuite.extensions?.length) {
+      try {
+        const originalMetadata = row.metadata;
+        const originalResponseMetadata = row.response?.metadata;
+        const afterEachOut = await runExtensionHook(context.testSuite.extensions, 'afterEach', {
+          test: evalStep.test,
+          result: {
+            ...row,
+            namedScores: { ...row.namedScores },
+            metadata: { ...row.metadata },
+            response: row.response
+              ? { ...row.response, metadata: { ...row.response.metadata } }
+              : row.response,
+          },
+        });
+        // runExtensionHook sanitizes namedScores via filterFiniteScores;
+        // re-sanitize here to also catch in-place mutations that bypass the merge.
+        row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
+        // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
+        // from the old transport would otherwise persist as stale credentials. Re-sync it.
+        row.metadata = synchronizeLegacyTransportHeaders(
+          originalMetadata,
+          originalResponseMetadata,
+          afterEachOut.result.metadata,
+          afterEachOut.result.response?.metadata,
+        );
+        if (row.response && afterEachOut.result.response) {
+          row.response.metadata = afterEachOut.result.response.metadata;
         }
+      } catch (error) {
+        logger.error(`afterEach extension hook failed, persisting row without hook modifications`, {
+          error,
+        });
       }
-
-      await this.persistEvalRow(row);
-
-      const metrics = context.prompts[row.promptIdx].metrics;
-      invariant(metrics, 'Expected prompt.metrics to be set');
-      this.updatePromptMetricsForRow({
-        derivedMetrics: context.derivedMetrics,
-        evalStep,
-        metrics,
-        promptEvalCount: reservePromptEvalCount(context, row.promptIdx),
-        row,
-      });
-
-      // The row that stops the eval is counted first, like any other error. Otherwise the
-      // summary and the exit code would report only the rows that passed before it.
-      if (this.abortIfTargetUnavailable(row, context)) {
-        break;
-      }
-
-      context.options.progressCallback?.(
-        context.numComplete,
-        context.runEvalOptionsLength,
-        index,
-        evalStep,
-        metrics,
-      );
     }
+
+    await this.persistEvalRow(row);
+
+    const metrics = this.updatePromptMetricsForRow(evalStep, row, context);
+
+    // The row that stops the eval is counted first, like any other error. Otherwise the
+    // summary and the exit code would report only the rows that passed before it.
+    if (this.abortIfTargetUnavailable(row, context)) {
+      return;
+    }
+
+    reportEvalStep(context, index, evalStep, metrics);
   }
 
   private trackCompletedRow(
@@ -2603,12 +2161,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       context.vars.add(varName);
     }
     this.trackRowStats(row);
-    trackComparisonRowsForEvalStep(
-      evalStep,
-      row,
-      context.rowsWithSelectBestAssertion,
-      context.rowsWithMaxScoreAssertion,
-    );
+    markComparisonRows(context.comparisonRows, evalStep, row.testIdx);
     for (const assert of evalStep.test.assert || []) {
       if (assert.type) {
         context.assertionTypes.add(assert.type);
@@ -2622,31 +2175,23 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return false;
     }
 
-    context.targetUnavailable = true;
-    context.targetErrorStatus = httpStatus;
     logger.error(
       `Target returned HTTP ${httpStatus}. Aborting scan - this error will not resolve on retry.`,
     );
-    context.targetErrorAbortController.abort();
+    context.targetErrorStatus = httpStatus;
     return true;
   }
 
   private async processEvalStepWithTimeout(
     evalStep: RunEvalOptions,
     index: number,
-    processOptions: Pick<ProcessEvalStepOptions, 'deferGrading' | 'providerCallQueue'>,
     context: EvalProcessingContext,
+    providerCallQueue?: ProviderCallQueue,
   ) {
-    const { deferGrading = false, providerCallQueue } = processOptions;
     const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
 
     if (timeoutMs <= 0) {
-      return await this.processEvalStep(
-        evalStep,
-        index,
-        { deferGrading, providerCallQueue },
-        context,
-      );
+      return await this.processEvalStep(evalStep, index, { providerCallQueue }, context);
     }
 
     const abortController = new AbortController();
@@ -2672,11 +2217,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           evalStepWithSignal,
           index,
           {
-            deferGrading,
-            onRowsReady: clearEvalStepTimeout,
-            completedWork,
+            onRowReady: clearEvalStepTimeout,
             providerCallQueue,
-            shouldSkipStaleRows: () => completedWork.deadlineReached === true,
+            completedWork,
           },
           context,
         ),
@@ -2714,15 +2257,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
     completedWork: CompletedRunWork,
   ) {
-    const sanitizedTestCase = { ...evalStep.test };
-    delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
-
-    const timeoutResult = createEvalStepTimeoutResult(
-      evalStep,
-      sanitizedTestCase,
-      timeoutMs,
-      error,
-    );
+    const timeoutResult = createTimeoutResult(evalStep, { timeoutMs, error });
     // A pending transform or extension may redact provider output. Never persist
     // raw payloads if their normal publication path has unfinished processing.
     // select-best compares every stored output for the test, so a payload kept on
@@ -2740,140 +2275,98 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendResult(timeoutResult);
     this.trackRowStats(timeoutResult);
 
-    const { metrics } = context.prompts[evalStep.promptIdx];
-    if (metrics) {
-      this.updatePromptMetricsForRow({
-        derivedMetrics: context.derivedMetrics,
-        evalStep,
-        metrics,
-        row: timeoutResult,
-        promptEvalCount: reservePromptEvalCount(context, timeoutResult.promptIdx),
-      });
-    }
-
+    const metrics = this.updatePromptMetricsForRow(evalStep, timeoutResult, context);
     context.numComplete++;
-    context.options.progressCallback?.(
-      context.numComplete,
-      context.runEvalOptionsLength,
-      index,
-      evalStep,
-      metrics || createTimeoutMetrics(timeoutMs),
-    );
+    reportEvalStep(context, index, evalStep, metrics);
   }
 
-  private async executeEvalSteps({
-    checkAbort,
-    ciProgressReporter,
-    combinedAbortSignal,
-    concurrentRunEvalOptions,
-    evalStepIndexMap,
-    globalTimeout,
-    groupedRunEvalOptions,
-    isEvalTimedOut,
-    isWebUI,
-    maxEvalTimeMs,
-    processingContext,
-    processedIndices,
-    progressBarManager,
-    prompts,
-    serialRunEvalOptions,
-    shouldGroupGradingByProvider,
-  }: {
-    checkAbort: () => void;
-    ciProgressReporter: CIProgressReporter | null;
-    combinedAbortSignal: AbortSignal;
-    concurrentRunEvalOptions: RunEvalOptions[];
-    evalStepIndexMap: Map<RunEvalOptions, number>;
-    globalTimeout?: NodeJS.Timeout;
-    groupedRunEvalOptions: RunEvalOptions[];
-    isEvalTimedOut: () => boolean;
-    isWebUI: boolean;
-    maxEvalTimeMs: number;
-    processingContext: EvalProcessingContext;
-    processedIndices: Set<number>;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    serialRunEvalOptions: RunEvalOptions[];
-    shouldGroupGradingByProvider: boolean;
-  }): Promise<TEvaluation | undefined> {
+  private async executeEvalSteps(
+    processingContext: EvalProcessingContext,
+    {
+      serialIndices,
+      concurrentIndices,
+      shouldGroupGradingByProvider,
+    }: ReturnType<typeof planEvalSteps>,
+    { isTimedOut, maxEvalTimeMs, providerAbortSignal }: EvaluationDeadline,
+  ): Promise<boolean> {
+    // A terminal status stops new steps without cancelling providers already in flight.
+    const shouldStop = () =>
+      providerAbortSignal?.aborted || processingContext.targetErrorStatus !== undefined;
+    const checkAbort = () => {
+      if (shouldStop()) {
+        throw new Error('Operation cancelled');
+      }
+    };
+
+    const {
+      prompts,
+      runEvalOptions,
+      processedIndices,
+      ciProgressReporter,
+      progressBarManager,
+      isWebUI,
+    } = processingContext;
     try {
       if (shouldGroupGradingByProvider) {
-        await this.runGroupedEvalSteps({
-          checkAbort,
-          evalStepIndexMap,
-          groupedRunEvalOptions,
-          isWebUI,
+        await this.runGroupedEvalSteps(
           processingContext,
-          processedIndices,
-          prompts,
-        });
+          [...serialIndices, ...concurrentIndices],
+          checkAbort,
+        );
       } else {
-        await this.runSerialEvalSteps({
-          checkAbort,
-          evalStepIndexMap,
-          isWebUI,
-          processingContext,
-          processedIndices,
-          prompts,
-          serialRunEvalOptions,
-        });
-        await this.runConcurrentEvalSteps({
-          checkAbort,
-          concurrentRunEvalOptions,
-          evalStepIndexMap,
-          processingContext,
-          processedIndices,
-          prompts,
-        });
+        let lastPromptsFlush = 0;
+        const runStep = async (index: number, logStart: boolean) => {
+          const step = runEvalOptions[index];
+          logWebUiEvalStepStart(logStart, processingContext, step);
+          await this.processEvalStepWithTimeout(step, index, processingContext);
+          processedIndices.add(index);
+          const now = Date.now();
+          if (now - lastPromptsFlush >= PROMPTS_FLUSH_INTERVAL_MS) {
+            lastPromptsFlush = now;
+            await this.store.appendPrompts(prompts);
+          }
+        };
+
+        for (const index of serialIndices) {
+          checkAbort();
+          await runStep(index, isWebUI);
+        }
+        lastPromptsFlush = 0;
+        await async.forEachOfLimit(
+          concurrentIndices,
+          processingContext.concurrency,
+          async (index) => {
+            // Throwing here would finish the loop while in-flight rows are still being saved.
+            if (!shouldStop()) {
+              await runStep(index, false);
+            }
+          },
+        );
       }
       checkAbort();
     } catch (err) {
-      if (!combinedAbortSignal.aborted) {
+      if (!shouldStop()) {
         cleanupProgressAfterError(progressBarManager, ciProgressReporter, err);
         throw err;
       }
 
-      if (isEvalTimedOut()) {
+      if (isTimedOut()) {
         logger.warn(`Evaluation stopped after reaching max duration (${maxEvalTimeMs}ms)`);
-      } else if (!processingContext.targetUnavailable) {
-        return this.saveInterruptedEval({
-          ciProgressReporter,
-          globalTimeout,
-          processingContext,
-          progressBarManager,
-          prompts,
-        });
+      } else {
+        return false;
       }
     }
-
-    return this.saveTargetUnavailableEvalIfNeeded({
-      ciProgressReporter,
-      globalTimeout,
-      processingContext,
-      progressBarManager,
-      prompts,
-    });
+    return processingContext.targetErrorStatus === undefined;
   }
 
-  private async runGroupedEvalSteps({
-    checkAbort,
-    evalStepIndexMap,
-    groupedRunEvalOptions,
-    isWebUI,
-    processingContext,
-    processedIndices,
-    prompts,
-  }: {
-    checkAbort: () => void;
-    evalStepIndexMap: Map<RunEvalOptions, number>;
-    groupedRunEvalOptions: RunEvalOptions[];
-    isWebUI: boolean;
-    processingContext: EvalProcessingContext;
-    processedIndices: Set<number>;
-    prompts: CompletedPrompt[];
-  }): Promise<void> {
+  private async runGroupedEvalSteps(
+    processingContext: EvalProcessingContext,
+    groupedIndices: number[],
+    checkAbort: () => void,
+  ): Promise<void> {
+    const { prompts, runEvalOptions, processedIndices, isWebUI } = processingContext;
     const providerCallQueue = new ProviderGroupedCallQueue();
-    const groupedRows: GroupedRows[] = [];
+    const groupedRows: GroupedRow[] = [];
     let lastPromptsFlush = 0;
     const flushPromptMetrics = async () => {
       const now = Date.now();
@@ -2884,58 +2377,44 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       lastPromptsFlush = now;
       await this.store.appendPrompts(prompts);
     };
-    const processGroupedRows = async ({ evalStep, index, rows }: GroupedRows) => {
-      await this.processEvalStep(evalStep, index, { precomputedRows: rows }, processingContext);
+    const processGroupedRow = async ({ evalStep, index, row }: GroupedRow) => {
+      await this.processEvalStep(evalStep, index, { precomputedRow: row }, processingContext);
       processedIndices.add(index);
       await flushPromptMetrics();
     };
     const flushGroupedRows = async () => {
-      await runGroupedGradingForRows(groupedRows, providerCallQueue, processGroupedRows);
+      await runGroupedGradingForRows(groupedRows, providerCallQueue, processGroupedRow);
       groupedRows.length = 0;
     };
 
     try {
-      for (const evalStep of groupedRunEvalOptions) {
+      for (const idx of groupedIndices) {
         checkAbort();
+        const evalStep = runEvalOptions[idx];
         logWebUiEvalStepStart(isWebUI, processingContext, evalStep);
-        const idx = evalStepIndexMap.get(evalStep)!;
-        const shouldDeferEvalStepGrading = shouldDeferGradingForTest(evalStep.test);
-        const rows =
-          (await this.processEvalStepWithTimeout(
-            evalStep,
-            idx,
-            {
-              deferGrading: shouldDeferEvalStepGrading,
-              providerCallQueue,
-            },
-            processingContext,
-          )) || [];
-
-        if (
-          await this.handleGroupedRowsAfterRun({
-            evalStep,
-            groupedRows,
-            idx,
-            processGroupedRows,
-            processedIndices,
-            flushPromptMetrics,
-            rows,
-            shouldDeferEvalStepGrading,
-            processingContext,
-          })
-        ) {
-          break;
+        const queue = shouldDeferGradingForTest(evalStep.test) ? providerCallQueue : undefined;
+        const row = await this.processEvalStepWithTimeout(evalStep, idx, processingContext, queue);
+        if (!queue) {
+          processedIndices.add(idx);
+          await flushPromptMetrics();
+        } else if (!row) {
+          processedIndices.add(idx);
+        } else if (deferredGradingPromises.has(row)) {
+          groupedRows.push({ evalStep, index: idx, row });
+          if (getNonTransientTargetStatus(row) !== undefined) {
+            break;
+          }
+          // Release clips and workspaces before collecting another target response.
+          if (row.response?.audio || row.response?.metadata?.workingDir) {
+            await flushGroupedRows();
+          }
+          continue;
+        } else {
+          await processGroupedRow({ evalStep, index: idx, row });
         }
 
-        // Release clips and workspaces before collecting another target response.
-        if (
-          rows.some(
-            (row) =>
-              (row.response?.audio || row.response?.metadata?.workingDir) &&
-              deferredGradingPromises.has(row),
-          )
-        ) {
-          await flushGroupedRows();
+        if (processingContext.targetErrorStatus !== undefined) {
+          break;
         }
       }
     } catch (error) {
@@ -2943,7 +2422,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       // deferred grading hadn't started/completed yet, so a mid-eval interrupt
       // doesn't lose the already-computed target outputs. Failures here must
       // not shadow the original error, so we log and rethrow the outer error.
-      const pendingRowCount = groupedRows.reduce((sum, entry) => sum + entry.rows.length, 0);
+      const pendingRowCount = groupedRows.length;
       try {
         await flushGroupedRows();
       } catch (flushError) {
@@ -2958,229 +2437,131 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await flushGroupedRows();
   }
 
-  private async handleGroupedRowsAfterRun({
-    evalStep,
-    groupedRows,
-    idx,
-    processGroupedRows,
-    processedIndices,
-    flushPromptMetrics,
-    rows,
-    shouldDeferEvalStepGrading,
-    processingContext,
-  }: {
-    evalStep: RunEvalOptions;
-    groupedRows: GroupedRows[];
-    idx: number;
-    processGroupedRows: (entry: GroupedRows) => Promise<void>;
-    processedIndices: Set<number>;
-    flushPromptMetrics: () => Promise<void>;
-    rows: EvaluateResult[];
-    shouldDeferEvalStepGrading: boolean;
-    processingContext: EvalProcessingContext;
-  }) {
-    if (!shouldDeferEvalStepGrading) {
-      processedIndices.add(idx);
-      await flushPromptMetrics();
-      return processingContext.targetUnavailable;
+  private async saveInterruptedEval(
+    processingContext: EvalProcessingContext,
+    globalTimeout?: NodeJS.Timeout,
+  ) {
+    const { ciProgressReporter, progressBarManager } = processingContext;
+    if (processingContext.targetErrorStatus === undefined) {
+      logger.info('Evaluation interrupted, saving progress...');
     }
-    if (rows.length === 0) {
-      processedIndices.add(idx);
-      return false;
-    }
-    if (rows.some((row) => deferredGradingPromises.has(row))) {
-      groupedRows.push({ evalStep, index: idx, rows });
-      return rows.some((row) => getNonTransientTargetStatus(row) !== undefined);
-    }
-
-    await processGroupedRows({ evalStep, index: idx, rows });
-    return processingContext.targetUnavailable;
-  }
-
-  private async runSerialEvalSteps({
-    checkAbort,
-    evalStepIndexMap,
-    isWebUI,
-    processingContext,
-    processedIndices,
-    prompts,
-    serialRunEvalOptions,
-  }: {
-    checkAbort: () => void;
-    evalStepIndexMap: Map<RunEvalOptions, number>;
-    isWebUI: boolean;
-    processingContext: EvalProcessingContext;
-    processedIndices: Set<number>;
-    prompts: CompletedPrompt[];
-    serialRunEvalOptions: RunEvalOptions[];
-  }) {
-    let lastPromptsFlush = 0;
-    for (const evalStep of serialRunEvalOptions) {
-      checkAbort();
-      logWebUiEvalStepStart(isWebUI, processingContext, evalStep);
-      const idx = evalStepIndexMap.get(evalStep)!;
-      await this.processEvalStepWithTimeout(evalStep, idx, {}, processingContext);
-      processedIndices.add(idx);
-      const now = Date.now();
-      if (now - lastPromptsFlush >= PROMPTS_FLUSH_INTERVAL_MS) {
-        lastPromptsFlush = now;
-        await this.store.appendPrompts(prompts);
-      }
-    }
-  }
-
-  private async runConcurrentEvalSteps({
-    checkAbort,
-    concurrentRunEvalOptions,
-    evalStepIndexMap,
-    processingContext,
-    processedIndices,
-    prompts,
-  }: {
-    checkAbort: () => void;
-    concurrentRunEvalOptions: RunEvalOptions[];
-    evalStepIndexMap: Map<RunEvalOptions, number>;
-    processingContext: EvalProcessingContext;
-    processedIndices: Set<number>;
-    prompts: CompletedPrompt[];
-  }) {
-    let lastPromptsFlush = 0;
-    await async.forEachOfLimit(
-      concurrentRunEvalOptions,
-      processingContext.concurrency,
-      async (evalStep) => {
-        checkAbort();
-        const idx = evalStepIndexMap.get(evalStep)!;
-        await this.processEvalStepWithTimeout(evalStep, idx, {}, processingContext);
-        processedIndices.add(idx);
-        const now = Date.now();
-        if (now - lastPromptsFlush >= PROMPTS_FLUSH_INTERVAL_MS) {
-          lastPromptsFlush = now;
-          await this.store.appendPrompts(prompts);
-        }
-      },
-    );
-  }
-
-  private async saveInterruptedEval({
-    ciProgressReporter,
-    globalTimeout,
-    processingContext,
-    progressBarManager,
-    prompts,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    globalTimeout?: NodeJS.Timeout;
-    processingContext: EvalProcessingContext;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-  }) {
-    logger.info('Evaluation interrupted, saving progress...');
     if (globalTimeout) {
       clearTimeout(globalTimeout);
     }
     progressBarManager?.removeLogInterceptor();
     progressBarManager?.stop();
-    ciProgressReporter?.finish();
+    if (processingContext.targetErrorStatus === undefined) {
+      ciProgressReporter?.finish();
+    } else {
+      ciProgressReporter?.error(`Target unavailable (HTTP ${processingContext.targetErrorStatus})`);
+    }
     this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
+    await this.store.appendPrompts(processingContext.prompts);
     return this.store.evaluation;
   }
 
-  private async saveTargetUnavailableEvalIfNeeded({
-    ciProgressReporter,
-    globalTimeout,
-    processingContext,
-    progressBarManager,
-    prompts,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    globalTimeout?: NodeJS.Timeout;
-    processingContext: EvalProcessingContext;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-  }) {
-    if (!processingContext.targetUnavailable) {
-      return undefined;
-    }
-    if (globalTimeout) {
-      clearTimeout(globalTimeout);
-    }
-    progressBarManager?.stop();
-    ciProgressReporter?.error(`Target unavailable (HTTP ${processingContext.targetErrorStatus})`);
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
-    return this.store.evaluation;
-  }
-
-  private async processComparisonAssertions({
-    ciProgressReporter,
-    isEvalTimedOut,
-    isWebUI,
-    progressBarManager,
-    prompts,
-    providerAbortSignal,
-    repeatCacheContextByTestIdx,
-    rowsWithMaxScoreAssertion,
-    rowsWithSelectBestAssertion,
-    runEvalOptions,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    isEvalTimedOut: () => boolean;
-    isWebUI: boolean;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    providerAbortSignal?: AbortSignal;
-    repeatCacheContextByTestIdx: Map<number, RepeatCacheContext>;
-    rowsWithMaxScoreAssertion: Set<number>;
-    rowsWithSelectBestAssertion: Set<number>;
-    runEvalOptions: RunEvalOptions[];
-  }) {
-    const compareRowsCount = rowsWithSelectBestAssertion.size + rowsWithMaxScoreAssertion.size;
-    updateComparisonReporterTotals({
+  private async processComparisonAssertions(
+    {
       ciProgressReporter,
-      compareRowsCount,
       progressBarManager,
+      isWebUI,
+      prompts,
+      comparisonRows,
       runEvalOptions,
-    });
+    }: EvalProcessingContext,
+    { isTimedOut, providerAbortSignal }: EvaluationDeadline,
+  ) {
+    const pendingSelectBest = new Map(comparisonRows['select-best']);
+    const pendingMaxScore = new Set(comparisonRows['max-score']);
+    const compareRowsCount = pendingSelectBest.size + pendingMaxScore.size;
+    const reporters = { ciProgressReporter, progressBarManager, runEvalOptions };
+    updateComparisonReporterTotals({ ...reporters, compareRowsCount });
 
-    const pendingSelectBest = new Set(rowsWithSelectBestAssertion);
-    const pendingMaxScore = new Set(rowsWithMaxScoreAssertion);
-    try {
-      const compareCount = await this.processSelectBestAssertions({
-        ciProgressReporter,
-        compareRowsCount,
-        isWebUI,
-        progressBarManager,
-        prompts,
-        providerAbortSignal,
-        repeatCacheContextByTestIdx,
-        rowsWithSelectBestAssertion: pendingSelectBest,
-        runEvalOptions,
-      });
-
-      await this.processMaxScoreAssertions({
-        ciProgressReporter,
+    let compareCount = 0;
+    const report = (label: string, result: TResult) =>
+      updateComparisonReporterProgress({
+        ...reporters,
         compareCount,
         isWebUI,
-        progressBarManager,
-        prompts,
-        providerAbortSignal,
-        rowsWithMaxScoreAssertion: pendingMaxScore,
-        runEvalOptions,
+        label,
+        promptRaw: result.prompt.raw,
       });
+
+    try {
+      for (const [testIdx, repeatCacheContext] of pendingSelectBest) {
+        providerAbortSignal?.throwIfAborted();
+        compareCount++;
+        if (isWebUI) {
+          logger.info(`Running model-graded comparison ${compareCount} of ${compareRowsCount}...`);
+        }
+        const comparison = await this.pendingComparison(testIdx, 'select-best');
+        if (comparison) {
+          const { results, assertion } = comparison;
+          const grades = await this.gradeSelectBest({
+            results,
+            assertion,
+            testIdx,
+            prompts,
+            providerAbortSignal,
+            repeatCacheContext,
+          });
+          for (const [index, grade] of grades.entries()) {
+            const result = results[index];
+            await this.applyComparisonGrade(
+              'select-best',
+              result,
+              grade,
+              prompts[result.promptIdx]?.metrics,
+            );
+          }
+          report(`Model-graded comparison #${compareCount} of ${compareRowsCount}`, results[0]);
+        }
+        pendingSelectBest.delete(testIdx);
+      }
+
+      // Max-score uses components written by select-best. Re-read the rows after grading.
+      if (pendingMaxScore.size > 0) {
+        logger.info(`Processing ${pendingMaxScore.size} max-score assertions...`);
+      }
+      for (const testIdx of pendingMaxScore) {
+        providerAbortSignal?.throwIfAborted();
+        compareCount++;
+        const comparison = await this.pendingComparison(testIdx, 'max-score');
+        if (comparison) {
+          const { results, assertion } = comparison;
+          const grades = await selectMaxScore(
+            results.map((result) => result.response?.output || ''),
+            results.map((result) => ({
+              gradingResult: result.gradingResult,
+              unavailable:
+                result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result),
+            })),
+            assertion,
+          );
+          report(`Max-score assertion for test #${testIdx}`, results[0]);
+          for (const [index, result] of results.entries()) {
+            await this.applyComparisonGrade(
+              'max-score',
+              result,
+              { ...grades[index], assertion },
+              prompts[result.promptIdx]?.metrics,
+            );
+          }
+        }
+        pendingMaxScore.delete(testIdx);
+      }
       providerAbortSignal?.throwIfAborted();
     } catch (error) {
       if (!isGradingAbort(error, providerAbortSignal)) {
         throw error;
       }
       await this.markComparisonRowsAborted(
-        new Set([...pendingSelectBest, ...pendingMaxScore]),
+        new Set([...pendingSelectBest.keys(), ...pendingMaxScore]),
         prompts,
         error,
         providerAbortSignal,
       );
-      if (!isEvalTimedOut()) {
+      if (!isTimedOut()) {
         return false;
       }
       logger.debug('Comparison grading stopped at the evaluation deadline');
@@ -3213,103 +2594,41 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         // Earlier per-row assertions finished before the comparison was interrupted.
         result.namedScores = completedNamedScores;
         this.updateComparisonResultCounts(result, previous, metrics);
-        this.trackFinalJsonlResult(result);
-        if (this.store.persisted && !this.store.hasResultPersistenceFailure(result)) {
-          await this.store.saveResult(result);
-        }
+        await this.saveComparisonResult(result);
       }
     }
   }
 
-  private async processSelectBestAssertions({
-    ciProgressReporter,
-    compareRowsCount,
-    isWebUI,
-    progressBarManager,
-    prompts,
-    providerAbortSignal,
-    repeatCacheContextByTestIdx,
-    rowsWithSelectBestAssertion,
-    runEvalOptions,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    compareRowsCount: number;
-    isWebUI: boolean;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    providerAbortSignal?: AbortSignal;
-    repeatCacheContextByTestIdx: Map<number, RepeatCacheContext>;
-    rowsWithSelectBestAssertion: Set<number>;
-    runEvalOptions: RunEvalOptions[];
-  }) {
-    let compareCount = 0;
-    for (const testIdx of rowsWithSelectBestAssertion) {
-      providerAbortSignal?.throwIfAborted();
-      compareCount++;
-      await this.processSelectBestAssertionForTest({
-        ciProgressReporter,
-        compareCount,
-        compareRowsCount,
-        isWebUI,
-        progressBarManager,
-        prompts,
-        providerAbortSignal,
-        repeatCacheContextByTestIdx,
-        runEvalOptions,
-        testIdx,
-      });
-      rowsWithSelectBestAssertion.delete(testIdx);
-    }
-    return compareCount;
-  }
-
-  private async processSelectBestAssertionForTest({
-    ciProgressReporter,
-    compareCount,
-    compareRowsCount,
-    isWebUI,
-    progressBarManager,
-    prompts,
-    providerAbortSignal,
-    repeatCacheContextByTestIdx,
-    runEvalOptions,
-    testIdx,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    compareCount: number;
-    compareRowsCount: number;
-    isWebUI: boolean;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    providerAbortSignal?: AbortSignal;
-    repeatCacheContextByTestIdx: Map<number, RepeatCacheContext>;
-    runEvalOptions: RunEvalOptions[];
-    testIdx: number;
-  }) {
-    if (isWebUI) {
-      logger.info(`Running model-graded comparison ${compareCount} of ${compareRowsCount}...`);
-    }
-
-    const resultsToCompare = await this.getResultsToCompare(testIdx);
-    if (resultsToCompare.length === 0) {
+  private async pendingComparison(testIdx: number, type: ComparisonType) {
+    const results = await this.getResultsToCompare(testIdx);
+    if (results.length === 0) {
       logger.warn(`Expected results to be found for test index ${testIdx}`);
       return;
     }
-
-    if (
-      cliState.resume &&
-      resultsToCompare.every((result) => hasCompletedComparison(result, 'select-best'))
-    ) {
+    if (cliState.resume && results.every((result) => hasCompletedComparison(result, type))) {
       return;
     }
+    const assertion = results[0].testCase.assert?.find((a): a is Assertion => a.type === type);
+    return assertion ? { results, assertion } : undefined;
+  }
 
-    const firstResult = resultsToCompare[0];
+  private async gradeSelectBest({
+    results,
+    assertion,
+    testIdx,
+    prompts,
+    providerAbortSignal,
+    repeatCacheContext,
+  }: {
+    results: TResult[];
+    assertion: Assertion;
+    testIdx: number;
+    prompts: CompletedPrompt[];
+    providerAbortSignal?: AbortSignal;
+    repeatCacheContext: RepeatCacheContext;
+  }): Promise<GradingResult[]> {
+    const firstResult = results[0];
     const savedTest = firstResult.testCase;
-    const assertion = savedTest.assert?.find((a): a is Assertion => a.type === 'select-best');
-    if (!assertion) {
-      return;
-    }
-    let gradingResults: GradingResult[];
     try {
       const providers = this.comparisonProviders.get(getResultIndexKey(firstResult));
       // Persisted rows retain each column's hook-adjusted criteria and vars. Only grader
@@ -3330,15 +2649,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         ),
       };
 
-      const repeatCacheContext = repeatCacheContextByTestIdx.get(testIdx);
-      const outputs = resultsToCompare.map((r) => r.response?.output ?? '');
-      gradingResults = await withCacheNamespace(
-        repeatCacheContext
-          ? getRepeatCacheNamespace(
-              repeatCacheContext.repeatIndex,
-              repeatCacheContext.evaluateOptions,
-            )
-          : undefined,
+      const outputs = results.map((r) => r.response?.output ?? '');
+      return await withCacheNamespace(
+        getRepeatCacheNamespace(repeatCacheContext.repeatIndex, repeatCacheContext.evaluateOptions),
         () =>
           withProviderCallExecutionContext(
             { abortSignal: providerAbortSignal, rateLimitRegistry: this.rateLimitRegistry },
@@ -3347,7 +2660,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
                 comparisonTestCase,
                 compareAssertion,
                 outputs,
-                this.getComparisonCallApiContext(resultsToCompare[0], repeatCacheContext),
+                this.getComparisonCallApiContext(firstResult, repeatCacheContext),
               ),
           ),
       );
@@ -3369,8 +2682,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const message =
         'Check the grader configuration and credentials. Supply a grader configuration matching the saved result to resume, or rerun the evaluation. Run with --verbose to log the underlying error.';
       const reason = `${COMPARISON_ERROR_PREFIX}${graderId ? ` (${graderId})` : ''}: ${message}`;
-      gradingResults = [];
-      for (const result of resultsToCompare) {
+      for (const result of results) {
         if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
           continue;
         }
@@ -3388,139 +2700,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         result.success = false;
         result.score = 0;
         this.updateComparisonResultCounts(result, previous, prompts[result.promptIdx]?.metrics);
-        this.trackFinalJsonlResult(result);
-        if (this.store.persisted && !this.store.hasResultPersistenceFailure(result)) {
-          await this.store.saveResult(result);
-        }
+        await this.saveComparisonResult(result);
       }
-    }
-
-    for (let index = 0; index < gradingResults.length; index++) {
-      await this.applySelectBestGradingResult({
-        gradingResult: gradingResults[index],
-        metrics: prompts[resultsToCompare[index].promptIdx]?.metrics,
-        result: resultsToCompare[index],
-      });
-    }
-
-    updateComparisonReporterProgress({
-      ciProgressReporter,
-      compareCount,
-      isWebUI,
-      label: `Model-graded comparison #${compareCount} of ${compareRowsCount}`,
-      progressBarManager,
-      promptRaw: resultsToCompare[0].prompt.raw,
-      runEvalOptions,
-    });
-  }
-
-  private async processMaxScoreAssertions({
-    ciProgressReporter,
-    compareCount,
-    isWebUI,
-    progressBarManager,
-    prompts,
-    providerAbortSignal,
-    rowsWithMaxScoreAssertion,
-    runEvalOptions,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    compareCount: number;
-    isWebUI: boolean;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    providerAbortSignal?: AbortSignal;
-    rowsWithMaxScoreAssertion: Set<number>;
-    runEvalOptions: RunEvalOptions[];
-  }) {
-    if (rowsWithMaxScoreAssertion.size > 0) {
-      logger.info(`Processing ${rowsWithMaxScoreAssertion.size} max-score assertions...`);
-    }
-
-    let currentCompareCount = compareCount;
-    for (const testIdx of rowsWithMaxScoreAssertion) {
-      providerAbortSignal?.throwIfAborted();
-      currentCompareCount++;
-      await this.processMaxScoreAssertionForTest({
-        ciProgressReporter,
-        compareCount: currentCompareCount,
-        isWebUI,
-        progressBarManager,
-        prompts,
-        runEvalOptions,
-        testIdx,
-      });
-      rowsWithMaxScoreAssertion.delete(testIdx);
-    }
-  }
-
-  private async processMaxScoreAssertionForTest({
-    ciProgressReporter,
-    compareCount,
-    isWebUI,
-    progressBarManager,
-    prompts,
-    runEvalOptions,
-    testIdx,
-  }: {
-    ciProgressReporter: CIProgressReporter | null;
-    compareCount: number;
-    isWebUI: boolean;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    runEvalOptions: RunEvalOptions[];
-    testIdx: number;
-  }) {
-    const resultsToCompare = await this.getResultsToCompare(testIdx);
-    if (resultsToCompare.length === 0) {
-      logger.warn(`Expected results to be found for test index ${testIdx}`);
-      return;
-    }
-
-    if (
-      cliState.resume &&
-      resultsToCompare.every((result) => hasCompletedComparison(result, 'max-score'))
-    ) {
-      return;
-    }
-
-    const maxScoreAssertion = resultsToCompare[0].testCase.assert?.find(
-      (a) => a.type === 'max-score',
-    ) as Assertion;
-    if (!maxScoreAssertion) {
-      return;
-    }
-
-    const outputs = resultsToCompare.map((r) => r.response?.output || '');
-    const maxScoreGradingResults = await selectMaxScore(
-      outputs,
-      resultsToCompare.map((result) => ({
-        gradingResult: result.gradingResult,
-        unavailable:
-          result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result),
-      })),
-      maxScoreAssertion,
-    );
-
-    updateComparisonReporterProgress({
-      ciProgressReporter,
-      compareCount,
-      isWebUI,
-      label: `Max-score assertion for test #${testIdx}`,
-      progressBarManager,
-      promptRaw: resultsToCompare[0].prompt.raw,
-      runEvalOptions,
-    });
-
-    for (let index = 0; index < resultsToCompare.length; index++) {
-      await this.applyMaxScoreGradingResult({
-        gradingResult: {
-          ...maxScoreGradingResults[index],
-          assertion: maxScoreAssertion,
-        },
-        metrics: prompts[resultsToCompare[index].promptIdx]?.metrics,
-        result: resultsToCompare[index],
-      });
+      return [];
     }
   }
 
@@ -3552,7 +2734,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
   private getComparisonCallApiContext(
     firstResult: TResult,
-    repeatCacheContext?: RepeatCacheContext,
+    repeatCacheContext: RepeatCacheContext,
   ): CallApiContextParams {
     const providerId = firstResult.provider.id;
     const originalProvider = this.testSuite.providers.find((p) => p.id() === providerId);
@@ -3561,39 +2743,36 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ...(originalProvider && { originalProvider }),
       prompt: firstResult.prompt,
       promptIdx: firstResult.promptIdx,
-      repeatIndex: repeatCacheContext?.repeatIndex,
+      repeatIndex: repeatCacheContext.repeatIndex,
       testIdx: firstResult.testIdx,
       vars: firstResult.testCase.vars || {},
     };
   }
 
-  // Shared tail for the comparison graders: record the pass/score transition, capture the
-  // canonical row for JSONL finalization, and persist (unless this row already failed to
-  // persist, in which case re-saving would just re-throw). Capture the previous outcome
-  // before merging so retries can update error counts in both directions.
-  private async finalizeComparisonGrading({
-    gradingResult,
-    metrics,
-    result,
-    wasSuccess,
-    wasScore,
-  }: {
-    gradingResult: GradingResult;
-    metrics: CompletedPrompt['metrics'] | undefined;
-    result: TResult;
-    wasSuccess: boolean;
-    wasScore: number;
-  }) {
-    this.updateComparisonStats(
-      result,
-      gradingResult.pass,
-      gradingResult.reason || '',
-      gradingResult.tokensUsed,
-      wasSuccess,
-      wasScore,
-      metrics,
-      gradingResult.metadata?.cachedResponse,
-    );
+  private async applyComparisonGrade(
+    type: ComparisonType,
+    result: TResult,
+    gradingResult: GradingResult,
+    metrics: CompletedPrompt['metrics'] | undefined,
+  ) {
+    // A failed select-best grader must remain an error until that grader succeeds.
+    if (
+      type === 'max-score' &&
+      result.failureReason === ResultFailureReason.ERROR &&
+      !result.error?.startsWith(ABORTED_GRADING_PREFIX)
+    ) {
+      return;
+    }
+    if (!this.restoreComparisonResult(result, metrics)) {
+      return;
+    }
+    const { success: wasSuccess, score: wasScore } = result;
+    if (type === 'select-best') {
+      mergeSelectBestGradingResult(result, gradingResult);
+    } else {
+      mergeMaxScoreGradingResult(result, gradingResult);
+    }
+    this.updateComparisonStats(result, gradingResult, wasSuccess, wasScore, metrics);
     if (
       result.response?.cached &&
       result.response.tokenUsage &&
@@ -3619,6 +2798,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         }
       }
     }
+    await this.saveComparisonResult(result);
+  }
+
+  private async saveComparisonResult(result: TResult) {
     this.trackFinalJsonlResult(result);
     if (this.store.persisted && !this.store.hasResultPersistenceFailure(result)) {
       await this.store.saveResult(result);
@@ -3649,141 +2832,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     return true;
   }
 
-  private async applySelectBestGradingResult({
-    gradingResult,
-    metrics,
-    result,
-  }: {
-    gradingResult: GradingResult;
-    metrics: CompletedPrompt['metrics'] | undefined;
-    result: TResult;
-  }) {
-    if (!this.restoreComparisonResult(result, metrics)) {
-      return;
-    }
-    const wasSuccess = result.success;
-    const wasScore = result.score;
-    mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
-    await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
-  }
-
-  private async applyMaxScoreGradingResult({
-    gradingResult,
-    metrics,
-    result,
-  }: {
-    gradingResult: GradingResult;
-    metrics: CompletedPrompt['metrics'] | undefined;
-    result: TResult;
-  }) {
-    // A failed select-best grader must remain an error until that grader succeeds.
-    if (
-      result.failureReason === ResultFailureReason.ERROR &&
-      !result.error?.startsWith(ABORTED_GRADING_PREFIX)
-    ) {
-      return;
-    }
-    if (!this.restoreComparisonResult(result, metrics)) {
-      return;
-    }
-    const wasSuccess = result.success;
-    const wasScore = result.score;
-    mergeMaxScoreGradingResult(result, gradingResult);
-    await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
-  }
-
-  private async finalizeEvaluation({
-    assertionTypes,
-    ciProgressReporter,
-    concurrency,
-    evalTimedOut,
-    globalTimeout,
-    maxEvalTimeMs,
-    options,
-    processedIndices,
-    progressBarManager,
-    prompts,
-    runEvalOptions,
-    startTime,
-    testSuite,
-    tests,
-    usesConversationVar,
-    varNames,
-    vars,
-  }: {
-    assertionTypes: Set<string>;
-    ciProgressReporter: CIProgressReporter | null;
-    concurrency: number;
-    evalTimedOut: boolean;
-    globalTimeout?: NodeJS.Timeout;
-    maxEvalTimeMs: number;
-    options: InternalEvaluateOptions;
-    processedIndices: Set<number>;
-    progressBarManager: ProgressBarManager | null;
-    prompts: CompletedPrompt[];
-    runEvalOptions: RunEvalOptions[];
-    startTime: number;
-    testSuite: TestSuite;
-    tests: AtomicTestCase[];
-    usesConversationVar: boolean;
-    varNames: Set<string>;
-    vars: Set<string>;
-  }) {
-    await this.store.appendPrompts(prompts);
-    cleanupProgressReporters(progressBarManager, ciProgressReporter);
-
-    if (globalTimeout) {
-      clearTimeout(globalTimeout);
-    }
-    if (evalTimedOut) {
-      await this.addMaxDurationTimeoutResults({
-        maxEvalTimeMs,
-        processedIndices,
-        prompts,
-        runEvalOptions,
-        startTime,
-      });
-    }
-
-    this.store.setVars(Array.from(vars));
-    await this.runAfterAllExtensions(testSuite);
-    this.recordEvalTelemetry({
-      assertionTypes,
-      concurrency,
-      evalTimedOut,
-      options,
-      prompts,
-      startTime,
-      testSuite,
-      tests,
-      usesConversationVar,
-      varNames,
-    });
-
-    if (this.store.persisted) {
-      await this.store.save();
-    }
-  }
-
-  private async addMaxDurationTimeoutResults({
-    maxEvalTimeMs,
-    processedIndices,
-    prompts,
-    runEvalOptions,
-    startTime,
-  }: {
-    maxEvalTimeMs: number;
-    processedIndices: Set<number>;
-    prompts: CompletedPrompt[];
-    runEvalOptions: RunEvalOptions[];
-    startTime: number;
-  }) {
+  private async addMaxDurationTimeoutResults(
+    { processedIndices, prompts, runEvalOptions }: EvalProcessingContext,
+    deadline: EvaluationDeadline,
+  ) {
     for (let i = 0; i < runEvalOptions.length; i++) {
       if (processedIndices.has(i)) {
         continue;
       }
       const evalStep = runEvalOptions[i];
-      const timeoutResult = createMaxDurationTimeoutResult(evalStep, maxEvalTimeMs, startTime);
+      const timeoutResult = createTimeoutResult(evalStep, deadline);
       this.trackFinalJsonlResult(timeoutResult);
       await this.store.appendResult(timeoutResult);
       this.stats.errors++;
@@ -3812,29 +2870,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
   }
 
-  private recordEvalTelemetry({
-    assertionTypes,
-    concurrency,
-    evalTimedOut,
-    options,
-    prompts,
-    startTime,
-    testSuite,
-    tests,
-    usesConversationVar,
-    varNames,
-  }: {
-    assertionTypes: Set<string>;
-    concurrency: number;
-    evalTimedOut: boolean;
-    options: InternalEvaluateOptions;
-    prompts: CompletedPrompt[];
-    startTime: number;
-    testSuite: TestSuite;
-    tests: AtomicTestCase[];
-    usesConversationVar: boolean;
-    varNames: Set<string>;
-  }) {
+  private recordEvalTelemetry(
+    { assertionTypes, concurrency, options, prompts, testSuite }: EvalProcessingContext,
+    {
+      evalTimedOut,
+      startTime,
+      tests,
+      usesConversationVar,
+      numVars,
+    }: {
+      evalTimedOut: boolean;
+      startTime: number;
+      tests: AtomicTestCase[];
+      usesConversationVar: boolean;
+      numVars: number;
+    },
+  ) {
     const totalEvalTimeMs = Date.now() - startTime;
     this.store.setDurationMs(totalEvalTimeMs);
 
@@ -3851,7 +2902,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       numTests: this.stats.successes + this.stats.failures + this.stats.errors,
       numRequests: this.stats.tokenUsage.numRequests || 0,
       numResults: this.store.results.length,
-      numVars: varNames.size,
+      numVars,
       numProviders: testSuite.providers.length,
       numRepeat: options.repeat || 1,
       providerPrefixes: getProviderPrefixes(testSuite).sort(),
@@ -3885,14 +2936,35 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
   }
 
-  private async _runEvaluation({
-    startTime,
-    maxEvalTimeMs,
-    providerAbortSignal,
-    deferredGradingAbortSignal,
-    globalTimeout,
-    isTimedOut,
-  }: EvaluationDeadline): Promise<TEvaluation> {
+  private prepareComparisonRows(runEvalOptions: RunEvalOptions[], testSuite: TestSuite) {
+    const comparisonRows: ComparisonRows = { 'select-best': new Map(), 'max-score': new Set() };
+
+    // Include completed steps on resume. Hooks can also add comparisons during a run.
+    for (const step of runEvalOptions) {
+      markComparisonRows(comparisonRows, step, step.testIdx);
+    }
+    if (cliState.resume && this.store.persisted && comparisonRows['select-best'].size) {
+      const providerMap = buildConfiguredProviderMap(testSuite.providers);
+      for (const step of runEvalOptions) {
+        if (comparisonRows['select-best'].has(step.testIdx)) {
+          // Steps resolve graders after their beforeEach hook, which completed rows skip.
+          const test = { ...step.test };
+          resolveRuntimeGradingProviderReferences(test, providerMap);
+          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
+        }
+      }
+    }
+    return comparisonRows;
+  }
+
+  private async _runEvaluation(deadline: EvaluationDeadline): Promise<TEvaluation> {
+    const {
+      startTime,
+      providerAbortSignal,
+      deferredGradingAbortSignal,
+      globalTimeout,
+      isTimedOut,
+    } = deadline;
     const { options } = this;
     let { testSuite } = this;
 
@@ -3908,36 +2980,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite = { ...testSuite, tests: testSuite.tests.slice(0, offset + firstN) };
     }
 
-    const processedIndices = new Set<number>();
-
-    const targetErrorAbortController = new AbortController();
-
-    // Progress reporters declared here for cleanup in finally block
     let ciProgressReporter: CIProgressReporter | null = null;
     let progressBarManager: ProgressBarManager | null = null;
-
-    // Target errors stop the evaluator loop; only caller cancellation and the timeout reach providers.
-    const combinedAbortSignal = providerAbortSignal
-      ? AbortSignal.any([providerAbortSignal, targetErrorAbortController.signal])
-      : targetErrorAbortController.signal;
-
-    const vars = new Set<string>();
-    const checkAbort = () => {
-      if (combinedAbortSignal.aborted) {
-        throw new Error('Operation cancelled');
-      }
-    };
 
     if (!options.silent) {
       logger.info(`Starting evaluation ${this.store.id}`);
     }
 
-    // Add abort checks at key points
-    checkAbort();
-
-    const assertionTypes = new Set<string>();
-    const rowsWithSelectBestAssertion = new Set<number>();
-    const rowsWithMaxScoreAssertion = new Set<number>();
+    if (providerAbortSignal?.aborted) {
+      throw new Error('Operation cancelled');
+    }
 
     const restorePromptColumns = Boolean(
       options.restorePromptColumns &&
@@ -3985,12 +3037,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     await this.store.appendPrompts(prompts);
     maybeEmitAzureOpenAiWarning(testSuite, tests);
 
-    const varNames = await prepareTestVariables(tests, testSuite);
-    // Preserve configured/transformed variable order before concurrent rows finish.
-    // Result-only variables discovered at runtime are appended as they appear.
-    for (const varName of varNames) {
-      vars.add(varName);
-    }
+    // Start with configured and transformed keys. Rows append runtime-only variables as they finish.
+    const vars = await prepareTestVariables(tests, testSuite);
+    const numVars = vars.size;
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
     let runEvalOptions = await buildRunEvalOptions({
       isProviderAllowed,
@@ -4005,19 +3054,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
-    markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
-    if (cliState.resume && this.store.persisted) {
-      const providerMap = buildConfiguredProviderMap(testSuite.providers);
-      for (const step of runEvalOptions) {
-        if (rowsWithSelectBestAssertion.has(step.testIdx)) {
-          // Steps resolve graders after their beforeEach hook, which completed rows skip.
-          const test = { ...step.test };
-          resolveRuntimeGradingProviderReferences(test, providerMap);
-          this.comparisonProviders.set(getResultIndexKey(step), getComparisonProviders(test));
-        }
-      }
-    }
-    const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
+    const comparisonRows = this.prepareComparisonRows(runEvalOptions, testSuite);
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
@@ -4027,33 +3064,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
       prompts,
-      providers: runEvalOptions.map((evalOption) => evalOption.provider),
+      runEvalOptions,
       tests,
     });
     concurrency = concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;
 
-    const processingContext: EvalProcessingContext = {
-      assertionTypes,
-      concurrency,
-      deferredGradingAbortSignal,
-      derivedMetrics,
-      numComplete: 0,
-      options,
-      promptEvalCounts: createPromptEvalCounts(prompts),
-      prompts,
-      rowsWithMaxScoreAssertion,
-      rowsWithSelectBestAssertion,
-      runEvalOptionsLength: runEvalOptions.length,
-      targetErrorAbortController,
-      targetErrorStatus: undefined,
-      targetUnavailable: false,
-      testSuite,
-      vars,
-    };
-
     // Set up progress tracking
-    const originalProgressCallback = this.options.progressCallback;
     const isWebUI = Boolean(cliState.webUI);
 
     // Choose appropriate progress reporter
@@ -4070,69 +3087,25 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       progressBarManager = new ProgressBarManager(isWebUI);
     }
 
-    this.options.progressCallback = (completed, total, index, evalStep, metrics) => {
-      if (originalProgressCallback) {
-        originalProgressCallback(completed, total, index, evalStep, metrics);
-      }
-
-      if (isWebUI) {
-        const provider = evalStep.provider.label || evalStep.provider.id();
-        const vars = formatVarsForDisplay(evalStep.test.vars, 50);
-        logger.info(
-          `[${processingContext.numComplete}/${total}] Running ${provider} with vars: ${vars}`,
-        );
-      } else if (progressBarManager) {
-        // Progress bar update is handled by the manager
-        const phase = evalStep.test.options?.runSerially ? 'serial' : 'concurrent';
-        progressBarManager.updateProgress(index, evalStep, phase, metrics);
-      } else if (ciProgressReporter) {
-        // CI progress reporter update
-        ciProgressReporter.update(processingContext.numComplete);
-      } else {
-        logger.debug(
-          `Eval #${index + 1} complete (${processingContext.numComplete} of ${runEvalOptions.length})`,
-        );
-      }
+    const processingContext: EvalProcessingContext = {
+      assertionTypes: new Set(),
+      concurrency,
+      deferredGradingAbortSignal,
+      derivedMetrics,
+      numComplete: 0,
+      options,
+      prompts,
+      comparisonRows,
+      runEvalOptions,
+      processedIndices: new Set(),
+      ciProgressReporter,
+      progressBarManager,
+      isWebUI,
+      testSuite,
+      vars,
     };
 
-    // Separate serial and concurrent eval options
-    const serialRunEvalOptions: RunEvalOptions[] = [];
-    const concurrentRunEvalOptions: RunEvalOptions[] = [];
-    // O(1) lookup for the original index of each eval step (avoids O(n) indexOf in hot loop)
-    const evalStepIndexMap = new Map<RunEvalOptions, number>();
-
-    for (let i = 0; i < runEvalOptions.length; i++) {
-      const evalOption = runEvalOptions[i];
-      evalStepIndexMap.set(evalOption, i);
-      if (evalOption.test.options?.runSerially) {
-        serialRunEvalOptions.push(evalOption);
-      } else {
-        concurrentRunEvalOptions.push(evalOption);
-      }
-    }
-    const hasEvalStepTimeout = (options.timeoutMs || getEvalTimeoutMs()) > 0;
-    const shouldGroupGradingByProvider =
-      concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
-
-    // Print info messages before starting progress bar
-    if (!this.options.silent) {
-      if (serialRunEvalOptions.length > 0) {
-        logger.info(`Running ${serialRunEvalOptions.length} test cases serially...`);
-      }
-      if (concurrentRunEvalOptions.length > 0) {
-        logger.info(
-          `Running ${concurrentRunEvalOptions.length} test cases (up to ${concurrency} at a time)...`,
-        );
-      }
-
-      logGroupedGradingStatus({
-        concurrency,
-        hasEvalStepTimeout,
-        runEvalOptions,
-        shouldGroupGradingByProvider,
-        usesConversationVar,
-      });
-    }
+    const steps = planEvalSteps(processingContext, usesConversationVar);
 
     // Now start the progress bar after info messages
     if (this.options.showProgressBar && progressBarManager) {
@@ -4140,70 +3113,33 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       progressBarManager.installLogInterceptor();
     }
 
-    const interruptedEval = await this.executeEvalSteps({
-      checkAbort,
-      ciProgressReporter,
-      combinedAbortSignal,
-      concurrentRunEvalOptions,
-      evalStepIndexMap,
-      globalTimeout,
-      groupedRunEvalOptions: [...serialRunEvalOptions, ...concurrentRunEvalOptions],
-      isEvalTimedOut: isTimedOut,
-      isWebUI,
-      maxEvalTimeMs,
-      processingContext,
-      processedIndices,
-      progressBarManager,
-      prompts,
-      serialRunEvalOptions,
-      shouldGroupGradingByProvider,
-    });
-    if (interruptedEval) {
-      return interruptedEval;
+    const completed = await this.executeEvalSteps(processingContext, steps, deadline);
+    if (!completed || !(await this.processComparisonAssertions(processingContext, deadline))) {
+      return this.saveInterruptedEval(processingContext, globalTimeout);
     }
 
-    if (
-      !(await this.processComparisonAssertions({
-        ciProgressReporter,
-        isEvalTimedOut: isTimedOut,
-        isWebUI,
-        progressBarManager,
-        prompts,
-        providerAbortSignal,
-        repeatCacheContextByTestIdx,
-        rowsWithMaxScoreAssertion,
-        rowsWithSelectBestAssertion,
-        runEvalOptions,
-      }))
-    ) {
-      return this.saveInterruptedEval({
-        ciProgressReporter,
-        globalTimeout,
-        processingContext,
-        progressBarManager,
-        prompts,
-      });
+    const evalTimedOut = isTimedOut();
+    await this.store.appendPrompts(prompts);
+    cleanupProgressReporters(progressBarManager, ciProgressReporter);
+    if (globalTimeout) {
+      clearTimeout(globalTimeout);
+    }
+    if (evalTimedOut) {
+      await this.addMaxDurationTimeoutResults(processingContext, deadline);
     }
 
-    await this.finalizeEvaluation({
-      assertionTypes,
-      ciProgressReporter,
-      concurrency,
-      evalTimedOut: isTimedOut(),
-      globalTimeout,
-      maxEvalTimeMs,
-      options,
-      processedIndices,
-      progressBarManager,
-      prompts,
-      runEvalOptions,
+    this.store.setVars(Array.from(vars));
+    await this.runAfterAllExtensions(testSuite);
+    this.recordEvalTelemetry(processingContext, {
+      evalTimedOut,
       startTime,
-      testSuite,
       tests,
       usesConversationVar,
-      varNames,
-      vars,
+      numVars,
     });
+    if (this.store.persisted) {
+      await this.store.save();
+    }
     return this.store.evaluation;
   }
 
