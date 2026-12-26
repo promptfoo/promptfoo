@@ -152,6 +152,7 @@ export interface ProviderEmbeddingResponse {
 }
 
 export interface ProviderSimilarityResponse {
+  cached?: boolean;
   error?: string;
   similarity?: number;
   tokenUsage?: Partial<TokenUsage>;
