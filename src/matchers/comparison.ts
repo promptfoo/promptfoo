@@ -70,8 +70,25 @@ export async function matchesSelectBest(
 
   invariant(typeof resp.output === 'string', 'select-best produced malformed response');
 
-  const firstIntegerMatch = resp.output.trim().match(/\d+/);
-  const verdict = firstIntegerMatch ? Number.parseInt(firstIntegerMatch[0], 10) : Number.NaN;
+  // Keep single-index prose compatible, without reading parts of words, signed values,
+  // or decimals as indexes. Several distinct valid indexes do not identify a winner.
+  // Paired Markdown underscores may wrap an index. Unpaired or embedded ones remain word characters.
+  const indexPattern =
+    /(?<![\p{L}\p{M}\p{N}\p{Pc}.,+−-])(_{0,3})(\d+)\1(?![\p{L}\p{M}\p{N}\p{Pc}+−-]|[.,]\d)/gu;
+  let firstIndex: number | undefined;
+  let winner: number | undefined;
+  for (const [, , token] of resp.output.matchAll(indexPattern)) {
+    const index = Number(token);
+    firstIndex ??= index;
+    if (index >= outputs.length) {
+      continue;
+    }
+    if (winner !== undefined && winner !== index) {
+      return failureResults(() => 'Ambiguous select-best verdict: multiple output indexes');
+    }
+    winner = index;
+  }
+  const verdict = winner ?? firstIndex ?? Number.NaN;
 
   if (Number.isNaN(verdict) || verdict < 0 || verdict >= outputs.length) {
     return failureResults(() => `Invalid select-best verdict: ${verdict}`);
