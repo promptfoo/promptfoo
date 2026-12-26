@@ -5,6 +5,7 @@ import {
   getCachedResultsCount,
   getTotalResultRowCount,
 } from '../../src/models/evalPerformance';
+import { createDeferred } from '../util/utils';
 
 const databaseMocks = vi.hoisted(() => ({
   getDb: vi.fn(),
@@ -14,14 +15,6 @@ const databaseMocks = vi.hoisted(() => ({
 vi.mock('../../src/database/index', () => ({
   getDb: databaseMocks.getDb,
 }));
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
 
 describe('evalPerformance concurrent invalidation', () => {
   beforeEach(() => {
@@ -45,7 +38,7 @@ describe('evalPerformance concurrent invalidation', () => {
     ['distinct count', getCachedResultsCount],
     ['total row count', getTotalResultRowCount],
   ])('does not cache an obsolete in-flight %s after centralized invalidation', async (_, count) => {
-    const staleQuery = deferred<Array<{ count: number }>>();
+    const staleQuery = createDeferred<Array<{ count: number }>>();
     databaseMocks.runCountQuery
       .mockReturnValueOnce(staleQuery.promise)
       .mockResolvedValueOnce([{ count: 1 }]);
@@ -62,8 +55,8 @@ describe('evalPerformance concurrent invalidation', () => {
   });
 
   it('lets a fresh read refill the cache after an older invalidated query finishes', async () => {
-    const old = deferred<Array<{ count: number }>>();
-    const fresh = deferred<Array<{ count: number }>>();
+    const old = createDeferred<Array<{ count: number }>>();
+    const fresh = createDeferred<Array<{ count: number }>>();
     databaseMocks.runCountQuery.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
     const first = getCachedResultsCount('eval');
     invalidateEvaluationCache('eval');
@@ -79,8 +72,8 @@ describe('evalPerformance concurrent invalidation', () => {
     ['scoped', (evalId: string) => invalidateEvaluationCache(evalId)],
     ['global', () => clearCountCache()],
   ])('invalidates every in-flight count query after a %s clear', async (_, invalidate) => {
-    const staleDistinctQuery = deferred<Array<{ count: number }>>();
-    const staleTotalQuery = deferred<Array<{ count: number }>>();
+    const staleDistinctQuery = createDeferred<Array<{ count: number }>>();
+    const staleTotalQuery = createDeferred<Array<{ count: number }>>();
     databaseMocks.runCountQuery
       .mockReturnValueOnce(staleDistinctQuery.promise)
       .mockReturnValueOnce(staleTotalQuery.promise)
@@ -106,7 +99,7 @@ describe('evalPerformance concurrent invalidation', () => {
     ['distinct count', getCachedResultsCount],
     ['total row count', getTotalResultRowCount],
   ])('keeps a valid in-flight %s when a different eval is invalidated', async (_, count) => {
-    const currentQuery = deferred<Array<{ count: number }>>();
+    const currentQuery = createDeferred<Array<{ count: number }>>();
     databaseMocks.runCountQuery
       .mockReturnValueOnce(currentQuery.promise)
       .mockResolvedValueOnce([{ count: 1 }]);

@@ -23,7 +23,6 @@
         // server/src/services/autoDiscovery/targetSetupSocket/). Not yet attached
         // in this repo; keep until the recon wiring lands or is abandoned.
         "src/util/agent/targetLinkFs.ts",
-        "test/__fixtures__/**/*.{js,cjs,mjs,ts}",
         "test/fixtures/**/*.{js,cjs,mjs,ts}",
         "test/smoke/fixtures/**/*.{js,cjs,mjs,ts}",
         "test/**/*.bench.ts"
@@ -40,9 +39,6 @@
       "ignoreDependencies": [
         // Yarn injects pnpapi as a runtime builtin; the filesystem MCP launcher resolves its loader.
         "pnpapi",
-        // Imported by test/code-scan-action/*.test.ts; declared in
-        // code-scan-action/package.json rather than the root manifest.
-        "@actions/*",
         // Optional peer loaded lazily only by Transformers providers. Consumers opt
         // in; unit tests mock it and the package artifact test installs the real SDK.
         "@huggingface/transformers",

@@ -14,31 +14,17 @@ import * as path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spoofedNodeVersionEnv } from '../util/utils';
+import {
+  CONFIGS_DIR,
+  checkBuiltCli,
+  ENTRYPOINT_PATH,
+  ROOT_DIR,
+  runCli as runBuiltCli,
+  setupOutputDir,
+} from './runCli';
 
-// Path to the built CLI binaries
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ENTRYPOINT_PATH = path.resolve(__dirname, '../../dist/src/entrypoint.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
-
-/**
- * Helper to run the CLI and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; expectError?: boolean; env?: NodeJS.ProcessEnv } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 30000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
+function runCli(args: string[], options?: { cwd?: string }) {
+  return runBuiltCli(args, { ...options, timeout: 30000 });
 }
 
 /**
@@ -158,9 +144,7 @@ function runGit(args: string[], cwd: string): void {
 describe('CLI Smoke Tests', () => {
   beforeAll(() => {
     // Verify the built binaries exist
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
+    checkBuiltCli();
     if (!fs.existsSync(ENTRYPOINT_PATH)) {
       throw new Error(
         `Built entrypoint not found at ${ENTRYPOINT_PATH}. Run 'npm run build' first.`,
@@ -218,20 +202,7 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.2 Init Command', () => {
-    let tempDir: string;
-
-    beforeAll(() => {
-      // Create a temp directory for init tests
-      tempDir = path.join(ROOT_DIR, 'test/smoke/.temp-init-test');
-      fs.mkdirSync(tempDir, { recursive: true });
-    });
-
-    afterAll(() => {
-      // Clean up temp directory
-      if (fs.existsSync(tempDir)) {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-    });
+    const tempDir = setupOutputDir();
 
     it('1.2.1 - init --no-interactive creates config file', () => {
       const initDir = path.join(tempDir, 'init-test');
@@ -249,10 +220,8 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.3 Validate Command', () => {
-    const fixturesDir = path.join(__dirname, 'fixtures/configs');
-
     it('1.3.1 - validates a correct config file', () => {
-      const { stdout, exitCode } = runCli(['validate', '-c', path.join(fixturesDir, 'basic.yaml')]);
+      const { stdout, exitCode } = runCli(['validate', '-c', path.join(CONFIGS_DIR, 'basic.yaml')]);
 
       expect(exitCode).toBe(0);
       expect(stdout.toLowerCase()).toContain('valid');
@@ -262,7 +231,7 @@ describe('CLI Smoke Tests', () => {
       const { stdout, stderr, exitCode } = runCli([
         'validate',
         '-c',
-        path.join(fixturesDir, 'invalid.yaml'),
+        path.join(CONFIGS_DIR, 'invalid.yaml'),
       ]);
 
       expect(exitCode).toBe(1);

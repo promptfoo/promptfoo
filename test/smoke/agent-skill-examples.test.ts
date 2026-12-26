@@ -8,9 +8,9 @@ import { promisify } from 'node:util';
 
 import * as yaml from 'js-yaml';
 import { afterAll, describe, expect, it } from 'vitest';
+import { ENTRYPOINT_PATH, ROOT_DIR } from './runCli';
 
-const repoRoot = path.resolve(__dirname, '../..');
-const skillsRoot = path.join(repoRoot, 'plugins/promptfoo/skills');
+const skillsRoot = path.join(ROOT_DIR, 'plugins/promptfoo/skills');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-examples-'));
 
 afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -44,28 +44,24 @@ function httpJsonTransforms(markdown: string) {
 }
 
 function runCli(args: string[]) {
-  return promisify(execFile)(
-    process.execPath,
-    [path.join(repoRoot, 'dist/src/entrypoint.js'), ...args],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PROMPTFOO_CONFIG_DIR: path.join(tempDir, 'state'),
-        PROMPTFOO_DISABLE_TELEMETRY: 'true',
-        PROMPTFOO_DISABLE_UPDATE: 'true',
-        PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-        PROMPTFOO_FAILED_TEST_EXIT_CODE: '0',
-      },
+  return promisify(execFile)(process.execPath, [ENTRYPOINT_PATH, ...args], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PROMPTFOO_CONFIG_DIR: path.join(tempDir, 'state'),
+      PROMPTFOO_DISABLE_TELEMETRY: 'true',
+      PROMPTFOO_DISABLE_UPDATE: 'true',
+      PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
+      PROMPTFOO_FAILED_TEST_EXIT_CODE: '0',
     },
-  );
+  });
 }
 
 describe('published agent skill examples', () => {
   it('rejects incorrect candidate output even when the rubric contains the expected words', async () => {
     const modulePath = path.join(
-      repoRoot,
+      ROOT_DIR,
       'test/fixtures/agent-skills/evals-json-rubric/grader.mjs',
     );
     const { default: Grader } = await import(pathToFileURL(modulePath).href);
@@ -117,7 +113,7 @@ describe('published agent skill examples', () => {
 
   it('runs the rubric fixture through the actual candidate-output contract', async () => {
     const config = path.join(
-      repoRoot,
+      ROOT_DIR,
       'test/fixtures/agent-skills/evals-json-rubric/promptfooconfig.yaml',
     );
     const artifact = path.join(tempDir, 'rubric.json');
@@ -137,7 +133,7 @@ describe('published agent skill examples', () => {
 
   it('validates every public config and supplies distinct expected statuses', async () => {
     const markdown = fs.readFileSync(
-      path.join(repoRoot, 'site/docs/integrations/agent-skill.md'),
+      path.join(ROOT_DIR, 'site/docs/integrations/agent-skill.md'),
       'utf8',
     );
     const exampleDir = path.join(tempDir, 'public-example');
@@ -175,9 +171,9 @@ describe('published agent skill examples', () => {
       const documents = [
         reference('promptfoo-provider-setup', 'provider-patterns.md'),
         reference('promptfoo-redteam-setup', 'redteam-setup-patterns.md'),
-        fs.readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8'),
+        fs.readFileSync(path.join(ROOT_DIR, 'site/docs/integrations/agent-skill.md'), 'utf8'),
         fs.readFileSync(
-          path.join(repoRoot, '.claude/skills/promptfoo-evals/references/cheatsheet.md'),
+          path.join(ROOT_DIR, '.claude/skills/promptfoo-evals/references/cheatsheet.md'),
           'utf8',
         ),
       ];
@@ -341,7 +337,7 @@ paths:
           ? 'openapi-operation-to-config.mjs'
           : 'openapi-operation-to-redteam-config.mjs';
       const specPath = path.join(
-        repoRoot,
+        ROOT_DIR,
         'test/fixtures/agent-skills/provider-setup-openapi/openapi.yaml',
       );
       const output = execFileSync(

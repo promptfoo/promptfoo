@@ -1,18 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgenticRunQueue } from '../../src/providers/agenticRunQueue';
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
+import { createDeferred } from '../util/utils';
 
 describe('agent turn cancellation at queue handoff', () => {
   it('does not start a turn cancelled after its predecessor settles', async () => {
     const queue = new AgenticRunQueue('Turn wait aborted');
-    const release = deferred();
+    const release = createDeferred<void>();
     const first = queue.run('session', undefined, () => release.promise);
     const predecessor = queue.get('session')!;
     const controller = new AbortController();
@@ -49,7 +42,7 @@ describe('agent turn cancellation at queue handoff', () => {
 
   it('allows a later turn after a cancelled handoff', async () => {
     const queue = new AgenticRunQueue('Turn wait aborted');
-    const release = deferred();
+    const release = createDeferred<void>();
     const first = queue.run('session', undefined, () => release.promise);
     const predecessor = queue.get('session')!;
     const controller = new AbortController();

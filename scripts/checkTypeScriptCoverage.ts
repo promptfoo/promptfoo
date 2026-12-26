@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -7,19 +8,12 @@ const repoRoot = path.resolve(import.meta.dirname, '..');
 const rootOwnedPrefixes = ['src/', 'test/', 'scripts/'];
 const externalProjectPrefixes = ['src/app/', 'test/code-scan-action/'];
 
-function normalizePath(filePath: string): string {
-  return filePath.split(path.sep).join('/');
-}
-
-export function getTrackedTypeScriptFiles(): string[] {
-  return execFileSync('git', ['ls-files'], {
+function getRootTypeScriptFiles(): string[] {
+  return execFileSync('git', ['ls-files', '-z'], {
     cwd: repoRoot,
     encoding: 'utf8',
   })
-    .split('\n')
-    .map((filePath) => filePath.trim())
-    .filter(Boolean)
-    .map(normalizePath)
+    .split('\0')
     .filter(
       (filePath) =>
         /\.(?:[cm]?ts|tsx)$/.test(filePath) &&
@@ -30,7 +24,7 @@ export function getTrackedTypeScriptFiles(): string[] {
     .sort();
 }
 
-export function getRootProjectFiles(): Set<string> {
+function getRootProjectFiles(): Set<string> {
   const compilerPath = fileURLToPath(
     new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
   );
@@ -42,14 +36,18 @@ export function getRootProjectFiles(): Set<string> {
 
   return new Set(
     config.files.map((filePath) =>
-      normalizePath(path.relative(repoRoot, path.resolve(repoRoot, filePath))),
+      path.relative(repoRoot, path.resolve(repoRoot, filePath)).split(path.sep).join('/'),
     ),
   );
 }
 
 export function findMissingRootTypeScriptFiles(): string[] {
   const projectFiles = getRootProjectFiles();
-  return getTrackedTypeScriptFiles().filter((filePath) => !projectFiles.has(filePath));
+  // Unstaged deletions still appear in the index.
+  return getRootTypeScriptFiles().filter(
+    (file) =>
+      !projectFiles.has(file) && lstatSync(path.join(repoRoot, file), { throwIfNoEntry: false }),
+  );
 }
 
 export function runTypeScriptCoverageCheck(): number {
