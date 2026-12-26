@@ -15,6 +15,7 @@ so Promptfoo's Python needs nothing installed.
 import datetime
 import email.utils
 import json
+import math
 import os
 import re
 import time
@@ -42,7 +43,8 @@ def _seconds(retry_after: str | None) -> float | None:
     if not retry_after:
         return None
     try:
-        return max(0.0, float(retry_after))
+        seconds = float(retry_after)
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
     except ValueError:
         pass
     try:
@@ -79,10 +81,8 @@ def run_tests(compiler: str, code: str, tests: list) -> dict:
             if error.code in (429, 503) and wait is not None and attempt < RETRIES:
                 time.sleep(wait)
                 continue
-            detail = error.read().decode("utf-8", "replace")
-            raise RuntimeError(
-                f"OnlineCompiler.io answered HTTP {error.code}: {detail}"
-            ) from None
+            # Error bodies can echo submitted code or test inputs into eval artifacts.
+            raise RuntimeError(f"OnlineCompiler.io answered HTTP {error.code}") from None
     raise RuntimeError("unreachable")
 
 

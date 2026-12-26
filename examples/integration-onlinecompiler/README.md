@@ -18,6 +18,8 @@ npx promptfoo@latest init --example integration-onlinecompiler
 cd integration-onlinecompiler
 ```
 
+The recorded example also sends code and test inputs to OnlineCompiler.io. Use only data you can share with that service.
+
 ## Environment Variables
 
 ```bash

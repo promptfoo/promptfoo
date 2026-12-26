@@ -161,6 +161,21 @@ class GetAssertTests(unittest.TestCase):
                 oc.get_assert(ANSWER, CONTEXT)
         sleep.assert_not_called()
 
+    def test_invalid_wait_is_not_retried_and_error_body_stays_private(self):
+        for delay in ("NaN", "inf", "-1", "not a date"):
+            with self.subTest(delay=delay):
+                with (
+                    mock.patch(
+                        "urllib.request.urlopen",
+                        side_effect=refused(503, delay, b"private source code"),
+                    ),
+                    mock.patch("time.sleep") as sleep,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "HTTP 503") as caught:
+                        oc.get_assert(ANSWER, CONTEXT)
+                sleep.assert_not_called()
+                self.assertNotIn("private source code", str(caught.exception))
+
     def test_gives_up_after_the_retries(self):
         replies = [refused(429, "1") for _ in range(oc.RETRIES + 1)]
         with (
