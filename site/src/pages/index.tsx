@@ -8,17 +8,13 @@ import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import BusinessCenterIcon from '@mui/icons-material/BusinessCenter';
 import CheckIcon from '@mui/icons-material/Check';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-import CodeIcon from '@mui/icons-material/Code';
-import CompareIcon from '@mui/icons-material/Compare';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DashboardIcon from '@mui/icons-material/Dashboard';
-import DescriptionIcon from '@mui/icons-material/Description';
 import FlightIcon from '@mui/icons-material/Flight';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import IntegrationInstructionsIcon from '@mui/icons-material/IntegrationInstructions';
 import PsychologyIcon from '@mui/icons-material/Psychology';
 import RouterIcon from '@mui/icons-material/Router';
-import SecurityIcon from '@mui/icons-material/Security';
 import ShieldIcon from '@mui/icons-material/Shield';
 import SignalCellularAltIcon from '@mui/icons-material/SignalCellularAlt';
 import StorefrontIcon from '@mui/icons-material/Storefront';
@@ -33,11 +29,6 @@ function HomepageHeader() {
     <header className={clsx('hero', styles.heroBanner)}>
       <div className="container">
         <div className={styles.heroContent}>
-          {/*
-          <div className={styles.heroEyebrow}>
-            Shift left AI security for enterprise teams
-          </div>
-          */}
           <h1 className={styles.heroTitle}>Ship agents, not vulnerabilities</h1>
           <p className={styles.heroSubtitle}>
             Automated testing that finds & fixes AI risk in development
@@ -142,6 +133,16 @@ const HASH_TO_STEP: Record<string, number> = {
   '#codescanning': 6,
 };
 
+function WalkthroughLink({ to, children }: { to: string; children: string }) {
+  return (
+    <p>
+      <strong>
+        <Link to={to}>{`» ${children}`}</Link>
+      </strong>
+    </p>
+  );
+}
+
 function HomepageWalkthrough() {
   const isDarkTheme = useColorMode().colorMode === 'dark';
   // Default to Red Teaming. The hash is applied after mount instead of in the initializer:
@@ -195,14 +196,9 @@ function HomepageWalkthrough() {
               And <Link to="/docs/red-team/llm-vulnerability-types/">much more</Link>
             </li>
           </ul>
-          <p>
-            <strong>
-              <Link to="/red-teaming">&raquo; Learn more about Red Teaming</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/red-teaming">Learn more about Red Teaming</WalkthroughLink>
         </>
       ),
-      icon: <SecurityIcon />,
       destinationUrl: '/red-teaming',
     },
     {
@@ -222,14 +218,9 @@ function HomepageWalkthrough() {
             Promptfoo runs locally and integrates directly with your app - no SDKs, cloud
             dependencies, or logins.
           </p>
-          <p>
-            <strong>
-              <Link to="/docs/intro/">&raquo; Get Started with Evaluations</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/docs/intro/">Get Started with Evaluations</WalkthroughLink>
         </>
       ),
-      icon: <CompareIcon />,
       destinationUrl: '/docs/intro',
     },
     {
@@ -259,14 +250,9 @@ function HomepageWalkthrough() {
           <p>
             Deep data flow analysis finds LLM-specific risks that general security scanners miss.
           </p>
-          <p>
-            <strong>
-              <Link to="/code-scanning">&raquo; Learn more about Code Scanning</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/code-scanning">Learn more about Code Scanning</WalkthroughLink>
         </>
       ),
-      icon: <CodeIcon />,
       destinationUrl: '/code-scanning',
     },
     {
@@ -289,14 +275,9 @@ function HomepageWalkthrough() {
             Works with open-weight models (PyTorch, TensorFlow, ONNX) and proprietary foundation
             models (OpenAI, Anthropic, etc.)
           </p>
-          <p>
-            <strong>
-              <Link to="/model-security">&raquo; Learn more about Model Security</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/model-security">Learn more about Model Security</WalkthroughLink>
         </>
       ),
-      icon: <DescriptionIcon />,
       destinationUrl: '/model-security',
     },
     {
@@ -322,14 +303,9 @@ function HomepageWalkthrough() {
             Deploy in minutes on cloud or on-premises with seamless integration into any AI
             workflow.
           </p>
-          <p>
-            <strong>
-              <Link to="/guardrails">&raquo; Learn more about Guardrails</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/guardrails">Learn more about Guardrails</WalkthroughLink>
         </>
       ),
-      icon: <SecurityIcon />,
       destinationUrl: '/guardrails',
     },
     {
@@ -353,14 +329,9 @@ function HomepageWalkthrough() {
           <p>
             Restrict AI access to approved tools and data, with complete oversight of MCP activity.
           </p>
-          <p>
-            <strong>
-              <Link to="/mcp">&raquo; Learn more about MCP Security</Link>
-            </strong>
-          </p>
+          <WalkthroughLink to="/mcp">Learn more about MCP Security</WalkthroughLink>
         </>
       ),
-      icon: <DescriptionIcon />,
       destinationUrl: '/mcp',
     },
   ];
@@ -435,7 +406,6 @@ function SolutionSection() {
   return (
     <section id="solution" className={styles.solutionSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THE PROMPTFOO APPROACH</div>
         <h2 className={styles.sectionTitle}>
           AI security testing built into
           <br />
@@ -527,7 +497,6 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>THREAT INTELLIGENCE AT GLOBAL SCALE</div>
         <h2 className={styles.sectionTitle}>
           Built on the world's largest
           <br />
@@ -649,7 +618,6 @@ function AsSeenOnSection() {
   return (
     <section className={styles.asSeenOnSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>Used by the best</div>
         <h2 className={styles.sectionTitle}>Trusted by AI Leaders</h2>
         <p className={styles.sectionSubtitle}>
           See how teams at OpenAI and Anthropic use Promptfoo to build better AI applications.
@@ -707,10 +675,15 @@ function AsSeenOnSection() {
   );
 }
 
+const personaTabs = [
+  { id: 'ciso', title: 'For CISOs', subtitle: 'Strategy & Risk' },
+  { id: 'director', title: 'For Security Directors', subtitle: 'Depth & Automation' },
+  { id: 'developer', title: 'For Developers', subtitle: 'Speed & Enablement' },
+] as const;
+
 function PersonaSection() {
-  const [activePersona, setActivePersona] = React.useState<'ciso' | 'director' | 'developer'>(
-    'director',
-  );
+  const [activePersona, setActivePersona] =
+    React.useState<(typeof personaTabs)[number]['id']>('director');
 
   const personas = {
     ciso: {
@@ -790,10 +763,7 @@ function PersonaSection() {
           title: 'Built on open source',
           description: `${SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers in the community. ${SITE_CONSTANTS.CONTRIBUTOR_COUNT}+ contributors from companies like OpenAI, Google, Microsoft, Amazon.`,
         },
-        {
-          title: 'Fast and unblocking',
-          description: 'Run incremental tests locally in seconds.',
-        },
+        { title: 'Fast and unblocking', description: 'Run incremental tests locally in seconds.' },
       ],
       cta: { text: 'View Documentation', link: '/docs/intro/' },
     },
@@ -804,7 +774,6 @@ function PersonaSection() {
   return (
     <section className={styles.personaSection}>
       <div className="container">
-        <div className={styles.sectionEyebrow}>SOLUTIONS FOR EVERY TEAM</div>
         <h2 className={styles.sectionTitle}>Security that works for everyone</h2>
         <p className={styles.sectionSubtitle}>
           Whether you're building AI security strategy or writing code, Promptfoo meets you where
@@ -812,33 +781,16 @@ function PersonaSection() {
         </p>
 
         <div className={styles.personaTabs}>
-          <button
-            className={clsx(styles.personaTab, activePersona === 'ciso' && styles.personaTabActive)}
-            onClick={() => setActivePersona('ciso')}
-          >
-            <div className={styles.personaTabTitle}>For CISOs</div>
-            <div className={styles.personaTabSubtitle}>Strategy & Risk</div>
-          </button>
-          <button
-            className={clsx(
-              styles.personaTab,
-              activePersona === 'director' && styles.personaTabActive,
-            )}
-            onClick={() => setActivePersona('director')}
-          >
-            <div className={styles.personaTabTitle}>For Security Directors</div>
-            <div className={styles.personaTabSubtitle}>Depth & Automation</div>
-          </button>
-          <button
-            className={clsx(
-              styles.personaTab,
-              activePersona === 'developer' && styles.personaTabActive,
-            )}
-            onClick={() => setActivePersona('developer')}
-          >
-            <div className={styles.personaTabTitle}>For Developers</div>
-            <div className={styles.personaTabSubtitle}>Speed & Enablement</div>
-          </button>
+          {personaTabs.map(({ id, title, subtitle }) => (
+            <button
+              key={id}
+              className={clsx(styles.personaTab, activePersona === id && styles.personaTabActive)}
+              onClick={() => setActivePersona(id)}
+            >
+              <div className={styles.personaTabTitle}>{title}</div>
+              <div className={styles.personaTabSubtitle}>{subtitle}</div>
+            </button>
+          ))}
         </div>
 
         <div className={styles.personaContent}>
