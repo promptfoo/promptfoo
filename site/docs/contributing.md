@@ -52,16 +52,9 @@ We particularly welcome contributions in the following areas:
    npm install
    ```
 
-   3.2 Set up using `devcontainer` (requires Docker and VSCode)
+   3.2 Set up a dev container (requires Docker and VS Code)
 
-   Open the repository in VSCode and click on the "Reopen in Container" button. This will build a Docker container with all the necessary dependencies.
-
-   Now install node based dependencies:
-
-   ```bash
-   npm install -g npm@11
-   npm install
-   ```
+   Open the repository in VS Code and select **Reopen in Container**. Setup installs dependencies from the lockfile, builds the project, and links the local `promptfoo` and `pf` commands. The container includes Node.js and npm. Global npm installs persist in a volume owned by the `node` user.
 
 4. Run the tests to make sure everything is working:
 

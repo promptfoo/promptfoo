@@ -9,6 +9,7 @@ import {
   neverGenerateRemote,
   neverGenerateRemoteForRegularEvals,
   providerRemoteGenerationContextPayload,
+  RemoteGenerationDeniedError,
 } from '../redteam/remoteGeneration';
 import { getRemoteMaterializationContextFromVars } from '../redteam/remoteMaterialization';
 import { BaseTokenUsageSchema } from '../types/shared';
@@ -98,9 +99,6 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
     };
 
     try {
-      logger.debug(
-        `[HarmfulCompletionProvider] Calling generate harmful API (${getRemoteGenerationUrlForUnaligned()}) with body: ${JSON.stringify(body)}`,
-      );
       // We're using the promptfoo API to avoid having users provide their own unaligned model.
       const response = await fetchWithRetries(
         getRemoteGenerationUrlForUnaligned(),
@@ -113,6 +111,22 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
         580000,
         2,
       );
+
+      if (response.status === 403) {
+        // A proxy may return HTML, but the generation service can also report usage in JSON.
+        const data = await response.json().catch((err) => {
+          if (err instanceof Error && err.name === 'AbortError') {
+            throw err;
+          }
+        });
+        const usage = BaseTokenUsageSchema.safeParse(data?.tokenUsage);
+        return {
+          error: new RemoteGenerationDeniedError(response.headers.get('cf-ray'), data?.error)
+            .message,
+          metadata: { http: { status: 403, statusText: 'Forbidden' } },
+          ...(usage.success ? { tokenUsage: usage.data } : {}),
+        };
+      }
 
       if (!response.ok) {
         const body = await response.text();
