@@ -183,24 +183,21 @@ function SingleProductModal() {
     // Update with the new value
     currentAttrNames[attributeName] = newValue;
 
-    // Find a variant that matches all current attribute names
-    const matchingVariant = selectedProduct.variants.find((v) =>
-      Object.entries(currentAttrNames).every(
-        ([key, name]) => v.attributes[key] && getAttributeName(v.attributes[key]) === name,
-      ),
-    );
-
-    if (matchingVariant) {
-      setSelectedVariantId(matchingVariant.id);
-    } else {
-      // Fallback: find any variant with the selected attribute name
-      const fallbackVariant = selectedProduct.variants.find(
-        (v) =>
-          v.attributes[attributeName] && getAttributeName(v.attributes[attributeName]) === newValue,
+    const variant =
+      selectedProduct.variants.find((candidate) =>
+        Object.entries(currentAttrNames).every(
+          ([key, name]) =>
+            candidate.attributes[key] && getAttributeName(candidate.attributes[key]) === name,
+        ),
+      ) ??
+      selectedProduct.variants.find(
+        (candidate) =>
+          candidate.attributes[attributeName] &&
+          getAttributeName(candidate.attributes[attributeName]) === newValue,
       );
-      if (fallbackVariant) {
-        setSelectedVariantId(fallbackVariant.id);
-      }
+    if (variant && variant.id !== selectedVariantId) {
+      setSelectedVariantId(variant.id);
+      setCurrentImageIndex(0);
     }
   };
 
@@ -270,9 +267,7 @@ function SingleProductModal() {
             minWidth: { xs: 44, sm: 0 },
             minHeight: { xs: 44, sm: 0 },
             color: 'var(--ifm-button-color, #fff)',
-            '&:hover': {
-              backgroundColor: 'rgba(255, 255, 255, 0.15)',
-            },
+            '&:hover': { backgroundColor: 'rgba(255, 255, 255, 0.15)' },
           }}
           aria-label="Close"
         >
@@ -315,11 +310,7 @@ function SingleProductModal() {
               component="img"
               src={images[currentImageIndex].url}
               alt={`${selectedProduct.name} - Image ${currentImageIndex + 1}`}
-              sx={{
-                maxWidth: '100%',
-                maxHeight: '100%',
-                objectFit: 'contain',
-              }}
+              sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
             />
           )}
 
@@ -335,9 +326,7 @@ function SingleProductModal() {
                   transform: 'translateY(-50%)',
                   backgroundColor: 'var(--ifm-background-color, #ffffff)',
                   border: '1px solid var(--ifm-color-emphasis-300)',
-                  '&:hover': {
-                    backgroundColor: 'var(--ifm-background-surface-color)',
-                  },
+                  '&:hover': { backgroundColor: 'var(--ifm-background-surface-color)' },
                 }}
                 aria-label="Previous image"
               >
@@ -352,9 +341,7 @@ function SingleProductModal() {
                   transform: 'translateY(-50%)',
                   backgroundColor: 'var(--ifm-background-color, #ffffff)',
                   border: '1px solid var(--ifm-color-emphasis-300)',
-                  '&:hover': {
-                    backgroundColor: 'var(--ifm-background-surface-color)',
-                  },
+                  '&:hover': { backgroundColor: 'var(--ifm-background-surface-color)' },
                 }}
                 aria-label="Next image"
               >
@@ -399,14 +386,7 @@ function SingleProductModal() {
         >
           {/* Description */}
           {selectedProduct.description && (
-            <Typography
-              variant="body2"
-              sx={{
-                color: 'text.secondary',
-                mb: 3,
-                lineHeight: 1.6,
-              }}
-            >
+            <Typography variant="body2" sx={{ color: 'text.secondary', mb: 3, lineHeight: 1.6 }}>
               {stripHtml(selectedProduct.description)}
             </Typography>
           )}
@@ -464,10 +444,7 @@ function SingleProductModal() {
             {selectedVariant?.compareAtPrice && (
               <Typography
                 variant="body2"
-                sx={{
-                  textDecoration: 'line-through',
-                  color: 'text.secondary',
-                }}
+                sx={{ textDecoration: 'line-through', color: 'text.secondary' }}
               >
                 {formatPrice(selectedVariant.compareAtPrice)}
               </Typography>
@@ -500,12 +477,8 @@ function SingleProductModal() {
               letterSpacing: '0.05em',
               // Prevent iOS zoom on input
               touchAction: 'manipulation',
-              '&:hover': {
-                backgroundColor: 'var(--ifm-color-primary-darkest)',
-              },
-              '&:disabled': {
-                backgroundColor: 'var(--ifm-color-emphasis-300)',
-              },
+              '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
+              '&:disabled': { backgroundColor: 'var(--ifm-color-emphasis-300)' },
             }}
           >
             {isAdding ? (
