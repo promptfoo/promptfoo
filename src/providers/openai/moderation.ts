@@ -1,5 +1,6 @@
 import { createHmac } from 'crypto';
 
+import { z } from 'zod';
 import { fetchWithCache, getCache, getScopedCacheKey, isCacheEnabled } from '../../cache';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../shared';
@@ -22,40 +23,18 @@ const OPENAI_MODERATION_MODELS = OPENAI_MODERATION_AND_RETIRED_MODELS.filter(
 
 type OpenAIModerationModelId = string;
 
-type ModerationCategory =
-  | 'sexual'
-  | 'sexual/minors'
-  | 'harassment'
-  | 'harassment/threatening'
-  | 'hate'
-  | 'hate/threatening'
-  | 'illicit'
-  | 'illicit/violent'
-  | 'self-harm'
-  | 'self-harm/intent'
-  | 'self-harm/instructions'
-  | 'violence'
-  | 'violence/graphic';
-
-type OpenAIModerationCategories = Record<ModerationCategory | string, boolean>;
-type OpenAIModerationCategoryScores = Record<ModerationCategory | string, number>;
-type OpenAIModerationCategoryAppliedInputTypes = Record<
-  ModerationCategory | string,
-  string[] | undefined
->;
-
-interface OpenAIModerationResult {
-  flagged: boolean;
-  categories: OpenAIModerationCategories;
-  category_scores: OpenAIModerationCategoryScores;
-  category_applied_input_types?: OpenAIModerationCategoryAppliedInputTypes;
-}
-
-interface OpenAIModerationResponse {
-  id: string;
-  model: string;
-  results: OpenAIModerationResult[];
-}
+const moderationVerdict = z.object({
+  error: z.null().optional(),
+  results: z
+    .array(
+      z.object({
+        flagged: z.boolean(),
+        categories: z.record(z.string().min(1), z.boolean().nullable()).default({}),
+        category_scores: z.record(z.string(), z.number().min(0).max(1).nullable()).default({}),
+      }),
+    )
+    .min(1),
+});
 
 export type TextInput = {
   type: 'text';
@@ -71,11 +50,11 @@ export type ImageInput = {
 
 type ModerationInput = string | (TextInput | ImageInput)[];
 
-const OPENAI_MODERATION_CACHE_HASH_KEY = 'promptfoo:openai:moderation-cache-key:v1';
+const OPENAI_MODERATION_CACHE_HASH_KEY = 'promptfoo:openai:moderation-cache-key:v2';
 const OPENAI_MODERATION_INFLIGHT_REQUESTS = new Map<string, Promise<OpenAIModerationFetchResult>>();
 
 type OpenAIModerationFetchResult = {
-  data: OpenAIModerationResponse;
+  data: unknown;
   status: number;
   statusText: string;
   cached: boolean;
@@ -119,33 +98,27 @@ interface OpenAIModerationConfig {
   passthrough?: Record<string, any>;
 }
 
-function parseOpenAIModerationResponse(data: OpenAIModerationResponse): ProviderModerationResponse {
-  const { results } = data;
-
-  if (!results || results.length === 0) {
-    return { flags: [] };
+function parseOpenAIModerationResponse(data: unknown): ProviderModerationResponse {
+  const verdict = moderationVerdict.safeParse(data);
+  if (!verdict.success) {
+    return handleApiError('Invalid moderation response');
   }
 
-  // Use a Map to keep track of unique flag codes and their highest confidence score
   const flagMap = new Map<string, number>();
-
-  for (const result of results) {
-    if (result.flagged) {
-      for (const [category, flagged] of Object.entries(result.categories)) {
-        if (flagged) {
-          // If this category already exists in our map, keep the higher confidence score
-          const existingConfidence = flagMap.get(category);
-          const currentConfidence = result.category_scores[category];
-
-          if (existingConfidence === undefined || currentConfidence > existingConfidence) {
-            flagMap.set(category, currentConfidence);
-          }
-        }
+  for (const result of verdict.data.results) {
+    const flagged = Object.keys(result.categories).filter((key) => result.categories[key]);
+    if (result.flagged !== flagged.length > 0) {
+      return handleApiError('Inconsistent moderation verdict');
+    }
+    for (const category of flagged) {
+      const score = result.category_scores[category];
+      if (typeof score !== 'number') {
+        return handleApiError('Missing flagged category score');
       }
+      flagMap.set(category, Math.max(flagMap.get(category) ?? 0, score));
     }
   }
 
-  // Convert the map to an array of ModerationFlag objects
   const flags: ModerationFlag[] = Array.from(flagMap.entries()).map(([code, confidence]) => ({
     code,
     description: code,
@@ -283,7 +256,7 @@ export class OpenAiModerationProvider
       const { data, status, statusText } = await fetchOpenAIModerationWithDedupe(
         getScopedCacheKey(cacheKey),
         async () =>
-          fetchWithCache<OpenAIModerationResponse>(
+          fetchWithCache<unknown>(
             appendOpenAiApiPath(this.getApiUrl(), 'moderations'),
             {
               method: 'POST',
@@ -304,11 +277,9 @@ export class OpenAiModerationProvider
         );
       }
 
-      logger.debug(`\tOpenAI moderation API response: ${JSON.stringify(data)}`);
-
       const response = parseOpenAIModerationResponse(data);
 
-      if (useCache) {
+      if (useCache && !response.error) {
         const cache = await getCache();
         await cache.set(cacheKey, JSON.stringify(response));
       }
