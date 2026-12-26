@@ -130,7 +130,7 @@ Use `azure:responses:<deployment>` with [`gpt-6.3-astra`](https://learn.microsof
 
 ### Third-Party Models (Azure AI Foundry)
 
-Choose a model from the [Microsoft Foundry catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure). For a Chat Completions deployment, such as `Kimi-K3.1-Pro` or `grok-4.7`, use `azure:chat:<deployment>`. Check endpoint support separately for [Microsoft MAI](#using-microsoft-mai-models) and Claude deployments.
+Choose a model from the [Microsoft Foundry catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure). For a Chat Completions deployment, use `azure:chat:<deployment>`. Check endpoint support separately for [Microsoft MAI](#using-microsoft-mai-models) and Claude deployments.
 
 ### GPT-6.2 on Azure
 
@@ -249,7 +249,7 @@ does not select the Azure URL or its API-key authentication.
 
 ### Supported Responses Models
 
-Check [Azure’s supported models](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#supported-models) for the model version behind your deployment. Examples include `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6-luna`.
+Check [Azure’s supported models](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#supported-models) for the model version behind your deployment.
 
 Use your Azure deployment name in promptfoo, even if it differs from the underlying model ID.
 
@@ -1215,7 +1215,7 @@ historical pricing metadata for those IDs so saved evaluation results can still 
 Microsoft's first-party **MAI** model family splits across two promptfoo provider types. Availability varies, so check the per-model notes below before relying on a model.
 
 - **Image generation** models (`MAI-Image-2.6`, `MAI-Image-2.6-Flash`) are [Foundry Models sold by Azure](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure), served from a Microsoft-managed `/mai/v1/images/generations` route, and use the dedicated **`azure:image`** provider. The provider supports text-to-image generation with explicit width and height. For MAI-Image-2.6 and MAI-Image-2.6-Flash, use `config.passthrough` to send the documented [`auto_aspect_ratio` and `web_grounding` boolean options](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#request-parameters). Image editing uses a separate multipart `/mai/v1/images/edits` request and requires additional provider support.
-- **Text / reasoning / coding** models (such as `MAI-Thinking-1`) speak the standard chat-completions API and use **`azure:chat`**. promptfoo recognizes them for cost and reasoning detection, but their Azure availability is limited today — see [Reasoning chat](#reasoning-chat-azurechat).
+- **Text / reasoning / coding** models (such as `MAI-Thinking-1`) speak the standard chat-completions API and use **`azure:chat`**. For model-specific defaults, see [Reasoning chat](#reasoning-chat-azurechat).
 
 Deploy a model to a Microsoft Foundry (AIServices) resource, then point promptfoo at the resource's `*.services.ai.azure.com` endpoint. This example uses the [documented MAI-Image-2.6 version `2026-07-31`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#mai-image-models-at-a-glance); confirm regional availability before deploying:
 
@@ -1232,7 +1232,7 @@ export AZURE_API_KEY=<key>   # or authenticate with `az login` (Entra ID)
 
 ### Image generation (`azure:image`)
 
-The published retirement dates for MAI-Image-2, 2e and the 2.5 variants have passed. MAI-Image-2.6 and 2.6-Flash are generally available. [Azure’s schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) lists May 1, 2027 for both. Check the current schedule before provisioning.
+Check [Azure’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) before provisioning.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:

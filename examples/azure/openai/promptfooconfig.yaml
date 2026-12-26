@@ -7,7 +7,6 @@ prompts:
 providers:
   - id: azure:responses:gpt-6-luna
     config:
-      apiHost: 'your-org.openai.azure.com'
       apiVersion: v1
       modelName: gpt-6-luna
       reasoning_effort: none
@@ -28,5 +27,3 @@ tests:
         value: Bananas are naturally radioactive.
         provider:
           id: azure:embeddings:text-embedding-3-large
-          config:
-            apiHost: 'your-org.openai.azure.com'

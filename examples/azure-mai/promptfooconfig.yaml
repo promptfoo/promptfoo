@@ -1,18 +1,7 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Microsoft MAI models on Azure AI Foundry (Foundry Models sold by Azure)
 
-# Setup:
-#   1. Deploy an MAI image model to a Microsoft Foundry (AIServices) resource:
-#        az cognitiveservices account deployment create \
-#          --name <RESOURCE> --resource-group <RG> \
-#          --deployment-name mai-image-2-6 \
-#          --model-name MAI-Image-2.6 --model-format Microsoft \
-#          --model-version 2026-07-31 --sku-name GlobalStandard --sku-capacity 1
-#   2. Point promptfoo at the resource's *.services.ai.azure.com endpoint:
-#        export AZURE_API_HOST=<RESOURCE>.services.ai.azure.com
-#        export AZURE_API_KEY=<key>            # or use `az login` (Entra ID)
-#   3. Run:  promptfoo eval --no-cache
-
+# See README.md for deployment and authentication.
 prompts:
   - '{{prompt}}'
 
@@ -20,28 +9,18 @@ providers:
   - id: azure:image:mai-image-2-6
     label: MAI-Image-2.6
     config:
-      # `model` is used only for cost reporting; Azure deployment names can't
-      # contain the dot in "MAI-Image-2.6", so name the model id explicitly.
       model: MAI-Image-2.6
       width: 1024
       height: 1024
 
+defaultTest:
+  assert:
+    # Large images may be stored as blob references.
+    - type: regex
+      value: '^(promptfoo://blob/|data:image/)'
+
 tests:
   - vars:
       prompt: A photorealistic red cube on a clean white background, studio lighting
-    assert:
-      # The provider returns a base64 PNG. promptfoo stores large base64 media as
-      # a blob reference (promptfoo://blob/...) before assertions run, so accept
-      # either the blob ref or an inline data URL.
-      - type: javascript
-        value: |
-          return typeof output === 'string' &&
-            (output.startsWith('promptfoo://blob/') || output.startsWith('data:image/'));
-
   - vars:
       prompt: An isometric illustration of a cozy reading nook with warm lighting
-    assert:
-      - type: javascript
-        value: |
-          return typeof output === 'string' &&
-            (output.startsWith('promptfoo://blob/') || output.startsWith('data:image/'));

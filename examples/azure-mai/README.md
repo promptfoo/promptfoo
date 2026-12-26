@@ -50,7 +50,7 @@ promptfoo view
 providers:
   - id: azure:image:mai-image-2-6
     config:
-      model: MAI-Image-2.6 # cost-reporting id (deployment names can't contain dots)
+      model: MAI-Image-2.6 # underlying model for cost reporting
       width: 1024 # min 768; width * height <= 1,048,576
       height: 1024
 ```

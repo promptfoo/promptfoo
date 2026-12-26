@@ -6,7 +6,7 @@ description: LLM-as-judge on MAI-generated images (vision rubric)
 # the vision model can read (otherwise the output is a promptfoo://blob/... ref
 # that the grader's API can't fetch):
 #
-#   PROMPTFOO_INLINE_MEDIA=true promptfoo eval --no-cache
+#   PROMPTFOO_INLINE_MEDIA=true promptfoo eval -c promptfooconfig.vision-judge.yaml --no-cache
 #
 # Requires AZURE_API_HOST + AZURE_API_KEY (image provider) and OPENAI_API_KEY
 # (vision grader).
