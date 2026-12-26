@@ -45,6 +45,12 @@ export const createResponseMessage = (text: string) => ({
   ],
 });
 
+export const createCompletedResponse = (text: string, input_tokens = 5, output_tokens = 5) => ({
+  status: 'completed',
+  output: [createResponseMessage(text)],
+  usage: { input_tokens, output_tokens, total_tokens: input_tokens + output_tokens },
+});
+
 export const createDebugContextFixture = (raw: string, label: string) => ({
   debug: true,
   prompt: { raw, label },
