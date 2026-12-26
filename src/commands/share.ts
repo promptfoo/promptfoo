@@ -22,10 +22,14 @@ import type { Command } from 'commander';
 // Preserve the established command-module import while the implementation lives in the node layer.
 export { notCloudEnabledShareInstructions };
 
-export async function prepareSavedShare(evaluation: Eval, allowBrowser = false) {
+export async function prepareSavedShare(record: Eval | ModelAudit, allowBrowser = false) {
+  const evaluation = record instanceof Eval ? record : undefined;
   const { defaultConfig } = await loadDefaultConfig();
   // Validate both destinations before replacing anything. A boolean is not a destination.
   await ensureShareLogin(evaluation, defaultConfig, allowBrowser);
+  if (!evaluation) {
+    return isModelAuditSharingEnabled();
+  }
   const { sharing } = defaultConfig;
   if (sharing && typeof sharing === 'object') {
     evaluation.config.sharing = sharing;
@@ -72,11 +76,8 @@ export async function getExistingShareUrl(record: Eval | ModelAudit, showAuth: b
     if (await hasEvalBeenShared(record)) {
       return getShareableUrl(record, record.id, showAuth);
     }
-  } else {
-    await ensureShareLogin();
-    if (await hasModelAuditBeenShared(record)) {
-      return getShareableModelAuditUrl(record, record.id, showAuth);
-    }
+  } else if (await hasModelAuditBeenShared(record)) {
+    return getShareableModelAuditUrl(record, record.id, showAuth);
   }
 }
 
@@ -128,10 +129,7 @@ export function shareCommand(program: Command) {
             `Eval ${chalk.bold(record.id)} cannot be shared. Check that it completed successfully and try again.`,
           );
         }
-        const enabled = isEval
-          ? await prepareSavedShare(record, true)
-          : isModelAuditSharingEnabled();
-        if (!enabled) {
+        if (!(await prepareSavedShare(record, true))) {
           notCloudEnabledShareInstructions();
           process.exitCode = 1;
           return;

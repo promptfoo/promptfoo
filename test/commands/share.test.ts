@@ -302,6 +302,49 @@ describe('interactive hosted share', () => {
     await expectEvalUpload('eval-local', host + '/api/v1/results');
   });
 
+  it.each(['missing', 'expired'])(
+    'authorizes a manual model audit with a %s login',
+    async (login) => {
+      await saveScan('scan-new', 2000);
+      if (login === 'expired') {
+        cloudConfig.saveBrowserLogin(
+          'sk-promptfoo-cli-expired',
+          identity.user.email,
+          'org',
+          'project',
+        );
+        await share('scan-new');
+      } else {
+        await share(); // The scan is newer than the saved eval.
+      }
+      expect(shareBrowser.requestShareLogin).toHaveBeenCalledOnce();
+      expect(cloudConfig.getSharing()).toBe(false);
+      expect(await uploads()).toMatchObject([
+        {
+          url: host + '/api/v1/model-audits/share',
+          body: { scanId: 'scan-new', teamId: 'project' },
+        },
+      ]);
+      expect(messages()).toContain(host + '/model-audit/remote-scan');
+    },
+  );
+
+  it.each(['headless', 'private destination'])(
+    'never launches audit sign-in with %s',
+    async (mode) => {
+      await saveScan('scan-new', 2000);
+      if (mode === 'headless') {
+        vi.mocked(envars.isNonInteractive).mockReturnValue(true);
+      } else {
+        writeFileSync(join(directory, 'promptfooconfig.yaml'), `sharing: { apiBaseUrl: "${api}" }`);
+      }
+      await share();
+      expect(process.exitCode).toBe(1);
+      expect(shareBrowser.requestShareLogin).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it('validates, saves and uses the approved project on the original share and a subsequent run', async () => {
     await share();
     expect(send.mock.calls[0][0].url).toBe(host + '/api/v1/users/me');
