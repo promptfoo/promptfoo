@@ -140,8 +140,10 @@ It excludes hosted, computer and shell tools. A failed run that throws returns n
 partial metadata.
 
 - Each request has a `callId`, `name`, optional `callStatus` and `argumentParseStatus`.
-  A string supplies `rawArguments`. Valid JSON also supplies `arguments`, including
+  A string supplies `rawArguments`. Parsed JSON also supplies `arguments`, including
   arrays, primitives or null. The parse status is `parsed`, `invalid` or `missing`.
+  Invalid JSON and numbers that overflow to infinity retain only the raw text
+  so an assertion cannot mistake them for an explicit null.
 - The provider matches results by SDK `callId`. An unanswered request or a repeated
   request ID leaves `resultPresent` false. Multiple results for one unique request
   set `resultPresent` true but omit `resultStatus`.
