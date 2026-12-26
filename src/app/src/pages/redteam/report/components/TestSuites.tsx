@@ -5,7 +5,7 @@ import { Button } from '@app/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
-import { formatCsvCell } from '@app/utils/csv';
+import { stringifyCsv } from '@app/utils/csv';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { getRiskCategorySeverityMap } from '@promptfoo/presentation/redteamConfig';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
@@ -267,10 +267,7 @@ const TestSuites = ({
       severityDisplayNames[subCategory.severity as Severity],
     ]);
 
-    const csvContent = [
-      headers.map((cell) => formatCsvCell(cell)).join(','),
-      ...csvData.map((row) => row.map((cell) => formatCsvCell(String(cell))).join(',')),
-    ].join('\n');
+    const csvContent = stringifyCsv([headers, ...csvData]);
 
     // Create and trigger download
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

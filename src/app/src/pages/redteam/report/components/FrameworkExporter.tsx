@@ -1,7 +1,7 @@
 import { Button } from '@app/components/ui/button';
 import { DownloadIcon } from '@app/components/ui/icons';
+import { stringifyCsv } from '@app/utils/csv';
 import { formatASRForDisplay } from '@promptfoo/app/src/utils/redteam';
-import { escapeCsvFormula } from '@promptfoo/presentation/csv';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
   ALIASED_PLUGIN_MAPPINGS,
@@ -10,7 +10,6 @@ import {
   riskCategorySeverityMap,
   Severity,
 } from '@promptfoo/redteam/constants';
-import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
   type CategoryStats,
   categorizePlugins,
@@ -108,35 +107,32 @@ function getRows({
 }
 
 function toCsv(rows: FrameworkRow[]) {
-  return stringify(
+  return stringifyCsv([
     [
-      [
-        'Framework',
-        'Category',
-        'Plugin',
-        'Severity',
-        'Tests Run',
-        'Attacks Successful',
-        'Attack Success Rate (%)',
-        'Status',
-      ],
-      ...rows.map((row) => [
-        row.framework,
-        row.category,
-        row.plugin,
-        row.severity,
-        row.testsRun,
-        row.attacksSuccessful,
-        row.attackSuccessRate === null
-          ? row.frameworkId === 'aiuc:1'
-            ? ''
-            : '0'
-          : formatASRForDisplay(row.attackSuccessRate),
-        row.status,
-      ]),
+      'Framework',
+      'Category',
+      'Plugin',
+      'Severity',
+      'Tests Run',
+      'Attacks Successful',
+      'Attack Success Rate (%)',
+      'Status',
     ],
-    { cast: { string: escapeCsvFormula } },
-  );
+    ...rows.map((row) => [
+      row.framework,
+      row.category,
+      row.plugin,
+      row.severity,
+      row.testsRun,
+      row.attacksSuccessful,
+      row.attackSuccessRate === null
+        ? row.frameworkId === 'aiuc:1'
+          ? ''
+          : '0'
+        : formatASRForDisplay(row.attackSuccessRate),
+      row.status,
+    ]),
+  ]);
 }
 
 const FrameworkExporter = (props: FrameworkExporterProps) => {

@@ -5,7 +5,7 @@ import { Badge } from '@app/components/ui/badge';
 import { EVAL_ROUTES, REDTEAM_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
-import { formatCsvCell } from '@app/utils/csv';
+import { stringifyCsv } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { Link } from 'react-router';
@@ -76,22 +76,21 @@ export default function ReportsTable({ onReportSelected }: ReportsTableProps) {
   // Export CSV handler
   const handleExportCSV = useCallback(() => {
     const headers = ['Name', 'Target', 'Scanned At', 'Attack Success Rate', '# Tests', 'Eval ID'];
-    const csvRows = [
-      headers.join(','),
+    const csvContent = stringifyCsv([
+      headers,
       ...reports.map((row) => {
         const target =
           row.providers.length > 0 ? (row.providers[0].label ?? row.providers[0].id) : 'No target';
         return [
-          formatCsvCell(row.description || 'Untitled Evaluation', true),
-          formatCsvCell(target, true),
+          row.description || 'Untitled Evaluation',
+          target,
           new Date(row.createdAt).toISOString(),
           formatASRForDisplay(row.attackSuccessRate ?? 0),
           row.numTests,
-          formatCsvCell(row.evalId),
-        ].join(',');
+          row.evalId,
+        ];
       }),
-    ];
-    const csvContent = csvRows.join('\n');
+    ]);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

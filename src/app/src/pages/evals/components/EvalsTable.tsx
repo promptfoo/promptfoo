@@ -15,7 +15,7 @@ import { DeleteIcon } from '@app/components/ui/icons';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
-import { formatCsvCell } from '@app/utils/csv';
+import { stringifyCsv } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
 import invariant from '@promptfoo/util/invariant';
 import { Link, useLocation } from 'react-router';
@@ -151,20 +151,17 @@ export default function EvalsTable({
   // Export CSV handler
   const handleExportCSV = useCallback(() => {
     const headers = ['ID', 'Created', 'Type', 'Description', 'Pass Rate', '# Tests'];
-    const csvRows = [
-      headers.join(','),
-      ...rows.map((row) =>
-        [
-          formatCsvCell(row.evalId),
-          new Date(row.createdAt).toISOString(),
-          row.isRedteam ? 'Red Team' : 'Eval',
-          formatCsvCell(row.description || row.label || '', true),
-          row.passRate.toFixed(2),
-          row.numTests,
-        ].join(','),
-      ),
-    ];
-    const csvContent = csvRows.join('\n');
+    const csvContent = stringifyCsv([
+      headers,
+      ...rows.map((row) => [
+        row.evalId,
+        new Date(row.createdAt).toISOString(),
+        row.isRedteam ? 'Red Team' : 'Eval',
+        row.description || row.label || '',
+        row.passRate.toFixed(2),
+        row.numTests,
+      ]),
+    ]);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

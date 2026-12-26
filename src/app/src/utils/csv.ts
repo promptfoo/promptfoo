@@ -1,7 +1,7 @@
 import { escapeCsvFormula } from '@promptfoo/presentation/csv';
+import { type Input, type Options, stringify } from 'csv-stringify/browser/esm/sync';
 
-/** Apply the same text policy as eval downloads before quoting a CSV field. */
-export function formatCsvCell(value: string, alwaysQuote = false): string {
-  const text = escapeCsvFormula(value);
-  return alwaysQuote || /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+/** Apply the eval text policy to all strings before quoting CSV fields. */
+export function stringifyCsv(rows: Input, options?: Options): string {
+  return stringify(rows, { ...options, quoted_match: /\r/, cast: { string: escapeCsvFormula } });
 }
