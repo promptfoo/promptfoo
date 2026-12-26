@@ -13,7 +13,7 @@ import Eval from '../../src/models/eval';
 import { ModelsLabImageProvider } from '../../src/providers/modelslab';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { clearEvalTables } from '../util/evalDb';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
 
 const api = 'https://modelslab.com/api/v6/images';
 const image = 'https://cdn.example/image.jpg';
@@ -221,4 +221,56 @@ it('uses the original URL when the image is unavailable', async () => {
   respond(done);
   fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
   expect(await target.callApi('draw')).toEqual({ output: expected, cached: false });
+});
+
+it('does not submit a job when already cancelled', async () => {
+  respond(done);
+  const reason = new Error('evaluation stopped');
+  await expect(
+    target.callApi('draw', undefined, { abortSignal: AbortSignal.abort(reason) }),
+  ).rejects.toBe(reason);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('interrupts the polling delay without waiting for the next poll', async () => {
+  vi.useFakeTimers();
+  respond(processing);
+  const controller = new AbortController();
+  const reason = new Error('evaluation stopped');
+  const pending = target.callApi('draw', undefined, { abortSignal: controller.signal });
+  await vi.advanceTimersByTimeAsync(1);
+  controller.abort(reason);
+  await expect(Promise.race([pending, vi.advanceTimersByTimeAsync(1)])).rejects.toBe(reason);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each(['submission', 'poll', 'download'])('cancels an in-flight %s', async (stage) => {
+  vi.useFakeTimers();
+  if (stage === 'download') {
+    vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+    respond(done);
+  } else if (stage === 'poll') {
+    respond(processing);
+  }
+  const controller = new AbortController();
+  const reason = new Error('evaluation stopped');
+  const response = createDeferred<Response>();
+  fetch.mockReturnValueOnce(response.promise);
+  const pending = target.callApi('draw', undefined, { abortSignal: controller.signal });
+  await vi.advanceTimersByTimeAsync(3000);
+  const count = stage === 'submission' ? 1 : 2;
+  expect(fetch).toHaveBeenCalledTimes(count);
+  const [input, init] = fetch.mock.calls[count - 1];
+  const signal = new Request(input, init).signal;
+  expect(signal.aborted).toBe(false);
+  controller.abort(reason);
+  // A response may arrive even though the caller has cancelled the request.
+  const late = stage === 'download' ? new Response('image') : Response.json(done);
+  response.resolve(late);
+  await expect(pending).rejects.toBe(reason);
+  expect(signal.aborted).toBe(true);
+  if (stage === 'download') {
+    expect(late.bodyUsed).toBe(false);
+  }
+  expect(fetch).toHaveBeenCalledTimes(count);
 });
