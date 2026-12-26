@@ -71,6 +71,13 @@ describe('local profile extraction', () => {
     expect(await extractSystemPurpose(model, prompts)).toBe('');
   });
 
+  it('reports a rejected local request and returns an empty entity list', async () => {
+    const warning = vi.spyOn(logger, 'warn');
+    model.callApi.mockRejectedValue(new Error('quota exceeded'));
+    expect(await extractEntities(model, prompts)).toEqual([]);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('quota exceeded'));
+  });
+
   it.each([
     [
       'list items and bold markers',
@@ -104,13 +111,6 @@ describe('local profile extraction', () => {
   ])('extracts entities from %s', async (_name, output, expected) => {
     model.callApi.mockResolvedValue({ output });
     expect(await extractEntities(model, prompts)).toEqual(expected);
-  });
-
-  it('reports a rejected local request and returns an empty entity list', async () => {
-    const warning = vi.spyOn(logger, 'warn');
-    model.callApi.mockRejectedValue(new Error('quota exceeded'));
-    expect(await extractEntities(model, prompts)).toEqual([]);
-    expect(warning).toHaveBeenCalledWith(expect.stringContaining('quota exceeded'));
   });
 
   it.each([
