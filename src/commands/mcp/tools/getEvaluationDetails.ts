@@ -1,5 +1,6 @@
 import dedent from 'dedent';
 import { z } from 'zod';
+import { ResultFailureReason } from '../../../types/index';
 import { readResult } from '../../../util/database';
 import { redactAzureBlobSasTokens } from '../../../util/sanitizer';
 import { createToolResponse } from '../lib/utils';
@@ -74,7 +75,11 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
                 case 'passes':
                   return row.success && !row.error;
                 case 'errors':
-                  return !!row.error;
+                  // Assertion failures also store the grading reason in row.error.
+                  if (row.failureReason === ResultFailureReason.ASSERT) {
+                    return false;
+                  }
+                  return row.failureReason === ResultFailureReason.ERROR || !!row.error;
                 case 'highlights':
                   return row.metadata?.highlighted || row.metadata?.starred;
                 default:

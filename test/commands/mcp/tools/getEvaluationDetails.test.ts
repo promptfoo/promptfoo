@@ -3,6 +3,7 @@ import { getDb } from '../../../../src/database';
 import { evalsTable } from '../../../../src/database/tables';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval, * as evalModel from '../../../../src/models/eval';
+import { ResultFailureReason } from '../../../../src/types/index';
 import { oldStyleEval } from '../../../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../../../factories/eval';
 import EvalFactory from '../../../factories/evalFactory';
@@ -129,6 +130,8 @@ describe('Saved evaluations over MCP', () => {
       { success: false, metadata: { starred: true } },
       { success: false, error: 'provider failed' },
       { success: true, error: 'nonfatal', metadata: { highlighted: true } },
+      { success: false, failureReason: ResultFailureReason.ASSERT, error: 'Expected Paris' },
+      { success: false, failureReason: ResultFailureReason.ERROR },
     ].map((row, testIdx) => createEvaluateResult({ ...row, prompt, testIdx }));
     if (version === 3) {
       await saveLegacy(rows);
@@ -139,19 +142,19 @@ describe('Saved evaluations over MCP', () => {
       }
     }
     for (const [filter, indices] of Object.entries({
-      all: [0, 1, 2, 3],
+      all: [0, 1, 2, 3, 4, 5],
       passes: [0],
-      failures: [1, 2],
-      errors: [2, 3],
+      failures: [1, 2, 4, 5],
+      errors: [2, 3, 5],
       highlights: [1, 3],
     })) {
       const data = await session.call(details, { id, filter });
       expect(data.evaluation.version).toBe(version);
       expect(data.summary).toEqual({
         id,
-        totalTests: 4,
+        totalTests: 6,
         passedTests: 2,
-        failedTests: 2,
+        failedTests: 4,
         providers: [],
         prompts: 0,
       });
