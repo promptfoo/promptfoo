@@ -1820,6 +1820,8 @@ function retryProviderIdentity(provider: unknown): unknown {
 }
 
 function retryInput(test: AtomicTestCase, saved = test) {
+  // Column selectors have already been applied. Legacy rows may omit them.
+  const { prompts: _prompts, providers: _providers, ...input } = test;
   const metadata = { ...test.metadata };
   // Legacy rows may predate the generated conversation ID in mergeScenarioTest.
   if (
@@ -1831,13 +1833,11 @@ function retryInput(test: AtomicTestCase, saved = test) {
   // Graders can still be string IDs in the plan and resolved references in SQLite.
   return mapTestProviderRefs(
     {
-      description: test.description ?? null,
+      ...input,
       vars: test.vars ?? {},
       metadata,
       options: test.options ?? {},
       assert: test.assert ?? [],
-      threshold: test.threshold ?? null,
-      provider: test.provider ?? null,
     },
     retryProviderIdentity,
   );

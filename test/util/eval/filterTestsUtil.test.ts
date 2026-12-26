@@ -301,3 +301,11 @@ it.each([
     ]);
   },
 );
+
+it('keeps distinct generated strategies when their report variables match', async () => {
+  const generated = ['a', 'b'].map((strategyId) => ({ ...failed, metadata: { strategyId } }));
+  const failing = resultsFile(
+    generated.map((testCase) => ({ ...failed, success: false, testCase })),
+  );
+  expect(await filterTests({ ...suite, tests: [passed] }, { failing })).toEqual(generated);
+});
