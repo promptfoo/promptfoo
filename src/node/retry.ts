@@ -4,6 +4,8 @@ import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import { evaluate } from '../evaluator';
+import { compileDerivedMetricFormula } from '../evaluator/derivedMetricFormula';
+import { updateDerivedMetrics } from '../evaluator/engine';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
@@ -23,7 +25,7 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { PromptMetrics, TestSuite } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -166,7 +168,10 @@ const RECALCULATE_BATCH_SIZE = 1000;
  * Recalculates prompt metrics based on current results after ERROR results have been deleted.
  * Uses streaming batched iteration to avoid OOM with large evaluations (40K+ results).
  */
-export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> {
+export async function recalculatePromptMetrics(
+  evalRecord: Eval,
+  derivedMetrics: TestSuite['derivedMetrics'] = evalRecord.config.derivedMetrics,
+): Promise<void> {
   logger.debug('Recalculating prompt metrics after deleting ERROR results');
 
   const startTime = Date.now();
@@ -256,11 +261,39 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
     throw error;
   }
 
-  // Update prompt metrics with recalculated values
-  for (const [promptIdx, newMetrics] of promptMetricsMap.entries()) {
-    if (promptIdx < evalRecord.prompts.length) {
-      evalRecord.prompts[promptIdx].metrics = newMetrics;
+  const omitted = new Set<string>();
+  const formulas = (derivedMetrics ?? []).flatMap(({ name, value }) => {
+    if (typeof value !== 'string') {
+      omitted.add(name);
+      return [];
     }
+    const inputs = new Set<string>();
+    return [{ name, value: compileDerivedMetricFormula(name, value, inputs), inputs }];
+  });
+  if (omitted.size) {
+    logger.debug('Skipping JavaScript derived metrics during retry', { metrics: [...omitted] });
+    // Follow dependencies regardless of declaration order.
+    let previousSize: number;
+    do {
+      previousSize = omitted.size;
+      for (const { name, inputs } of formulas) {
+        if ([...inputs].some((input) => input !== '__count' && omitted.has(input))) {
+          omitted.add(name);
+        }
+      }
+    } while (omitted.size !== previousSize);
+  }
+
+  const availableFormulas = formulas.filter(({ name }) => !omitted.has(name));
+  for (const [promptIdx, metrics] of promptMetricsMap) {
+    for (const name of omitted) {
+      delete metrics.namedScores[name];
+    }
+    if (availableFormulas.length) {
+      const count = metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount;
+      updateDerivedMetrics(metrics, availableFormulas, count);
+    }
+    evalRecord.prompts[promptIdx].metrics = metrics;
   }
 
   // Save the updated prompt metrics
@@ -375,7 +408,7 @@ async function retryWithConfig(
     try {
       await deleteErrorResults(errorResultIds);
       errorRowsDeleted = true;
-      await recalculatePromptMetrics(retriedEval);
+      await recalculatePromptMetrics(retriedEval, testSuite.derivedMetrics ?? []);
     } catch (cleanupError) {
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {

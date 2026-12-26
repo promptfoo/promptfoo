@@ -1,9 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { Command } from 'commander';
 import { eq, sql } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { evalCommand } from '../../src/commands/eval';
+import { exportCommand } from '../../src/commands/export';
+import { setupRetryCommand } from '../../src/commands/retry';
 import { getDb } from '../../src/database/index';
 import { evalResultsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
@@ -54,8 +58,255 @@ async function insert(evaluation: Eval, overrides: Partial<Row>[]) {
   return rows;
 }
 
+describe('retry CLI derived metrics', () => {
+  const formulas = [
+    { name: 'Mean', value: 'Hits / __count' },
+    { name: 'Scaled', value: 'Mean * 2' },
+    { name: 'Recovers', value: '__count == 1 ? missing : Hits' },
+  ];
+
+  function setup(derivedMetrics: string) {
+    const file = path.join(directory, 'config.mjs');
+    writeFileSync(
+      file,
+      `export default {
+        providers: ['echo'],
+        prompts: ['{{name}}', 'Another {{name}}'],
+        tests: [
+          { vars: { name: 'first' }, assert: [{ type: 'contains', value: 'first', metric: 'Hits' }] },
+          { vars: { name: 'second' }, assert: [{ type: 'contains', value: 'second', metric: 'Hits' }] },
+        ],
+        evaluateOptions: { maxConcurrency: 1 },
+        sharing: false,
+        ${derivedMetrics}
+      };`,
+    );
+    const exitCode = process.exitCode;
+    onTestFinished(() => {
+      process.exitCode = exitCode;
+      vi.useRealTimers();
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+    let fail = false;
+    call.mockImplementation(async (input) => {
+      if (fail && input === 'second') {
+        fail = false;
+        return { error: 'temporarily unavailable' };
+      }
+      return { output: input, latencyMs: 7, tokenUsage: { numRequests: 1, total: 2 } };
+    });
+    async function cli(...args: string[]) {
+      const program = new Command();
+      evalCommand(program, {}, undefined);
+      setupRetryCommand(program);
+      exportCommand(program);
+      process.exitCode = undefined;
+      await program.parseAsync(args, { from: 'user' });
+    }
+    const run = () => cli('eval', '-c', file, '--no-cache', '--no-table');
+    return {
+      cli,
+      run,
+      file,
+      call,
+      failNext: () => {
+        fail = true;
+      },
+    };
+  }
+
+  it.each(['eval --retry-errors', 'retry <evalId>'] as const)(
+    'matches a clean evaluation through %s',
+    async (entry) => {
+      const hook = path.join(directory, 'metrics.mjs');
+      writeFileSync(
+        hook,
+        `export default ({ suite }) => ({ suite: { ...suite, derivedMetrics: ${JSON.stringify(formulas)} } });`,
+      );
+      const { cli, run, call, failNext } = setup(`extensions: ['file://${hook}:beforeAll'],`);
+      await run();
+      const clean = (await Eval.latest())!;
+      const cleanScores = clean.prompts.map((p) => p.metrics?.namedScores);
+      expect(cleanScores[0]).toEqual({
+        Hits: 2,
+        Mean: 1,
+        Scaled: 2,
+        Recovers: 2,
+      });
+      vi.setSystemTime(Date.now() + 1000);
+      failNext();
+      await run();
+      const failed = (await Eval.latest())!;
+      expect(failed.id).not.toBe(clean.id);
+      expect(await getErrorResultIds(failed.id)).toHaveLength(1);
+      expect(call).toHaveBeenCalledTimes(8);
+
+      const report = path.join(directory, 'retry-output.json');
+      const retry = () =>
+        entry === 'eval --retry-errors'
+          ? cli('eval', '--retry-errors', '--no-cache', '--no-table', '-o', report)
+          : cli('retry', failed.id, '--no-share');
+      await retry();
+      if (entry === 'eval --retry-errors') {
+        expect(
+          JSON.parse(readFileSync(report, 'utf8')).results.prompts.map(
+            (p: { metrics: { namedScores: unknown } }) => p.metrics.namedScores,
+          ),
+        ).toEqual(cleanScores);
+      }
+      expect(process.exitCode).toBeUndefined();
+      expect(await getErrorResultIds(failed.id)).toEqual([]);
+      expect(call).toHaveBeenCalledTimes(9);
+      await cli('export', 'eval', failed.id, '-o', report);
+      const exported = JSON.parse(readFileSync(report, 'utf8'));
+      expect(
+        exported.results.prompts.map(
+          (p: { metrics: { namedScores: unknown } }) => p.metrics.namedScores,
+        ),
+      ).toEqual(cleanScores);
+      const retried = (await Eval.findById(failed.id))!;
+      const table = await retried.getTable();
+      expect(table.head.prompts.map((p) => p.metrics?.namedScores)).toEqual(cleanScores);
+      await retry();
+      expect(call).toHaveBeenCalledTimes(9);
+      expect((await Eval.findById(failed.id))!.prompts).toEqual(retried.prompts);
+    },
+  );
+
+  it.each(['eval', 'retry', 'retry -c'])(
+    'keeps independent scores when %s skips a function metric',
+    async (entry) => {
+      const { cli, run, failNext, file } = setup(`derivedMetrics: [
+      { name: 'Downstream', value: 'Dependent + 1' },
+      { name: 'FunctionScore', value: (scores) => scores.Hits * 10 },
+      { name: 'Dependent', value: 'FunctionScore + 1' },
+      { name: 'ForwardDependent', value: 'LaterFunction + 1' },
+      { name: 'LaterFunction', value: () => 7 },
+      ...${JSON.stringify(formulas)},
+    ],`);
+      failNext();
+      await run();
+      const failed = (await Eval.latest())!;
+      expect(failed.config.derivedMetrics?.[1]).toEqual({ name: 'FunctionScore' });
+      expect(failed.prompts[0].metrics?.namedScores.FunctionScore).toBe(10);
+      expect(await getErrorResultIds(failed.id)).toHaveLength(1);
+      const debug = vi.spyOn(logger, 'debug');
+      const override = path.join(directory, 'override.mjs');
+      if (entry === 'retry -c') {
+        const hook = path.join(directory, 'hook.mjs');
+        writeFileSync(
+          hook,
+          `export default ({ suite }) => ({ suite: {
+            ...suite,
+            derivedMetrics: [...suite.derivedMetrics, { name: 'Offset', value: 'Scaled + 1' }],
+          } });`,
+        );
+        writeFileSync(
+          override,
+          readFileSync(file, 'utf8')
+            .replace('Mean * 2', 'Mean * 3')
+            .replace(
+              'sharing: false,',
+              `sharing: false, extensions: ['file://${hook}:beforeAll'],`,
+            ),
+        );
+      }
+      await (entry === 'eval'
+        ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
+        : cli('retry', failed.id, '--no-share', ...(entry === 'retry -c' ? ['-c', override] : [])));
+      expect(process.exitCode).toBeUndefined();
+      expect(await getErrorResultIds(failed.id)).toEqual([]);
+      expect(debug).toHaveBeenCalledWith('Skipping JavaScript derived metrics during retry', {
+        metrics: ['FunctionScore', 'LaterFunction'],
+      });
+      const retried = (await Eval.findById(failed.id))!;
+      expect(retried.prompts[0].metrics?.namedScores).toEqual({
+        Hits: 2,
+        Mean: 1,
+        Scaled: entry === 'retry -c' ? 3 : 2,
+        Recovers: 2,
+        ...(entry === 'retry -c' && { Offset: 4 }),
+      });
+    },
+  );
+
+  it.each(['eval', 'retry'])(
+    'keeps serialized metrics byte-identical without formulas via %s',
+    async (entry) => {
+      const { cli, run, failNext } = setup('');
+      await run();
+      const clean = (await Eval.latest())!;
+      vi.setSystemTime(Date.now() + 1000);
+      failNext();
+      await run();
+      const failed = (await Eval.latest())!;
+      expect(await getErrorResultIds(failed.id)).toHaveLength(1);
+      await (entry === 'eval'
+        ? cli('eval', '--retry-errors', '--no-cache', '--no-table')
+        : cli('retry', failed.id, '--no-share'));
+      expect(await getErrorResultIds(failed.id)).toEqual([]);
+      const retried = (await Eval.findById(failed.id))!;
+      expect(JSON.stringify(retried.prompts.map((p) => p.metrics))).toBe(
+        JSON.stringify(clean.prompts.map((p) => p.metrics)),
+      );
+    },
+  );
+
+  it('rejects invalid formulas in a retry override before replacing any rows', async () => {
+    const { cli, run, file, call, failNext } = setup(
+      `derivedMetrics: [{ name: 'Mean', value: 'Hits / __count' }],`,
+    );
+    failNext();
+    await run();
+    const failed = (await Eval.latest())!;
+    const errors = await getErrorResultIds(failed.id);
+    expect(errors).toHaveLength(1);
+    const override = path.join(directory, 'invalid.mjs');
+    writeFileSync(
+      override,
+      readFileSync(file, 'utf8').replace('Hits / __count', '1 ? Hits : sqrt(9)'),
+    );
+    const log = vi.spyOn(logger, 'error');
+    await cli('retry', failed.id, '-c', override, '--no-share');
+    expect(process.exitCode).toBe(1);
+    expect(log).toHaveBeenCalledWith(expect.any(String), {
+      error: expect.objectContaining({ message: expect.stringContaining('Invalid formula') }),
+      evalId: failed.id,
+    });
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(await getErrorResultIds(failed.id)).toEqual(errors);
+  });
+
+  it('falls back to zero when a final formula cannot use earlier derived scores', async () => {
+    const { cli, run, failNext } = setup(`derivedMetrics: [
+      { name: 'LastValid', value: '__count == 2 ? missing : Hits' },
+      { name: 'Running', value: '__count == 1 ? Hits : Running + Hits' },
+    ],`);
+    await run();
+    const clean = (await Eval.latest())!;
+    expect(clean.prompts[0].metrics?.namedScores).toEqual({ Hits: 2, LastValid: 1, Running: 3 });
+    vi.setSystemTime(Date.now() + 1000);
+    failNext();
+    await run();
+    const failed = (await Eval.latest())!;
+    expect(await getErrorResultIds(failed.id)).toHaveLength(1);
+    await cli('retry', failed.id, '--no-share');
+    expect(await getErrorResultIds(failed.id)).toEqual([]);
+    expect((await Eval.findById(failed.id))!.prompts[0].metrics?.namedScores).toEqual({
+      Hits: 2,
+      LastValid: 0,
+      Running: 0,
+    });
+  });
+});
+
 describe('retry artifact repair', () => {
-  async function prepare(names = ['World'], strip = false) {
+  async function prepare(
+    names = ['World'],
+    strip = false,
+    derivedMetrics?: { name: string; value: string }[],
+  ) {
     const jsonl = path.join(directory, 'output.JSONL');
     const json = path.join(directory, 'output.json');
     const configFile = path.join(directory, 'retry.json');
@@ -63,6 +314,7 @@ describe('retry artifact repair', () => {
       prompts: [prompt.raw],
       providers: ['echo'],
       tests: names.map((name) => ({ vars: { name } })),
+      derivedMetrics,
     };
     const evaluation = await Eval.create({ ...config, outputPath: [jsonl, json] }, [prompt], {
       completedPrompts: [prompt],
@@ -110,7 +362,9 @@ describe('retry artifact repair', () => {
   }
 
   it('keeps the committed replacement when deleting a stale error row fails', async () => {
-    const { id, run, stored, staleIds, artifact } = await prepare();
+    const { id, run, stored, staleIds, artifact } = await prepare(undefined, false, [
+      { name: 'Rows', value: '__count' },
+    ]);
     const db = await getDb();
     const call = vi.spyOn(EchoProvider.prototype, 'callApi');
     const warn = vi.spyOn(logger, 'warn');
@@ -131,6 +385,7 @@ describe('retry artifact repair', () => {
     const row = { id: committed!.id, success: true, response: { output: 'Hello World' } };
     expect(await stored()).toMatchObject([row]);
     expect(artifact()).toMatchObject([row]);
+    expect((await Eval.findById(id))!.prompts[0].metrics?.namedScores).toEqual({ Rows: 1 });
   });
 
   it.each(['read', 'save'] as const)(
@@ -254,8 +509,12 @@ describe('retry artifact repair', () => {
 });
 
 describe('metrics reconstructed from stored results', () => {
-  async function recalculate(rows: Partial<Row>[], prompts = [prompt]) {
-    const evaluation = await Eval.create({}, prompts);
+  async function recalculate(
+    rows: Partial<Row>[],
+    prompts = [prompt],
+    derivedMetrics?: { name: string; value: string }[],
+  ) {
+    const evaluation = await Eval.create({ derivedMetrics }, prompts);
     await evaluation.addPrompts(prompts);
     await insert(evaluation, rows);
     await recalculatePromptMetrics(evaluation);
@@ -287,6 +546,7 @@ describe('metrics reconstructed from stored results', () => {
         { testIdx: 4002, promptIdx: 99, score: 10 },
       ],
       [prompt, { ...prompt, label: 'Second' }, { ...prompt, label: 'Empty' }],
+      [{ name: 'Rows', value: '__count' }],
     );
     expect(metrics).toMatchObject([
       {
@@ -300,6 +560,7 @@ describe('metrics reconstructed from stored results', () => {
       { testPassCount: 1, testFailCount: 0, testErrorCount: 0, score: 0.5, totalLatencyMs: 42 },
       { testPassCount: 0, score: 0, totalLatencyMs: 0 },
     ]);
+    expect(metrics.map((column) => column?.namedScores.Rows)).toEqual([4, 1, 0]);
     expect(metrics[0]?.incurredCost).toBeUndefined();
   });
 

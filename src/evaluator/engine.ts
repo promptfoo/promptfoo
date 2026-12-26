@@ -375,11 +375,11 @@ function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
 
 type PreparedDerivedMetrics = ReturnType<typeof prepareDerivedMetrics>;
 
-function updateDerivedMetrics(
+export function updateDerivedMetrics(
   metrics: PromptMetrics,
   derivedMetrics: NonNullable<PreparedDerivedMetrics>,
-  evalStep: RunEvalOptions,
   promptEvalCount: number,
+  evalStep?: RunEvalOptions,
 ) {
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
@@ -392,7 +392,7 @@ function updateDerivedMetrics(
   for (const metric of derivedMetrics) {
     metrics.namedScores[metric.name] ??= 0;
     try {
-      metrics.namedScores[metric.name] = metric.value(evalContext, evalStep);
+      metrics.namedScores[metric.name] = metric.value(evalContext, evalStep!);
       evalContext[metric.name] = metrics.namedScores[metric.name];
     } catch (error) {
       logger.debug(
@@ -2185,6 +2185,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     store: EvaluationStore<TEvaluation, TResult>,
     options: InternalEvaluateOptions,
     runtime: EvaluatorRuntime<TEvaluation, TResult>,
+    private readonly configuredSuite: TestSuite,
   ) {
     this.testSuite = testSuite;
     this.store = store;
@@ -2401,7 +2402,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     if (derivedMetrics) {
-      updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);
+      updateDerivedMetrics(metrics, derivedMetrics, promptEvalCount, evalStep);
     }
 
     updatePromptResultCounts(metrics, row);
@@ -3954,7 +3955,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const originalProviders = testSuite.providers;
     testSuite = await runBeforeAllExtensions(testSuite);
-    const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
+    if (cliState.retryMode) {
+      // Cleanup uses the effective formulas even when a hook returns a new suite.
+      this.configuredSuite.derivedMetrics = testSuite.derivedMetrics;
+    }
+    // Validate string formulas before retrying any rows. Cleanup scores them after rebuilding totals.
+    const derivedMetrics = prepareDerivedMetrics(
+      cliState.retryMode
+        ? testSuite.derivedMetrics?.filter(({ value }) => typeof value === 'string')
+        : testSuite.derivedMetrics,
+    );
     if (
       !restorePromptColumns &&
       !(await maybeAddGeneratedPrompts(testSuite, options, providerAbortSignal))
@@ -4037,7 +4047,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       assertionTypes,
       concurrency,
       deferredGradingAbortSignal,
-      derivedMetrics,
+      derivedMetrics: cliState.retryMode ? undefined : derivedMetrics,
       numComplete: 0,
       options,
       promptEvalCounts: createPromptEvalCounts(prompts),
@@ -4445,6 +4455,7 @@ export function evaluate<
             store,
             options,
             runtime,
+            testSuite,
           );
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
