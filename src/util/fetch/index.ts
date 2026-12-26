@@ -12,6 +12,7 @@ import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
+import { abortableDelay } from '../abortableDelay';
 import { sha256 } from '../createHash';
 import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
 import { CloudAuthRedirectError } from './cloudAuthRedirects';
@@ -463,18 +464,7 @@ export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | nu
   if (signal.aborted) {
     throw getAbortError(signal);
   }
-  await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, waitTime);
-    const onAbort = () => {
-      clearTimeout(timeout);
-      signal.removeEventListener('abort', onAbort);
-      reject(getAbortError(signal));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+  await abortableDelay(waitTime, signal, getAbortError);
 }
 
 /**

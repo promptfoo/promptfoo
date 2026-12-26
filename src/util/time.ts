@@ -1,3 +1,5 @@
+import { abortableDelay } from './abortableDelay';
+
 export function getCurrentTimestamp() {
   return Math.floor(new Date().getTime() / 1000);
 }
@@ -9,21 +11,10 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
  * Throws 'cancelled by user' if signal is already aborted or aborts during sleep.
  */
 export async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  const reason = () => new Error('cancelled by user');
+  // Reject before adopting another promise so cancelled polls can release their subscribers.
   if (signal.aborted) {
-    throw new Error('cancelled by user');
+    throw reason();
   }
-
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-
-    const onAbort = () => {
-      clearTimeout(timeout);
-      reject(new Error('cancelled by user'));
-    };
-
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+  return abortableDelay(ms, signal, reason);
 }
