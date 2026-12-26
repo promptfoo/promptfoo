@@ -197,8 +197,8 @@
     "ibm-cloud-sdk-core": "5.6.2"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.347",
-    "@asteasolutions/zod-to-openapi": "^9.1.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.348",
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
     "@aws-sdk/client-bedrock-agent-runtime": "^3.1045.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1045.0",
     "@aws-sdk/client-s3": "^3.1003.0",
@@ -210,7 +210,7 @@
     "@ibm-cloud/watsonx-ai": "^1.7.17",
     "@langfuse/client": "^6.1.0",
     "@openai/agents": "^0.23.2",
-    "@openai/codex-sdk": "^0.177.4",
+    "@openai/codex-sdk": "^0.178.0",
     "@openai/codex-security": "^0.13.0",
     "@opencode-ai/sdk": "^1.19.6",
     "@slack/web-api": "^8.7.0",
@@ -241,7 +241,7 @@
     "node-sql-parser": "^5.4.0",
     "oxc-parser": "^0.163.0",
     "pdf-parse": "^2.4.5",
-    "playwright": "^1.63.0",
+    "playwright": "^1.66.0",
     "playwright-extra": "^4.3.6",
     "prettier": "^3.10.2",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
