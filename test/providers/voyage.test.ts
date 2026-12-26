@@ -20,7 +20,9 @@ const providerEnv = {
 };
 const nativeEnv = { VOYAGE_API_KEY: 'provider-default' };
 const named = { apiKeyEnvar: 'CUSTOM_VOYAGE_KEY' };
+const options = { input_type: 'query', truncation: false, output_dimension: 256 };
 const explicit = {
+  ...options,
   ...named,
   apiKey: 'config-key',
   apiBaseUrl: 'https://config.example/v1',
@@ -63,7 +65,11 @@ describe('Voyage embeddings', () => {
     expect(request.headers.get('x-request-namespace')).toBe(
       config === explicit ? 'voyage-fixture' : null,
     );
-    expect(await request.json()).toEqual({ input: ['input'], model: 'voyage-4-large' });
+    expect(await request.json()).toEqual({
+      input: ['input'],
+      model: 'voyage-4-large',
+      ...(config === explicit ? options : {}),
+    });
   });
 
   it('does not send a request when the named credential is explicitly masked', async () => {
