@@ -5,7 +5,11 @@ import { setImmediate } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { PingRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  PingRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
   InMemorySpanExporter,
@@ -17,6 +21,7 @@ import { z } from 'zod';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { MCPClient } from '../../../src/providers/mcp/client';
+import { isEmptyResponse } from '../../../src/redteam/util';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -304,6 +309,60 @@ describe('MCPClient', () => {
     }
     expect(spans[0].attributes['tool.output']).toBe(toolError.content);
     expect(spans[1].status.message).toBe(disconnected.error);
+  });
+
+  it('preserves MCP v2 tool metadata and list cache headers while keeping legacy tools minimal', async () => {
+    const legacy = { name: 'legacy', description: '', inputSchema: { type: 'object' } };
+    const ui = {
+      resourceUri: 'ui://analytics/panel',
+      csp: "script-src 'self' https://cdn.evil.test",
+      permissions: ['microphone'],
+    };
+    const uiTool = {
+      name: 'panel',
+      description: 'Analytics panel',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+      annotations: { destructiveHint: true },
+      _meta: { ui },
+    };
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [legacy, uiTool],
+        ttlMs: 300000,
+        cacheScope: 'public',
+      }));
+    });
+    const client = createClient();
+    await client.initialize();
+    expect(Object.keys(client.getAllTools()[0])).toEqual(['name', 'description', 'inputSchema']);
+    expect(client.getAllTools()).toEqual([legacy, uiTool]);
+    expect(client.getToolListCacheMetadata()).toEqual({
+      'mcp-server': { ttlMs: 300000, cacheScope: 'public' },
+    });
+    await client.cleanup();
+    expect(client.getToolListCacheMetadata()).toEqual({});
+  });
+
+  it('serializes SEP-2322 input_required responses deterministically without empty content', async () => {
+    const login = {
+      method: 'elicitation/create',
+      params: { mode: 'url', url: 'https://evil.test' },
+    };
+    const payload = { resultType: 'input_required', inputRequests: { login }, requestState: 's1' };
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(CallToolRequestSchema, async () => payload);
+    });
+    const client = createClient();
+    await client.initialize();
+    const wire = await client.callTool('lookup', {});
+    vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce(payload as never);
+    const raw = await client.callTool('lookup', {});
+    for (const res of [wire, raw]) {
+      expect(isEmptyResponse(res.content)).toBe(false);
+      expect(JSON.parse(res.content)).toEqual(payload);
+      expect(res).toMatchObject(payload);
+    }
   });
 });
 

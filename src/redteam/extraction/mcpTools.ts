@@ -38,9 +38,13 @@ export async function extractMcpToolsInfo(providers: ApiProvider[]): Promise<str
       await mcpProvider;
 
       const tools = await mcpProvider.getAvailableTools();
+      const cacheMetadata = mcpProvider.getToolListCacheMetadata?.() ?? {};
 
       if (tools.length > 0) {
         toolsInfo.push('\nAvailable MCP tools:');
+        if (Object.keys(cacheMetadata).length > 0) {
+          toolsInfo.push(`MCP tool list cache metadata: ${JSON.stringify(cacheMetadata)}`);
+        }
 
         for (const tool of tools) {
           toolsInfo.push(JSON.stringify(tool));

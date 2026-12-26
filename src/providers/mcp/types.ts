@@ -40,10 +40,27 @@ export interface MCPToolInputSchema {
   [key: string]: any;
 }
 
+export interface MCPToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+  [key: string]: unknown;
+}
+
+export interface MCPToolListCacheMetadata {
+  ttlMs?: number;
+  cacheScope?: 'public' | 'private' | string;
+}
+
 export interface MCPTool {
   name: string;
   description: string;
   inputSchema: MCPToolInputSchema;
+  outputSchema?: Record<string, unknown>;
+  annotations?: MCPToolAnnotations;
+  _meta?: Record<string, unknown>;
 }
 
 export interface MCPToolResult {
@@ -52,5 +69,8 @@ export interface MCPToolResult {
   error?: string;
   /** Set when the tool resolved with a protocol-level `isError: true` result. */
   isError?: true;
+  resultType?: 'complete' | 'input_required' | string;
+  inputRequests?: Record<string, unknown>;
+  requestState?: string;
   raw?: unknown;
 }

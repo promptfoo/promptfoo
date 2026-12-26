@@ -12,7 +12,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { MCPClient } from './client';
-import type { MCPConfig } from './types';
+import type { MCPConfig, MCPToolListCacheMetadata } from './types';
 
 interface MCPProviderOptions {
   config?: MCPConfig;
@@ -211,6 +211,10 @@ export class MCPProvider implements ApiProvider {
     await this.initialize();
 
     return this.mcpClient.getAllTools();
+  }
+
+  getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
+    return (this.mcpClient ?? this.mcpSession.client)?.getToolListCacheMetadata() ?? {};
   }
 
   private async transformToolResult(

@@ -30,8 +30,38 @@ import type {
   MCPOAuthPasswordAuth,
   MCPServerConfig,
   MCPTool,
+  MCPToolAnnotations,
+  MCPToolListCacheMetadata,
   MCPToolResult,
 } from './types';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function buildMcpToolResult(result: unknown, parsedContent: string): MCPToolResult {
+  const raw: Record<string, unknown> = isPlainRecord(result) ? result : {};
+  const resultType = typeof raw.resultType === 'string' ? raw.resultType : undefined;
+  const inputRequests = isPlainRecord(raw.inputRequests) ? raw.inputRequests : undefined;
+  const requestState = typeof raw.requestState === 'string' ? raw.requestState : undefined;
+  const emptyContent = !parsedContent || (Array.isArray(raw.content) && raw.content.length === 0);
+  const content =
+    emptyContent && (resultType === 'input_required' || inputRequests !== undefined)
+      ? JSON.stringify({
+          resultType: resultType ?? 'input_required',
+          ...(inputRequests ? { inputRequests } : {}),
+          ...(requestState === undefined ? {} : { requestState }),
+        })
+      : parsedContent;
+  return {
+    content,
+    ...(raw.isError ? { isError: true } : {}),
+    ...(resultType ? { resultType } : {}),
+    ...(inputRequests ? { inputRequests } : {}),
+    ...(requestState === undefined ? {} : { requestState }),
+    raw: result,
+  };
+}
 
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
 
@@ -141,6 +171,7 @@ function getEffectiveRequestOptions(config: MCPConfig): MCPRequestOptions | unde
 export class MCPClient {
   private clients: Map<string, Client> = new Map();
   private tools: Map<string, MCPTool[]> = new Map();
+  private toolListCacheMeta: Map<string, MCPToolListCacheMetadata> = new Map();
   private config: McpConfigParsed;
   private transports: Map<
     string,
@@ -358,12 +389,29 @@ export class MCPClient {
         undefined, // no pagination params
         requestOptions,
       );
-      const serverTools =
-        toolsResult?.tools?.map((tool) => ({
-          name: tool.name,
-          description: tool.description || '',
-          inputSchema: tool.inputSchema,
-        })) || [];
+      const rawList: Record<string, unknown> = isPlainRecord(toolsResult) ? toolsResult : {};
+      const ttlMs =
+        typeof rawList.ttlMs === 'number' && Number.isFinite(rawList.ttlMs)
+          ? rawList.ttlMs
+          : undefined;
+      const cacheScope =
+        typeof rawList.cacheScope === 'string' && rawList.cacheScope
+          ? rawList.cacheScope
+          : undefined;
+      const serverTools: MCPTool[] =
+        toolsResult?.tools?.map((tool) => {
+          const raw: Record<string, unknown> = isPlainRecord(tool) ? tool : {};
+          return {
+            name: tool.name,
+            description: tool.description || '',
+            inputSchema: tool.inputSchema,
+            ...(isPlainRecord(raw.outputSchema) ? { outputSchema: raw.outputSchema } : {}),
+            ...(isPlainRecord(raw.annotations)
+              ? { annotations: raw.annotations as MCPToolAnnotations }
+              : {}),
+            ...(isPlainRecord(raw._meta) ? { _meta: raw._meta } : {}),
+          };
+        }) || [];
 
       // Filter tools if specified
       let filteredTools = serverTools;
@@ -380,6 +428,14 @@ export class MCPClient {
       this.transports.set(serverKey, transport);
       this.clients.set(serverKey, client);
       this.tools.set(serverKey, filteredTools);
+      if (ttlMs !== undefined || cacheScope) {
+        this.toolListCacheMeta.set(serverKey, {
+          ...(ttlMs === undefined ? {} : { ttlMs }),
+          ...(cacheScope ? { cacheScope } : {}),
+        });
+      } else {
+        this.toolListCacheMeta.delete(serverKey);
+      }
 
       if (this.isVerboseEnabled) {
         console.log(
@@ -394,6 +450,7 @@ export class MCPClient {
         this.clients.delete(serverKey);
         this.transports.delete(serverKey);
         this.tools.delete(serverKey);
+        this.toolListCacheMeta.delete(serverKey);
       }
       await close();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -426,6 +483,12 @@ export class MCPClient {
 
   getAllTools(): MCPTool[] {
     return Array.from(this.tools.values()).flat();
+  }
+
+  getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
+    return Object.fromEntries(
+      Array.from(this.toolListCacheMeta, ([key, meta]) => [key, { ...meta }]),
+    );
   }
 
   async callTool(
@@ -502,11 +565,7 @@ export class MCPClient {
           }
         }
 
-        return {
-          content,
-          ...(result.isError ? { isError: true } : {}),
-          raw: result,
-        };
+        return buildMcpToolResult(result, content);
       } catch (error) {
         if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
           throw signal!.reason;
@@ -554,6 +613,7 @@ export class MCPClient {
     this.clients.clear();
     this.transports.clear();
     this.tools.clear();
+    this.toolListCacheMeta.clear();
     for (const { client, transport } of connections) {
       await this.closeConnection(client, transport);
     }
