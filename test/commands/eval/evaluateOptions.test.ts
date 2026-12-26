@@ -554,6 +554,38 @@ it.each([
   expect((await outputs(replay)).sort()).toEqual(expected);
 });
 
+it.each([
+  { flags: {}, expected: 'Hello Bob' },
+  { flags: { filterPattern: '^Carol$' }, expected: 'Hello Carol' },
+])('replays the effective configured pattern with $flags', async ({ flags, expected }) => {
+  const result = await run(
+    {
+      tests: tests.map((test) => ({ ...test, description: test.vars.name })),
+      commandLineOptions: { filterPattern: '^Bob$' },
+    },
+    flags,
+  );
+  expect(await outputs(result)).toEqual([expected]);
+  const empty = await Eval.create(result.config, [{ raw: prompt, label: prompt }], {
+    runtimeOptions: result.runtimeOptions,
+  });
+  saved.push(empty);
+  expect(await outputs(await resume(empty.id))).toEqual([expected]);
+});
+
+it('applies the configured pattern before the first-N limit in each scenario', async () => {
+  const cases = tests.map((test) => ({ ...test, description: test.vars.name }));
+  const config = {
+    scenarios: ['A', 'B'].map((description) => ({ description, config: [{}], tests: cases })),
+    commandLineOptions: { filterPattern: 'Bob|Carol', filterFirstN: 1 },
+  };
+  expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Bob']);
+  expect(await outputs(await run(config, { filterPattern: '^Alice$' }))).toEqual([
+    'Hello Alice',
+    'Hello Alice',
+  ]);
+});
+
 it('retries the original matching test despite a different --filter-pattern', async () => {
   vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
   const config = { tests: [tests[0], { ...tests[1], description: 'selected' }] };
@@ -584,6 +616,7 @@ it.each([
   },
   { config: { commandLineOptions: { filterFirstN: 1 } }, flags: {}, expected: ['Hello implicit'] },
   { config: {}, flags: { filterMetadata: 'category=drop' }, expected: [] },
+  { config: { commandLineOptions: { filterPattern: 'no match' } }, flags: {}, expected: [] },
   { config: {}, flags: { filterPattern: 'no match' }, expected: [] },
   { config: {}, flags: { filterRange: '1:2' }, expected: [] },
   { config: { scenarios: [] }, flags: { filterRange: '0:1' }, expected: [] },
