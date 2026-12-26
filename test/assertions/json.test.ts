@@ -58,8 +58,8 @@ describe.each([
       // Observe the real Ajv validators, rather than replacing compilation.
       const validators = compile.mock.results
         .filter((_result, index) => {
-          const compiled = compile.mock.calls[index][0] as { properties?: { count?: unknown } };
-          return compiled?.properties?.count !== undefined;
+          const [compiled] = compile.mock.calls[index];
+          return typeof compiled === 'object' && compiled.properties?.count !== undefined;
         })
         .map((result) => result.value);
       expect(validators.length).toBe(4);
@@ -69,6 +69,41 @@ describe.each([
     } finally {
       compile.mockRestore();
     }
+  });
+
+  it('checks the current meta-schema even after a successful grade', async () => {
+    const ajv = getAjv();
+    const id = 'https://example.test/meta/' + type;
+    const value = JSON.stringify({ $schema: id, type: 'object' });
+    ajv.addMetaSchema({ $id: id, type: 'object' });
+    try {
+      expect((await grade(valid, value)).pass).toBe(true);
+      ajv.removeSchema(id);
+      await expect(grade(valid, value)).rejects.toThrow('no schema with key or ref');
+      ajv.addMetaSchema({ $id: id, type: 'object', required: ['description'] });
+      await expect(grade(valid, value)).rejects.toThrow("required property 'description'");
+    } finally {
+      ajv.removeSchema(id);
+    }
+  });
+
+  it('checks a replaced keyword in a nested schema', async () => {
+    const ajv = getAjv();
+    const value = 'type: object\nproperties:\n  name: {checkName: true}';
+    ajv.addKeyword({ keyword: 'checkName', validate: () => true });
+    try {
+      expect((await grade(valid, value)).pass).toBe(true);
+      ajv.removeKeyword('checkName');
+      ajv.addKeyword({ keyword: 'checkName', validate: () => false });
+      expect((await grade(valid, value)).pass).toBe(false);
+    } finally {
+      ajv.removeKeyword('checkName');
+    }
+  });
+
+  it('retains scalar schema failures', async () => {
+    await expect(grade(valid, 'null')).rejects.toThrow(TypeError);
+    await expect(grade(valid, '42')).rejects.toThrow('schema must be object or boolean');
   });
 
   it('applies boolean schemas and validates unsupported values even for non-JSON output', async () => {
