@@ -3,6 +3,7 @@ import path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { resolveAssertionFileUrl } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -402,6 +403,91 @@ describe('external JavaScript graders', () => {
           }),
         ),
       ).rejects.toThrow(/must (export|be) a function/);
+    });
+  });
+});
+
+describe('assertion scripts whose filenames contain colons', () => {
+  let directory: string;
+
+  beforeAll(() => {
+    directory = createTempDir();
+    fs.writeFileSync(
+      path.join(directory, 'checks:prod.js'),
+      "module.exports = () => 'blue';\nmodule.exports.grade = () => 'green';\n",
+    );
+  });
+
+  afterAll(() => removeTempDir(directory));
+
+  it('executes the existing script itself instead of treating the colon as an export separator', async () => {
+    const result = await cliState.withBasePath(directory, () =>
+      runAssertion({
+        assertion: { type: 'contains', value: 'file://checks:prod.js' },
+        test: {},
+        providerResponse: { output: 'sky blue' },
+      }),
+    );
+    expect(result.pass).toBe(true);
+  });
+
+  it('keeps an explicit export selector after a colon-containing script path', async () => {
+    const result = await cliState.withBasePath(directory, () =>
+      runAssertion({
+        assertion: { type: 'equals', value: 'file://checks:prod.js:grade' },
+        test: {},
+        providerResponse: { output: 'green' },
+      }),
+    );
+    expect(result.pass).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'invokes the named export when the literal path is a directory',
+    async () => {
+      fs.writeFileSync(path.join(directory, 'checks.mjs'), 'export const grade = () => true;');
+      fs.mkdirSync(path.join(directory, 'checks.mjs:grade'));
+
+      const result = await cliState.withBasePath(directory, () =>
+        runAssertion({
+          assertion: { type: 'javascript', value: 'file://checks.mjs:grade' },
+          test: {},
+          providerResponse: { output: 'ok' },
+        }),
+      );
+      expect(result.pass).toBe(true);
+    },
+  );
+
+  it('resolves namespaced Ruby methods after a colon-containing directory', () => {
+    const basePath = path.join(directory, 'ruby');
+    expect(
+      cliState.withBasePath(basePath, () =>
+        resolveAssertionFileUrl('file://scripts:local/some_ruby_file.rb:MyModule::Nested.method'),
+      ),
+    ).toEqual({
+      filePath: path.resolve(basePath, 'scripts:local/some_ruby_file.rb'),
+      functionName: 'MyModule::Nested.method',
+    });
+  });
+
+  it('resolves Ruby multiplication-operator selectors', () => {
+    const basePath = path.join(directory, 'ruby');
+    expect(
+      cliState.withBasePath(basePath, () => resolveAssertionFileUrl('file://checks.rb:Checks.*')),
+    ).toEqual({
+      filePath: path.resolve(basePath, 'checks.rb'),
+      functionName: 'Checks.*',
+    });
+  });
+
+  it('resolves Ruby division-operator selectors', () => {
+    const basePath = path.join(directory, 'ruby');
+    expect(
+      cliState.withBasePath(basePath, () => resolveAssertionFileUrl('file://checks.rb:Checks./')),
+    ).toEqual({
+      filePath: path.resolve(basePath, 'checks.rb'),
+      functionName: 'Checks./',
     });
   });
 });

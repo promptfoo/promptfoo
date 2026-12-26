@@ -64,6 +64,26 @@ describe('config file references', () => {
     });
   });
 
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal data file whose name contains .rb:',
+    async () => {
+      files.write('report.rb:2026-05-27.json', '{"id":1}');
+      await expect(
+        loadFileReference('file://report.rb:2026-05-27.json', files.directory),
+      ).resolves.toEqual({ id: 1 });
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'loads a literal .rb: data file whose suffix looks like a Ruby selector',
+    async () => {
+      files.write('report.rb:Summary.json', '{"id":2}');
+      await expect(
+        loadFileReference('file://report.rb:Summary.json', files.directory),
+      ).resolves.toEqual({ id: 2 });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],
@@ -78,6 +98,24 @@ describe('config file references', () => {
       abortSignal: undefined,
     });
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'prefers an existing colon-named Python config over a shorter JS prefix',
+    async () => {
+      files.write('settings.mjs', 'export default () => ({ limit: 1 });');
+      files.write('settings.mjs:prod.py', '# python settings');
+      vi.mocked(runPython).mockResolvedValue({ limit: 4 });
+      await expect(
+        loadFileReference('file://settings.mjs:prod.py:get_config', files.directory),
+      ).resolves.toEqual({ limit: 4 });
+      expect(runPython).toHaveBeenCalledWith(
+        path.join(files.directory, 'settings.mjs:prod.py'),
+        'get_config',
+        [],
+        { abortSignal: undefined },
+      );
+    },
+  );
 
   it('passes cancellation through nested Python references and skips later files', async () => {
     const controller = new AbortController();

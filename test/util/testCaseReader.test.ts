@@ -15,6 +15,7 @@ import {
   loadTestsFromGlob,
   readTest,
   readTestConfigs,
+  readTestFiles,
   readTests,
   resolveTestsWatchPaths,
 } from '../../src/util/testCaseReader';
@@ -461,6 +462,30 @@ describe('structured test files', () => {
     // @ts-expect-error Invalid untyped user config
     await expect(readTests({ invalid: 'format' })).resolves.toEqual([]);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("Unsupported 'tests' format"));
+  });
+
+  it('keeps assertion script references in external test files', async () => {
+    write('script.js', 'module.exports = () => "x";');
+    write(
+      'cases.yaml',
+      JSON.stringify([
+        { vars: { q: 'a' }, assert: [{ type: 'equals', value: 'file://script.js' }] },
+      ]),
+    );
+    const [row] = await readTests('cases.yaml', base);
+    const assertion = row.assert?.[0];
+    expect(assertion && 'value' in assertion ? assertion.value : undefined).toBe(
+      'file://script.js',
+    );
+  });
+
+  it('loads vars files without treating nested assert keys as test assertions', async () => {
+    write('snippet.js', 'console.log("hi")');
+    write('vars.yaml', 'payload:\n  assert:\n    - value: file://snippet.js');
+    const vars = await cliState.withBasePath(base, () => readTestFiles('vars.yaml', base));
+    expect((vars.payload as { assert: { value: string }[] }).assert[0].value).toBe(
+      'console.log("hi")',
+    );
   });
 
   it('warns for misplaced assert in vars unless explicitly disabled', async () => {
