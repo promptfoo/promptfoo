@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import type { Sheet } from 'read-excel-file/node';
+import type { CellValue, Sheet } from 'read-excel-file/node';
 
 import type { CsvRow } from '../types/index';
 
@@ -40,6 +40,23 @@ function selectSheet(sheets: Sheet[], selector: string): Sheet {
   return sheet;
 }
 
+/**
+ * Excel dates have no time zone and are read as UTC. `String(date)` would move them into the time
+ * zone of this machine, which can be the day before.
+ */
+function stringifyCell(cell: CellValue | null | undefined): string {
+  if (!(cell instanceof Date)) {
+    return String(cell ?? '');
+  }
+  const [date, time] = cell.toISOString().slice(0, 19).split('T');
+  // A time without a date is on day zero of the workbook's date system, 1900 or 1904. The reader does
+  // not say which system that is, so midnight on 1904-01-01 stays a date.
+  if (date === '1899-12-31' || (date === '1904-01-01' && time !== '00:00:00')) {
+    return time;
+  }
+  return time === '00:00:00' ? date : `${date}T${time}`;
+}
+
 export async function parseXlsxFile(filePath: string): Promise<CsvRow[]> {
   const actualFilePath = getExcelWorkbookPath(filePath) ?? filePath;
   const sheetSpecifier = filePath.slice(actualFilePath.length + 1);
@@ -63,7 +80,7 @@ export async function parseXlsxFile(filePath: string): Promise<CsvRow[]> {
   }
 
   const { sheet: sheetName, data: rows } = selectSheet(sheets, sheetSpecifier);
-  const headers = rows[0]?.map((cell) => String(cell ?? ''));
+  const headers = rows[0]?.map(stringifyCell);
   if (headers && !headers.some(Boolean)) {
     throw new Error(`Sheet "${sheetName}" has no valid column headers`);
   }
@@ -75,7 +92,7 @@ export async function parseXlsxFile(filePath: string): Promise<CsvRow[]> {
   const data = rows
     .slice(1)
     .map((row) =>
-      Object.fromEntries(headers.map((header, index) => [header, String(row[index] ?? '')])),
+      Object.fromEntries(headers.map((header, index) => [header, stringifyCell(row[index])])),
     );
   if (!data.some((row) => headers.some((header) => row[header].trim()))) {
     throw new Error(
