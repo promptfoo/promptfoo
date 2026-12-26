@@ -28,6 +28,23 @@ describe('renderPrompt with skipRenderVars', () => {
       expect(prefix).toHaveBeenCalledTimes(1);
     });
 
+    it('resolves conditional local bindings without evaluating stored syntax', async () => {
+      const vars = {
+        enabled: true,
+        answer: 'ok {{7*7}}',
+        message: '{% if enabled %}{% set message = answer %}{% endif %}{{ message | upper }}',
+      };
+      const result = await renderPrompt(
+        { raw: '{{message}}', label: 'test' },
+        vars,
+        {},
+        undefined,
+        undefined,
+        ['answer'],
+      );
+      expect(result).toBe('OK {{7*7}}');
+    });
+
     it('inserts stored bytes unchanged when a wrapper ends with an incomplete tag', async () => {
       const vars = {
         wrapper: 'wrapper: {{alias}}; literal {%',

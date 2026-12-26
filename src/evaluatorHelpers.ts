@@ -554,7 +554,11 @@ export async function renderPrompt(
             pendingVars.has(match[1]),
           );
         }
-        return ![...pendingVars].some((sourceVar) => templateReferencesVariable(value, sourceVar));
+        // Only other wrappers can become ready first. Let Nunjucks resolve local bindings
+        // such as a conditional set of the wrapper's own name during its single render.
+        return ![...pendingVars].some(
+          (sourceVar) => sourceVar !== key && templateReferencesVariable(value, sourceVar),
+        );
       });
       if (renderableVars.length === 0) {
         break;
