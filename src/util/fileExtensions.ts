@@ -68,10 +68,10 @@ export function parseFileUrl(
   // JS export names may contain both slashes and colons. Prefer a literal
   // file, then the longest existing script path (including colon-named Python
   // or Ruby scripts), ignoring a drive-letter colon.
+  if (fileExists?.(filePath)) {
+    return { filePath };
+  }
   if (fileExists && filePath.indexOf(':', 2) < lastColon) {
-    if (fileExists(filePath)) {
-      return { filePath };
-    }
     const lastCandidate = filePath.slice(0, lastColon);
     if (isScriptFilePath(lastCandidate) && fileExists(lastCandidate)) {
       return { filePath: lastCandidate, functionName: filePath.slice(lastColon + 1) };
@@ -89,12 +89,6 @@ export function parseFileUrl(
     }
   }
 
-  // A colon can separate data suffixes from a .js-looking name; an existing
-  // literal file wins over splitting it into a script plus export selector.
-  if (fileExists?.(filePath)) {
-    return { filePath };
-  }
-
   const candidate = filePath.slice(0, lastColon);
   const functionName = filePath.slice(lastColon + 1);
   if (isJavascriptFile(candidate) || candidate.endsWith('.py')) {
@@ -105,7 +99,7 @@ export function parseFileUrl(
   // be part of a literal filename, e.g. report.rb:2026-05-27.json, so only
   // assertion-aware callers opt in, and only after the literal file check.
   const rubyEnd = filePath.lastIndexOf('.rb:');
-  if (options.allowRubySelector && rubyEnd >= 0 && !fileExists?.(filePath)) {
+  if (options.allowRubySelector && rubyEnd >= 0) {
     const method = filePath.slice(rubyEnd + 4);
     if (isRubyMethodSelector(method)) {
       return { filePath: filePath.slice(0, rubyEnd + 3), functionName: method };

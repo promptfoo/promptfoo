@@ -1,4 +1,3 @@
-import { existsSync } from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import process from 'process';
@@ -38,7 +37,8 @@ import {
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
 import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
-import { isJavascriptFile, isScriptFilePath, parseFileUrl } from '../../util/fileExtensions';
+import { isJavascriptFile, isScriptFilePath } from '../../util/fileExtensions';
+import { parseFileUrlFromBase } from '../../util/functions/loadFunction';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
@@ -566,11 +566,9 @@ function resolveSourceAssertions(assertions: AssertionOrSet[], basePath: string)
     if (typeof value !== 'string' || !value.startsWith('file://')) {
       return assertion;
     }
-    const { filePath, functionName } = parseFileUrl(
-      value,
-      (candidate) => existsSync(path.resolve(basePath, candidate)),
-      { allowRubySelector: true },
-    );
+    const { filePath, functionName } = parseFileUrlFromBase(value, basePath, {
+      allowRubySelector: true,
+    });
     if (path.isAbsolute(filePath) || !isScriptFilePath(filePath)) {
       return assertion;
     }

@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import crypto from 'crypto';
 import path from 'path';
 
@@ -13,7 +12,7 @@ import {
   maybeLoadToolsFromExternalFile,
 } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
-import { parseFileUrl } from '../../util/functions/loadFunction';
+import { parseFileUrl, parseFileUrlFromBase } from '../../util/functions/loadFunction';
 import { renderVarsInObject } from '../../util/index';
 import { getAjv } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
@@ -2164,9 +2163,7 @@ export function resolveGoogleConfigFileReference(reference: string, basePath?: s
     return reference;
   }
 
-  const { filePath } = parseFileUrl(reference, (candidate) =>
-    existsSync(path.resolve(basePath, candidate)),
-  );
+  const { filePath } = parseFileUrlFromBase(reference, basePath);
   const isAbsolute = path.isAbsolute(filePath) || path.win32.isAbsolute(filePath);
   return `file://${isAbsolute ? filePath : path.resolve(basePath, filePath)}`;
 }

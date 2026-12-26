@@ -16,7 +16,11 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile, isScriptFilePath, parseFileUrl } from './fileExtensions';
-import { localFilePath, parsePromptScriptPath } from './functions/loadFunction';
+import {
+  localFilePath,
+  parseFileUrlFromBase,
+  parsePromptScriptPath,
+} from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
@@ -215,13 +219,9 @@ export function maybeLoadFromExternalFile(
 
   const basePathAbs = path.resolve(cliState.basePath || '');
   const allowRubySelector = context === 'assertion' || renderedFilePath.includes('.rb:');
-  let parsed = parseFileUrl(
-    renderedFilePath,
-    allowRubySelector
-      ? (candidate) => fs.existsSync(path.resolve(basePathAbs, candidate))
-      : undefined,
-    { allowRubySelector },
-  );
+  let parsed = allowRubySelector
+    ? parseFileUrlFromBase(renderedFilePath, basePathAbs, { allowRubySelector: true })
+    : parseFileUrl(renderedFilePath);
   // A `.rb:` selector like report.rb:Summary.* can look like a data glob, and
   // a suffix like expected.mjs:results:*.json can contain glob magic. Treat
   // those as globs, but keep named exports whose final-colon candidate is a

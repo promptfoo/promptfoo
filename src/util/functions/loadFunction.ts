@@ -9,6 +9,29 @@ import { isJavascriptFile, JAVASCRIPT_EXTENSIONS, parseFileUrl } from '../fileEx
 
 export { parseFileUrl };
 
+/** A directory named like a script selector must not hide the named export. */
+function isRegularFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath, { throwIfNoEntry: false })?.isFile() ?? false;
+  } catch {
+    // A selector can be invalid as a path. Let the loader report actual read errors.
+    return false;
+  }
+}
+
+/** Use the same literal-file precedence as callback loading for local script references. */
+export function parseFileUrlFromBase(
+  fileUrl: string,
+  basePath: string,
+  options?: { allowRubySelector?: boolean },
+) {
+  return parseFileUrl(
+    fileUrl,
+    (candidate) => isRegularFile(path.resolve(basePath, candidate)),
+    options,
+  );
+}
+
 export const functionCache: Record<string, Function> = {};
 
 interface LoadFunctionOptions {
@@ -298,7 +321,7 @@ export async function loadCallbackFromFileUrl(
     const resolvedCandidate = path.resolve(normalizedBase, candidate);
     return (
       (!guardEnabled || isWithinCallbackBase(resolvedCandidate, normalizedBase)) &&
-      fs.existsSync(resolvedCandidate)
+      isRegularFile(resolvedCandidate)
     );
   });
   const resolvedPath = resolveCallbackPath(filePath, options.basePath);

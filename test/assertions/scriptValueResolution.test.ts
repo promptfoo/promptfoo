@@ -442,6 +442,23 @@ describe('assertion scripts whose filenames contain colons', () => {
     expect(result.pass).toBe(true);
   });
 
+  it.runIf(process.platform !== 'win32')(
+    'invokes the named export when the literal path is a directory',
+    async () => {
+      fs.writeFileSync(path.join(directory, 'checks.mjs'), 'export const grade = () => true;');
+      fs.mkdirSync(path.join(directory, 'checks.mjs:grade'));
+
+      const result = await cliState.withBasePath(directory, () =>
+        runAssertion({
+          assertion: { type: 'javascript', value: 'file://checks.mjs:grade' },
+          test: {},
+          providerResponse: { output: 'ok' },
+        }),
+      );
+      expect(result.pass).toBe(true);
+    },
+  );
+
   it('resolves namespaced Ruby methods after a colon-containing directory', () => {
     const basePath = path.join(directory, 'ruby');
     expect(

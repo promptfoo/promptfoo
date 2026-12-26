@@ -104,14 +104,29 @@ describe('loadFunction', () => {
     },
   );
 
+  it.runIf(process.platform !== 'win32')(
+    'skips a directory when resolving a callback with a colon in the export name',
+    async () => {
+      files.write('checks.mjs', 'const check = () => true; export { check as "grade:v2" };');
+      fs.mkdirSync(path.join(files.directory, 'checks.mjs:grade:v2'));
+
+      const check = await loadCallbackFromFileUrl('file://checks.mjs:grade:v2', {
+        basePath: files.directory,
+      });
+      expect(check()).toBe(true);
+    },
+  );
+
   it('rejects escaping callback references before probing the filesystem', async () => {
     const existsSync = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    const statSync = vi.spyOn(fs, 'statSync');
     await expect(
       loadCallbackFromFileUrl('file:////attacker/share/check.js:run:v2', {
         basePath: files.directory,
       }),
     ).rejects.toThrow(/Path traversal rejected/);
     expect(existsSync).not.toHaveBeenCalled();
+    expect(statSync).not.toHaveBeenCalled();
   });
 });
 

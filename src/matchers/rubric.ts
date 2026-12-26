@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -9,7 +8,7 @@ import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
-import { parseFileUrl } from '../util/functions/loadFunction';
+import { parseFileUrlFromBase } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
 import { extractJsonObjects, safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
@@ -71,9 +70,7 @@ export async function loadRubricPrompt(
 
     // Parse the file URL to extract file path and function name
     // This handles colon splitting correctly, including Windows drive letters and :functionName suffix
-    const { filePath, functionName } = parseFileUrl(renderedFilePath, (candidate) =>
-      existsSync(path.resolve(basePath, candidate)),
-    );
+    const { filePath, functionName } = parseFileUrlFromBase(renderedFilePath, basePath);
     const resolvedPath = path.resolve(basePath, filePath);
 
     if (isJavascriptFile(filePath)) {

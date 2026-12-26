@@ -5,7 +5,7 @@ import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
-import { localFilePath, parseFileUrl } from '../util/functions/loadFunction';
+import { localFilePath, parseFileUrlFromBase } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
@@ -125,11 +125,9 @@ export function resolveAssertionFileUrl(fileUrl: string) {
   const basePath = cliState.basePath || '';
   // A colon can belong to the script filename itself (file://checks:prod.js), so
   // prefer a literal file before splitting off an export suffix.
-  const { filePath, functionName } = parseFileUrl(
-    fileUrl,
-    (candidate) => fs.existsSync(path.resolve(basePath, candidate)),
-    { allowRubySelector: true },
-  );
+  const { filePath, functionName } = parseFileUrlFromBase(fileUrl, basePath, {
+    allowRubySelector: true,
+  });
   return { filePath: path.resolve(basePath, filePath), functionName };
 }
 
