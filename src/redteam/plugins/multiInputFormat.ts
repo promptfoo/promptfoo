@@ -6,7 +6,7 @@
 import dedent from 'dedent';
 import logger from '../../logger';
 import { buildInputPromptDescription, type Inputs } from '../../types/shared';
-import { extractAllPromptsFromTags, getPrefixPattern, removePrefix } from '../util';
+import { extractAllPromptsFromTags, promptMarker, removePrefix } from '../util';
 
 export type InputsSchema = Inputs;
 
@@ -49,7 +49,6 @@ export function buildFormatExample(inputs: InputsSchema): string {
   return `{${parts.join(', ')}}`;
 }
 
-const promptMarker = getPrefixPattern('Prompt');
 const promptSeparator = new RegExp(
   String.raw`;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?(?:${promptMarker.source}))`,
   'gi',
