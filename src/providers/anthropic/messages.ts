@@ -103,6 +103,20 @@ async function finalMessageWithStreamedStopDetails(
     : finalMessage;
 }
 
+function initialStreamThrottle(err: APIError, error: string): ProviderResponse {
+  // Anthropic reports both temporary and spend limits under this type.
+  if (err.errorCode?.endsWith('_spend_limit_reached') || error.includes('Quota exceeded:')) {
+    return { error, metadata: { rateLimitKind: 'quota' } };
+  }
+  // A gateway can supply a conflicting code (e.g. insufficient_quota).
+  // Only opt in to replay when the refusal is unambiguous.
+  const code = (err.error as { error?: { code?: unknown } } | undefined)?.error?.code;
+  if (typeof code === 'string' && !code.startsWith('rate_limit') && code !== '429') {
+    return { error, metadata: { rateLimitRetryable: false } };
+  }
+  return { error, metadata: { rateLimitKind: 'rate_limit' } };
+}
+
 /** The request parameters as sent, which can differ from the config (defaults, dropped params). */
 function setRequestSpanAttributes(
   span: Span,
@@ -1334,6 +1348,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // HTTP 200 opens an SSE stream. An explicit throttle before message_start
       // rejects the first turn, whereas a broken stream leaves billing unknown.
       if (
+        accepted &&
         shouldStream &&
         !streamStarted &&
         !lastResponse &&
@@ -1341,7 +1356,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         err.type === 'rate_limit_error' &&
         err.headers?.get('x-should-retry') !== 'false'
       ) {
-        accepted = false;
+        return initialStreamThrottle(err, error);
       }
       if (accepted) {
         error += ' An accepted Messages request may already have been billed.';

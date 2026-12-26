@@ -258,6 +258,49 @@ describe('scheduler recovery outside provider transport retries', () => {
     },
   );
 
+  it.each([
+    { reason: 'temporary throttle', message: 'Too many requests', retry: true },
+    {
+      reason: 'hard quota',
+      message: 'Rate limit exceeded',
+      code: 'insufficient_quota',
+      retry: false,
+    },
+    { reason: 'gateway throttle', message: 'Slow down', code: 'rate_limit_exceeded', retry: true },
+    { reason: 'ramp limit', message: 'Slow down', detail: 'ramp_limit_exceeded', retry: true },
+    {
+      reason: 'spend limit',
+      message: 'Rate limit exceeded',
+      detail: 'contract_spend_limit_reached',
+      retry: false,
+    },
+    { reason: 'quota message', message: 'Quota exceeded: billing limit', retry: false },
+    { reason: 'gateway veto', message: 'Rate limit exceeded', veto: true, retry: false },
+  ])(
+    'handles an explicit Anthropic $reason before message_start',
+    async ({ message, code, detail, veto, retry }) => {
+      const throttle = event('error', {
+        error: {
+          type: 'rate_limit_error',
+          message,
+          code,
+          details: detail && { error_code: detail },
+        },
+      });
+      if (veto) {
+        throttle.headers.set('x-should-retry', 'false');
+      }
+      reply(throttle, streamed(textResponse('recovered')));
+      const result = await call('anthropic:messages:claude-sonnet-4-6', { stream: true });
+      expect(fetch).toHaveBeenCalledTimes(retry ? 2 : 1);
+      if (retry) {
+        expect(result.output).toBe('recovered');
+      } else {
+        expect(result.error).toContain(message);
+      }
+    },
+  );
+
   it('does not replay a rate-limited Anthropic stream once the message starts', async () => {
     const partial = (await streamed(textResponse('partial')).text()).split(
       'event: message_delta',
