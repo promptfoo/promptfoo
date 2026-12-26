@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterAll, beforeAll, expect } from 'vitest';
+import { beforeAll, expect } from 'vitest';
 
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 export const CLI_PATH = path.join(ROOT_DIR, 'dist/src/main.js');
@@ -16,32 +17,34 @@ export function checkBuiltCli() {
   }
 }
 
-export function setupOutputDir(dir: string) {
+export function setupOutputDir() {
+  const dir = path.join(__dirname, `.temp-output-${randomUUID()}`);
   beforeAll(() => {
-    fs.mkdirSync(dir, { recursive: true });
+    checkBuiltCli();
+    fs.mkdirSync(dir);
+    return () => fs.rmSync(dir, { recursive: true, force: true });
   });
-  afterAll(() => {
-    if (fs.existsSync(dir)) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  return dir;
 }
 
 export function runCli(
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
 ): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
+  const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: options.cwd || ROOT_DIR,
     encoding: 'utf-8',
     env: { ...process.env, ...options.env, NO_COLOR: '1' },
     timeout: options.timeout || 60000,
   });
 
+  if (result.status === null || result.error) {
+    throw result.error ?? new Error(`CLI terminated by ${result.signal}`);
+  }
   return {
     stdout: result.stdout || '',
     stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
+    exitCode: result.status,
   };
 }
 
@@ -57,7 +60,7 @@ export function runEvalFixture(
   const config = path.join(CONFIGS_DIR, configFile);
   const args = ['eval', '-c', config, ...flags, '-o', outputPath, '--no-cache'];
   const { exitCode, stderr } = runCli(args, { cwd });
-  expect(exitCode).toBe(0);
+  expect(exitCode, stderr).toBe(0);
   for (const message of rejectStderr) {
     expect(stderr).not.toContain(message);
   }

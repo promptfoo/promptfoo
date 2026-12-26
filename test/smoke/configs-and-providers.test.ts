@@ -12,23 +12,13 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getOpenAiMissingApiKeyMessage } from '../providers/openai/shared';
-import {
-  CLI_PATH,
-  CONFIGS_DIR,
-  checkBuiltCli,
-  runCli,
-  runEvalFixture,
-  setupOutputDir,
-} from './runCli';
+import { CLI_PATH, CONFIGS_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-configs');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Config Format Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   it.each(['js', 'mjs'])(
     'loads .%s configs with extensionless helper imports in a fresh CLI',
     (ext) => {
@@ -158,8 +148,6 @@ describe('Config Format Smoke Tests', () => {
 });
 
 describe('Provider Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   it('resolves a JavaScript provider entry to its TypeScript implementation', () => {
     const providerPath = path.join(OUTPUT_DIR, 'alias-provider.ts');
     const configPath = path.join(OUTPUT_DIR, 'alias-config.json');
@@ -309,8 +297,6 @@ describe('Provider Smoke Tests', () => {
 });
 
 describe('Data Loading Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('4.2 Tests Loading', () => {
     it('4.2.2 - loads tests from CSV file', () => {
       const outputPath = path.join(OUTPUT_DIR, 'csv-tests-output.json');
@@ -355,8 +341,6 @@ describe('Data Loading Smoke Tests', () => {
 });
 
 describe('Assertion Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('5.1 Built-in Assertions', () => {
     it('5.1.3, 5.1.5, 5.1.6, 5.2.1 - various assertion types work correctly', () => {
       const outputPath = path.join(OUTPUT_DIR, 'assertions-output.json');

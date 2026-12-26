@@ -14,10 +14,9 @@ import { createRequire } from 'node:module';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CONFIGS_DIR,
-  checkBuiltCli,
   FIXTURES_DIR,
   ROOT_DIR,
   runCli,
@@ -25,12 +24,9 @@ import {
   setupOutputDir,
 } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-recent');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Recent Bug Regression Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('File Reference Handling', () => {
     describe('#6253 - file:// references in assertion values', () => {
       it('uses script output for file:// references in assertion values', () => {

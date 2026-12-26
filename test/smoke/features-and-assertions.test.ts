@@ -9,15 +9,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-import { CONFIGS_DIR, checkBuiltCli, runCli, runEvalFixture, setupOutputDir } from './runCli';
+import { describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-features');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Named Function Provider Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('5.1 Additional Assertions', () => {
     it('5.1.2 - not-contains assertion', () => {
       const outputPath = path.join(OUTPUT_DIR, 'not-contains-output.json');
@@ -61,8 +58,6 @@ describe('Named Function Provider Smoke Tests', () => {
 });
 
 describe('Test Generator Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('4.2 JavaScript Test Generator', () => {
     it('4.2.7 - loads tests from JavaScript generator file', () => {
       const outputPath = path.join(OUTPUT_DIR, 'js-generator-output.json');
@@ -82,8 +77,6 @@ describe('Test Generator Smoke Tests', () => {
 });
 
 describe('Additional Assertion Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('5.1 Built-in Assertions', () => {
     it('5.1.1 - contains assertion', () => {
       const outputPath = path.join(OUTPUT_DIR, 'contains-output.json');
@@ -108,8 +101,6 @@ describe('Additional Assertion Smoke Tests', () => {
 });
 
 describe('Transform Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('6.1 Response Transforms', () => {
     it('6.1.1 - transform response expression', () => {
       const outputPath = path.join(OUTPUT_DIR, 'transform-output.json');
@@ -120,8 +111,6 @@ describe('Transform Smoke Tests', () => {
 });
 
 describe('Feature Integration Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('7.1 Provider Config Options', () => {
     it('7.1.1 - provider with config options', () => {
       const outputPath = path.join(OUTPUT_DIR, 'provider-config-output.json');

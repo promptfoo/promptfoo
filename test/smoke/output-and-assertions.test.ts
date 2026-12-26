@@ -18,15 +18,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-import { CONFIGS_DIR, checkBuiltCli, runCli, runEvalFixture, setupOutputDir } from './runCli';
+import { describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-assertions');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Output and Assertion Variants Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('5.1.8 contains-all Assertion', () => {
     it('5.1.8 - contains-all requires all values present', () => {
       const outputPath = path.join(OUTPUT_DIR, 'contains-all-output.json');

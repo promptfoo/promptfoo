@@ -17,10 +17,9 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CONFIGS_DIR,
-  checkBuiltCli,
   FIXTURES_DIR,
   ROOT_DIR,
   runCli,
@@ -28,7 +27,7 @@ import {
   setupOutputDir,
 } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-regression');
+const OUTPUT_DIR = setupOutputDir();
 
 /**
  * Check if Go is available on the system
@@ -55,9 +54,6 @@ function isRubyAvailable(): boolean {
 }
 
 describe('0.120.x Regression Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('10.1 ESM Module Loading', () => {
     describe('10.1.1 CJS module.exports Provider', () => {
       it('loads .js provider with module.exports syntax', () => {

@@ -9,15 +9,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-import { CONFIGS_DIR, checkBuiltCli, runCli, runEvalFixture, setupOutputDir } from './runCli';
+import { describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Eval Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('1.4 Eval Command', () => {
     it('1.4.1 - runs basic eval with echo provider', () => {
       const configPath = path.join(CONFIGS_DIR, 'basic.yaml');

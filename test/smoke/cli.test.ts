@@ -202,8 +202,7 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.2 Init Command', () => {
-    const tempDir = path.join(ROOT_DIR, 'test/smoke/.temp-init-test');
-    setupOutputDir(tempDir);
+    const tempDir = setupOutputDir();
 
     it('1.2.1 - init --no-interactive creates config file', () => {
       const initDir = path.join(tempDir, 'init-test');

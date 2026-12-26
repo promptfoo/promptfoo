@@ -229,7 +229,7 @@ npx vitest run test/smoke/cli.test.ts --config vitest.smoke.config.ts
 
 See [eval.test.ts](smoke/eval.test.ts) for the built CLI pattern and [basic.yaml](smoke/fixtures/configs/basic.yaml) for a deterministic echo provider fixture.
 
-- Import the helpers from [runCli.ts](smoke/runCli.ts). Use `beforeAll(checkBuiltCli)` to check for the build and `setupOutputDir(dir)` to create and clean up a suite’s temporary output directory. Use distinct directories across files.
+- Import the helpers from [runCli.ts](smoke/runCli.ts). Use `const outputDir = setupOutputDir()` at file scope to check for the build and allocate a unique directory with automatic cleanup. Use `beforeAll(checkBuiltCli)` if no output directory is needed.
 - Use `runEvalFixture('basic.yaml', outputPath)` for successful JSON evals. It loads a config from `fixtures/configs`, runs the built CLI without caching, checks the exit code and parses the output. Assert the expected result in the test.
 - Use `runCli` for other commands, custom environments, alternate exit codes or output formats. Check the exit code and relevant output.
 

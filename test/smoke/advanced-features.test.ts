@@ -18,22 +18,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-import {
-  CONFIGS_DIR,
-  checkBuiltCli,
-  FIXTURES_DIR,
-  runCli,
-  runEvalFixture,
-  setupOutputDir,
-} from './runCli';
+import { describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, FIXTURES_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-advanced');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Advanced Features Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('1.4.8 Environment File Loading', () => {
     it('1.4.8 - --env-file loads environment variables', () => {
       const envFilePath = path.join(FIXTURES_DIR, 'data/test.env');

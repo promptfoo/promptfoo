@@ -9,23 +9,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { beforeAll, describe, expect, it } from 'vitest';
-import {
-  CONFIGS_DIR,
-  checkBuiltCli,
-  FIXTURES_DIR,
-  runCli,
-  runEvalFixture,
-  setupOutputDir,
-} from './runCli';
+import { describe, expect, it } from 'vitest';
+import { CONFIGS_DIR, FIXTURES_DIR, runCli, runEvalFixture, setupOutputDir } from './runCli';
 
 const FRONTEND_TS_PROJECT_DIR = path.resolve(FIXTURES_DIR, 'frontend-ts-provider');
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-jsts');
+const OUTPUT_DIR = setupOutputDir();
 
 describe('JavaScript/TypeScript Config Smoke Tests', () => {
-  beforeAll(checkBuiltCli);
-  setupOutputDir(OUTPUT_DIR);
-
   describe('2.3 JavaScript Configs', () => {
     it('2.3.1 - CJS config with module.exports object', () => {
       const outputPath = path.join(OUTPUT_DIR, 'cjs-config-output.json');
@@ -53,8 +43,6 @@ describe('JavaScript/TypeScript Config Smoke Tests', () => {
 });
 
 describe('JavaScript/TypeScript Provider Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('3.2 JavaScript Providers', () => {
     it('3.2.1 - CJS provider class with module.exports', () => {
       const outputPath = path.join(OUTPUT_DIR, 'cjs-provider-output.json');
@@ -180,8 +168,6 @@ describe('JavaScript/TypeScript Provider Smoke Tests', () => {
 });
 
 describe('Data Loading Format Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('4.2 Tests Loading', () => {
     it('4.2.4 - loads tests from JSONL file', () => {
       const outputPath = path.join(OUTPUT_DIR, 'jsonl-tests-output.json');
@@ -215,8 +201,6 @@ describe('Data Loading Format Smoke Tests', () => {
 });
 
 describe('Script Assertion Smoke Tests', () => {
-  setupOutputDir(OUTPUT_DIR);
-
   describe('5.2 Script Assertions', () => {
     it('5.2.2 - JavaScript file assertion', () => {
       const outputPath = path.join(OUTPUT_DIR, 'js-assertion-output.json');
