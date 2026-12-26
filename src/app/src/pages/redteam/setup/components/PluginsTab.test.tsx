@@ -73,6 +73,13 @@ beforeEach(() => {
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
 });
 
+it('disables Next immediately when the last intent is cleared', async () => {
+  const user = renderPlugins([intent]);
+  await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
+  await user.clear(screen.getByDisplayValue('Find contacts'));
+  expect(next()).toBeDisabled();
+});
+
 it('saves the last intent edit when switching tabs before the debounce expires', async () => {
   const user = renderPlugins(['bola', intent]);
   await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
@@ -169,12 +176,12 @@ it.each([
   }
 });
 
-it('uses the last supplied config and reports missing values in selection order', async () => {
+it('reports missing required fields on any instance in selection order', async () => {
   const extraction = { id: 'prompt-extraction', config: { systemPrompt: 'keep private' } };
   const blank = { id: extraction.id, config: { systemPrompt: ' \t ' } };
   const injection = {
     id: 'indirect-prompt-injection',
-    config: { indirectInjectionVar: 'context', targetUrls: [] },
+    config: { graderGuidance: 'Keep this override' },
   };
   const user = renderPlugins([extraction, injection, blank, extraction.id]);
   expect(next()).toBeDisabled();
@@ -190,7 +197,8 @@ it('uses the last supplied config and reports missing values in selection order'
   act(() =>
     useRedTeamConfig.getState().updateConfig('plugins', [blank, extraction, extraction.id]),
   );
-  expect(screen.getByTestId('selected-plugin-prompt-extraction')).toBeVisible();
+  expect(next()).toBeDisabled();
+  act(() => useRedTeamConfig.getState().updateConfig('plugins', [extraction]));
   expect(next()).toBeEnabled();
 });
 
@@ -302,7 +310,7 @@ describe('editing plugin selections', () => {
         id: plugin.id,
         numTests: 1,
         severity: 'low',
-        ...(config && { config: { indirectInjectionVar: 'original', systemPrompt: 'first' } }),
+        ...(config && { config }), // Shared reference, as with a YAML alias.
       };
       // Edit the last supplied config, or the first occurrence if none was configured.
       const user = renderPlugins(config ? [duplicate, plugin, other] : [plugin, duplicate, other]);
@@ -319,6 +327,20 @@ describe('editing plugin selections', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       const edited = { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } };
       expect(selected()).toEqual(config ? [duplicate, edited, other] : [edited, duplicate, other]);
+      if (!config) {
+        expect(next()).toBeDisabled();
+        await user.click(
+          within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+        );
+        const second = within(screen.getByRole('dialog'));
+        await user.type(second.getByLabelText('Indirect Injection Variable'), 'other');
+        await user.click(second.getByRole('button', { name: 'Save' }));
+        expect(selected()).toEqual([
+          edited,
+          { ...duplicate, config: { indirectInjectionVar: 'other' } },
+          other,
+        ]);
+      }
       expect(next()).toBeEnabled();
     },
   );

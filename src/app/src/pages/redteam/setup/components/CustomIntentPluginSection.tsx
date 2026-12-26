@@ -36,6 +36,10 @@ const CONFIG_CHANGED =
 
 type Intent = string | string[];
 
+function hasContent(entry: Intent) {
+  return typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0;
+}
+
 function isIntentPlugin(plugin: RedteamPlugin): plugin is RedteamPluginObject {
   return typeof plugin === 'object' && plugin.id === 'intent';
 }
@@ -80,11 +84,10 @@ export default function CustomIntentSection() {
         return;
       }
 
-      const nonEmpty = next.filter((entry) =>
-        typeof entry === 'string' ? entry.trim() !== '' : Array.isArray(entry) && entry.length > 0,
-      );
+      const nonEmpty = next.filter(hasContent);
+      const original = plugin ?? imported[0];
       const updated = nonEmpty.length
-        ? { ...plugin, id: 'intent', config: { ...plugin?.config, intent: nonEmpty } }
+        ? { ...original, id: 'intent', config: { ...original?.config, intent: nonEmpty } }
         : undefined;
       const nextPlugins = [...plugins];
       if (plugin) {
@@ -125,6 +128,10 @@ export default function CustomIntentSection() {
   function updateIntents(next: Intent[]) {
     setIntents(next);
     saveIntents(next, useRedTeamConfig.getState());
+    // Next must see the removal of the last intent before navigation.
+    if (!next.some(hasContent)) {
+      saveIntents.flush();
+    }
   }
 
   function editIntent(index: number, value: string) {
