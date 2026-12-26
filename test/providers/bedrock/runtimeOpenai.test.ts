@@ -212,6 +212,11 @@ describe.each([
     ['global.openai.gpt-6.3-astra', 'eu-west-1', 0.04668],
     ['us.openai.gpt-6.3-astra', 'ca-central-1', 0.051348],
     ['us.openai.gpt-6.3-astra', 'eu-west-1', undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.3-astra',
+      'us-west-2',
+      undefined,
+    ],
   ] as const)('prices %s on supported Runtime routes from %s', async (model, region, cost) => {
     serveUsage();
     const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });

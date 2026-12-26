@@ -70,6 +70,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
     ['global.openai.gpt-6.3-astra', 'me-south-1'],
+    ['global.openai.gpt-6.3-astra', 'ap-east-1'],
   ] as const)('leaves an incompatible billing route unpriced: %s / %s', (model, region) => {
     expect(calculateBedrockCost(model, 1000, 100, 0, 0, region)).toBeUndefined();
   });

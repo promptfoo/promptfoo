@@ -9,7 +9,7 @@ import {
   isClaudeSonnet5Model,
   isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost } from '../openai/billing';
+import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
 
@@ -543,16 +543,10 @@ export function calculateBedrockCost(
   const normalizedModelId = modelId.toLowerCase();
   // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
   // list of priced variants and returns no cost for the others.
-  const gptProfile =
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+)$/.exec(
-      normalizedModelId,
-    );
-  if (gptProfile) {
-    const [, arnRegion, profile, model] = gptProfile;
-    const sourceRegion = region ?? arnRegion;
+  const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
+  if (gptProfile?.model.startsWith('gpt-6')) {
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
-      (arnRegion && region && arnRegion !== region) ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
         (count) => !Number.isSafeInteger(count) || count < 0,
       ) ||
@@ -563,7 +557,7 @@ export function calculateBedrockCost(
     // Converse reports uncached input separately. The shared AWS Runtime billing path
     // expects total input, with the cache meters identified inside that total.
     return calculateOpenAIUsageCost(
-      model,
+      gptProfile.model,
       {},
       {
         input_tokens: inputTokens,
@@ -575,8 +569,8 @@ export function calculateBedrockCost(
       },
       {
         provider: 'bedrock',
-        region: sourceRegion,
-        bedrockProfile: profile,
+        region: gptProfile.region,
+        bedrockProfile: gptProfile.scope,
         serviceTier: serviceTier?.type,
       },
     );
