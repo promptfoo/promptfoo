@@ -9,17 +9,12 @@ interface VarsFormProps {
 }
 
 const VarsForm = ({ varsList, values, onChange }: VarsFormProps) => {
-  const vars: Vars = {};
-  for (const name of varsList) {
-    vars[name] = values?.[name] || '';
-  }
-
   return (
     <div className="space-y-4">
       <h3 className="text-lg font-semibold">Variables</h3>
       {varsList.length > 0 ? (
         <div className="space-y-3">
-          {Object.keys(vars).map((varName) => (
+          {varsList.map((varName) => (
             <div
               key={varName}
               className="grid gap-2 sm:grid-cols-[minmax(8rem,12.5rem)_1fr] sm:items-center sm:gap-4"
@@ -30,8 +25,8 @@ const VarsForm = ({ varsList, values, onChange }: VarsFormProps) => {
               <Input
                 id={`var-${varName}`}
                 placeholder={`Enter value for ${varName}`}
-                value={vars[varName] as string}
-                onChange={(e) => onChange({ ...vars, [varName]: e.target.value })}
+                value={String(values?.[varName] ?? '')}
+                onChange={(e) => onChange({ ...values, [varName]: e.target.value })}
               />
             </div>
           ))}

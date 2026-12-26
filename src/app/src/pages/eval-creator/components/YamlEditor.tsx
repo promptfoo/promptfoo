@@ -9,6 +9,7 @@ import { useToast } from '@app/hooks/useToast';
 import Prism from '@app/lib/prism';
 import { cn } from '@app/lib/utils';
 import { useStore } from '@app/stores/evalConfig';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { loadYaml } from '@promptfoo/util/yamlLoad';
 import * as yaml from 'js-yaml';
 import { validateYamlConfigDraft } from './yamlConfigValidation';
@@ -48,16 +49,14 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
   const editorContainerRef = React.useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
 
-  const { getTestSuite, updateConfig } = useStore();
+  const setConfig = useStore((state) => state.setConfig);
 
   const handleSave = () => {
     try {
-      // Remove the schema comment for parsing if it exists
-      const contentForParsing = code.replace(YAML_SCHEMA_COMMENT, '').trim();
-      const validation = validateYamlConfigDraft(loadYaml(contentForParsing));
+      const validation = validateYamlConfigDraft(loadYaml(code));
 
       if (validation.success) {
-        updateConfig(validation.config);
+        setConfig(validation.config);
 
         setParseError(null);
         showToast('Configuration saved successfully', 'success');
@@ -82,12 +81,7 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
 
   const handleDownload = () => {
     const blob = new Blob([code], { type: 'text/yaml' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = YAML_DOWNLOAD_FILE_NAME;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, YAML_DOWNLOAD_FILE_NAME);
     showToast(`Downloaded ${YAML_DOWNLOAD_FILE_NAME}`, 'success');
   };
 
@@ -105,15 +99,16 @@ const YamlEditorComponent = ({ initialConfig, readOnly = false, initialYaml }: Y
     }
   };
 
-  // Initial load effect
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   React.useEffect(() => {
+    const store = useStore.getState();
     const formattedCode = initialYaml
       ? ensureSchemaComment(initialYaml)
-      : formatYamlWithSchema(initialConfig || getTestSuite());
+      : formatYamlWithSchema(
+          initialConfig ?? { ...store.config, basePath: undefined, ...store.getTestSuite() },
+        );
     setCode(formattedCode);
     setOriginalCode(formattedCode);
-    // Deliberately omitting getTestSuite from dependencies to avoid potential re-render loops
+    setParseError(null);
   }, [initialYaml, initialConfig]);
 
   React.useEffect(() => {

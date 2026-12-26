@@ -1,23 +1,9 @@
+import { isProviderOptionsMap } from '@app/pages/redteam/setup/components/Targets/helpers';
 import { isRecord } from '@app/utils/isRecord';
-import { isProviderOptionKey } from '@promptfoo/validators/providers';
 import type { ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '';
-}
-
-function isProviderOptionsShape(value: Record<string, unknown>): boolean {
-  return Object.keys(value).some(isProviderOptionKey);
-}
-
-function isProviderMapShape(value: Record<string, unknown>): boolean {
-  const entries = Object.values(value);
-  return (
-    entries.length > 0 &&
-    entries.every(
-      (entry) => isRecord(entry) && (typeof entry.id === 'string' || isProviderOptionsShape(entry)),
-    )
-  );
 }
 
 export function normalizeProviders(
@@ -34,31 +20,32 @@ export function normalizeProviders(
       return [];
     }
 
-    if (!isProviderMapShape(provider) && isProviderOptionsShape(provider)) {
-      const providerOptions = provider as ProviderOptions;
-      return hasText(providerOptions.id) ? [providerOptions] : [];
+    if (hasText(provider.id)) {
+      return [provider as ProviderOptions];
     }
 
-    return Object.entries(provider).flatMap(([id, providerOptions]) => {
-      if (!isRecord(providerOptions)) {
-        return [];
-      }
-
-      const providerId = hasText(providerOptions.id) ? providerOptions.id : id;
-      return hasText(providerId) ? [{ ...providerOptions, id: providerId }] : [];
-    });
+    // The provider loader accepts one route per map, optionally with a different identity.
+    if (!isProviderOptionsMap(provider) || Object.keys(provider).length !== 1) {
+      return [];
+    }
+    const [[route, options]] = Object.entries(provider);
+    return hasText(route) && isRecord(options)
+      ? [{ ...options, id: hasText(options.id) ? options.id : route }]
+      : [];
   });
 }
 
-export function normalizePrompts(prompts: UnifiedConfig['prompts'] | undefined): string[] {
-  if (isRecord(prompts)) {
-    return Object.entries(prompts).flatMap(([raw, label]) =>
-      hasText(raw) && typeof label === 'string' ? [raw] : [],
-    );
-  }
+export function hasProviderAlias(provider: unknown): boolean {
+  return (
+    isProviderOptionsMap(provider) &&
+    Object.entries(provider).some(
+      ([route, options]) => isRecord(options) && hasText(options.id) && options.id !== route,
+    )
+  );
+}
 
-  const list = Array.isArray(prompts) ? prompts : [prompts];
-  return list
+export function normalizePrompts(prompts: UnifiedConfig['prompts'] | undefined): string[] {
+  return normalizePromptsForJob(prompts)
     .map((prompt) => {
       if (!isRecord(prompt)) {
         return prompt;
@@ -76,13 +63,12 @@ export function normalizePromptsForJob(
   }
 
   if (isRecord(prompts)) {
-    // Setup counts any prompt text, but job entries also need a nonblank label.
     return Object.entries(prompts).flatMap(([raw, label]) =>
       hasText(raw) && hasText(label) ? [{ raw, label }] : [],
     );
   }
 
-  return normalizePrompts(prompts);
+  return hasText(prompts) ? [prompts] : [];
 }
 
 export function countTests(tests: UnifiedConfig['tests'] | undefined): number {

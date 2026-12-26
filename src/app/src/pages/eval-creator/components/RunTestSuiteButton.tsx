@@ -63,7 +63,6 @@ const RunTestSuiteButton = () => {
 
   const normalizedProviders = normalizeProviders(providers);
   const normalizedPrompts = normalizePrompts(prompts);
-  const jobPrompts = normalizePromptsForJob(prompts);
   const testCount = countTests(tests);
 
   const isDisabled =
@@ -90,7 +89,7 @@ const RunTestSuiteButton = () => {
       description,
       env,
       evaluateOptions,
-      prompts: jobPrompts,
+      prompts: normalizePromptsForJob(prompts),
       providers: normalizeLocalProviders(providers, { forRuntime: true }),
       scenarios,
       tests, // Note: This is 'tests' in the API, not 'testCases'

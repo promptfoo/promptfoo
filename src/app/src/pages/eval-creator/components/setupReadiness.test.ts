@@ -16,14 +16,16 @@ it('keeps usable providers and distinguishes map keys from option names', () => 
     '  ',
     provider,
     options,
-    { 'openai:chat:second': { config }, broken: 'not provider options' },
+    { 'openai:chat:second': { config } },
+    { echo: { id: 'alias' } },
+    { echo: {}, broken: 'not provider options' },
     { label: { id: 'openai:chat:third', config } },
   ] as unknown as UnifiedConfig['providers'];
   expect(normalizeProviders(imported)).toEqual([
     { id: 'echo' },
     provider,
     { id: 'openai:chat:second', config },
-    { id: 'openai:chat:third', config },
+    { id: 'alias' },
   ]);
 });
 
@@ -39,9 +41,9 @@ it('uses prompt text or a fallback id for setup and keeps the full array for job
   expect(normalizePromptsForJob(structuredClone(prompts))).toEqual(prompts);
 });
 
-it('counts prompts with blank labels but submits only labeled map entries', () => {
+it('counts and submits the same labeled prompt map entries', () => {
   const prompts = { First: 'One', '  ': 'Missing text', Second: ' ', Third: 'Three' };
-  expect(normalizePrompts(prompts)).toEqual(['First', 'Second', 'Third']);
+  expect(normalizePrompts(prompts)).toEqual(['First', 'Third']);
   expect(normalizePromptsForJob(prompts)).toEqual([
     { raw: 'First', label: 'One' },
     { raw: 'Third', label: 'Three' },

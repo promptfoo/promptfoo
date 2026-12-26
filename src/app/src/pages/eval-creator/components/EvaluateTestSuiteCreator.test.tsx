@@ -140,6 +140,15 @@ describe('setup progress', () => {
     ).toContain('file://prompt.txt');
   });
 
+  it('keeps an aliased provider route out of the flat provider editor', async () => {
+    const providers = [{ echo: { id: 'comparison' } }];
+    const { user } = await renderCreator({ providers });
+    expect(button('Providers: 1 ready')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Add Provider' })).toBeNull();
+    await user.click(button('Edit YAML'));
+    expect(config().providers).toEqual(providers);
+  });
+
   it('offers fields for the complete variable names extracted from the prompts', async () => {
     const { user } = await renderCreator({
       prompts: [

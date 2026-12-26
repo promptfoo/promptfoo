@@ -59,6 +59,7 @@ async function submit(config?: Partial<UnifiedConfig>) {
 it.each([
   ['prompts', { prompts: ['  '] }],
   ['scalar prompts', { prompts: '  ' }],
+  ['map without usable labels', { prompts: { hello: '  ' } }],
   ['missing prompts', { prompts: undefined }],
   ['tests', { tests: '' }],
   ['blank tests', { tests: '  ' }],

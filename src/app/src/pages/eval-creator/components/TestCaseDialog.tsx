@@ -32,7 +32,7 @@ const TestCaseForm = ({ open, onAdd, varsList, initialValues, onCancel }: TestCa
   }, [open, initialValues]);
 
   const handleAdd = (close: boolean) => {
-    onAdd({ description, vars: draft?.vars || {}, assert: asserts }, close);
+    onAdd({ ...draft, description, vars: draft?.vars || {}, assert: asserts }, close);
     setDraft(undefined);
   };
 
@@ -66,10 +66,7 @@ const TestCaseForm = ({ open, onAdd, varsList, initialValues, onCancel }: TestCa
             values={draft?.vars}
             onChange={(vars) => setDraft({ ...draft, vars })}
           />
-          <AssertsForm
-            asserts={asserts.filter((item) => item.type !== 'assert-set')}
-            onChange={(assert) => setDraft({ ...draft, assert })}
-          />
+          <AssertsForm asserts={asserts} onChange={(assert) => setDraft({ ...draft, assert })} />
         </div>
 
         <DialogFooter data-testid="test-case-dialog-footer" className="shrink-0 gap-2 sm:gap-0">

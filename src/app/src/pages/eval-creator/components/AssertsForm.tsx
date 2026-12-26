@@ -11,11 +11,11 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { Textarea } from '@app/components/ui/textarea';
-import type { Assertion, AssertionType } from '@promptfoo/types';
+import type { Assertion, AssertionOrSet, AssertionType } from '@promptfoo/types';
 
 interface AssertsFormProps {
-  asserts: Assertion[];
-  onChange: (asserts: Assertion[]) => void;
+  asserts: AssertionOrSet[];
+  onChange: (asserts: AssertionOrSet[]) => void;
 }
 
 // Most common assertion types first, then alphabetically by category
@@ -122,7 +122,11 @@ const LLM_ASSERTION_TYPES = new Set<AssertionType>([
 
 const AssertsForm = ({ asserts, onChange }: AssertsFormProps) => {
   const updateAssert = (index: number, changes: Partial<Assertion>) => {
-    onChange(asserts.map((assert, i) => (i === index ? { ...assert, ...changes } : assert)));
+    onChange(
+      asserts.map((assert, i) =>
+        i === index && assert.type !== 'assert-set' ? { ...assert, ...changes } : assert,
+      ),
+    );
   };
 
   return (
@@ -131,84 +135,90 @@ const AssertsForm = ({ asserts, onChange }: AssertsFormProps) => {
 
       {asserts.length > 0 && (
         <div className="space-y-3">
-          {asserts.map((assert, index) => (
-            <Card key={index} className="p-4">
-              <div className="space-y-3">
-                {/* Header: Type selector and delete button */}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Label htmlFor={`assert-type-${index}`} className="text-sm font-medium">
-                      Type
+          {asserts.map((assert, index) =>
+            assert.type === 'assert-set' ? (
+              <p key={index} className="text-sm text-muted-foreground">
+                Edit this assertion set in YAML.
+              </p>
+            ) : (
+              <Card key={index} className="p-4">
+                <div className="space-y-3">
+                  {/* Header: Type selector and delete button */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor={`assert-type-${index}`} className="text-sm font-medium">
+                        Type
+                      </Label>
+                      {LLM_ASSERTION_TYPES.has(assert.type) && (
+                        <Badge variant="secondary" className="text-xs">
+                          LLM
+                        </Badge>
+                      )}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => onChange(asserts.filter((_, i) => i !== index))}
+                      className="shrink-0"
+                      aria-label="Remove assertion"
+                    >
+                      <DeleteIcon className="size-4" />
+                    </Button>
+                  </div>
+
+                  {/* Type selector */}
+                  <Select
+                    value={assert.type}
+                    onValueChange={(type) => updateAssert(index, { type: type as AssertionType })}
+                  >
+                    <SelectTrigger id={`assert-type-${index}`}>
+                      <SelectValue placeholder="Select type" />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-[300px]">
+                      {assertTypes.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                          {LLM_ASSERTION_TYPES.has(type) && ' (LLM)'}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  {/* Value textarea */}
+                  <div className="space-y-2">
+                    <Label htmlFor={`assert-value-${index}`} className="text-sm font-medium">
+                      Value
                     </Label>
-                    {LLM_ASSERTION_TYPES.has(assert.type) && (
-                      <Badge variant="secondary" className="text-xs">
-                        LLM
-                      </Badge>
+                    <Textarea
+                      id={`assert-value-${index}`}
+                      placeholder="Enter expected value or criteria..."
+                      value={
+                        typeof assert.value === 'string'
+                          ? assert.value
+                          : typeof assert.value === 'number' || typeof assert.value === 'boolean'
+                            ? String(assert.value)
+                            : ''
+                      }
+                      onChange={(e) => updateAssert(index, { value: e.target.value })}
+                      className="min-h-20 resize-y"
+                    />
+                    {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
+                      <p className="text-xs text-muted-foreground">
+                        Separate values with commas, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
+                      </p>
+                    )}
+                    {(assert.type === 'regex' || assert.type === 'not-regex') && (
+                      <p className="text-xs text-muted-foreground">
+                        Enter a regular expression pattern, e.g.{' '}
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono">hello.*world</code>
+                      </p>
                     )}
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => onChange(asserts.filter((_, i) => i !== index))}
-                    className="shrink-0"
-                    aria-label="Remove assertion"
-                  >
-                    <DeleteIcon className="size-4" />
-                  </Button>
                 </div>
-
-                {/* Type selector */}
-                <Select
-                  value={assert.type}
-                  onValueChange={(type) => updateAssert(index, { type: type as AssertionType })}
-                >
-                  <SelectTrigger id={`assert-type-${index}`}>
-                    <SelectValue placeholder="Select type" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-[300px]">
-                    {assertTypes.map((type) => (
-                      <SelectItem key={type} value={type}>
-                        {type}
-                        {LLM_ASSERTION_TYPES.has(type) && ' (LLM)'}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                {/* Value textarea */}
-                <div className="space-y-2">
-                  <Label htmlFor={`assert-value-${index}`} className="text-sm font-medium">
-                    Value
-                  </Label>
-                  <Textarea
-                    id={`assert-value-${index}`}
-                    placeholder="Enter expected value or criteria..."
-                    value={
-                      typeof assert.value === 'string'
-                        ? assert.value
-                        : typeof assert.value === 'number' || typeof assert.value === 'boolean'
-                          ? String(assert.value)
-                          : ''
-                    }
-                    onChange={(e) => updateAssert(index, { value: e.target.value })}
-                    className="min-h-20 resize-y"
-                  />
-                  {ARRAY_VALUE_ASSERTION_TYPES.has(assert.type) && (
-                    <p className="text-xs text-muted-foreground">
-                      Separate values with commas, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello, world</code>
-                    </p>
-                  )}
-                  {(assert.type === 'regex' || assert.type === 'not-regex') && (
-                    <p className="text-xs text-muted-foreground">
-                      Enter a regular expression pattern, e.g.{' '}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">hello.*world</code>
-                    </p>
-                  )}
-                </div>
-              </div>
-            </Card>
-          ))}
+              </Card>
+            ),
+          )}
         </div>
       )}
 

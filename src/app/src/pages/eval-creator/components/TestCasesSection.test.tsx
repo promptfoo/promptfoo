@@ -198,18 +198,28 @@ describe('TestCasesSection', () => {
     expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
   });
 
-  it('keeps raw variables and hidden assertion sets when only the description changes', async () => {
+  it('preserves untouched YAML fields and assertion sets when editing a case', async () => {
+    const group = { type: 'assert-set' as const, assert: [{ type: 'is-json' as const }] };
     const imported: TestCase = {
-      vars: { visible: false, hidden: 0 },
-      assert: [{ type: 'assert-set', assert: [{ type: 'is-json' }] }],
+      vars: { visible: false, hidden: 0, name: 'Ada' },
+      options: { prefix: 'Ask' },
+      assert: [group, { type: 'equals', value: 'Hi' }],
     };
-    const { user } = renderCases([imported], ['visible']);
+    const { user } = renderCases([imported], ['visible', 'name', 'missing']);
     await user.click(button('Open test case 1 for editing'));
-    expect(text('visible')).toHaveValue('');
-    expect(screen.queryByRole('textbox', { name: 'Value' })).toBeNull();
+    expect(text('visible')).toHaveValue('false');
     await user.type(text('Description'), 'Edit');
+    await user.type(text('name'), '!');
+    await user.type(text('Value'), '!');
     await user.click(button('Update Test Case'));
-    expect(savedCases()).toEqual([{ ...imported, description: 'Edit' }]);
+    expect(savedCases()).toEqual([
+      {
+        ...imported,
+        description: 'Edit',
+        vars: { ...imported.vars, name: 'Ada!' },
+        assert: [group, { type: 'equals', value: 'Hi!' }],
+      },
+    ]);
   });
 
   it('supplies empty defaults for an imported case with missing fields', async () => {
