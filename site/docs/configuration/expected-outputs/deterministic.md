@@ -1345,7 +1345,7 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold.
 
-The expected `value` can be a string or a finite number. Numbers are compared as text, so `value: 2024` matches the output `2024`. The same applies to `rouge-l` and `rouge-s`.
+All three ROUGE assertions compare numbers as text. For the output `2024`, both `value: 2024` and `value: '2024'` score 1 with `rouge-n` and `rouge-l`. They score 0 with `rouge-s` because a single token has no pairs.
 
 ROUGE-N is a **recall-oriented** metric that measures how much of the reference text appears in the generated output. It counts overlapping n-grams (word sequences) between the two texts.
 
@@ -1403,7 +1403,7 @@ tests:
 | `the very quick brown fox`      | 0.89    | 0.89    | 0.75    |
 | `brown fox quick the`           | 1.00    | 0.50    | 0.17    |
 
-All three ROUGE assertions take a string `value` and an optional `threshold` (default: `0.75`). They compare text case-insensitively and count repeated matches. Scores are F1 scores from 0 to 1; empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
+All three ROUGE assertions take a string or finite number as `value` and an optional `threshold` (default `0.75`). They compare text case-insensitively and count repeated matches. F1 scores range from 0 to 1. Empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
 
 ```yaml
 assert:
