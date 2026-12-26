@@ -28,7 +28,7 @@ import ScannedFilesDialog from '../model-audit/components/ScannedFilesDialog';
 import ScanResultHeader from '../model-audit/components/ScanResultHeader';
 import { useSeverityCounts } from '../model-audit/hooks';
 import { useModelAuditConfigStore, useModelAuditHistoryStore } from '../model-audit/stores';
-import { hasModelAuditFindings } from '../model-audit/utils';
+import { getCheckSummary } from '../model-audit/utils';
 
 import type { HistoricalScan } from '../model-audit/stores';
 
@@ -119,7 +119,6 @@ export default function ModelAuditResult() {
   }, [scan]);
 
   const severityCounts = useSeverityCounts(scan?.results?.issues);
-  const hasFindings = scan ? scan.hasErrors || hasModelAuditFindings(scan.results) : false;
 
   if (isLoading) {
     return (
@@ -200,7 +199,7 @@ export default function ModelAuditResult() {
         createdAt={new Date(scan.createdAt).toISOString()}
         author={scan.author ?? undefined}
         severityCounts={severityCounts}
-        hasFindings={hasFindings}
+        isClean={scan.results && getCheckSummary(scan.results, scan).allPassed}
         topBar={topBar}
       />
 
@@ -215,6 +214,7 @@ export default function ModelAuditResult() {
                 totalChecks={scan.totalChecks}
                 passedChecks={scan.passedChecks}
                 failedChecks={scan.failedChecks}
+                hasErrors={scan.hasErrors}
               />
             )}
           </CardContent>
