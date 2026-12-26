@@ -1,26 +1,3 @@
-/**
- * Calculate metrics for filtered evaluation results.
- *
- * This module implements optimized SQL aggregation to calculate metrics for
- * filtered evaluation datasets. It uses a single GROUP BY query to aggregate
- * ALL prompts at once, achieving significant performance improvements over
- * the naive approach of querying each prompt separately.
- *
- * SECURITY: This module uses Drizzle's sql template strings for parameterized queries
- * to prevent SQL injection. The whereSql parameter is a SQL fragment, not a string,
- * ensuring all user-provided values are properly escaped.
- *
- * Performance targets:
- * - Simple eval (2 prompts, 100 results): <50ms
- * - Complex eval (10 prompts, 1000 results): <150ms
- * - Large eval (10 prompts, 10000 results): <500ms
- *
- * Critical design decisions:
- * 1. Single GROUP BY query for row metrics, token usage and assertion counts
- * 2. Separate GROUP BY for named scores (one row per prompt and metric)
- * 3. OOM protection with MAX_RESULTS_FOR_METRICS limit
- */
-
 import { type SQL, sql } from 'drizzle-orm';
 import { getDb } from '../database/index';
 import logger from '../logger';
@@ -29,7 +6,6 @@ import { ResultFailureReason } from '../types/index';
 import type { PromptMetrics } from '../types/index';
 
 export interface FilteredMetricsOptions {
-  evalId: string;
   numPrompts: number;
   /** SQL fragment for WHERE clause (not a raw string - prevents SQL injection) */
   whereSql: SQL<unknown>;
@@ -180,7 +156,7 @@ function countAssertions(pass: boolean): SQL {
       SELECT COUNT(*)
       FROM json_each(grading_result, '$.componentResults') AS component
       WHERE component.type = 'object'
-        AND CAST(json_extract(component.value, '$.pass') AS INTEGER) = ${pass ? sql`1` : sql`0`}
+        AND json_extract(component.value, '$.pass') IN (${pass ? sql`1, '1'` : sql`0, '0'`})
     )
     ELSE 0
   END)`;
@@ -189,38 +165,19 @@ function countAssertions(pass: boolean): SQL {
 export async function calculateFilteredMetrics(
   opts: FilteredMetricsOptions,
 ): Promise<PromptMetrics[]> {
-  // Let the table route report unavailable metrics separately from an empty selection.
-  const count = await getResultCount(opts.whereSql);
+  const { numPrompts, whereSql } = opts;
+  const db = await getDb();
+  const { count } = await db.get<{ count: number }>(sql`
+    SELECT COUNT(*) AS count FROM eval_results WHERE ${whereSql}
+  `);
   if (count > MAX_RESULTS_FOR_METRICS) {
     throw new Error(`Result count ${count} exceeds maximum ${MAX_RESULTS_FOR_METRICS}`);
   }
-  return calculateWithOptimizedQuery(opts);
-}
-
-/**
- * Get count of filtered results (for OOM protection)
- *
- * SECURITY: Uses parameterized SQL query via Drizzle's sql template strings.
- */
-async function getResultCount(whereSql: SQL<unknown>): Promise<number> {
-  const db = await getDb();
-  const query = sql`
-    SELECT COUNT(*) as count
-    FROM eval_results
-    WHERE ${whereSql}
-  `;
-
-  const result = (await db.get(query)) as { count: number } | undefined;
-  return result?.count || 0;
-}
-
-/** Aggregate all prompts together using parameterized SQL. */
-async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promise<PromptMetrics[]> {
-  const { numPrompts, whereSql } = opts;
-  const db = await getDb();
-
-  // Initialize empty metrics
   const metrics = createEmptyMetricsArray(numPrompts);
+  if (!count) {
+    return metrics;
+  }
+
   const response = sql`response`;
   const gradingResult = sql`grading_result`;
   const incurredTargetPath = '$.tokenUsage.incurredTokenUsage';
@@ -318,9 +275,9 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
       cost: row.total_cost || 0,
       ...(row.has_incurred_cost ? { incurredCost: row.incurred_cost || 0 } : {}),
       tokenUsage: getFilteredTokenUsage(row),
-      namedScores: {},
-      namedScoresCount: {},
-      namedScoreWeights: {},
+      namedScores: Object.create(null),
+      namedScoresCount: Object.create(null),
+      namedScoreWeights: Object.create(null),
       assertPassCount: row.assert_pass_count || 0,
       assertFailCount: row.assert_fail_count || 0,
     };
@@ -378,7 +335,7 @@ async function aggregateNamedScores(
       CASE
         WHEN grading_result IS NOT NULL
           AND json_valid(grading_result)
-          AND json_type(json_extract(grading_result, '$.namedScoreWeights')) = 'object'
+          AND json_type(grading_result, '$.namedScoreWeights') = 'object'
         THEN json_extract(grading_result, '$.namedScoreWeights')
         ELSE json('{}')
       END
@@ -412,7 +369,7 @@ async function aggregateNamedScores(
 
 /**
  * Create empty metrics array initialized with zeros.
- * Used as fallback when calculation fails or no results found.
+ * Prompts with no matching rows keep zero counts.
  */
 function createEmptyMetricsArray(numPrompts: number): PromptMetrics[] {
   return Array.from({ length: numPrompts }, () => ({

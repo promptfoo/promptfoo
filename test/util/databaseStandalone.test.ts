@@ -209,6 +209,16 @@ it('recomputes plugin counts after each appended and uploaded result', async () 
   expect(second.uuid).not.toBe(first.uuid);
 });
 
+it('skips absent providers and counts plugin IDs that collide with object properties', async () => {
+  const record = await create();
+  await record.addPrompts([prompt, createCompletedPrompt('other')]);
+  await record.addResult({ ...failedPlugin('constructor'), promptIdx: 1 });
+  expect((await getStandaloneEvals()).map((item) => item.pluginFailCount)).toEqual([
+    {},
+    { constructor: 1 },
+  ]);
+});
+
 it('refreshes cached plugin counts on direct insert and edit', async () => {
   const record = await create();
   const result = await EvalResult.createFromEvaluateResult(record.id, failedPlugin('policy'), {

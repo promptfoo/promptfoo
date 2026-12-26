@@ -310,15 +310,16 @@ function countPluginResults(table: EvaluateTable, index: number) {
   return table.body.reduce<Pick<StandaloneEval, 'pluginPassCount' | 'pluginFailCount'>>(
     (counts, row) => {
       const pluginId = row.test.metadata?.pluginId;
-      if (pluginId) {
-        const pass = row.outputs[index].pass;
+      const output = row.outputs[index];
+      if (pluginId && output) {
+        const pass = output.pass;
         const { pluginPassCount, pluginFailCount } = counts;
         pluginPassCount[pluginId] = (pluginPassCount[pluginId] || 0) + (pass ? 1 : 0);
         pluginFailCount[pluginId] = (pluginFailCount[pluginId] || 0) + (pass ? 0 : 1);
       }
       return counts;
     },
-    { pluginPassCount: {}, pluginFailCount: {} },
+    { pluginPassCount: Object.create(null), pluginFailCount: Object.create(null) },
   );
 }
 
@@ -363,18 +364,19 @@ export async function getStandaloneEvals({
 
   // Joins can repeat an eval. Load and count each prompt once, in first-seen eval order.
   const ids = new Set(rows.map(({ evalId }) => evalId));
-  const evals = await Promise.all(
-    Array.from(ids, async (evalId) => {
-      const eval_ = await Eval.findById(evalId);
-      invariant(eval_, `Eval with ID ${evalId} not found`);
-      return { evalId, eval_, table: await eval_.getTable() };
-    }),
-  );
   const columns = new Map(
-    evals.map(({ evalId, eval_, table }) => [
-      evalId,
-      eval_.getPrompts().map((prompt, index) => ({ prompt, ...countPluginResults(table, index) })),
-    ]),
+    await Promise.all(
+      Array.from(ids, async (evalId) => {
+        const eval_ = await Eval.findById(evalId);
+        invariant(eval_, `Eval with ID ${evalId} not found`);
+        const table = await eval_.getTable();
+        const counts = eval_.getPrompts().map((prompt, index) => ({
+          prompt,
+          ...countPluginResults(table, index),
+        }));
+        return [evalId, counts] as const;
+      }),
+    ),
   );
 
   const history = rows.flatMap(({ results: _results, ...row }) =>

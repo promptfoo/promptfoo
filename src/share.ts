@@ -573,8 +573,8 @@ async function sendChunkedResults(
       }
     };
 
-    const prepareChunk = (chunk: EvalResult[], remoteId: string) =>
-      prepareChunkForShare(
+    const sendChunk = async (chunk: EvalResult[], remoteId: string) => {
+      const prepared = await prepareChunkForShare(
         chunk,
         evalRecord.id,
         remoteId,
@@ -582,20 +582,17 @@ async function sendChunkedResults(
         remoteBlobUploadCache,
         stripFlags,
       );
+      await sendChunkWithRetry(prepared, url, remoteId, headers, onProgress);
+    };
 
     // Send chunks using batched cursor with adaptive retry
     let currentChunk: EvalResult[] = [];
-    let chunkNumber = 0;
 
     for await (const batch of evalRecord.fetchResultsBatched(resultsPerChunk)) {
       for (const result of batch) {
         currentChunk.push(result);
         if (currentChunk.length >= resultsPerChunk) {
-          chunkNumber++;
-          logger.debug(`Sending chunk ${chunkNumber} with ${currentChunk.length} results`);
-
-          const chunkToSend = await prepareChunk(currentChunk, evalId);
-          await sendChunkWithRetry(chunkToSend, url, evalId, headers, onProgress);
+          await sendChunk(currentChunk, evalId);
           currentChunk = [];
         }
       }
@@ -603,16 +600,8 @@ async function sendChunkedResults(
 
     // Send final chunk
     if (currentChunk.length > 0) {
-      chunkNumber++;
-      logger.debug(`Sending final chunk ${chunkNumber} with ${currentChunk.length} results`);
-
-      const chunkToSend = await prepareChunk(currentChunk, evalId);
-      await sendChunkWithRetry(chunkToSend, url, evalId, headers, onProgress);
+      await sendChunk(currentChunk, evalId);
     }
-
-    logger.debug(
-      `Sharing complete. Total chunks sent: ${chunkNumber}, Total results: ${totalSent}`,
-    );
 
     if (remoteBlobUploadCache && remoteBlobUploadCache.size > 0) {
       const uploadOutcomes = await Promise.all(remoteBlobUploadCache.values());
@@ -626,8 +615,6 @@ async function sendChunkedResults(
 
     return evalId;
   } catch (e) {
-    progressBar?.stop();
-
     logger.error(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
 
     if (evalId) {

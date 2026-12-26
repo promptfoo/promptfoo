@@ -245,51 +245,35 @@ export function combineFilterConditions(
 export class EvalQueries {
   // Comparison tables use the base page's exact indices, including an empty page.
   static async getTableRows(evaluation: Eval, testIndices: number[]) {
-    const varsStart = Date.now();
     const vars = Array.from(evaluation.vars);
-    logger.debug(`Vars query took ${Date.now() - varsStart}ms`);
-
-    const body: EvaluateTableRow[] = [];
-    const bodyStart = Date.now();
-    // Fetch all results for these test indices in a single query
     const allResults = await EvalResult.findManyByEvalIdAndTestIndices(evaluation.id, testIndices);
 
-    // Check if any result has metadata.sessionId or metadata.sessionIds and add to vars header if not present
-    // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
-    // Single-turn strategies store a single sessionId in metadata.sessionId
-    const hasSessionIdInMetadata = allResults.some((result) => {
-      const hasSessionIds =
-        Array.isArray(result.metadata?.sessionIds) && result.metadata.sessionIds.length > 0;
-      const hasSessionId = Boolean(result.metadata?.sessionId);
-      const notInVars = !result.testCase?.vars?.sessionId;
-      return (hasSessionIds || hasSessionId) && notInVars;
-    });
-    if (hasSessionIdInMetadata && !vars.includes('sessionId')) {
-      // Append sessionId instead of re-sorting so we preserve the variable
-      // order the user defined in their config. See #244, #1320.
+    // Append metadata-only session IDs without reordering configured variables.
+    if (
+      !vars.includes('sessionId') &&
+      allResults.some(
+        ({ metadata, testCase }) =>
+          !testCase?.vars?.sessionId &&
+          (metadata?.sessionId ||
+            (Array.isArray(metadata?.sessionIds) && metadata.sessionIds.length > 0)),
+      )
+    ) {
       vars.push('sessionId');
     }
 
-    // Group results by test index
-    const resultsByTestIdx = new Map<number, EvalResult[]>();
+    const grouped = new Map<number, EvalResult[]>();
     for (const result of allResults) {
-      if (!resultsByTestIdx.has(result.testIdx)) {
-        resultsByTestIdx.set(result.testIdx, []);
-      }
-      resultsByTestIdx.get(result.testIdx)!.push(result);
-    }
-
-    // Create table rows in the same order as the original query
-    for (const testIdx of testIndices) {
-      const results = resultsByTestIdx.get(testIdx) || [];
-      if (results.length > 0) {
-        body.push(convertTestResultsToTableRow(results, vars));
+      const group = grouped.get(result.testIdx);
+      if (group) {
+        group.push(result);
+      } else {
+        grouped.set(result.testIdx, [result]);
       }
     }
-
-    const bodyEnd = Date.now();
-    logger.debug(`Body query took ${bodyEnd - bodyStart}ms`);
-
+    const body = testIndices.flatMap((index) => {
+      const results = grouped.get(index);
+      return results ? [convertTestResultsToTableRow(results, vars)] : [];
+    });
     return { head: { prompts: evaluation.prompts, vars }, body };
   }
 
@@ -1032,7 +1016,7 @@ export default class Eval {
         EXISTS (
           SELECT 1
           FROM json_each(grading_result, '$.componentResults')
-          WHERE json_extract(value, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
+          WHERE type = 'object' AND json_extract(value, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
         )
       `);
     }
@@ -1062,6 +1046,7 @@ export default class Eval {
           typeof operator !== 'string' ||
           (logicOperator !== undefined && typeof logicOperator !== 'string') ||
           (field !== undefined && typeof field !== 'string') ||
+          (value === undefined && operator !== 'exists' && operator !== 'is_defined') ||
           (value !== undefined && typeof value !== 'string' && typeof value !== 'number')
         ) {
           logger.warn('Ignoring invalid eval filter fields');
@@ -1070,46 +1055,22 @@ export default class Eval {
         let condition: SQL<unknown> | null = null;
 
         if (type === 'metric') {
-          // For backward compatibility: old filters use 'value' for metric name with 'equals' operator
-          // New filters use 'field' for metric name with comparison operators
-          const metricKey = field || value;
-          if (!metricKey) {
-            logger.warn('Invalid metric filter: missing field and value', { filter });
+          // Legacy "equals" filters keep the metric name in value.
+          const key = field || value;
+          if (!key) {
             return;
           }
-
-          // Value must be a number
-          const numericValue = typeof value === 'number' ? value : Number.parseFloat(String(value));
-
           if (operator === 'is_defined' || (operator === 'equals' && !field)) {
-            // 'is_defined': new operator that checks if metric exists
-            // 'equals' without field: old format for backward compatibility
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(named_scores)
-              WHERE json_each.key = ${metricKey}
-            )`;
-          }
-          // For the numeric operators, validate that the value is a number
-          else if (Number.isFinite(numericValue)) {
+            condition = sql`EXISTS (SELECT 1 FROM json_each(named_scores) WHERE key = ${key})`;
+          } else {
             const comparison = metricComparisons.get(operator);
-            if (comparison) {
+            const threshold = Number(value);
+            if (comparison && String(value).trim() && Number.isFinite(threshold)) {
               condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) ${comparison} ${numericValue}
+                SELECT 1 FROM json_each(named_scores)
+                WHERE key = ${key} AND CAST(value AS REAL) ${comparison} ${threshold}
               )`;
             }
-          } else {
-            // Invalid numeric value (NaN, Infinity, etc.)
-            logger.warn('Invalid numeric value in metric filter', {
-              metricKey,
-              value,
-              numericValue,
-              operator,
-            });
-            return;
           }
         } else if (type === 'metadata' && field) {
           if (operator === 'equals') {
@@ -1137,55 +1098,30 @@ export default class Eval {
             )`;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
-          const isCategory = Object.keys(PLUGIN_CATEGORIES).includes(value);
-
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const matches = Object.hasOwn(PLUGIN_CATEGORIES, value)
+            ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
+            : sql`${plugin} = ${value}`;
           if (operator === 'equals') {
-            if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
-            } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
-            }
+            condition = matches;
           } else if (operator === 'not_equals') {
-            if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
-            } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
-            }
+            condition = sql`NOT COALESCE(${matches}, 0)`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
-          if (value === 'basic') {
-            // Basic is represented by NULL in the metadata.strategyId field
-            condition = sql`(json_extract(metadata, '$.strategyId') IS NULL OR json_extract(metadata, '$.strategyId') = '')`;
-          } else {
-            condition = sql`json_extract(metadata, '$.strategyId') = ${value}`;
-          }
+          condition = sql`COALESCE(NULLIF(json_extract(metadata, '$.strategyId'), ''), 'basic') = ${value}`;
         } else if (type === 'severity' && operator === 'equals') {
-          // Severity can be explicit (metadata.severity) or implied by pluginId.
-          const explicit = sql`json_extract(metadata, '$.severity') = ${value}`;
-
-          // Get the severity map for all plugins
-          const severityMap = getRiskCategorySeverityMap(this.config?.redteam?.plugins);
-
-          // Find all plugin IDs that match the requested severity
-          const matchingPluginIds = Object.entries(severityMap)
-            .filter(([, severity]) => severity === value)
-            .map(([pluginId]) => pluginId);
-
-          // Build pluginId match conditions for this severity
-          const pluginConditions: SQL<unknown>[] = matchingPluginIds.map((pluginId) => {
-            return pluginId.includes(':')
-              ? sql`json_extract(metadata, '$.pluginId') = ${pluginId}`
-              : sql`json_extract(metadata, '$.pluginId') LIKE ${`${pluginId}:%`}`;
-          });
-
-          // Final condition: explicit OR (plugin match AND no conflicting override)
-          if (pluginConditions.length > 0) {
-            const pluginMatch = sql.join(pluginConditions, sql` OR `);
-            const overrideOk = sql`(json_extract(metadata, '$.severity') IS NULL OR json_extract(metadata, '$.severity') = ${value})`;
-            condition = sql`(${explicit} OR ((${pluginMatch}) AND ${overrideOk}))`;
-          } else {
-            condition = sql`(${explicit})`;
-          }
+          // A row has one severity. Fall back to the category only for an unknown plugin.
+          // Uncorrelated IN lists let SQLite index the map once per query.
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const severityMap = JSON.stringify(
+            getRiskCategorySeverityMap(this.config?.redteam?.plugins),
+          );
+          condition = sql`COALESCE(json_extract(metadata, '$.severity') = ${value},
+            CASE WHEN ${plugin} IN (SELECT key FROM json_each(${severityMap}))
+              THEN ${plugin}
+              ELSE substr(${plugin}, 1, instr(${plugin}, ':') - 1)
+            END IN (SELECT key FROM json_each(${severityMap}) WHERE value = ${value})
+          )`;
         } else if (type === 'policy' && operator === 'equals') {
           condition = sql`(named_scores LIKE '%PolicyViolation:%' AND named_scores LIKE ${`%${value}%`})`;
         }
@@ -1206,21 +1142,20 @@ export default class Eval {
     }
 
     if (opts.searchQuery?.trim()) {
-      const pattern = `%${opts.searchQuery}%`;
-      const fields = [sql`response LIKE ${pattern}`];
-      // Plain search avoids extracting JSON from every result. Structured filters
-      // also search the visible fields, excluding the internal trace namespace.
-      if (opts.filters?.length) {
-        fields.push(
-          sql`json_extract(grading_result, '$.reason') LIKE ${pattern}`,
-          sql`json_extract(grading_result, '$.comment') LIKE ${pattern}`,
-          sql`json_extract(named_scores, '$') LIKE ${pattern}`,
-          sql`json_remove(metadata, ${`$.${PROMPTFOO_METADATA_KEY}`}) LIKE ${pattern}`,
-          sql`json_extract(test_case, '$.vars') LIKE ${pattern}`,
-          sql`json_extract(test_case, '$.metadata') LIKE ${pattern}`,
-        );
-      }
-      conditions.push(sql`(${sql.join(fields, sql` OR `)})`);
+      // Adding a structured filter must not expand which fields are searched.
+      const fields = [
+        sql`response`,
+        sql`json_extract(grading_result, '$.reason')`,
+        sql`json_extract(grading_result, '$.comment')`,
+        sql`named_scores`,
+        sql`json_remove(metadata, ${`$.${PROMPTFOO_METADATA_KEY}`})`,
+        sql`json_extract(test_case, '$.vars')`,
+        sql`json_extract(test_case, '$.metadata')`,
+      ];
+      const matches = fields.map(
+        (field) => sql`instr(lower(${field}), lower(${opts.searchQuery})) > 0`,
+      );
+      conditions.push(sql`(${sql.join(matches, sql` OR `)})`);
     }
 
     return sql.join(conditions, sql` AND `);
@@ -1255,7 +1190,6 @@ export default class Eval {
 
   async getFilteredMetrics(opts: ResultFilters): Promise<import('../types').PromptMetrics[]> {
     return calculateFilteredMetrics({
-      evalId: this.id,
       numPrompts: this.prompts.length,
       whereSql: this.buildFilterWhereSql(opts),
     });
@@ -1269,7 +1203,7 @@ export default class Eval {
     id: string;
   }> {
     const totalCount = await this.getResultsCount();
-    const { testIndices, filteredCount } = opts.testIndices?.length
+    const { testIndices, filteredCount } = opts.testIndices
       ? { testIndices: opts.testIndices, filteredCount: opts.testIndices.length }
       : await this.queryTestIndices(opts);
 

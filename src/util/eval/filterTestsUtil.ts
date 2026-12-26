@@ -16,7 +16,7 @@ export class InvalidResultsFileError extends Error {}
 /**
  * Predicate function for filtering test results
  */
-type ResultFilterFn = (result: EvaluateResult) => boolean;
+export type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
 
 /**

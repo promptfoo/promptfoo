@@ -4,6 +4,7 @@ import * as path from 'path';
 import chalk from 'chalk';
 import chokidar from 'chokidar';
 import dedent from 'dedent';
+import ora from 'ora';
 import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
@@ -63,7 +64,7 @@ import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
-import { finishShare, notCloudEnabledShareInstructions } from './shareInstructions';
+import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 
 import type { EnvOverrides, EvalRuntimeOptions, TestSuite, UnifiedConfig } from '../types/index';
@@ -1001,7 +1002,12 @@ async function doEvalWithEnv(
 
     const sharing = wantsToShare ? (canShareEval ? 'pending' : 'unavailable') : 'off';
     const sharePromise =
-      sharing === 'pending' ? createShareableUrl(evalRecord, { silent: true }) : null;
+      sharing === 'pending'
+        ? createShareableUrl(evalRecord, { silent: true }).catch((error) => {
+            logger.debug('Share failed', { error });
+            return null;
+          })
+        : null;
 
     const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
     const totalTests = successes + failures + errors;
@@ -1082,16 +1088,33 @@ async function doEvalWithEnv(
     // Now wait for share to complete and show spinner (as the last output)
     let shareableUrl: string | null = null;
     if (sharePromise != null) {
-      // Determine org context for spinner text
-      const orgContext = await getOrgContext();
-      const orgSuffix = orgContext
-        ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
+      const showSpinner = process.stdout.isTTY && !isCI();
+      const org = showSpinner ? await getOrgContext() : null;
+      const suffix = org
+        ? ` to ${org.organizationName}${org.teamName ? ` > ${org.teamName}` : ''}`
         : '';
+      const spinner = showSpinner
+        ? ora({ text: `Sharing${suffix}...`, prefixText: chalk.dim('»'), spinner: 'dots' }).start()
+        : undefined;
 
-      const text = process.stdout.isTTY && !isCI() ? `Sharing${orgSuffix}...` : undefined;
-      shareableUrl = await finishShare(sharePromise, text, () => {
+      shareableUrl = await sharePromise;
+      if (shareableUrl) {
         evalRecord.shared = true;
-      });
+        if (spinner) {
+          spinner.succeed(shareableUrl);
+        } else {
+          logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
+        }
+      } else {
+        const message = evalRecord.persisted
+          ? `Share failed (ID: ${evalRecord.id})`
+          : 'Share failed';
+        if (spinner) {
+          spinner.fail(chalk.red(message));
+        } else {
+          logger.warn(message);
+        }
+      }
     }
 
     logger.debug(`Shareable URL: ${shareableUrl}`);

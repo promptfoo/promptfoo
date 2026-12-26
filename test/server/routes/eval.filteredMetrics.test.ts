@@ -93,8 +93,8 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     { query: { filterMode: 'user-rated' }, indices: [3], failures: 1 },
     { query: { search: 'needle' }, indices: [0, 1, 3], passes: 1, failures: 2 },
     { query: { search: 'absent' }, indices: [] },
-    { query: { search: 'jailbreak' }, indices: [] },
-    { query: { search: 'unit', filterMode: 'failures' }, indices: [] },
+    { query: { search: 'jailbreak' }, indices: [4], errors: 1 },
+    { query: { search: 'unit', filterMode: 'failures' }, indices: [1, 2], failures: 2 },
     { query: { search: 'unit', filter: metadata }, indices: [0, 1, 2], passes: 1, failures: 2 },
     { query: { filter: metadata }, indices: [0, 1, 2], passes: 1, failures: 2 },
     {
@@ -146,7 +146,7 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     },
   );
 
-  it('counts only matching responses when a second prompt matches by metadata alone', async () => {
+  it('counts each matching prompt even if only its metadata matches', async () => {
     const evaluation = await createResults();
     const prompt = createCompletedPrompt('other');
     await evaluation.addPrompts([...evaluation.prompts, prompt]);
@@ -161,7 +161,7 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     expect(body.filteredCount).toBe(3);
     expect(body.filteredMetrics).toMatchObject([
       { testPassCount: 1, testFailCount: 2 },
-      { testPassCount: 0, testFailCount: 0 },
+      { testPassCount: 1, testFailCount: 0 },
     ]);
   });
 

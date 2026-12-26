@@ -3,9 +3,9 @@ import { ResultFailureReason } from '../../types/index';
 import { deduplicateTestCases } from '../../util/comparison';
 import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
-import { filterTestsByResults } from './filterTestsUtil';
+import { filterTestsByResults, type ResultFilterFn } from './filterTestsUtil';
 
-import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
+import type { TestCase, TestSuite } from '../../types/index';
 
 /**
  * Logs a warning when a filter returns no tests.
@@ -158,13 +158,8 @@ function createSeededRandom(seed: number): () => number {
   };
 }
 
-function isError(result: EvaluateResult): boolean {
-  return result.failureReason === ResultFailureReason.ERROR;
-}
-
-function isAssertionFailure(result: EvaluateResult): boolean {
-  return !result.success && !isError(result);
-}
+const isError: ResultFilterFn = (result) => result.failureReason === ResultFailureReason.ERROR;
+const isAssertionFailure: ResultFilterFn = (result) => !result.success && !isError(result);
 
 /**
  * Applies multiple filters to a test suite based on the provided options.
@@ -201,7 +196,7 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   }
 
   const resultFilterTestSuite = metadataFilter ? { ...testSuite, tests } : testSuite;
-  const byResult = async (pathOrId: string, matches: (result: EvaluateResult) => boolean) =>
+  const byResult = (pathOrId: string, matches: ResultFilterFn) =>
     filterTestsByResults(resultFilterTestSuite, pathOrId, matches, metadataFilter);
 
   // The two sources may differ. Keep failures first when deduplicating their union.

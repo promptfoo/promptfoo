@@ -58,6 +58,14 @@ describe('sharing after eval', () => {
     expect(text).not.toMatch(localInstructions);
   });
 
+  it('shows the saved ID when an upload fails in CI', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_API_KEY: 'test-key', CI: 'true' }));
+    vi.mocked(share.createShareableUrl).mockRejectedValue(new Error('offline'));
+    const warn = vi.spyOn(logger, 'warn');
+    const evaluation = await savedEval(['--share']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(evaluation.id));
+  });
+
   const shareCommand = 'Create shareable URL: promptfoo share';
   const signup = 'Share with your team: https://promptfoo.app';
   it.each([

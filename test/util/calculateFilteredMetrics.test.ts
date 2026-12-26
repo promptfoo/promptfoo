@@ -23,7 +23,6 @@ describe('calculateFilteredMetrics', () => {
   const add = (row: Partial<EvaluateResult>) => record.addResult(createEvaluateResult(row));
   function metrics(filter = sql`1`, numPrompts = 1) {
     return calculateFilteredMetrics({
-      evalId: record.id,
       numPrompts,
       whereSql: sql`eval_id = ${record.id} AND (${filter})`,
     });
@@ -109,7 +108,9 @@ describe('calculateFilteredMetrics', () => {
     const db = await getDb();
     const components = [
       'invalid',
-      { pass: '1' },
+      { pass: '1', assertion: { type: 'human' } },
+      { pass: 'invalid' },
+      { pass: 1.5 },
       { pass: false },
       { pass: 2 },
       { pass: null },
@@ -121,6 +122,9 @@ describe('calculateFilteredMetrics', () => {
         ELSE '{"componentResults":"invalid"}'
       END WHERE eval_id = ${record.id}
     `);
+    expect(await record.getTablePage({ filterMode: 'user-rated' })).toMatchObject({
+      filteredCount: 1,
+    });
     expect(await metrics(sql`test_idx = 0`)).toMatchObject([
       { testPassCount: 1, assertPassCount: 1, assertFailCount: 1 },
     ]);
