@@ -8,6 +8,7 @@ import {
   getNunjucksEngine,
   templateReferencesVariable,
 } from '../../src/util/templates';
+import { spyOnCompile } from './nunjucksCompile';
 
 it('collects distinct variables across prompts in discovery order', () => {
   const prompts = [
@@ -192,4 +193,46 @@ it.each([
   const template = `{% for ${item} in ${iterable} %}{{ ${item} }}{% endfor %}`;
 
   expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
+});
+
+it('should return plain strings without template tags directly without compiling', () => {
+  const engine = getNunjucksEngine();
+  const compileSpy = spyOnCompile();
+  try {
+    expect(engine.renderString('accuracy', { foo: 'bar' })).toBe('accuracy');
+    expect(engine.renderString('plain text metric', {})).toBe('plain text metric');
+    expect(engine.renderString('', {})).toBe('');
+    expect(compileSpy).not.toHaveBeenCalled();
+  } finally {
+    compileSpy.mockRestore();
+  }
+});
+
+it('delivers plain-string callbacks asynchronously like templated strings', async () => {
+  const engine = getNunjucksEngine();
+  const order: string[] = [];
+  const rendered = new Promise<string | null>((resolve, reject) => {
+    engine.renderString('plain-callback', {}, (error, value) => {
+      order.push('callback');
+      if (error) {
+        reject(error);
+      } else {
+        resolve(value);
+      }
+    });
+  });
+  order.push('returned');
+  await expect(rendered).resolves.toBe('plain-callback');
+  expect(order).toEqual(['returned', 'callback']);
+});
+
+it('should compile and render templates when tags are present', () => {
+  const engine = getNunjucksEngine();
+  const compileSpy = spyOnCompile();
+  try {
+    expect(engine.renderString('Hello {{ name }}', { name: 'World' })).toBe('Hello World');
+    expect(compileSpy).toHaveBeenCalled();
+  } finally {
+    compileSpy.mockRestore();
+  }
 });
