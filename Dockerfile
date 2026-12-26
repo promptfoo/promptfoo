@@ -1,4 +1,4 @@
-FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS base
+FROM node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS base
 
 # Update Alpine packages to get latest security patches
 RUN apk upgrade --no-cache
@@ -54,22 +54,16 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
 ARG INCLUDE_OPENCODE_SDK=false
-# Prepare only the install-stage manifest. Keep the lockfile unchanged and
-# copy the original manifest from the builder into the final image.
-RUN node <<'JS'
-const pkg = require('./package.json');
-const include = process.env.INCLUDE_OPENCODE_SDK;
-if (include === 'true') {
-  const name = '@opencode-ai/sdk';
-  pkg.dependencies[name] = require('./package-lock.json').packages['node_modules/' + name].version;
-} else if (include !== 'false') {
-  throw new Error('INCLUDE_OPENCODE_SDK must be true or false');
-}
-// Retain SDKs declared as both dev and optional dependencies under --omit=dev.
-delete pkg.devDependencies;
-require('node:fs').writeFileSync('package.json', JSON.stringify(pkg));
-JS
+# Removing dev declarations keeps optional SDKs under --omit=dev. Require the
+# locked feature peers here because the runtime image ships without npm.
+# The final image receives the unmodified manifest from the builder.
 RUN --mount=type=cache,target=/root/.npm \
+    case "$INCLUDE_OPENCODE_SDK" in \
+      false) ;; \
+      true) npm pkg delete peerDependenciesMeta.@opencode-ai/sdk ;; \
+      *) echo "INCLUDE_OPENCODE_SDK must be true or false" >&2; exit 1 ;; \
+    esac && \
+    npm pkg delete devDependencies peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp && \
     npm ci --omit=dev --workspaces=false --install-links --include=peer --ignore-scripts && \
     npm rebuild ./node_modules/esbuild
 
