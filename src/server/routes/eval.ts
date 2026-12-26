@@ -729,7 +729,7 @@ evalRouter.post(
       const { evalId, id } = paramsResult.data;
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
       const gradingResult = bodyResult.data as unknown as GradingResult;
-      const result = await EvalResult.findById(id);
+      const result = await EvalResult.findById(id, evalId);
       if (!result || result.evalId !== evalId) {
         res.status(404).json({ error: 'Result not found' });
         return;
@@ -767,33 +767,17 @@ evalRouter.post(
         return;
       }
 
+      const metrics = prompt.metrics;
+      metrics.score += scoreChange;
       if (successChanged) {
-        if (result.success) {
-          // Result changed from fail to pass
-          prompt.metrics.testPassCount += 1;
-          prompt.metrics.testFailCount -= 1;
-          prompt.metrics.assertPassCount += 1;
-          prompt.metrics.score += scoreChange;
-          if (hasExistingManualOverride) {
-            // If there was an existing manual override, we need to decrement the assertFailCount because it changed from fail to pass
-            prompt.metrics.assertFailCount -= 1;
-          }
-        } else {
-          prompt.metrics.testPassCount -= 1;
-          prompt.metrics.testFailCount += 1;
-          prompt.metrics.assertFailCount += 1;
-          prompt.metrics.score += scoreChange;
-          if (hasExistingManualOverride) {
-            // If there was an existing manual override, we need to decrement the assertPassCount because it changed from pass to fail
-            prompt.metrics.assertPassCount -= 1;
-          }
-        }
-      } else if (!hasExistingManualOverride) {
-        // Nothing changed, so the user just added an assertion
-        if (result.success) {
-          prompt.metrics.assertPassCount += 1;
-        } else {
-          prompt.metrics.assertFailCount += 1;
+        const delta = result.success ? 1 : -1;
+        metrics.testPassCount += delta;
+        metrics.testFailCount -= delta;
+      }
+      if (!hasExistingManualOverride || successChanged) {
+        metrics[result.success ? 'assertPassCount' : 'assertFailCount']++;
+        if (hasExistingManualOverride) {
+          metrics[result.success ? 'assertFailCount' : 'assertPassCount']--;
         }
       }
 

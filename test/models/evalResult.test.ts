@@ -362,6 +362,27 @@ it('writes current linkage on save, updates the same row and removes cleared lin
   expect(unlinked.metadata).toEqual({ source: 'caller' });
 });
 
+it('saves a result without changing a shared copy that has the same result ID', async () => {
+  const add = async (values: Partial<EvaluateResult>) =>
+    (await EvalResult.createManyFromEvaluateResult([createEvaluateResult(values)], 'original'))[0];
+  const row = await add({ testIdx: 3, score: 1 });
+  await add({ testIdx: 3, promptIdx: 1, score: 1 });
+  // An edited import can omit the test index.
+  const unindexed = await add({ testIdx: undefined, score: 1 });
+  const copy = await Eval.create({}, []);
+  await copy.setResults([row]);
+
+  row.score = 0.25;
+  await row.save();
+  unindexed.score = 0.5;
+  await unindexed.save();
+
+  const scores = async (evalId: string) =>
+    (await EvalResult.findManyByEvalId(evalId)).map(({ score }) => score).sort();
+  expect(await scores(copy.id)).toEqual([1]);
+  expect(await scores('original')).toEqual([0.25, 0.5, 1]);
+});
+
 it('ignores user-supplied internal linkage on untraced rows and reports collisions with real links', async () => {
   const metadata = {
     __promptfoo: { retained: 42, traceLinkage: { traceId: 'spoofed', evaluationId: 'spoofed' } },

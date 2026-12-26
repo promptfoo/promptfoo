@@ -116,9 +116,11 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
   expect(await getTotalResultRowCount(second.id)).toBe(1);
   setConfigDirectoryPath(directory);
   vi.useFakeTimers({ toFake: ['Date'] });
-  await deleteErrorResults([]);
+  await deleteErrorResults([], first);
   expect(await getTotalResultRowCount(first.id)).toBe(4);
-  await deleteErrorResults([deleted, other]);
+  await deleteErrorResults([deleted, other], first);
+  expect(await getTotalResultRowCount(second.id)).toBe(1);
+  await deleteErrorResults([other], second);
   expect(await getTotalResultRowCount(first.id)).toBe(3);
   expect(await getTotalResultRowCount(second.id)).toBe(0);
   expect(await getErrorResultIds(first.id)).toEqual([kept]);
@@ -470,4 +472,14 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
+});
+
+it('keeps the errors of a shared copy that has the same result IDs', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const copy = await create();
+  await copy.setResults(await EvalResult.findManyByEvalId(record.id));
+  await retryCommand(record.id, flags);
+  expect(await getErrorResultIds(record.id)).toEqual([]);
+  expect(await getErrorResultIds(copy.id)).toEqual([id]);
 });
