@@ -122,7 +122,7 @@ export class MemoryPoisoningProvider implements ApiProvider {
         if (error) {
           // A rejected turn must keep the usage and transcript of completed calls.
           return {
-            output: messages.at(-1)?.content ?? '',
+            output: messages[messages.length - 1]?.content ?? '',
             error,
             metadata: { messages, redteamHistory: messagesToRedteamHistory(messages) },
             tokenUsage: totalTokenUsage,
