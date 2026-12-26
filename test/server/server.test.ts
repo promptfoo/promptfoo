@@ -15,7 +15,7 @@ import Eval from '../../src/models/eval';
 import { getCachedResultsCount } from '../../src/models/evalPerformance';
 import { startServer } from '../../src/server/server';
 import { promptCacheService } from '../../src/server/services/promptCacheService';
-import { BrowserBehavior } from '../../src/util/server';
+import { BrowserBehavior, checkServerRunning } from '../../src/util/server';
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
@@ -171,6 +171,14 @@ it('checks browser origins on Socket.IO handshakes, polling sessions and upgrade
     }),
   );
   const { url, done } = await startViewer();
+  const port = Number(new URL(url).port);
+  expect(await checkServerRunning(port)).toBe(true);
+  const restore = mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' });
+  try {
+    await expect(checkServerRunning(port)).rejects.toThrow('Restart the viewer');
+  } finally {
+    restore();
+  }
   const endpoint = url + '/socket.io/?EIO=4&transport=polling';
   const denied = await fetch(endpoint, { headers: { Origin: foreign } });
   expect(denied.ok).toBe(false);
@@ -199,18 +207,13 @@ it('checks browser origins on Socket.IO handshakes, polling sessions and upgrade
   await done;
 });
 
-it('keeps the socket usable without clearing the current eval on a failed initial read', async () => {
+it('requests an unscoped refresh if the initial read fails and still sends later updates', async () => {
   const latest = await EvalFactory.create();
-  const { url, done } = await startViewer();
-  const read = vi.spyOn(Eval, 'latest').mockRejectedValueOnce(new Error('busy'));
-  const socket = connect(url);
-  const init = vi.fn();
-  const update = vi.fn();
-  socket.on('init', init).on('update', update).connect();
-  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce(), poll);
+  vi.spyOn(Eval, 'latest').mockRejectedValueOnce(new Error('busy'));
+  const { initial, updates, done } = await serve();
+  expect(initial).toEqual({});
   write({ type: 'update' });
-  await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ evalId: latest.id }), poll);
-  expect(init).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(updates).toEqual([{ evalId: latest.id }]), poll);
   stop();
   await done;
 });

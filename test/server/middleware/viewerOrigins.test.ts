@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from 'vitest';
-import { createViewerOriginPolicy } from '../../../src/server/middleware/csrfProtection';
 import { createApp } from '../../../src/server/server';
+import { getViewerSettings } from '../../../src/util/viewer';
 import { setupTestServer } from '../../util/testServer';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -44,7 +44,7 @@ it.each([
 });
 
 it('only accepts local aliases on the listening port, including the default HTTP port', () => {
-  const policy = createViewerOriginPolicy();
+  const policy = getViewerSettings().origins;
   expect(policy).toBeDefined();
   const local = { host: '127.0.0.1:15500', origin: 'http://localhost:15500' };
   expect(policy?.(local, 15500)).toContain(local.origin);
@@ -81,6 +81,8 @@ it.each([
 });
 
 it('keeps headerless SDKs and ordinary same-origin requests working', async () => {
+  await api.get('/api/results').set('Host', 'unlisted.example').expect(403);
+  await api.get('/health').set('Host', 'proxy.example').expect(200);
   const result = await api.get('/health').expect(200);
   expect(result.headers['access-control-allow-origin']).toBeUndefined();
 });

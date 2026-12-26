@@ -68,7 +68,7 @@ it('uses the loopback address for both viewer discovery and browser launch when 
   const probe = vi
     .spyOn(fetchModule, 'fetchWithProxy')
     .mockResolvedValueOnce(Response.json({ status: 'OK', version: VERSION }));
-  expect(await checkServerRunning(9000)).toBe(true);
+  await expect(checkServerRunning(9000)).rejects.toThrow('Restart the viewer');
   expect(probe.mock.calls[0][0]).toBe('http://127.0.0.1:9000/health');
   await openBrowser(BrowserBehavior.OPEN_TO_REPORT, 9000);
   expect(urls()).toEqual(['http://127.0.0.1:9000/report']);

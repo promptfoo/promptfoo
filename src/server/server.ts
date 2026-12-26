@@ -34,13 +34,9 @@ import {
   readResult,
 } from '../util/database';
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
-import {
-  BrowserBehavior,
-  BrowserBehaviorNames,
-  getViewerBindHost,
-  openBrowser,
-} from '../util/server';
-import { createViewerOriginPolicy, csrfProtection } from './middleware/csrfProtection';
+import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
+import { getViewerSettings } from '../util/viewer';
+import { csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -121,18 +117,18 @@ export function findStaticDir(): string {
   return standardPath;
 }
 
-export function createApp() {
+export function createApp(settings = getViewerSettings()) {
   const app = express();
 
   const staticDir = findStaticDir();
 
-  const viewerOrigins = createViewerOriginPolicy();
+  const viewerOrigins = settings.origins;
   if (viewerOrigins) {
     app.use((req, res, next) => {
       const origins = viewerOrigins(req.headers, req.socket.localPort);
       if (!origins) {
         res.vary('Origin');
-        sendError(res, 403, 'Origin not allowed');
+        sendError(res, 403, 'Viewer origin or host not allowed');
         return;
       }
       cors({ origin: origins, credentials: false })(req, res, next);
@@ -152,6 +148,9 @@ export function createApp() {
   });
 
   app.get('/health', (_req, res) => {
+    if (settings.policy) {
+      res.set('x-promptfoo-viewer-policy', settings.policy);
+    }
     // Health probes must never 500 from a self-imposed schema check.
     res.status(200).json({ status: 'OK', version: VERSION });
   });
@@ -396,14 +395,15 @@ export async function startServer(
   port = getDefaultPort(),
   browserBehavior: BrowserBehavior = BrowserBehavior.ASK,
 ): Promise<void> {
-  const app = createApp();
+  const settings = getViewerSettings();
+  const { host, origins: viewerOrigins } = settings;
+  const app = createApp(settings);
 
   const httpServer = http.createServer(app);
   function listeningPort() {
     const address = httpServer.address();
     return address && typeof address !== 'string' ? address.port : undefined;
   }
-  const viewerOrigins = createViewerOriginPolicy();
   const io = new SocketIOServer(httpServer, {
     // Engine.IO runs this middleware on every polling request and upgrade.
     // Returning an error rejects the handshake itself, including WebSockets
@@ -412,7 +412,7 @@ export async function startServer(
       ? (req, callback) => {
           const origins = viewerOrigins(req.headers, listeningPort());
           if (!origins) {
-            callback(new Error('Origin not allowed'));
+            callback(new Error('Viewer origin or host not allowed'));
             return;
           }
           callback(null, { origin: origins, credentials: false });
@@ -491,9 +491,10 @@ export async function startServer(
       const latestEval = await Eval.latest();
       socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
     } catch (error) {
-      // A null init clears the current view. Keep it intact and let the next
-      // signal refresh this connection after a transient database failure.
       logger.warn('Failed to read the latest eval for a viewer connection', { error });
+      // An unscoped refresh lets the viewer load /api/results. Unlike null,
+      // it preserves the current table if the database is still unavailable.
+      socket.emit('init', {});
     }
   });
 
@@ -603,8 +604,7 @@ export async function startServer(
     };
 
     httpServer.once('error', handleStartupError);
-    const host = getViewerBindHost();
-    const onListening = () => {
+    httpServer.listen({ port, host }, () => {
       httpServer.removeListener('error', handleStartupError);
       httpServer.on('error', handleRuntimeError);
 
@@ -617,13 +617,7 @@ export async function startServer(
         );
       });
       // Don't resolve - server runs until shutdown signal
-    };
-
-    if (host) {
-      httpServer.listen(port, host, onListening);
-    } else {
-      httpServer.listen(port, onListening);
-    }
+    });
 
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);

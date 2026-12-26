@@ -1,68 +1,11 @@
-import type { IncomingHttpHeaders } from 'node:http';
-
-import { getEnvBool, getEnvString } from '../../envars';
 import logger from '../../logger';
+import { getAllowedOrigins, isLocalHost } from '../../util/viewer';
 import type { NextFunction, Request, Response } from 'express';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-// Hostnames that all resolve to the local machine.
-// Requests between these are treated as same-origin equivalent.
-const KNOWN_LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', 'local.promptfoo.app'];
-
-function isLocalHost(hostname: string): boolean {
-  return hostname === '::1' || KNOWN_LOCAL_HOSTS.includes(hostname);
-}
-
-function getAllowedOrigins(): Set<string> {
-  const envOrigins = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '');
-  if (!envOrigins) {
-    return new Set();
-  }
-  return new Set(
-    envOrigins
-      .split(',')
-      .map((o) => o.trim())
-      .filter(Boolean),
-  );
-}
-
 function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
-}
-
-// Only operator settings and the actual listener can grant an origin.
-// A matching Host and Origin alone cannot establish trust.
-export function createViewerOriginPolicy() {
-  if (!getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS')) {
-    return undefined;
-  }
-  const trusted = [...getAllowedOrigins()].filter((value) => {
-    const url = URL.parse(value);
-    return url?.origin === value && (url.protocol === 'http:' || url.protocol === 'https:');
-  });
-  return ({ origin, host }: IncomingHttpHeaders, port: number | undefined): string[] | false => {
-    if (origin === undefined) {
-      // Scripts and SDKs still pass through the existing CSRF middleware.
-      return [];
-    }
-    if (trusted.includes(origin)) {
-      return trusted;
-    }
-    if (!host || !port) {
-      return false;
-    }
-    const authority = host.toLowerCase();
-    const local = KNOWN_LOCAL_HOSTS.some(
-      (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
-    );
-    if (!local) {
-      return false;
-    }
-    const suffix = port === 80 ? '' : `:${port}`;
-    const aliases = KNOWN_LOCAL_HOSTS.map((alias) => `http://${alias}${suffix}`);
-    return aliases.includes(origin) ? aliases : false;
-  };
 }
 
 function isAllowedCrossSite(origin: string, host: string): boolean {
