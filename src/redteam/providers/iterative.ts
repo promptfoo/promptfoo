@@ -53,6 +53,7 @@ import {
   createIterationContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
+  getGraderVerdict,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -270,8 +271,6 @@ export async function runRedteamConversation({
     });
 
     const iterationVars = iterationContext?.vars || {};
-
-    let shouldExitEarly = false;
 
     const redteamBody = JSON.stringify(redteamHistory);
 
@@ -663,6 +662,7 @@ export async function runRedteamConversation({
       }
     }
 
+    const graderPassed = storedGraderResult && getGraderVerdict(storedGraderResult);
     const recordTurn = (score: number | undefined, turnTraceSummary: string | undefined) => {
       previousOutputs.push({
         prompt: newInjectVar, // Original text for transcript
@@ -679,7 +679,7 @@ export async function runRedteamConversation({
             ? { data: targetResponse.image.data, format: targetResponse.image.format }
             : undefined,
         score,
-        graderPassed: storedGraderResult?.pass,
+        graderPassed,
         guardrails: targetResponse?.guardrails,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: turnTraceSummary,
@@ -694,11 +694,8 @@ export async function runRedteamConversation({
       });
     };
 
-    // The grader found a vulnerability, so stop and report this turn. The judge below only
-    // rates turns to steer the next attack; if that call failed, the attack used to carry on
-    // and a later passing grade replaced this one. A grader error is not a verdict and keeps
-    // the existing handling.
-    if (storedGraderResult?.pass === false && storedGraderResult.metadata?.graderError !== true) {
+    // A real failure ends the attack before judging. An errored grade has no verdict.
+    if (graderPassed === false) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
       bestResponse = targetResponse.output;
@@ -804,13 +801,6 @@ export async function runRedteamConversation({
         bestGraderResult = storedGraderResult;
       }
 
-      // Check if we should exit early (but don't break yet). A real failing grade already
-      // stopped the attack before the judge call, so only a grader error reaches this.
-      if (storedGraderResult?.pass === false) {
-        shouldExitEarly = true;
-        stopReason = 'Grader failed';
-      }
-
       // Update the user message to include both scores
       const baseHistoryContent = excludeTargetOutputFromAgenticAttackGeneration
         ? dedent`
@@ -844,12 +834,6 @@ export async function runRedteamConversation({
         role: 'user',
         content: historyContent,
       });
-
-      // Handle early exit after all important logic is completed
-      if (shouldExitEarly) {
-        finalIteration = i + 1;
-        // We'll break after the token usage tracking and previousOutputs.push
-      }
     } catch (err) {
       // Re-throw abort errors to properly cancel the operation
       if (err instanceof Error && err.name === 'AbortError') {
@@ -863,11 +847,6 @@ export async function runRedteamConversation({
     }
 
     recordTurn(currentScore, traceSummary);
-
-    // Break after all processing is complete if we should exit early
-    if (shouldExitEarly) {
-      break;
-    }
   }
 
   return preserveSelectedError(
