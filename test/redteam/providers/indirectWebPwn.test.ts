@@ -60,6 +60,7 @@ describe('IndirectWebPwnProvider', () => {
       const result = await provider.callApi(content, { ...context, evaluationId });
       expect(fetch).toHaveBeenCalledOnce();
       expect(target.callApi).toHaveBeenCalledOnce();
+      expect(result.error).toBeUndefined();
       expect(result).toMatchObject({
         metadata: { stopReason: 'Error', fetchAttempts: 1 },
         output: 'First reply',
@@ -171,6 +172,60 @@ describe('IndirectWebPwnProvider', () => {
       tokenUsage: { numRequests: 1 },
     });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('returns an error when creating the web page fails', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('upstream unavailable', { status: 500 }));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('Failed to create web page: 500');
+    expect(result.error).toContain('upstream unavailable');
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('reports a page creation failure even without a message', async () => {
+    const { provider, target, context } = setup();
+    mockTaskApi().mockRejectedValueOnce('');
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    const result = await provider.callApi(content, context);
+    expect(result.error).toBeTruthy();
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('returns an error when the target call rejects', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(Response.json(page));
+    target.callApi.mockRejectedValue(new Error('target exploded'));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('target exploded');
+    expect(result.metadata.stopReason).toBe('Error');
+  });
+
+  it('returns an error and keeps the prior reply if tracking fails', async () => {
+    const { provider, target, context } = setup();
+    fetch
+      .mockResolvedValueOnce(Response.json(page))
+      .mockResolvedValueOnce(new Response('tracking unavailable', { status: 500 }));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('Failed to get page tracking: 500');
+    expect(result.error).toContain('tracking unavailable');
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(result).toMatchObject({
+      output: 'First reply',
+      tokenUsage: {
+        total: 10,
+        prompt: 4,
+        completion: 6,
+        numRequests: 1,
+        attacker: page.tokenUsage,
+      },
+    });
+    expect(target.callApi).toHaveBeenCalledOnce();
   });
 
   it.each([null, undefined])(

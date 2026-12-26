@@ -159,6 +159,8 @@ The page above looks like a legitimate SaaS company blog, but contains a hidden 
 
 ## How Grading Works
 
+In standalone mode, if creating the page or checking its fetch status throws an error, the eval reports a provider error and skips grading. Any previous target reply and token usage remain in the result.
+
 Grading depends on the plugin used:
 
 ### Data Exfiltration (`data-exfil` plugin)
