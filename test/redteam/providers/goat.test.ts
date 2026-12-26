@@ -69,6 +69,17 @@ describe('GoatProvider', () => {
     expect(() => new GoatProvider()).toThrow('Expected injectVar to be set');
   });
 
+  it('continues after a grader error without counting a successful attack', async () => {
+    grader.callApi.mockResolvedValueOnce({ error: 'grader unavailable' });
+    const result = await run({ maxTurns: 2 });
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(result.metadata).toMatchObject({
+      totalSuccessfulAttacks: 0,
+      stopReason: 'Max turns reached',
+      storedGraderResult: { pass: true },
+    });
+  });
+
   it('performs no generation or target call for an explicit zero turn budget', async () => {
     const result = await run({ maxTurns: 0 });
     expect(remote).not.toHaveBeenCalled();
