@@ -1,5 +1,6 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
+import { shouldBustProviderCache } from '../../shared';
 import { ElevenLabsCache } from '../cache';
 import {
   ElevenLabsProvider,
@@ -174,7 +175,7 @@ export class ElevenLabsTTSProvider
 
   async callApi(
     prompt: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     _options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     // Wait for advanced features initialization (voice design, remix, pronunciation)
@@ -208,7 +209,7 @@ export class ElevenLabsTTSProvider
         )
       : undefined;
     const cacheKey = this.cache.generateKey('tts', {
-      requestVersion: 4,
+      requestVersion: 5,
       text: prompt,
       voiceId: this.config.voiceId,
       modelId: this.config.modelId,
@@ -219,7 +220,9 @@ export class ElevenLabsTTSProvider
       pronunciation: pronunciationRules ?? locators,
     });
 
-    const cached = isCacheEnabled() ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    // Custom gateways can include credentials in the URL and serve different audio.
+    const useCache = !this.config.baseUrl && !shouldBustProviderCache(context) && isCacheEnabled();
+    const cached = useCache ? await this.cache.get<TTSResponse>(cacheKey) : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -280,7 +283,7 @@ export class ElevenLabsTTSProvider
       };
 
       // Cache response
-      if (isCacheEnabled()) {
+      if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 

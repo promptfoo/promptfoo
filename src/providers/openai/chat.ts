@@ -1296,6 +1296,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
       // check tool routing and arguments without wrapping the provider.
       const mcpToolCalls: McpToolCallEntry[] = [];
+      const responseFields = (extraMetadata?: ProviderResponse['metadata']) => ({
+        ...completedModelAccounting,
+        logProbs,
+        ...(finishReason && { finishReason }),
+        guardrails: { flagged: contentFiltered },
+        metadata: {
+          ...providerMetadata,
+          http: { status, statusText, headers: responseHeaders ?? {} },
+          ...extraMetadata,
+          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+        },
+      });
 
       // Handle function tool callbacks
       const functionCalls: any = message.function_call
@@ -1345,23 +1357,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   if (callApiOptions?.abortSignal?.aborted) {
                     return {
                       error: `MCP Tool Error (${functionName}): ${errorMessage}`,
-                      tokenUsage: getTokenUsage(data, cached),
-                      cached,
-                      latencyMs,
-                      logProbs,
-                      ...(finishReason && { finishReason }),
-                      cost,
-                      guardrails: { flagged: contentFiltered },
-                      metadata: {
-                        ...providerMetadata,
-                        errorOrigin: 'tool',
-                        http: {
-                          status,
-                          statusText,
-                          headers: responseHeaders ?? {},
-                        },
-                        toolCalls: mcpToolCalls,
-                      },
+                      ...responseFields({ errorOrigin: 'tool' }),
                     };
                   }
                 } else {
@@ -1446,22 +1442,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         if (hasSuccessfulCallback && results.length > 0) {
           return {
             output: results.join('\n'),
-            tokenUsage: getTokenUsage(data, cached),
-            cached,
-            latencyMs,
-            logProbs,
-            ...(finishReason && { finishReason }),
-            cost,
-            guardrails: { flagged: contentFiltered },
-            metadata: {
-              ...providerMetadata,
-              http: {
-                status,
-                statusText,
-                headers: responseHeaders ?? {},
-              },
-              ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-            },
+            ...responseFields(),
           };
         }
       }
@@ -1485,22 +1466,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
             transcript: message.audio.transcript,
             format: message.audio.format || body.audio?.format || 'wav',
           },
-          tokenUsage: getTokenUsage(data, cached),
-          cached,
-          latencyMs,
-          logProbs,
-          ...(finishReason && { finishReason }),
-          cost,
-          guardrails: { flagged: contentFiltered },
-          metadata: {
-            ...providerMetadata,
-            http: {
-              status,
-              statusText,
-              headers: responseHeaders ?? {},
-            },
-            ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-          },
+          ...responseFields(),
         };
       }
 
@@ -1508,27 +1474,13 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
       return {
         output,
-        tokenUsage: getTokenUsage(data, cached),
-        cached,
-        latencyMs,
-        logProbs,
-        ...finishFields,
-        cost,
-        guardrails: { flagged: contentFiltered },
-        metadata: {
-          ...providerMetadata,
-          http: {
-            status,
-            statusText,
-            headers: responseHeaders ?? {},
-          },
-          // Include all choices for multi-response requests (n > 1)
+        ...responseFields({
           ...(data.choices.length > 1 && { choices: data.choices }),
           ...(Array.isArray(message.annotations) &&
             message.annotations.length > 0 && { annotations: message.annotations }),
           ...(citations.length > 0 && { citations }),
-          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
-        },
+        }),
+        ...finishFields,
       };
     } catch (err) {
       if (isCallerAbortError(err, callApiOptions?.abortSignal, { requireReasonMatch: true })) {

@@ -155,6 +155,7 @@ export class ElevenLabsClient {
           }
 
           response = await fetchWithProxy(url, {
+            disableTransientRetries: true,
             method: 'POST',
             headers,
             body: isFormData ? body : JSON.stringify(body),
