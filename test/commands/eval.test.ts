@@ -1545,6 +1545,28 @@ describe('exit status and provider cleanup', () => {
     },
   );
 
+  it('keeps credentials out of repeat threshold diagnostics for live providers', async () => {
+    vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '0');
+    vi.stubEnv('PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD', '100');
+    const info = vi.spyOn(logger, 'info');
+    const provider = createMockProvider({
+      id: 'https://repeat.example.test/answers?api_key=private-example-token',
+      response: { output: 'wrong' },
+    });
+    await run(
+      { table: false, write: false, repeat: 2 },
+      {
+        ...providerConfig(provider),
+        tests: [{ assert: [{ type: 'equals', value: 'correct' }] }],
+      },
+      cli,
+    );
+    const diagnostic = info.mock.calls.find(([text]) => String(text).includes('(0/2)'));
+    expect(diagnostic?.[0]).toContain('repeat.example.test');
+    expect(diagnostic?.[0]).not.toContain('private-example-token');
+    expect(process.exitCode).toBe(100);
+  });
+
   // loadApiProviders also accepts instances supplied programmatically.
   function providerConfig(...providers: ApiProvider[]) {
     return { providers: providers as unknown as UnifiedConfig['providers'] };

@@ -59,7 +59,7 @@ import {
   writeMultipleOutputs,
 } from '../util/index';
 import { promptfooCommand } from '../util/promptfooCommand';
-import { checkProviderApiKeys } from '../util/provider';
+import { checkProviderApiKeys, sanitizeProviderIdForLog } from '../util/provider';
 import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
@@ -225,7 +225,7 @@ function getCliRepeatPassRateExitCode({
     const label = [
       group.description || group.repeatGroupId,
       group.promptLabel,
-      group.provider.label ?? group.provider.id,
+      sanitizeProviderIdForLog(group.provider.label ?? group.provider.id ?? ''),
     ]
       .filter(Boolean)
       .join(' / ');
