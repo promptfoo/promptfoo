@@ -9,7 +9,7 @@ import { ProviderOptionsSchema } from '../validators/providers';
 import { fetchWithProxy } from './fetch/index';
 import invariant from './invariant';
 import { normalizeProviderRef } from './providerRef';
-import { sanitizeUrl } from './sanitizer';
+import { looksLikeSecret } from './sanitizer';
 import { checkServerFeatureSupport } from './server';
 import { isUuid } from './uuid';
 
@@ -96,6 +96,9 @@ export async function getProviderFromCloud(
     throw new Error(
       `Could not fetch Provider ${id} from cloud. Cloud config is not enabled. Please run \`promptfoo auth login\` to login.`,
     );
+  }
+  if (cloudConfig.hasHostedLogin()) {
+    requireHostedId(id);
   }
   try {
     const response = await makeRequest(`providers/${id}`, 'GET');
@@ -682,30 +685,56 @@ function convertErrorsToReadableMessage(
   return errors.map((error) => `${error.type} ${error.id}: ${error.message}`).join(', ');
 }
 
-// Hosted sign-in also enables permission checks during unshared evals. Send
-// only the identifiers needed to authorize a provider or its linked target.
+function requireHostedId(id: unknown) {
+  if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || looksLikeSecret(id)) {
+    throw new ConfigPermissionError('Use a valid hosted provider, config or project ID.');
+  }
+}
+
+// The permission service looks up exact identifiers. Redacting or hashing a
+// command/URL would check a different target. Ask for a plain label instead.
+function hostedTargetName(name: string, explicitLabel = false) {
+  if (!explicitLabel && isCloudProvider(name)) {
+    requireHostedId(getCloudDatabaseId(name));
+    return name;
+  }
+  const plain = explicitLabel ? /^[\p{L}\p{N}_.: ()-]+$/u : /^[\w.:-]+$/;
+  if (
+    !plain.test(name) ||
+    /^(?:exec|file|env|python|golang):/i.test(name) ||
+    name.includes(' --') ||
+    looksLikeSecret(name) ||
+    name.split(/[: ]/).some(looksLikeSecret)
+  ) {
+    throw new ConfigPermissionError(
+      'Set a plain, non-sensitive provider label for hosted permission checks, or run promptfoo auth logout to work locally.',
+    );
+  }
+  return name;
+}
+
+// Sign-in also enables permission checks on unshared evals. Exclude all
+// execution settings and preserve the server's linked target / label / ID order.
 function hostedPermissionConfig({ providers, metadata, redteam }: Partial<UnifiedConfig>) {
+  for (const id of [metadata?.teamId, metadata?.configId]) {
+    if (id != null) {
+      requireHostedId(id);
+    }
+  }
   return {
     providers: (Array.isArray(providers) ? providers : [providers]).map((entry) => {
       const ref = normalizeProviderRef(entry);
       const id = 'loadProviderPath' in ref ? ref.loadProviderPath : ref.id;
       const linked = 'loadOptions' in ref && ref.loadOptions.config?.linkedTargetId;
-      const linkedTargetId = typeof linked === 'string' ? linked : undefined;
-      // Cloud checks a local target by link or label before falling back to its ID.
-      // Never send its underlying URL or command when it isn't needed.
-      const cloud = isCloudProvider(id);
-      const label = !linkedTargetId && !cloud ? ref.label : undefined;
-      const targetId = !cloud && (label || linkedTargetId) ? 'local' : id;
-      for (const value of [targetId, label, linkedTargetId]) {
-        if (value?.includes('://') && sanitizeUrl(value) !== value) {
-          throw new ConfigPermissionError(
-            'Use a credential-free provider label or ID for hosted permission checks.',
-          );
-        }
+      if (typeof linked === 'string' && linked) {
+        return {
+          id: isCloudProvider(id) ? hostedTargetName(id) : 'local',
+          config: { linkedTargetId: hostedTargetName(linked) },
+        };
       }
-      return label || linkedTargetId
-        ? { id: targetId, label, config: linkedTargetId ? { linkedTargetId } : undefined }
-        : targetId;
+      return ref.label && !isCloudProvider(id)
+        ? { id: 'local', label: hostedTargetName(ref.label, true) }
+        : hostedTargetName(id);
     }),
     prompts: [], // Required by the server's UnifiedConfig schema.
     metadata: metadata && { configId: metadata.configId, teamId: metadata.teamId },

@@ -740,14 +740,46 @@ describe('config permissions', () => {
     expect(UnifiedConfigSchema.safeParse(payload.config).success).toBe(true);
     expect(config.redteam.purpose).toBe('private');
   });
-  it('refuses to send URL credentials as a hosted target identifier', async () => {
+  it.each([
+    'exec:python chain.py --api-key private',
+    'https://internal.example/chat?key=private',
+    'file:///private/target.yaml',
+    'openai:{{env.PRIVATE}}',
+    { 'exec:script private': { id: 'nested' } },
+    { id: 'http', label: 'https://example.com/private' },
+    { id: 'http', config: { linkedTargetId: providerUrl + '?key=private' } },
+  ])('rejects sensitive target identifiers before checking permissions', async (provider) => {
     cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
     permission({ errors: [] });
-    await expect(
-      checkCloudPermissions({ providers: ['https://internal.example/chat?api_key=private'] }),
-    ).rejects.toThrow(ConfigPermissionError);
+    await expect(checkCloudPermissions({ providers: [provider] })).rejects.toThrow(
+      ConfigPermissionError,
+    );
     expect(http).toHaveBeenCalledOnce(); // version check only
   });
+
+  it('checks the exact label and enforces denial without sending a command', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    permission({ errors: ['denied'] }, 403);
+    const providers = [{ id: 'exec:python chain.py --api-key private', label: 'Local Agent' }];
+    await expect(checkCloudPermissions({ providers })).rejects.toThrow('denied');
+    expect((await sent(1).json()).config.providers).toEqual([
+      { id: 'local', label: 'Local Agent' },
+    ]);
+  });
+
+  it('rejects malformed cloud IDs before provider resolution or permission checks', async () => {
+    cloudConfig.saveBrowserLogin('sk-promptfoo-cli-synthetic', '', 'org', 'tenant');
+    await expect(getProviderFromCloud(providerId + '?key=private')).rejects.toThrow(
+      ConfigPermissionError,
+    );
+    expect(http).not.toHaveBeenCalled();
+    permission({ errors: [] });
+    await expect(
+      checkCloudPermissions({ providers: ['echo'], metadata: { teamId: 'user:private' } }),
+    ).rejects.toThrow(ConfigPermissionError);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('sends provider and team details while excluding heavy and private test data', async () => {
     const visible = {
       providers: ['p', 'q'],
