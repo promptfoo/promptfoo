@@ -98,6 +98,48 @@ it.each([
   },
 );
 
+const fileAuth = { type: 'file', path: 'file://auth.mjs' };
+const oauth = {
+  type: 'oauth',
+  tokenUrl: 'https://issuer.test/token',
+  grantType: 'client_credentials',
+  clientId: 'client',
+  clientSecret: 'secret',
+};
+const apiKey = { type: 'api_key', keyName: 'X-Key', value: 'previous' };
+const bearerTemplate = 'Bearer {{ token }}';
+
+it.each([
+  [fileAuth, url, bearerTemplate, true],
+  [fileAuth, 'https://other.test/chat', bearerTemplate, false],
+  [fileAuth, 'https://{{host}}/chat', bearerTemplate, false],
+  [oauth, url, bearerTemplate, true],
+  [oauth, url, 'Bearer replacement', false],
+  [{ type: 'basic', username: 'foo', password: 'bar' }, url, bearerTemplate, false],
+  [{ ...apiKey, placement: 'header' }, url, bearerTemplate, false],
+  [{ ...apiKey, placement: 'query' }, url, bearerTemplate, true],
+  [{ ...apiKey, placement: 'query' }, url + '?X-Key=new', bearerTemplate, false],
+] as const)(
+  'scopes imported credentials for %j at %s',
+  async (auth, destination, authorization, keep) => {
+    const { user, replace } = renderTarget('http', { id: 'http', config: { url, auth } });
+    const request = {
+      url: destination,
+      header: [
+        { key: 'authorization', value: authorization },
+        { key: 'x-key', value: 'new' },
+      ],
+    };
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Postman' }));
+    await replace(screen.getByPlaceholderText(/Paste Postman/), JSON.stringify({ request }));
+    await user.click(screen.getByRole('button', { name: 'Parse Collection' }));
+    await user.click(screen.getByRole('button', { name: 'Import Selected Request' }));
+    expect(saved().headers.authorization).toBe(authorization);
+    expect(saved().auth).toEqual(keep ? auth : undefined);
+  },
+);
+
 it('keeps the imported token through edits and testing, then clears it in raw mode', async () => {
   const token = 'Bearer ' + 'x'.repeat(128);
   resetWizard();

@@ -279,17 +279,25 @@ Content-Type: application/json
           updateCustomTarget(field, undefined);
         }
       }
-    } else if (selectedTarget.config.auth) {
-      // The provider would otherwise overwrite the imported credential.
-      const auth = selectedTarget.config.auth;
-      const key = auth.type === 'api_key' ? auth.keyName : 'Authorization';
-      const replacesAuth =
-        auth.type === 'api_key' && auth.placement === 'query'
-          ? next.searchParams.has(auth.keyName)
-          : Object.keys(headers).some((name) => name.toLowerCase() === String(key).toLowerCase());
-      if (replacesAuth) {
-        updateCustomTarget('auth', undefined);
-      }
+      return;
+    }
+
+    const auth = selectedTarget.config.auth;
+    // File auth populates template variables without writing any header.
+    if (!auth || auth.type === 'file') {
+      return;
+    }
+    const key = auth.type === 'api_key' ? String(auth.keyName) : 'Authorization';
+    const replacesAuth =
+      auth.type === 'api_key' && auth.placement === 'query'
+        ? next.searchParams.has(key)
+        : Object.entries(headers).some(
+            ([name, value]) =>
+              name.toLowerCase() === key.toLowerCase() &&
+              !(auth.type === 'oauth' && /^Bearer\s+\{\{\s*token\s*\}\}$/.test(value)),
+          );
+    if (replacesAuth) {
+      updateCustomTarget('auth', undefined);
     }
   }
 
