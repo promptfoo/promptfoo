@@ -27,20 +27,6 @@ type PackResult = {
   version: string;
 };
 
-type ArtifactEvalOutput = {
-  results?: {
-    results?: Array<{
-      error?: string;
-      response?: {
-        error?: string;
-        output?: unknown;
-      };
-      success?: boolean;
-      score?: number;
-    }>;
-  };
-};
-
 const ROOT = path.resolve(import.meta.dirname, '..');
 const requiredPackagedPaths = [
   '.agents/plugins/marketplace.json',
@@ -752,6 +738,34 @@ ${script}
   }
 }
 
+function assertInstalledEval(
+  file: string,
+  count: number,
+  expectedOutput: string,
+  expectedScore?: number,
+): void {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const data: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert(
+    isRecord(data) && isRecord(data.results) && Array.isArray(data.results.results),
+    `Missing evaluation results in ${file}`,
+  );
+  const results: unknown[] = data.results.results;
+  assert.equal(results.length, count, file);
+  for (const result of results) {
+    const message = `Unexpected result in ${file}: ${JSON.stringify(result)}`;
+    assert(isRecord(result) && isRecord(result.response), message);
+    assert.equal(result.error, undefined, message);
+    assert.equal(result.response.error, undefined, message);
+    assert.equal(result.success, true, message);
+    assert.equal(result.response.output, expectedOutput, message);
+    if (expectedScore !== undefined) {
+      assert.equal(result.score, expectedScore, message);
+    }
+  }
+}
+
 async function runInstalledCompressionEval(consumerDir: string, configDir: string): Promise<void> {
   const expectedOutput = 'compressed response';
   const requestedPaths: string[] = [];
@@ -860,25 +874,7 @@ async function runInstalledCompressionEval(consumerDir: string, configDir: strin
     );
 
     assert(fs.existsSync(outputPath), `Installed promptfoo did not write results: ${outputPath}`);
-    const evalOutput = JSON.parse(fs.readFileSync(outputPath, 'utf8')) as ArtifactEvalOutput;
-    const results = evalOutput.results?.results;
-    assert(Array.isArray(results), 'Installed promptfoo output is missing evaluation results');
-    assert.equal(results.length, 2, 'Expected one result for each compressed provider');
-    for (const result of results) {
-      assert.equal(result.score, 1);
-      assert.equal(result.success, true, `Compressed provider failed: ${JSON.stringify(result)}`);
-      assert.equal(
-        result.error,
-        undefined,
-        `Compressed provider errored: ${JSON.stringify(result)}`,
-      );
-      assert.equal(
-        result.response?.error,
-        undefined,
-        `Compressed provider response errored: ${JSON.stringify(result)}`,
-      );
-      assert.equal(result.response?.output, expectedOutput);
-    }
+    assertInstalledEval(outputPath, 2, expectedOutput, 1);
     assert.deepEqual(requestedPaths.sort(), ['/br', '/gzip']);
   } finally {
     if (server.listening) {
@@ -936,13 +932,7 @@ async function runInstalledNoCacheExtensionEval(
         PROMPTFOO_CACHE_PATH: path.join(consumerDir, 'hook-cache'),
       },
     );
-    const file = JSON.parse(
-      fs.readFileSync(path.join(consumerDir, output), 'utf8'),
-    ) as ArtifactEvalOutput;
-    const results = file.results?.results;
-    assert(results?.length === 1, `Expected one ${name} result`);
-    assert.equal(results[0].success, true, name);
-    assert.equal(results[0].response?.output, expected, name);
+    assertInstalledEval(path.join(consumerDir, output), 1, expected);
   }
   assert.equal(requests, 2);
 }
