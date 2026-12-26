@@ -463,24 +463,19 @@ export class OpenClawAgentProvider implements ApiProvider {
     }
 
     const finalText =
-      typeof payload?.output === 'string'
+      typeof payload?.output === 'string' && payload.output
         ? payload.output
         : typeof payload?.text === 'string'
           ? payload.text
           : undefined;
-    if (state.lastError) {
-      if (finalText) {
-        state.finish({ output: finalText });
-        return;
-      }
+    // A stream error invalidates earlier partial text. The gateway may still
+    // recover with a terminal response.
+    if (state.lastError && !finalText) {
       state.finish({ error: `OpenClaw agent error: ${state.lastError}` });
       return;
     }
-    if (state.lastText || finalText) {
-      state.finish({ output: state.lastText || finalText });
-      return;
-    }
-    state.finish({ output: 'No output from agent' });
+    const output = state.lastError ? finalText : state.lastText || finalText;
+    state.finish({ output: output || 'No output from agent' });
   }
 
   private sendJson(ws: WebSocket, payload: unknown): void {

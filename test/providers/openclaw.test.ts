@@ -1139,6 +1139,15 @@ describe('WebSocket agent protocol', () => {
     expect((await pending).output).toBe('recovered');
   });
 
+  it('honors terminal text when output is an empty string', async () => {
+    const { socket, pending } = startAgent('dev');
+    const { wait } = socket.startRun();
+    socket.stream('assistant', { text: 'partial' });
+    socket.stream('error', { error: 'interrupted' });
+    socket.accept(wait, { status: 'ok', output: '', text: 'recovered' });
+    expect((await pending).output).toBe('recovered');
+  });
+
   it('reports an unrecovered lifecycle error', async () => {
     const { socket, pending } = startAgent('dev');
     const { wait } = socket.startRun();
