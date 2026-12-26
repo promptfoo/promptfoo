@@ -9,6 +9,7 @@ import { getProcessEnv } from '../envars';
 import { getWrapperDir } from '../esm';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
+import { omitEvalRuntimeVars } from '../util/evalRuntimeVars';
 import { pathExists } from '../util/file';
 import { safeJsonStringify } from '../util/json';
 import { parseProviderScript } from './scriptBasedProvider';
@@ -86,11 +87,17 @@ export class GolangProvider implements ApiProvider {
       vars,
       usesCustomSerialization,
     } = sanitizeScriptContext('GolangProvider', context);
+    // Eval runtime vars change per run (`__evalId`) or with the test's position (`__evalStepId`), so
+    // keeping them in the key would prevent cross-run hits. Repeats have their own cache namespace.
+    const cacheVars =
+      vars && typeof vars === 'object' && !Array.isArray(vars)
+        ? omitEvalRuntimeVars(vars as Record<string, unknown>)
+        : vars;
     const cacheKey = usesCustomSerialization
       ? undefined
       : `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
           this.options,
-        )}:${JSON.stringify(vars)}`;
+        )}:${JSON.stringify(cacheVars)}`;
     const cache = await getCache();
     let cachedResult;
 
