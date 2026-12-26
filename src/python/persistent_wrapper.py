@@ -232,8 +232,8 @@ def _traced_call(method_callable, args, function_name):
     if not traceparent:
         return call_method(method_callable, args)
 
-    provider_started = False
-    provider_completed = False
+    pending = object()
+    result = pending
     provider_error = None
     try:
         from opentelemetry.propagate import extract
@@ -277,9 +277,7 @@ def _traced_call(method_callable, args, function_name):
 
             try:
                 # Execute the user's function
-                provider_started = True
                 result = call_method(method_callable, args)
-                provider_completed = True
 
                 # Set response attributes
                 if isinstance(result, dict):
@@ -333,28 +331,25 @@ def _traced_call(method_callable, args, function_name):
                 return result
 
             except Exception as e:
-                if not provider_completed:
+                if result is pending:
                     provider_error = e
-                # Diagnostics must not replace the provider's original error.
-                try:
-                    span.record_exception(e)
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
-                except Exception:
-                    pass
+                span.record_exception(e)
+                span.set_status(Status(StatusCode.ERROR, str(e)))
                 raise
 
     except Exception as tracing_error:
-        if provider_started and not provider_completed:
-            if provider_error is not None and tracing_error is not provider_error:
-                raise provider_error from None
-            raise
+        # The span recorder or context manager can itself raise during error reporting.
+        if provider_error is not None:
+            if tracing_error is provider_error:
+                raise
+            raise provider_error from None
         # Only setup failures can fall back to a first, untraced provider call.
         print(
             f"[PythonProvider] Tracing error (continuing without trace): {tracing_error}",
             file=sys.stderr,
             flush=True,
         )
-        if provider_completed:
+        if result is not pending:
             return result
         return call_method(method_callable, args)
 
