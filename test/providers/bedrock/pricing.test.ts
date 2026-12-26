@@ -4,8 +4,14 @@ import {
   calculateBedrockInvokeModelCost,
 } from '../../../src/providers/bedrock/pricing';
 
-describe('Bedrock Converse GPT-6 profile pricing', () => {
+describe('Bedrock Converse GPT-5.6 and GPT-6 profile pricing', () => {
   it.each([
+    ['us.openai.gpt-5.6-sol', 4.4, 0.44, 5.5, 22],
+    ['us.openai.gpt-5.6-terra', 2.2, 0.22, 2.75, 13.2],
+    ['us.openai.gpt-5.6-luna', 0.22, 0.022, 0.275, 1.32],
+    ['global.openai.gpt-5.6-sol', 4, 0.4, 5, 20],
+    ['global.openai.gpt-5.6-terra', 2, 0.2, 2.5, 12],
+    ['global.openai.gpt-5.6-luna', 0.2, 0.02, 0.25, 1.2],
     ['us.openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
     ['global.openai.gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
     ['us.openai.gpt-6.2-astra', 8.8, 0.44, 11, 44],
@@ -34,18 +40,23 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     'prices every token in %s at the published context tier',
     (model, input, read, write, output) => {
       const shortInputCost = (271_500 * input + 200 * read + 300 * write) / 1e6;
-      expect(calculateBedrockCost(model, 271_500, 100, 200, 300, 'us-east-1')).toBeCloseTo(
-        shortInputCost + (100 * output) / 1e6,
-        12,
-      );
-      expect(calculateBedrockCost(model, 271_501, 100, 200, 300, 'us-east-1')).toBeCloseTo(
-        2 * (shortInputCost + input / 1e6) + (100 * 1.5 * output) / 1e6,
-        12,
-      );
+      for (const id of model.startsWith('arn:')
+        ? [model]
+        : [model, `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${model}`]) {
+        expect(calculateBedrockCost(id, 271_500, 100, 200, 300, 'us-east-1')).toBeCloseTo(
+          shortInputCost + (100 * output) / 1e6,
+          12,
+        );
+        expect(calculateBedrockCost(id, 271_501, 100, 200, 300, 'us-east-1')).toBeCloseTo(
+          2 * (shortInputCost + input / 1e6) + (100 * 1.5 * output) / 1e6,
+          12,
+        );
+      }
     },
   );
 
   it.each([
+    'openai.gpt-5.6-sol',
     'openai.gpt-6-luna',
     'eu.openai.gpt-6-luna',
     'us.openai.gpt-6.1-sol-future',
@@ -61,6 +72,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
   const profileArn = `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${usLuna}`;
 
   it.each([
+    ['us.openai.gpt-5.6-sol', 'eu-central-1'],
     [usLuna, undefined],
     [usLuna, 'eu-west-1'],
     [profileArn, 'us-west-2'],
@@ -105,6 +117,32 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
       calculateBedrockCost(usLuna, 1000, 100, 0, 100, 'us-east-1', undefined, 100),
     ).toBeUndefined();
   });
+});
+
+it.each([NaN, Infinity, -1, 0.5])('leaves invalid Nova cache meters unpriced (%s)', (count) => {
+  const model = 'global.amazon.nova-2-lite-v1:0';
+  expect(calculateBedrockCost(model, 1000, 500, count, 0)).toBeUndefined();
+  expect(calculateBedrockInvokeModelCost(model, 1000, 500, 0, count)).toBeUndefined();
+});
+
+it('leaves unsupported Nova cache durations unpriced', () => {
+  expect(
+    calculateBedrockInvokeModelCost(
+      'global.amazon.nova-2-lite-v1:0',
+      1000,
+      500,
+      0,
+      100,
+      'us-east-1',
+      100,
+    ),
+  ).toBeUndefined();
+});
+
+it('does not apply Converse-only GPT-5.6 prices to InvokeModel', () => {
+  expect(
+    calculateBedrockInvokeModelCost('us.openai.gpt-5.6-sol', 1000, 500, 0, 0, 'us-east-1'),
+  ).toBeUndefined();
 });
 
 describe('Bedrock GovCloud OpenAI inference profiles', () => {
