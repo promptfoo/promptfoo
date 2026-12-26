@@ -76,10 +76,7 @@ export function readOpenApiOperation(usage, usePrompt = false) {
     for (const isMediaType of [isFormUrlEncodedMediaType, isMultipartMediaType, isTextMediaType]) {
       const entry = Object.entries(contentRecord).find(([mediaType]) => isMediaType(mediaType));
       if (entry) {
-        return {
-          mediaType: entry[0],
-          media: asRecord(resolveRef(document, entry[1]), entry[0]),
-        };
+        return { mediaType: entry[0], media: asRecord(resolveRef(document, entry[1]), entry[0]) };
       }
     }
   }

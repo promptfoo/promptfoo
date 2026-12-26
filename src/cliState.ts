@@ -104,9 +104,9 @@ const envContext = new AsyncLocalStorage<{
   env: EnvOverrides | undefined;
   envFileOverrides?: EnvOverrides;
 }>();
-const requestTracingConfigContext = new AsyncLocalStorage<{
-  tracingConfig: NonNullable<TestSuite['tracing']>;
-}>();
+
+type TracingContext = { tracingConfig: NonNullable<TestSuite['tracing']> };
+const requestTracingConfigContext = new AsyncLocalStorage<TracingContext>();
 let globalMaxConcurrency: number | undefined;
 let activeOtlpReceiver: ActiveOtlpReceiver | undefined;
 
@@ -161,10 +161,7 @@ const state: CliState = {
   },
   get maxConcurrency() {
     const store = maxConcurrencyContext.getStore();
-    if (store) {
-      return store.maxConcurrency;
-    }
-    return globalMaxConcurrency;
+    return store ? store.maxConcurrency : globalMaxConcurrency;
   },
   set maxConcurrency(value: number | undefined) {
     const store = maxConcurrencyContext.getStore();

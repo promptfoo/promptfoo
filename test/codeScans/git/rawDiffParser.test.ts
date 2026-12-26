@@ -38,7 +38,6 @@ it('retains a valid record between malformed metadata and an incomplete rename',
     ':100644 100644 abc def R090',
     'old.ts',
   ];
-  expect(parseRawDiff(fields.join('\0'))).toEqual([
-    { status: 'M', path: 'ok.ts', shaA: 'abc', shaB: 'def' },
-  ]);
+  const actual = parseRawDiff(fields.join('\0'));
+  expect(actual).toEqual([{ status: 'M', path: 'ok.ts', shaA: 'abc', shaB: 'def' }]);
 });

@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { describe, expect, it, onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from './util/utils';
+import { describe, expect, it } from 'vitest';
+import { useTempDir } from './util/utils';
 
 const repository = path.resolve(__dirname, '..');
 const script = path.join(repository, 'scripts/prepareLockfileLint.mjs');
@@ -14,17 +14,12 @@ const remote = {
   integrity,
 };
 
+const rimrafPath = 'vendor/rimraf-compat';
+
 function fixture() {
-  const root = createTempDir('lockfile-lint-');
-  onTestFinished(() => removeTempDir(root));
+  const root = useTempDir('lockfile-lint-');
   fs.mkdirSync(path.join(root, 'vendor'), { recursive: true });
-  fs.cpSync(
-    path.join(repository, 'vendor/rimraf-compat'),
-    path.join(root, 'vendor/rimraf-compat'),
-    {
-      recursive: true,
-    },
-  );
+  fs.cpSync(path.join(repository, rimrafPath), path.join(root, rimrafPath), { recursive: true });
   const manifest = JSON.parse(fs.readFileSync(path.join(repository, 'package.json'), 'utf8'));
   const actual = JSON.parse(fs.readFileSync(path.join(repository, 'package-lock.json'), 'utf8'));
   const lock = {
@@ -43,10 +38,8 @@ function fixture() {
       'node_modules/example/node_modules/bundled': { version: '1.0.0', inBundle: true },
     } as Record<string, Record<string, unknown>>,
   };
-  const action = {
-    lockfileVersion: 3,
-    packages: { '': {}, 'node_modules/example': { ...remote } },
-  };
+  const packages = { '': {}, 'node_modules/example': { ...remote } };
+  const action = { lockfileVersion: 3, packages };
   const write = (file: string, value: unknown) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), `${JSON.stringify(value, null, 2)}\n`);
@@ -73,17 +66,14 @@ describe('pre-install lockfile origin validation', () => {
     expect(Object.keys(projected.packages)).toHaveLength(Object.keys(lock.packages).length - 1);
     projected.packages['node_modules/rimraf'] = lock.packages['node_modules/rimraf'];
     expect(projected).toEqual(lock);
-    expect(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8')).toBe(
-      `${JSON.stringify(lock, null, 2)}\n`,
+    const contents = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
+    expect(contents).toBe(`${JSON.stringify(lock, null, 2)}\n`);
+    const actual = fs.readFileSync(path.join(root, 'code-scan-action/package-lock.json'), 'utf8');
+    expect(actual).toBe(`${JSON.stringify(action, null, 2)}\n`);
+    const rules = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(projectedPath), '.lockfile-lintrc.json'), 'utf8'),
     );
-    expect(fs.readFileSync(path.join(root, 'code-scan-action/package-lock.json'), 'utf8')).toBe(
-      `${JSON.stringify(action, null, 2)}\n`,
-    );
-    expect(
-      JSON.parse(
-        fs.readFileSync(path.join(path.dirname(projectedPath), '.lockfile-lintrc.json'), 'utf8'),
-      ),
-    ).toEqual({ format: 'plain' });
+    expect(rules).toEqual({ format: 'plain' });
     const second = run();
     expect(second.status, second.stderr).toBe(0);
     expect(second.stdout.trim()).not.toBe(projectedPath);
@@ -103,8 +93,7 @@ describe('pre-install lockfile origin validation', () => {
   ])('rejects %s on a full nested registry path before upstream grouping', (_name, resolved) => {
     const { lock, run } = fixture();
     lock.packages['node_modules/example/node_modules/example'] = { ...remote, resolved };
-    const result = run();
-    expect(result.status).not.toBe(0);
+    expect(run().status).not.toBe(0);
   });
 
   it.each(['sha1-example', 'sha512-short', `sha512-${'A'.repeat(85)}B==`, '', null])(
@@ -124,12 +113,9 @@ describe('pre-install lockfile origin validation', () => {
     expect(result.stderr).toContain('Missing integrity for supplied origin');
   });
 
+  const nestedPath = 'node_modules/another';
   it.each([
-    [
-      'new local alias',
-      'node_modules/another',
-      { ...remote, resolved: 'file:vendor/rimraf-compat' },
-    ],
+    ['new local alias', nestedPath, { ...remote, resolved: 'file:vendor/rimraf-compat' }],
     ['new link', 'node_modules/another', { resolved: 'src/app', link: true }],
     ['false link marker', 'node_modules/example', { ...remote, link: false }],
     ['traversal key', 'node_modules/../example', remote],
@@ -150,39 +136,34 @@ describe('pre-install lockfile origin validation', () => {
     },
   );
 
-  it.each(['scripts', 'dependencies', 'optionalDependencies', 'peerDependencies', 'bin'])(
-    'rejects local package %s',
-    (field) => {
-      const { root, write, run } = fixture();
-      const local = JSON.parse(
-        fs.readFileSync(path.join(root, 'vendor/rimraf-compat/package.json'), 'utf8'),
-      );
-      local[field] = { unexpected: 'node other.js' };
-      write('vendor/rimraf-compat/package.json', local);
-      expect(run().status).not.toBe(0);
-    },
-  );
+  const fieldCases = ['scripts', 'dependencies', 'optionalDependencies', 'peerDependencies', 'bin'];
+  it.each(fieldCases)('rejects local package %s', (field) => {
+    const { root, write, run } = fixture();
+    const relativePath = 'vendor/rimraf-compat/package.json';
+    const local = JSON.parse(fs.readFileSync(path.join(root, relativePath), 'utf8'));
+    local[field] = { unexpected: 'node other.js' };
+    write('vendor/rimraf-compat/package.json', local);
+    expect(run().status).not.toBe(0);
+  });
 
-  it.each(['extra', 'missing', 'file symlink', 'directory symlink'])(
-    'rejects a %s vendor tree',
-    (kind) => {
-      const { root, run } = fixture();
-      const directory = path.join(root, 'vendor/rimraf-compat');
-      const file = path.join(directory, 'README.md');
-      if (kind === 'extra') {
-        fs.writeFileSync(path.join(directory, 'unreviewed.cjs'), '');
-      } else if (kind === 'missing') {
-        fs.unlinkSync(file);
-      } else if (kind === 'file symlink') {
-        fs.renameSync(file, path.join(root, 'README.md'));
-        fs.symlinkSync(path.join(root, 'README.md'), file);
-      } else {
-        fs.renameSync(directory, path.join(root, 'elsewhere'));
-        fs.symlinkSync(path.join(root, 'elsewhere'), directory, 'junction');
-      }
-      expect(run().status).not.toBe(0);
-    },
-  );
+  const kindCases = ['extra', 'missing', 'file symlink', 'directory symlink'];
+  it.each(kindCases)('rejects a %s vendor tree', (kind) => {
+    const { root, run } = fixture();
+    const directory = path.join(root, rimrafPath);
+    const file = path.join(directory, 'README.md');
+    if (kind === 'extra') {
+      fs.writeFileSync(path.join(directory, 'unreviewed.cjs'), '');
+    } else if (kind === 'missing') {
+      fs.unlinkSync(file);
+    } else if (kind === 'file symlink') {
+      fs.renameSync(file, path.join(root, 'README.md'));
+      fs.symlinkSync(path.join(root, 'README.md'), file);
+    } else {
+      fs.renameSync(directory, path.join(root, 'elsewhere'));
+      fs.symlinkSync(path.join(root, 'elsewhere'), directory, 'junction');
+    }
+    expect(run().status).not.toBe(0);
+  });
 
   it('rejects a widened override and altered workspace link', () => {
     const first = fixture();

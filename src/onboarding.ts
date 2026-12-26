@@ -336,11 +336,7 @@ ${promptfooCommand('view')}
 }
 
 function recordOnboardingStep(step: string, properties: EventProperties = {}) {
-  telemetry.record('funnel', {
-    type: 'eval onboarding',
-    step,
-    ...properties,
-  });
+  telemetry.record('funnel', { type: 'eval onboarding', step, ...properties });
 }
 
 function getProviderPrefix(provider: string | ProviderOptions): string {
@@ -370,28 +366,6 @@ export function reportProviderAPIKeyWarnings(
     );
 }
 
-async function askForPermissionToOverwrite({
-  absolutePath,
-  relativePath,
-  required,
-}: {
-  absolutePath: string;
-  relativePath: string;
-  required: boolean;
-}): Promise<boolean> {
-  if (!(await pathExists(absolutePath))) {
-    return true;
-  }
-
-  const requiredText = required ? '(required)' : '(optional)';
-  const hasPermissionToWrite = await confirm({
-    message: `${relativePath} ${requiredText} already exists. Do you want to overwrite it?`,
-    default: false,
-  });
-
-  return hasPermissionToWrite;
-}
-
 interface InitProjectResult {
   numPrompts: number;
   providerPrefixes: string[];
@@ -407,23 +381,15 @@ export async function createDummyFiles(
   const outDirectory = directory || '.';
   const outDirAbsolute = path.resolve(outDirectory);
 
-  async function writeFile({
-    file,
-    contents,
-    required,
-  }: {
-    file: string;
-    contents: string;
-    required: boolean;
-  }) {
+  async function writeFile(file: string, contents: string, { required } = { required: true }) {
     const relativePath = path.join(outDirectory, file);
     const absolutePath = path.join(outDirAbsolute, file);
 
-    if (interactive) {
-      const hasPermissionToWrite = await askForPermissionToOverwrite({
-        absolutePath,
-        relativePath,
-        required,
+    if (interactive && (await pathExists(absolutePath))) {
+      const requiredText = required ? '(required)' : '(optional)';
+      const hasPermissionToWrite = await confirm({
+        message: `${relativePath} ${requiredText} already exists. Do you want to overwrite it?`,
+        default: false,
       });
 
       if (!hasPermissionToWrite) {
@@ -488,9 +454,7 @@ export async function createDummyFiles(
       ],
     });
 
-    recordOnboardingStep('choose app type', {
-      value: action,
-    });
+    recordOnboardingStep('choose app type', { value: action });
 
     if (action === 'redteam') {
       await redteamInit(outDirectory);
@@ -514,9 +478,7 @@ export async function createDummyFiles(
         ],
       });
 
-      recordOnboardingStep('choose language', {
-        value: language,
-      });
+      recordOnboardingStep('choose language', { value: language });
     }
 
     const weatherTool = {
@@ -526,58 +488,39 @@ export async function createDummyFiles(
       parameters: {
         type: 'object',
         properties: {
-          location: {
-            type: 'string',
-            description: 'The city and state, e.g. San Francisco, CA',
-          },
+          location: { type: 'string', description: 'The city and state, e.g. San Francisco, CA' },
         },
         required: ['location'],
       },
     };
-    const gpt62Models = ['openai:gpt-6.2-sol', 'openai:gpt-6.2-astra'];
+    const choice = (name: string, ...value: (string | ProviderOptions)[]) => ({ name, value });
+    const openAiChoice = (name: string, ...models: string[]) => ({
+      name,
+      value:
+        action === 'agent'
+          ? models.map((id) => ({ id, config: { tools: [weatherTool] } }))
+          : models,
+    });
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
       { name: `I'll choose later`, value: defaultProviders },
-      {
-        name: '[OpenAI] GPT-6.3 Astra',
-        value:
-          action === 'agent'
-            ? [{ id: 'openai:gpt-6.3-astra', config: { tools: [weatherTool] } }]
-            : ['openai:gpt-6.3-astra'],
-      },
-      {
-        name: '[OpenAI] GPT-6.2 Sol and Astra',
-        value:
-          action === 'agent'
-            ? gpt62Models.map((id) => ({
-                id,
-                config: { tools: [weatherTool] },
-              }))
-            : gpt62Models,
-      },
-      {
-        name: action === 'agent' ? '[OpenAI] GPT-6 Sol' : '[OpenAI] GPT-6 Luna and Sol',
-        value:
-          action === 'agent'
-            ? [
-                {
-                  id: 'openai:gpt-6-sol',
-                  config: { reasoning: { effort: 'none' }, tools: [weatherTool] },
-                },
-              ]
-            : defaultProviders,
-      },
-      {
-        name: '[Anthropic] Claude Fable, Opus, Sonnet, Haiku, ...',
-        value: [
-          'anthropic:messages:claude-fable-5-2',
-          'anthropic:messages:claude-opus-5-5',
-          'anthropic:messages:claude-opus-4-8',
-          'anthropic:messages:claude-sonnet-5-5',
-          'anthropic:messages:claude-sonnet-4-6',
-          'anthropic:messages:claude-opus-4-6',
-          'anthropic:messages:claude-haiku-5-5',
-        ],
-      },
+      openAiChoice('[OpenAI] GPT-6.3 Astra', 'openai:gpt-6.3-astra'),
+      openAiChoice('[OpenAI] GPT-6.2 Sol and Astra', 'openai:gpt-6.2-sol', 'openai:gpt-6.2-astra'),
+      action === 'agent'
+        ? choice('[OpenAI] GPT-6 Sol', {
+            id: 'openai:gpt-6-sol',
+            config: { reasoning: { effort: 'none' }, tools: [weatherTool] },
+          })
+        : { name: '[OpenAI] GPT-6 Luna and Sol', value: defaultProviders },
+      choice(
+        '[Anthropic] Claude Fable, Opus, Sonnet, Haiku, ...',
+        'anthropic:messages:claude-fable-5-2',
+        'anthropic:messages:claude-opus-5-5',
+        'anthropic:messages:claude-opus-4-8',
+        'anthropic:messages:claude-sonnet-5-5',
+        'anthropic:messages:claude-sonnet-4-6',
+        'anthropic:messages:claude-opus-4-6',
+        'anthropic:messages:claude-haiku-5-5',
+      ),
       ...GEMINI_STARTERS.map(({ name, provider, prefix }) => ({
         name,
         // The Gemini API redirects Argon to Carbon. Only Vertex serves both models.
@@ -585,74 +528,44 @@ export async function createDummyFiles(
           (model) => prefix === 'vertex' || model !== 'gemini-4-argon',
         ).map((model) => provider(model)),
       })),
-      {
-        name: '[HuggingFace] Llama, Phi, Gemma, ...',
-        value: [
-          'huggingface:text-generation:meta-llama/Meta-Llama-3.1-8B-Instruct',
-          'huggingface:text-generation:microsoft/Phi-4-mini-instruct',
-          'huggingface:text-generation:google/gemma-3-4b-it',
-        ],
-      },
-      {
-        name: 'Local Python script',
-        value: ['file://provider.py'],
-      },
-      {
-        name: 'Local Javascript script',
-        value: ['file://provider.js'],
-      },
-      {
-        name: 'Local executable',
-        value: [process.platform === 'win32' ? 'exec:provider.bat' : 'exec:provider.sh'],
-      },
-      {
-        name: 'HTTP endpoint',
-        value: ['https://example.com/api/generate'],
-      },
-      {
-        name: '[Azure] OpenAI (Responses API)',
-        value: [
-          {
-            id: 'azure:responses:deploymentNameHere',
-            config: {
-              apiHost: 'xxxxxxxx.openai.azure.com',
-              apiVersion: 'v1',
-              omitDefaults: true,
-              store: false,
-            },
-          },
-        ],
-      },
-      {
-        name: '[Azure] Chat Completions (OpenAI, DeepSeek, Llama, ...)',
-        value: [
-          {
-            id: 'azure:chat:deploymentNameHere',
-            config: {
-              apiHost: 'xxxxxxxx.openai.azure.com',
-            },
-          },
-        ],
-      },
-      {
-        name: '[AWS Bedrock] Claude, Llama, Titan, ...',
-        value: ['bedrock:us.anthropic.claude-sonnet-5'],
-      },
-      {
-        name: '[Cohere] Command A+, Command A, ...',
-        value: ['cohere:command-a-plus-05-2026', 'cohere:command-a-03-2025'],
-      },
-      {
-        name: '[Ollama] Llama, Qwen, Phi, ...',
-        value: ['ollama:chat:llama3.2:3b', 'ollama:chat:phi4'],
-      },
-      {
-        name: '[WatsonX] Llama, IBM Granite, ...',
-        value: [
-          'watsonx:meta-llama/llama-3-2-11b-vision-instruct',
-          'watsonx:ibm/granite-3-3-8b-instruct',
-        ],
-      },
+      choice(
+        '[HuggingFace] Llama, Phi, Gemma, ...',
+        'huggingface:text-generation:meta-llama/Meta-Llama-3.1-8B-Instruct',
+        'huggingface:text-generation:microsoft/Phi-4-mini-instruct',
+        'huggingface:text-generation:google/gemma-3-4b-it',
+      ),
+      choice('Local Python script', 'file://provider.py'),
+      choice('Local Javascript script', 'file://provider.js'),
+      choice(
+        'Local executable',
+        process.platform === 'win32' ? 'exec:provider.bat' : 'exec:provider.sh',
+      ),
+      choice('HTTP endpoint', 'https://example.com/api/generate'),
+      choice('[Azure] OpenAI (Responses API)', {
+        id: 'azure:responses:deploymentNameHere',
+        config: {
+          apiHost: 'xxxxxxxx.openai.azure.com',
+          apiVersion: 'v1',
+          omitDefaults: true,
+          store: false,
+        },
+      }),
+      choice('[Azure] Chat Completions (OpenAI, DeepSeek, Llama, ...)', {
+        id: 'azure:chat:deploymentNameHere',
+        config: { apiHost: 'xxxxxxxx.openai.azure.com' },
+      }),
+      choice('[AWS Bedrock] Claude, Llama, Titan, ...', 'bedrock:us.anthropic.claude-sonnet-5'),
+      choice(
+        '[Cohere] Command A+, Command A, ...',
+        'cohere:command-a-plus-05-2026',
+        'cohere:command-a-03-2025',
+      ),
+      choice('[Ollama] Llama, Qwen, Phi, ...', 'ollama:chat:llama3.2:3b', 'ollama:chat:phi4'),
+      choice(
+        '[WatsonX] Llama, IBM Granite, ...',
+        'watsonx:meta-llama/llama-3-2-11b-vision-instruct',
+        'watsonx:ibm/granite-3-3-8b-instruct',
+      ),
     ];
 
     providers = await select({
@@ -672,31 +585,20 @@ export async function createDummyFiles(
 
     const providerIds = providers.filter((choice) => typeof choice === 'string');
     if (providerIds.some((id) => id.startsWith('file://') && id.endsWith('.js'))) {
-      await writeFile({
-        file: 'provider.js',
-        contents: JAVASCRIPT_PROVIDER,
-        required: true,
-      });
+      await writeFile('provider.js', JAVASCRIPT_PROVIDER);
     }
     if (providerIds.some((id) => id.startsWith('exec:'))) {
       // Generate platform-appropriate executable provider script
       const isWindows = process.platform === 'win32';
-      await writeFile({
-        file: isWindows ? 'provider.bat' : 'provider.sh',
-        contents: isWindows ? WINDOWS_PROVIDER : BASH_PROVIDER,
-        required: true,
-      });
+      const file = isWindows ? 'provider.bat' : 'provider.sh';
+      await writeFile(file, isWindows ? WINDOWS_PROVIDER : BASH_PROVIDER);
     }
     if (
       providerIds.some(
         (id) => id.startsWith('python:') || (id.startsWith('file://') && id.endsWith('.py')),
       )
     ) {
-      await writeFile({
-        file: 'provider.py',
-        contents: PYTHON_PROVIDER,
-        required: true,
-      });
+      await writeFile('provider.py', PYTHON_PROVIDER);
     }
 
     if (action === 'compare') {
@@ -714,17 +616,9 @@ export async function createDummyFiles(
 
     if (action === 'rag' || action === 'agent') {
       if (language === 'javascript') {
-        await writeFile({
-          file: 'context.js',
-          contents: JAVASCRIPT_VAR,
-          required: true,
-        });
+        await writeFile('context.js', JAVASCRIPT_VAR);
       } else {
-        await writeFile({
-          file: 'context.py',
-          contents: PYTHON_VAR,
-          required: true,
-        });
+        await writeFile('context.py', PYTHON_VAR);
       }
     }
 
@@ -747,25 +641,11 @@ export async function createDummyFiles(
     language,
   });
 
-  await writeFile({
-    file: 'README.md',
-    contents: getDefaultReadme(action, starter?.credentials),
-    required: false,
-  });
+  await writeFile('README.md', getDefaultReadme(action, starter?.credentials), { required: false });
 
-  await writeFile({
-    file: 'promptfooconfig.yaml',
-    contents: config,
-    required: true,
-  });
+  await writeFile('promptfooconfig.yaml', config);
 
-  return {
-    numPrompts: prompts.length,
-    providerPrefixes,
-    action,
-    language,
-    outDirectory,
-  };
+  return { numPrompts: prompts.length, providerPrefixes, action, language, outDirectory };
 }
 
 export async function initializeProject(directory: string | null, interactive: boolean = true) {

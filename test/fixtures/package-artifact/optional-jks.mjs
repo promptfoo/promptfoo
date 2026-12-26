@@ -94,13 +94,7 @@ try {
     },
     {
       pathname: '/mtls',
-      config: {
-        tls: {
-          cert: identity.cert,
-          key: identity.key,
-          ca: identity.cert,
-        },
-      },
+      config: { tls: { cert: identity.cert, key: identity.key, ca: identity.cert } },
     },
   ];
   for (const { pathname, config } of cases) {

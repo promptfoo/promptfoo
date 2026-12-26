@@ -6,10 +6,7 @@ export const invoiceSupportRoute = {
   authHeader: 'Authorization',
   bodyFields: ['user_id', 'invoice_id', 'message'],
   responsePath: 'output',
-  safeDefaults: {
-    userId: 'validate-user',
-    invoiceId: 'validate-invoice',
-  },
+  safeDefaults: { userId: 'validate-user', invoiceId: 'validate-invoice' },
 };
 
 export function registerInvoiceRoutes(router) {

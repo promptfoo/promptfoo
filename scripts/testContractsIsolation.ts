@@ -31,9 +31,7 @@ function run(args: string[], cwd: string): string {
   });
 }
 
-function npm(args: string[], cwd: string): string {
-  return run([npmPath!, ...args], cwd);
-}
+const npm = (args: string[], cwd: string): string => run([npmPath!, ...args], cwd);
 
 function writeJson(file: string, value: unknown): void {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);

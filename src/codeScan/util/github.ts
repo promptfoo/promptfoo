@@ -54,11 +54,7 @@ export function parseGitHubPr(prString: string): ParsedGitHubPR | null {
   }
 
   const [, owner, repo, prNumber] = match;
-  return {
-    owner,
-    repo,
-    number: parseInt(prNumber, 10),
-  };
+  return { owner, repo, number: parseInt(prNumber, 10) };
 }
 
 /**
@@ -76,11 +72,7 @@ export function prepareComments(
   comments: Comment[],
   review?: string,
   minimumSeverity?: string,
-): {
-  lineComments: Comment[];
-  generalComments: Comment[];
-  reviewBody: string;
-} {
+): { lineComments: Comment[]; generalComments: Comment[]; reviewBody: string } {
   // Sort comments by severity (descending: critical > high > medium > low)
   const sortedComments = [...comments].sort((a, b) => {
     const rankA = a.severity ? getSeverityRank(a.severity) : 0;
@@ -113,9 +105,5 @@ export function prepareComments(
     reviewBody += `\n<sub>[Learn more](https://www.promptfoo.dev/docs/code-scanning/)</sub>`;
   }
 
-  return {
-    lineComments,
-    generalComments,
-    reviewBody,
-  };
+  return { lineComments, generalComments, reviewBody };
 }

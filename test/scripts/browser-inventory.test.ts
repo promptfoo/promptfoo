@@ -28,22 +28,16 @@ afterEach(async () => {
 describe('browser inventory', () => {
   it('deduplicates only selected module identities, preserving nested versions', async () => {
     const root = await fixture();
-    await write(
-      root,
-      'node_modules/@scope/ui/package.json',
-      '{"name":"@scope/ui","version":"1.0.0"}',
-    );
+    const file = 'node_modules/@scope/ui/package.json';
+    await write(root, file, '{"name":"@scope/ui","version":"1.0.0"}');
     await write(root, 'node_modules/@scope/ui/esm/package.json', '{"type":"module"}');
     await write(
       root,
       'node_modules/parent/node_modules/@scope/ui/package.json',
       '{"name":"@scope/ui","version":"2.0.0"}',
     );
-    await write(
-      root,
-      'node_modules/build-tool/package.json',
-      '{"name":"build-tool","version":"3.0.0"}',
-    );
+    const content = '{"name":"build-tool","version":"3.0.0"}';
+    await write(root, 'node_modules/build-tool/package.json', content);
     await write(root, 'dist/bundle.js', 'console.log("hello");');
     const inventory = new BrowserInventory('app');
     inventory.addModule(path.join(root, 'node_modules/@scope/ui/esm/index.js?commonjs'));
@@ -72,18 +66,16 @@ describe('browser inventory', () => {
       { path: 'assets/app.js', sha256: createHash('sha256').update('λ').digest('hex'), size: 2 },
     ]);
     expect(report.components).toEqual([]);
-    expect(report.externalResources).toEqual([
-      { url: 'https://cdn.example.test/widget.js', source: 'widget.ts' },
-    ]);
+    const expected = [{ url: 'https://cdn.example.test/widget.js', source: 'widget.ts' }];
+    expect(report.externalResources).toEqual(expected);
   });
 
   it('fails instead of silently omitting unresolvable packages or escaping asset paths', async () => {
     const root = await fixture();
     const inventory = new BrowserInventory('app');
     expect(() => inventory.addModule(path.join(root, 'node_modules/missing/index.js'))).toThrow();
-    await expect(inventory.write(root, { assetPaths: ['../secret'] })).rejects.toThrow(
-      'Invalid browser asset path',
-    );
+    const pending = inventory.write(root, { assetPaths: ['../secret'] });
+    await expect(pending).rejects.toThrow('Invalid browser asset path');
     await fs.symlink(os.tmpdir(), path.join(root, 'linked-directory'), 'junction');
     await expect(listAssetPaths(root)).rejects.toThrow('non-regular browser asset');
   });

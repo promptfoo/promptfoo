@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_BLOB_SIZE_BYTES } from '../../../src/codeScan/constants/filtering';
 import { processDiff } from '../../../src/codeScan/git/diffProcessor';
+import { expectExcludes } from '../../util/matchers';
 import { mockProcessEnv } from '../../util/utils';
 
 describe('processDiff with real git blobs', () => {
@@ -89,77 +90,63 @@ describe('processDiff with real git blobs', () => {
     }
   });
 
-  it.each(['known.ts', 'unknown.pfaudit', 'extensionless', 'name with spaces;literal.ts'])(
-    'includes text larger than 4KB in %s',
-    (filename) => {
-      expect(Buffer.byteLength(text)).toBeGreaterThan(4096);
-      expect(files.find((file) => file.path === filename)).toMatchObject({
-        isText: true,
-        afterSizeBytes: Buffer.byteLength(text),
-        patch: expect.stringContaining('scan this text'),
-      });
-      expect(files.find((file) => file.path === filename)?.skipReason).toBeUndefined();
-    },
-  );
-
-  it.each(unusualPaths)('preserves line counts for the literal path %j', (filename) => {
+  const cases = ['known.ts', 'unknown.pfaudit', 'extensionless', 'name with spaces;literal.ts'];
+  it.each(cases)('includes text larger than 4KB in %s', (filename) => {
+    expect(Buffer.byteLength(text)).toBeGreaterThan(4096);
     expect(files.find((file) => file.path === filename)).toMatchObject({
-      status: 'A',
-      linesAdded: 200,
-      linesRemoved: 0,
+      isText: true,
+      afterSizeBytes: Buffer.byteLength(text),
+      patch: expect.stringContaining('scan this text'),
     });
+    expect(files.find((file) => file.path === filename)?.skipReason).toBeUndefined();
   });
 
-  it('attaches rename line counts to the destination path', () => {
+  it.each(unusualPaths)('preserves line counts for the literal path %j', (filename) => {
+    const expected = { status: 'A', linesAdded: 200, linesRemoved: 0 };
+    expect(files.find((file) => file.path === filename)).toMatchObject(expected);
+  });
+
+  it('attaches rename line counts to the destination path', () =>
     expect(files.find((file) => file.path === renamedPath)).toMatchObject({
       status: expect.stringMatching(/^R\d+$/),
       linesAdded: 1,
       linesRemoved: 1,
-    });
-  });
+    }));
 
-  it('skips a patch above its limit even when its blob fits', () => {
+  it('skips a patch above its limit even when its blob fits', () =>
     expect(files.find((file) => file.path === 'large-patch.ts')).toMatchObject({
       isText: true,
       afterSizeBytes: 225_000,
       skipReason: 'patch too large',
-    });
-  });
+    }));
 
-  it('reports Git failures for invalid refs', async () => {
-    await expect(processDiff(repoPath, 'missing-base', 'missing-head')).rejects.toThrow(
+  it('reports Git failures for invalid refs', () =>
+    expect(processDiff(repoPath, 'missing-base', 'missing-head')).rejects.toThrow(
       'Failed to process diff:',
-    );
-  });
+    ));
 
   it('excludes known binary extensions even when their blobs look like text', () => {
     for (const filename of binaries) {
       const file = files.find((entry) => entry.path === filename);
-      expect(file, filename).toMatchObject({
-        isText: false,
-        skipReason: 'binary',
-        linesAdded: 1,
-        linesRemoved: 0,
-      });
+      const expected = { isText: false, skipReason: 'binary', linesAdded: 1, linesRemoved: 0 };
+      expect(file, filename).toMatchObject(expected);
       expect(file?.patch).toBeUndefined();
     }
   });
 
-  it('still excludes binary content with an unknown extension', () => {
+  it('still excludes binary content with an unknown extension', () =>
     expect(files.find((file) => file.path === 'binary.pfaudit')).toMatchObject({
       linesAdded: 0,
       linesRemoved: 0,
       isText: false,
       skipReason: 'binary',
-    });
-  });
+    }));
 
-  it('still excludes text blobs above the size limit', () => {
+  it('still excludes text blobs above the size limit', () =>
     expect(files.find((file) => file.path === 'oversized.pfaudit')).toMatchObject({
       afterSizeBytes: MAX_BLOB_SIZE_BYTES + 1,
       skipReason: 'too large',
-    });
-  });
+    }));
 });
 
 describe('full-scan diff data sharing', () => {
@@ -219,16 +206,10 @@ describe('full-scan diff data sharing', () => {
       git(repo, ['commit', '-qm', 'changes']);
 
       const files = await processDiff(path.join(repo, 'app'), base, 'HEAD', true);
-      expect(files.map((file) => file.path).sort()).toEqual([
-        'app/[ab].ts',
-        'app/from.ts',
-        'app/switch',
-        'app/to.ts',
-        'app/visible.ts',
-      ]);
-      expect(files.find((file) => file.path === 'app/[ab].ts')?.patch).toContain(
-        'literal brackets',
-      );
+      const expected = ['app/[ab].ts', 'app/from.ts', 'app/switch', 'app/to.ts', 'app/visible.ts'];
+      expect(files.map((file) => file.path).sort()).toEqual(expected);
+      const actual = files.find((file) => file.path === 'app/[ab].ts')?.patch;
+      expect(actual).toContain('literal brackets');
       expect(files.find((file) => file.path === 'app/from.ts')?.status).toBe('D');
       expect(files.find((file) => file.path === 'app/to.ts')?.status).toBe('A');
       expect(files.find((file) => file.path === 'app/switch')).toMatchObject({
@@ -237,12 +218,9 @@ describe('full-scan diff data sharing', () => {
       });
       const serialized = JSON.stringify(files);
       expect(serialized).not.toContain(privateMarker);
-      expect(serialized).not.toContain('private-prefix');
-      expect(serialized).not.toContain('credentials.json');
-      expect(serialized).not.toContain('sibling fixture');
-      await expect(processDiff(repo, base, 'missing-private-ref', true)).rejects.toThrow(
-        /^Failed to process the full-scan diff$/,
-      );
+      expectExcludes(serialized, 'private-prefix', 'credentials.json', 'sibling fixture');
+      const pending = processDiff(repo, base, 'missing-private-ref', true);
+      await expect(pending).rejects.toThrow(/^Failed to process the full-scan diff$/);
     } finally {
       await rm(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }

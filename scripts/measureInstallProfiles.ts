@@ -47,9 +47,8 @@ Timings are fresh-process measurements with uncontrolled OS cache,
 not cold-disk benchmarks. Install order and cache conditions are recorded.
 `;
 
-function sha256(file: string): string {
-  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
+const sha256 = (file: string): string =>
+  createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 function writeJson(file: string, value: unknown): void {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);

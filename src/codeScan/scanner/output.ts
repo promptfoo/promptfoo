@@ -8,14 +8,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { TERMINAL_MAX_WIDTH } from '../../constants';
 import logger from '../../logger';
-import {
-  CodeScanOutputFormat,
-  CodeScanSeverity,
-  filterBySeverity,
-  formatSeverity,
-  getSeverityRank,
-  type ScanResponse,
-} from '../../types/codeScan';
+import * as codeScan from '../../types/codeScan';
 import { formatDuration } from '../../util/formatDuration';
 import { printBorder } from '../../util/index';
 import { scanResponseToSarif } from '../util/sarif';
@@ -24,7 +17,7 @@ import { scanResponseToSarif } from '../util/sarif';
  * Options for output display
  */
 export interface OutputOptions {
-  format: CodeScanOutputFormat;
+  format: codeScan.CodeScanOutputFormat;
   githubPr?: string;
 }
 
@@ -32,7 +25,7 @@ export interface OutputOptions {
  * Options for spinner creation
  */
 export interface SpinnerOptions {
-  format: CodeScanOutputFormat;
+  format: codeScan.CodeScanOutputFormat;
   isWebUI: boolean;
   logLevel: string;
 }
@@ -44,16 +37,10 @@ export interface SpinnerOptions {
  * @returns Spinner instance or undefined if spinner should not be shown
  */
 export function createSpinner(options: SpinnerOptions): ReturnType<typeof ora> | undefined {
-  const showSpinner =
-    !options.isWebUI &&
-    options.format === CodeScanOutputFormat.TEXT &&
-    options.logLevel !== 'debug';
+  const isTextCli = !options.isWebUI && options.format === codeScan.CodeScanOutputFormat.TEXT;
+  const showSpinner = isTextCli && options.logLevel !== 'debug';
 
-  if (showSpinner) {
-    return ora({ text: '', color: 'green' }).start();
-  }
-
-  return undefined;
+  return showSpinner ? ora({ text: '', color: 'green' }).start() : undefined;
 }
 
 /**
@@ -64,22 +51,22 @@ export function createSpinner(options: SpinnerOptions): ReturnType<typeof ora> |
  * @param options - Output options
  */
 export function displayScanResults(
-  response: ScanResponse,
+  response: codeScan.ScanResponse,
   duration: number,
   options: OutputOptions,
 ): void {
-  if (options.format === CodeScanOutputFormat.JSON) {
+  if (options.format === codeScan.CodeScanOutputFormat.JSON) {
     // Output full scan response to stdout for programmatic consumption
     console.log(JSON.stringify(response, null, 2));
     return;
   }
-  if (options.format === CodeScanOutputFormat.SARIF) {
+  if (options.format === codeScan.CodeScanOutputFormat.SARIF) {
     console.log(JSON.stringify(scanResponseToSarif(response), null, 2));
     return;
   }
 
   const comments = response.comments || [];
-  const findings = filterBySeverity(comments);
+  const findings = codeScan.filterBySeverity(comments);
 
   printBorder();
   logger.info(`${chalk.green('✓')} Scan complete (${formatDuration(duration / 1000)})`);
@@ -92,7 +79,7 @@ export function displayScanResults(
 
   // Older scanners return the review as a severity="none" comment.
   const review =
-    response.review || comments.find((c) => c.severity === CodeScanSeverity.NONE)?.finding;
+    response.review || comments.find((c) => c.severity === codeScan.CodeScanSeverity.NONE)?.finding;
   if (review) {
     logger.info('');
     logger.info(review);
@@ -104,10 +91,12 @@ export function displayScanResults(
     return;
   }
 
-  findings.sort((a, b) => getSeverityRank(b.severity!) - getSeverityRank(a.severity!));
+  findings.sort(
+    (a, b) => codeScan.getSeverityRank(b.severity!) - codeScan.getSeverityRank(a.severity!),
+  );
   logger.info('');
   for (const [i, comment] of findings.entries()) {
-    const severity = formatSeverity(comment.severity);
+    const severity = codeScan.formatSeverity(comment.severity);
     const location = comment.line ? `${comment.file}:${comment.line}` : comment.file || '';
 
     logger.info(`${severity} ${chalk.gray(location)}`);

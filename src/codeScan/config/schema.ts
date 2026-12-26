@@ -31,10 +31,7 @@ export const ConfigSchema = z
     // Remove minimumSeverity from output (it's just an alias)
     const { minimumSeverity: _, ...rest } = data;
 
-    return {
-      ...rest,
-      minimumSeverity,
-    };
+    return { ...rest, minimumSeverity };
   });
 
 export type Config = z.infer<typeof ConfigSchema>;

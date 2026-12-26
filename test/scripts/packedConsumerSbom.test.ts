@@ -3,27 +3,21 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertSbomCoverage,
   installedComponents,
   verifyPackedBrowserInventory,
   writePackedConsumerSbom,
 } from '../../scripts/packedConsumerSbom';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { useTempDir } from '../util/utils';
 
-function fixture(): string {
-  const directory = createTempDir('packed-sbom-');
-  onTestFinished(() => removeTempDir(directory));
-  return directory;
-}
+const fixture = () => useTempDir('packed-sbom-');
 function writePackage(directory: string, manifest: object): void {
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify(manifest));
 }
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.unstubAllEnvs());
 
 describe('packed consumer SBOM', () => {
   it('reports the installed graph and rejects a missing dependency', () => {
@@ -32,23 +26,16 @@ describe('packed consumer SBOM', () => {
     const consumer = path.join(directory, 'consumer');
     const app = path.join(source, 'dist/src/app');
     const dependency = '@fixture/dep';
-    writePackage(source, {
-      name: 'promptfoo',
-      version: '1.0.0',
-      dependencies: { [dependency]: '1.0.0' },
-      bundleDependencies: [dependency],
-    });
-    writePackage(path.join(source, 'node_modules', dependency), {
-      name: dependency,
-      version: '1.0.0',
-    });
+    const dependencies = { [dependency]: '1.0.0' };
+    const bundleDependencies = [dependency];
+    writePackage(source, { name: 'promptfoo', version: '1.0.0', dependencies, bundleDependencies });
+    const version = '1.0.0';
+    writePackage(path.join(source, 'node_modules', dependency), { name: dependency, version });
     writeBrowser(app);
     writePackage(consumer, { name: 'consumer', version: '1.0.0', private: true });
     // Discover npm outside the repository workspace.
-    const npm = execSync('npm exec --offline --call "node -p process.env.npm_execpath"', {
-      cwd: source,
-      encoding: 'utf8',
-    }).trim();
+    const command = 'npm exec --offline --call "node -p process.env.npm_execpath"';
+    const npm = execSync(command, { cwd: source, encoding: 'utf8' }).trim();
     vi.stubEnv('npm_execpath', npm);
     const runNpm = (cwd: string, ...args: string[]) =>
       execFileSync(process.execPath, [npm, ...args, '--offline', '--ignore-scripts'], {
@@ -100,11 +87,9 @@ describe('packed consumer SBOM', () => {
       size: bytes.length,
       sha512: createHash('sha512').update(bytes).digest('hex'),
     });
-    expect(inventory.environment).toMatchObject({
-      platform: process.platform,
-      lifecycleScripts: false,
-      registry: 'https://registry.example/',
-    });
+    const actual = inventory.environment;
+    const registry = 'https://registry.example/';
+    expect(actual).toMatchObject({ platform: process.platform, lifecycleScripts: false, registry });
     expect(read(output, 'app-browser.json')).toEqual(read(app, 'browser-inventory.json'));
     const sbom = read(output, 'runtime-default.cdx.json');
     expect(
@@ -120,9 +105,8 @@ describe('packed consumer SBOM', () => {
 
   it('rejects silently omitted or phantom components', () => {
     const installed = [{ name: 'promptfoo', version: '1.0.0' }];
-    expect(() => assertSbomCoverage(installed, { bomFormat: 'CycloneDX', components: [] })).toThrow(
-      'actually installed',
-    );
+    const action = () => assertSbomCoverage(installed, { bomFormat: 'CycloneDX', components: [] });
+    expect(action).toThrow('actually installed');
     expect(() =>
       assertSbomCoverage(installed, {
         bomFormat: 'CycloneDX',
@@ -134,22 +118,19 @@ describe('packed consumer SBOM', () => {
     ).toThrow('actually installed');
   });
 
-  it('rejects a component whose version contradicts its installed PURL', () => {
+  it('rejects a component whose version contradicts its installed PURL', () =>
     expect(() =>
       assertSbomCoverage([{ name: 'real', version: '2.0.0' }], {
         bomFormat: 'CycloneDX',
         components: [{ name: 'alias', version: '1.0.0', purl: 'pkg:npm/real@2.0.0' }],
       }),
-    ).toThrow('PURL version');
-  });
+    ).toThrow('PURL version'));
 
   it('does not count duplicate installations twice', () => {
     const directory = fixture();
     writePackage(path.join(directory, 'node_modules/a'), { name: 'a', version: '1.0.0' });
-    writePackage(path.join(directory, 'node_modules/a/node_modules/a'), {
-      name: 'a',
-      version: '1.0.0',
-    });
+    const manifest = { name: 'a', version: '1.0.0' };
+    writePackage(path.join(directory, 'node_modules/a/node_modules/a'), manifest);
     expect(installedComponents(directory)).toEqual([{ name: 'a', version: '1.0.0' }]);
   });
 

@@ -17,10 +17,7 @@ export async function readGitBlob(
   const { stdout } = await runCommand(
     'git',
     [...(noReplaceObjects ? ['--no-replace-objects'] : []), 'cat-file', 'blob', sha],
-    {
-      cwd: repoPath,
-      encoding: 'buffer',
-    },
+    { cwd: repoPath, encoding: 'buffer' },
   );
   return stdout;
 }

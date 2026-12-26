@@ -42,9 +42,8 @@ L53: +});
   });
 });
 
-it('keeps a one-line hunk with omitted count and excludes a deletion from review ranges', () => {
+it('keeps a one-line hunk with omitted count and excludes a deletion from review ranges', () =>
   expect(annotateDiffWithLineRanges('@@ -0,0 +1 @@\n+first\n@@ -19 +20,0 @@\n-drop')).toEqual({
     annotatedDiff: '@@ -0,0 +1 @@\nL1: +first\n@@ -19 +20,0 @@\n-drop',
     lineRanges: [{ start: 1, end: 1 }],
-  });
-});
+  }));

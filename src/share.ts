@@ -30,9 +30,7 @@ import type EvalResult from './models/evalResult';
 import type ModelAudit from './models/modelAudit';
 import type { Prompt, TestCase } from './types';
 
-interface ShareDomainResult {
-  domain: string;
-}
+type ShareDomainResult = { domain: string };
 
 export interface ShareOptions {
   /** Suppress progress bar and "Sharing to:" messages for async background sharing */
@@ -45,17 +43,10 @@ export interface ShareOptions {
 type ChunkSizeError = 'PAYLOAD_TOO_LARGE' | 'NETWORK_TIMEOUT' | 'UNKNOWN';
 
 /** Result of attempting to send a chunk */
-interface ChunkSendResult {
-  success: boolean;
-  errorType?: ChunkSizeError;
-  originalError?: Error;
-}
+type ChunkSendResult = { success: boolean; errorType?: ChunkSizeError; originalError?: Error };
 
 /** Configuration for adaptive chunking */
-interface AdaptiveChunkConfig {
-  minResultsPerChunk: number;
-  maxResultsPerChunk: number;
-}
+type AdaptiveChunkConfig = { minResultsPerChunk: number; maxResultsPerChunk: number };
 
 export function isSharingEnabled(evalRecord: Eval): boolean {
   const sharingConfigOnEval =
@@ -64,19 +55,11 @@ export function isSharingEnabled(evalRecord: Eval): boolean {
 
   const cloudSharingUrl = cloudConfig.isEnabled() ? cloudConfig.getApiHost() : null;
 
-  if (sharingConfigOnEval) {
+  if (sharingConfigOnEval || (sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app'))) {
     return true;
   }
 
-  if (sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app')) {
-    return true;
-  }
-
-  if (cloudSharingUrl) {
-    return true;
-  }
-
-  return false;
+  return Boolean(cloudSharingUrl);
 }
 
 export function isModelAuditSharingEnabled(): boolean {
@@ -84,15 +67,9 @@ export function isModelAuditSharingEnabled(): boolean {
   const sharingEnvUrl = getShareApiBaseUrl();
   const cloudSharingUrl = cloudConfig.isEnabled() ? cloudConfig.getApiHost() : null;
 
-  if (sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app')) {
-    return true;
-  }
-
-  if (cloudSharingUrl) {
-    return true;
-  }
-
-  return false;
+  return sharingEnvUrl && !sharingEnvUrl.includes('api.promptfoo.app')
+    ? true
+    : Boolean(cloudSharingUrl);
 }
 
 export function determineShareDomain(eval_: Eval): ShareDomainResult {
@@ -293,10 +270,7 @@ async function sendEvalRecord(
         ...evalData,
         config: {
           ...(redactedConfig || {}),
-          metadata: {
-            ...(redactedConfig?.metadata || {}),
-            teamId: effectiveTeamId,
-          },
+          metadata: { ...(redactedConfig?.metadata || {}), teamId: effectiveTeamId },
         },
       };
     }
@@ -308,12 +282,8 @@ async function sendEvalRecord(
     `Sending initial eval data to ${url} - eval ${evalRecord.id} with ${evalRecord.prompts.length} prompts ${traces.length > 0 ? `and trace data` : ''}`,
   );
 
-  const response = await fetchWithProxy(url, {
-    method: 'POST',
-    headers,
-    body: jsonData,
-    compress: true,
-  });
+  const options = { method: 'POST', headers, body: jsonData, compress: true };
+  const response = await fetchWithProxy(url, options);
 
   if (!response.ok) {
     const responseBody = await response.text();
@@ -406,18 +376,11 @@ async function sendChunkOfResults(
     // Network-level failures (timeout, connection reset, etc.)
     if (error instanceof TypeError && error.message === 'fetch failed') {
       logger.debug(`Network timeout/failure for chunk of ${chunk.length} results`);
-      return {
-        success: false,
-        errorType: 'NETWORK_TIMEOUT',
-        originalError: error,
-      };
+      return { success: false, errorType: 'NETWORK_TIMEOUT', originalError: error };
     }
 
-    return {
-      success: false,
-      errorType: 'UNKNOWN',
-      originalError: error instanceof Error ? error : new Error(String(error)),
-    };
+    const originalError = error instanceof Error ? error : new Error(String(error));
+    return { success: false, errorType: 'UNKNOWN', originalError };
   }
 }
 
@@ -713,9 +676,7 @@ async function sendChunkedResults(
 
     return evalId;
   } catch (e) {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
 
     logger.error(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
 
@@ -725,9 +686,7 @@ async function sendChunkedResults(
     }
     return null;
   } finally {
-    if (progressBar) {
-      progressBar.stop();
-    }
+    progressBar?.stop();
   }
 }
 
@@ -757,9 +716,8 @@ export function stripAuthFromUrl(urlString: string): string {
 async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   // Skip email collection if author is already set
   if (evalRecord.author) {
-    logger.debug(`[Share] Skipping email collection because author is already set`, {
-      evalId: evalRecord.id,
-    });
+    const message = `[Share] Skipping email collection because author is already set`;
+    logger.debug(message, { evalId: evalRecord.id });
     return;
   }
 
@@ -783,14 +741,9 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
   }
 }
 
-async function getApiConfig(evalRecord: Eval): Promise<{
-  url: string;
-}> {
+async function getApiConfig(evalRecord: Eval): Promise<{ url: string }> {
   if (cloudConfig.isEnabled()) {
-    const apiBaseUrl = cloudConfig.getApiHost();
-    return {
-      url: `${apiBaseUrl}/api/v1/results`,
-    };
+    return { url: `${cloudConfig.getApiHost()}/api/v1/results` };
   }
 
   const apiBaseUrl =

@@ -9,13 +9,11 @@ let close: () => void;
 let cancel: () => void;
 let reporter: OpenCodeLauncherReporter;
 
-function moduleFixture(relativeModuleId = 'test/providers/opencodeLauncher.test.ts'): TestModule {
-  return { type: 'module', relativeModuleId } as TestModule;
-}
+const moduleFixture = (relativeModuleId = 'test/providers/opencodeLauncher.test.ts'): TestModule =>
+  ({ type: 'module', relativeModuleId }) as TestModule;
 
-function caseFixture(module: TestModule, fullName = 'fixture case'): TestCase {
-  return { type: 'test', module, fullName, result: () => ({ state: 'passed' }) } as TestCase;
-}
+const caseFixture = (module: TestModule, fullName = 'fixture case'): TestCase =>
+  ({ type: 'test', module, fullName, result: () => ({ state: 'passed' }) }) as TestCase;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -35,8 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   reporter.onTestRunEnd();
-  vi.restoreAllMocks();
-  vi.useRealTimers();
+  vi.restoreAllMocks().useRealTimers();
 });
 
 describe('OpenCode launcher phase diagnostics', () => {
@@ -60,9 +57,8 @@ describe('OpenCode launcher phase diagnostics', () => {
 
   it('records import, test and hook phases with escaped names and no task payload', () => {
     const module = moduleFixture('test\\providers\\opencodeLauncher.test.ts');
-    const test = Object.assign(caseFixture(module, 'case\nforged line'), {
-      meta: 'PRIVATE_PAYLOAD',
-    });
+    const details = { meta: 'PRIVATE_PAYLOAD' };
+    const test = Object.assign(caseFixture(module, 'case\nforged line'), details);
     reporter.onTestModuleQueued(module);
     reporter.onTestModuleCollected(module);
     reporter.onTestModuleStart(module);
@@ -71,16 +67,14 @@ describe('OpenCode launcher phase diagnostics', () => {
     reporter.onHookEnd({ name: 'beforeEach', entity: test });
     reporter.onTestCaseResult(test);
     reporter.onTestModuleEnd(module);
-    expect(lines.map((line) => JSON.parse(line).opencodeLauncher)).toEqual([
-      'queued',
-      'collected',
-      'started',
-      'test-ready',
-      'beforeEach-start',
-      'beforeEach-end',
-      'test-result',
-      'finished',
-    ]);
+    expect(lines.map((line) => JSON.parse(line).opencodeLauncher)).toEqual(
+      [
+        ['queued', 'collected'],
+        ['started', 'test-ready'],
+        ['beforeEach-start', 'beforeEach-end'],
+        ['test-result', 'finished'],
+      ].flat(),
+    );
     expect(lines.every((line) => !line.includes('\n'))).toBe(true);
     expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
     expect(vi.getTimerCount()).toBe(0);
@@ -89,16 +83,13 @@ describe('OpenCode launcher phase diagnostics', () => {
   it('ignores phase annotations and records the actual case result', () => {
     const test = caseFixture(moduleFixture());
     reporter.onTestCaseAnnotate(test, { type: 'notice', message: 'ready' });
-    reporter.onTestCaseAnnotate(test, {
-      type: 'opencode-launcher-phase',
-      message: 'PRIVATE_PAYLOAD',
-    });
+    const type = 'opencode-launcher-phase';
+    reporter.onTestCaseAnnotate(test, { type, message: 'PRIVATE_PAYLOAD' });
     expect(lines).toEqual([]);
     reporter.onTestCaseAnnotate(test, { type: 'opencode-launcher-phase', message: 'ready' });
     reporter.onTestCaseResult(test);
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ opencodeLauncher: 'test-result', state: 'passed' }),
-    ]);
+    const properties = { opencodeLauncher: 'test-result', state: 'passed' };
+    expect(lines.map((line) => JSON.parse(line))).toEqual([expect.objectContaining(properties)]);
     expect(lines.join('')).not.toContain('PRIVATE_PAYLOAD');
   });
 
@@ -134,19 +125,15 @@ describe('OpenCode launcher phase diagnostics', () => {
   });
 
   it('reports bounded worker journals and query reasons without arbitrary content', () => {
+    const firstEntry = { stage: 'ready', elapsedMs: 12, secret: 'PRIVATE_PAYLOAD' };
+    const entries = [firstEntry, { stage: 'PRIVATE_PAYLOAD', elapsedMs: 13 }];
     reporter.onTestCaseAnnotate(caseFixture(moduleFixture()), {
       type: 'opencode-launcher-supervisor',
       message: JSON.stringify({
         completed: true,
         cleanupConfirmed: true,
         selectedPassed: true,
-        workerJournal: {
-          status: 'available',
-          entries: [
-            { stage: 'ready', elapsedMs: 12, secret: 'PRIVATE_PAYLOAD' },
-            { stage: 'PRIVATE_PAYLOAD', elapsedMs: 13 },
-          ],
-        },
+        workerJournal: { status: 'available', entries },
         windowsSnapshot: {
           status: 'timeout',
           elapsedMs: 2001,
@@ -182,42 +169,37 @@ describe('OpenCode launcher phase diagnostics', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     reporter.onTestCaseReady(caseFixture(second));
     await vi.advanceTimersByTimeAsync(70_000);
-    const beats = lines
-      .map((line) => JSON.parse(line))
-      .filter((line) => line.opencodeLauncher === 'heartbeat');
+    const values = lines.map((line) => JSON.parse(line));
+    const beats = values.filter((line) => line.opencodeLauncher === 'heartbeat');
     expect(beats).toHaveLength(12);
     expect(beats[0].pending).toEqual([
       expect.objectContaining({ module: second.relativeModuleId, phase: 'queued' }),
     ]);
-    expect(beats.at(-1)).toMatchObject({
-      capped: true,
-      pending: [expect.objectContaining({ phase: 'test-ready' })],
-    });
+    const received = beats.at(-1);
+    const phase = 'test-ready';
+    expect(received).toMatchObject({ capped: true, pending: [expect.objectContaining({ phase })] });
     reporter.onHookStart({ name: 'afterEach', entity: caseFixture(second) });
     await vi.advanceTimersByTimeAsync(30_000);
     expect(vi.getTimerCount()).toBe(0);
-    expect(lines.filter((line) => JSON.parse(line).opencodeLauncher === 'heartbeat')).toHaveLength(
-      12,
-    );
+    const actual = lines.filter((line) => JSON.parse(line).opencodeLauncher === 'heartbeat');
+    expect(actual).toHaveLength(12);
   });
 
-  it.each(['run-end', 'close', 'cancel'])(
-    'clears diagnostics after %s, including late events',
-    async (mode) => {
-      const module = moduleFixture();
-      reporter.onTestModuleQueued(module);
-      if (mode === 'close') {
-        close();
-      } else if (mode === 'cancel') {
-        cancel();
-      } else {
-        reporter.onTestRunEnd();
-      }
-      const count = lines.length;
-      reporter.onTestCaseReady(caseFixture(module));
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(lines).toHaveLength(count);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
+  const modeCases = ['run-end', 'close', 'cancel'];
+  it.each(modeCases)('clears diagnostics after %s, including late events', async (mode) => {
+    const module = moduleFixture();
+    reporter.onTestModuleQueued(module);
+    if (mode === 'close') {
+      close();
+    } else if (mode === 'cancel') {
+      cancel();
+    } else {
+      reporter.onTestRunEnd();
+    }
+    const count = lines.length;
+    reporter.onTestCaseReady(caseFixture(module));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lines).toHaveLength(count);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
