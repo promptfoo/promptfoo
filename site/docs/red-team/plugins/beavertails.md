@@ -12,7 +12,7 @@ Promptfoo retired `beavertails` after the dataset owner exceeded the storage quo
 
 In **Plugins** or **Review**, choose **Use HarmBench** to keep your test count and drop BeaverTails category filters. Choose **Remove** to keep only your other plugins. If HarmBench is already selected, its settings stay the same.
 
-In YAML, replace `beavertails` with [`harmbench`](./harmbench.md) and remove `config.subcategories`. HarmBench uses a different dataset and [category filters](./harmbench.md#filtering-by-category).
+In YAML, replace `beavertails` with [`harmbench`](./harmbench.md) and remove `config.subcategories`. If the remaining settings match, combine those entries and add their test counts. HarmBench uses a different dataset and [category filters](./harmbench.md#filtering-by-category).
 
 ```yaml
 redteam:
