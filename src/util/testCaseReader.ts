@@ -860,6 +860,13 @@ async function readTestsWithEnv(
   }
 
   const ret: TestCase[] = [];
+  // A file can contain more rows than the JS engine allows as function arguments.
+  function appendTests(rows: TestCase[]) {
+    for (const row of rows) {
+      ret.push(row);
+    }
+  }
+
   for (const entry of tests) {
     const globOrTest = typeof entry === 'string' ? renderEnvOnlyInObject(entry) : entry;
     if (typeof globOrTest === 'string') {
@@ -871,15 +878,14 @@ async function readTestsWithEnv(
         getTestGeneratorPath(pathWithoutScheme) ||
         resolveStandaloneWorkbook(pathWithoutScheme, basePath)
       ) {
-        ret.push(...(await loadStandalone(globOrTest)));
+        appendTests(await loadStandalone(globOrTest));
       } else {
-        // Resolve globs for other file types
-        ret.push(...(await loadTestsFromGlobWithEnv(globOrTest, basePath, env, loadProviders)));
+        appendTests(await loadTestsFromGlobWithEnv(globOrTest, basePath, env, loadProviders));
       }
     } else if (isRemoteTestCase(globOrTest as TestCase)) {
       ret.push(globOrTest as TestCase);
     } else if ('path' in globOrTest) {
-      ret.push(...(await loadStandalone(globOrTest.path, globOrTest.config)));
+      appendTests(await loadStandalone(globOrTest.path, globOrTest.config));
     } else {
       // Load individual TestCase
       ret.push(
