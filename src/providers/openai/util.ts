@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import OpenAI from 'openai';
 import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
 import { buildHttpRateLimitError } from '../../util/fetch';
-import { getAjv, safeJsonStringify } from '../../util/json';
+import { compileJsonSchema, safeJsonStringify } from '../../util/json';
 import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
 import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
@@ -1787,12 +1789,13 @@ export function validateFunctionCall(
   }
   let validate;
   try {
-    validate = getAjv().compile(
+    validate = compileJsonSchema(
       definition.parameters ?? {
         type: 'object',
         properties: {},
         additionalProperties: false,
       },
+      isDeepStrictEqual,
     );
   } catch (err) {
     throw new InvalidToolSchemaError((err as Error).message);

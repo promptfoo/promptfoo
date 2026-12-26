@@ -56,6 +56,14 @@ describe.each([
     await expect(grade(valid, { ...named, required: ['other'] })).rejects.toThrow('already exists');
   });
 
+  it('keeps a rejected definition out of the named schema registry', async () => {
+    const named = { ...schema, $id: 'https://example.test/invalid-' + type };
+    const malformed = { ...named, minProperties: -1 };
+    await expect(grade(valid, malformed)).rejects.toThrow('schema is invalid');
+    await expect(grade(valid, structuredClone(malformed))).rejects.toThrow('schema is invalid');
+    expect((await grade(valid, named)).pass).toBe(true);
+  });
+
   it('rejects a number in place of a schema', async () => {
     await expect(grade(valid, 42)).rejects.toThrow('must have a string, object, or boolean value');
   });

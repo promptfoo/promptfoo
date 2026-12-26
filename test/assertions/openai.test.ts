@@ -147,6 +147,41 @@ describe('OpenAI tools calls', () => {
     expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
   });
 
+  it('validates repeated calls and later rows against the same named tool schema', async () => {
+    const parameters = { ...lookup.parameters, $id: 'https://example.test/lookup' };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+
+    expect(await grade(tools, [toolCall, toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [toolCall, invalidToolCall], provider)).toMatchObject(schemaMismatch);
+    expect(await grade(inverseTools, [toolCall, invalidToolCall], provider)).toMatchObject(passed);
+  });
+
+  it('rejects a malformed named schema on later rows even under negation', async () => {
+    const parameters = {
+      ...lookup.parameters,
+      $id: 'https://example.test/invalid-lookup',
+      required: ['city', 'city'],
+    };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+    const invalidSchema = failureContaining('schema is invalid');
+
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(invalidSchema);
+    expect(await grade(inverseTools, [invalidToolCall], provider)).toMatchObject(invalidSchema);
+  });
+
+  it('rejects a conflicting rendered $id even under negation', async () => {
+    const parameters = { ...lookup.parameters, $id: 'https://example.test/rendered-lookup' };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+    expect(await grade(inverseTools, [toolCall], provider, { city: 'London' })).toMatchObject(
+      failureContaining('Conflicting JSON schema'),
+    );
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+  });
+
   it('validates every call in a parallel batch against its own function', async () => {
     const clear = { type: 'function', function: { name: 'clear', arguments: '{}' } };
     const provider = openai({
