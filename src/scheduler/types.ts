@@ -3,7 +3,12 @@ import { isResponseHeadersObserverErrorResponse } from '../util/fetch/responseHe
  * Shared types for the scheduler module.
  */
 
-import { hasHttp429Status, isHttpRateLimitError } from '../util/fetch/errors';
+import {
+  hasHttp429Status,
+  isHttpRateLimitError,
+  isPaymentRequiredError,
+  isPaymentRequiredErrorMessage,
+} from '../util/fetch/errors';
 
 import type { ProviderResponse } from '../types/providers';
 
@@ -30,13 +35,15 @@ export interface RateLimitExecuteOptions<T> {
   canRetry?: () => boolean;
 }
 
-export function isRateLimitError(error: Error | undefined): boolean {
-  const message = error?.message?.toLowerCase() ?? '';
+function isRateLimitMessage(message: string | undefined): boolean {
+  const lower = message?.toLowerCase() ?? '';
   return (
-    hasHttp429Status(message) ||
-    message.includes('rate limit') ||
-    message.includes('too many requests')
+    hasHttp429Status(lower) || lower.includes('rate limit') || lower.includes('too many requests')
   );
+}
+
+export function isRateLimitError(error: Error | undefined): boolean {
+  return !isPaymentRequiredError(error) && isRateLimitMessage(error?.message);
 }
 
 /**
@@ -59,10 +66,12 @@ export function isProviderResponseRateLimited(
   }
   // Tool diagnostics may mention their own quota without describing the model request.
   const responseError = result?.metadata?.errorOrigin === 'tool' ? undefined : result?.error;
-  // Structured signal — never retry a hard quota.
+  // Structured signal — never retry a hard quota or HTTP 402 billing failure.
   if (
     result?.metadata?.rateLimitRetryable === false ||
-    result?.metadata?.rateLimitKind === 'quota'
+    result?.metadata?.rateLimitKind === 'quota' ||
+    result?.metadata?.http?.status === 402 ||
+    isPaymentRequiredError(error)
   ) {
     return false;
   }
@@ -78,8 +87,9 @@ export function isProviderResponseRateLimited(
   // wrap it in a prefix (e.g. `"API call error: HttpRateLimitError: Quota
   // exceeded: ..."`), so this is a substring match rather than a
   // startsWith. The substring is specific enough that false positives are
-  // implausible in normal API error envelopes.
-  if (responseError?.includes('Quota exceeded:')) {
+  // implausible in normal API error envelopes. Also fail fast on HTTP 402
+  // billing errors whose upgrade copy may mention "higher rate limits".
+  if (responseError?.includes('Quota exceeded:') || isPaymentRequiredErrorMessage(responseError)) {
     return false;
   }
   if (error?.message?.includes('Quota exceeded:')) {
@@ -93,7 +103,7 @@ export function isProviderResponseRateLimited(
       hasHttp429Status(responseError) ||
       responseError?.toLowerCase?.().includes?.('rate limit') ||
       // Check thrown error message
-      isRateLimitError(error),
+      isRateLimitMessage(error?.message),
   );
 }
 

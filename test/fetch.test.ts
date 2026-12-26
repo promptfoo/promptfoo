@@ -746,6 +746,7 @@ describe('429 classification in fetchWithRetries', () => {
       undefined,
       short,
     ],
+    [{ error: { code: 'payment_required' } }, 'payment_required', undefined, short],
     [
       { error: { code: throttle, metadata: { provider_code: 'CREDIT_BALANCE_EXHAUSTED' } } },
       credit,
