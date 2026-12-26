@@ -85,7 +85,11 @@ async function installEnvironmentCli(names: string[]) {
   `,
   );
   vi.mocked(importModule).mockResolvedValueOnce(await import('@anthropic-ai/claude-agent-sdk'));
-  return { path_to_claude_code_executable: cli };
+  return {
+    executable: 'node' as const,
+    executable_args: ['--max-old-space-size=4096'],
+    path_to_claude_code_executable: cli,
+  };
 }
 
 const testBasePath = path.resolve('/test/basePath');
@@ -395,6 +399,46 @@ describe('ClaudeCodeSDKProvider', () => {
     if (!cacheWasEnabled) {
       disableCache();
     }
+  });
+
+  describe('UserPromptSubmit hook metadata', () => {
+    it.each([
+      {
+        label: 'image and document attachments',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the attached files',
+          attachments: [
+            { type: 'image', media_type: 'image/png', file_path: '/synthetic/image.png' },
+            { type: 'document', media_type: 'application/pdf' },
+          ],
+        },
+      },
+      {
+        label: 'absent attachment metadata',
+        input: {
+          ...hookContext,
+          hook_event_name: 'UserPromptSubmit',
+          prompt: 'Inspect the prompt',
+        },
+      },
+    ] satisfies { label: string; input: HookInput }[])(
+      'forwards $label through the installed SDK control protocol',
+      async ({ input }) => {
+        const hook = vi.fn().mockResolvedValue({ continue: true });
+        const { replies, result } = await runCli(
+          { hooks: { UserPromptSubmit: [{ hooks: [hook] }] } },
+          invokeHooks(input),
+        );
+
+        expect(hook).toHaveBeenCalledOnce();
+        expect(hook.mock.calls[0][0]).toStrictEqual(input);
+        expect(replies).toEqual([{ continue: true }]);
+        expect(result.output).toBe('done');
+        expect(result.error).toBeUndefined();
+      },
+    );
   });
 
   describe('resumed-session accounting', () => {
@@ -2213,6 +2257,10 @@ describe('ClaudeCodeSDKProvider', () => {
             PATH: '/usr/bin:/bin',
             SHELL: '/bin/bash',
             HOME: workspace,
+            NODE_OPTIONS: process.env.NODE_OPTIONS,
+            TMPDIR: process.env.TMPDIR,
+            TMP: process.env.TMP,
+            TEMP: process.env.TEMP,
             CLAUDE_CONFIG_DIR: workspace,
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
             ANTHROPIC_BASE_URL: origin,
