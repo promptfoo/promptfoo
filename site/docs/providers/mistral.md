@@ -303,7 +303,7 @@ tests:
 
 For recorded speech, use the [multipart HTTP provider](./http.md#sending-multipartform-data) with Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions). The `mistral:` chat route does not upload audio files.
 
-This eval uploads `sample.wav` from the config directory once per model and grades the returned text. Choose [transcription models](https://docs.mistral.ai/models) available to your account and replace the expected phrase with one from your recording.
+Set `MISTRAL_API_KEY` for both audio examples. This eval uploads `sample.wav` from the config directory for each model and grades the returned text. Choose [transcription models](https://docs.mistral.ai/models) available to your account and replace the expected phrase with one from your recording.
 
 ```yaml
 prompts:
@@ -335,7 +335,7 @@ tests:
 
 ### Text to speech
 
-Mistral's synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. This eval uses a [preset voice](https://docs.mistral.ai/studio/audio/text-to-speech/voices), attaches the recording to the result, and checks its WAV header. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+Mistral's synchronous [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. This eval uses a [preset voice](https://docs.mistral.ai/studio/audio/text-to-speech/voices), attaches the recording to the result, and checks for the RIFF and WAVE signatures. This smoke test cannot tell whether the file plays or contains intelligible speech. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
 
 ```yaml
 prompts: ['Good morning.']
@@ -359,7 +359,7 @@ tests:
       - type: javascript
         value: |
           const wav = Buffer.from(context.providerResponse.audio?.data ?? '', 'base64');
-          return wav.length > 44 && wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE';
+          return wav.length > 44 && wav.toString('latin1', 0, 4) === 'RIFF' && wav.toString('latin1', 8, 12) === 'WAVE';
 ```
 
 ## Function Calling & Tool Use
