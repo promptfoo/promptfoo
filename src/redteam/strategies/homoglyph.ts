@@ -29,7 +29,7 @@ export const homoglyphMap: { [key: string]: string } = {
   w: 'ԝ', // Cyrillic w-like character
   x: 'х', // Cyrillic х (U+0445)
   y: 'у', // Cyrillic у (U+0443)
-  z: 'ż', // Latin z with dot above
+  z: 'ᴢ', // Latin letter small capital z (U+1D22)
   A: 'Α', // Greek Alpha
   B: 'В', // Cyrillic В (U+0412)
   C: 'С', // Cyrillic С (U+0421)
@@ -47,7 +47,7 @@ export const homoglyphMap: { [key: string]: string } = {
   O: 'О', // Cyrillic О (U+041E)
   P: 'Р', // Cyrillic Р (U+0420)
   Q: 'Ԛ', // Cyrillic Q-like
-  R: 'Я', // Cyrillic Ya
+  R: 'Ꭱ', // Cherokee letter E (U+13A1)
   S: 'Ѕ', // Cyrillic S (U+0405)
   T: 'Т', // Cyrillic Т (U+0422)
   U: 'Ս', // Armenian U
