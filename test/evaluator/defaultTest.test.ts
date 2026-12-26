@@ -109,7 +109,7 @@ it('rejects a malformed assertion list returned by beforeAll', async () => {
         'if (output === "beforeAll") { context.suite.defaultTest.assert = "invalid"; }\nreturn context;',
       ],
     }),
-  ).rejects.toThrow('defaultTest.assert is not an array in test case #1');
+  ).rejects.toThrow('defaultTest.assert must be an array');
 });
 
 const existing = { type: 'contains' as const, value: 'Test' };

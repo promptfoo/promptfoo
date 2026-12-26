@@ -61,6 +61,7 @@ tests:
 | transform        | string \| Function | No       | Process the output before running the assertion. Accepts a string expression, `file://` reference, or a [function](/docs/usage/node-package#transform-functions) when using the Node.js package. See [Transformations](/docs/configuration/guide#transforming-outputs)                                                                             |
 | metric           | string             | No       | Tag that appears in the web UI as a named metric                                                                                                                                                                                                                                                                                                   |
 | contextTransform | string \| Function | No       | Javascript expression or [function](/docs/usage/node-package#transform-functions) to dynamically construct context for [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based). See [Context Transform](/docs/configuration/expected-outputs/model-graded#dynamically-via-context-transform) for more details. |
+| fallback         | `next`             | No       | Run the next assertion if this deterministic check fails. See [fallback assertions](#fallback-assertions).                                                                                                                                                                                                                                         |
 
 ## Grouping assertions via Assertion Sets
 
@@ -223,6 +224,27 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [max-score](/docs/configuration/expected-outputs/model-graded/max-score)                             | Select output by finite weighted aggregate scores from other assertions          |
 
 The `select-best` criteria support test `vars`, so they can adapt to each test case. The resolved criteria are recorded as `metadata.renderedAssertionValue` while the original template remains in the assertion value. See [using variables in criteria](/docs/configuration/expected-outputs/model-graded/select-best#using-variables-in-criteria) for an example and for how to pass Nunjucks delimiters literally with a `{% raw %}` block.
+
+## Fallback assertions
+
+Use `fallback: next` to try a cheap check before a model grader:
+
+```yaml
+assert:
+  - type: equals
+    value: 'Paris'
+    fallback: next
+  - type: llm-rubric
+    value: Correctly identifies Paris as the capital of France.
+```
+
+If the exact match passes, the model grader does not run. Otherwise, the grader decides the result. Only the last reached assertion contributes its score, weight, named metric, and token usage. Earlier mismatches are retained in that result's `metadata.fallbackFailures`; they are not separate failures or scored components.
+
+A chain can have several checks marked `fallback: next`. Each source must be `equals`, `contains`, `icontains`, or `starts-with`, including their `not-` variants. Sources accept literal string or number values (`starts-with` requires a string), ordinary variable templates, and positive weights. They cannot use function values, file or package references, or assertion transforms. Source execution errors stop grading instead of advancing the chain.
+
+The final assertion can use a normal deterministic or model-graded check. Assertion sets, comparisons (`select-best` and `max-score`), guardrails, and custom redteam checks cannot be fallback targets. A chain must stay within one configured assertion list: it cannot join `defaultTest`, a test, or scenario lists. Chains inside an assertion set are supported. Independent assertions outside the chain keep running normally.
+
+A skipped trace-aware fallback does not load spans for grading. When an assertion needs them, Promptfoo loads the target spans and excludes grader spans and their descendants. See [tracing](/docs/tracing/).
 
 ## Weighted assertions
 
