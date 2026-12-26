@@ -9,6 +9,7 @@ import { isKnownClaudeModelWithDeprecatedSampling } from '../anthropic/util';
 import { calculateCost } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { prepareOpenAiFunctions } from './prepare';
+import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 
 import type { TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
@@ -47,9 +48,7 @@ export function isAzureOpenAiEndpoint(value: string | undefined): boolean {
 export function isCustomOpenAiEndpoint(value: string): boolean {
   const hostname = getOpenAiEndpointHostname(value);
   return (
-    hostname !== undefined &&
-    !/^(?:[a-z0-9-]+\.)?api\.openai\.com$/.test(hostname) &&
-    !AZURE_OPENAI_HOSTNAME.test(hostname)
+    hostname !== undefined && !isOpenAiApiHost(hostname) && !AZURE_OPENAI_HOSTNAME.test(hostname)
   );
 }
 
@@ -326,11 +325,9 @@ const RETIRED_OPENAI_FINE_TUNE_BASES = new Set([
 
 // These Pro IDs defaulted to Responses only on an exact catalog match. A gateway
 // prefix such as vendor/gpt-5-pro used the normal text fallback instead.
-const RETIRED_UNPREFIXED_RESPONSES_MODELS = new Set([
-  'gpt-5-pro',
-  'gpt-5-pro-2025-10-06',
-  'o3-pro',
-  'o3-pro-2025-06-10',
+const RETIRED_UNPREFIXED_RESPONSES_MODELS = new Set<string>([
+  ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
+  ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
 ]);
 
 /**
@@ -793,24 +790,20 @@ const OPENAI_FIRST_PARTY_API_HOSTNAMES = new Set([
   'mtls.api.openai.com',
   'mtls-us.api.openai.com',
   'mtls-eu.api.openai.com',
-  // https://developers.openai.com/api/docs/guides/private-link
-  'privatelink.enterprise.unified-1.api.openai.com',
-  'southcentralus.privatelink.api.openai.com',
-  'westus.privatelink.api.openai.com',
-  'eastus2.privatelink.api.openai.com',
-  'spaincentral.privatelink.api.openai.com',
 ]);
 
+function isOpenAiApiHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  // Private Link uses regional names and, for legacy connections, a cluster name.
+  // https://developers.openai.com/api/docs/guides/private-link
+  return (
+    OPENAI_FIRST_PARTY_API_HOSTNAMES.has(host) ||
+    /^(?:[a-z0-9-]+\.privatelink|privatelink\.enterprise\.[a-z0-9-]+)\.api\.openai\.com$/.test(host)
+  );
+}
+
 export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
-  if (!apiUrl) {
-    return true;
-  }
-  try {
-    const hostname = new URL(apiUrl).hostname.toLowerCase().replace(/\.$/, '');
-    return OPENAI_FIRST_PARTY_API_HOSTNAMES.has(hostname);
-  } catch {
-    return false;
-  }
+  return !apiUrl || isOpenAiApiHost(URL.parse(apiUrl)?.hostname ?? '');
 }
 
 /** Apply Claude's wire-format restriction after prompt and passthrough overrides are merged. */
@@ -938,7 +931,7 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 150 / 1e6,
     output: 600 / 1e6,
   }),
-  ...modelsWithCost(['o3-pro', 'o3-pro-2025-06-10'], {
+  ...modelsWithCost(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro, {
     input: 20 / 1e6,
     output: 80 / 1e6,
   }),
@@ -950,7 +943,7 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 0.5 / 1e6,
     output: 2 / 1e6,
   }),
-  ...modelsWithCost(['gpt-5-pro', 'gpt-5-pro-2025-10-06'], {
+  ...modelsWithCost(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro, {
     input: 15 / 1e6,
     output: 120 / 1e6,
   }),
@@ -1880,7 +1873,7 @@ function realtimeModelsWithCost(ids: string[], cost: OpenAIModelCost): OpenAIMod
   return ids.map((id) => ({ id, type: 'chat', cost: { ...cost } }));
 }
 
-function modelsWithCost(ids: string[], cost: OpenAIModelCost): OpenAIModelInfo[] {
+function modelsWithCost(ids: readonly string[], cost: OpenAIModelCost): OpenAIModelInfo[] {
   return ids.map((id) => ({
     id,
     cost: {

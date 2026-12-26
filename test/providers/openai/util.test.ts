@@ -5,6 +5,7 @@ import {
   assertOpenAiApiModel,
   calculateOpenAICost,
   failApiCall,
+  isCustomOpenAiEndpoint,
   OPENAI_CHAT_MODELS,
   OPENAI_DEEP_RESEARCH_MODELS,
   OPENAI_REALTIME_MODELS,
@@ -125,7 +126,9 @@ describe('model lifecycle', () => {
     'mtls-us.api.openai.com',
     'westus.privatelink.api.openai.com',
     'privatelink.enterprise.unified-1.api.openai.com',
+    'privatelink.enterprise.unified-2.api.openai.com',
   ])('checks shutdowns on the native host %s', (host) => {
+    expect(isCustomOpenAiEndpoint(`https://${host}/v1`)).toBe(false);
     expect(() => assertOpenAiApiModel('gpt-5', `https://${host}/v1`)).toThrow(/retired/);
     expect(() => assertOpenAiApiModel('gpt-5.5', `https://${host}/v1`)).not.toThrow();
     expect(() => assertOpenAiApiModel('gpt-5', `https://${host}.example/v1`)).not.toThrow();

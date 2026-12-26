@@ -84,11 +84,12 @@ providers:
               ]
             additionalProperties: false
 
-  - id: openai:chat:gpt-5.4-nano
-    label: GPT-5.4 Nano External Schema
+  # Legacy models for comparison
+  - id: openai:chat:gpt-4.1-nano
+    label: GPT-4.1 Nano External Schema
     config:
-      reasoning_effort: none
-      max_completion_tokens: 800
+      temperature: 0.2
+      max_tokens: 800
       seed: 123456
       response_format: file://schema.chat.json # External schema file reference
 

@@ -46,12 +46,12 @@ tests:
 
 The `providers` filter supports multiple matching patterns:
 
-| Pattern  | Example          | Matches                               |
-| -------- | ---------------- | ------------------------------------- |
-| Label    | `fast-model`     | Provider with `label: fast-model`     |
-| Exact ID | `openai:gpt-4.1` | Provider with that exact ID           |
-| Wildcard | `openai:*`       | All providers starting with `openai:` |
-| Prefix   | `openai`         | All providers starting with `openai:` |
+| Pattern  | Example        | Matches                               |
+| -------- | -------------- | ------------------------------------- |
+| Label    | `fast-model`   | Provider with `label: fast-model`     |
+| Exact ID | `openai:gpt-4` | Provider with that exact ID           |
+| Wildcard | `openai:*`     | All providers starting with `openai:` |
+| Prefix   | `openai`       | All providers starting with `openai:` |
 
 ### Default Filters
 

@@ -1416,8 +1416,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     if (
       getBackgroundCompletionWindowMs(completionWindow) > 0 &&
       (body.background !== true || (stream !== undefined && stream !== false)) &&
-      // Include regional, mTLS and Private Link hosts without restricting compatible gateways.
-      /(?:^|\.)api\.openai\.com\.?$/.test(URL.parse(this.getApiUrl())?.hostname ?? '')
+      isOpenAiFirstPartyApiUrl(this.getApiUrl())
     ) {
       throw new Error(
         `OpenAI background_options.completion_window "${completionWindow}" requires background: true and stream omitted or false.`,

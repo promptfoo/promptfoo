@@ -1251,9 +1251,12 @@ describe('background completion windows', () => {
   it.each([
     {},
     { background_options: { completion_window: 'soonest' } },
-    ...['gateway.example', 'notapi.openai.com', 'api.openai.com.gateway.example'].map(
-      (apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } }),
-    ),
+    ...[
+      'gateway.example',
+      'proxy.api.openai.com',
+      'notapi.openai.com',
+      'api.openai.com.gateway.example',
+    ].map((apiHost) => ({ apiHost, background_options: { completion_window: '8h' as const } })),
   ] as const)('streams compatible background requests (%j)', async (config) => {
     http.mockResolvedValueOnce(
       new Response(event('response.completed', answer()) + 'data: [DONE]\n\n', {
