@@ -91,19 +91,28 @@ function resolveGoalSuccessValue(value: unknown): TrajectoryGoalSuccessValue {
   );
 }
 
-function validateCountBounds({ min, max }: TrajectoryCountValue, assertionType: string) {
-  for (const [name, bound] of [
-    ['min', min],
-    ['max', max],
-  ] as const) {
-    if (bound !== undefined && (!Number.isInteger(bound) || bound < 0)) {
-      throw new Error(`${assertionType} assertion ${name} must be a finite, non-negative integer`);
+function resolveCountMatcher(
+  value: object,
+  assertionType: 'trajectory:tool-used' | 'trajectory:step-count',
+): TrajectoryCountValue {
+  function readBound(key: 'min' | 'max') {
+    const bound: unknown = Reflect.get(value, key);
+    if (bound === undefined) {
+      return undefined;
     }
+    if (typeof bound !== 'number' || !Number.isInteger(bound) || bound < 0) {
+      throw new Error(`${assertionType} assertion ${key} must be a finite, non-negative integer`);
+    }
+    return bound;
   }
 
+  const min = readBound('min');
+  const max = readBound('max');
   if (min !== undefined && max !== undefined && min > max) {
     throw new Error(`${assertionType} assertion min must be less than or equal to max`);
   }
+  const defaultType = assertionType === 'trajectory:tool-used' ? 'tool' : undefined;
+  return { ...normalizeTrajectoryMatcher(value, defaultType), min, max };
 }
 
 function resolveToolMatchers(
@@ -126,17 +135,7 @@ function resolveToolMatchers(
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const countValue = value as TrajectoryCountValue;
-    validateCountBounds(countValue, 'trajectory:tool-used');
-    const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool');
-    return {
-      kind: 'count',
-      matcher: {
-        ...matcher,
-        max: countValue.max,
-        min: countValue.min,
-      },
-    };
+    return { kind: 'count', matcher: resolveCountMatcher(value, 'trajectory:tool-used') };
   }
 
   throw new Error(
@@ -573,14 +572,7 @@ function resolveStepCountValue(value: unknown): TrajectoryCountValue {
     throw new Error('trajectory:step-count assertion must have an object value');
   }
 
-  const countValue = value as TrajectoryCountValue;
-  validateCountBounds(countValue, 'trajectory:step-count');
-  const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher);
-  return {
-    ...matcher,
-    max: countValue.max,
-    min: countValue.min,
-  };
+  return resolveCountMatcher(value, 'trajectory:step-count');
 }
 
 export const handleTrajectoryStepCount = (params: AssertionParams): GradingResult => {
