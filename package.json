@@ -147,7 +147,7 @@
     },
     "@docusaurus/core": {
       "tinypool": "^2.2.0",
-      "webpack-dev-server": "^6.3.0"
+      "webpack-dev-server": "6.4.0"
     },
     "@openai/agents-core": {
       "tar@7.5.22": "^8.1.2",
