@@ -4,7 +4,7 @@ import {
   getGoogleProviderRoute,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
 } from '../constants';
-import { isLiveOnlyModel } from '../google/liveModels';
+import { GEMINI_LIVE_DUPLEX_MODEL, isLiveOnlyModel } from '../google/liveModels';
 import {
   GEMINI_FILE_TRANSCRIPTION_MODELS,
   GEMINI_LIVE_TRANSCRIPTION_MODELS,
@@ -45,6 +45,9 @@ function validateGoogleModelRoute(
     serviceType !== (prefix === 'vertex' ? 'chat' : 'interactions')
   ) {
     throw new Error(`For file transcription, use ${prefix}:${modelName}.`);
+  }
+  if (modelName === GEMINI_LIVE_DUPLEX_MODEL && prefix === 'vertex') {
+    throw new Error(`Gemini Duplex requires the native Gemini API. Use google:live:${modelName}.`);
   }
   if (
     modelName === GEMINI_ROBOTICS_STANDARD_MODEL &&
@@ -250,7 +253,13 @@ export const googleProviderFactories: ProviderFactory[] = [
             },
           });
         } else if (route.explicitService && route.api === 'live') {
-          // This is a Live API request
+          if (modelName === GEMINI_LIVE_DUPLEX_MODEL) {
+            const { GoogleLiveDuplexProvider } = await import('../google/liveDuplex');
+            return new GoogleLiveDuplexProvider({
+              ...providerOptions,
+              id: providerOptions.id ?? providerPath,
+            });
+          }
           const { GoogleLiveProvider } = await import('../google/live');
           return new GoogleLiveProvider(modelName, providerOptions);
         } else if (route.explicitService && route.api === 'image') {
