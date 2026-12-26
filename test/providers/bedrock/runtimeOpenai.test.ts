@@ -587,6 +587,18 @@ describe.each([
   );
 
   it.each([
+    ['us.xai.grok-4.6', 0.017787],
+    ['global.xai.grok-4.6', undefined],
+  ] as const)(
+    'estimates GovCloud Priority only on the US Grok profile (%s)',
+    async (model, expected) => {
+      serveUsage({ write: 0 });
+      const result = await call(model, { region: 'us-gov-west-1', service_tier: 'priority' });
+      expectCost(result.cost, expected);
+    },
+  );
+
+  it.each([
     ['global.xai.grok-4.6', 0.0077, 0.013475, 0.00385],
     ['us.xai.grok-4.6', 0.00847, 0.0148225, 0.004235],
     [

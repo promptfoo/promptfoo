@@ -1,4 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
+import { MANTLE_GROK_RATES } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -611,6 +612,10 @@ const EMBEDDING_RATES = buildRateTable<OpenAITextRates>([
 const TEXT_MODELS_BY_ID = new Map(OPENAI_BILLING_MODELS.map((model) => [model.id, model]));
 
 const GPT_5_6_MODELS = new Set(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
+const GROK_TIER_MULTIPLIERS = new Map([
+  ['priority', 1.75],
+  ['flex', 0.5],
+]);
 const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
     models: ['gpt-5.6', 'gpt-5.6-sol'],
@@ -639,15 +644,8 @@ const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
       output: perMillion(1.32),
     },
   },
-  {
-    models: ['grok-4.3'],
-    rates: {
-      input: perMillion(1.25),
-      cachedInput: perMillion(0.2),
-      output: perMillion(2.5),
-    },
-  },
 ]);
+
 // Standard In-Region rates, including the 30-minute cache write.
 // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html
 const BEDROCK_CYBER_RATES = new Map<string, OpenAITextRates>([
@@ -969,6 +967,20 @@ function getBedrockTextRates(
     profile,
     govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
   };
+  const grok = MANTLE_GROK_RATES.get(billingModelName.replace(/^xai\./, ''));
+  if (grok) {
+    const tierMultiplier = standardTier ? 1 : GROK_TIER_MULTIPLIERS.get(options.serviceTier ?? '');
+    // No cache-write price is published. An explicit input rate covers all input tokens.
+    if (
+      runtime ||
+      !grok.regions.includes(region ?? '') ||
+      !tierMultiplier ||
+      (usage.cacheWriteInputTokens > 0 && (config.inputCost ?? config.cost) === undefined)
+    ) {
+      return null;
+    }
+    return applyRateMultiplier(grok, perMillion(tierMultiplier * (route.govCloud ? 1.2 : 1)));
+  }
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
