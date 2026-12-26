@@ -60,7 +60,7 @@ Hover to reveal actions. Hold `Shift` for more:
 | 📋  | Copy      | Copy to clipboard (`Shift`)                     |
 | 🔗  | Share     | Link to this output (`Shift`)                   |
 
-Ratings and comments persist and are included in exports—use them to build training datasets.
+Ratings and comments persist. See [Human Eval YAML](#human-eval-yaml) for how they appear in that export.
 
 ## Eval Actions
 
@@ -78,12 +78,22 @@ Ratings and comments persist and are included in exports—use them to build tra
 | Failed tests only | Debug failures                   |
 | CSV / JSON        | Analysis, reporting              |
 | DPO JSON          | Preference training data         |
-| Human Eval YAML   | Human labeling workflows         |
+| Human Eval YAML   | Check judge agreement            |
 | Burp payloads     | Security testing (red team only) |
 
 - **Copy** - Duplicate eval
 - **Share** - Generate URL (see [Sharing](#sharing))
 - **Delete**
+
+### Human Eval YAML
+
+To check a judge against human labels, rate the **first output column** using **Pass** or **Fail**, then download **Human Eval YAML**. Each loaded row with results becomes a test. Its JavaScript assertion uses the first column's pass/fail status, which may come from automated grading on unrated rows. The export omits numeric scores.
+
+The tests include metadata and variables from the original test. The export sets `vars.output` to the saved text and includes the grading comment and final red team prompt when available. These fields can replace existing variables named `output`, `comment`, or `redteamFinalPrompt`.
+
+Remove cases without a first-column result. These default to empty text and a failing label. Check text containing `---` for missing or truncated output.
+
+Save the download as `human-eval-cases.yaml` beside your config and set `tests: file://human-eval-cases.yaml`. Use the judge as the provider and include `{{output}}` in its prompt. Ask for JSON with a boolean `pass` field. The test passes when the judge agrees with the saved label.
 
 ## Results Charts
 
