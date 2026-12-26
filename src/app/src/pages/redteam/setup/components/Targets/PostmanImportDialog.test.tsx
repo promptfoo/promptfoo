@@ -29,6 +29,10 @@ it.each(['malformed JSON', 'multiple requests'])(
     }
     expect(onImport).not.toHaveBeenCalled();
     const url = {
+      raw:
+        replacement === 'multiple requests'
+          ? 'https://next.test:8443/v1/chat?token=old'
+          : undefined,
       host: 'next.test',
       path: '/v1/chat',
       port: '8443',

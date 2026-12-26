@@ -174,3 +174,13 @@ it('ignores disabled TLS overrides including rejectUnauthorized', () => {
   const provider = new HttpProvider('https://example.test', { config: { tls } });
   expect(provider.config.tls).toBeUndefined();
 });
+
+it.each(['jks', 'pkcs12', 'pfx', 'pem', 'unknown'])(
+  'rejects a missing %s client identity before sending a request',
+  (certificateType) => {
+    const tls = { certificateType, ca: credentials.ca };
+    expect(() => new HttpProvider('https://example.test', { config: { tls } })).toThrow(
+      /selected TLS client certificate/,
+    );
+  },
+);

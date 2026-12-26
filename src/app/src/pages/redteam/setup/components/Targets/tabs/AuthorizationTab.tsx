@@ -13,6 +13,7 @@ import {
 } from '@app/components/ui/select';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
+import { getHttpSignatureType } from '@promptfoo/providers/httpSignatureType';
 import { Check, File, Key, Upload, X } from 'lucide-react';
 import { convertStringKeyToPem, validatePrivateKey } from '../../../utils/crypto';
 import { CertificateUpload } from './CertificateUpload';
@@ -330,30 +331,48 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
 }) => {
   const { showToast } = useToast();
 
-  const authType = selectedTarget.config?.signatureAuth?.enabled
-    ? 'digital_signature'
-    : selectedTarget.config?.auth?.type;
+  const signature = selectedTarget.config?.signatureAuth;
+  const certificateType =
+    signature?.certificateType ?? getHttpSignatureType(signature ?? {}) ?? 'pem';
+  const keyInputType = signature?.keyInputType ?? (signature?.privateKeyPath ? 'path' : 'upload');
+  const pfxMode =
+    signature?.pfxMode ?? (signature?.certPath && !signature.pfxPath ? 'separate' : 'pfx');
+  const authType =
+    signature && signature.enabled !== false
+      ? 'digital_signature'
+      : selectedTarget.config?.auth?.type;
 
-  function updateInlinePem(privateKey: string) {
+  // Inline uploads take precedence over paths at runtime. Replace the whole
+  // signing identity when the user edits a source, preserving shared passwords.
+  function replaceSigningKey(
+    type: 'pem' | 'pfx' | 'jks',
+    source: Record<string, string | undefined>,
+  ) {
     updateCustomTarget('signatureAuth', {
-      ...selectedTarget.config?.signatureAuth,
-      type: 'pem',
-      privateKey,
+      ...signature,
+      type,
+      certificateContent: undefined,
+      certificateFilename: undefined,
+      privateKey: undefined,
       privateKeyPath: undefined,
       keystorePath: undefined,
-      keystorePassword: undefined,
-      keyAlias: undefined,
+      keystoreContent: undefined,
+      ...(type !== 'jks' && { keystorePassword: undefined, keyAlias: undefined }),
+      pfxContent: undefined,
       pfxPath: undefined,
-      pfxPassword: undefined,
+      ...(!('pfxPath' in source) && { pfxPassword: undefined }),
+      certPath: undefined,
+      keyPath: undefined,
+      certContent: undefined,
+      keyContent: undefined,
+      ...source,
     });
   }
 
   async function loadPemKey(content?: string) {
     try {
-      const privateKey =
-        content ??
-        (await convertStringKeyToPem(selectedTarget.config?.signatureAuth?.privateKey || ''));
-      updateInlinePem(privateKey);
+      const privateKey = content ?? (await convertStringKeyToPem(signature?.privateKey || ''));
+      replaceSigningKey('pem', { privateKey });
       await validatePrivateKey(privateKey);
       showToast('Private key validated successfully', 'success');
     } catch (error) {
@@ -379,8 +398,8 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
       updateCustomTarget('auth', undefined);
       updateCustomTarget('signatureAuth', {
         enabled: true,
-        certificateType: selectedTarget.config?.signatureAuth?.certificateType || 'pem',
-        keyInputType: selectedTarget.config?.signatureAuth?.keyInputType || 'upload',
+        certificateType: signature?.certificateType || 'pem',
+        keyInputType: signature?.keyInputType || 'upload',
       });
     } else if (newType === 'oauth') {
       // Set up OAuth structure with client_credentials as default
@@ -460,10 +479,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <div className="space-y-2">
             <Label htmlFor="certificate-type">Certificate Type</Label>
             <Select
-              value={selectedTarget.config?.signatureAuth?.certificateType || 'pem'}
+              value={certificateType}
               onValueChange={(certType) => {
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   certificateType: certType,
                   // Clear all type-specific fields when changing certificate type
                   keyInputType: certType === 'pem' ? 'upload' : undefined,
@@ -495,7 +514,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </Select>
           </div>
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' && (
+          {certificateType === 'pem' && (
             <div>
               <p className="mb-3 font-medium">PEM Key Input Method</p>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -513,13 +532,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     key={value}
                     className={cn(
                       'flex cursor-pointer flex-col items-center rounded-lg border p-4 transition-colors hover:bg-muted/50',
-                      selectedTarget.config?.signatureAuth?.keyInputType === value
-                        ? 'border-primary bg-primary/5'
-                        : 'border-border',
+                      keyInputType === value ? 'border-primary bg-primary/5' : 'border-border',
                     )}
                     onClick={() =>
                       updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
+                        ...signature,
                         keyInputType: value,
                       })
                     }
@@ -527,9 +544,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     <Icon
                       className={cn(
                         'mb-2 size-6',
-                        selectedTarget.config?.signatureAuth?.keyInputType === value
-                          ? 'text-primary'
-                          : 'text-muted-foreground',
+                        keyInputType === value ? 'text-primary' : 'text-muted-foreground',
                       )}
                     />
                     <p className="text-sm font-medium">{label}</p>
@@ -540,94 +555,70 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </div>
           )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'upload' && (
-              <div className="rounded-lg border border-border p-6 text-center">
-                <CertificateUpload id="private-key-upload" accept=".pem,.key" onLoad={loadPemKey} />
-                {selectedTarget.config?.signatureAuth?.privateKey ? (
-                  <>
-                    <p className="mb-2 text-green-600 dark:text-green-400">
-                      Key file loaded successfully
-                    </p>
-                    <Button
-                      variant="outline"
-                      onClick={() =>
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                        })
-                      }
-                    >
-                      <X className="mr-2 size-4" />
-                      Remove Key
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <p className="mb-2 text-muted-foreground">Upload your PEM format private key</p>
-                    <label htmlFor="private-key-upload">
-                      <Button variant="outline" asChild>
-                        <span className="cursor-pointer">
-                          <Key className="mr-2 size-4" />
-                          Choose File
-                        </span>
-                      </Button>
-                    </label>
-                  </>
-                )}
-              </div>
-            )}
-
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'path' && (
-              <div className="rounded-lg border border-border p-6">
-                <div className="space-y-2">
-                  <Label htmlFor="private-key-path">Private Key File Path</Label>
-                  <Input
-                    id="private-key-path"
-                    placeholder="/path/to/private_key.pem"
-                    value={selectedTarget.config?.signatureAuth?.privateKeyPath || ''}
-                    onChange={(e) => {
-                      updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
-                        type: 'pem',
-                        privateKeyPath: e.target.value,
-                        privateKey: undefined,
-                        keystorePath: undefined,
-                        keystorePassword: undefined,
-                        keyAlias: undefined,
-                        pfxPath: undefined,
-                        pfxPassword: undefined,
-                      });
-                    }}
-                  />
-                  <p className="text-sm text-muted-foreground">
-                    Specify the path on disk to your PEM format private key file
+          {certificateType === 'pem' && keyInputType === 'upload' && (
+            <div className="rounded-lg border border-border p-6 text-center">
+              <CertificateUpload id="private-key-upload" accept=".pem,.key" onLoad={loadPemKey} />
+              {signature?.privateKey || signature?.certificateContent ? (
+                <>
+                  <p className="mb-2 text-green-600 dark:text-green-400">
+                    Key file loaded successfully
                   </p>
-                </div>
-              </div>
-            )}
-
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pem' &&
-            selectedTarget.config?.signatureAuth?.keyInputType === 'base64' && (
-              <div className="space-y-4 rounded-lg border border-border p-6">
-                <textarea
-                  className="h-32 w-full rounded-md border border-border bg-transparent p-3 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-                  placeholder="-----BEGIN PRIVATE KEY-----&#10;Base64 encoded key content in PEM format&#10;-----END PRIVATE KEY-----"
-                  value={selectedTarget.config?.signatureAuth?.privateKey || ''}
-                  onChange={(e) => updateInlinePem(e.target.value)}
-                />
-                <div className="text-center">
-                  <Button variant="outline" onClick={() => loadPemKey()}>
-                    <Check className="mr-2 size-4" />
-                    Format & Validate
+                  <Button variant="outline" onClick={() => replaceSigningKey('pem', {})}>
+                    <X className="mr-2 size-4" />
+                    Remove Key
                   </Button>
-                </div>
-              </div>
-            )}
+                </>
+              ) : (
+                <>
+                  <p className="mb-2 text-muted-foreground">Upload your PEM format private key</p>
+                  <label htmlFor="private-key-upload">
+                    <Button variant="outline" asChild>
+                      <span className="cursor-pointer">
+                        <Key className="mr-2 size-4" />
+                        Choose File
+                      </span>
+                    </Button>
+                  </label>
+                </>
+              )}
+            </div>
+          )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'jks' && (
+          {certificateType === 'pem' && keyInputType === 'path' && (
+            <div className="rounded-lg border border-border p-6">
+              <div className="space-y-2">
+                <Label htmlFor="private-key-path">Private Key File Path</Label>
+                <Input
+                  id="private-key-path"
+                  placeholder="/path/to/private_key.pem"
+                  value={signature?.privateKeyPath || ''}
+                  onChange={(e) => replaceSigningKey('pem', { privateKeyPath: e.target.value })}
+                />
+                <p className="text-sm text-muted-foreground">
+                  Specify the path on disk to your PEM format private key file
+                </p>
+              </div>
+            </div>
+          )}
+
+          {certificateType === 'pem' && keyInputType === 'base64' && (
+            <div className="space-y-4 rounded-lg border border-border p-6">
+              <textarea
+                className="h-32 w-full rounded-md border border-border bg-transparent p-3 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                placeholder="-----BEGIN PRIVATE KEY-----&#10;Base64 encoded key content in PEM format&#10;-----END PRIVATE KEY-----"
+                value={signature?.privateKey || ''}
+                onChange={(e) => replaceSigningKey('pem', { privateKey: e.target.value })}
+              />
+              <div className="text-center">
+                <Button variant="outline" onClick={() => loadPemKey()}>
+                  <Check className="mr-2 size-4" />
+                  Format & Validate
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {certificateType === 'jks' && (
             <div className="space-y-4 rounded-lg border border-border p-6">
               <p className="text-muted-foreground">
                 Configure Java KeyStore (JKS) settings for signature authentication
@@ -638,18 +629,8 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 <Input
                   id="keystore-path"
                   placeholder="/path/to/keystore.jks"
-                  value={selectedTarget.config?.signatureAuth?.keystorePath || ''}
-                  onChange={(e) => {
-                    updateCustomTarget('signatureAuth', {
-                      ...selectedTarget.config?.signatureAuth,
-                      type: 'jks',
-                      keystorePath: e.target.value,
-                      privateKey: undefined,
-                      privateKeyPath: undefined,
-                      pfxPath: undefined,
-                      pfxPassword: undefined,
-                    });
-                  }}
+                  value={signature?.keystorePath || ''}
+                  onChange={(e) => replaceSigningKey('jks', { keystorePath: e.target.value })}
                 />
                 <p className="text-sm text-muted-foreground">
                   Enter full path to your JKS keystore file
@@ -659,10 +640,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
               <SensitiveTextField
                 id="keystore-password"
                 label="Keystore Password"
-                value={selectedTarget.config?.signatureAuth?.keystorePassword || ''}
+                value={signature?.keystorePassword || ''}
                 onChange={(value) => {
                   updateCustomTarget('signatureAuth', {
-                    ...selectedTarget.config?.signatureAuth,
+                    ...signature,
                     keystorePassword: value,
                   });
                 }}
@@ -675,10 +656,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 <Input
                   id="key-alias"
                   placeholder="client"
-                  value={selectedTarget.config?.signatureAuth?.keyAlias || ''}
+                  value={signature?.keyAlias || ''}
                   onChange={(e) => {
                     updateCustomTarget('signatureAuth', {
-                      ...selectedTarget.config?.signatureAuth,
+                      ...signature,
                       keyAlias: e.target.value,
                     });
                   }}
@@ -691,7 +672,7 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             </div>
           )}
 
-          {selectedTarget.config?.signatureAuth?.certificateType === 'pfx' && (
+          {certificateType === 'pfx' && (
             <div className="space-y-4 rounded-lg border border-border p-6">
               <p className="text-muted-foreground">
                 Configure PFX (PKCS#12) certificate settings for signature authentication
@@ -706,11 +687,11 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                         type="radio"
                         name="pfxMode"
                         value={mode}
-                        checked={(selectedTarget.config?.signatureAuth?.pfxMode || 'pfx') === mode}
+                        checked={pfxMode === mode}
                         onChange={(e) => {
                           const newMode = e.target.value;
                           updateCustomTarget('signatureAuth', {
-                            ...selectedTarget.config?.signatureAuth,
+                            ...signature,
                             pfxMode: newMode,
                             ...(newMode === 'pfx'
                               ? {
@@ -731,29 +712,15 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 </div>
               </div>
 
-              {(!selectedTarget.config?.signatureAuth?.pfxMode ||
-                selectedTarget.config?.signatureAuth?.pfxMode === 'pfx') && (
+              {pfxMode === 'pfx' && (
                 <>
                   <div className="space-y-2">
                     <Label htmlFor="pfx-path">PFX File Path</Label>
                     <Input
                       id="pfx-path"
                       placeholder="/path/to/certificate.pfx"
-                      value={selectedTarget.config?.signatureAuth?.pfxPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          type: 'pfx',
-                          pfxPath: e.target.value,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                          keystorePath: undefined,
-                          keystorePassword: undefined,
-                          keyAlias: undefined,
-                          certPath: undefined,
-                          keyPath: undefined,
-                        });
-                      }}
+                      value={signature?.pfxPath || ''}
+                      onChange={(e) => replaceSigningKey('pfx', { pfxPath: e.target.value })}
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your PFX/P12 certificate file
@@ -763,10 +730,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                   <SensitiveTextField
                     id="pfx-password"
                     label="PFX Password"
-                    value={selectedTarget.config?.signatureAuth?.pfxPassword || ''}
+                    value={signature?.pfxPassword || ''}
                     onChange={(value) => {
                       updateCustomTarget('signatureAuth', {
-                        ...selectedTarget.config?.signatureAuth,
+                        ...signature,
                         pfxPassword: value || undefined,
                         ...(!value &&
                           canClearPfxAlias(selectedTarget, getParentConfig) && {
@@ -780,28 +747,20 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                 </>
               )}
 
-              {selectedTarget.config?.signatureAuth?.pfxMode === 'separate' && (
+              {pfxMode === 'separate' && (
                 <>
                   <div className="space-y-2">
                     <Label htmlFor="cert-path">Certificate File Path</Label>
                     <Input
                       id="cert-path"
                       placeholder="/path/to/certificate.crt"
-                      value={selectedTarget.config?.signatureAuth?.certPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
-                          type: 'pfx',
+                      value={signature?.certPath || ''}
+                      onChange={(e) =>
+                        replaceSigningKey('pfx', {
                           certPath: e.target.value,
-                          privateKey: undefined,
-                          privateKeyPath: undefined,
-                          keystorePath: undefined,
-                          keystorePassword: undefined,
-                          keyAlias: undefined,
-                          pfxPath: undefined,
-                          pfxPassword: undefined,
-                        });
-                      }}
+                          keyPath: signature?.keyPath,
+                        })
+                      }
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your certificate file
@@ -813,13 +772,13 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
                     <Input
                       id="key-path"
                       placeholder="/path/to/private.key"
-                      value={selectedTarget.config?.signatureAuth?.keyPath || ''}
-                      onChange={(e) => {
-                        updateCustomTarget('signatureAuth', {
-                          ...selectedTarget.config?.signatureAuth,
+                      value={signature?.keyPath || ''}
+                      onChange={(e) =>
+                        replaceSigningKey('pfx', {
                           keyPath: e.target.value,
-                        });
-                      }}
+                          certPath: signature?.certPath,
+                        })
+                      }
                     />
                     <p className="text-sm text-muted-foreground">
                       Enter full path to your private key file
@@ -834,13 +793,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             <Label htmlFor="signature-data-template">Signature Data Template</Label>
             <Input
               id="signature-data-template"
-              value={
-                selectedTarget.config?.signatureAuth?.signatureDataTemplate ||
-                '{{signatureTimestamp}}'
-              }
+              value={signature?.signatureDataTemplate || '{{signatureTimestamp}}'}
               onChange={(e) =>
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureDataTemplate: e.target.value,
                 })
               }
@@ -854,20 +810,20 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <NumberInput
             fullWidth
             label="Signature Validity (ms)"
-            value={selectedTarget.config?.signatureAuth?.signatureValidityMs}
+            value={signature?.signatureValidityMs}
             onChange={(v) =>
               updateCustomTarget('signatureAuth', {
-                ...selectedTarget.config?.signatureAuth,
+                ...signature,
                 signatureValidityMs: v,
               })
             }
             onBlur={() => {
               if (
-                selectedTarget.config?.signatureAuth?.signatureValidityMs === undefined ||
-                selectedTarget.config?.signatureAuth?.signatureValidityMs === ''
+                signature?.signatureValidityMs === undefined ||
+                signature?.signatureValidityMs === ''
               ) {
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureValidityMs: 300000,
                 });
               }
@@ -878,10 +834,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
           <NumberInput
             fullWidth
             label="Signature Refresh Buffer (ms)"
-            value={selectedTarget.config?.signatureAuth?.signatureRefreshBufferMs}
+            value={signature?.signatureRefreshBufferMs}
             onChange={(v) =>
               updateCustomTarget('signatureAuth', {
-                ...selectedTarget.config?.signatureAuth,
+                ...signature,
                 signatureRefreshBufferMs: v,
               })
             }
@@ -892,10 +848,10 @@ const AuthorizationTab: React.FC<AuthorizationTabProps> = ({
             <Label htmlFor="signature-algorithm">Signature Algorithm</Label>
             <Input
               id="signature-algorithm"
-              value={selectedTarget.config?.signatureAuth?.signatureAlgorithm || 'SHA256'}
+              value={signature?.signatureAlgorithm || 'SHA256'}
               onChange={(e) =>
                 updateCustomTarget('signatureAuth', {
-                  ...selectedTarget.config?.signatureAuth,
+                  ...signature,
                   signatureAlgorithm: e.target.value,
                 })
               }

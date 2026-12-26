@@ -76,7 +76,19 @@ interface GeneratedConfig {
   };
 }
 
-const endpointSettings = ['auth', 'signatureAuth', 'tls', 'session'];
+const endpointSettings = ['auth', 'signatureAuth', 'tls', 'session', 'transformRequest'];
+
+function parseEndpoint(value?: string) {
+  try {
+    const url = new URL(value ?? '');
+    if (url.username || url.password || url.origin.includes('{') || url.origin === 'null') {
+      return undefined;
+    }
+    return url;
+  } catch {
+    return undefined;
+  }
+}
 
 function headerRows(headers: Record<string, string>) {
   return Object.entries(headers).map(([key, value]) => ({ key, value: String(value) }));
@@ -255,6 +267,32 @@ Content-Type: application/json
     return `${Math.min(maxPx, Math.max(minPx, desired))}px`;
   }, []);
 
+  function clearPreviousCredentials(next: URL | undefined, headers: Record<string, string>) {
+    // A replacement request must not send the previous target's credentials.
+    // Raw and templated origins cannot reliably be compared before execution.
+    if (rawRequest !== undefined || !next || next.origin !== parseEndpoint(targetUrl)?.origin) {
+      if (selectedTarget.config.sessionSource === 'endpoint') {
+        updateCustomTarget('sessionSource', undefined);
+      }
+      for (const field of endpointSettings) {
+        if (selectedTarget.config[field]) {
+          updateCustomTarget(field, undefined);
+        }
+      }
+    } else if (selectedTarget.config.auth) {
+      // The provider would otherwise overwrite the imported credential.
+      const auth = selectedTarget.config.auth;
+      const key = auth.type === 'api_key' ? auth.keyName : 'Authorization';
+      const replacesAuth =
+        auth.type === 'api_key' && auth.placement === 'query'
+          ? next.searchParams.has(auth.keyName)
+          : Object.keys(headers).some((name) => name.toLowerCase() === String(key).toLowerCase());
+      if (replacesAuth) {
+        updateCustomTarget('auth', undefined);
+      }
+    }
+  }
+
   function replaceRequest({
     request,
     url,
@@ -265,27 +303,10 @@ Content-Type: application/json
     setBodyError(null);
     setUrlError(null);
 
-    // A replacement request must not send the previous target's credentials.
-    // Raw and templated origins cannot reliably be compared before execution.
-    const origin = (value?: string) => {
-      try {
-        const parsed = new URL(value ?? '');
-        return parsed.origin.includes('{') || parsed.origin === 'null' ? undefined : parsed.origin;
-      } catch {
-        return undefined;
-      }
-    };
-    const nextOrigin = origin(url);
-    if (request || rawRequest !== undefined || !nextOrigin || nextOrigin !== origin(targetUrl)) {
-      if (selectedTarget.config.sessionSource === 'endpoint') {
-        updateCustomTarget('sessionSource', undefined);
-      }
-      for (const field of endpointSettings) {
-        if (selectedTarget.config[field]) {
-          updateCustomTarget(field, undefined);
-        }
-      }
-    }
+    clearPreviousCredentials(request ? undefined : parseEndpoint(url), headers);
+    // Both belong to the previous request, even when the origin stays the same.
+    updateCustomTarget('queryParams', undefined);
+    updateCustomTarget('multipart', undefined);
     if (request) {
       for (const field of ['url', 'method', 'headers', 'body']) {
         updateCustomTarget(field, undefined);
@@ -478,8 +499,8 @@ ${exampleRequest}`;
 
       {endpointSettings.some((field) => selectedTarget.config[field]) && (
         <p className="text-sm text-muted-foreground">
-          Switching request modes or importing a different origin clears authentication, TLS and
-          session endpoint settings.
+          Switching request modes or importing a different origin clears authentication, TLS,
+          request transforms and session endpoint settings.
         </p>
       )}
       <div className="mt-4 rounded-lg border border-border bg-card p-4">

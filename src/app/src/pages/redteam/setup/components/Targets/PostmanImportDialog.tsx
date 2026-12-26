@@ -67,7 +67,7 @@ function getPostmanUrl(url: PostmanRequest['request']['url']): string {
   if (!url || typeof url === 'string') {
     return url || '';
   }
-  if (url.raw) {
+  if (url.raw && !url.query?.some((item) => item.disabled)) {
     return url.raw;
   }
   const host = Array.isArray(url.host) ? url.host.join('.') : url.host || '';
@@ -77,7 +77,10 @@ function getPostmanUrl(url: PostmanRequest['request']['url']): string {
     ?.filter((item) => !item.disabled)
     .map(({ key, value }) => (value == null ? key : `${key}=${value}`))
     .join('&');
-  return `${url.protocol || 'https'}://${host}${port}/${path.replace(/^\//, '')}${query ? `?${query}` : ''}`;
+  const base =
+    url.raw?.split(/[?#]/, 1)[0] ??
+    `${url.protocol || 'https'}://${host}${port}/${path.replace(/^\//, '')}`;
+  return query ? `${base}?${query}` : base;
 }
 
 function getPostmanBody(source: PostmanRequest['request']['body']): string {

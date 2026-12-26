@@ -50,6 +50,7 @@ import {
   type RenderedHttpMultipartBody,
   renderHttpMultipartBody,
 } from './httpMultipart';
+import { getHttpSignatureType } from './httpSignatureType';
 import {
   createTransformRequest,
   createTransformResponse,
@@ -92,127 +93,62 @@ export function escapeJsonVariables(vars: Record<string, any>): Record<string, a
   );
 }
 
-/**
- * Maps promptfoo-cloud certificate fields to type-specific fields based on the certificate type.
- * This handles certificates stored in the database with generic field names.
- *
- * @param signatureAuth - The signature authentication configuration
- * @returns The processed signature authentication configuration
- */
-function preprocessSignatureAuthConfig(signatureAuth: any): any {
-  if (!signatureAuth) {
+// Map generic certificate uploads without overriding format-specific credentials.
+function preprocessSignatureAuthConfig(signatureAuth: any) {
+  if (!signatureAuth || signatureAuth.enabled === false) {
+    return undefined;
+  }
+
+  const { certificateContent, certificatePassword, certificateFilename, ...auth } = signatureAuth;
+  auth.type ||= getHttpSignatureType(signatureAuth);
+  if (!auth.type) {
+    if (certificateContent || certificatePassword || certificateFilename) {
+      throw new Error(
+        `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
+      );
+    }
     return signatureAuth;
   }
 
-  // If generic certificate fields are present, map them to type-specific fields
-  const { certificateContent, certificatePassword, certificateFilename, type, ...rest } =
-    signatureAuth;
-
-  let detectedType = type;
-  if (!detectedType) {
-    // Try to detect from certificateFilename first
-    if (certificateFilename) {
-      const ext = certificateFilename.toLowerCase();
-      if (ext.endsWith('.pfx') || ext.endsWith('.p12')) {
-        detectedType = 'pfx';
-      } else if (ext.endsWith('.jks')) {
-        detectedType = 'jks';
-      } else if (ext.endsWith('.pem') || ext.endsWith('.key')) {
-        detectedType = 'pem';
+  switch (auth.type) {
+    case 'pfx':
+      if (certificateContent) {
+        auth.pfxContent ||= certificateContent;
       }
-    }
-
-    // If still no type, try to detect from legacy fields
-    if (!detectedType) {
-      if (signatureAuth.privateKeyPath || signatureAuth.privateKey) {
-        detectedType = 'pem';
-      } else if (signatureAuth.keystorePath || signatureAuth.keystoreContent) {
-        detectedType = 'jks';
-      } else if (
-        signatureAuth.pfxPath ||
-        signatureAuth.pfxContent ||
-        (signatureAuth.certPath && signatureAuth.keyPath)
-      ) {
-        detectedType = 'pfx';
+      if (certificatePassword != null) {
+        auth.pfxPassword ??= certificatePassword;
       }
-    }
+      if (certificateFilename && !auth.pfxPath) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    case 'jks':
+      if (certificateContent) {
+        auth.keystoreContent ||= certificateContent;
+      }
+      if (certificatePassword) {
+        auth.keystorePassword ||= certificatePassword;
+      }
+      if (certificateFilename && !auth.keystorePath) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    case 'pem':
+      if (certificateContent) {
+        auth.privateKey ||= Buffer.from(certificateContent, 'base64').toString('utf8');
+      }
+      if (certificatePassword) {
+        auth.certificatePassword = certificatePassword;
+      }
+      if (certificateFilename) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    default:
+      throw new Error(`[Http Provider] Unknown certificate type: ${auth.type}`);
   }
 
-  // Check if we have any generic fields to process
-  const hasGenericFields = certificateContent || certificatePassword || certificateFilename;
-
-  // If no generic fields and no type needs to be detected, return as-is
-  if (!hasGenericFields && !detectedType) {
-    return signatureAuth;
-  }
-
-  const processedAuth = { ...rest };
-
-  // Always preserve the type if it was detected or provided
-  if (detectedType) {
-    processedAuth.type = detectedType;
-  }
-
-  // Only process if we have a determined type or generic fields
-  if (detectedType) {
-    switch (detectedType) {
-      case 'pfx':
-        if (certificateContent && !processedAuth.pfxContent) {
-          processedAuth.pfxContent = certificateContent;
-        }
-        if (certificatePassword != null && processedAuth.pfxPassword == null) {
-          processedAuth.pfxPassword = certificatePassword;
-        }
-        if (certificateFilename && !processedAuth.pfxPath) {
-          // Store filename for reference, though content takes precedence
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      case 'jks':
-        // Map generic fields to JKS-specific fields
-        if (certificateContent && !processedAuth.keystoreContent) {
-          processedAuth.keystoreContent = certificateContent;
-        }
-        if (certificatePassword && !processedAuth.keystorePassword) {
-          processedAuth.keystorePassword = certificatePassword;
-        }
-        if (certificateFilename && !processedAuth.keystorePath) {
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      case 'pem':
-        // Map generic fields to PEM-specific fields
-        if (certificateContent && !processedAuth.privateKey) {
-          // For PEM, the certificate content is the private key
-          processedAuth.privateKey = Buffer.from(certificateContent, 'base64').toString('utf8');
-        }
-        // PEM doesn't typically have a password, but store it if provided
-        if (certificatePassword) {
-          processedAuth.certificatePassword = certificatePassword;
-        }
-        if (certificateFilename) {
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      default:
-        // Unknown type - this is an error if we have generic fields that need mapping
-        if (hasGenericFields) {
-          throw new Error(`[Http Provider] Unknown certificate type: ${detectedType}`);
-        }
-        // Even without generic fields, an unknown type is invalid
-        throw new Error(`[Http Provider] Unknown certificate type: ${detectedType}`);
-    }
-  } else if (hasGenericFields) {
-    // We have generic fields but couldn't determine the type
-    throw new Error(
-      `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
-    );
-  }
-
-  return processedAuth;
+  return auth;
 }
 
 /**
@@ -434,22 +370,7 @@ export async function generateSignature(
     // resolved; no secret material is recorded here.
     let keySource: string;
 
-    // For backward compatibility, detect type from legacy fields if not explicitly set
-    let authType = signatureAuth.type;
-    if (!authType) {
-      if (signatureAuth.privateKeyPath || signatureAuth.privateKey) {
-        authType = 'pem';
-      } else if (signatureAuth.keystorePath || signatureAuth.keystoreContent) {
-        authType = 'jks';
-      } else if (
-        signatureAuth.pfxPath ||
-        signatureAuth.pfxContent ||
-        (signatureAuth.certPath && signatureAuth.keyPath)
-      ) {
-        authType = 'pfx';
-      }
-    }
-    switch (authType) {
+    switch (getHttpSignatureType(signatureAuth)) {
       case 'pem': {
         if (signatureAuth.privateKeyPath) {
           const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.privateKeyPath);
@@ -732,7 +653,7 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
   signatureAuth: HttpSignatureAuthSchema.optional().transform(preprocessSignatureAuthConfig),
   // Older editors retained inactive credentials. Never send an identity the
   // user switched off or let a stale PFX override the selected client key.
-  tls: z.preprocess((tls) => {
+  tls: z.preprocess((tls, ctx) => {
     if (!tls || typeof tls !== 'object') {
       return tls;
     }
@@ -754,19 +675,26 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
     if (enabled === false) {
       return undefined;
     }
-    switch (certificateType || ((jksContent || jksPath) && 'jks')) {
-      case 'none':
-        return server;
-      case 'jks':
-        return { ...server, jksContent, jksPath, keyAlias, passphrase };
-      case 'pfx':
-      case 'pkcs12':
-        return { ...server, pfx, pfxPath, passphrase };
-      case 'pem':
-        return { ...server, cert, certPath, key, keyPath, passphrase };
-      default:
-        return tls;
+    if (!certificateType && !jksContent && !jksPath) {
+      return tls;
     }
+    if (certificateType === 'none') {
+      return server;
+    }
+    if ((!certificateType || certificateType === 'jks') && (jksContent || jksPath)) {
+      return { ...server, jksContent, jksPath, keyAlias, passphrase };
+    }
+    if ((certificateType === 'pfx' || certificateType === 'pkcs12') && (pfx || pfxPath)) {
+      return { ...server, pfx, pfxPath, passphrase };
+    }
+    if (certificateType === 'pem' && (cert || certPath || key || keyPath)) {
+      return { ...server, cert, certPath, key, keyPath, passphrase };
+    }
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide the selected TLS client certificate or choose No Client Certificate.',
+    });
+    return z.NEVER;
   }, TlsCertificateSchema.optional()),
 });
 

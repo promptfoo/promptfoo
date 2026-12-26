@@ -361,3 +361,10 @@ it('ignores a previous JKS upload on a saved server-only target', async () => {
   expect(fetch).toHaveBeenCalledOnce();
   expect(toPem).not.toHaveBeenCalled();
 });
+
+it('does not load signing credentials when signature auth is disabled', async () => {
+  const client = signed({ enabled: false, type: 'jks', keystorePath: 'retired.jks' });
+  expect(client.config.signatureAuth).toBeUndefined();
+  await call(client);
+  expect(fetch).toHaveBeenCalledOnce();
+});

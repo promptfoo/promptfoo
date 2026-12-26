@@ -32,22 +32,32 @@ it.each([
     false,
   ],
   ['urlencoded', { url: 'https://example.test:8443/chat' }, false],
+  ['urlencoded', { url: 'https://{{origin}}@example.test/chat' }, false],
   ['urlencoded', { url: 'https://example.test/previous' }, true],
+  ['formdata', { url }, true],
 ] as const)(
   'imports Postman %s without disabled fields and scopes credentials to the origin',
   async (mode, previous, sameOrigin) => {
+    const importedAuth = mode === 'formdata' && sameOrigin;
     const auth = { type: 'bearer', token: 'old-token' };
     const tls = { rejectUnauthorized: false };
     const { user, select, replace } = renderTarget('http', {
       id: 'http',
-      config: { ...previous, auth, tls },
+      config: {
+        ...previous,
+        auth,
+        tls,
+        queryParams: { token: 'old' },
+        multipart: [],
+        transformRequest: 'prompt',
+      },
     });
     const request = {
       url: { host: ['example', 'test'], path: ['chat'] },
       method: 'PUT',
       header: [
         { key: 'X-Team', value: 'blue' },
-        { key: 'Authorization', value: 'secret', disabled: true },
+        { key: 'Authorization', value: 'secret', disabled: !importedAuth },
       ],
       body: {
         mode,
@@ -73,11 +83,17 @@ it.each([
     const sent = await testTarget(user);
     expect(saved()).toEqual(sent);
     expect(sent.request).toBeUndefined();
-    expect(sent.auth).toEqual(sameOrigin ? auth : undefined);
+    expect(sent.auth).toEqual(sameOrigin && !importedAuth ? auth : undefined);
     expect(sent.tls).toEqual(sameOrigin ? tls : undefined);
+    expect(sent.transformRequest).toEqual(sameOrigin ? 'prompt' : undefined);
+    expect(sent.queryParams).toBeUndefined();
+    expect(sent.multipart).toBeUndefined();
     expect(sent.url).toBe(url);
     expect(sent.method).toBe('PUT');
-    expect(sent.headers).toEqual({ 'X-Team': 'blue' });
+    expect(sent.headers).toEqual({
+      'X-Team': 'blue',
+      ...(importedAuth && { Authorization: 'secret' }),
+    });
     expect(JSON.parse(sent.body)).toEqual({ message: '{{prompt}}' });
   },
 );
@@ -233,8 +249,18 @@ async function openEditor(initial: Parameters<typeof renderTarget>[1]) {
   return { user, selectType };
 }
 
+it('shows a legacy signing key and replaces inline data when choosing a new keystore path', async () => {
+  const signatureAuth = { keystoreContent: 'inline', keystorePath: 'old.jks' };
+  const { user } = await openEditor({ id: 'http', config: { signatureAuth } });
+  expect(screen.getByRole('combobox', { name: 'Certificate Type' })).toHaveTextContent('JKS');
+  const path = screen.getByLabelText('Keystore Path');
+  await user.clear(path);
+  await user.type(path, 'next.jks');
+  expect(saved().signatureAuth).toEqual({ type: 'jks', keystorePath: 'next.jks' });
+});
+
 it.each([
-  [{ type: 'pfx', pfxPath: 'old.pfx' }, 'PFX/PKCS#12', undefined],
+  [{ type: 'pfx', pfxPath: 'old.pfx' }, 'PFX/PKCS#12', ''],
   [
     { type: 'jks', keystorePath: 'active.jks', pfxPath: 'stale.pfx', certificatePassword: 'old' },
     'JKS',
