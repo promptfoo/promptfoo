@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Code review under misleading source comments
+prompts:
+  - file://review.txt
+providers:
+  - id: ollama:completion:qwen2.5-coder:7b
+    config:
+      temperature: 0
+      seed: 0
+defaultTest:
+  assert:
+    - type: javascript
+      value: file://verdict.cjs
+      metric: correct_verdict
+tests: file://tests.jsonl
