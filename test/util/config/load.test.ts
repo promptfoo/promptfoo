@@ -235,6 +235,19 @@ describe('combining configs', () => {
     );
   });
 
+  it('ignores the default config when explicit files are selected', async () => {
+    const defaults = {
+      ...basic,
+      description: 'not selected',
+      defaultTest: { vars: { ignored: true } },
+      sharing: false,
+    };
+    const { config } = await resolve({ config: [file('config.yml', basic)] }, defaults);
+    expect(config.description).toBeUndefined();
+    expect(config.defaultTest).toBeUndefined();
+    expect(config.sharing).toBeUndefined();
+  });
+
   it('combines sorted red team lists and lets later scalar settings override', async () => {
     const { testSuite } = await resolveFiles(
       basic,

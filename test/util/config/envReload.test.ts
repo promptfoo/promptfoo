@@ -865,7 +865,9 @@ describe('suite environment loading', () => {
       'assertions.yaml': '- type: contains\n  value: blue',
       'outputs.json': JSON.stringify(['blue sky', { output: 'blue sea', tags: ['a', 'b'] }]),
     });
-    const { testSuite } = await resolveConfigs({ assertions, modelOutputs }, {});
+    const defaults = Object.defineProperty({}, 'sharing', { value: false });
+    const { config, testSuite } = await resolveConfigs({ assertions, modelOutputs }, defaults);
+    expect(config.sharing).toBe(false);
     const assert = [{ type: 'contains', value: 'blue' }];
     expect(testSuite.tests).toMatchObject([
       { vars: { output: 'blue sky' }, assert },
