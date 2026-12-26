@@ -49,6 +49,7 @@ export const executablePromptFunction = async (
       cwd: context.config?.basePath,
       env: getProcessEnv(),
       timeout: context.config?.timeout || 60000, // Default 60 second timeout
+      maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
     };
 
     execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
