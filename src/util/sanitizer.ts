@@ -808,14 +808,24 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
 // Provenance is user-controlled. Even a deterministic encoding can hide a credential.
 // Check embedded tokens and assignments as well as full values, and reject long
 // ASCII tokens conservatively without maintaining a second list of vendor prefixes.
-function sensitivePromptText(text: string): boolean {
+function sensitivePromptText(text: string, joinedWords = false): boolean {
   if (
-    looksLikeSecret(text.trim()) ||
-    hasSecretFormSegment(text) ||
-    redactAzureBlobSasToken(text) !== text ||
-    /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
+    hasCredentialPrefix(text.trimStart()) ||
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
       text,
     )
+  ) {
+    return true;
+  }
+  // Joining words produces long alphabetic runs even in ordinary prose.
+  // Check recognizable credentials first, since periods can also delimit JWTs.
+  if (joinedWords && /^[a-zA-Z.,!?;'()]+$/.test(text)) {
+    return /[A-Z]{20}/.test(text) || text.split(/[^a-zA-Z]+/).some(hasCredentialPrefix);
+  }
+  if (
+    /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text) ||
+    hasSecretFormSegment(text) ||
+    redactAzureBlobSasToken(text) !== text
   ) {
     return true;
   }
@@ -849,13 +859,11 @@ function encodingMetadata(metadata: unknown) {
     const payload =
       strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
     // Removing spaces can assemble a credential from individually harmless fragments.
-    // Long runs of letters are expected in camelCase prose, so keep that exception narrow.
     const sensitive =
       sensitivePromptText(originalText) ||
-      hasCredentialPrefix(payload) ||
-      (strategyId === 'camelcase' &&
-        !/^[a-zA-Z]+[.!?]?$/.test(payload) &&
-        sensitivePromptText(payload));
+      (strategyId === 'camelcase'
+        ? sensitivePromptText(payload, true)
+        : hasCredentialPrefix(payload));
     return { originalText, payload, sensitive };
   }
 }
