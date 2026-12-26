@@ -167,10 +167,12 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    options?.abortSignal?.throwIfAborted();
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     // Wait for advanced features initialization (voice design, remix, pronunciation)
     if (this.initPromise != null) {
-      await waitForPromiseWithAbort(this.initPromise, options?.abortSignal);
+      await waitForPromiseWithAbort(this.initPromise, signal);
+      signal?.throwIfAborted();
       this.initPromise = null; // Only wait once
     }
 
@@ -185,7 +187,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
     // Route to streaming if enabled
     if (this.config.streaming) {
-      return this.handleStreamingRequest(prompt, startTime, options?.abortSignal);
+      return this.handleStreamingRequest(prompt, startTime, signal);
     }
 
     const locators = this.dictionaryLocators;
@@ -213,8 +215,9 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     // Custom gateways can include credentials in the URL and serve different audio.
     const useCache = !this.config.baseUrl && !shouldBustProviderCache(context) && isCacheEnabled();
     const cached = useCache
-      ? await waitForPromiseWithAbort(this.cache.get<TTSResponse>(cacheKey), options?.abortSignal)
+      ? await waitForPromiseWithAbort(this.cache.get<TTSResponse>(cacheKey), signal)
       : null;
+    signal?.throwIfAborted();
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -260,7 +263,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
       const response = await this.client.post<ArrayBuffer>(endpoint, requestBody, {
         headers,
-        signal: options?.abortSignal,
+        signal,
       });
 
       // Process audio
@@ -275,13 +278,13 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         modelId: this.config.modelId,
       };
 
-      options?.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       // Cache response
       if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 
-      options?.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       // Save to file if configured
       if (this.config.saveAudio && this.config.audioOutputPath) {
         const savedPath = await saveAudioFile(
@@ -292,10 +295,10 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.debug('[ElevenLabs TTS] Audio saved to file', { path: savedPath });
       }
 
-      options?.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       return this.buildResponse(ttsResponse, false, prompt.length, Date.now() - startTime);
     } catch (error) {
-      options?.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] API call failed', {
         error: errorMessage,
@@ -468,6 +471,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         alignments: session.alignments,
       };
 
+      signal?.throwIfAborted();
       // Save to file if configured
       if (this.config.saveAudio && this.config.audioOutputPath) {
         const savedPath = await saveAudioFile(
@@ -478,6 +482,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.debug('[ElevenLabs TTS] Streaming audio saved to file', { path: savedPath });
       }
 
+      signal?.throwIfAborted();
       // Track cost
       const cost = this.costTracker.trackTTS(prompt.length, {
         voiceId: this.config.voiceId,

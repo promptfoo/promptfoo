@@ -224,6 +224,40 @@ describe('ElevenLabs streaming speech', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([false, null, 0, ''])('rejects a stream aborted with reason %j', async (reason) => {
+    const controller = new AbortController();
+    const connection = createStreamingConnection(apiKey, 'voice', { modelId });
+    const socket = await connect();
+    const client = await connection;
+    try {
+      const pending = handleStreamingTTS(client, text, undefined, undefined, controller.signal);
+      socket.receive('', { audio: 'YQ==' });
+      controller.abort(reason);
+      socket.disconnect(1000, '');
+      await expect(pending).rejects.toBe(reason);
+    } finally {
+      client.close();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects a call cancelled during the final audio write', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled during save');
+    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async () => {
+      controller.abort(reason);
+    });
+    const pending = new ElevenLabsTTSProvider('elevenlabs:tts:voice', {
+      config: { apiKey, streaming: true, saveAudio: true, audioOutputPath: '.' },
+    }).callApi(text, undefined, { abortSignal: controller.signal });
+    const socket = await connect();
+    socket.receive('', { audio: 'YQ==' });
+    socket.disconnect(1000, '');
+    await expect(pending).rejects.toBe(reason);
+    expect(socket.readyState).not.toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('closes a pending handshake when the caller cancels', async () => {
     const controller = new AbortController();
     const reason = new Error('cancelled');
