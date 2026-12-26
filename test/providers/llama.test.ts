@@ -167,6 +167,7 @@ it.each(['before', 'during', 'late'])('honors cancellation %s transport', async 
 it('honors prompt config overrides and preserves falsy values while ignoring framework keys', async () => {
   http.mockResolvedValueOnce(Response.json({ content: 'overridden' }));
   const provider = new LlamaProvider('model', {
+    env: { LLAMA_BASE_URL: 'https://llama.example' },
     config: {
       n_predict: 256,
       temperature: 0.7,
@@ -205,7 +206,7 @@ it('honors prompt config overrides and preserves falsy values while ignoring fra
   });
 
   expect(result).toMatchObject({ output: 'overridden', cached: false });
-  expect(http.mock.calls[0][0].url).toBe('http://localhost:8080/completion');
+  expect(http.mock.calls[0][0].url).toBe('https://llama.example/completion');
   expect(await http.mock.calls[0][0].json()).toEqual({
     prompt: 'prompt',
     n_predict: 0,
