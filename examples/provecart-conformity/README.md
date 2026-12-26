@@ -18,7 +18,7 @@ tasks; the live exam's pass bar is 80).
 
 ## Run it
 
-Once this example is available in a published release:
+Install Python 3 before running the provider and assertion. Once this example is available in a published release, run the following commands.
 
 ```sh
 npx promptfoo@latest init --example provecart-conformity
@@ -33,7 +33,11 @@ npm run local -- eval -c examples/provecart-conformity/promptfooconfig.yaml --no
 python3 -m unittest discover -s examples/provecart-conformity
 ```
 
-As shipped, the provider is a deliberately naive stub shopper
+The included stub should produce 6 passes, 6 failed assertions, and 0 errors.
+With the default pass threshold, the CLI exits with code 100. Inspect
+`results.json` for the trap each failure caught.
+
+The provider is a deliberately naive stub shopper
 (`agent_provider.py`: first shelf option, first draft) so the eval
 runs end-to-end offline and shows real trap failures. Replace
 `decide()` with a call to your agent — it receives the instance
