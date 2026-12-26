@@ -115,11 +115,14 @@ export function euclideanDistance(vecA: number[], vecB: number[]): number {
   return Math.sqrt(sumSquaredDiff);
 }
 
-export function tryParse(content: string) {
+export function tryParse(content: string): string | object {
+  // Templates can access properties of JSON objects and arrays. Keep other output
+  // verbatim so numbers retain their precision and quoted answers retain their quotes.
+  if (!/^\s*[[{]/.test(content)) {
+    return content;
+  }
   try {
-    const parsed = JSON.parse(content);
-    // Keep objects and arrays for property access in grader templates. A parsed scalar
-    // would reach the grader changed: "0.50" as 0.5, big integers rounded, "null" as empty.
+    const parsed: unknown = JSON.parse(content);
     if (parsed !== null && typeof parsed === 'object') {
       return parsed;
     }
