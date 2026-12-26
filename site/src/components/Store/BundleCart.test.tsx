@@ -69,6 +69,36 @@ async function chooseLarge() {
   await userEvent.click(button('Add to Cart'));
 }
 
+it('changes and removes an individual item without replacing the cart', async () => {
+  const { post } = renderStore({
+    products,
+    cart: standalone,
+    replies: [
+      failure(),
+      { ...standalone, items: [{ ...independent, quantity: 2 }] },
+      { ...standalone, items: [] },
+    ],
+  });
+  await userEvent.click(await cartButton(1));
+  await userEvent.click(button('Increase quantity'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  expect(button('Decrease quantity')).toBeDisabled();
+  await userEvent.click(button('Increase quantity'));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(button('Decrease quantity')).toBeEnabled();
+  await userEvent.click(button('Remove item'));
+  const change = [
+    '/v1/carts/existing-cart/change',
+    { items: [{ variantId: 'shirt-small', quantity: 2 }] },
+  ];
+  expect(post.mock.calls).toEqual([
+    change,
+    change,
+    ['/v1/carts/existing-cart/remove', { items: [{ variantId: 'shirt-small' }] }],
+  ]);
+  expect(screen.getByText('Your cart is empty')).toBeVisible();
+});
+
 it('creates a cart with the selected bundle and clears it after removing its only group', async () => {
   const { post } = renderStore({
     products,

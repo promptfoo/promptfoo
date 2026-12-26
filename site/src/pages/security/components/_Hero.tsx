@@ -25,19 +25,6 @@ export default function Hero(): React.ReactElement {
         <div className={styles.heroVideo}>
           <img src="/img/continuous-monitoring.png" alt="Promptfoo LLM Security Overview" />
         </div>
-        {/*
-        <div className={styles.heroVideo}>
-          <iframe
-            width="560"
-            height="315"
-            src="https://www.youtube.com/embed/your-video-id"
-            title="Promptfoo LLM Security Overview"
-            frameBorder="0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          ></iframe>
-        </div>
-        */}
       </div>
     </section>
   );
