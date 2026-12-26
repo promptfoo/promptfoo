@@ -267,16 +267,14 @@ export class TypeSafeProvider implements ApiProvider {
       };
     }
 
-    const { questions, assets } = config;
+    const { questions } = config;
     if (!isPlainObject(questions) || Object.keys(questions).length === 0) {
       return {
         error: `TypeSafe provider ${this.id()} needs \`questions\` in its config to answer prompts. To grade with Jev instead, use it as the provider for \`llm-rubric\` or \`classifier\` assertions.`,
       };
     }
-    if (
-      !Object.keys(assets ?? {}).length &&
-      Object.values(questions).some((q) => q?.type === 'box')
-    ) {
+    const assets = Object.keys(config.assets ?? {}).length ? config.assets : undefined;
+    if (!assets && Object.values(questions).some((q) => q?.type === 'box')) {
       return { error: 'TypeSafe Box questions require an image in `assets`.' };
     }
     const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal, assets);
@@ -386,6 +384,8 @@ export class TypeSafeProvider implements ApiProvider {
         `${baseUrl}/v1/systemone`,
         {
           method: 'POST',
+          // Report redirects without forwarding the uploaded images or retrying the request.
+          ...(assets && { redirect: 'manual' as const }),
           headers: {
             'Content-Type': 'application/json',
             ...(assets && { 'TypeSafe-Danger-Zone-Images': 'true' }),

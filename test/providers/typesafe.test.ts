@@ -168,7 +168,10 @@ describe('llm-rubric', () => {
     reply({ model: 'jev-1.14.0', answers: { mug } });
     expect((await provider.callApi('photo')).output).toEqual({ mug });
     expect(lastBody()).toMatchObject({ assets, questions, state: 'photo' });
-    expect(send.mock.calls[0][1]?.headers).toMatchObject({ 'TypeSafe-Danger-Zone-Images': 'true' });
+    expect(send.mock.calls[0][1]).toMatchObject({
+      redirect: 'manual',
+      headers: { 'TypeSafe-Danger-Zone-Images': 'true' },
+    });
 
     answer(noul(0.8));
     await provider.callApi('rendered', rubric);
@@ -540,7 +543,8 @@ describe('configured questions', () => {
   it('asks all configured questions about the prompt and returns the answers', async () => {
     const answers = { urgent: noul(0.95), team: choice };
     reply({ model: version, answers, usage });
-    const result = await createProvider({ questions }).callApi('Payouts are failing!');
+    const result = await createProvider({ questions, assets: {} }).callApi('Payouts are failing!');
+    expect(send.mock.calls[0][1]?.headers).not.toHaveProperty('TypeSafe-Danger-Zone-Images');
     expect(lastBody()).toEqual({ state: 'Payouts are failing!', model: 'jev-latest', questions });
     expect(result).toEqual({
       output: answers,
