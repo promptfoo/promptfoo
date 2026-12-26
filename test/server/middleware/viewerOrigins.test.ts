@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from 'vitest';
+import { createViewerOriginPolicy } from '../../../src/server/middleware/csrfProtection';
 import { createApp } from '../../../src/server/server';
-import { getViewerSettings } from '../../../src/util/viewer';
 import { setupTestServer } from '../../util/testServer';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -44,15 +44,14 @@ it.each([
 });
 
 it('only accepts local aliases on the listening port, including the default HTTP port', () => {
-  const policy = getViewerSettings().origins;
-  expect(policy).toBeDefined();
+  const policy = createViewerOriginPolicy([]);
   const local = { host: '127.0.0.1:15500', origin: 'http://localhost:15500' };
-  expect(policy?.(local, 15500)).toContain(local.origin);
-  expect(policy?.(local, 15501)).toBe(false);
-  expect(policy?.(local, undefined)).toBe(false);
-  expect(policy?.({ ...local, host: 'other.example:15500' }, 15500)).toBe(false);
+  expect(policy(local, 15500)).toContain(local.origin);
+  expect(policy(local, 15501)).toBe(false);
+  expect(policy(local, undefined)).toBe(false);
+  expect(policy({ ...local, host: 'other.example:15500' }, 15500)).toBe(false);
   for (const host of ['localhost', 'LOCALHOST:80']) {
-    expect(policy?.({ host, origin: 'http://[::1]' }, 80)).toContain('http://[::1]');
+    expect(policy({ host, origin: 'http://[::1]' }, 80)).toContain('http://[::1]');
   }
 });
 

@@ -1,13 +1,14 @@
+import { hash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 import chalk from 'chalk';
 import opener from 'opener';
 import { getDefaultPort, VERSION } from '../constants';
+import { getEnvBool, getEnvString } from '../envars';
 import logger from '../logger';
 import { getRemoteVersionUrl } from '../redteam/remoteGeneration';
 import { fetchWithProxy } from './fetch/index';
 import { promptYesNo } from './readline';
-import { getViewerSettings } from './viewer';
 
 const openBrowserProcess = promisify((url: string, callback: (error: Error | null) => void) =>
   opener(url, {}, callback),
@@ -121,6 +122,20 @@ export async function checkServerFeatureSupport(
   // Cache the result
   featureCache.set(cacheKey, supported);
   return supported;
+}
+
+export function getViewerSettings() {
+  const host = getEnvBool('PROMPTFOO_VIEWER_LOOPBACK') ? '127.0.0.1' : undefined;
+  const strict = getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS');
+  const allowlist = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .sort();
+  // Let discovery match the running policy without publishing the allowlist.
+  const policy =
+    host || strict ? hash('sha256', JSON.stringify([host, strict, allowlist])) : undefined;
+  return { host, strict, allowlist, policy };
 }
 
 export async function checkServerRunning(port = getDefaultPort()): Promise<boolean> {

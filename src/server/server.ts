@@ -34,9 +34,13 @@ import {
   readResult,
 } from '../util/database';
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
-import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
-import { getViewerSettings } from '../util/viewer';
-import { csrfProtection } from './middleware/csrfProtection';
+import {
+  BrowserBehavior,
+  BrowserBehaviorNames,
+  getViewerSettings,
+  openBrowser,
+} from '../util/server';
+import { createViewerOriginPolicy, csrfProtection } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -117,7 +121,12 @@ export function findStaticDir(): string {
   return standardPath;
 }
 
-export function createApp(settings = getViewerSettings()) {
+function getServerSettings() {
+  const { host, policy, strict, allowlist } = getViewerSettings();
+  return { host, policy, origins: strict ? createViewerOriginPolicy(allowlist) : undefined };
+}
+
+export function createApp(settings = getServerSettings()) {
   const app = express();
 
   const staticDir = findStaticDir();
@@ -395,7 +404,7 @@ export async function startServer(
   port = getDefaultPort(),
   browserBehavior: BrowserBehavior = BrowserBehavior.ASK,
 ): Promise<void> {
-  const settings = getViewerSettings();
+  const settings = getServerSettings();
   const { host, origins: viewerOrigins } = settings;
   const app = createApp(settings);
 
