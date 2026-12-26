@@ -7,7 +7,7 @@ prompts:
     {{values}}. Return only a JSON object with keys "sum" and "count".
 
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Use the sandbox to compute the answer. Report the actual result.
