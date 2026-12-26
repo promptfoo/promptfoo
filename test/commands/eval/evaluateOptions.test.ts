@@ -836,7 +836,12 @@ it.each(['json', 'id'])(
 it('preserves scenario inputs for beforeAll before transforming the selected test', async () => {
   const hook = file(
     'scenario.mjs',
-    'export function beforeAll(context) { context.suite.scenarios[0].config[1].vars.name = "Bob"; return context; }',
+    `export function beforeAll(context) {
+      const scenario = context.suite.scenarios[0];
+      scenario.config[1].vars.name = 'Bob';
+      scenario.tests[1].vars = { suffix: '!' };
+      return context;
+    }`,
   );
   const config = {
     extensions: [`file://${hook}:beforeAll`],
@@ -847,19 +852,22 @@ it('preserves scenario inputs for beforeAll before transforming the selected tes
           { metadata: { tier: 'gold' } },
           {
             metadata: { tier: 'silver' },
-            assert: [{ type: 'equals', value: 'Hello ADA' }],
-            options: { transformVars: '({ name: vars.name.toUpperCase() })' },
+            assert: [{ type: 'equals', value: 'Hello ADA!' }],
+            options: { transformVars: '({ name: vars.name.toUpperCase() + vars.suffix })' },
           },
         ],
       },
     ],
   };
   const prior = await run(config, { write: true });
-  expect(await outputs(prior)).toEqual(['Hello Ada', 'Hello ADA', 'Hello Bob', 'Hello BOB']);
+  expect(await outputs(prior)).toEqual(['Hello Ada', 'Hello ADA!', 'Hello Bob', 'Hello BOB!']);
   const filterMetadata = 'tier=silver';
-  expect(await outputs(await run(config, { filterMetadata }))).toEqual(['Hello ADA', 'Hello BOB']);
+  expect(await outputs(await run(config, { filterMetadata }))).toEqual([
+    'Hello ADA!',
+    'Hello BOB!',
+  ]);
   expect(await outputs(await run(config, { filterFailing: prior.id, filterMetadata }))).toEqual([
-    'Hello BOB',
+    'Hello BOB!',
   ]);
 });
 

@@ -256,12 +256,12 @@ it('preserves errors when a replacement config excludes a recorded pair', async 
   expect(await getErrorResultIds(record.id)).toEqual([id]);
 });
 
-it('keeps report-selected scenario rows when retrying with a replacement config', async () => {
+it.each([
+  { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
+  { __promptfoo: { scenarioRows: { 0: {} } } },
+])('retries selected scenario rows with a replacement config (%j)', async (metadata) => {
   const target = { ...testCase, provider: 'echo' };
-  const selected = {
-    ...target,
-    metadata: { conversationId: '__scenario_0__', __promptfoo: { scenarioIndex: 0 } },
-  };
+  const selected = { ...target, metadata };
   const record = await create({ tests: [], scenarios: [{ config: [{}], tests: [selected] }] });
   record.runtimeOptions = { testSelection: 'report' };
   await record.save();

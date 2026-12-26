@@ -47,7 +47,7 @@ import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
-import { getTestCaseDeduplicationKey } from '../comparison';
+import { extractRuntimeVars, getTestCaseDeduplicationKey } from '../comparison';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
   excludedProviderIdentities,
@@ -1058,8 +1058,24 @@ function restoreTestSelection(tests: TestCase[], saved: TestCase[]) {
   });
 }
 
-// Flatten only the selection, never the authored scenario groups. The evaluator
-// uses scenarioIndex after beforeAll to apply each row's selected tests.
+// beforeAll hooks can update a test shared by several rows by its authored
+// index. Preserve all tests and apply the selected rows and sessions later.
+function preserveHookInputs(scenario: Scenario, selected: TestCase[]) {
+  const tests: TestCase[] = scenario.tests ?? [{}];
+  const rows: Record<number, TestCase['vars']>[] = tests.map(() => ({}));
+  for (const test of selected) {
+    const { sourceTestIndex, scenarioIndex } = test.metadata?.__promptfoo;
+    rows[sourceTestIndex][scenarioIndex] = extractRuntimeVars(test.vars) ?? {};
+  }
+  return tests.map((test, i) => ({
+    ...test,
+    metadata: {
+      ...test.metadata,
+      __promptfoo: { ...test.metadata?.__promptfoo, scenarioRows: rows[i] },
+    },
+  }));
+}
+
 async function selectScenarioTests(
   suite: TestSuite & { tests: TestCase[]; scenarios: Scenario[]; defaultTest: TestCase },
   filters: FilterOptions,
@@ -1072,7 +1088,13 @@ async function selectScenarioTests(
   for (const [index, scenario] of suite.scenarios.entries()) {
     for (const data of scenario.config) {
       const merged = buildScenarioTests(scenario, data, scope.length, suite.defaultTest);
-      rows.push(...merged.map(({ metadata }, i) => ({ ...scenario.tests?.[i], metadata })));
+      for (const [i, { metadata }] of merged.entries()) {
+        const row = { ...scenario.tests?.[i], metadata };
+        if (suite.extensions?.length && !selection) {
+          markSourceTest(row, i);
+        }
+        rows.push(row);
+      }
       scope.push({ group: scenarios[index], data });
     }
   }
@@ -1117,7 +1139,13 @@ async function selectScenarioTests(
   const selected = selection
     ? restoreTestSelection(selection.source === 'report' ? await prepareReportTests(false) : rows, [
         ...(selection.tests ?? []),
-        ...(selection.scenarios ?? []).flatMap((s) => s.tests),
+        ...(selection.scenarios ?? []).flatMap((s, i) => {
+          if (s.tests[0]?.metadata?.__promptfoo?.scenarioRows && scenarios[i]) {
+            scenarios[i].tests = restoreTestSelection(suite.scenarios[i].tests, s.tests);
+            return [];
+          }
+          return s.tests;
+        }),
       ])
     : await filterTests(source, report);
   const tests: TestCase[] = [];
@@ -1408,6 +1436,7 @@ async function resolveLoadedConfig(
       }
     }
 
+    let hookInputs: Scenario[] | undefined;
     if (selection ? selection.source !== 'configured' : resultFilters || cmdObj.filterMetadata) {
       const suite = {
         tests: testConfigs,
@@ -1427,6 +1456,9 @@ async function resolveLoadedConfig(
             ),
         ),
       };
+      if (suite.extensions?.length && !selection) {
+        hookInputs = parsedScenarios;
+      }
       ({ tests: testConfigs, scenarios: parsedScenarios } = await cliState.withSafeMode(
         Boolean(cmdObj.safeMode || commandLineOptions?.safeMode),
         () =>
@@ -1456,7 +1488,7 @@ async function resolveLoadedConfig(
     }
 
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
-      const filteredTests = selection
+      let filteredTests = selection
         ? scenario.tests
         : await filterTests(
             {
@@ -1476,12 +1508,20 @@ async function resolveLoadedConfig(
             },
           );
       invariant(filteredTests, 'filteredTests are undefined');
+      if (hookInputs) {
+        filteredTests = preserveHookInputs(hookInputs[scenarioIndex], filteredTests);
+      }
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
         tests: filteredTests.map(replayable),
       });
       scenario.tests = await Promise.all(
-        filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
+        filteredTests.map((test) => {
+          const rows = test.metadata?.__promptfoo?.scenarioRows;
+          return rows && !Object.keys(rows).length
+            ? test
+            : readTest(test, basePath, false, runtimeEnv);
+        }),
       );
       if (
         config.extensions?.length ||

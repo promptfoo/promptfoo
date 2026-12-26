@@ -78,7 +78,11 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 export function getTestCaseDeduplicationKey(test: TestCase): string {
   const metadata = {
     ...test.metadata,
-    __promptfoo: { ...test.metadata?.__promptfoo, selectedVarIndices: undefined },
+    __promptfoo: {
+      ...test.metadata?.__promptfoo,
+      selectedVarIndices: undefined,
+      scenarioRows: undefined,
+    },
   };
   return JSON.stringify([
     providerToIdentifier(test.provider),
