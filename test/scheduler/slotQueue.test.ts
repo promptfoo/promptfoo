@@ -197,6 +197,16 @@ describe('SlotQueue', () => {
       expect(queue.getActiveCount()).toBe(1);
     });
 
+    it('releases an exhausted budget after a 429 without a separate backoff', () => {
+      queue.updateRateLimitState({ remainingTokens: 0, resetAtTokens: now + 60000 }, true);
+      queue.markRateLimited();
+      void queue.acquire('waiting');
+      expect(queue.getQueueDepth()).toBe(1);
+      queue.updateRateLimitState({ remainingTokens: 10 });
+      expect(queue.getActiveCount()).toBe(1);
+      expect(queue.getResetAt()).toBeNull();
+    });
+
     it('retains a request-wide backoff when successful headers restore quota', () => {
       queue.updateRateLimitState({ remainingRequests: 0, resetAtRequests: Date.now() + 60000 });
       queue.markRateLimited(5000);
