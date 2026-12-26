@@ -365,18 +365,25 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
+  // Allow leading whitespace only for recognizable credential formats.
+  if (hasCredentialPrefix(value.trimStart())) {
+    return true;
+  }
+
+  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
+  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
+  // Scan for disallowed characters without growing the regex stack for large values.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
+  // Also matches sk-proj- and sk-ant- keys.
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // OpenAI project keys (sk-proj-...)
-  if (/^sk-proj-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Anthropic keys (sk-ant-...)
-  if (/^sk-ant-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
   }
 
@@ -395,20 +402,44 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // AWS-style access keys (AKIA...)
-  if (/^AKIA[A-Z0-9]{16}/.test(value)) {
+  // AWS access key IDs: long-term (AKIA...) and temporary STS keys (ASIA...)
+  if (/^(?:AKIA|ASIA)[A-Z0-9]{16}/.test(value)) {
+    return true;
+  }
+
+  // GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_) used by the github: provider
+  if (/^gh[pousr]_[A-Za-z0-9]{36,}/.test(value)) {
+    return true;
+  }
+
+  // Stateless GitHub app installation tokens (ghs_<app id>_<JWT>). The JWT holds dots,
+  // so neither the pattern above nor the length fallback matches it.
+  if (/^ghs_\d+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(value)) {
+    return true;
+  }
+
+  // Fine-grained GitHub personal access tokens (github_pat_...)
+  if (/^github_pat_[A-Za-z0-9_]{82}/.test(value)) {
+    return true;
+  }
+
+  // Hugging Face tokens (hf_...) used by the huggingface: provider
+  if (/^hf_[A-Za-z0-9]{34,}/.test(value)) {
+    return true;
+  }
+
+  // Groq API keys (gsk_...) used by the groq: provider
+  if (/^gsk_[A-Za-z0-9]{48,}/.test(value)) {
+    return true;
+  }
+
+  // Replicate API tokens (r8_...) used by the replicate: provider
+  if (/^r8_[A-Za-z0-9]{37,}/.test(value)) {
     return true;
   }
 
   // Google API keys (AIza...)
   if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
     return true;
   }
 
