@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
+  accumulatedCostFields,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
+  accumulateResponseCost,
   accumulateResponseTokenUsage,
   accumulateTokenUsage,
+  type CostAccumulator,
   createEmptyAssertions,
   createEmptyTokenUsage,
   normalizeTokenUsage,
@@ -177,6 +180,25 @@ describe('tokenUsageUtils', () => {
       expect(target).toMatchObject({ total: 80, prompt: 50, completion: 30, numRequests: 2 });
       accumulateResponseTokenUsage(target, {});
       expect(target).toMatchObject({ total: 80, numRequests: 3 });
+    });
+  });
+
+  describe('accumulateResponseCost', () => {
+    it.each([
+      { responses: [undefined, {}, { cached: true }], expected: {} },
+      { responses: [{ cost: 1 }, { cost: 2 }], expected: { cost: 3 } },
+      {
+        responses: [{ cost: 1 }, { cost: 2, cached: true }],
+        expected: { cost: 3, incurredCost: 1 },
+      },
+      { responses: [{ incurredCost: 2 }], expected: { incurredCost: 2 } },
+      { responses: [{ cost: 2, incurredCost: 1 }], expected: { cost: 2, incurredCost: 1 } },
+    ])('aggregates $responses', ({ responses, expected }) => {
+      const costs: CostAccumulator = {};
+      for (const response of responses) {
+        accumulateResponseCost(costs, response);
+      }
+      expect(accumulatedCostFields(costs)).toStrictEqual(expected);
     });
   });
 

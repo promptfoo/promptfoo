@@ -680,6 +680,22 @@ describe('RedteamIterativeProvider', () => {
     });
   });
 
+  it.each([
+    { cost: 0.02, cached: false, total: 0.04, incurred: undefined },
+    { cost: 0.02, cached: true, total: 0.04, incurred: 0 },
+    { cost: undefined, cached: false, total: undefined, incurred: undefined },
+  ])(
+    'totals only target costs across turns ($cost, cached=$cached)',
+    async ({ cost, cached, total, incurred }) => {
+      attacker.callApi.mockResolvedValue({ ...attack('test prompt'), cost: 0.1 });
+      judge.callApi.mockResolvedValue({ ...rating(5), cost: 0.1 });
+      target.callApi.mockResolvedValue({ output: 'response', cost, cached });
+      const result = await runConversation({ numIterations: 2 });
+      expect(result.cost).toBe(total);
+      expect(result.incurredCost).toBe(incurred);
+    },
+  );
+
   it.each(['attacker', 'judge'])('propagates cancellation from the %s', async (role) => {
     const error = Object.assign(new Error('stopped'), { name: 'AbortError' });
     (role === 'attacker' ? attacker : judge).callApi.mockRejectedValueOnce(error);

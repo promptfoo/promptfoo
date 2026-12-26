@@ -272,6 +272,8 @@ The refusal feedback applies only to the retry. Once the target answers, the nex
 
 This helps find alternative paths to the objective.
 
+[Cost reporting](multi-turn.md#cost-reporting) includes target calls from all turns, including backtracking and unblocking probes.
+
 ## Best Practices
 
 ### DO
