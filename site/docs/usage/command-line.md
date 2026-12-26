@@ -149,6 +149,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
@@ -156,6 +158,16 @@ promptfoo eval --tag env=ci --tag run-id=$CI_RUN_ID
 ```
 
 For export examples and format-specific guidance, see [output formats](/docs/configuration/outputs).
+
+Use a `.jsonl` output path to review completed rows during a long eval:
+
+```sh
+promptfoo eval --output results.jsonl
+# In a second terminal, after the file appears:
+tail -f results.jsonl
+```
+
+On PowerShell, use `Get-Content results.jsonl -Wait` to follow the file. Read the final file after the eval completes for verdicts from comparison assertions such as `select-best`.
 
 Use `--filter-range` to shard or rerun a stable slice of test cases by index. The first test has index `0`, the `start` index is included, and the `end` index is excluded:
 
@@ -171,35 +183,6 @@ Range is applied before `--repeat` expansion, so `--filter-range 0:5 --repeat 3`
 When resuming an eval, promptfoo reuses the range saved with the original run so test indices stay stable. A `--filter-range` flag passed on resume is ignored (with a warning) and other transient filters from the original run are not restored, so resume is most predictable when range was the only selection filter.
 
 The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. It will return exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
-
-## `promptfoo optimize`
-
-Improve one configured prompt against one configured provider. The optimizer runs a baseline eval, proposes prompt candidates from observed failures and prior scores, evaluates those candidates, and prints the strongest prompt it found.
-
-```sh
-promptfoo optimize
-promptfoo optimize -c path/to/promptfooconfig.yaml
-promptfoo optimize --prompt-index 1 --provider-index 0
-promptfoo optimize --validation-split 0.2
-```
-
-The default config is loaded implicitly when `-c` is omitted. Optimization
-targets one resolved prompt/provider pair at a time.
-
-| Option                          | Description                                                                                                  | Default                |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------- |
-| `-c, --config <path>`           | Path to the configuration file                                                                               | `promptfooconfig.yaml` |
-| `--prompt-index <index>`        | Zero-based resolved prompt index to optimize                                                                 | `0`                    |
-| `--provider-index <index>`      | Zero-based resolved provider index to optimize against                                                       | `0`                    |
-| `--validation-split <fraction>` | Hold out up to half of the configured test cases for validation scoring while search uses the remaining set. | none                   |
-
-When `--validation-split` is omitted, optimization uses the full eval set and
-may overfit to the configured cases.
-Validation splitting requires explicit `tests`; configs that use `scenarios`
-must be expanded into explicit test cases first.
-
-See [Prompt Optimization](/docs/usage/prompt-optimization) for workflow guidance,
-target selection details, and validation split recommendations.
 
 ### Pause and Resume
 
@@ -233,9 +216,38 @@ promptfoo eval --max-errors 3
 
 Only ERROR results count toward this limit. Successful rows and assertion failures reset the consecutive-error count. Set the value to `0` to disable the limit.
 
+## `promptfoo optimize`
+
+Improve one configured prompt against one configured provider. The optimizer runs a baseline eval, proposes prompt candidates from observed failures and prior scores, evaluates those candidates, and prints the strongest prompt it found.
+
+```sh
+promptfoo optimize
+promptfoo optimize -c path/to/promptfooconfig.yaml
+promptfoo optimize --prompt-index 1 --provider-index 0
+promptfoo optimize --validation-split 0.2
+```
+
+The default config is loaded implicitly when `-c` is omitted. Optimization
+targets one resolved prompt/provider pair at a time.
+
+| Option                          | Description                                                                                                  | Default                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------- |
+| `-c, --config <path>`           | Path to the configuration file                                                                               | `promptfooconfig.yaml` |
+| `--prompt-index <index>`        | Zero-based resolved prompt index to optimize                                                                 | `0`                    |
+| `--provider-index <index>`      | Zero-based resolved provider index to optimize against                                                       | `0`                    |
+| `--validation-split <fraction>` | Hold out up to half of the configured test cases for validation scoring while search uses the remaining set. | none                   |
+
+When `--validation-split` is omitted, optimization uses the full eval set and
+may overfit to the configured cases.
+Validation splitting requires explicit `tests`; configs that use `scenarios`
+must be expanded into explicit test cases first.
+
+See [Prompt Optimization](/docs/usage/prompt-optimization) for workflow guidance,
+target selection details, and validation split recommendations.
+
 ## `promptfoo init [directory]`
 
-Set up a new promptfoo project with prompts, providers, and test cases.
+Set up a new promptfoo project with prompts, providers, and test cases. The directory can be absolute or relative to the current working directory. With `--no-interactive`, running init again replaces `promptfooconfig.yaml` and `README.md` in that directory.
 
 | Option             | Description                    |
 | ------------------ | ------------------------------ |
@@ -456,7 +468,9 @@ Deletes a specific resource.
 
 ## `promptfoo retry <evalId>`
 
-Retry all ERROR results from a specific eval. This command finds test cases that resulted in errors (e.g., from network issues, rate limits, or API failures) and re-runs only those test cases. The results are updated in place in the original eval.
+Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
 | Option                       | Description                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------- |
@@ -645,12 +659,13 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `-f, --format <format>`         | Output format: `text`, `json`, or `sarif`                            | `text`  |
 | `-o, --output <path>`           | Output file path (prints to stdout if not specified)                 |         |
 | `--sbom <path>`                 | Write a CycloneDX SBOM to the specified file                         |         |
+| `--sarif-baseline <path>`       | Compare SARIF reports with `--no-write -f sarif` (ModelAudit 0.3.0+) |         |
 | `--no-write`                    | Do not write results to database                                     |         |
 | `--name <name>`                 | Name for the audit when saving to database                           |         |
 | `-t, --timeout <seconds>`       | Scan timeout in seconds                                              | `300`   |
 | `--max-size <size>`             | Override auto-detected size limits, such as `500MB` or `10GB`        |         |
-| `--strict`                      | Fail on warnings, scan all file types, and use strict license checks |         |
-| `--dry-run`                     | Preview what would be scanned/downloaded                             |         |
+| `--strict`                      | Scan all file types without caching and tighten license checks       |         |
+| `--dry-run`                     | Preview remote downloads. Local files can still be scanned           |         |
 | `--no-cache`                    | Disable model download/cache reuse                                   |         |
 | `--quiet`                       | Silence detection messages                                           |         |
 | `--progress`                    | Force progress reporting                                             |         |
@@ -661,7 +676,7 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `--force`                       | Force scan even if the model was already scanned                     |         |
 | `--share` / `--no-share`        | Share or suppress sharing for model audit results                    |         |
 
-By default, `scan-model` saves model audit records to the promptfoo database. In that mode, `--output` writes promptfoo's JSON result payload even when `--format sarif` is selected. Use `--no-write --format sarif --output results.sarif` for raw ModelAudit SARIF output.
+By default, Promptfoo saves scans to its database and writes JSON to `--output`, even with `--format sarif`. Use `--no-write --format sarif --output results.sarif` to save a SARIF report.
 
 For model source examples, scanner IDs, SBOM output, and SARIF workflows, see the [ModelAudit docs](/docs/model-audit).
 
@@ -762,7 +777,7 @@ promptfoo auth teams set engineering
 promptfoo auth teams set team_12345
 ```
 
-Your team selection is remembered across CLI sessions and applies to all promptfoo operations including evals and red team testing.
+Your team selection persists across CLI sessions and is the default when sharing local results. Saved cloud scans use the [team assigned by the server](/docs/enterprise/authentication/#checking-current-team).
 
 If your saved team is no longer accessible, promptfoo falls back to the oldest team in your current organization. It never switches organizations on its own. To use another organization, run `promptfoo auth login --api-key <apiKey>` with a key from that organization.
 

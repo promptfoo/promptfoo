@@ -51,6 +51,8 @@ tests:
       - type: max-score
 ```
 
+To create [named metrics](../index.md#defining-named-metrics), set `metric` on the assertions that supply the scores. Named-metric aggregation skips `max-score`. For each scored output, `max-score` records `maxScore`, `assertionCount`, and `totalWeight` in the row's `gradingResult.namedScores`.
+
 ## Configuration options
 
 ### Aggregation method
@@ -83,6 +85,8 @@ assert:
 #### How weights work
 
 - Each assertion type can have a custom weight (default: 1.0)
+- Weights must be finite numbers. Quoted YAML strings such as `"3"`, booleans, nulls, and non-finite numbers are rejected instead of being coerced during ranking.
+- A weight of `0` excludes that assertion type from the weighted score; fractional weights are supported.
 - For `method: average`, the final score is: `sum(score × weight) / sum(weights)`
 - For `method: sum`, the final score is: `sum(score × weight)`
 - Weights apply to all assertions of that type

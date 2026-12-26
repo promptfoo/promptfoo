@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 import { withCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 
@@ -74,8 +75,10 @@ it.each([
 it('uses the built-in judge for both G-Eval phases when the typed fallback is a simulated user', async () => {
   vi.stubEnv('OPENAI_API_KEY', 'fallback-key');
   send
-    .mockResolvedValueOnce(reply('{"steps":["Check relevance"]}'))
-    .mockResolvedValueOnce(reply('{"score":8,"reason":"Relevant"}'));
+    .mockResolvedValueOnce(Response.json(createCompletedResponse('{"steps":["Check relevance"]}')))
+    .mockResolvedValueOnce(
+      Response.json(createCompletedResponse('{"score":8,"reason":"Relevant"}')),
+    );
   const result = await cliState.withConfig(
     { defaultTest: { options: { provider: { text: simulated } } } },
     () => grade({ type: 'g-eval' }),

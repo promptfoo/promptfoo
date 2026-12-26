@@ -273,6 +273,9 @@
         "AZURE_OPENAI_DEPLOYMENT_NAME": {
           "type": "string"
         },
+        "AZURE_OPENAI_DEFAULT_API": {
+          "type": "string"
+        },
         "AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME": {
           "type": "string"
         },
@@ -364,6 +367,9 @@
           "type": "string"
         },
         "FIREWORKS_API_KEY": {
+          "type": "string"
+        },
+        "FISH_API_KEY": {
           "type": "string"
         },
         "GITHUB_TOKEN": {
