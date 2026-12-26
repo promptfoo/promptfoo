@@ -668,7 +668,22 @@ describe('result charts', () => {
     });
   });
 
-  it('reopens charts when the evaluation ID changes and updates them when its table arrives', async () => {
+  it('preserves an explicit chart choice when the evaluation ID changes', async () => {
+    renderCharts([prompt('first', {}), prompt('second', {})], [[cell(0), cell(1)]]);
+    await button('Hide Charts').click();
+    expect(document.querySelector('canvas')).toBeNull();
+    act(() => useTableStore.setState({ evalId: 'later' }));
+    await expect.element(button('Show Charts')).toBeVisible();
+    expect(document.querySelector('canvas')).toBeNull();
+
+    await button('Show Charts').click();
+    await page.viewport(1280, 900);
+    act(() => useTableStore.setState({ evalId: 'another' }));
+    await expect.element(button('Hide Charts')).toBeVisible();
+    expect(charts().scatter.data.datasets[0].data).toMatchObject([{ x: 0, y: 1 }]);
+  });
+
+  it('updates charts automatically when the evaluation ID changes and its table arrives', async () => {
     renderCharts(
       [
         prompt('first', { namedScores: { loss: -8, penalty: -2 } }),
@@ -676,8 +691,6 @@ describe('result charts', () => {
       ],
       [[cell(0.8), cell(0.8)]],
     );
-    await button('Hide Charts').click();
-    expect(document.querySelector('canvas')).toBeNull();
     act(() => useTableStore.setState({ evalId: 'later' }));
     const { distribution } = charts();
     expect(distribution.data.labels).toEqual(['loss', 'penalty']);
