@@ -9,11 +9,16 @@ cd config-retry-testing
 
 ## Retry the latest evaluation
 
-Each call has a 50% chance of throwing a simulated error, including on retry. Run the ten cases, then retry errors from the latest saved run.
+Both lookups run locally. The provider simulates a service outage for the remote lookup. The first run saves one success and one error, exports a JSON report, and exits with a nonzero status.
 
 ```bash
 npx promptfoo@latest eval --no-cache
-npx promptfoo@latest eval --retry-errors --no-cache
 ```
 
-A run with errors exits with a nonzero status. Retry before starting any other evaluation, and keep database writes enabled. The configuration also exports a JSON report.
+Set `DEMO_SERVICE_ONLINE` to `1` to simulate recovery. Retry before starting any other evaluation, and keep database writes enabled.
+
+```bash
+DEMO_SERVICE_ONLINE=1 npx promptfoo@latest eval --retry-errors --no-cache
+```
+
+Promptfoo reruns only the failed request. Both cases should now pass.

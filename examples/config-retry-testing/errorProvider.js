@@ -4,8 +4,8 @@ module.exports = class ErrorProneProvider {
   }
 
   async callApi(prompt) {
-    if (Math.random() < 0.5) {
-      throw new Error('Simulated request error');
+    if (prompt === 'Remote lookup' && process.env.DEMO_SERVICE_ONLINE !== '1') {
+      throw new Error('Simulated service outage');
     }
     return { output: prompt };
   }
