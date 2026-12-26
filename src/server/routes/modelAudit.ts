@@ -194,6 +194,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
 
     // Check if modelaudit is installed
     const { installed, version: scannerVersion } = await checkModelAuditInstalled();
+    if (res.destroyed) {
+      return;
+    }
     if (!installed) {
       res.status(400).json({
         error: 'ModelAudit is not installed. Please install it using: pip install modelaudit',
@@ -222,6 +225,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       try {
         await fs.access(absolutePath);
       } catch (error) {
+        if (res.destroyed) {
+          return;
+        }
         const code = (error as NodeJS.ErrnoException).code;
         const message =
           code === 'ENOENT'
@@ -231,6 +237,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
         return;
       }
 
+      if (res.destroyed) {
+        return;
+      }
       resolvedPaths.push(absolutePath);
     }
 
@@ -293,7 +302,7 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     // parse fails, fall back to a hand-built error envelope so the client
     // still receives a valid response.
     const safeRespond = (statusCode: number, body: object) => {
-      if (responded) {
+      if (responded || res.destroyed) {
         return;
       }
       responded = true;
@@ -331,13 +340,13 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       }
     };
 
-    // Handle client disconnect (request abort)
-    req.on('close', () => {
-      if (!responded) {
+    // Request close also fires when the body finishes; response close tracks
+    // clients that disconnect while they are waiting for the scan result.
+    res.once('close', () => {
+      if (!responded && !res.writableEnded) {
         cleanup();
       }
     });
-
     modelAudit.stdout.on('data', (data) => {
       stdout += stdoutDecoder.write(data);
     });
@@ -347,6 +356,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
     });
 
     modelAudit.on('error', (error) => {
+      if (res.destroyed) {
+        return;
+      }
       logger.error(`Failed to start modelaudit: ${error.message}`);
 
       let errorMessage = 'Failed to start model scan';
@@ -374,7 +386,7 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
 
     modelAudit.on('close', async (code, signal) => {
       // If client already disconnected, don't process results
-      if (responded) {
+      if (responded || res.destroyed) {
         return;
       }
       stdout += stdoutDecoder.end();
@@ -600,7 +612,9 @@ modelAuditRouter.post('/scan', async (req: Request, res: Response): Promise<void
       }
     });
   } catch (error) {
-    sendError(res, 500, 'Failed to start model scan', error);
+    if (!res.destroyed) {
+      sendError(res, 500, 'Failed to start model scan', error);
+    }
   }
 });
 
