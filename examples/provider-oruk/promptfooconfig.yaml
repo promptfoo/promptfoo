@@ -42,6 +42,7 @@ tests:
           const normalize = (s) =>
             String(s || '')
               .toLowerCase()
+              .replace(/[‘’ʼ]/g, "'")
               .replace(/[^a-z0-9'\s]/g, ' ')
               .trim()
               .split(/\s+/)
