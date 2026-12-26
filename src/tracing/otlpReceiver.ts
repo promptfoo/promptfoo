@@ -31,6 +31,8 @@ interface OTLPAttribute {
   };
 }
 
+type TraceAttribute = OTLPAttribute | DecodedAttribute;
+
 interface OTLPSpan {
   traceId: string; // Base64 encoded
   spanId: string; // Base64 encoded
@@ -541,7 +543,6 @@ export class OTLPReceiver {
   private async parseIncomingRequest(format: OTLPFormat, body: unknown): Promise<ParsedTrace[]> {
     if (format === 'json') {
       logger.debug('[OtlpReceiver] Parsing OTLP JSON request');
-      logger.debug(`[OtlpReceiver] Request body: ${JSON.stringify(body).substring(0, 500)}...`);
       return this.parseOTLPJSONRequest(body as OTLPTraceRequest);
     }
 
@@ -683,9 +684,7 @@ export class OTLPReceiver {
           const parentSpanId = span.parentSpanId
             ? this.convertId(span.parentSpanId, 16)
             : undefined;
-          logger.debug(
-            `[OtlpReceiver] Processing span: ${span.name} (${spanId}) in trace ${traceId}`,
-          );
+          logger.debug(`[OtlpReceiver] Processing span ${spanId} in trace ${traceId}`);
 
           // Parse attributes
           const spanKindName = SPAN_KIND_MAP[span.kind] ?? 'unspecified';
@@ -842,7 +841,7 @@ export class OTLPReceiver {
   }
 
   private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ParsedTrace[] {
-    const resourceAttributes = this.parseDecodedAttributes(resourceSpan.resource?.attributes);
+    const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, 'protobuf');
     logger.debug(
       `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes from protobuf`,
     );
@@ -863,9 +862,7 @@ export class OTLPReceiver {
     const spanId = bytesToHex(span.spanId, 16);
     const parentSpanId = span.parentSpanId?.length ? bytesToHex(span.parentSpanId, 16) : undefined;
 
-    logger.debug(
-      `[OtlpReceiver] Processing protobuf span: ${span.name} (${spanId}) in trace ${traceId}`,
-    );
+    logger.debug(`[OtlpReceiver] Processing protobuf span ${spanId} in trace ${traceId}`);
 
     const spanKindCode = span.kind ?? 0;
     const spanKindName = SPAN_KIND_MAP[spanKindCode] ?? 'unspecified';
@@ -880,7 +877,7 @@ export class OTLPReceiver {
         endTime: this.toMilliseconds(span.endTimeUnixNano),
         attributes: {
           ...resourceAttributes,
-          ...this.parseDecodedAttributes(span.attributes),
+          ...this.parseAttributes(span.attributes, 'protobuf'),
           'otel.scope.name': scopeSpan.scope?.name,
           'otel.scope.version': scopeSpan.scope?.version,
           'otel.span.kind': spanKindName,
@@ -892,7 +889,10 @@ export class OTLPReceiver {
     };
   }
 
-  private parseDecodedAttributes(attributes?: DecodedAttribute[]): Record<string, any> {
+  private parseAttributes(
+    attributes: TraceAttribute[] | undefined,
+    format: OTLPFormat = 'json',
+  ): Record<string, any> {
     if (!attributes) {
       return {};
     }
@@ -900,7 +900,7 @@ export class OTLPReceiver {
     const result: Record<string, any> = {};
 
     for (const attr of attributes) {
-      const value = this.parseDecodedAttributeValue(attr.value);
+      const value = this.parseAttributeValue(attr.value, format);
       if (value !== undefined) {
         result[attr.key] = value;
       }
@@ -909,61 +909,17 @@ export class OTLPReceiver {
     return result;
   }
 
-  private parseDecodedAttributeValue(value: DecodedAttribute['value']): any {
-    if (!value) {
+  private parseAttributeValue(
+    value: TraceAttribute['value'],
+    format: OTLPFormat = 'json',
+  ): unknown {
+    if (format === 'protobuf' && !value) {
       return undefined;
     }
     if (value.stringValue !== undefined) {
       return value.stringValue;
     }
-    if (value.intValue !== undefined) {
-      return typeof value.intValue === 'number' ? value.intValue : Number(value.intValue);
-    }
-    if (value.doubleValue !== undefined) {
-      return value.doubleValue;
-    }
-    if (value.boolValue !== undefined) {
-      return value.boolValue;
-    }
-    if (value.bytesValue !== undefined) {
-      return Buffer.from(value.bytesValue).toString('base64');
-    }
-    if (value.arrayValue?.values) {
-      return value.arrayValue.values.map((v) => this.parseDecodedAttributeValue(v));
-    }
-    if (value.kvlistValue?.values) {
-      const kvMap: Record<string, any> = {};
-      for (const kv of value.kvlistValue.values) {
-        kvMap[kv.key] = this.parseDecodedAttributeValue(kv.value);
-      }
-      return kvMap;
-    }
-    // OTLP represents a null AnyValue with an empty message.
-    return Object.keys(value).length === 0 ? null : undefined;
-  }
-
-  private parseAttributes(attributes?: OTLPAttribute[]): Record<string, any> {
-    if (!attributes) {
-      return {};
-    }
-
-    const result: Record<string, any> = {};
-
-    for (const attr of attributes) {
-      const value = this.parseAttributeValue(attr.value);
-      if (value !== undefined) {
-        result[attr.key] = value;
-      }
-    }
-
-    return result;
-  }
-
-  private parseAttributeValue(value: OTLPAttribute['value']): any {
-    if (value.stringValue !== undefined) {
-      return value.stringValue;
-    }
-    if (typeof value.bytesValue === 'string') {
+    if (format === 'json' && typeof value.bytesValue === 'string') {
       return value.bytesValue;
     }
     if (value.intValue !== undefined) {
@@ -975,13 +931,16 @@ export class OTLPReceiver {
     if (value.boolValue !== undefined) {
       return value.boolValue;
     }
+    if (format === 'protobuf' && value.bytesValue instanceof Uint8Array) {
+      return Buffer.from(value.bytesValue).toString('base64');
+    }
     if (value.arrayValue?.values) {
-      return value.arrayValue.values.map((v) => this.parseAttributeValue(v));
+      return value.arrayValue.values.map((v) => this.parseAttributeValue(v, format));
     }
     if (value.kvlistValue?.values) {
       const kvMap: Record<string, any> = {};
       for (const kv of value.kvlistValue.values) {
-        kvMap[kv.key] = this.parseAttributeValue(kv.value);
+        kvMap[kv.key] = this.parseAttributeValue(kv.value, format);
       }
       return kvMap;
     }
