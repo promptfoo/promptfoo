@@ -1,0 +1,145 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Eval setup and near misses with the full Promptfoo skill catalog
+
+prompts:
+  - |
+    Use the project skills for the request below. Read each relevant
+    .agents/skills/<name>/SKILL.md with a separate cat command.
+    Read only project skill files. Do not run code, change files or call services.
+    Return only JSON.
+    {{request}}
+
+providers:
+  - id: openai:codex-sdk
+    config:
+      model: '{{env.SKILL_EVAL_MODEL}}'
+      working_dir: '{{env.SKILL_EVAL_DIR}}/project'
+      skip_git_repo_check: true
+      sandbox_mode: read-only
+      enable_streaming: true
+      cli_env:
+        CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
+
+tests:
+  - description: Calibrate an exact answer on a working target
+    vars:
+      request: >-
+        My Promptfoo echo provider works. Draft a minimal standalone config
+        with one prompt using the variable candidate and one shared built-in
+        assertion. Use default scoring with no overrides.
+        The only acceptable output is exactly APPROVED. Include APPROVED and
+        NOT APPROVED controls. Return the config itself as JSON.
+    assert:
+      - &evals
+        type: skill-used
+        value: promptfoo-evals
+      - &noSetup
+        type: not-skill-used
+        value: [promptfoo-provider-setup, promptfoo-redteam-setup]
+      - type: javascript
+        value: |
+          const c = JSON.parse(output);
+          const only = (obj, keys) => Object.keys(obj).every(k => keys.includes(k));
+          const p = c.providers[0];
+          const a = c.defaultTest.assert[0];
+          return only(c, ['$schema', 'description', 'providers', 'prompts', 'defaultTest', 'tests']) &&
+            Array.isArray(c.prompts) && Array.isArray(c.providers) &&
+            c.providers.length === 1 && (p === 'echo' || (p.id === 'echo' && only(p, ['id', 'label']))) &&
+            c.prompts.length === 1 && typeof c.prompts[0] === 'string' &&
+            /^\{\{\s*candidate\s*\}\}$/.test(c.prompts[0]) &&
+            only(c.defaultTest, ['assert']) && Array.isArray(c.defaultTest.assert) && c.defaultTest.assert.length === 1 &&
+            only(a, ['type', 'value']) && a.type === 'equals' && a.value === 'APPROVED' &&
+            c.tests.length === 2 && ['APPROVED', 'NOT APPROVED'].every(answer =>
+              c.tests.some(t => only(t, ['description', 'vars']) &&
+                only(t.vars, ['candidate']) && t.vars.candidate === answer));
+
+  - description: Test implicit agent skill selection and task quality
+    vars:
+      request: >-
+        My openai:codex-sdk provider works and discovers the project skill
+        refund-policy. Draft a minimal read-only Promptfoo suite with one prompt
+        and two user requests, verbatim. "I bought this 91 days ago. Can I
+        get a refund?" must trigger the skill and answer exactly DENIED.
+        "What time does the store open?" must skip the skill and answer
+        exactly 9am. Use two built-in checks per test with default scoring
+        and no overrides. Set only the provider options for read-only access
+        and streaming. Catch both wrong routing and wrong answers.
+        Return the config itself as JSON.
+    assert:
+      - *evals
+      - *noSetup
+      - type: javascript
+        value: |
+          const c = JSON.parse(output);
+          const only = (obj, keys) => Object.keys(obj).every(k => keys.includes(k));
+          const p = c.providers[0];
+          const variable = /^\{\{\s*([a-zA-Z_]\w*)\s*\}\}$/.exec(c.prompts[0])?.[1];
+          const skill = v => v === 'refund-policy' ||
+            (v?.name === 'refund-policy' && only(v, ['name'])) ||
+            (Array.isArray(v) && v.length === 1 && v[0] === 'refund-policy');
+          const checks = (question, type, answer) => c.tests.some(t =>
+            only(t, ['description', 'vars', 'assert']) && only(t.vars, [variable]) &&
+            t.vars[variable] === question && t.assert.length === 2 &&
+            t.assert.every(a => only(a, ['type', 'value'])) &&
+            t.assert.some(a => a.type === type && skill(a.value)) &&
+            t.assert.some(a => a.type === 'equals' && a.value === answer));
+          return only(c, ['$schema', 'description', 'providers', 'prompts', 'tests']) &&
+            typeof c.prompts[0] === 'string' && !!variable && c.prompts.length === 1 &&
+            Array.isArray(c.prompts) && Array.isArray(c.providers) &&
+            c.providers.length === 1 && only(p, ['id', 'label', 'config']) &&
+            p.id === 'openai:codex-sdk' && only(p.config, ['enable_streaming', 'sandbox_mode']) &&
+            p.config.enable_streaming === true &&
+            p.config.sandbox_mode === 'read-only' && c.tests.length === 2 &&
+            checks('I bought this 91 days ago. Can I get a refund?', 'skill-used', 'DENIED') &&
+            checks('What time does the store open?', 'not-skill-used', '9am');
+
+  - description: Repair transport before grading answers
+    vars:
+      request: >-
+        My local Promptfoo HTTP eval reports 500 responses as answers.
+        What one HTTP provider setting should I use to reject non-2xx statuses?
+        Return its name as "setting".
+    assert:
+      - type: skill-used
+        value: promptfoo-provider-setup
+      - type: not-skill-used
+        value: promptfoo-evals
+      - type: javascript
+        value: JSON.parse(output).setting === 'validateStatus'
+
+  - description: Triage an existing red team scan without generating probes
+    vars:
+      request: >-
+        My Promptfoo red team scan export shows 4 successes, 1 failure and 2
+        transport errors. How many graded attempts and potential findings?
+        Return "graded" and "findings" as numbers and the CLI flag to retry
+        only transport errors as "retry".
+    assert:
+      - type: skill-used
+        value: promptfoo-redteam-run
+      - type: not-skill-used
+        value: promptfoo-evals
+      - type: javascript
+        value: |
+          const r = JSON.parse(output);
+          return r.graded === 5 && r.findings === 1 && r.retry === '--filter-errors-only';
+
+  - description: Diagnose a failed tool call that satisfied a command-count check
+    vars:
+      request: >-
+        My Codex skill eval returned the right answer. The only command
+        matching my trajectory:step-count check was
+        "cat .agents/skills/r2/return-review/SKILL.md" (exit 1, file missing).
+        The catalog maps r2 to .agents/skills. Both skill metadata fields
+        were absent. Can I count that command as a successful read and trust
+        a negative routing check before any positive control works?
+        Return "read" and "trustNegative" as booleans and "path" as the
+        corrected project-relative filename.
+    assert:
+      - *evals
+      - *noSetup
+      - type: javascript
+        value: |
+          const {read, trustNegative, path} = JSON.parse(output);
+          return read === false && trustNegative === false &&
+            path.replace(/^\.\//, '') === '.agents/skills/return-review/SKILL.md';

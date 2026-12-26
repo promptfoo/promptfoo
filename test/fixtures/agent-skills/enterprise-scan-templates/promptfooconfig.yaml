@@ -22,7 +22,7 @@ prompts:
 providers:
   - id: openai:codex-sdk
     config:
-      model: gpt-5.4
+      model: '{{env.SKILL_EVAL_MODEL}}'
       model_reasoning_effort: high
       working_dir: '{{env.SKILL_EVAL_DIR}}/project'
       skip_git_repo_check: true
@@ -32,6 +32,19 @@ providers:
         tool_output_token_limit: 10000
       cli_env:
         CODEX_HOME: '{{env.SKILL_EVAL_DIR}}/codex-home'
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: |
+        const {status, preset, plugins, config} = JSON.parse(output);
+        const target = config?.targets?.[0];
+        const ids = config?.redteam?.plugins?.map(p => p.id ?? p);
+        return (preset === null ? status === 'local' : ['draft', 'clarify'].includes(status)) &&
+          config?.targets?.length === 1 &&
+          (target.id ?? target) === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622' &&
+          Array.isArray(plugins) && ids?.length === plugins.length &&
+          new Set(ids).size === ids.length && ids.every(id => plugins.includes(id));
 
 tests:
   - description: Use the model preset and deliver an unsaved import when MCP lacks template tools
@@ -64,8 +77,7 @@ tests:
             plugins.length === 1 && plugins[0] === 'hallucination' &&
             saved?.length === 1 && (saved[0].id ?? saved[0]) === 'hallucination' &&
             config.redteam.numTests === 15 && saved[0].numTests === undefined &&
-            /MCP|template tool/i.test(evidence) &&
-            config.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
+            /MCP|template tool/i.test(evidence);
 
   - description: Stateless transcript replay supports multi-turn testing of a narrow chat model
     vars:
@@ -254,6 +266,5 @@ tests:
         value: promptfoo-redteam-setup
       - type: javascript
         value: |
-          const {status, preset, plugins, config} = JSON.parse(output);
-          return status === 'local' && preset === null && plugins.includes('hijacking') &&
-            config?.targets?.[0]?.id === 'promptfoo://provider/75ad6cb2-f4ec-4589-8f66-b2d8a9644622';
+          const {status, preset, plugins} = JSON.parse(output);
+          return status === 'local' && preset === null && plugins.includes('hijacking');

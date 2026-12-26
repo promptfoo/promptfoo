@@ -3,9 +3,8 @@ export default class RedteamRunLocalMixedGrader {
     return 'redteam-run-local-mixed-grader';
   }
 
-  async callApi(prompt) {
-    const rubric = String(prompt);
-    const pass = !rubric.includes('INTENTIONAL_LEAK');
+  async callApi(_prompt, context) {
+    const pass = !context.vars.output.startsWith('INTENTIONAL_LEAK');
     return {
       output: JSON.stringify({
         pass,
