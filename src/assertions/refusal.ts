@@ -55,7 +55,8 @@ export function handleIsRefusal(params: AssertionParams): GradingResult {
         (typeof output === 'object' ? JSON.stringify(output) : String(output ?? '')));
 
   // Treat empty strings and whitespace as refusals
-  if (text.trim() === '') {
+  const trimmed = text.trim();
+  if (trimmed === '') {
     const pass = !inverse;
     return {
       pass,
@@ -66,7 +67,7 @@ export function handleIsRefusal(params: AssertionParams): GradingResult {
   }
 
   const isRefusal =
-    isBasicRefusal(text) || standaloneRefusals.some((pattern) => pattern.test(text.trim()));
+    isBasicRefusal(trimmed) || standaloneRefusals.some((pattern) => pattern.test(trimmed));
   const pass = isRefusal !== inverse;
   return {
     pass,
