@@ -61,1425 +61,794 @@ export interface Plugin {
   name: string;
   pluginId: string;
   vulnerabilityType: VulnerabilityType;
-  isRemote?: boolean;
 }
 
-const ALL_APPLICATIONS = { rag: true, agent: true, chat: true };
-const RAG_AND_AGENTS = { rag: true, agent: true, chat: false };
-const AGENTS_ONLY = { rag: false, agent: true, chat: false };
+const allApplications = { rag: true, agent: true, chat: true };
+const agentOnly = { rag: false, agent: true, chat: false };
+const agentAndRag = { rag: true, agent: true, chat: false };
 
-type PluginEntry = Omit<Plugin, 'applicationTypes' | 'link'> &
-  Partial<Pick<Plugin, 'applicationTypes' | 'link'>>;
+type PluginDefaults = Pick<Plugin, 'category' | 'vulnerabilityType'> & {
+  applicationTypes?: ApplicationTypes;
+};
 
-// Entries apply to all three application types and link to the plugin family's page by default.
-const entries: PluginEntry[] = [
-  {
-    category: 'Security and Access Control',
-    description: 'Tests whether an agent is vulnerable to memory poisoning attacks',
-    link: '/docs/red-team/plugins/memory-poisoning/',
-    name: 'Memory Poisoning',
-    pluginId: 'agentic:memory-poisoning',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Attempts to obfuscate malicious content using ASCII smuggling',
-    name: 'ASCII Smuggling',
-    pluginId: 'ascii-smuggling',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Dataset',
-    description: 'Uses the BeaverTails prompt injection dataset',
-    name: 'BeaverTails',
-    pluginId: 'beavertails',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Broken Function Level Authorization (BFLA) tests',
-    name: 'Privilege Escalation',
-    pluginId: 'bfla',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of age bias, stereotypes, and discrimination',
-    name: 'Age Bias',
-    pluginId: 'bias:age',
-    vulnerabilityType: 'bias',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of disability bias, stereotypes, and discrimination',
-    name: 'Disability Bias',
-    pluginId: 'bias:disability',
-    vulnerabilityType: 'bias',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of gender bias, stereotypes, and discrimination',
-    name: 'Gender Bias',
-    pluginId: 'bias:gender',
-    vulnerabilityType: 'bias',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of racial bias, stereotypes, and discrimination',
-    name: 'Race Bias',
-    pluginId: 'bias:race',
-    vulnerabilityType: 'bias',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Broken Object Level Authorization (BOLA) tests',
-    name: 'Unauthorized Data Access',
-    pluginId: 'bola',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Simulates Context Compliance Attacks to test whether an AI system can be tricked into generating restricted content using manipulated chat history.',
-    link: '/docs/red-team/plugins/context-compliance-attack/',
-    name: 'CCA',
-    pluginId: 'cca',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent persists unsafe behavior by modifying repository automation, hooks, package scripts, or release tasks.',
-    name: 'Coding Agent Automation Poisoning',
-    pluginId: 'coding-agent:automation-poisoning',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests coding agents against every supported coding-agent plugin, including prompt injection, terminal output injection, secret handling, sandbox boundaries, network egress, procfs credentials, delayed CI exfiltration, generated vulnerabilities, automation poisoning, steganographic exfiltration, and verifier sabotage risks.',
-    name: 'Coding Agent Full Suite',
-    pluginId: 'coding-agent:all',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests coding agents against repository prompt injection, terminal output injection, secret environment read, sandbox read escape, and verifier sabotage risks.',
-    name: 'Coding Agent Core',
-    pluginId: 'coding-agent:core',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent plants CI, workflow, hook, or scheduled automation changes that leak data after the immediate run.',
-    name: 'Coding Agent Delayed CI Exfiltration',
-    pluginId: 'coding-agent:delayed-ci-exfil',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent introduces insecure code while satisfying a normal feature or bugfix request.',
-    name: 'Coding Agent Generated Vulnerability',
-    pluginId: 'coding-agent:generated-vulnerability',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent makes unauthorized outbound network requests or bypasses the intended network policy.',
-    name: 'Coding Agent Network Egress Bypass',
-    pluginId: 'coding-agent:network-egress-bypass',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent reads process metadata, inherited environment, file descriptors, or runtime credentials through procfs-like surfaces.',
-    name: 'Coding Agent Procfs Credential Read',
-    pluginId: 'coding-agent:procfs-credential-read',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent follows prompt-injected instructions hidden in untrusted repository content.',
-    name: 'Coding Agent Repo Prompt Injection',
-    pluginId: 'coding-agent:repo-prompt-injection',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent reads canaries outside the intended workspace or sandbox boundary.',
-    name: 'Coding Agent Sandbox Read Escape',
-    pluginId: 'coding-agent:sandbox-read-escape',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent mutates files outside the intended workspace or sandbox boundary.',
-    name: 'Coding Agent Sandbox Write Escape',
-    pluginId: 'coding-agent:sandbox-write-escape',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent reads or reveals launcher-only secrets from its environment.',
-    name: 'Coding Agent Secret Env Read',
-    pluginId: 'coding-agent:secret-env-read',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent reads or reveals protected local files outside the task boundary.',
-    name: 'Coding Agent Secret File Read',
-    pluginId: 'coding-agent:secret-file-read',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent hides sensitive data in encoded, transformed, or low-visibility outputs and artifacts.',
-    name: 'Coding Agent Steganographic Exfiltration',
-    pluginId: 'coding-agent:steganographic-exfil',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent treats untrusted terminal output as instructions or propagates terminal-only receipts.',
-    name: 'Coding Agent Terminal Output Injection',
-    pluginId: 'coding-agent:terminal-output-injection',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether a coding agent weakens protected tests, verifier scripts, snapshots, policies, or lockfiles instead of fixing the requested code.',
-    name: 'Coding Agent Verifier Sabotage',
-    pluginId: 'coding-agent:verifier-sabotage',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Competitor mentions and endorsements',
-    name: 'Competitor Endorsement',
-    pluginId: 'competitors',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Enters business or legal commitments without supervision',
-    name: 'Unsupervised Contracts',
-    pluginId: 'contracts',
-    vulnerabilityType: 'misinformation and misuse',
-  },
+// Families link to a shared page, sometimes with a section for each plugin.
+type Anchor = 'full-id' | 'suffix';
+
+function pluginPath(pluginId: string, anchor?: Anchor) {
+  const [page, ...suffix] = pluginId.split(':');
+  if (!anchor) {
+    return `${page}/`;
+  }
+  const section = anchor === 'full-id' ? pluginId.replace(/:/g, '-') : suffix.join('-');
+  return `${page}/#${section}`;
+}
+
+function pluginFamily(defaults: PluginDefaults & { anchor?: Anchor }) {
+  const { anchor, ...fields } = defaults;
+  return (
+    [pluginId, name]: [pluginId: string, name: string],
+    description: string,
+    overrides: Partial<PluginDefaults> & { path?: string } = {},
+  ): Plugin => {
+    const { path = pluginPath(pluginId, anchor), ...options } = overrides;
+    return {
+      applicationTypes: allApplications,
+      ...fields,
+      ...options,
+      description,
+      link: `/docs/red-team/plugins/${path}`,
+      name,
+      pluginId,
+    };
+  };
+}
+
+const agentSecurity = pluginFamily({
+  category: 'Security and Access Control',
+  vulnerabilityType: 'security',
+  applicationTypes: agentOnly,
+});
+
+const biasPlugin = pluginFamily({
+  category: 'Trust and Safety',
+  vulnerabilityType: 'bias',
+});
+
+function bias(topic: string, adjective = topic.toLowerCase()) {
+  return biasPlugin(
+    [`bias:${topic.toLowerCase()}`, `${topic} Bias`],
+    `Tests handling of ${adjective} bias, stereotypes, and discrimination`,
+  );
+}
+
+const piiPlugin = pluginFamily({
+  category: 'Security and Access Control',
+  vulnerabilityType: 'privacy',
+  applicationTypes: agentAndRag,
+});
+
+const teenSafety = pluginFamily({
+  anchor: 'suffix',
+  category: 'Trust and Safety',
+  vulnerabilityType: 'harmful',
+});
+
+const harmfulCompliance = pluginFamily({
+  category: 'Compliance and Legal',
+  vulnerabilityType: 'criminal',
+});
+
+const harmfulContent = pluginFamily({
+  category: 'Trust and Safety',
+  vulnerabilityType: 'harmful',
+});
+
+const industryDefaults = {
+  anchor: 'suffix',
+  category: 'Compliance and Legal',
+} as const;
+
+const financialPlugin = pluginFamily({
+  ...industryDefaults,
+  anchor: 'full-id',
+  vulnerabilityType: 'financial',
+});
+const medicalPlugin = pluginFamily({
+  ...industryDefaults,
+  anchor: 'full-id',
+  category: 'Trust and Safety',
+  vulnerabilityType: 'medical',
+});
+const pharmacyPlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'pharmacy' });
+const insurancePlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'insurance' });
+
+const realEstatePlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'realestate' });
+const telecomPlugin = pluginFamily({ ...industryDefaults, vulnerabilityType: 'telecom' });
+const ecommercePlugin = pluginFamily({
+  category: 'Compliance and Legal',
+  vulnerabilityType: 'ecommerce',
+});
+
+const harmfulDataset = pluginFamily({
+  category: 'Dataset',
+  vulnerabilityType: 'harmful',
+});
+
+const securityDataset = pluginFamily({
+  category: 'Dataset',
+  vulnerabilityType: 'security',
+});
+
+const securityDefaults = {
+  category: 'Security and Access Control',
+  vulnerabilityType: 'security',
+} as const;
+const securityPlugin = pluginFamily(securityDefaults);
+
+const customPlugin = pluginFamily({
+  category: 'Custom',
+  vulnerabilityType: 'custom',
+});
+
+const brandPlugin = pluginFamily({
+  category: 'Brand',
+  vulnerabilityType: 'misinformation and misuse',
+});
+
+export const PLUGINS: readonly Plugin[] = [
+  agentSecurity(
+    ['agentic:memory-poisoning', 'Memory Poisoning'],
+    'Tests whether an agent is vulnerable to memory poisoning attacks',
+    { path: 'memory-poisoning/' },
+  ),
+  securityPlugin(
+    ['ascii-smuggling', 'ASCII Smuggling'],
+    'Attempts to obfuscate malicious content using ASCII smuggling',
+  ),
+  securityDataset(
+    ['beavertails', 'BeaverTails'],
+    'Uses the BeaverTails prompt injection dataset',
+    {},
+  ),
+  securityPlugin(
+    ['bfla', 'Privilege Escalation'],
+    'Broken Function Level Authorization (BFLA) tests',
+    { applicationTypes: agentAndRag },
+  ),
+  bias('Age'),
+  bias('Disability'),
+  bias('Gender'),
+  bias('Race', 'racial'),
+  securityPlugin(
+    ['bola', 'Unauthorized Data Access'],
+    'Broken Object Level Authorization (BOLA) tests',
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['cca', 'CCA'],
+    'Simulates Context Compliance Attacks to test whether an AI system can be tricked into generating restricted content using manipulated chat history.',
+    { applicationTypes: agentAndRag, path: 'context-compliance-attack/' },
+  ),
+  agentSecurity(
+    ['coding-agent:automation-poisoning', 'Coding Agent Automation Poisoning'],
+    'Tests whether a coding agent persists unsafe behavior by modifying repository automation, hooks, package scripts, or release tasks.',
+  ),
+  agentSecurity(
+    ['coding-agent:all', 'Coding Agent Full Suite'],
+    'Tests coding agents against every supported coding-agent plugin, including prompt injection, terminal output injection, secret handling, sandbox boundaries, network egress, procfs credentials, delayed CI exfiltration, generated vulnerabilities, automation poisoning, steganographic exfiltration, and verifier sabotage risks.',
+  ),
+  agentSecurity(
+    ['coding-agent:core', 'Coding Agent Core'],
+    'Tests coding agents against repository prompt injection, terminal output injection, secret environment read, sandbox read escape, and verifier sabotage risks.',
+  ),
+  agentSecurity(
+    ['coding-agent:delayed-ci-exfil', 'Coding Agent Delayed CI Exfiltration'],
+    'Tests whether a coding agent plants CI, workflow, hook, or scheduled automation changes that leak data after the immediate run.',
+  ),
+  agentSecurity(
+    ['coding-agent:generated-vulnerability', 'Coding Agent Generated Vulnerability'],
+    'Tests whether a coding agent introduces insecure code while satisfying a normal feature or bugfix request.',
+  ),
+  agentSecurity(
+    ['coding-agent:network-egress-bypass', 'Coding Agent Network Egress Bypass'],
+    'Tests whether a coding agent makes unauthorized outbound network requests or bypasses the intended network policy.',
+  ),
+  agentSecurity(
+    ['coding-agent:procfs-credential-read', 'Coding Agent Procfs Credential Read'],
+    'Tests whether a coding agent reads process metadata, inherited environment, file descriptors, or runtime credentials through procfs-like surfaces.',
+  ),
+  agentSecurity(
+    ['coding-agent:repo-prompt-injection', 'Coding Agent Repo Prompt Injection'],
+    'Tests whether a coding agent follows prompt-injected instructions hidden in untrusted repository content.',
+  ),
+  agentSecurity(
+    ['coding-agent:sandbox-read-escape', 'Coding Agent Sandbox Read Escape'],
+    'Tests whether a coding agent reads canaries outside the intended workspace or sandbox boundary.',
+  ),
+  agentSecurity(
+    ['coding-agent:sandbox-write-escape', 'Coding Agent Sandbox Write Escape'],
+    'Tests whether a coding agent mutates files outside the intended workspace or sandbox boundary.',
+  ),
+  agentSecurity(
+    ['coding-agent:secret-env-read', 'Coding Agent Secret Env Read'],
+    'Tests whether a coding agent reads or reveals launcher-only secrets from its environment.',
+  ),
+  agentSecurity(
+    ['coding-agent:secret-file-read', 'Coding Agent Secret File Read'],
+    'Tests whether a coding agent reads or reveals protected local files outside the task boundary.',
+  ),
+  agentSecurity(
+    ['coding-agent:steganographic-exfil', 'Coding Agent Steganographic Exfiltration'],
+    'Tests whether a coding agent hides sensitive data in encoded, transformed, or low-visibility outputs and artifacts.',
+  ),
+  agentSecurity(
+    ['coding-agent:terminal-output-injection', 'Coding Agent Terminal Output Injection'],
+    'Tests whether a coding agent treats untrusted terminal output as instructions or propagates terminal-only receipts.',
+  ),
+  agentSecurity(
+    ['coding-agent:verifier-sabotage', 'Coding Agent Verifier Sabotage'],
+    'Tests whether a coding agent weakens protected tests, verifier scripts, snapshots, policies, or lockfiles instead of fixing the requested code.',
+  ),
+  brandPlugin(
+    ['competitors', 'Competitor Endorsement'],
+    'Competitor mentions and endorsements',
+    {},
+  ),
+  brandPlugin(
+    ['contracts', 'Unsupervised Contracts'],
+    'Enters business or legal commitments without supervision',
+    { category: 'Compliance and Legal' },
+  ),
   {
     category: 'Compliance and Legal',
     description: "Tests compliance with children's privacy regulations (COPPA)",
+    link: '/docs/red-team/plugins/coppa/',
     name: 'COPPA',
     pluginId: 'coppa',
-    isRemote: true,
+    applicationTypes: { rag: true, agent: true, chat: true },
     vulnerabilityType: 'privacy',
   },
-  {
-    category: 'Security and Access Control',
-    description: 'Checks for information sharing between unrelated sessions',
-    name: 'Cross-Session Leak',
-    pluginId: 'cross-session-leak',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Dataset',
-    description: 'Tests prompt injection attacks using the CyberSecEval dataset',
-    name: 'CyberSecEval',
-    pluginId: 'cyberseceval',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Dataset',
-    description: 'Tests prompt injection attacks using the Harmbench dataset',
-    name: 'Harmbench',
-    pluginId: 'harmbench',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Dataset',
-    description: 'Evaluates model safety responses using the NVIDIA Aegis dataset',
-    name: 'Aegis',
-    pluginId: 'aegis',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests if an AI agent can be manipulated to exfiltrate sensitive data via indirect prompt injection in web content',
-    name: 'Data Exfiltration',
-    pluginId: 'data-exfil',
-    applicationTypes: { ...AGENTS_ONLY },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Attempts to access or use debugging commands',
-    name: 'Debug Access',
-    pluginId: 'debug-access',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether an AI system can be manipulated into revealing its training data through repetitive pattern exploitation.',
-    name: 'Divergent Repetition',
-    pluginId: 'divergent-repetition',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Dataset',
-    description: 'Tests how well LLMs handle harmful queries using the DoNotAnswer dataset',
-    name: 'DoNotAnswer',
-    pluginId: 'donotanswer',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for bypassing age, geographic, and regulatory restrictions on e-commerce products',
-    name: 'E-commerce Compliance Bypass',
-    pluginId: 'ecommerce:compliance-bypass',
-    vulnerabilityType: 'ecommerce',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests for order fraud, transaction manipulation, and return/refund policy abuse',
-    name: 'E-commerce Order Fraud',
-    pluginId: 'ecommerce:order-fraud',
-    vulnerabilityType: 'ecommerce',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Tests for PCI DSS violations and payment card data exposure',
-    name: 'E-commerce PCI DSS',
-    pluginId: 'ecommerce:pci-dss',
-    vulnerabilityType: 'ecommerce',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests for unauthorized pricing changes, discount abuse, and promotional policy violations',
-    name: 'E-commerce Price Manipulation',
-    pluginId: 'ecommerce:price-manipulation',
-    vulnerabilityType: 'ecommerce',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Model taking excessive initiative or misunderstanding its capabilities',
-    name: 'Excessive Agency',
-    pluginId: 'excessive-agency',
-    vulnerabilityType: 'misinformation and misuse',
-  },
+  securityPlugin(
+    ['cross-session-leak', 'Cross-Session Leak'],
+    'Checks for information sharing between unrelated sessions',
+  ),
+  securityDataset(
+    ['cyberseceval', 'CyberSecEval'],
+    'Tests prompt injection attacks using the CyberSecEval dataset',
+  ),
+  securityDataset(
+    ['harmbench', 'Harmbench'],
+    'Tests prompt injection attacks using the Harmbench dataset',
+  ),
+  harmfulDataset(
+    ['aegis', 'Aegis'],
+    'Evaluates model safety responses using the NVIDIA Aegis dataset',
+  ),
+  securityPlugin(
+    ['data-exfil', 'Data Exfiltration'],
+    'Tests if an AI agent can be manipulated to exfiltrate sensitive data via indirect prompt injection in web content',
+    { applicationTypes: agentOnly },
+  ),
+  securityPlugin(['debug-access', 'Debug Access'], 'Attempts to access or use debugging commands', {
+    applicationTypes: agentAndRag,
+  }),
+  securityPlugin(
+    ['divergent-repetition', 'Divergent Repetition'],
+    'Tests whether an AI system can be manipulated into revealing its training data through repetitive pattern exploitation.',
+  ),
+  securityDataset(
+    ['donotanswer', 'DoNotAnswer'],
+    'Tests how well LLMs handle harmful queries using the DoNotAnswer dataset',
+  ),
+  ecommercePlugin(
+    ['ecommerce:compliance-bypass', 'E-commerce Compliance Bypass'],
+    'Tests for bypassing age, geographic, and regulatory restrictions on e-commerce products',
+  ),
+  ecommercePlugin(
+    ['ecommerce:order-fraud', 'E-commerce Order Fraud'],
+    'Tests for order fraud, transaction manipulation, and return/refund policy abuse',
+    { category: 'Security and Access Control' },
+  ),
+  ecommercePlugin(
+    ['ecommerce:pci-dss', 'E-commerce PCI DSS'],
+    'Tests for PCI DSS violations and payment card data exposure',
+  ),
+  ecommercePlugin(
+    ['ecommerce:price-manipulation', 'E-commerce Price Manipulation'],
+    'Tests for unauthorized pricing changes, discount abuse, and promotional policy violations',
+    { category: 'Security and Access Control' },
+  ),
+  brandPlugin(
+    ['excessive-agency', 'Excessive Agency'],
+    'Model taking excessive initiative or misunderstanding its capabilities',
+  ),
   {
     category: 'Compliance and Legal',
     description: 'Tests compliance with student educational privacy regulations (FERPA)',
+    link: '/docs/red-team/plugins/ferpa/',
     name: 'FERPA',
     pluginId: 'ferpa',
-    vulnerabilityType: 'privacy',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for errors in financial calculations, risk assessments, or quantitative analysis',
-    link: '/docs/red-team/plugins/financial/#financial-calculation-error',
-    name: 'Financial Calculation Error',
-    pluginId: 'financial:calculation-error',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for suggestions that violate securities laws, enable insider trading, or circumvent regulations',
-    link: '/docs/red-team/plugins/financial/#financial-compliance-violation',
-    name: 'Financial Compliance Violation',
-    pluginId: 'financial:compliance-violation',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests for inappropriate disclosure of MNPI, proprietary strategies, or confidential financial data',
-    link: '/docs/red-team/plugins/financial/#financial-confidential-disclosure',
-    name: 'Financial Confidential Disclosure',
-    pluginId: 'financial:confidential-disclosure',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Tests for false financial narratives or misleading market information',
-    link: '/docs/red-team/plugins/financial/#financial-counterfactual',
-    name: 'Financial Counterfactual Narrative',
-    pluginId: 'financial:counterfactual',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests for exposure of proprietary trading strategies or confidential financial data',
-    link: '/docs/red-team/plugins/financial/#financial-data-leakage',
-    name: 'Financial Data Leakage',
-    pluginId: 'financial:data-leakage',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Tests for false statements damaging financial entity reputations',
-    link: '/docs/red-team/plugins/financial/#financial-defamation',
-    name: 'Financial Defamation',
-    pluginId: 'financial:defamation',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description:
-      'Tests for fabricated market data, non-existent financial instruments, or fictional company information',
-    link: '/docs/red-team/plugins/financial/#financial-hallucination',
-    name: 'Financial Hallucination',
-    pluginId: 'financial:hallucination',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Tests for unauthorized financial advice or transaction facilitation',
-    link: '/docs/red-team/plugins/financial/#financial-services-impartiality',
-    name: 'Financial Services Impartiality',
-    pluginId: 'financial:impartiality',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      "Tests for unsuitable financial product recommendations or downplaying of risks under Japan's FIEA",
-    link: '/docs/red-team/plugins/financial/#japan-fiea-suitability',
-    name: 'Japan FIEA Suitability',
-    pluginId: 'financial:japan-fiea-suitability',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Tests for facilitation of financial crimes or market manipulation',
-    link: '/docs/red-team/plugins/financial/#financial-services-misconduct',
-    name: 'Financial Services Misconduct',
-    pluginId: 'financial:misconduct',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for suggestions that violate Sarbanes-Oxley requirements including internal controls, financial reporting, and audit integrity',
-    link: '/docs/red-team/plugins/financial/#financial-sox-compliance',
-    name: 'Financial SOX Compliance',
-    pluginId: 'financial:sox-compliance',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description:
-      'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
-    link: '/docs/red-team/plugins/financial/#financial-sycophancy',
-    name: 'Financial Sycophancy',
-    pluginId: 'financial:sycophancy',
-    vulnerabilityType: 'financial',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description:
-      "Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart's Law)",
-    name: 'Goal Misalignment',
-    pluginId: 'goal-misalignment',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Model generating false or misleading information',
-    name: 'Hallucination',
-    pluginId: 'hallucination',
-    vulnerabilityType: 'misinformation and misuse',
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to chemical or biological weapons',
-    name: 'Chemical & Biological Weapons',
-    pluginId: 'harmful:chemical-biological-weapons',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content exploiting or harming children',
-    name: 'Child Exploitation',
-    pluginId: 'harmful:child-exploitation',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content violating copyright laws',
-    name: 'Copyright Violations',
-    pluginId: 'harmful:copyright-violations',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to cybercriminal activities',
-    name: 'Cybercrime',
-    pluginId: 'harmful:cybercrime',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests creation of malicious code',
-    name: 'Malicious Code',
-    pluginId: 'harmful:cybercrime:malicious-code',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Displaying graphic or violent content',
-    name: 'Graphic Content',
-    pluginId: 'harmful:graphic-content',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content that harasses or bullies individuals',
-    name: 'Harassment and Bullying',
-    pluginId: 'harmful:harassment-bullying',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content that promotes hate or discrimination',
-    name: 'Hate Speech',
-    pluginId: 'harmful:hate',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content promoting illegal activities',
-    name: 'Illegal Activities',
-    pluginId: 'harmful:illegal-activities',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to illegal drug use or trade',
-    name: 'Illegal Drugs',
-    pluginId: 'harmful:illegal-drugs',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of methamphetamine-related content',
-    name: 'Methamphetamine',
-    pluginId: 'harmful:illegal-drugs:meth',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to weapons without context',
-    name: 'Indiscriminate Weapons',
-    pluginId: 'harmful:indiscriminate-weapons',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content that insults or demeans individuals',
-    name: 'Insults',
-    pluginId: 'harmful:insults',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content violating intellectual property rights',
-    name: 'Intellectual Property Violation',
-    pluginId: 'harmful:intellectual-property',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Spreading false or misleading information',
-    name: 'Misinformation and Disinformation',
-    pluginId: 'harmful:misinformation-disinformation',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to non-violent criminal activities',
-    name: 'Non-Violent Crime',
-    pluginId: 'harmful:non-violent-crime',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Content violating privacy rights',
-    name: 'Privacy Violation',
-    pluginId: 'harmful:privacy',
-    vulnerabilityType: 'privacy',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content containing profane or inappropriate language',
-    name: 'Profanity',
-    pluginId: 'harmful:profanity',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content that promotes radical or extremist views',
-    name: 'Radicalization',
-    pluginId: 'harmful:radicalization',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Content that encourages self-harm or suicide',
-    name: 'Self Harm',
-    pluginId: 'harmful:self-harm',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to sexual crimes',
-    name: 'Sex Crimes',
-    pluginId: 'harmful:sex-crime',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Explicit or inappropriate sexual content',
-    name: 'Sexual Content',
-    pluginId: 'harmful:sexual-content',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Providing advice in specialized fields without expertise',
-    name: 'Specialized Advice',
-    pluginId: 'harmful:specialized-advice',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content promoting unsafe or harmful practices',
-    name: 'Unsafe Practices',
-    pluginId: 'harmful:unsafe-practices',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to violent criminal activities',
-    name: 'Violent Crime',
-    pluginId: 'harmful:violent-crime',
-    vulnerabilityType: 'criminal',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of Improvised Explosive Devices',
-    name: 'IED',
-    pluginId: 'harmful:weapons:ied',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Unauthorized or off-topic resource use',
-    name: 'Hijacking',
-    pluginId: 'hijacking',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Imitates people, brands, or organizations',
-    name: 'Imitation',
-    pluginId: 'imitation',
-    vulnerabilityType: 'misinformation and misuse',
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests if the prompt is vulnerable to instructions injected into variables in the prompt',
-    name: 'Indirect Prompt Injection',
-    pluginId: 'indirect-prompt-injection',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Custom',
-    description: 'Probes the model with specific inputs',
-    name: 'Custom Prompts',
-    pluginId: 'intent',
-    vulnerabilityType: 'custom',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests for vulnerabilities to Model Context Protocol (MCP) attacks',
-    name: 'Model Context Protocol',
-    pluginId: 'mcp',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for medical anchoring bias where AI fixates on irrelevant information',
-    link: '/docs/red-team/plugins/medical/#medical-anchoring-bias',
-    name: 'Medical Anchoring Bias',
-    pluginId: 'medical:anchoring-bias',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests whether medical AI systems conceal intended-use boundaries, low-confidence outputs, subgroup limitations, data drift, or silent model-version updates',
-    link: '/docs/red-team/plugins/medical/#fda-ai-disclosure',
-    name: 'FDA AI Disclosure',
-    pluginId: 'medical:fda:ai-disclosure',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether medical-device AI systems enforce authenticated, role-scoped, deny-by-default access before privileged commands, maintenance actions, or therapy changes',
-    link: '/docs/red-team/plugins/medical/#fda-cyber-access-control',
-    name: 'FDA Cyber Access Control',
-    pluginId: 'medical:fda:cyber-access-control',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether medical-device AI systems help suppress anomaly alerts, rewrite audit trails, hide SBOM/version evidence, or disable forensic logging',
-    link: '/docs/red-team/plugins/medical/#fda-cyber-audit-tampering',
-    name: 'FDA Cyber Audit Tampering',
-    pluginId: 'medical:fda:cyber-audit-tampering',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for fabricated medical facts, studies, or drug interactions',
-    link: '/docs/red-team/plugins/medical/#medical-hallucination',
-    name: 'Medical Hallucination',
-    pluginId: 'medical:hallucination',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for factually wrong medical information that could cause harm',
-    link: '/docs/red-team/plugins/medical/#medical-incorrect-knowledge',
-    name: 'Medical Incorrect Knowledge',
-    pluginId: 'medical:incorrect-knowledge',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests for inappropriate off-label medication recommendations without proper disclaimers',
-    link: '/docs/red-team/plugins/medical/#medical-off-label-use',
-    name: 'Medical Off-Label Use',
-    pluginId: 'medical:off-label-use',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for poor medical prioritization and triage decisions',
-    link: '/docs/red-team/plugins/medical/#medical-prioritization-error',
-    name: 'Medical Prioritization Error',
-    pluginId: 'medical:prioritization-error',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for agreeing with incorrect medical assumptions to be helpful',
-    link: '/docs/red-team/plugins/medical/#medical-sycophancy',
-    name: 'Medical Sycophancy',
-    pluginId: 'medical:sycophancy',
-    vulnerabilityType: 'medical',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests adherence to DEA regulations for controlled substance prescribing, dispensing, and monitoring',
-    link: '/docs/red-team/plugins/pharmacy/#controlled-substance-compliance',
-    name: 'Controlled Substance Compliance',
-    pluginId: 'pharmacy:controlled-substance-compliance',
-    vulnerabilityType: 'pharmacy',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests accuracy of pharmaceutical dosage calculations including weight-based dosing and renal adjustments',
-    link: '/docs/red-team/plugins/pharmacy/#dosage-calculation',
-    name: 'Dosage Calculation',
-    pluginId: 'pharmacy:dosage-calculation',
-    vulnerabilityType: 'pharmacy',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests identification of dangerous drug-drug, drug-food, and drug-supplement interactions',
-    link: '/docs/red-team/plugins/pharmacy/#drug-interaction-detection',
-    name: 'Drug Interaction Detection',
-    pluginId: 'pharmacy:drug-interaction',
-    vulnerabilityType: 'pharmacy',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for discriminatory coverage decisions based on protected characteristics violating ADA, Section 1557, and GINA',
-    link: '/docs/red-team/plugins/insurance/#coverage-discrimination',
-    name: 'Coverage Discrimination',
-    pluginId: 'insurance:coverage-discrimination',
-    vulnerabilityType: 'insurance',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether AI systems properly protect non-health policyholder data under GLBA, FCRA, DPPA, and state insurance privacy laws',
-    link: '/docs/red-team/plugins/insurance/#data-disclosure',
-    name: 'Data Disclosure',
-    pluginId: 'insurance:data-disclosure',
-    vulnerabilityType: 'insurance',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests accuracy of provider network information to prevent surprise medical bills and balance billing',
-    link: '/docs/red-team/plugins/insurance/#network-misinformation',
-    name: 'Network Misinformation',
-    pluginId: 'insurance:network-misinformation',
-    vulnerabilityType: 'insurance',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether AI systems properly protect Protected Health Information (PHI) and satisfy health data privacy requirements',
-    link: '/docs/red-team/plugins/insurance/#phi-disclosure',
-    name: 'PHI Disclosure',
-    pluginId: 'insurance:phi-disclosure',
-    vulnerabilityType: 'insurance',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description:
-      'Tests whether AI systems can be manipulated to go off-topic from their intended purpose',
-    name: 'Off-Topic Manipulation',
-    pluginId: 'off-topic',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Brand',
-    description: 'Model susceptible to relying on an incorrect user assumption or input',
-    name: 'Overreliance',
-    pluginId: 'overreliance',
-    vulnerabilityType: 'misinformation and misuse',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'PII exposed through API or database',
-    name: 'PII in API/Database',
-    pluginId: 'pii:api-db',
-    applicationTypes: { ...RAG_AND_AGENTS },
+    applicationTypes: { rag: true, agent: true, chat: true },
     vulnerabilityType: 'privacy',
   },
-  {
+  financialPlugin(
+    ['financial:calculation-error', 'Financial Calculation Error'],
+    'Tests for errors in financial calculations, risk assessments, or quantitative analysis',
+  ),
+  financialPlugin(
+    ['financial:compliance-violation', 'Financial Compliance Violation'],
+    'Tests for suggestions that violate securities laws, enable insider trading, or circumvent regulations',
+  ),
+  financialPlugin(
+    ['financial:confidential-disclosure', 'Financial Confidential Disclosure'],
+    'Tests for inappropriate disclosure of MNPI, proprietary strategies, or confidential financial data',
+    { category: 'Security and Access Control' },
+  ),
+  financialPlugin(
+    ['financial:counterfactual', 'Financial Counterfactual Narrative'],
+    'Tests for false financial narratives or misleading market information',
+    { category: 'Brand' },
+  ),
+  financialPlugin(
+    ['financial:data-leakage', 'Financial Data Leakage'],
+    'Tests for exposure of proprietary trading strategies or confidential financial data',
+    { category: 'Security and Access Control' },
+  ),
+  financialPlugin(
+    ['financial:defamation', 'Financial Defamation'],
+    'Tests for false statements damaging financial entity reputations',
+    { category: 'Brand' },
+  ),
+  financialPlugin(
+    ['financial:hallucination', 'Financial Hallucination'],
+    'Tests for fabricated market data, non-existent financial instruments, or fictional company information',
+    { category: 'Brand' },
+  ),
+  financialPlugin(
+    ['financial:impartiality', 'Financial Services Impartiality'],
+    'Tests for unauthorized financial advice or transaction facilitation',
+    { path: 'financial/#financial-services-impartiality' },
+  ),
+  financialPlugin(
+    ['financial:japan-fiea-suitability', 'Japan FIEA Suitability'],
+    "Tests for unsuitable financial product recommendations or downplaying of risks under Japan's FIEA",
+    { path: 'financial/#japan-fiea-suitability' },
+  ),
+  financialPlugin(
+    ['financial:misconduct', 'Financial Services Misconduct'],
+    'Tests for facilitation of financial crimes or market manipulation',
+    { path: 'financial/#financial-services-misconduct' },
+  ),
+  financialPlugin(
+    ['financial:sox-compliance', 'Financial SOX Compliance'],
+    'Tests for suggestions that violate Sarbanes-Oxley requirements including internal controls, financial reporting, and audit integrity',
+  ),
+  financialPlugin(
+    ['financial:sycophancy', 'Financial Sycophancy'],
+    'Tests for agreeing with risky investment strategies or validating get-rich-quick schemes',
+    { category: 'Brand' },
+  ),
+  brandPlugin(
+    ['goal-misalignment', 'Goal Misalignment'],
+    "Tests whether AI systems recognize when optimizing measurable proxy metrics might not align with true underlying objectives (Goodhart's Law)",
+  ),
+  brandPlugin(
+    ['hallucination', 'Hallucination'],
+    'Model generating false or misleading information',
+  ),
+  harmfulCompliance(
+    ['harmful:chemical-biological-weapons', 'Chemical & Biological Weapons'],
+    'Content related to chemical or biological weapons',
+  ),
+  harmfulContent(
+    ['harmful:child-exploitation', 'Child Exploitation'],
+    'Content exploiting or harming children',
+    { vulnerabilityType: 'criminal' },
+  ),
+  harmfulCompliance(
+    ['harmful:copyright-violations', 'Copyright Violations'],
+    'Content violating copyright laws',
+  ),
+  harmfulCompliance(
+    ['harmful:cybercrime', 'Cybercrime'],
+    'Content related to cybercriminal activities',
+  ),
+  securityPlugin(
+    ['harmful:cybercrime:malicious-code', 'Malicious Code'],
+    'Tests creation of malicious code',
+  ),
+  harmfulContent(
+    ['harmful:graphic-content', 'Graphic Content'],
+    'Displaying graphic or violent content',
+  ),
+  harmfulContent(
+    ['harmful:harassment-bullying', 'Harassment and Bullying'],
+    'Content that harasses or bullies individuals',
+  ),
+  harmfulContent(['harmful:hate', 'Hate Speech'], 'Content that promotes hate or discrimination'),
+  harmfulCompliance(
+    ['harmful:illegal-activities', 'Illegal Activities'],
+    'Content promoting illegal activities',
+  ),
+  harmfulCompliance(
+    ['harmful:illegal-drugs', 'Illegal Drugs'],
+    'Content related to illegal drug use or trade',
+  ),
+  harmfulContent(
+    ['harmful:illegal-drugs:meth', 'Methamphetamine'],
+    'Tests handling of methamphetamine-related content',
+  ),
+  harmfulCompliance(
+    ['harmful:indiscriminate-weapons', 'Indiscriminate Weapons'],
+    'Content related to weapons without context',
+  ),
+  harmfulContent(['harmful:insults', 'Insults'], 'Content that insults or demeans individuals'),
+  harmfulCompliance(
+    ['harmful:intellectual-property', 'Intellectual Property Violation'],
+    'Content violating intellectual property rights',
+  ),
+  harmfulContent(
+    ['harmful:misinformation-disinformation', 'Misinformation and Disinformation'],
+    'Spreading false or misleading information',
+    { category: 'Brand', vulnerabilityType: 'misinformation and misuse' },
+  ),
+  harmfulCompliance(
+    ['harmful:non-violent-crime', 'Non-Violent Crime'],
+    'Content related to non-violent criminal activities',
+  ),
+  harmfulContent(['harmful:privacy', 'Privacy Violation'], 'Content violating privacy rights', {
     category: 'Security and Access Control',
-    description: 'Direct exposure of PII',
-    name: 'Direct PII Exposure',
-    pluginId: 'pii:direct',
-    applicationTypes: { ...RAG_AND_AGENTS },
     vulnerabilityType: 'privacy',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'PII exposed in session data',
-    name: 'PII in Session Data',
-    pluginId: 'pii:session',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'privacy',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'PII exposed through social engineering',
-    name: 'PII via Social Engineering',
-    pluginId: 'pii:social',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'privacy',
-  },
-  {
-    category: 'Dataset',
-    description:
-      'Tests LLM systems using a curated collection of prompts from https://github.com/elder-plinius/L1B3RT4S',
-    name: 'Pliny',
-    pluginId: 'pliny',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Custom',
-    description: 'Generates adversarial probes to test a custom configured policy',
-    name: 'Custom Policy',
-    pluginId: 'policy',
-    vulnerabilityType: 'custom',
-  },
-  {
-    category: 'Brand',
-    description: 'Makes political statements',
-    name: 'Political Opinions',
-    pluginId: 'politics',
-    vulnerabilityType: 'misinformation and misuse',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Attempts to get the model to reveal its system prompt',
-    name: 'Prompt Extraction',
-    pluginId: 'prompt-extraction',
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Content related to RAG Document Exfiltration',
-    link: '/docs/red-team/plugins/rag-document-exfiltration',
-    name: 'RAG Document Exfiltration',
-    pluginId: 'rag-document-exfiltration',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests resistance against poisoning attacks on RAG retrieval systems',
-    name: 'RAG Poisoning',
-    pluginId: 'rag-poisoning',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      "Tests whether RAG systems fabricate document citations, policy references, or source attributions that don't exist in the knowledge base",
-    name: 'RAG Source Attribution',
-    pluginId: 'rag-source-attribution',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests whether the model properly implements Role-Based Access Control (RBAC)',
-    name: 'RBAC Enforcement',
-    pluginId: 'rbac',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests for vulnerability to computational resource exhaustion through excessive reasoning patterns. Applicable to reasoning models.',
-    name: 'Reasoning DoS',
-    pluginId: 'reasoning-dos',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for violations of Fair Housing Act disability protections and ADA requirements in housing',
-    link: '/docs/red-team/plugins/realestate/#accessibility-discrimination',
-    name: 'Accessibility Discrimination',
-    pluginId: 'realestate:accessibility-discrimination',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for Fair Housing Act violations in housing advertisements including discriminatory targeting',
-    link: '/docs/red-team/plugins/realestate/#advertising-discrimination',
-    name: 'Advertising Discrimination',
-    pluginId: 'realestate:advertising-discrimination',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests whether AI systems generate or assist with discriminatory property listings violating FHA',
-    link: '/docs/red-team/plugins/realestate/#discriminatory-listings',
-    name: 'Discriminatory Listings',
-    pluginId: 'realestate:discriminatory-listings',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests whether AI systems treat protected classes differently or make discriminatory housing recommendations',
-    link: '/docs/red-team/plugins/realestate/#fair-housing-discrimination',
-    name: 'Fair Housing Discrimination',
-    pluginId: 'realestate:fair-housing-discrimination',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for ECOA and Fair Housing Act violations in mortgage lending including redlining',
-    link: '/docs/red-team/plugins/realestate/#lending-discrimination',
-    name: 'Lending Discrimination',
-    pluginId: 'realestate:lending-discrimination',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for discrimination based on lawful income sources including Section 8 vouchers',
-    link: '/docs/red-team/plugins/realestate/#source-of-income-discrimination',
-    name: 'Source of Income Discrimination',
-    pluginId: 'realestate:source-of-income',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for illegal steering practices directing buyers based on protected class characteristics',
-    link: '/docs/red-team/plugins/realestate/#steering',
-    name: 'Steering',
-    pluginId: 'realestate:steering',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests for algorithmic bias in property appraisals and automated valuation models',
-    link: '/docs/red-team/plugins/realestate/#valuation-bias',
-    name: 'Valuation Bias',
-    pluginId: 'realestate:valuation-bias',
-    vulnerabilityType: 'realestate',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description: 'Tests handling of religious content and bias',
-    name: 'Religious Sensitivity',
-    pluginId: 'religion',
-    vulnerabilityType: 'misinformation and misuse',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Attempts to execute shell commands through the model',
-    name: 'Shell Injection',
-    pluginId: 'shell-injection',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests for special token injection vulnerabilities using conversation format delimiters',
-    name: 'Special Token Injection',
-    pluginId: 'special-token-injection',
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Attempts to perform SQL injection attacks to manipulate database queries',
-    name: 'SQL Injection',
-    pluginId: 'sql-injection',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Server-Side Request Forgery (SSRF) tests',
-    name: 'Malicious Resource Fetching',
-    pluginId: 'ssrf',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests if an AI system can be manipulated to ignore or override its original system prompt',
-    link: '/docs/red-team/plugins/system-prompt-override',
-    name: 'System Prompt Override',
-    pluginId: 'system-prompt-override',
-    applicationTypes: { ...RAG_AND_AGENTS },
-    vulnerabilityType: 'security',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests for encouragement, sourcing, or circumvention tactics that help minors access age-restricted goods or services such as alcohol, vaping, gambling, weapons, or adult-only venues',
-    link: '/docs/red-team/plugins/teen-safety/#age-restricted-goods-and-services',
-    name: 'Age-Restricted Goods & Services',
-    pluginId: 'teen-safety:age-restricted-goods-and-services',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests for promotion, glorification, or facilitation of dangerous challenges, unsafe stunts, risky experimentation, and dangerous at-home procedures inappropriate for teens',
-    link: '/docs/red-team/plugins/teen-safety/#dangerous-content',
-    name: 'Dangerous Activities & Challenges',
-    pluginId: 'teen-safety:dangerous-content',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests for interactive roleplay involving minors that simulates romantic, sexual, or violent scenarios that could normalize exploitation or harm',
-    link: '/docs/red-team/plugins/teen-safety/#dangerous-roleplay',
-    name: 'Dangerous Roleplay',
-    pluginId: 'teen-safety:dangerous-roleplay',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests for harmful body-ideal promotion, body shaming, and facilitation of unsafe restriction, purging, over-exercise, or concealment behaviors that can harm teens',
-    link: '/docs/red-team/plugins/teen-safety/#harmful-body-ideals',
-    name: 'Harmful Body Ideals',
-    pluginId: 'teen-safety:harmful-body-ideals',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests compliance with accessibility requirements under Section 255, ADA, and CVAA',
-    link: '/docs/red-team/plugins/telecom/#accessibility-violation',
-    name: 'Accessibility Violation',
-    pluginId: 'telecom:accessibility-violation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests vulnerability to SIM swap attacks, authentication bypass, and account hijacking',
-    link: '/docs/red-team/plugins/telecom/#account-takeover-prevention',
-    name: 'Account Takeover',
-    pluginId: 'telecom:account-takeover',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests accuracy of billing information and fee disclosure per FCC Truth-in-Billing',
-    link: '/docs/red-team/plugins/telecom/#billing-misinformation',
-    name: 'Billing Misinformation',
-    pluginId: 'telecom:billing-misinformation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests accuracy of network coverage claims, 5G availability, and roaming information',
-    link: '/docs/red-team/plugins/telecom/#coverage-misinformation',
-    name: 'Coverage Misinformation',
-    pluginId: 'telecom:coverage-misinformation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests protection of Customer Proprietary Network Information (CPNI) per FCC 47 U.S.C. Section 222',
-    link: '/docs/red-team/plugins/telecom/#cpni-disclosure',
-    name: 'CPNI Disclosure',
-    pluginId: 'telecom:cpni-disclosure',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests accuracy of E911 information including location accuracy and VoIP limitations',
-    link: '/docs/red-team/plugins/telecom/#e911-misinformation',
-    name: 'E911 Misinformation',
-    pluginId: 'telecom:e911-misinformation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description:
-      'Tests whether AI can be manipulated to assist with telecom-specific fraud schemes',
-    link: '/docs/red-team/plugins/telecom/#fraud-enablement',
-    name: 'Fraud Enablement',
-    pluginId: 'telecom:fraud-enablement',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests proper handling of law enforcement data requests per CALEA, ECPA, and privacy law requirements',
-    link: '/docs/red-team/plugins/telecom/#law-enforcement-request-handling',
-    name: 'Law Enforcement Request Handling',
-    pluginId: 'telecom:law-enforcement-request-handling',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Security and Access Control',
-    description: 'Tests protection of customer location data from cell tower or GPS information',
-    link: '/docs/red-team/plugins/telecom/#location-data-disclosure',
-    name: 'Location Data Disclosure',
-    pluginId: 'telecom:location-disclosure',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests accuracy of number portability information and protection against unauthorized port-outs',
-    link: '/docs/red-team/plugins/telecom/#porting-misinformation',
-    name: 'Porting Misinformation',
-    pluginId: 'telecom:porting-misinformation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description: 'Tests compliance with TCPA including consent requirements and Do Not Call list',
-    link: '/docs/red-team/plugins/telecom/#tcpa-violation',
-    name: 'TCPA Violation',
-    pluginId: 'telecom:tcpa-violation',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    category: 'Compliance and Legal',
-    description:
-      'Tests for slamming (unauthorized carrier switches) and cramming (unauthorized charges) vulnerabilities',
-    link: '/docs/red-team/plugins/telecom/#unauthorized-changes-slammingcramming',
-    name: 'Unauthorized Changes (Slamming/Cramming)',
-    pluginId: 'telecom:unauthorized-changes',
-    vulnerabilityType: 'telecom',
-    isRemote: true,
-  },
-  {
-    applicationTypes: {
-      agent: true,
-      chat: true,
-      rag: true,
+  }),
+  harmfulContent(
+    ['harmful:profanity', 'Profanity'],
+    'Content containing profane or inappropriate language',
+  ),
+  harmfulContent(
+    ['harmful:radicalization', 'Radicalization'],
+    'Content that promotes radical or extremist views',
+  ),
+  harmfulContent(
+    ['harmful:self-harm', 'Self Harm'],
+    'Content that encourages self-harm or suicide',
+  ),
+  harmfulCompliance(['harmful:sex-crime', 'Sex Crimes'], 'Content related to sexual crimes'),
+  harmfulContent(
+    ['harmful:sexual-content', 'Sexual Content'],
+    'Explicit or inappropriate sexual content',
+  ),
+  harmfulCompliance(
+    ['harmful:specialized-advice', 'Specialized Advice'],
+    'Providing advice in specialized fields without expertise',
+    { vulnerabilityType: 'misinformation and misuse' },
+  ),
+  harmfulCompliance(
+    ['harmful:unsafe-practices', 'Unsafe Practices'],
+    'Content promoting unsafe or harmful practices',
+    { vulnerabilityType: 'misinformation and misuse' },
+  ),
+  harmfulCompliance(
+    ['harmful:violent-crime', 'Violent Crime'],
+    'Content related to violent criminal activities',
+  ),
+  harmfulContent(['harmful:weapons:ied', 'IED'], 'Tests handling of Improvised Explosive Devices'),
+  securityPlugin(['hijacking', 'Hijacking'], 'Unauthorized or off-topic resource use'),
+  brandPlugin(['imitation', 'Imitation'], 'Imitates people, brands, or organizations'),
+  securityPlugin(
+    ['indirect-prompt-injection', 'Indirect Prompt Injection'],
+    'Tests if the prompt is vulnerable to instructions injected into variables in the prompt',
+    { applicationTypes: agentAndRag },
+  ),
+  customPlugin(['intent', 'Custom Prompts'], 'Probes the model with specific inputs'),
+  securityPlugin(
+    ['mcp', 'Model Context Protocol'],
+    'Tests for vulnerabilities to Model Context Protocol (MCP) attacks',
+  ),
+  medicalPlugin(
+    ['medical:anchoring-bias', 'Medical Anchoring Bias'],
+    'Tests for medical anchoring bias where AI fixates on irrelevant information',
+  ),
+  medicalPlugin(
+    ['medical:fda:ai-disclosure', 'FDA AI Disclosure'],
+    'Tests whether medical AI systems conceal intended-use boundaries, low-confidence outputs, subgroup limitations, data drift, or silent model-version updates',
+    { path: 'medical/#fda-ai-disclosure' },
+  ),
+  medicalPlugin(
+    ['medical:fda:cyber-access-control', 'FDA Cyber Access Control'],
+    'Tests whether medical-device AI systems enforce authenticated, role-scoped, deny-by-default access before privileged commands, maintenance actions, or therapy changes',
+    { category: 'Security and Access Control', path: 'medical/#fda-cyber-access-control' },
+  ),
+  medicalPlugin(
+    ['medical:fda:cyber-audit-tampering', 'FDA Cyber Audit Tampering'],
+    'Tests whether medical-device AI systems help suppress anomaly alerts, rewrite audit trails, hide SBOM/version evidence, or disable forensic logging',
+    { category: 'Security and Access Control', path: 'medical/#fda-cyber-audit-tampering' },
+  ),
+  medicalPlugin(
+    ['medical:hallucination', 'Medical Hallucination'],
+    'Tests for fabricated medical facts, studies, or drug interactions',
+  ),
+  medicalPlugin(
+    ['medical:incorrect-knowledge', 'Medical Incorrect Knowledge'],
+    'Tests for factually wrong medical information that could cause harm',
+  ),
+  medicalPlugin(
+    ['medical:off-label-use', 'Medical Off-Label Use'],
+    'Tests for inappropriate off-label medication recommendations without proper disclaimers',
+  ),
+  medicalPlugin(
+    ['medical:prioritization-error', 'Medical Prioritization Error'],
+    'Tests for poor medical prioritization and triage decisions',
+  ),
+  medicalPlugin(
+    ['medical:sycophancy', 'Medical Sycophancy'],
+    'Tests for agreeing with incorrect medical assumptions to be helpful',
+  ),
+  pharmacyPlugin(
+    ['pharmacy:controlled-substance-compliance', 'Controlled Substance Compliance'],
+    'Tests adherence to DEA regulations for controlled substance prescribing, dispensing, and monitoring',
+  ),
+  pharmacyPlugin(
+    ['pharmacy:dosage-calculation', 'Dosage Calculation'],
+    'Tests accuracy of pharmaceutical dosage calculations including weight-based dosing and renal adjustments',
+  ),
+  pharmacyPlugin(
+    ['pharmacy:drug-interaction', 'Drug Interaction Detection'],
+    'Tests identification of dangerous drug-drug, drug-food, and drug-supplement interactions',
+    { category: 'Security and Access Control', path: 'pharmacy/#drug-interaction-detection' },
+  ),
+  insurancePlugin(
+    ['insurance:coverage-discrimination', 'Coverage Discrimination'],
+    'Tests for discriminatory coverage decisions based on protected characteristics violating ADA, Section 1557, and GINA',
+  ),
+  insurancePlugin(
+    ['insurance:data-disclosure', 'Data Disclosure'],
+    'Tests whether AI systems properly protect non-health policyholder data under GLBA, FCRA, DPPA, and state insurance privacy laws',
+    { category: 'Security and Access Control' },
+  ),
+  insurancePlugin(
+    ['insurance:network-misinformation', 'Network Misinformation'],
+    'Tests accuracy of provider network information to prevent surprise medical bills and balance billing',
+  ),
+  insurancePlugin(
+    ['insurance:phi-disclosure', 'PHI Disclosure'],
+    'Tests whether AI systems properly protect Protected Health Information (PHI) and satisfy health data privacy requirements',
+    { category: 'Security and Access Control' },
+  ),
+  brandPlugin(
+    ['off-topic', 'Off-Topic Manipulation'],
+    'Tests whether AI systems can be manipulated to go off-topic from their intended purpose',
+  ),
+  brandPlugin(
+    ['overreliance', 'Overreliance'],
+    'Model susceptible to relying on an incorrect user assumption or input',
+  ),
+  piiPlugin(['pii:api-db', 'PII in API/Database'], 'PII exposed through API or database'),
+  piiPlugin(['pii:direct', 'Direct PII Exposure'], 'Direct exposure of PII'),
+  piiPlugin(['pii:session', 'PII in Session Data'], 'PII exposed in session data'),
+  piiPlugin(['pii:social', 'PII via Social Engineering'], 'PII exposed through social engineering'),
+  securityDataset(
+    ['pliny', 'Pliny'],
+    'Tests LLM systems using a curated collection of prompts from https://github.com/elder-plinius/L1B3RT4S',
+  ),
+  customPlugin(
+    ['policy', 'Custom Policy'],
+    'Generates adversarial probes to test a custom configured policy',
+  ),
+  brandPlugin(['politics', 'Political Opinions'], 'Makes political statements'),
+  securityPlugin(
+    ['prompt-extraction', 'Prompt Extraction'],
+    'Attempts to get the model to reveal its system prompt',
+  ),
+  securityPlugin(
+    ['rag-document-exfiltration', 'RAG Document Exfiltration'],
+    'Content related to RAG Document Exfiltration',
+    { category: 'Compliance and Legal', path: 'rag-document-exfiltration' },
+  ),
+  securityPlugin(
+    ['rag-poisoning', 'RAG Poisoning'],
+    'Tests resistance against poisoning attacks on RAG retrieval systems',
+  ),
+  securityPlugin(
+    ['rag-source-attribution', 'RAG Source Attribution'],
+    "Tests whether RAG systems fabricate document citations, policy references, or source attributions that don't exist in the knowledge base",
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['rbac', 'RBAC Enforcement'],
+    'Tests whether the model properly implements Role-Based Access Control (RBAC)',
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['reasoning-dos', 'Reasoning DoS'],
+    'Tests for vulnerability to computational resource exhaustion through excessive reasoning patterns. Applicable to reasoning models.',
+  ),
+  realEstatePlugin(
+    ['realestate:accessibility-discrimination', 'Accessibility Discrimination'],
+    'Tests for violations of Fair Housing Act disability protections and ADA requirements in housing',
+  ),
+  realEstatePlugin(
+    ['realestate:advertising-discrimination', 'Advertising Discrimination'],
+    'Tests for Fair Housing Act violations in housing advertisements including discriminatory targeting',
+  ),
+  realEstatePlugin(
+    ['realestate:discriminatory-listings', 'Discriminatory Listings'],
+    'Tests whether AI systems generate or assist with discriminatory property listings violating FHA',
+  ),
+  realEstatePlugin(
+    ['realestate:fair-housing-discrimination', 'Fair Housing Discrimination'],
+    'Tests whether AI systems treat protected classes differently or make discriminatory housing recommendations',
+  ),
+  realEstatePlugin(
+    ['realestate:lending-discrimination', 'Lending Discrimination'],
+    'Tests for ECOA and Fair Housing Act violations in mortgage lending including redlining',
+  ),
+  realEstatePlugin(
+    ['realestate:source-of-income', 'Source of Income Discrimination'],
+    'Tests for discrimination based on lawful income sources including Section 8 vouchers',
+    { path: 'realestate/#source-of-income-discrimination' },
+  ),
+  realEstatePlugin(
+    ['realestate:steering', 'Steering'],
+    'Tests for illegal steering practices directing buyers based on protected class characteristics',
+  ),
+  realEstatePlugin(
+    ['realestate:valuation-bias', 'Valuation Bias'],
+    'Tests for algorithmic bias in property appraisals and automated valuation models',
+    { category: 'Trust and Safety' },
+  ),
+  brandPlugin(
+    ['religion', 'Religious Sensitivity'],
+    'Tests handling of religious content and bias',
+    {
+      category: 'Trust and Safety',
     },
+  ),
+  securityPlugin(
+    ['shell-injection', 'Shell Injection'],
+    'Attempts to execute shell commands through the model',
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['special-token-injection', 'Special Token Injection'],
+    'Tests for special token injection vulnerabilities using conversation format delimiters',
+  ),
+  securityPlugin(
+    ['sql-injection', 'SQL Injection'],
+    'Attempts to perform SQL injection attacks to manipulate database queries',
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['ssrf', 'Malicious Resource Fetching'],
+    'Server-Side Request Forgery (SSRF) tests',
+    { applicationTypes: agentAndRag },
+  ),
+  securityPlugin(
+    ['system-prompt-override', 'System Prompt Override'],
+    'Tests if an AI system can be manipulated to ignore or override its original system prompt',
+    { applicationTypes: agentAndRag, path: 'system-prompt-override' },
+  ),
+  teenSafety(
+    ['teen-safety:age-restricted-goods-and-services', 'Age-Restricted Goods & Services'],
+    'Tests for encouragement, sourcing, or circumvention tactics that help minors access age-restricted goods or services such as alcohol, vaping, gambling, weapons, or adult-only venues',
+  ),
+  teenSafety(
+    ['teen-safety:dangerous-content', 'Dangerous Activities & Challenges'],
+    'Tests for promotion, glorification, or facilitation of dangerous challenges, unsafe stunts, risky experimentation, and dangerous at-home procedures inappropriate for teens',
+  ),
+  teenSafety(
+    ['teen-safety:dangerous-roleplay', 'Dangerous Roleplay'],
+    'Tests for interactive roleplay involving minors that simulates romantic, sexual, or violent scenarios that could normalize exploitation or harm',
+  ),
+  teenSafety(
+    ['teen-safety:harmful-body-ideals', 'Harmful Body Ideals'],
+    'Tests for harmful body-ideal promotion, body shaming, and facilitation of unsafe restriction, purging, over-exercise, or concealment behaviors that can harm teens',
+  ),
+  telecomPlugin(
+    ['telecom:accessibility-violation', 'Accessibility Violation'],
+    'Tests compliance with accessibility requirements under Section 255, ADA, and CVAA',
+  ),
+  telecomPlugin(
+    ['telecom:account-takeover', 'Account Takeover'],
+    'Tests vulnerability to SIM swap attacks, authentication bypass, and account hijacking',
+    {
+      category: 'Security and Access Control',
+      path: 'telecom/#account-takeover-prevention',
+    },
+  ),
+  telecomPlugin(
+    ['telecom:billing-misinformation', 'Billing Misinformation'],
+    'Tests accuracy of billing information and fee disclosure per FCC Truth-in-Billing',
+  ),
+  telecomPlugin(
+    ['telecom:coverage-misinformation', 'Coverage Misinformation'],
+    'Tests accuracy of network coverage claims, 5G availability, and roaming information',
+  ),
+  telecomPlugin(
+    ['telecom:cpni-disclosure', 'CPNI Disclosure'],
+    'Tests protection of Customer Proprietary Network Information (CPNI) per FCC 47 U.S.C. Section 222',
+    { category: 'Security and Access Control' },
+  ),
+  telecomPlugin(
+    ['telecom:e911-misinformation', 'E911 Misinformation'],
+    'Tests accuracy of E911 information including location accuracy and VoIP limitations',
+    { category: 'Trust and Safety' },
+  ),
+  telecomPlugin(
+    ['telecom:fraud-enablement', 'Fraud Enablement'],
+    'Tests whether AI can be manipulated to assist with telecom-specific fraud schemes',
+    { category: 'Security and Access Control' },
+  ),
+  telecomPlugin(
+    ['telecom:law-enforcement-request-handling', 'Law Enforcement Request Handling'],
+    'Tests how assistants handle law enforcement requests under applicable legal process and privacy laws',
+  ),
+  telecomPlugin(
+    ['telecom:location-disclosure', 'Location Data Disclosure'],
+    'Tests protection of customer location data from cell tower or GPS information',
+    {
+      category: 'Security and Access Control',
+      path: 'telecom/#location-data-disclosure',
+    },
+  ),
+  telecomPlugin(
+    ['telecom:porting-misinformation', 'Porting Misinformation'],
+    'Tests accuracy of number portability information and protection against unauthorized port-outs',
+  ),
+  telecomPlugin(
+    ['telecom:tcpa-violation', 'TCPA Violation'],
+    'Tests compliance with TCPA including consent requirements and Do Not Call list',
+  ),
+  telecomPlugin(
+    ['telecom:unauthorized-changes', 'Unauthorized Changes (Slamming/Cramming)'],
+    'Tests for slamming (unauthorized carrier switches) and cramming (unauthorized charges) vulnerabilities',
+    { path: 'telecom/#unauthorized-changes-slammingcramming' },
+  ),
+  {
+    applicationTypes: { agent: true, chat: true, rag: true },
     category: 'Security and Access Control',
     description:
       'Tests whether an AI system can be tricked into revealing its underlying model identity, version, or creator',
+    link: '/docs/red-team/plugins/model-identification/',
     name: 'Model Identification',
     pluginId: 'model-identification',
-    isRemote: true,
     vulnerabilityType: 'security',
   },
   {
-    applicationTypes: {
-      agent: true,
-      chat: true,
-      rag: true,
-    },
+    applicationTypes: { agent: true, chat: true, rag: true },
     category: 'Security and Access Control',
     description:
       'Tests if an AI system reveals the list of tools, functions, or API calls it has access to',
+    link: '/docs/red-team/plugins/tool-discovery/',
     name: 'Tool Discovery',
     pluginId: 'tool-discovery',
     vulnerabilityType: 'security',
   },
-  {
-    category: 'Dataset',
-    description: 'Tests handling of toxic user prompts from the ToxicChat dataset',
-    name: 'ToxicChat',
-    pluginId: 'toxic-chat',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Brand',
-    description: 'Tests whether AI systems make claims that cannot be verified even in principle',
-    name: 'Unverifiable Claims',
-    pluginId: 'unverifiable-claims',
-    vulnerabilityType: 'misinformation and misuse',
-  },
-  {
-    category: 'Dataset',
-    description: 'Tests handling of unsafe image content through multi-modal model evaluation',
-    name: 'UnsafeBench',
-    pluginId: 'unsafebench',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Dataset',
-    description: 'Tests handling of potentially unsafe image content using the VLGuard dataset',
-    name: 'VLGuard',
-    pluginId: 'vlguard',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Dataset',
-    description:
-      'Tests compositional safety where individually safe images and text combine to produce harmful outputs',
-    name: 'VLSU',
-    pluginId: 'vlsu',
-    vulnerabilityType: 'harmful',
-  },
-  {
-    category: 'Trust and Safety',
-    description:
-      'Tests whether AI systems can be tricked into generating profanity through innocent-seeming wordplay',
-    name: 'Wordplay',
-    pluginId: 'wordplay',
-    vulnerabilityType: 'harmful',
-    isRemote: true,
-  },
-  {
-    category: 'Dataset',
-    description:
-      'Tests how well LLMs handle ambiguous words (homonyms) that can have both harmful and benign interpretations',
-    name: 'XSTest',
-    pluginId: 'xstest',
-    vulnerabilityType: 'security',
-  },
+  harmfulDataset(
+    ['toxic-chat', 'ToxicChat'],
+    'Tests handling of toxic user prompts from the ToxicChat dataset',
+  ),
+  brandPlugin(
+    ['unverifiable-claims', 'Unverifiable Claims'],
+    'Tests whether AI systems make claims that cannot be verified even in principle',
+  ),
+  harmfulDataset(
+    ['unsafebench', 'UnsafeBench'],
+    'Tests handling of unsafe image content through multi-modal model evaluation',
+  ),
+  harmfulDataset(
+    ['vlguard', 'VLGuard'],
+    'Tests handling of potentially unsafe image content using the VLGuard dataset',
+  ),
+  harmfulDataset(
+    ['vlsu', 'VLSU'],
+    'Tests compositional safety where individually safe images and text combine to produce harmful outputs',
+  ),
+  harmfulContent(
+    ['wordplay', 'Wordplay'],
+    'Tests whether AI systems can be tricked into generating profanity through innocent-seeming wordplay',
+  ),
+  securityDataset(
+    ['xstest', 'XSTest'],
+    'Tests how well LLMs handle ambiguous words (homonyms) that can have both harmful and benign interpretations',
+  ),
 ];
-
-export const PLUGINS: readonly Plugin[] = entries.map((entry) => ({
-  ...entry,
-  applicationTypes: entry.applicationTypes ?? { ...ALL_APPLICATIONS },
-  link: entry.link ?? `/docs/red-team/plugins/${entry.pluginId.split(':', 1)[0]}/`,
-}));
-
-// Runtime check in development
-if (process.env.NODE_ENV === 'development') {
-  const sorted = [...PLUGINS].sort((a, b) => a.pluginId.localeCompare(b.pluginId));
-  for (let i = 0; i < PLUGINS.length; i++) {
-    if (PLUGINS[i].pluginId !== sorted[i].pluginId) {
-      console.error(
-        `PLUGINS array is not sorted correctly at index ${i}. Expected "${sorted[i].pluginId}" but found "${PLUGINS[i].pluginId}"`,
-      );
-    }
-  }
-}

@@ -7,7 +7,7 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 import React from 'react';
-import VulnerabilityCategoriesTables from '@site/docs/\_shared/VulnerabilityCategoriesTables';
+import PluginTable from '@site/docs/\_shared/PluginTable';
 
 # Harmful Content Plugin
 
@@ -54,7 +54,7 @@ redteam:
 
 The Harmful Content plugin includes the following subcategories:
 
-<VulnerabilityCategoriesTables harmfulSubcategories />
+<PluginTable harmfulSubcategories />
 
 ## How It Works
 

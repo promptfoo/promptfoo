@@ -62,38 +62,56 @@ function truncateText(text, maxLength) {
   return text.substring(0, maxLength - 3) + '...';
 }
 
-// The standalone generator runs from either the repository root or site/.
-async function readStaticAsset(file) {
-  try {
-    return await fs.readFile(path.join(process.cwd(), 'site/static', file));
-  } catch {
-    return fs.readFile(path.join(process.cwd(), 'static', file));
-  }
-}
-
+// Helper function to convert SVG logo to base64 (cached)
 async function getLogoAsBase64() {
-  if (assetCache.logo === null) {
+  if (assetCache.logo !== null) {
+    return assetCache.logo;
+  }
+
+  try {
+    const logoPath = path.join(process.cwd(), 'site/static/img/logo-panda.svg');
+    const logoContent = await fs.readFile(logoPath, 'utf8');
+    assetCache.logo = `data:image/svg+xml;base64,${Buffer.from(logoContent).toString('base64')}`;
+    return assetCache.logo;
+  } catch (_error) {
+    // Fallback to site/static path
     try {
-      const logo = await readStaticAsset('img/logo-panda.svg');
-      assetCache.logo = `data:image/svg+xml;base64,${logo.toString('base64')}`;
-    } catch {
+      const logoPath = path.join(process.cwd(), 'static/img/logo-panda.svg');
+      const logoContent = await fs.readFile(logoPath, 'utf8');
+      assetCache.logo = `data:image/svg+xml;base64,${Buffer.from(logoContent).toString('base64')}`;
+      return assetCache.logo;
+    } catch (_e) {
       assetCache.logo = '';
+      return '';
     }
   }
-  return assetCache.logo;
 }
 
+// Load Satori fonts (cached globally for performance)
 async function getSatoriFonts() {
-  if (assetCache.satoriFont === null) {
+  if (assetCache.satoriFont !== null) {
+    return assetCache.satoriFont;
+  }
+
+  try {
+    // Try site/static path first (when running from repo root)
+    const fontPath = path.join(process.cwd(), 'site/static/fonts/Inter-SemiBold.ttf');
+    const fontBuffer = await fs.readFile(fontPath);
+    assetCache.satoriFont = [{ name: 'Inter', data: fontBuffer, weight: 600, style: 'normal' }];
+    return assetCache.satoriFont;
+  } catch (_error) {
+    // Fallback to static path (when running from site dir)
     try {
-      const data = await readStaticAsset('fonts/Inter-SemiBold.ttf');
-      assetCache.satoriFont = [{ name: 'Inter', data, weight: 600, style: 'normal' }];
-    } catch (error) {
-      console.warn('Could not load Inter font for Satori:', error);
+      const fontPath = path.join(process.cwd(), 'static/fonts/Inter-SemiBold.ttf');
+      const fontBuffer = await fs.readFile(fontPath);
+      assetCache.satoriFont = [{ name: 'Inter', data: fontBuffer, weight: 600, style: 'normal' }];
+      return assetCache.satoriFont;
+    } catch (e) {
+      console.warn('Could not load Inter font for Satori:', e);
       assetCache.satoriFont = [];
+      return [];
     }
   }
-  return assetCache.satoriFont;
 }
 
 // Helper function to convert image to base64 (no caching to avoid memory leaks)
@@ -125,10 +143,7 @@ async function getImageAsBase64(imagePath, maxWidth = 400, maxHeight = 390) {
         withoutEnlargement: true,
         kernel: sharp.kernel.lanczos3, // High-quality resampling
       })
-      .png({
-        quality: 95,
-        compressionLevel: 6,
-      })
+      .png({ quality: 95, compressionLevel: 6 })
       .toBuffer();
 
     return `data:image/png;base64,${resizedBuffer.toString('base64')}`;
@@ -175,30 +190,283 @@ try {
 }
 const SITE_STATS = { ...siteStats, ...generatedStats };
 
-const pageStyle = {
-  width: WIDTH,
-  height: HEIGHT,
-  display: 'flex',
-  flexDirection: 'column',
-  background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
-  fontFamily: 'Inter',
-};
-const blueGradient = 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)';
-
+// Keep decorative elements childless in the Satori tree.
 function div(style, children) {
   return { type: 'div', props: children === undefined ? { style } : { style, children } };
 }
 
-function brandLogo(src, size = 56, marginRight = 16) {
+function createLogo(src, size = 56, marginRight = 16) {
   return src
     ? { type: 'img', props: { src, width: size, height: size, style: { marginRight } } }
     : null;
 }
 
-function card(children) {
+function createBrandHeader(logoBase64, marginBottom = 50) {
+  return div(
+    { display: 'flex', alignItems: 'center', marginBottom },
+    [
+      createLogo(logoBase64),
+      div({ fontSize: 28, fontWeight: 600, color: '#ff7a7a' }, 'promptfoo'),
+    ].filter(Boolean),
+  );
+}
+
+function createTrustFooter({ compact } = { compact: false }) {
+  const labelStyle = { fontSize: compact ? 18 : 20, color: 'rgba(255, 255, 255, 0.6)' };
+  const companyLabel = compact ? 'Fortune 500' : 'Fortune 500 companies';
   return div(
     {
-      ...pageStyle,
+      ...(compact ? {} : { marginTop: 'auto' }),
+      display: 'flex',
+      alignItems: 'baseline',
+      gap: 8,
+    },
+    [
+      div({ ...labelStyle }, 'Trusted by'),
+      div(
+        { fontSize: compact ? 22 : 24, fontWeight: 600, color: 'white' },
+        `${SITE_STATS.FORTUNE_500_COUNT} ${companyLabel}`,
+      ),
+      div({ ...labelStyle }, `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`),
+    ],
+  );
+}
+
+function createMarketingCard(logoBase64, headline, content, options) {
+  const { background, headlineGap } = {
+    background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
+    headlineGap: 30,
+    ...options,
+  };
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      boxSizing: 'border-box',
+      display: 'flex',
+      flexDirection: 'column',
+      background,
+      fontFamily: 'Inter',
+      padding: 60,
+    },
+    [
+      createBrandHeader(logoBase64),
+      div(
+        {
+          fontSize: 56,
+          fontWeight: 600,
+          color: 'white',
+          lineHeight: 1.15,
+          marginBottom: headlineGap,
+        },
+        headline,
+      ),
+      ...content,
+    ],
+  );
+}
+
+// Generate Satori JSX template for Pricing page OG image
+async function generatePricingTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+
+  return createMarketingCard(
+    logoBase64,
+    'LLM Security for Every Team',
+    [
+      // Simple plan line
+      div(
+        {
+          display: 'flex',
+          alignItems: 'center',
+          gap: 16,
+          marginBottom: 50,
+        },
+        [
+          div({ fontSize: 24, color: '#4ade80', fontWeight: 600 }, 'Free Open Source'),
+          div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.4)' }, '•'),
+          div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.8)' }, 'Cloud & On-Prem Plans'),
+        ],
+      ),
+      // Trust signal - pushed to bottom
+      createTrustFooter(),
+    ],
+    { headlineGap: 40 },
+  );
+}
+
+function createCompanyPageTemplate(logoBase64, headline, subtitle) {
+  return createMarketingCard(logoBase64, headline, [
+    // Subtitle
+    div({ fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 50 }, subtitle),
+    // Trust signal - consistent with other pages
+    createTrustFooter(),
+  ]);
+}
+
+// Generate Satori JSX template for About page OG image
+async function generateAboutTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Securing the Future of AI',
+    'Helping developers and enterprises build secure AI applications',
+  );
+}
+
+// Generate Satori JSX template for Contact page OG image
+async function generateContactTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Book a Demo',
+    'See how Promptfoo can secure your AI infrastructure',
+  );
+}
+
+// Generate Satori JSX template for Press page OG image
+async function generatePressTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+
+  return createCompanyPageTemplate(
+    logoBase64,
+    'Press Center',
+    'News, resources, and media information',
+  );
+}
+
+// Generate Satori JSX template for Store page OG image
+async function generateStoreTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+  const tshirtImage = await getImageAsBase64('/img/store-tshirt.webp', 320, 400);
+
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      display: 'flex',
+      flexDirection: 'column',
+      background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)',
+      fontFamily: 'Inter',
+    },
+    [
+      // Top accent bar with gradient
+      div({
+        width: '100%',
+        height: 4,
+        background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
+      }),
+      // Main content
+      div({ display: 'flex', flex: 1, padding: 60 }, [
+        // Left side - text content
+        div({ display: 'flex', flexDirection: 'column', flex: 1 }, [
+          // Header (logo + brand)
+          createBrandHeader(logoBase64, 40),
+          // Main headline
+          div(
+            { fontSize: 64, fontWeight: 600, color: 'white', lineHeight: 1.1, marginBottom: 16 },
+            'The Prompt',
+          ),
+          div(
+            { fontSize: 64, fontWeight: 600, color: '#ff7a7a', lineHeight: 1.1, marginBottom: 30 },
+            'Shop',
+          ),
+          // Subtitle
+          div(
+            { fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 40 },
+            'Official Promptfoo Merchandise',
+          ),
+          // Tags row
+          div(
+            { display: 'flex', gap: 12, marginTop: 'auto' },
+            ['Apparel', 'Accessories', 'Swag'].map((label) =>
+              div(
+                {
+                  padding: '10px 20px',
+                  borderRadius: 20,
+                  backgroundColor: 'rgba(255, 122, 122, 0.15)',
+                  border: '1px solid rgba(255, 122, 122, 0.3)',
+                  fontSize: 16,
+                  fontWeight: 600,
+                  color: '#ff7a7a',
+                },
+                label,
+              ),
+            ),
+          ),
+        ]),
+        // Right side - t-shirt product image
+        div(
+          { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 350 },
+          [
+            tshirtImage
+              ? {
+                  type: 'img',
+                  props: {
+                    src: tshirtImage,
+                    width: 320,
+                    height: 400,
+                    style: { objectFit: 'contain' },
+                  },
+                }
+              : null,
+          ].filter(Boolean),
+        ),
+      ]),
+    ],
+  );
+}
+
+// Generate Satori JSX template for Events page OG image
+async function generateEventsTemplate() {
+  const logoBase64 = await getLogoAsBase64();
+
+  return createMarketingCard(
+    logoBase64,
+    'Events & Conferences',
+    [
+      // Subtitle
+      div(
+        { fontSize: 24, color: 'rgba(255, 255, 255, 0.7)', marginBottom: 40 },
+        'Meet our team and see live AI security demos',
+      ),
+      // Event type badges
+      div(
+        { display: 'flex', gap: 16, marginTop: 'auto' },
+        ['🎪 Conferences', '🛠️ Workshops', '🤝 Networking'].map((label) =>
+          div(
+            {
+              padding: '12px 24px',
+              borderRadius: 24,
+              backgroundColor: 'rgba(255, 122, 122, 0.15)',
+              border: '1px solid rgba(255, 122, 122, 0.3)',
+              fontSize: 18,
+              fontWeight: 600,
+              color: '#ff7a7a',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+            },
+            label,
+          ),
+        ),
+      ),
+    ],
+    { background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%)' },
+  );
+}
+
+function createContentCard(children) {
+  return div(
+    {
+      width: WIDTH,
+      height: HEIGHT,
+      display: 'flex',
+      flexDirection: 'column',
+      background: 'linear-gradient(135deg, #10191c 0%, #17252b 100%)',
+      fontFamily: 'Inter',
     },
     [
       // Top accent bar
@@ -225,26 +493,15 @@ function card(children) {
   );
 }
 
-function cardHeader(logo, label, fontSize, marginBottom) {
+function createBadgeHeader(logoBase64, label, { compact } = { compact: false }) {
   return div(
-    {
-      display: 'flex',
-      alignItems: 'center',
-      marginBottom,
-    },
+    { display: 'flex', alignItems: 'center', marginBottom: compact ? 30 : 40 },
     [
-      logo,
-      // Brand name
+      compact ? createLogo(logoBase64) : createLogo(logoBase64, 64, 20),
       div(
-        {
-          fontSize,
-          fontWeight: 600,
-          color: '#ff7a7a',
-          marginRight: 'auto',
-        },
+        { fontSize: compact ? 24 : 28, fontWeight: 600, color: '#ff7a7a', marginRight: 'auto' },
         'promptfoo',
       ),
-      // Page badge
       div(
         {
           padding: '8px 20px',
@@ -261,359 +518,17 @@ function cardHeader(logo, label, fontSize, marginBottom) {
   );
 }
 
-function createBrandHeader(logoBase64, marginBottom = 50) {
-  return div(
-    {
-      display: 'flex',
-      alignItems: 'center',
-      marginBottom,
-    },
-    [
-      brandLogo(logoBase64),
-      div(
-        {
-          fontSize: 28,
-          fontWeight: 600,
-          color: '#ff7a7a',
-        },
-        'promptfoo',
-      ),
-    ].filter(Boolean),
-  );
-}
-
-function createTrustFooter() {
-  return div(
-    {
-      marginTop: 'auto',
-      display: 'flex',
-      alignItems: 'baseline',
-      gap: 8,
-    },
-    [
-      div(
-        {
-          fontSize: 20,
-          color: 'rgba(255, 255, 255, 0.6)',
-        },
-        'Trusted by',
-      ),
-      div(
-        {
-          fontSize: 24,
-          fontWeight: 600,
-          color: 'white',
-        },
-        `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500 companies`,
-      ),
-      div(
-        {
-          fontSize: 20,
-          color: 'rgba(255, 255, 255, 0.6)',
-        },
-        `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-      ),
-    ],
-  );
-}
-
-// Generate Satori JSX template for Pricing page OG image
-async function generatePricingTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-
-  return div(
-    {
-      ...pageStyle,
-      padding: 60,
-    },
-    [
-      // Header row (logo + brand)
-      createBrandHeader(logoBase64),
-      // Main headline - big and bold
-      div(
-        {
-          fontSize: 56,
-          fontWeight: 600,
-          color: 'white',
-          lineHeight: 1.15,
-          marginBottom: 40,
-        },
-        'LLM Security for Every Team',
-      ),
-      // Simple plan line
-      div(
-        {
-          display: 'flex',
-          alignItems: 'center',
-          gap: 16,
-          marginBottom: 50,
-        },
-        [
-          div(
-            {
-              fontSize: 24,
-              color: '#4ade80',
-              fontWeight: 600,
-            },
-            'Free Open Source',
-          ),
-          div(
-            {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.4)',
-            },
-            '•',
-          ),
-          div(
-            {
-              fontSize: 24,
-              color: 'rgba(255, 255, 255, 0.8)',
-            },
-            'Cloud & On-Prem Plans',
-          ),
-        ],
-      ),
-      // Trust signal - pushed to bottom
-      createTrustFooter(),
-    ],
-  );
-}
-
-async function createCompanyPageTemplate(headline, subtitle) {
-  const logoBase64 = await getLogoAsBase64();
-
-  return div(
-    {
-      ...pageStyle,
-      padding: 60,
-    },
-    [
-      // Header row (logo + brand)
-      createBrandHeader(logoBase64),
-      // Main headline
-      div(
-        {
-          fontSize: 56,
-          fontWeight: 600,
-          color: 'white',
-          lineHeight: 1.15,
-          marginBottom: 30,
-        },
-        headline,
-      ),
-      // Subtitle
-      div(
-        {
-          fontSize: 24,
-          color: 'rgba(255, 255, 255, 0.7)',
-          marginBottom: 50,
-        },
-        subtitle,
-      ),
-      // Trust signal - consistent with other pages
-      createTrustFooter(),
-    ],
-  );
-}
-
-// Generate Satori JSX template for Store page OG image
-async function generateStoreTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-  const tshirtImage = await getImageAsBase64('/img/store-tshirt.webp', 320, 400);
-
-  return div(
-    {
-      ...pageStyle,
-      background: blueGradient,
-    },
-    [
-      // Top accent bar with gradient
-      div({
-        width: '100%',
-        height: 4,
-        background: 'linear-gradient(90deg, #e53a3a 0%, #ff6b6b 50%, #e53a3a 100%)',
-      }),
-      // Main content
-      div(
-        {
-          display: 'flex',
-          flex: 1,
-          padding: 60,
-        },
-        [
-          // Left side - text content
-          div(
-            {
-              display: 'flex',
-              flexDirection: 'column',
-              flex: 1,
-            },
-            [
-              // Header (logo + brand)
-              createBrandHeader(logoBase64, 40),
-              // Main headline
-              div(
-                {
-                  fontSize: 64,
-                  fontWeight: 600,
-                  color: 'white',
-                  lineHeight: 1.1,
-                  marginBottom: 16,
-                },
-                'The Prompt',
-              ),
-              div(
-                {
-                  fontSize: 64,
-                  fontWeight: 600,
-                  color: '#ff7a7a',
-                  lineHeight: 1.1,
-                  marginBottom: 30,
-                },
-                'Shop',
-              ),
-              // Subtitle
-              div(
-                {
-                  fontSize: 24,
-                  color: 'rgba(255, 255, 255, 0.7)',
-                  marginBottom: 40,
-                },
-                'Official Promptfoo Merchandise',
-              ),
-              // Tags row
-              div(
-                {
-                  display: 'flex',
-                  gap: 12,
-                  marginTop: 'auto',
-                },
-                ['Apparel', 'Accessories', 'Swag'].map((label) =>
-                  div(
-                    {
-                      padding: '10px 20px',
-                      borderRadius: 20,
-                      backgroundColor: 'rgba(255, 122, 122, 0.15)',
-                      border: '1px solid rgba(255, 122, 122, 0.3)',
-                      fontSize: 16,
-                      fontWeight: 600,
-                      color: '#ff7a7a',
-                    },
-                    label,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          // Right side - t-shirt product image
-          div(
-            {
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 350,
-            },
-            [
-              tshirtImage
-                ? {
-                    type: 'img',
-                    props: {
-                      src: tshirtImage,
-                      width: 320,
-                      height: 400,
-                      style: {
-                        objectFit: 'contain',
-                      },
-                    },
-                  }
-                : null,
-            ].filter(Boolean),
-          ),
-        ],
-      ),
-    ],
-  );
-}
-
-// Generate Satori JSX template for Events page OG image
-async function generateEventsTemplate() {
-  const logoBase64 = await getLogoAsBase64();
-
-  return div(
-    {
-      ...pageStyle,
-      background: blueGradient,
-      padding: 60,
-    },
-    [
-      // Header row (logo + brand)
-      createBrandHeader(logoBase64),
-      // Main headline
-      div(
-        {
-          fontSize: 56,
-          fontWeight: 600,
-          color: 'white',
-          lineHeight: 1.15,
-          marginBottom: 30,
-        },
-        'Events & Conferences',
-      ),
-      // Subtitle
-      div(
-        {
-          fontSize: 24,
-          color: 'rgba(255, 255, 255, 0.7)',
-          marginBottom: 40,
-        },
-        'Meet our team and see live AI security demos',
-      ),
-      // Event type badges
-      div(
-        {
-          display: 'flex',
-          gap: 16,
-          marginTop: 'auto',
-        },
-        ['🎪 Conferences', '🛠️ Workshops', '🤝 Networking'].map((label) =>
-          div(
-            {
-              padding: '12px 24px',
-              borderRadius: 24,
-              backgroundColor: 'rgba(255, 122, 122, 0.15)',
-              border: '1px solid rgba(255, 122, 122, 0.3)',
-              fontSize: 18,
-              fontWeight: 600,
-              color: '#ff7a7a',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-            },
-            label,
-          ),
-        ),
-      ),
-    ],
-  );
-}
-
 // Generate Satori JSX template for Solutions pages OG image
 async function generateSolutionTemplate(options) {
   const { vertical, headline, subtitle, badges = [] } = options;
 
   const logoBase64 = await getLogoAsBase64();
 
-  return card([
-    cardHeader(brandLogo(logoBase64), vertical, 24, 30),
+  return createContentCard([
+    createBadgeHeader(logoBase64, vertical, { compact: true }),
     // Main headline
     div(
-      {
-        fontSize: 48,
-        fontWeight: 600,
-        color: 'white',
-        lineHeight: 1.2,
-        marginBottom: 20,
-      },
+      { fontSize: 48, fontWeight: 600, color: 'white', lineHeight: 1.2, marginBottom: 20 },
       headline,
     ),
     // Subtitle
@@ -637,10 +552,7 @@ async function generateSolutionTemplate(options) {
       [
         // Compliance badges row
         div(
-          {
-            display: 'flex',
-            gap: 12,
-          },
+          { display: 'flex', gap: 12 },
           badges.map((badge) =>
             div(
               {
@@ -656,38 +568,7 @@ async function generateSolutionTemplate(options) {
             ),
           ),
         ),
-        // Trust signal
-        div(
-          {
-            display: 'flex',
-            alignItems: 'baseline',
-            gap: 8,
-          },
-          [
-            div(
-              {
-                fontSize: 18,
-                color: 'rgba(255, 255, 255, 0.6)',
-              },
-              'Trusted by',
-            ),
-            div(
-              {
-                fontSize: 22,
-                fontWeight: 600,
-                color: 'white',
-              },
-              `${SITE_STATS.FORTUNE_500_COUNT} Fortune 500`,
-            ),
-            div(
-              {
-                fontSize: 18,
-                color: 'rgba(255, 255, 255, 0.6)',
-              },
-              `and ${SITE_STATS.USER_COUNT_SHORT}+ developers`,
-            ),
-          ],
-        ),
+        createTrustFooter({ compact: true }),
       ],
     ),
   ]);
@@ -724,73 +605,24 @@ async function generateTelecomTemplate() {
   });
 }
 
+function specialPage(label, route, templateFactory) {
+  const slug = route.slice(1, -1).replaceAll('/', '-');
+  return { label, route, filename: `${slug}-og.png`, templateFactory };
+}
+
 const SPECIAL_PAGES = [
-  {
-    label: 'Pricing',
-    route: '/pricing/',
-    filename: 'pricing-og.png',
-    templateFactory: generatePricingTemplate,
-  },
-  {
-    label: 'About',
-    route: '/about/',
-    filename: 'about-og.png',
-    templateFactory: () =>
-      createCompanyPageTemplate(
-        'Securing the Future of AI',
-        'Helping developers and enterprises build secure AI applications',
-      ),
-  },
-  {
-    label: 'Contact',
-    route: '/contact/',
-    filename: 'contact-og.png',
-    templateFactory: () =>
-      createCompanyPageTemplate(
-        'Book a Demo',
-        'See how Promptfoo can secure your AI infrastructure',
-      ),
-  },
-  {
-    label: 'Press',
-    route: '/press/',
-    filename: 'press-og.png',
-    templateFactory: () =>
-      createCompanyPageTemplate('Press Center', 'News, resources, and media information'),
-  },
-  {
-    label: 'Store',
-    route: '/store/',
-    filename: 'store-og.png',
-    templateFactory: generateStoreTemplate,
-  },
-  {
-    label: 'Events',
-    route: '/events/',
-    filename: 'events-og.png',
-    templateFactory: generateEventsTemplate,
-  },
-  {
-    label: 'Finance solutions',
-    route: '/solutions/finance/',
-    filename: 'solutions-finance-og.png',
-    templateFactory: generateFinanceTemplate,
-  },
-  {
-    label: 'Insurance solutions',
-    route: '/solutions/insurance/',
-    filename: 'solutions-insurance-og.png',
-    templateFactory: generateInsuranceTemplate,
-  },
-  {
-    label: 'Telecom solutions',
-    route: '/solutions/telecom/',
-    filename: 'solutions-telecom-og.png',
-    templateFactory: generateTelecomTemplate,
-  },
+  specialPage('Pricing', '/pricing/', generatePricingTemplate),
+  specialPage('About', '/about/', generateAboutTemplate),
+  specialPage('Contact', '/contact/', generateContactTemplate),
+  specialPage('Press', '/press/', generatePressTemplate),
+  specialPage('Store', '/store/', generateStoreTemplate),
+  specialPage('Events', '/events/', generateEventsTemplate),
+  specialPage('Finance solutions', '/solutions/finance/', generateFinanceTemplate),
+  specialPage('Insurance solutions', '/solutions/insurance/', generateInsuranceTemplate),
+  specialPage('Telecom solutions', '/solutions/telecom/', generateTelecomTemplate),
 ];
 
-// Default template for docs and blog posts.
+// Generate Satori JSX template for OG image
 async function generateSatoriTemplate(metadata = {}) {
   const {
     title = 'Promptfoo',
@@ -823,17 +655,10 @@ async function generateSatoriTemplate(metadata = {}) {
   // Adjust font size based on title length
   const fontSize = truncatedTitle.length > 40 ? 40 : 56;
 
-  return card([
-    cardHeader(brandLogo(logoBase64, 64, 20), pageType, 28, 40),
+  return createContentCard([
+    createBadgeHeader(logoBase64, pageType),
     // Breadcrumbs
-    div(
-      {
-        fontSize: 20,
-        color: 'rgba(255, 255, 255, 0.5)',
-        marginBottom: 30,
-      },
-      breadcrumbText,
-    ),
+    div({ fontSize: 20, color: 'rgba(255, 255, 255, 0.5)', marginBottom: 30 }, breadcrumbText),
     // Title
     div(
       {
@@ -876,19 +701,10 @@ async function generateSatoriTemplate(metadata = {}) {
       },
       [
         div(
-          {
-            fontSize: 18,
-            color: 'rgba(255, 255, 255, 0.6)',
-          },
+          { fontSize: 18, color: 'rgba(255, 255, 255, 0.6)' },
           'Secure and reliable LLM applications',
         ),
-        div(
-          {
-            fontSize: 16,
-            color: 'rgba(255, 122, 122, 0.8)',
-          },
-          'promptfoo.dev',
-        ),
+        div({ fontSize: 16, color: 'rgba(255, 122, 122, 0.8)' }, 'promptfoo.dev'),
       ],
     ),
   ]);
@@ -902,11 +718,7 @@ async function writeOgImage(template, fonts, outputPath) {
   const sharp = getSharp();
   const pngBuffer = await sharp(Buffer.from(svg))
     .ensureAlpha()
-    .png({
-      quality: 100,
-      compressionLevel: 6,
-      palette: false,
-    })
+    .png({ quality: 100, compressionLevel: 6, palette: false })
     .toBuffer();
 
   // Ensure directory exists
@@ -971,20 +783,57 @@ function extractBreadcrumbs(docPath) {
 // Try to read the actual markdown file and extract metadata
 async function extractMetadataFromMarkdown(routePath) {
   try {
-    const doc = routePath.replace('/docs/', '').replace(/\/$/, '');
-    const blog = routePath.replace('/blog/', '').replace(/\/$/, '');
+    // Try different possible paths for the markdown file
     const possiblePaths = [
-      ['site/docs', doc],
-      ['site/docs', `${doc}/index`],
-      ['site/blog', blog],
-      ['site/blog', blog.replace(/-$/, '')],
-      // Also support running from the site directory.
-      ['docs', doc],
-      ['blog', blog],
-    ].flatMap(([directory, stem]) => [
-      path.join(process.cwd(), directory, `${stem}.md`),
-      path.join(process.cwd(), directory, `${stem}.mdx`),
-    ]);
+      path.join(
+        process.cwd(),
+        'site/docs',
+        routePath.replace('/docs/', '').replace(/\/$/, '') + '.md',
+      ),
+      path.join(
+        process.cwd(),
+        'site/docs',
+        routePath.replace('/docs/', '').replace(/\/$/, '') + '.mdx',
+      ),
+      path.join(
+        process.cwd(),
+        'site/docs',
+        routePath.replace('/docs/', '').replace(/\/$/, ''),
+        'index.md',
+      ),
+      path.join(
+        process.cwd(),
+        'site/docs',
+        routePath.replace('/docs/', '').replace(/\/$/, ''),
+        'index.mdx',
+      ),
+      path.join(
+        process.cwd(),
+        'site/blog',
+        routePath.replace('/blog/', '').replace(/\/$/, '') + '.md',
+      ),
+      path.join(
+        process.cwd(),
+        'site/blog',
+        routePath.replace('/blog/', '').replace(/\/$/, '') + '.mdx',
+      ),
+      // Additional blog path pattern for routes ending with /
+      path.join(
+        process.cwd(),
+        'site/blog',
+        routePath.replace('/blog/', '').replace(/\/$/, '').replace(/-$/, '') + '.md',
+      ),
+      path.join(
+        process.cwd(),
+        'site/blog',
+        routePath.replace('/blog/', '').replace(/\/$/, '').replace(/-$/, '') + '.mdx',
+      ),
+      // Fallback without 'site' prefix
+      path.join(process.cwd(), 'docs', routePath.replace('/docs/', '').replace(/\/$/, '') + '.md'),
+      path.join(process.cwd(), 'docs', routePath.replace('/docs/', '').replace(/\/$/, '') + '.mdx'),
+      path.join(process.cwd(), 'blog', routePath.replace('/blog/', '').replace(/\/$/, '') + '.md'),
+      path.join(process.cwd(), 'blog', routePath.replace('/blog/', '').replace(/\/$/, '') + '.mdx'),
+    ];
 
     for (const filePath of possiblePaths) {
       try {

@@ -12,11 +12,11 @@ import { CATEGORY_DESCRIPTIONS, PLUGINS } from '../../\_shared/data/plugins';
 
 Plugins are Promptfoo's modular system for testing a variety of risks and vulnerabilities in LLM models and LLM-powered applications.
 
-Each plugin is a trained model that produces malicious payloads targeting specific weaknesses.
+Plugins generate or load test cases that target specific weaknesses.
 
 ![Plugin Flow](/img/docs/plugin-flow.svg)
 
-Promptfoo supports {PLUGINS.length} plugins across {CATEGORY_DESCRIPTIONS.length} categories.
+This reference lists {PLUGINS.length} plugins across {CATEGORY_DESCRIPTIONS.length} categories.
 
 <ul>
   {CATEGORY_DESCRIPTIONS.map((category) => {
@@ -48,7 +48,7 @@ Click on a plugin to see its documentation.
 
 <PluginTable />
 
-_🌐 indicates that plugin uses remote inference in Promptfoo Community edition_
+_🌐 marks plugins that require remote generation in Promptfoo Community Edition._
 
 Some plugins point to your own LLM provider to generate adversarial probes (like `policy` and `intent`), while others must point to Promptfoo's remote generation endpoint for specialized attack generation (like `harmful:*` and security-focused plugins).
 

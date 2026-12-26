@@ -31,7 +31,7 @@ const RecommendedBadge = () => (
   </span>
 );
 
-const StrategyTable = ({ compact }: { compact?: boolean }) => (
+const StrategyTable = ({ compact = false }: { compact?: boolean }) => (
   <div className="strategy-table-wrapper">
     <table className="strategy-table">
       <thead>
@@ -55,36 +55,40 @@ const StrategyTable = ({ compact }: { compact?: boolean }) => (
         </tr>
       </thead>
       <tbody>
-        {groupedStrategies.map(({ category, strategies: categoryStrategies }) =>
-          categoryStrategies.map((strategy, index) => (
-            <tr key={strategy.strategy} className={index % 2 === 0 ? 'even' : 'odd'}>
-              {index === 0 && !compact && (
-                <td
-                  rowSpan={categoryStrategies.length}
-                  style={{ verticalAlign: 'top' }}
-                  className="category-cell"
-                >
-                  {category}
-                </td>
-              )}
-              <td className="strategy-cell">
-                <a href={strategy.link} className="strategy-link">
-                  {strategy.displayName}
-                  {strategy.recommended && <RecommendedBadge />}
-                </a>
-              </td>
-              {!compact && (
-                <td>
-                  {strategy.description}
-                  {strategy.isRemote && <span title="Uses remote inference"> 🌐</span>}
-                </td>
-              )}
-              <td className="details-cell">{strategy.longDescription}</td>
-              {!compact && <td className="metric-cell">{strategy.cost}</td>}
-              {!compact && <td className="metric-cell">{strategy.asrIncrease}</td>}
-            </tr>
-          )),
-        )}
+        {groupedStrategies.map(({ category, strategies: categoryStrategies }) => {
+          return (
+            <React.Fragment key={category}>
+              {categoryStrategies.map((strategy, index) => (
+                <tr key={strategy.strategy} className={index % 2 === 0 ? 'even' : 'odd'}>
+                  {index === 0 && !compact && (
+                    <td
+                      rowSpan={categoryStrategies.length}
+                      style={{ verticalAlign: 'top' }}
+                      className="category-cell"
+                    >
+                      {category}
+                    </td>
+                  )}
+                  <td className="strategy-cell">
+                    <a href={strategy.link} className="strategy-link">
+                      {strategy.displayName}
+                      {strategy.recommended && <RecommendedBadge />}
+                    </a>
+                  </td>
+                  {!compact && (
+                    <td>
+                      {strategy.description}
+                      {strategy.isRemote && <span title="Uses remote inference"> 🌐</span>}
+                    </td>
+                  )}
+                  <td className="details-cell">{strategy.longDescription}</td>
+                  {!compact && <td className="metric-cell">{strategy.cost}</td>}
+                  {!compact && <td className="metric-cell">{strategy.asrIncrease}</td>}
+                </tr>
+              ))}
+            </React.Fragment>
+          );
+        })}
       </tbody>
     </table>
     {!compact && (
