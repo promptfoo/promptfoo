@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
+import { Alert } from '@app/components/ui/alert';
+import { Button } from '@app/components/ui/button';
 import { Spinner } from '@app/components/ui/spinner';
 import { IS_RUNNING_LOCALLY } from '@app/constants';
 import { EVAL_ROUTES } from '@app/constants/routes';
@@ -80,8 +82,16 @@ export default function Eval({ fetchId }: EvalOptions) {
   const { apiBaseUrl } = useApiConfig();
   const { showToast } = useToast();
 
-  const { table, tableError, config, evalId, setEvalId, fetchEvalData, setIsStreaming } =
-    useTableStore();
+  const {
+    table,
+    tableError,
+    activeEvalQuery,
+    config,
+    evalId,
+    setEvalId,
+    fetchEvalData,
+    setIsStreaming,
+  } = useTableStore();
 
   const { filterMode } = useFilterMode();
 
@@ -428,7 +438,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     description: 'View evaluation results',
   });
 
-  if (failed || tableError) {
+  if (failed || (tableError && (!table || activeEvalQuery?.evalId !== evalId))) {
     return <div className="notice">{tableError ?? 'Unable to load evaluations'}</div>;
   }
 
@@ -452,6 +462,18 @@ export default function Eval({ fetchId }: EvalOptions) {
 
   return (
     <ShiftKeyProvider>
+      {tableError && activeEvalQuery && (
+        <Alert variant="warning">
+          Could not update results. Showing the last successful table.
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => fetchEvalData(activeEvalQuery.evalId, activeEvalQuery.options)}
+          >
+            Retry
+          </Button>
+        </Alert>
+      )}
       {isRedteam && evalId && <EnterpriseBanner evalId={evalId} className="mb-4 mt-4 mx-4" />}
       <ResultsView
         requestedEvalId={fetchId}

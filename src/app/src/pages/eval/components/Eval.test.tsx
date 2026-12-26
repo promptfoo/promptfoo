@@ -518,3 +518,15 @@ it.each([0, 7])('preserves numeric metadata equality for %s', async (value) => {
   act(() => state().addFilter(filter));
   expect(JSON.parse(new URLSearchParams(location.search).get('filter')!)[0]).toMatchObject(numeric);
 });
+
+it('keeps the picker and retries the requested page after a failed update', async () => {
+  await visit();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(() => state().fetchEvalData('first', { pageIndex: 1, searchText: 'rain' }));
+  expectResults('first');
+  expect(screen.getByText(/Showing the last successful table/)).toBeVisible();
+  const failedUrl = table.mock.lastCall![1].href;
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(table.mock.lastCall![1].href).toBe(failedUrl);
+  expect(screen.queryByText(/Showing the last successful table/)).toBeNull();
+});
