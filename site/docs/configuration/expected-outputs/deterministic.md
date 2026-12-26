@@ -1343,7 +1343,7 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 ### Rouge-N
 
-The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold.
+The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold. `threshold` defaults to `0.75` and must be a finite number between `0` and `1` for `rouge-n`, `rouge-l`, `rouge-s`, and their `not-` inverses.
 
 ROUGE-N is a **recall-oriented** metric that measures how much of the reference text appears in the generated output. It counts overlapping n-grams (word sequences) between the two texts.
 
