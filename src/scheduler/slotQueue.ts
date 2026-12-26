@@ -237,13 +237,13 @@ export class SlotQueue {
   markRateLimited(retryAfterMs?: number, selectedResetAt?: number): void {
     const now = Date.now();
     this.clearExpiredQuotaState(now);
-    // A generic reset has no dimension and remains a conservative backoff boundary.
-    // A reset-only 429 leaves exhaustion unknown, so preserve that explicit
-    // deadline without treating a known-positive quota as exhausted.
-    const unknownQuotaResets = [
-      this.requests.remaining === null ? this.requests.resetAt : null,
-      this.tokens.remaining === null ? this.tokens.resetAt : null,
-    ].filter((resetAt): resetAt is number => resetAt !== null);
+    // A 429 with a reset but no count implies exhaustion only until that
+    // budget resets or a fresh observation restores a positive balance.
+    for (const quota of [this.requests, this.tokens]) {
+      if (quota.resetAt !== null && quota.remaining === null) {
+        quota.remaining = 0;
+      }
+    }
     const genericReset =
       this.requests.resetAt === null && this.tokens.resetAt === null ? this.resetAt : null;
     const selectedDeadline =
@@ -257,12 +257,7 @@ export class SlotQueue {
         : undefined);
     // Known exhausted quotas already block admission. Copying their clocks into
     // request-wide backoff would defeat a later response restoring the balance.
-    const backoff = Math.max(
-      this.rateLimitedUntil ?? 0,
-      genericReset ?? 0,
-      ...unknownQuotaResets,
-      deadline ?? 0,
-    );
+    const backoff = Math.max(this.rateLimitedUntil ?? 0, genericReset ?? 0, deadline ?? 0);
     if (deadline !== undefined || backoff > now) {
       this.rateLimitedUntil = backoff;
     } else if (this.getQuotaResetTimes().length === 0) {

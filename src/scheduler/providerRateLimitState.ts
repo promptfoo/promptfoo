@@ -22,14 +22,14 @@ import { DEFAULT_RETRY_POLICY, getRetryDelay, type RetryPolicy, shouldRetry } fr
 import { SlotQueue } from './slotQueue';
 import { isRateLimitError, type RateLimitExecuteOptions } from './types';
 
-// A generic reset is an explicit backoff. A future per-budget reset stays
-// replaceable by fresh quota. Preserve elapsed deadlines to avoid a fallback.
+// Only generic resets impose a response-wide wait. The queue manages
+// per-budget holds, including expiry and replacement by a newer observation.
+// An explicit zero wait keeps those cases distinct from a missing clock.
 function getResponseBackoff(parsed: ParsedRateLimitHeaders, now: number): number | undefined {
   if (parsed.resetAtRequests === undefined && parsed.resetAtTokens === undefined) {
     return parsed.resetAt;
   }
-  const resetAt = getQuotaResetAt(parsed);
-  return resetAt !== undefined && resetAt <= now ? resetAt : undefined;
+  return getQuotaResetAt(parsed) === undefined ? undefined : now;
 }
 
 export class RateLimitExhaustedError extends Error {

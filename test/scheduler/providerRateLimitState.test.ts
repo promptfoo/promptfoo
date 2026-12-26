@@ -590,40 +590,81 @@ describe('ProviderRateLimitState', () => {
     await expect(next).resolves.toBe('ready');
   });
 
-  it('releases the quota hold after concurrent recovery and the retry floor', async () => {
-    const started = createDeferred<void>();
-    const restore = createDeferred<void>();
-    const active = state.executeWithRetry(
-      'active',
-      async (observe) => {
-        started.resolve();
-        await restore.promise;
-        observe?.({ 'x-ratelimit-remaining-requests': '1' });
-      },
-      {},
-    );
-    await started.promise;
-    await state
-      .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
-        getHeaders: () => ({
-          'x-ratelimit-remaining-requests': '0',
-          'x-ratelimit-reset-requests': '60s',
-          'retry-after-ms': '1000',
-        }),
-        isRateLimited: () => true,
-        maxRetriesOverride: 0,
-      })
-      .catch(() => undefined);
-    const call = vi.fn(async () => 'ready');
-    const next = state.executeWithRetry('next', call, {});
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(call).not.toHaveBeenCalled();
-    restore.resolve();
-    await active;
-    await vi.advanceTimersByTimeAsync(0);
-    expect(call).toHaveBeenCalledOnce();
-    await expect(next).resolves.toBe('ready');
-  });
+  it.each([
+    ['requests', '0'],
+    ['tokens', '0'],
+    ['requests', undefined],
+    ['tokens', undefined],
+  ] as const)(
+    'releases the %s quota hold with count %s after recovery and the retry floor',
+    async (budget, count) => {
+      const started = createDeferred<void>();
+      const restore = createDeferred<void>();
+      const active = state.executeWithRetry(
+        'active',
+        async (observe) => {
+          started.resolve();
+          await restore.promise;
+          observe?.({ [`x-ratelimit-remaining-${budget}`]: '1' });
+        },
+        {},
+      );
+      await started.promise;
+      await state
+        .executeWithRetry('limited', async () => ({ error: 'HTTP 429' }), {
+          getHeaders: () => ({
+            ...(count ? { [`x-ratelimit-remaining-${budget}`]: count } : {}),
+            [`x-ratelimit-reset-${budget}`]: '10m',
+            'retry-after-ms': '1000',
+          }),
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        })
+        .catch(() => undefined);
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('next', call, {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(call).not.toHaveBeenCalled();
+      restore.resolve();
+      await active;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
+
+  it.each(['requests', 'tokens'])(
+    'does not invent a new backoff for a superseded %s error',
+    async (budget) => {
+      const late = {
+        [`x-ratelimit-remaining-${budget}`]: '0',
+        [`x-ratelimit-reset-${budget}`]: '5s',
+      };
+      recordHeaderReceipt(late, Date.now());
+      const failed = state.executeWithRetry(
+        'slow-error',
+        async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+          await state.executeWithRetry('companion', async () => 'ready', {
+            getHeaders: () => ({ [`x-ratelimit-remaining-${budget}`]: '10' }),
+          });
+          await vi.advanceTimersByTimeAsync(1000);
+          return { error: 'rate limit' };
+        },
+        {
+          getHeaders: () => late,
+          isRateLimited: () => true,
+          maxRetriesOverride: 0,
+        },
+      );
+      await expect(failed).rejects.toThrow(/rate limit exceeded/i);
+      const call = vi.fn(async () => 'ready');
+      const next = state.executeWithRetry('queued', call, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(call).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe('ready');
+    },
+  );
 
   it('lowers the cap before restoring quota to waiting callers', async () => {
     const started = createDeferred<void>();
