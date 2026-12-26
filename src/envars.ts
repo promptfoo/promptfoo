@@ -346,6 +346,9 @@ type EnvVars = {
   // FAL
   FAL_KEY?: string;
 
+  // Fish Audio
+  FISH_API_KEY?: string;
+
   // GitHub
   GITHUB_TOKEN?: string;
 
