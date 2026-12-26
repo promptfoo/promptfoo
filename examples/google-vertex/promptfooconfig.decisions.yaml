@@ -4,7 +4,6 @@ description: Identify damaged products with Vertex Gemini Decision 2
 providers:
   - id: vertex:decisions:gemini-decision-2
     config:
-      projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
       region: global
       questions:
         damaged:

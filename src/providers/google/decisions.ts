@@ -49,6 +49,19 @@ type DecisionsResult =
 
 const mediaTypes = new Set(['image', 'audio', 'video', 'document']);
 
+// Headers can include the offending value in a TypeError, before we can redact it.
+function requestHeaders(init?: HeadersInit, apiKey?: string) {
+  try {
+    const headers = new Headers(init);
+    if (apiKey) {
+      headers.set('x-goog-api-key', apiKey);
+    }
+    return headers;
+  } catch {
+    throw new Error('Invalid Gemini Decisions request headers.');
+  }
+}
+
 function isContentBlock(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || !('type' in value)) {
     return false;
@@ -210,15 +223,14 @@ export class GoogleDecisionsProvider implements ApiProvider {
     const { config } = this;
     const { env } = this.options;
     if (!config.vertexai) {
-      const apiKey = this.getApiKey();
+      const apiKey = this.getApiKey()?.trim();
       if (!apiKey) {
         throw new Error(
           'Gemini Decisions requires an API key. Set GOOGLE_API_KEY or GEMINI_API_KEY, or configure apiKey.',
         );
       }
       const base = getGoogleApiBaseUrl(config, env).replace(/\/+$/, '');
-      const headers = new Headers(config.headers);
-      headers.set('x-goog-api-key', apiKey);
+      const headers = requestHeaders(config.headers, apiKey);
       return { url: `${base}/v1beta/decisions`, headers, secret: apiKey };
     }
 
@@ -237,7 +249,9 @@ export class GoogleDecisionsProvider implements ApiProvider {
     ) {
       throw new Error('Vertex Decisions only supports Google-managed endpoints.');
     }
-    const headers = new Headers(getVertexServiceTierHeaders(config.service_tier, config.headers));
+    const headers = requestHeaders(
+      getVertexServiceTierHeaders(config.service_tier, config.headers),
+    );
     const tier =
       headers.get('x-vertex-ai-llm-shared-request-type')?.toLowerCase() ??
       normalizeGoogleServiceTier(config.service_tier) ??
@@ -270,22 +284,23 @@ export class GoogleDecisionsProvider implements ApiProvider {
     }
     const url = `https://${getVertexApiHostForRegion(region)}/${version}/projects/${encodeURIComponent(project)}/locations/${region}/decisions`;
     signal?.throwIfAborted();
-    const authHeaders = new Headers(
-      await waitForPromiseWithAbort<HeadersInit>(
-        Promise.resolve()
-          .then(() => client.getRequestHeaders(url))
-          .catch(authFailure),
-        signal,
-      ),
+    const authHeaders = await waitForPromiseWithAbort(
+      Promise.resolve()
+        .then(() => client.getRequestHeaders(url))
+        .then((auth) => new Headers(auth))
+        .catch(authFailure),
+      signal,
     );
     const token = authHeaders.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
     if (!token) {
       throw new Error('Vertex Decisions requires a Google OAuth access token.');
     }
-    authHeaders.forEach((value, key) => headers.set(key, value));
-    if (!headers.has('x-goog-user-project')) {
-      headers.set('x-goog-user-project', project);
+    // ADC can supply a quota project for user credentials. Service accounts
+    // should omit it unless the caller explicitly chooses one.
+    if (headers.has('x-goog-user-project')) {
+      authHeaders.delete('x-goog-user-project');
     }
+    authHeaders.forEach((value, key) => headers.set(key, value));
     return { url, headers, secret: token, region, tier };
   }
 
@@ -310,7 +325,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
       };
     }
     let secret: string | undefined;
-    const redactApiKey = (value: unknown) =>
+    const redact = (value: unknown) =>
       secret ? String(value).split(secret).join('[REDACTED]') : String(value);
     try {
       const endpoint = await this.getEndpoint(signal);
@@ -344,12 +359,12 @@ export class GoogleDecisionsProvider implements ApiProvider {
       );
       if (data?.prompt_feedback?.block_reason) {
         return {
-          error: `Gemini Decisions input blocked: ${redactApiKey(data.prompt_feedback.block_reason)}`,
+          error: `Gemini Decisions input blocked: ${redact(data.prompt_feedback.block_reason)}`,
         };
       }
       if (status < 200 || status >= 300 || data?.error) {
         return {
-          error: `Gemini Decisions API error (HTTP ${status}): ${redactApiKey(data?.error?.message ?? statusText)}`,
+          error: `Gemini Decisions API error (HTTP ${status}): ${redact(data?.error?.message ?? statusText)}`,
         };
       }
       const response = parseDecisionsResponse(data, parsed.data, this.modelName);
@@ -389,12 +404,12 @@ export class GoogleDecisionsProvider implements ApiProvider {
       }
       if (error instanceof HttpRateLimitError) {
         return {
-          error: redactApiKey(formatRateLimitErrorMessage(error)),
+          error: redact(formatRateLimitErrorMessage(error)),
           metadata: {
             rateLimitKind: error.kind,
             http: {
               status: error.status,
-              statusText: redactApiKey(error.statusText),
+              statusText: redact(error.statusText),
               headers:
                 error.retryAfterMs === undefined
                   ? {}
@@ -404,7 +419,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
         };
       }
       return {
-        error: `Gemini Decisions API call failed: ${redactApiKey(error)}`,
+        error: `Gemini Decisions API call failed: ${redact(error)}`,
       };
     }
   }

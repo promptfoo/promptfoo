@@ -64,7 +64,7 @@ describe('Vertex Decisions', () => {
     expect(request?.redirect).toBe('error');
     const headers = new Headers(request?.headers);
     expect(headers.get('authorization')).toBe('Bearer adc-token');
-    expect(headers.get('x-goog-user-project')).toBe('project');
+    expect(headers.has('x-goog-user-project')).toBe(false);
     expect(headers.has('x-goog-api-key')).toBe(false);
     expect(headers.get('x-vertex-ai-llm-shared-request-type')).toBe(
       service_tier === 'priority' ? 'priority' : null,
@@ -76,6 +76,26 @@ describe('Vertex Decisions', () => {
     });
     expect(bypassCache).toBe(true);
   });
+
+  it.each([undefined, 'override'])(
+    'uses the ADC quota project unless overridden with %s',
+    async (quota) => {
+      vi.mocked(GoogleAuthManager.getOAuthClient).mockResolvedValueOnce({
+        projectId: 'detected',
+        client: {
+          getRequestHeaders: async () => ({
+            authorization: 'Bearer adc-token',
+            'x-goog-user-project': 'adc-quota',
+          }),
+        },
+      });
+      const headers = quota && { 'X-Goog-User-Project': quota };
+      await (await load({ headers })).callApi('sample');
+      expect(new Headers(mockFetch.mock.calls[0][1]?.headers).get('x-goog-user-project')).toBe(
+        quota ?? 'adc-quota',
+      );
+    },
+  );
 
   it.each([
     'vertex:gemini-decision-2',
@@ -123,6 +143,11 @@ describe('Vertex Decisions', () => {
     const failure = await provider.callApi('sample');
     expect(failure.error).toContain('authentication failed');
     expect(failure.error).not.toContain('private credential data');
+    vi.mocked(GoogleAuthManager.getOAuthClient).mockResolvedValueOnce({
+      projectId: 'detected',
+      client: { getRequestHeaders: async () => ({ authorization: 'Bearer private\ntoken' }) },
+    });
+    expect((await provider.callApi('sample')).error).toBe(failure.error);
     const controller = new AbortController();
     vi.mocked(GoogleAuthManager.getOAuthClient).mockReturnValueOnce(new Promise(() => {}));
     const result = provider.callApi('sample', undefined, { abortSignal: controller.signal });
