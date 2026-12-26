@@ -154,7 +154,7 @@ describe('destinations with conflicting scoped environment values', () => {
     [
       'llama:model',
       'LLAMA_BASE_URL',
-      'http://localhost:8080',
+      'http://localhost:9931',
       '/completion',
       { content: 'ok' },
       { output: 'ok' },

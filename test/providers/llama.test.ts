@@ -30,7 +30,7 @@ it('sends native sampling options to llama.cpp and replays the completion', asyn
   });
   expect(http).toHaveBeenCalledOnce();
   const [req] = http.mock.calls[0];
-  expect(req.url).toBe('http://localhost:8080/completion');
+  expect(req.url).toBe('http://localhost:9931/completion');
   expect(req.method).toBe('POST');
   expect(req.headers.get('content-type')).toBe('application/json');
   expect(await req.json()).toEqual({ prompt: 'prompt', n_predict: 512, ...config });
