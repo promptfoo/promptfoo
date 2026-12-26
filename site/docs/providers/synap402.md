@@ -33,13 +33,13 @@ providers:
 
 - Set `max_tokens` to cap output. Promptfoo's default is 1024 unless you set `OPENAI_MAX_TOKENS` or `omitDefaults: true`.
 - Some models, such as `gpt-oss-20b`, return reasoning in a separate field. Promptfoo prepends it to the answer as `Thinking: …`; set `showThinking: false` to keep it out of assertions.
-- Synap402 serves chat models only, so [similarity assertions](/docs/configuration/expected-outputs/similar/) need an embedding provider elsewhere. `llm-rubric` and other model-graded assertions work against Synap402 by setting `defaultTest.options.provider`.
+- For [similarity assertions](/docs/configuration/expected-outputs/similar/), configure an embedding model separately. See the [Synap402 catalog](https://synap402.com/models) for available models. `llm-rubric` and other model-graded assertions work against Synap402 by setting `defaultTest.options.provider`.
 
-Check the [model catalog](https://synap402.com/models) for current model IDs and [pricing](https://synap402.com/pricing) for current rates. `GET https://synap402.com/v1/models` returns the same list with per-model prices and context windows and needs no API key.
+Check [pricing](https://synap402.com/pricing) for current rates.
 
 ## Free tier
 
-Keys from a Google or email sign-in can call `qwen3-coder-30b` on Synap402's [free tier](https://synap402.com/free) within a daily token and request allowance, up to 4,096 output tokens per request, resetting at 00:00 UTC. Other models answer `402` until the account has credit. The current limits are served at `GET https://synap402.com/api/account/free-tier`.
+Synap402 offers a [free tier](https://synap402.com/free) for `qwen3-coder-30b` with daily token and request limits. The full example also uses a paid model for answers and grading. Check your account balance before running it.
 
 ## Example
 
