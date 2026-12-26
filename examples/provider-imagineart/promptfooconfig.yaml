@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: ImagineArt image and video generation
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  - id: imagineart:image:imagineart-2.0
+    config:
+      aspect_ratio: '16:9'
+
+  - id: imagineart:video:happy-wan
+    config:
+      aspect_ratio: '16:9'
+      resolution: '720P'
+      duration: 5
+
+tests:
+  - vars:
+      prompt: 'A lighthouse on a rocky coast at dusk, waves breaking below'
+    assert:
+      - type: contains
+        value: ']('
+
+  - vars:
+      prompt: 'A paper plane gliding over a city skyline at sunrise'
+    assert:
+      - type: contains
+        value: ']('

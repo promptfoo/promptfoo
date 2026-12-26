@@ -232,6 +232,7 @@ const KNOWN_ENV_VARS: Record<string, string> = {
   cerebras: 'CEREBRAS_API_KEY',
   togetherai: 'TOGETHER_API_KEY',
   fal: 'FAL_KEY',
+  imagineart: 'IMAGINE_API_KEY',
   huggingface: 'HF_TOKEN',
   'cloudflare-ai': 'CLOUDFLARE_API_KEY',
 };
