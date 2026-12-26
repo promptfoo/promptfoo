@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
+import * as constants from '../../src/constants';
 import { getDb } from '../../src/database/index';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -20,13 +21,6 @@ import { clearEvalTables } from '../util/evalDb';
 
 vi.mock('@inquirer/confirm', () => ({ default: vi.fn() }));
 vi.mock('../../src/telemetry');
-const terminal = vi.hoisted(() => ({ columns: 130 }));
-vi.mock(import('../../src/constants'), async (importOriginal) => ({
-  ...(await importOriginal()),
-  get TERMINAL_MAX_WIDTH() {
-    return terminal.columns - 10;
-  },
-}));
 
 const id = (str: string) => createHash('sha256').update(str).digest('hex');
 const short = (str: string) => str.slice(0, 6);
@@ -287,10 +281,8 @@ it('reports a failed deletion and leaves the run readable', async () => {
 });
 
 it.each(['prompt', 'dataset'])('lists copyable eval IDs newest first for %s', async (kind) => {
-  terminal.columns = 80;
-  onTestFinished(() => {
-    terminal.columns = 130;
-  });
+  // Exercise an 80-column terminal with the CLI margin.
+  vi.spyOn(constants, 'TERMINAL_MAX_WIDTH', 'get').mockReturnValue(70);
   const older = 'eval-zzzzzz-2026-01-01T00:00:00';
   const newer = 'eval-aaaaaa-2026-01-02T00:00:00';
   await save(older, 'Oslo', 1, kind === 'prompt' ? 'Better' : 'Earlier');
@@ -300,6 +292,6 @@ it.each(['prompt', 'dataset'])('lists copyable eval IDs newest first for %s', as
   const row = output.split('\n').find((line) => line.includes(newer));
   expect(row).toContain(related);
   expect(row).toContain('25.00%');
-  expect(row?.length).toBeLessThanOrEqual(terminal.columns);
+  expect(row?.length).toBeLessThanOrEqual(80);
   expect(output.indexOf(older)).toBeGreaterThan(output.indexOf(newer));
 });

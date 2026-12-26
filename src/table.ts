@@ -58,16 +58,31 @@ export function wrapTable(
   const head = Object.keys(rows[0]);
 
   const widths = head.map((column) => columnWidths?.[column] || 0);
-  const remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
-  const flexible = widths.filter((width) => !width).length;
-  // Leave room for a character and padding even on a narrow terminal.
+  let remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
+  let flexible = widths.filter((width) => !width).length;
   const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / head.length);
-  const share = flexible
-    ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible)))
-    : 0;
-  const colWidths = widths.map(
-    (width, index) => width || Math.max(share, minimumWidths?.[head[index]] ?? 0),
-  );
+  // Leave room for a character and padding even on a narrow terminal.
+  const share = () =>
+    flexible ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible))) : 0;
+
+  // Reserve the widest minimum first. Each reservation reduces the share
+  // available to the remaining columns, so smaller minimums may now apply.
+  if (minimumWidths) {
+    // TERMINAL_MAX_WIDTH already reserves ten characters for the frame.
+    // A table needs one separator per column plus one at the end.
+    remaining += 10 - (head.length + 1);
+    for (const [column, minimum] of Object.entries(minimumWidths).sort((a, b) => b[1] - a[1])) {
+      const index = head.indexOf(column);
+      // Leave at least one visible cell in each other flexible column.
+      const reserved = Math.min(minimum, remaining - 3 * (flexible - 1));
+      if (index >= 0 && !widths[index] && reserved > share()) {
+        widths[index] = reserved;
+        remaining -= reserved;
+        flexible--;
+      }
+    }
+  }
+  const colWidths = widths.map((width) => width || share());
 
   const table = new Table({
     head,

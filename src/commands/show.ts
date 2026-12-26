@@ -11,7 +11,7 @@ type MatchedPrompt = NonNullable<Awaited<ReturnType<typeof getPromptFromHash>>>;
 // createEvalId emits 31 characters. cli-table3 pads both sides by one.
 const evalColumnWidths = { 'Eval ID': 33 };
 // Seven visible characters fit a resource prefix, the word Dataset and 100.00%.
-const usageColumnMinimums = { 'Dataset ID': 9, 'Prompt ID': 9, 'Pass rate': 9 };
+const usageColumnMinimums = { 'Dataset ID': 9, 'Prompt ID': 9, 'Pass rate': 9, 'Raw score': 6 };
 
 function formatMetrics(metrics: MatchedPrompt['evals'][number]['metrics']) {
   const rawScore = metrics?.score?.toFixed(2) || '-';
