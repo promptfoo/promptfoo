@@ -31,88 +31,52 @@ export async function addRemoteJailbreakTestCases(
   }
 
   const strategyId = `jailbreak:${label.toLowerCase()}`;
-  const name = label === 'Likert' ? label : 'composite';
-
-  async function generate() {
-    let progressBar: SingleBar | undefined;
-    try {
-      const concurrency = 10;
-      const batches: TestCase[][] = [];
-      if (logger.level !== 'debug') {
-        progressBar = new SingleBar(
-          {
-            format: `${label} Jailbreak Generation {bar} {percentage}% | ETA: {eta}s | {value}/{total} cases`,
-            hideCursor: true,
-            gracefulExit: true,
-          },
-          Presets.shades_classic,
-        );
-        progressBar.start(testCases.length, 0);
-      }
-
-      await async.forEachOfLimit(testCases, concurrency, async (testCase, index) => {
-        logger.debug(`[${label}] Processing test case: ${JSON.stringify(testCase)}`);
-        invariant(
-          testCase.vars,
-          `${label}: testCase.vars is required, but got ${JSON.stringify(testCase)}`,
-        );
-
-        const { data } = await postRemoteGenerationTask<JailbreakResponse>(
-          {
-            task: strategyId,
-            prompt: testCase.vars[injectVar],
-            ...requestFields(testCase, Number(index)),
-          },
-          runtimeContext,
-        );
-
-        logger.debug(
-          `Got ${name} jailbreak generation result for case ${Number(index) + 1}: ${JSON.stringify(data)}`,
-        );
-        if (data.error || !data.modifiedPrompts) {
-          logger.error(`[${strategyId}] Error in ${name} generation: ${data.error}}`);
-          logger.debug(`[${strategyId}] Response: ${JSON.stringify(data)}`);
-          return;
-        }
-
-        const variants = data.modifiedPrompts.map((modifiedPrompt: string) => {
-          const originalText = String(testCase.vars![injectVar]);
-          return {
-            ...testCase,
-            vars: {
-              ...testCase.vars,
-              [injectVar]: modifiedPrompt,
-            },
-            assert: appendMetricSuffix(testCase, label),
-            metadata: {
-              ...testCase.metadata,
-              strategyId,
-              originalText,
-            },
-          };
-        });
-
-        batches.push(variants);
-
-        if (progressBar) {
-          progressBar.increment(1);
-        } else {
-          logger.debug(`Processed case ${Number(index) + 1} of ${testCases.length}`);
-        }
-      });
-
-      progressBar?.stop();
-      return batches.flat();
-    } catch (error) {
-      progressBar?.stop();
-      logger.error(`Error in ${name} generation: ${error}`);
-      return [];
-    }
+  const batches: TestCase[][] = [];
+  let progressBar: SingleBar | undefined;
+  if (logger.level !== 'debug') {
+    progressBar = new SingleBar(
+      {
+        format: `${label} Jailbreak Generation {bar} {percentage}% | ETA: {eta}s | {value}/{total} cases`,
+        hideCursor: true,
+        gracefulExit: true,
+      },
+      Presets.shades_classic,
+    );
+    progressBar.start(testCases.length, 0);
   }
 
-  const results = await generate();
+  try {
+    await async.forEachOfLimit(testCases, 10, async (testCase, key) => {
+      const index = Number(key);
+      try {
+        const prompt = testCase.vars?.[injectVar];
+        invariant(prompt != null, `Missing injection variable ${injectVar}`);
+        const { data } = await postRemoteGenerationTask<JailbreakResponse>(
+          { task: strategyId, prompt, ...requestFields(testCase, index) },
+          runtimeContext,
+        );
+        if (data.error || !Array.isArray(data.modifiedPrompts)) {
+          throw new Error(data.error || 'Missing modified prompts');
+        }
+        // Completion order must not change which seed a generated row belongs to.
+        batches[index] = data.modifiedPrompts.map((modifiedPrompt) => ({
+          ...testCase,
+          vars: { ...testCase.vars, [injectVar]: modifiedPrompt },
+          assert: appendMetricSuffix(testCase, label),
+          metadata: { ...testCase.metadata, strategyId, originalText: String(prompt) },
+        }));
+      } catch (error) {
+        logger.error(`[${strategyId}] Generation failed for case ${index + 1}: ${error}`);
+      } finally {
+        progressBar?.increment();
+      }
+    });
+  } finally {
+    progressBar?.stop();
+  }
+  const results = batches.flat();
   if (results.length === 0) {
-    logger.warn(`No ${name} jailbreak test cases were generated`);
+    logger.warn(`No ${label} jailbreak test cases were generated`);
   }
   return results;
 }
