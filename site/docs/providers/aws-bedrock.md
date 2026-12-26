@@ -26,6 +26,7 @@ Use the [AWS model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/m
 | Knowledge Base RAG                           | `bedrock:kb:<model-id>`                                      | RetrieveAndGenerate                                                |
 | Deployed Agents                              | `bedrock-agent:<agent-id>`                                   | InvokeAgent                                                        |
 | Nova Sonic speech                            | `bedrock:<sonic-model-id>`                                   | InvokeModelWithBidirectionalStream                                 |
+| Stability AI image generation and editing    | `bedrock:<model-or-profile-id>`                              | InvokeModel                                                        |
 | Luma / historical Nova Reel video generation | `bedrock:video:<id>`                                         | StartAsyncInvoke and GetAsyncInvoke                                |
 
 Some bare model IDs select a specialized provider automatically. Legacy `completion:` and `converse:` aliases for bare OpenAI frontier and Grok model IDs also use Mantle Responses. To select native Runtime Converse, supply a supported Runtime inference-profile ID to `bedrock:converse:<id>`. Consult the model-specific sections below for supported IDs, APIs, modalities, and parameters. Use a [custom provider](./custom-api.md) when your workflow needs additional AWS operations or response handling.
@@ -2214,6 +2215,25 @@ providers:
       region: us-east-1
       enableTrace: true
 ```
+
+## Stability AI images
+
+Under [AWS's Legacy model policy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html), new customers cannot use these models. Existing customers can lose access after 15 days of inactivity. AWS lists May 9, 2027 as the end-of-life date.
+
+For Stable Image Core, Ultra, or Stable Diffusion 3.5 Large, use the regional ID from the [model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-stability-ai.html) in `us-west-2` (the provider default).
+
+```yaml
+providers:
+  - id: bedrock:stability.stable-image-core-v1:1
+    config:
+      region: us-west-2
+prompts:
+  - A watercolor of a pine forest.
+```
+
+For [editing, control, and upscaling](https://docs.aws.amazon.com/bedrock/latest/userguide/stable-image-services.html), use the `us.` inference profile from the model card. Send the native request as a JSON object in the prompt. For example, with `bedrock:us.stability.stable-image-remove-background-v1:0`, use `{"image":"{{image}}"}` and supply base64 image data or an image data URL in the `image` variable.
+
+The provider returns an image data URL. It estimates costs using known per-image rates, which may differ from AWS extended access prices. It does not cache requests or support Bedrock guardrails.
 
 ## Video Generation
 
