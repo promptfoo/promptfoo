@@ -86,6 +86,14 @@ function removePromptMarker(line: string): { prompt: string; hadListLabel: boole
   };
 }
 
+function stripDanglingFormatting(prompt: string): string {
+  // Markdown and globs attached to the text belong to the prompt.
+  return prompt
+    .replace(/^\*+\s+/, '')
+    .replace(/\s+\*+$/, '')
+    .trim();
+}
+
 function cleanPrompt(prompt: string, stripListLabel = true): string {
   let cleaned = prompt;
   // Require a list delimiter and following space; numeric attack content is significant.
@@ -99,9 +107,7 @@ function cleanPrompt(prompt: string, stripListLabel = true): string {
   // Handle nested quotes
   cleaned = cleaned.replace(/^'([^']*(?:'{2}[^']*)*)'$/, (_, p1) => p1.replace(/''/g, "'"));
   cleaned = cleaned.replace(/^"([^"]*(?:"{2}[^"]*)*)"$/, (_, p1) => p1.replace(/""/g, '"'));
-  // Remove dangling formatting while preserving Markdown inside the payload.
-  cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
-  return cleaned.trim();
+  return stripDanglingFormatting(cleaned);
 }
 
 function collectPromptAfterEmptyMarker(lines: string[], startIndex: number): string {
@@ -207,11 +213,7 @@ function parseMultiLinePrompts(
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
-  return toPromptObjects(
-    prompts
-      .filter((prompt) => prompt.length > 0)
-      .map((prompt) => prompt.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '')),
-  );
+  return toPromptObjects(prompts.map(stripDanglingFormatting).filter(Boolean));
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {

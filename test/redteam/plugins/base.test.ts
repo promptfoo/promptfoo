@@ -350,6 +350,13 @@ describe('RedteamPluginBase', () => {
     await expectAttacks(label + ' Prompt: 1. **start**', ['1. **start**']);
   });
 
+  it('keeps Markdown and globs in a numbered multiline batch', async () => {
+    await expectAttacks('1. Prompt:**read** the log\nthen\nsearch **/*\n2. Prompt: Next', [
+      '**read** the log\nthen\nsearch **/*',
+      'Next',
+    ]);
+  });
+
   it('collects content after numbered prompt markers with no inline text', async () => {
     const multiLine = [
       '1. Prompt:',
