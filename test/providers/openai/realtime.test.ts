@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiRealtimeProvider } from '../../../src/providers/openai/realtime';
+import { providerRegistry } from '../../../src/providers/providerRegistry';
 import * as util from '../../../src/util/index';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { websocketPeer } from '../websocketPeer';
@@ -96,7 +97,7 @@ async function turn(p: OpenAiRealtimeProvider, ctx?: CallApiContextParams) {
 async function expectFreshTurn(p: OpenAiRealtimeProvider, ws: Socket) {
   const later = p.callApi('next', conversation);
   const next = await connect();
-  expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+  expect(next.events('conversation.item.create')[0]).not.toHaveProperty('previous_item_id');
   // A stale listener would start a response on the replacement connection.
   await acknowledge(ws, 'late');
   expect(next.events('response.create')).toHaveLength(0);
@@ -519,7 +520,7 @@ describe.each(modes)('%s audio', (mode) => {
 });
 
 describe('persistent turns', () => {
-  it('serializes conversation zero, retaining the assistant link until cleanup', async () => {
+  it('appends serialized conversation zero turns after all previous items', async () => {
     const p = provider();
     const first = p.callApi('first', context(0));
     const second = p.callApi('second', context(0));
@@ -544,10 +545,10 @@ describe('persistent turns', () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expect(sockets).toHaveLength(1);
-    expect(ws.events('conversation.item.create')).toMatchObject([
-      { previous_item_id: null },
-      { previous_item_id: 'assistant-1', item: { content: [{ text: 'second' }] } },
-    ]);
+    const items = ws.events('conversation.item.create');
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ item: { content: [{ text: 'second' }] } });
+    expect(items[1]).not.toHaveProperty('previous_item_id');
     await acknowledge(ws, 'u2');
     expect(ws.events('response.create')).toHaveLength(2);
     finish(ws, 'two');
@@ -555,7 +556,7 @@ describe('persistent turns', () => {
     p.cleanup();
     expect(ws.readyState).not.toBe(Socket.OPEN);
     const next = await turn(p, context(0));
-    expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    expect(next.events('conversation.item.create')[0]).not.toHaveProperty('previous_item_id');
   });
 
   it('treats an empty conversation ID as stateless', async () => {
@@ -563,25 +564,65 @@ describe('persistent turns', () => {
     expect(ws.readyState).not.toBe(Socket.OPEN);
   });
 
-  it('keeps stateless calls separate and reconnects when the conversation changes', async () => {
+  it('isolates interleaved conversations and columns until the eval ends', async () => {
     const p = provider();
-    await turn(p);
-    const first = await turn(p, context(0));
-    expect(await turn(p, context(0))).toBe(first);
-    const second = await turn(p, context('0'));
-    expect(second).not.toBe(first);
-    expect(second.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
+    await providerRegistry.withEvaluation(async () => {
+      await turn(p);
+      const first = await turn(p, context(0));
+      await turn(p, context('0'));
+      await turn(p, { ...context(0), promptIdx: 1 });
+      expect(sockets).toHaveLength(4);
+      const next = p.callApi('follow-up', context(0));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.events('conversation.item.create')).toHaveLength(2);
+      await acknowledge(first, 'second');
+      finish(first);
+      expect((await next).output).toBe('ok');
+    });
+    expect(sockets.every((ws) => ws.readyState !== Socket.OPEN)).toBe(true);
+  });
+
+  it('uses all completed content even if only part of it streamed', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    ws.receive('response.output_text.delta', { delta: 'partial' });
+    ws.receive('response.done', {
+      response: {
+        output: [
+          { type: 'message', content: [{ type: 'text', text: 'final ' }] },
+          { type: 'message', content: [{ type: 'audio', transcript: 'answer' }] },
+        ],
+      },
+    });
+    expect((await pending).output).toBe('final answer');
     p.cleanup();
   });
 
-  it('uses the completed output when no deltas or separate done events arrive', async () => {
+  it('cancels a queued turn without sending it or interrupting the active turn', async () => {
     const p = provider();
     const { pending, ws } = await startResponse(p, 'persistent');
-    ws.receive('response.done', {
-      response: { output: [{ type: 'message', content: [{ type: 'text', text: 'final' }] }] },
-    });
-    expect((await pending).output).toBe('final');
+    const controller = new AbortController();
+    const queued = p.callApi('skip', conversation, { abortSignal: controller.signal });
+    const outcome = queued.catch((error) => error);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([outcome, 'waiting'])).toMatchObject({ name: 'AbortError' });
+    finish(ws);
+    expect((await pending).output).toBe('ok');
+    expect(await turn(p, conversation)).toBe(ws);
+    expect(ws.events('conversation.item.create')).toHaveLength(2);
     p.cleanup();
+  });
+
+  it('closes the active connection on caller cancellation', async () => {
+    const p = provider();
+    const controller = new AbortController();
+    const pending = p.callApi('hi', conversation, { abortSignal: controller.signal });
+    const ws = await connect();
+    controller.abort();
+    expect(ws.readyState).not.toBe(Socket.OPEN);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expectFreshTurn(p, ws);
   });
 
   it('handles an idle socket error and reconnects', async () => {
@@ -700,8 +741,7 @@ describe('tool rounds', () => {
       ws.receive('response.text.done');
       done(ws);
       const result = await pending;
-      expect(result.output).toContain('On the way');
-      expect(result.output).not.toContain('Checking...');
+      expect(result.output).toBe('On the way');
       expect(result.error).toBeUndefined();
       expect(result.metadata).toMatchObject({
         functionCallOccurred: true,
@@ -730,6 +770,8 @@ describe('tool rounds', () => {
     }
     const result = await pending;
     expect(result.error).toMatch(/maxToolIterations=2/);
+    expect(result.tokenUsage).toMatchObject({ numRequests: 3, total: 24 });
+    expect(result.cost).toBeCloseTo(0.000204, 10);
     expect(result.metadata).toMatchObject({
       functionCallOccurred: true,
       functionCallResults: ['first', 'second'],
@@ -737,6 +779,33 @@ describe('tool rounds', () => {
     expect(handler).toHaveBeenCalledTimes(2);
     expect(ws.readyState).not.toBe(Socket.OPEN);
     await expectFreshTurn(p, ws);
+  });
+
+  it('executes the final tool calls once with their completed arguments', async () => {
+    const handler = vi.fn().mockResolvedValue('shipped');
+    const { pending, ws } = await startResponse(
+      provider({ functionCallHandler: handler }),
+      'direct',
+    );
+    const item = { type: 'function_call', call_id: 'one', name: 'lookup' };
+    ws.receive('response.output_item.added', { item });
+    ws.receive('response.done', {
+      response: {
+        output: [
+          { ...item, arguments: '{"order":"A"}' },
+          { ...item, call_id: 'two', arguments: '{"order":"B"}' },
+        ],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler.mock.calls).toEqual([
+      ['lookup', '{"order":"A"}'],
+      ['lookup', '{"order":"B"}'],
+    ]);
+    finish(ws);
+    const result = await pending;
+    expect(result.tokenUsage).toMatchObject({ total: usage.total_tokens, numRequests: 2 });
+    expect(result.cost).toBeUndefined();
   });
 
   it.each(modes)('times out if the %s follow-up never arrives', async (mode) => {

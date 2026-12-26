@@ -247,6 +247,32 @@ describe('Azure realtime connections', () => {
     expect(rotated.readyState).not.toBe(Socket.OPEN);
   });
 
+  it('waits for an active turn before changing its instructions or credentials', async () => {
+    const p = provider();
+    const submit = (instructions: string, apiKey?: string) =>
+      p.callApi(instructions, context('one', 'chat', { instructions, apiKey }));
+    const first = submit('first');
+    const second = submit('second');
+    const ws = await connect();
+    expect(ws.events('session.update')[0]).toHaveProperty('session.instructions', 'first');
+    await acknowledge(ws);
+    const third = submit('third', 'rotated');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.readyState).toBe(Socket.OPEN);
+    finish(ws, textUsage);
+    expect((await first).output).toBe('ok');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.events('session.update')[1]).toHaveProperty('session.instructions', 'second');
+    await acknowledge(ws, 'second');
+    finish(ws, textUsage);
+    expect((await second).output).toBe('ok');
+    const next = await connect();
+    expect(next.headers.get('api-key')).toBe('rotated');
+    await acknowledge(next);
+    finish(next, textUsage);
+    expect((await third).output).toBe('ok');
+  });
+
   it('releases a stateless delegate when its call rejects', async () => {
     const failure = new Error('realtime request failed');
     vi.spyOn(OpenAiRealtimeProvider.prototype, 'callApi').mockRejectedValueOnce(failure);

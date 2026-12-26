@@ -2,8 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 
 import WebSocket from 'ws';
 import logger from '../../logger';
+import { sha256 } from '../../util/createHash';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { sanitizeUrlForLogging } from '../../util/sanitizer';
+import { AgenticRunQueue } from '../agenticRunQueue';
+import { providerRegistry } from '../providerRegistry';
+import { getCallerAbortError } from '../shared';
 import { hasHeaderOverride, OpenAiGenericProvider } from '.';
 import { convertPcm16ToWav } from './audio';
 import { calculateOpenAIUsageCost } from './billing';
@@ -48,8 +52,8 @@ type RealtimeUsage = OpenAI.Realtime.RealtimeResponseUsage & {
   completion_tokens?: number;
 };
 
-function sumRealtimeUsage(events: RealtimeUsage[]): TokenUsage {
-  const usage = { total: 0, prompt: 0, completion: 0, cached: 0, numRequests: events.length || 1 };
+export function sumRealtimeUsage(events: RealtimeUsage[], numRequests = events.length): TokenUsage {
+  const usage = { total: 0, prompt: 0, completion: 0, cached: 0, numRequests };
   for (const event of events) {
     const input = event.input_tokens ?? event.prompt_tokens ?? 0;
     const output = event.output_tokens ?? event.completion_tokens ?? 0;
@@ -59,6 +63,11 @@ function sumRealtimeUsage(events: RealtimeUsage[]): TokenUsage {
     usage.cached += getOpenAICacheReadInputTokens(event) ?? 0;
   }
   return usage;
+}
+
+function createSocket(url: string, headers: Record<string, string>): WebSocket {
+  logger.debug('Connecting to WebSocket', { url: sanitizeUrlForLogging(url) });
+  return new WebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
 }
 
 function logRealtimeClose(code: number, reason: Buffer) {
@@ -163,14 +172,11 @@ interface RealtimeResponse {
   attemptedFunctionCalls?: { name: string }[];
 }
 
-// Partial state attached to a rejection so callApi() can preserve it in the
-// returned ProviderResponse error metadata. Without this, hitting the iteration
-// cap mid-chain throws away the redacted tool outputs already exchanged.
-interface RealtimeErrorPartial {
-  functionCallOccurred?: boolean;
-  functionCallResults?: string[];
+interface RealtimeToolCall {
+  call_id: string;
+  name: string;
+  arguments: string;
 }
-type RealtimeErrorWithPartial = Error & { partial?: RealtimeErrorPartial };
 
 type RealtimeUserContent =
   | {
@@ -186,6 +192,74 @@ type RealtimeUserContent =
       image_url: string;
     };
 
+// Mirror the evaluator's conversation boundaries, including columns with duplicate prompt IDs.
+export function realtimeConversationKey(context?: CallApiContextParams, maintainContext?: boolean) {
+  const id = context?.test?.metadata?.conversationId;
+  if (
+    (context?.prompt?.config?.maintainContext ?? maintainContext) === false ||
+    !(typeof id === 'number' || (typeof id === 'string' && id !== ''))
+  ) {
+    return undefined;
+  }
+  const prompt = context?.prompt;
+  const promptId = prompt?.id || prompt?.label || prompt?.raw;
+  return sha256(JSON.stringify([context?.evaluationId, promptId, context?.promptIdx, id]));
+}
+
+// Keep socket credentials out of provider serialization. Azure can share connections
+// across turns without sharing or mutating the individual turns' configuration.
+export class RealtimeSessions {
+  readonly #connections = new Map<
+    string,
+    { ws: WebSocket; url: string; headers: Record<string, string> }
+  >();
+
+  socket(key: string, url: string, headers: Record<string, string>): WebSocket {
+    providerRegistry.throwIfResourceUseAborted();
+    providerRegistry.register(this);
+    const normalized = Object.fromEntries(
+      Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
+    );
+    const current = this.#connections.get(key);
+    if (
+      current?.ws.readyState === WebSocket.OPEN &&
+      current.url === url &&
+      isDeepStrictEqual(current.headers, normalized)
+    ) {
+      return current.ws;
+    }
+
+    current?.ws.close();
+    const ws = createSocket(url, headers);
+    this.#connections.set(key, { ws, url, headers: normalized });
+    const forget = () => {
+      if (this.#connections.get(key)?.ws === ws) {
+        this.#connections.delete(key);
+        if (this.#connections.size === 0) {
+          providerRegistry.unregister(this);
+        }
+        ws.close();
+      }
+    };
+    // Idle errors need a listener; late events must not retire a replacement socket.
+    ws.on('error', forget);
+    ws.once('close', forget);
+    return ws;
+  }
+
+  cleanup(): void {
+    for (const { ws } of this.#connections.values()) {
+      ws.close();
+    }
+    this.#connections.clear();
+    providerRegistry.unregister(this);
+  }
+
+  async shutdown(): Promise<void> {
+    this.cleanup();
+  }
+}
+
 export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   static OPENAI_REALTIME_MODELS = OPENAI_REALTIME_MODELS;
 
@@ -193,14 +267,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
   config: OpenAiRealtimeOptions;
 
-  persistentConnection: WebSocket | null = null;
-  previousItemId: string | null = null;
-
-  private connectionConfig:
-    | { conversationId?: string | number; url: string; headers: Record<string, string> }
-    | undefined;
-  // The Realtime protocol cannot multiplex unrelated turns on the same socket.
-  private inflightTurn: Promise<void> = Promise.resolve();
+  private readonly turns = new AgenticRunQueue('Realtime turn cancelled');
 
   private hasConfiguredTools(): boolean {
     return Array.isArray(this.config.tools)
@@ -435,6 +502,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   constructor(
     modelName: string,
     options: { config?: OpenAiRealtimeOptions; id?: string; env?: EnvOverrides } = {},
+    private readonly sessions = new RealtimeSessions(),
   ) {
     super(modelName, options);
     this.config = options.config || {};
@@ -454,11 +522,6 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     assertOpenAiApiModel(modelName, apiUrl);
   }
 
-  // Resolve a tool-iteration cap with a sane default and clamp on absurd values.
-  private getMaxToolIterations(): number {
-    return resolveMaxToolIterations(this.config.maxToolIterations);
-  }
-
   // Resolve per-call tool timeout. Falls back to websocketTimeout, then a hard default.
   private getToolCallTimeoutMs(): number {
     const explicit = this.config.toolCallTimeout;
@@ -468,41 +531,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return this.config.websocketTimeout || DEFAULT_TOOL_CALL_TIMEOUT_MS;
   }
 
-  // The error thrown when a tool→follow-up loop exceeds the configured cap.
-  // Centralized so the message stays consistent across all three socket paths.
-  // Accepts the partial in-flight state so callApi() can keep the redacted
-  // tool outputs in the returned ProviderResponse metadata instead of dropping
-  // them on the floor — without this, the user sees an error with empty
-  // metadata even though several tool rounds successfully exchanged.
-  private toolIterationCapError(
-    max: number,
-    partial?: RealtimeErrorPartial,
-  ): RealtimeErrorWithPartial {
-    const err: RealtimeErrorWithPartial = new Error(
-      `Realtime tool-call loop exceeded maxToolIterations=${max}; ` +
-        'increase config.maxToolIterations if your evaluation legitimately requires deeper chains.',
-    );
-    if (partial) {
-      err.partial = partial;
-    }
-    return err;
-  }
-
-  /**
-   * Execute one tool→follow-up round: invoke the user's handler for each
-   * pending call (with timeout + return-type validation), forward each result
-   * back to the model as `function_call_output`, and on handler error send a
-   * redacted generic payload (NOT String(err) — would leak host-side stack
-   * snippets and absolute paths into the model context).
-   *
-   * Both success and handler-failure outputs are pushed to the returned
-   * array — failures still represent a tool round that produced output, so
-   * callApi() must not mistake them for "no functionCallHandler configured"
-   * when surfacing an empty model response.
-   *
-   */
+  // Return a redacted tool result for handler failures. Socket errors must stop the round.
   private async runToolCallRound(
-    pendingFunctionCalls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
+    pendingFunctionCalls: RealtimeToolCall[],
     sendEvent: (event: Record<string, unknown>) => void,
     handler: NonNullable<OpenAiRealtimeOptions['functionCallHandler']>,
   ): Promise<string[]> {
@@ -510,14 +541,18 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     for (const call of pendingFunctionCalls) {
       let output: string;
       try {
-        output = await this.runFunctionCallHandlerWithTimeout(handler, call.name, call.arguments);
+        output = await this.runFunctionCallHandlerWithTimeout(
+          handler,
+          call.name,
+          call.arguments || '{}',
+        );
       } catch {
         logger.error('Realtime functionCallHandler failed');
         output = REDACTED_TOOL_ERROR_OUTPUT;
       }
       sendEvent({
         type: 'conversation.item.create',
-        item: { type: 'function_call_output', call_id: call.id, output },
+        item: { type: 'function_call_output', call_id: call.call_id, output },
       });
       results.push(output);
     }
@@ -545,6 +580,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             () => reject(new Error(`functionCallHandler "${name}" timed out after ${timeoutMs}ms`)),
             timeoutMs,
           );
+          // A disconnected turn must not keep the process alive for a stalled handler.
+          to.unref();
         }),
       ]);
       if (typeof result !== 'string') {
@@ -666,14 +703,18 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       Origin: this.getWebSocketOrigin(),
       ...this.getRealtimeRequestHeaders(),
     };
-    return this.requestTurn(promptContent, this.createSocket(wsUrl, headers), 'client-secret');
+    return this.requestTurn(promptContent, createSocket(wsUrl, headers), 'client-secret');
   }
 
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const signal = callApiOptions?.abortSignal;
+    if (signal?.aborted) {
+      throw getCallerAbortError(signal);
+    }
     if (!this.getApiKey()) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
@@ -681,28 +722,19 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     const promptHandler = context?.prompt?.config?.functionCallHandler;
     const handler =
       typeof promptHandler === 'function' ? promptHandler : this.config.functionCallHandler;
-    const conversationId = context?.test?.metadata?.conversationId;
-    const persistent =
-      this.config.maintainContext !== false &&
-      (typeof conversationId === 'number' ||
-        (typeof conversationId === 'string' && conversationId !== ''));
+    const key = realtimeConversationKey(context, this.config.maintainContext);
 
     try {
       const promptContent = this.getRealtimeUserContent(prompt);
       const requestHeaders = this.getRealtimeRequestHeaders(context?.prompt?.config);
-      const result = persistent
-        ? await this.persistentWebSocketRequest(
-            promptContent,
-            requestHeaders,
-            handler,
-            conversationId,
-          )
-        : await this.directWebSocketRequest(promptContent, requestHeaders, handler);
+      const result = key
+        ? await this.persistentWebSocketRequest(promptContent, requestHeaders, handler, key, signal)
+        : await this.directWebSocketRequest(promptContent, requestHeaders, handler, signal);
 
       const { tokenUsage, cached, functionCallOccurred, functionCallResults } = result;
       const metadata = { ...result.metadata, functionCallOccurred, functionCallResults };
       const usageEvents: RealtimeUsage[] = metadata.usageEvents;
-      let cost: number | undefined = usageEvents.length ? 0 : undefined;
+      let cost: number | undefined = usageEvents.length === tokenUsage.numRequests ? 0 : undefined;
       for (const usage of usageEvents) {
         const billed = calculateOpenAIUsageCost(this.modelName, this.config, usage, {
           cachedResponse: cached,
@@ -713,64 +745,31 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }
         cost += billed;
       }
-      let finalOutput = result.output;
-      const hasAudio = Boolean(result.metadata?.audio);
-      const hasFunctionResults = Boolean(functionCallResults?.length);
-
-      logger.debug('Realtime output', { textLength: finalOutput.length, hasAudio });
-
-      // An empty response with no audio and no function-call results is a real
-      // failure (wire-shape regression, unhandled tool call, etc.) — surface it
-      // as a ProviderResponse error so assertions fail with a useful message
-      // instead of silently passing/failing against a placeholder string.
-      if (!result.error && finalOutput.length === 0 && !hasAudio && !hasFunctionResults) {
-        const attemptedNames = result.attemptedFunctionCalls
-          ?.map((c) => c.name)
-          .filter((name): name is string => Boolean(name));
-        const baseHint = result.functionCallOccurred
-          ? 'A function_call was emitted by the model but no functionCallHandler was configured to respond.'
-          : 'No text, audio, or function-call output was returned. This often indicates a wire-shape mismatch with the Realtime API.';
-        // Naming the attempted tool(s) makes this error actionable — without
-        // it the user has to dig through debug logs to find which function
-        // the model picked.
-        const hint =
-          attemptedNames && attemptedNames.length > 0
-            ? `${baseHint} Attempted: ${attemptedNames.join(', ')}.`
-            : baseHint;
+      const base = { tokenUsage, cached, cost, metadata };
+      if (result.error) {
+        return { ...base, error: result.error };
+      }
+      if (!result.output && !metadata.audio) {
+        const names = result.attemptedFunctionCalls?.map((call) => call.name).filter(Boolean);
+        const hint = names?.length
+          ? `No functionCallHandler was configured to respond. Attempted: ${names.join(', ')}.`
+          : 'No text or audio was returned.';
         return {
+          ...base,
           error: `OpenAI Realtime returned an empty response. ${hint}`,
-          metadata: {
-            ...metadata,
-            ...(result.attemptedFunctionCalls && {
-              attemptedFunctionCalls: result.attemptedFunctionCalls,
-            }),
-          },
-          tokenUsage,
-          cost,
-          cached,
+          metadata: { ...metadata, attemptedFunctionCalls: result.attemptedFunctionCalls },
         };
       }
-
-      if (finalOutput.length === 0 && hasAudio) {
-        finalOutput = '[Audio response received]';
-      }
-
-      if (hasFunctionResults) {
-        finalOutput += '\n\n[Function calls were made during processing]';
-      }
-
-      if (result.error) {
-        return { error: result.error, tokenUsage, cached, cost, metadata };
-      }
+      // Keep tool diagnostics in metadata so assertions see the model's exact output.
       return {
-        output: finalOutput,
-        tokenUsage,
-        cached,
-        cost,
-        metadata,
+        ...base,
+        output: result.output || '[Audio response received]',
         ...(metadata.audio && { audio: { ...metadata.audio } }),
       };
     } catch (err) {
+      if (signal?.aborted) {
+        throw getCallerAbortError(signal);
+      }
       const errorMessage = `WebSocket error: ${String(err)}`;
       logger.error('Realtime WebSocket request failed');
       // If this is an Unexpected server response: 403, add additional troubleshooting info
@@ -785,22 +784,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         - Checking your OpenAI API key permissions
         - Verifying you have access to the Realtime API`);
       }
-      // Preserve any partial state the in-flight request attached to the
-      // error (e.g., the redacted tool outputs already exchanged when the
-      // iteration cap fired). Without this, users see an error with empty
-      // metadata even though several tool rounds had completed.
-      const partial = (err as RealtimeErrorWithPartial)?.partial;
-      const metadata: Record<string, unknown> = {};
-      if (partial?.functionCallOccurred !== undefined) {
-        metadata.functionCallOccurred = partial.functionCallOccurred;
-      }
-      if (partial?.functionCallResults && partial.functionCallResults.length > 0) {
-        metadata.functionCallResults = partial.functionCallResults;
-      }
-      return {
-        error: errorMessage,
-        metadata,
-      };
+      return { error: errorMessage, metadata: {} };
     }
   }
 
@@ -808,16 +792,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     prompt: string | RealtimeUserContent[],
     requestHeaders = this.getRealtimeRequestHeaders(),
     handler = this.config.functionCallHandler,
+    signal?: AbortSignal,
   ): Promise<RealtimeResponse> {
     const promptContent = this.normalizeRealtimePromptContent(prompt);
     const wsUrl = this.getWebSocketUrl(this.modelName);
     const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
-    return this.requestTurn(promptContent, this.createSocket(wsUrl, headers), 'direct', handler);
-  }
-
-  private createSocket(url: string, headers: Record<string, string>): WebSocket {
-    logger.debug('Connecting to WebSocket', { url: sanitizeUrlForLogging(url) });
-    return new WebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
+    return this.requestTurn(promptContent, createSocket(wsUrl, headers), 'direct', handler, signal);
   }
 
   private requestTurn(
@@ -825,6 +805,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     ws: WebSocket,
     mode: 'persistent' | 'direct' | 'client-secret',
     handler = this.config.functionCallHandler,
+    signal?: AbortSignal,
   ): Promise<RealtimeResponse> {
     return new Promise((resolve, reject) => {
       // Each turn owns its socket and asynchronous work, even if another socket
@@ -839,6 +820,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       };
       const detach = (reuse: boolean) => {
         active = false;
+        signal?.removeEventListener('abort', onAbort);
         clearTimeout(timeout);
         ws.off('message', onMessage);
         ws.off('open', onOpen);
@@ -848,11 +830,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           ws.off('error', fail);
         }
         if (!reuse) {
-          if (this.persistentConnection === ws) {
-            this.cleanup();
-          } else {
-            ws.close();
-          }
+          ws.close();
         }
       };
       const fail = (error: unknown) => {
@@ -861,6 +839,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           reject(error);
         }
       };
+      const onAbort = () => fail(getCallerAbortError(signal!));
       const onClose = (code: number, reason: Buffer) => {
         logRealtimeClose(code, reason);
         const stage = sessionConfig ? 'mid-turn' : 'before OPEN';
@@ -874,11 +853,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       // Track message IDs and function call state
       let messageId = '';
       let responseId = '';
-      let pendingFunctionCalls: { id: string; name: string; arguments: string }[] = [];
-      let functionCallOccurred = false;
+      let pendingFunctionCalls: RealtimeToolCall[] = [];
       const functionCallResults: string[] = [];
       let toolIterations = 0;
-      const maxToolIterations = this.getMaxToolIterations();
+      const maxToolIterations = resolveMaxToolIterations(this.config.maxToolIterations);
       const sendEvent = (event: Record<string, unknown>) => {
         if (!active || ws.readyState !== WebSocket.OPEN) {
           throw new Error('Realtime WebSocket is no longer open');
@@ -895,7 +873,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         initialPromptSent = true;
         sendEvent({
           type: 'conversation.item.create',
-          previous_item_id: persistent ? this.previousItemId : null,
+          // Omitting previous_item_id appends after every assistant and tool item.
           item: {
             type: 'message',
             role: 'user',
@@ -909,19 +887,20 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         responseError: string,
         usage: OpenAI.Realtime.RealtimeResponse['usage'],
       ) => {
-        if (responseText.length === 0 && Array.isArray(content)) {
-          responseText = content.map((item) => item?.text ?? item?.transcript ?? '').join('');
+        if (Array.isArray(content)) {
+          responseText =
+            content.map((item) => item?.text ?? item?.transcript ?? '').join('') || responseText;
         }
 
         const audio = audioContent.length
           ? this.encodeAudioOutput(Buffer.concat(audioContent))
           : undefined;
         // An unanswered function call would contaminate the next turn.
-        detach(persistent && pendingFunctionCalls.length === 0);
+        detach(persistent && !responseError && pendingFunctionCalls.length === 0);
         resolve({
           ...(responseError && { error: responseError }),
           output: responseText,
-          tokenUsage: sumRealtimeUsage(usageEvents),
+          tokenUsage: sumRealtimeUsage(usageEvents, toolIterations + 1),
           cached: false,
           metadata: {
             responseId,
@@ -930,11 +909,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             usageEvents,
             ...(audio && { audio: { ...audio, transcript: responseText } }),
           },
-          functionCallOccurred,
+          functionCallOccurred: pendingFunctionCalls.length > 0 || functionCallResults.length > 0,
           functionCallResults: functionCallResults.length > 0 ? functionCallResults : undefined,
           // Name unhandled tools in the empty-response diagnostic.
           attemptedFunctionCalls:
-            functionCallOccurred && functionCallResults.length === 0
+            pendingFunctionCalls.length > 0 && functionCallResults.length === 0
               ? pendingFunctionCalls.map((c) => ({ name: c.name }))
               : undefined,
         });
@@ -963,6 +942,104 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         }
       };
 
+      const collectOutput = (message: WebSocketMessage) => {
+        switch (message.type) {
+          case 'response.created':
+            responseId = message.response.id;
+            break;
+
+          case 'response.text.delta':
+          case 'response.output_text.delta':
+          case 'response.audio_transcript.delta':
+          case 'response.output_audio_transcript.delta':
+            responseText += message.delta;
+            break;
+
+          case 'response.text.done':
+          case 'response.output_text.done':
+          case 'response.audio_transcript.done':
+          case 'response.output_audio_transcript.done':
+            responseText = message.transcript || message.text || responseText;
+            break;
+
+          case 'response.audio.delta':
+          case 'response.output_audio.delta': {
+            const audioData = message.audio || message.delta;
+            if (typeof audioData === 'string') {
+              const chunk = Buffer.from(audioData, 'base64');
+              if (chunk.length > 0) {
+                audioContent.push(chunk);
+              }
+            }
+            break;
+          }
+
+          case 'response.output_item.added':
+            if (message.item.type === 'function_call') {
+              pendingFunctionCalls.push(message.item);
+            } else if (message.item.type === 'text' && message.item.text) {
+              responseText += message.item.text;
+            }
+            break;
+
+          case 'response.function_call_arguments.done': {
+            const call = pendingFunctionCalls.find((entry) => entry.call_id === message.call_id);
+            if (call) {
+              call.arguments = message.arguments;
+            }
+            break;
+          }
+        }
+      };
+
+      const completeRound = async (message: WebSocketMessage) => {
+        // The terminal event contains the complete output (except raw audio).
+        // Prefer its calls to possibly incomplete streamed items.
+        const output = message.response?.output;
+        if (Array.isArray(output)) {
+          pendingFunctionCalls = output.filter((item) => item.type === 'function_call');
+        }
+        const responseError = getRealtimeResponseError(message.response);
+        const usage = message.response?.usage ?? message.usage;
+        if (usage) {
+          usageEvents.push(usage);
+        }
+
+        if (!responseError && pendingFunctionCalls.length > 0 && handler) {
+          if (toolIterations >= maxToolIterations) {
+            finishResponse(
+              undefined,
+              `Realtime tool-call loop exceeded maxToolIterations=${maxToolIterations}; increase config.maxToolIterations if your evaluation legitimately requires deeper chains.`,
+              usage,
+            );
+            return;
+          }
+          toolIterations++;
+          runningTools = true;
+          clearTimeout(timeout);
+          const roundResults = await this.runToolCallRound(
+            pendingFunctionCalls,
+            sendEvent,
+            handler,
+          );
+          functionCallResults.push(...roundResults);
+          runningTools = false;
+          sendEvent({ type: 'response.create' });
+          resetTimeout();
+
+          // Start a fresh turn for the model's follow-up response.
+          responseText = '';
+          audioContent.length = 0;
+          pendingFunctionCalls = [];
+          return;
+        }
+
+        const content =
+          output?.flatMap((item: { content?: unknown[] }) => item.content ?? []) ??
+          message.response?.content;
+        finishResponse(content, responseError, usage);
+      };
+
       const onMessage = async (data: Buffer) => {
         try {
           const message = JSON.parse(data.toString()) as WebSocketMessage;
@@ -988,123 +1065,30 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
             case 'conversation.item.created':
             case 'conversation.item.added':
             case 'conversation.item.done':
-              if (sessionConfig && message.item.role === 'user' && message.item.id !== messageId) {
+              if (
+                initialPromptSent &&
+                sessionConfig &&
+                message.item.role === 'user' &&
+                !messageId
+              ) {
                 messageId = message.item.id;
-                if (persistent) {
-                  this.previousItemId = messageId;
-                }
                 const { type: _type, model: _model, audio, ...common } = await sessionConfig;
                 sendEvent({
                   type: 'response.create',
                   response: { ...common, audio: { output: audio.output } },
                 });
-              } else if (persistent && message.item.role === 'assistant') {
-                this.previousItemId = message.item.id;
               }
               break;
 
-            case 'response.created':
-              responseId = message.response.id;
+            case 'response.done':
+              await completeRound(message);
               break;
-
-            case 'response.text.delta':
-            case 'response.output_text.delta':
-            case 'response.audio_transcript.delta':
-            case 'response.output_audio_transcript.delta':
-              responseText += message.delta;
-              break;
-
-            case 'response.text.done':
-            case 'response.output_text.done':
-            case 'response.audio_transcript.done':
-            case 'response.output_audio_transcript.done':
-              responseText = message.transcript || message.text || responseText;
-              break;
-
-            case 'response.audio.delta':
-            case 'response.output_audio.delta': {
-              const audioData = message.audio || message.delta;
-              if (audioData?.length > 0) {
-                try {
-                  const chunk = Buffer.from(audioData, 'base64');
-                  if (chunk.length > 0) {
-                    audioContent.push(chunk);
-                  }
-                } catch {
-                  logger.error('Error processing Realtime audio data');
-                }
-              }
-              break;
-            }
-
-            case 'response.output_item.added':
-              if (message.item.type === 'function_call') {
-                functionCallOccurred = true;
-                pendingFunctionCalls.push({
-                  id: message.item.call_id,
-                  name: message.item.name,
-                  arguments: message.item.arguments || '{}',
-                });
-              } else if (message.item.type === 'text' && message.item.text) {
-                responseText += message.item.text;
-              }
-              break;
-
-            case 'response.function_call_arguments.done': {
-              const call = pendingFunctionCalls.find((entry) => entry.id === message.call_id);
-              if (call) {
-                call.arguments = message.arguments;
-              }
-              break;
-            }
-
-            case 'response.done': {
-              const responseError = getRealtimeResponseError(message.response);
-              const usage = message.response?.usage ?? message.usage;
-              if (usage) {
-                usageEvents.push(usage);
-              }
-
-              if (!responseError && pendingFunctionCalls.length > 0 && handler) {
-                if (toolIterations >= maxToolIterations) {
-                  throw this.toolIterationCapError(maxToolIterations, {
-                    functionCallOccurred,
-                    functionCallResults,
-                  });
-                }
-                toolIterations++;
-                runningTools = true;
-                clearTimeout(timeout);
-                const roundResults = await this.runToolCallRound(
-                  pendingFunctionCalls,
-                  sendEvent,
-                  handler,
-                );
-                functionCallResults.push(...roundResults);
-                runningTools = false;
-                sendEvent({ type: 'response.create' });
-                resetTimeout();
-
-                // Start a fresh turn for the model's follow-up response.
-                responseText = '';
-                audioContent.length = 0;
-                pendingFunctionCalls = [];
-                return;
-              }
-
-              // Realtime response.done is terminal, even without separate text or
-              // audio completion events. Some gateways only include the final content.
-              const content =
-                message.response?.output?.flatMap(
-                  (item: { content?: unknown[] }) => item.content ?? [],
-                ) ?? message.response?.content;
-              finishResponse(content, responseError, usage);
-              break;
-            }
 
             case 'error':
               fail(new Error(message.error?.message || message.message || 'Realtime API error'));
               break;
+            default:
+              collectOutput(message);
           }
         } catch (err) {
           fail(err);
@@ -1114,6 +1098,11 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       ws.on('message', onMessage);
       ws.on('error', fail);
       ws.once('close', onClose);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
       resetTimeout();
       if (ws.readyState === WebSocket.OPEN && persistent) {
         void onOpen();
@@ -1123,69 +1112,27 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     });
   }
 
-  private getPersistentSocket(
-    requestHeaders: Record<string, string>,
-    conversationId?: string | number,
-  ): WebSocket {
-    const wsUrl = this.getWebSocketUrl(this.modelName);
-    const headers = this.buildRealtimeWsHeaders(wsUrl, requestHeaders);
-    const connectionConfig = {
-      conversationId,
-      url: wsUrl,
-      headers: Object.fromEntries(
-        Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
-      ),
-    };
-    if (
-      this.persistentConnection?.readyState === WebSocket.OPEN &&
-      isDeepStrictEqual(this.connectionConfig, connectionConfig)
-    ) {
-      return this.persistentConnection;
-    }
-
-    this.cleanup();
-    const ws = this.createSocket(wsUrl, headers);
-    this.persistentConnection = ws;
-    this.connectionConfig = connectionConfig;
-    // Keep an error listener while idle. Late events from a retired socket
-    // must not clear the next conversation's state.
-    const forget = () => {
-      if (this.persistentConnection === ws) {
-        this.cleanup();
-      }
-    };
-    ws.on('error', forget);
-    ws.once('close', forget);
-    return ws;
-  }
-
   async persistentWebSocketRequest(
     prompt: string | RealtimeUserContent[],
     requestHeaders = this.getRealtimeRequestHeaders(),
     handler = this.config.functionCallHandler,
-    conversationId?: string | number,
+    key = 'default',
+    signal?: AbortSignal,
   ): Promise<RealtimeResponse> {
-    const turn = this.inflightTurn.then(() =>
-      this.requestTurn(
+    return this.turns.run(key, signal, () => {
+      const url = this.getWebSocketUrl(this.modelName);
+      const ws = this.sessions.socket(key, url, this.buildRealtimeWsHeaders(url, requestHeaders));
+      return this.requestTurn(
         this.normalizeRealtimePromptContent(prompt),
-        this.getPersistentSocket(requestHeaders, conversationId),
+        ws,
         'persistent',
         handler,
-      ),
-    );
-    // Keep the queue usable after failures and avoid retaining audio between turns.
-    this.inflightTurn = turn.then(
-      () => {},
-      () => {},
-    );
-    return turn;
+        signal,
+      );
+    });
   }
 
   cleanup(): void {
-    const ws = this.persistentConnection;
-    this.persistentConnection = null;
-    this.connectionConfig = undefined;
-    this.previousItemId = null;
-    ws?.close();
+    this.sessions.cleanup();
   }
 }
