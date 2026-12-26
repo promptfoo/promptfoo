@@ -140,14 +140,7 @@ export class OrcaRouterProvider extends OpenAiChatCompletionProvider {
     if (route !== undefined) {
       body.route = renderVarsInObject(route, context?.vars);
     }
-    // Preserve OrcaRouter's legacy support for reasoning_effort on non-OpenAI
-    // upstreams without re-adding it after an explicit false override or
-    // replacing the base builder's already-rendered value.
-    if (
-      config.isReasoningModel !== false &&
-      body.reasoning_effort === undefined &&
-      config.reasoning_effort !== undefined
-    ) {
+    if (this.shouldApplyProviderEffort(config, body.reasoning_effort)) {
       body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars);
     }
 

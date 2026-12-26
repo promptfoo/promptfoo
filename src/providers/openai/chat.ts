@@ -437,6 +437,20 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
     }
   }
 
+  /** For adapters that accept reasoning_effort even without OpenAI model detection. */
+  protected shouldApplyProviderEffort(
+    config: Pick<OpenAiChatConfig, 'isReasoningModel' | 'reasoning_effort'>,
+    bodyEffort: unknown,
+  ): boolean {
+    if (config.isReasoningModel === undefined) {
+      // Keep the adapter's configured effort ahead of passthrough.
+      return config.reasoning_effort !== undefined;
+    }
+    // Forced reasoning already rendered non-null values. Preserve an explicit
+    // null on these adapters without rendering a callback a second time.
+    return config.isReasoningModel && config.reasoning_effort === null && bodyEffort === undefined;
+  }
+
   protected isReasoningCapabilityModel(modelName: string): boolean {
     return super.isReasoningModel(modelName);
   }
@@ -510,10 +524,15 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       capabilityModelName.includes('/o4');
     const isGPT6Model = isGpt6Model(capabilityModelName);
     const isOpenRouterGpt6 = isGPT6Model && this.usesOpenRouter();
-    const detectedReasoning = usesConfiguredCapabilities
-      ? this.isReasoningModel()
-      : this.isReasoningCapabilityModel(capabilityModelName);
-    const isReasoningModel = this.resolveReasoningModel(config, detectedReasoning) || isGPT6Model;
+    const { isReasoningModel, supportsTemperature } = this.resolveReasoningCapabilities(config, {
+      isGPT6Model,
+      isReasoningModel: usesConfiguredCapabilities
+        ? this.isReasoningModel()
+        : this.isReasoningCapabilityModel(capabilityModelName),
+      supportsTemperature: usesConfiguredCapabilities
+        ? this.supportsTemperature()
+        : this.supportsTemperatureForCapabilityModel(capabilityModelName),
+    });
     const usesCompletionLimit =
       isReasoningModel || (isGPT5Model && config.isReasoningModel !== false);
     const nativeShorthand = this.shorthand && isOpenAiFirstPartyApiUrl(this.getApiUrl());
@@ -538,13 +557,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
 
-    const detectedTemperatureSupport = usesConfiguredCapabilities
-      ? this.supportsTemperature()
-      : this.supportsTemperatureForCapabilityModel(capabilityModelName);
-    const supportsTemperature =
-      isGPT6Model ||
-      config.isReasoningModel === false ||
-      (detectedTemperatureSupport && (config.isReasoningModel === undefined || detectedReasoning));
     const temperature = supportsTemperature
       ? (config.temperature ?? getOpenAIDefaultTemperature(config.omitDefaults))
       : undefined;

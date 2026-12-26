@@ -66,7 +66,7 @@ export class GroqProvider extends OpenAiChatCompletionProvider {
     const { body, config } = await super.getOpenAiBody(prompt, context, callApiOptions);
     if (
       typeof body.model === 'string' &&
-      this.resolveReasoningModel(config, this.isReasoningModel(body.model))
+      (config.isReasoningModel ?? this.isReasoningModel(body.model))
     ) {
       const maxCompletionTokens =
         config.passthrough?.max_completion_tokens ??

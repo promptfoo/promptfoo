@@ -1132,8 +1132,6 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const capabilityModelName = effectiveModelName.replace(/(^|\/)ft:/, '$1');
     const isEffectiveGpt5Model =
       capabilityModelName.startsWith('gpt-5') || capabilityModelName.includes('/gpt-5');
-    const isEffectiveReasoningModel = this.isReasoningCapabilityModel(capabilityModelName);
-    const supportsTemperature = this.supportsTemperatureForCapabilityModel(capabilityModelName);
     // Azure model ids can be opaque deployment names. Preserve explicit capability hints
     // for those overrides; known OpenAI models supply their own capabilities instead.
     const passthroughModel = (config.passthrough as { model?: unknown } | undefined)?.model;
@@ -1155,14 +1153,16 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       (config.reasoning !== undefined || config.reasoning_effort !== undefined);
     const isAzureResponsesDeploymentWithVerbosityConfig =
       hasAzureCustomDeploymentHost && config.verbosity !== undefined;
-    // Verbosity is separate from reasoning; only reasoning config
-    // should promote a custom deployment to "reasoning model" status, otherwise
-    // max_output_tokens defaults change unexpectedly.
+    const capabilities = this.resolveReasoningCapabilities(config, {
+      isGPT6Model,
+      isReasoningModel: this.isReasoningCapabilityModel(capabilityModelName),
+      supportsTemperature: this.supportsTemperatureForCapabilityModel(capabilityModelName),
+    });
+    // Azure reasoning config is a hint for opaque deployments only when no
+    // override is set. Verbosity alone must not change max_output_tokens.
     const isReasoningModel =
-      this.resolveReasoningModel(
-        config,
-        isEffectiveReasoningModel || isAzureResponsesDeploymentWithReasoningConfig,
-      ) || isGPT6Model;
+      capabilities.isReasoningModel ||
+      (config.isReasoningModel === undefined && isAzureResponsesDeploymentWithReasoningConfig);
     const supportsVerbosity =
       isGPT6Model || isEffectiveGpt5Model || isAzureResponsesDeploymentWithVerbosityConfig;
 
@@ -1171,11 +1171,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       isAzureResponsesDeploymentWithReasoningConfig,
       isReasoningModel,
       supportsVerbosity,
-      supportsTemperature:
-        isGPT6Model ||
-        config.isReasoningModel === false ||
-        (supportsTemperature &&
-          (config.isReasoningModel === undefined || isEffectiveReasoningModel)),
+      supportsTemperature: capabilities.supportsTemperature,
     };
   }
 

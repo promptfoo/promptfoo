@@ -169,9 +169,7 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
     // model detection does not recognize its Bedrock model id.
     if (
       model.startsWith('google.gemma-4-') &&
-      result.config.isReasoningModel !== false &&
-      result.config.reasoning_effort !== undefined &&
-      result.body.reasoning_effort === undefined
+      this.shouldApplyProviderEffort(result.config, result.body.reasoning_effort)
     ) {
       result.body.reasoning_effort = result.config.reasoning_effort;
     }

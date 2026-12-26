@@ -195,18 +195,28 @@ export class OpenAiGenericProvider implements ApiProvider {
     return isOpenAiReasoningModel(modelName, (model) => this.isGPT5Model(model));
   }
 
-  /** Resolve an explicit request override before falling back to provider-specific detection. */
-  protected resolveReasoningModel(
-    config: ReasoningModelConfig = this.config as ReasoningModelConfig,
-    detected = this.isReasoningModel(),
-  ): boolean {
-    if (config.isReasoningModel !== undefined) {
-      if (typeof config.isReasoningModel !== 'boolean') {
-        throw new Error('isReasoningModel must be a boolean');
-      }
-      return config.isReasoningModel;
+  /** Apply the merged request option without changing model-specific sampling defaults. */
+  protected resolveReasoningCapabilities(
+    { isReasoningModel: override }: ReasoningModelConfig,
+    detected: { isGPT6Model: boolean; isReasoningModel: boolean; supportsTemperature: boolean },
+  ) {
+    if (override !== undefined && typeof override !== 'boolean') {
+      throw new Error('isReasoningModel must be a boolean');
     }
-    return detected;
+    if (detected.isGPT6Model) {
+      // Both endpoints apply GPT-6 effort and sampling rules to the finished request.
+      return { isReasoningModel: true, supportsTemperature: true };
+    }
+    if (override === false) {
+      return { isReasoningModel: false, supportsTemperature: true };
+    }
+    // Only a newly forced alias loses temperature. Known models such as Groq
+    // reasoning models keep their provider's own sampling support.
+    return {
+      isReasoningModel: override ?? detected.isReasoningModel,
+      supportsTemperature:
+        detected.supportsTemperature && (override === undefined || detected.isReasoningModel),
+    };
   }
 
   protected supportsTemperature(modelName = this.getCapabilityModelName()): boolean {
