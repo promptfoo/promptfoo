@@ -266,8 +266,9 @@ export function createBedrockAnthropicMessagesProvider(
   }
   const apiBaseUrl = config.apiBaseUrl || getBedrockAnthropicBaseUrl(region, useRuntime);
 
+  const resolvedConfig = { ...config, region, apiBaseUrl };
   return new BedrockAnthropicMessagesProvider(modelName, {
     ...providerOptions,
-    config: { ...config, region, apiBaseUrl },
+    config: resolvedConfig,
   });
 }
