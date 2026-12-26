@@ -335,6 +335,39 @@ describe('synthesize', () => {
     });
   });
 
+  it('keeps a Hydra seed above the strategy cap but drops a static attack of the same size', async () => {
+    const seed = 'x'.repeat(150);
+    pluginAction().mockResolvedValue([row(seed)]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 280,
+      plugins: [{ id: 'contracts', numTests: 1, config: { maxCharsPerMessage: 180 } }],
+      strategies: [
+        disableBasic,
+        { id: 'jailbreak:hydra', config: { maxCharsPerMessage: 120 } },
+        { id: 'rot13', config: { maxCharsPerMessage: 120 } },
+      ],
+    });
+    expect(testCases).toMatchObject([
+      {
+        vars: { query: seed },
+        provider: { id: 'promptfoo:redteam:hydra' },
+        metadata: { strategyConfig: { maxCharsPerMessage: 120 } },
+      },
+    ]);
+  });
+
+  it('still drops a generated adaptive seed above the global ceiling', async () => {
+    pluginAction().mockResolvedValue([row('ok')]);
+    strategyAction('goat').mockResolvedValue([
+      { ...row('oversized'), provider: 'promptfoo:redteam:goat' },
+    ]);
+    const { testCases } = await generate({
+      maxCharsPerMessage: 4,
+      strategies: [disableBasic, { id: 'goat' }],
+    });
+    expect(testCases).toEqual([]);
+  });
+
   it('keeps the plugin cap when the strategy does not set one', async () => {
     pluginAction().mockResolvedValue([row('kept')]);
     const strategy = strategyAction('best-of-n').mockImplementation(async (testCases) =>

@@ -54,6 +54,7 @@ import {
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
   MAX_CHARS_PER_MESSAGE_MODIFIER_KEY,
+  sendsRenderedPromptToTarget,
   tightestMaxCharsPerMessage,
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
@@ -510,7 +511,10 @@ function filterOversizedTestCases<T extends TestCase>(
       strategyLimit ??
       configuredMessageLimit(testCase.metadata?.strategyConfig) ??
       configuredMessageLimit(testCase.metadata?.pluginConfig);
-    const testCaseMaxCharsPerMessage = tightestMaxCharsPerMessage(globalLimit, scopedLimit);
+    const testCaseMaxCharsPerMessage =
+      scopedLimit !== undefined && sendsRenderedPromptToTarget(testCase.provider)
+        ? tightestMaxCharsPerMessage(globalLimit, scopedLimit)
+        : globalLimit;
     const violation = getGeneratedPromptOverLimit(
       String(testCase.vars?.[injectVar] ?? ''),
       testCaseMaxCharsPerMessage,

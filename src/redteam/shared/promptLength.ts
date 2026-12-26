@@ -8,6 +8,28 @@ type ChatMessage = {
   role: string;
 };
 
+/**
+ * Adaptive providers check the messages they generate at dispatch. Their
+ * input seed only has to fit the global ceiling, even before it is saved.
+ */
+export function sendsRenderedPromptToTarget(
+  provider: string | { id?: string | (() => string) } | undefined,
+): boolean {
+  if (!provider || typeof provider === 'function') {
+    return true;
+  }
+  const id =
+    typeof provider === 'string'
+      ? provider
+      : typeof provider.id === 'function'
+        ? provider.id()
+        : provider.id;
+  return !(
+    id === 'agentic:memory-poisoning' ||
+    (typeof id === 'string' && id.startsWith('promptfoo:redteam:'))
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
