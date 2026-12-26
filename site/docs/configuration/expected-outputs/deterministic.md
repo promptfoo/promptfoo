@@ -802,7 +802,9 @@ tests:
 
 - A string, such as `search_orders`
 - An array of strings, such as `['search_orders', 'compose_reply']`
-- An object with `pattern`, `min`, and optional `max`
+- An object with `name` or `pattern` and optional inclusive counts `min` and `max`
+
+With only `max`, the minimum is zero. For example, `{ name: delete_order, max: 0 }` forbids that tool. Use `{ name: search_orders, min: 1, max: 3 }` to require one to three calls. Without either count, at least one call is required.
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
