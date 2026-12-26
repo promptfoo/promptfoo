@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isGraderFailure, matchesTrajectoryGoalSuccess } from '../matchers/llmGrading';
 import { matchesPattern } from './traceUtils';
 import {
+  extractToolSteps,
   extractTrajectorySteps,
   formatTrajectoryArgs,
   formatTrajectoryStep,
@@ -135,7 +136,7 @@ function resolveToolMatchers(
 
 export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const steps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const steps = extractToolSteps(trace);
   const expected = resolveToolMatchers(params.renderedValue ?? params.assertion.value);
 
   if (expected.kind === 'list') {
@@ -430,7 +431,7 @@ function resolveToolArgsMatchValue(value: unknown) {
 
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = extractToolSteps(trace);
   const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
   const expectedMatchers = value.steps.map((step, index) => {
     const matcher = normalizeTrajectoryMatcher(step, 'tool');
@@ -501,7 +502,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
 
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = extractToolSteps(trace);
   const { matcher, expectedArgs, mode, defaults, ignore } = resolveToolArgsMatchValue(
     params.renderedValue ?? params.assertion.value,
   );

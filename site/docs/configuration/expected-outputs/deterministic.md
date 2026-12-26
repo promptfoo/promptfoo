@@ -783,6 +783,8 @@ Trajectory assertions require trace data. Enable tracing for the eval and use a 
 
 Promptfoo identifies tool names from attributes such as `tool.name`, `function.name`, and Vercel AI SDK telemetry's `ai.toolCall.name`.
 
+Shell tool calls, such as `exec_command`, are included and matched by tool name, not by the command they run. The same applies to `trajectory:tool-args-match` and `trajectory:tool-sequence`. To match the command itself, use [`trajectory:step-count`](#trajectorystep-count) with `type: command`.
+
 Example:
 
 ```yaml

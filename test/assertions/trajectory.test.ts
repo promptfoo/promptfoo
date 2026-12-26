@@ -426,6 +426,55 @@ describe('trajectory:tool-args-match', () => {
   });
 });
 
+describe('shell tool calls', () => {
+  const used = 'trajectory:tool-used';
+  const notUsed = 'not-trajectory:tool-used';
+  const sequence = 'trajectory:tool-sequence';
+  const calls = createTrace([
+    toolSpan('search_orders', '{"order_id":"123"}'),
+    toolSpan('exec_command', '{"cmd":"cat search_notes.md","workdir":"/tmp"}'),
+    toolSpan('bash', '{"command":"rm -rf build"}'),
+    toolSpan('compose_reply'),
+    { name: 'exec ls', attributes: { 'codex.command': 'ls -la' } },
+  ]);
+  const configured = { ...calls, metadata: { commandToolNames: ['bash'] } };
+
+  it.each([
+    [used, 'exec_command', true, 'Actual tools: tool:search_orders, tool:exec_command'],
+    [notUsed, 'exec_command', false, 'Forbidden tool(s) were used: exec_command'],
+    [notUsed, { name: 'exec_command' }, false, 'matched 1 time(s)'],
+    [used, { pattern: '*', min: 4, max: 4 }, true, 'tool:exec_command, tool:bash'],
+    [used, { pattern: 'search*', min: 1, max: 1 }, true, 'Matches: tool:search_orders'],
+    [notUsed, ['cat', 'cat *', 'ls'], true, 'Forbidden tool(s) were not used'],
+    [sequence, ['search_orders', 'exec_command', 'compose_reply'], true, 'tool:exec_command'],
+    [
+      sequence,
+      { mode: 'exact', steps: ['search_orders', 'compose_reply'] },
+      false,
+      'tool:search_orders, tool:exec_command, tool:bash, tool:compose_reply',
+    ],
+    [
+      'trajectory:tool-args-match',
+      { name: 'exec_command', args: { workdir: '/tmp' } },
+      true,
+      '"cmd":"cat search_notes.md"',
+    ],
+    [
+      'not-trajectory:tool-args-match',
+      { name: 'bash', args: { command: 'rm -rf build' } },
+      false,
+      'Forbidden argument match for tool "bash"',
+    ],
+  ] as const)('grades %s against %j', async (type, value, pass, reason) => {
+    // Listing a tool in commandToolNames must not change the verdict.
+    for (const trace of [calls, configured]) {
+      expect(await runTraceAssertion({ type, value } as Assertion, trace)).toMatchObject(
+        verdict(pass, reason),
+      );
+    }
+  });
+});
+
 describe('trajectory:step-count', () => {
   const type = 'trajectory:step-count';
 

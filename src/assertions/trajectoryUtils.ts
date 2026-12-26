@@ -24,6 +24,7 @@ export interface TrajectoryStep {
   spanName: string;
   statusCode?: number;
   statusMessage?: string;
+  toolName?: string;
   type: TrajectoryStepType;
 }
 
@@ -395,9 +396,35 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
         startTime: span.startTime,
         statusCode: span.statusCode,
         statusMessage: span.statusMessage,
+        ...(toolName ? { toolName } : {}),
         type,
       };
     });
+}
+
+/**
+ * Returns every named tool call. Shell-like calls are normalized to command steps, so they
+ * are converted back here and matched by tool name instead of by the command they ran.
+ */
+export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
+  return extractTrajectorySteps(trace).flatMap((step): TrajectoryStep[] => {
+    if (step.type === 'tool') {
+      return [step];
+    }
+
+    if (step.type === 'command' && step.toolName) {
+      return [
+        {
+          ...step,
+          aliases: [step.spanName, step.toolName],
+          name: step.toolName,
+          type: 'tool',
+        },
+      ];
+    }
+
+    return [];
+  });
 }
 
 export function normalizeTrajectoryMatcher(
