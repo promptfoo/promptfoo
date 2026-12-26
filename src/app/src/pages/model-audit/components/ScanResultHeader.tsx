@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useMemo } from 'react';
 
 import { CopyButton } from '@app/components/ui/copy-button';
 import { CheckCircleIcon, ErrorIcon, FolderIcon, WarningIcon } from '@app/components/ui/icons';
@@ -6,17 +6,15 @@ import { Separator } from '@app/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { cn } from '@app/lib/utils';
 import { formatDataGridDate } from '@app/utils/date';
+import { getCheckSummary, isCriticalSeverity } from '../utils';
 import SeverityScorecard from './SeverityScorecard';
 
-import type { SeverityCounts } from '../hooks';
+import type { HistoricalScan } from '../ModelAudit.types';
 
 interface ScanResultHeaderProps {
   name: string;
-  modelPath: string;
-  createdAt: string;
+  scan: HistoricalScan;
   author?: string;
-  severityCounts: SeverityCounts;
-  isClean: boolean;
   /** Content rendered above the main header (e.g., back button, actions dropdown) */
   topBar?: ReactNode;
   /** Size variant for the scorecard */
@@ -25,14 +23,29 @@ interface ScanResultHeaderProps {
 
 export default function ScanResultHeader({
   name,
-  modelPath,
-  createdAt,
+  scan,
   author,
-  severityCounts,
-  isClean,
   topBar,
   size = 'default',
 }: ScanResultHeaderProps) {
+  const { modelPath, results } = scan;
+  const createdAt = new Date(scan.createdAt).toISOString();
+  const isClean = results && getCheckSummary(results, scan).allPassed;
+  const issues = results?.issues;
+  const severityCounts = useMemo(() => {
+    const counts = { critical: 0, warning: 0, info: 0 };
+    issues?.forEach(({ severity }) => {
+      if (isCriticalSeverity(severity)) {
+        counts.critical++;
+      } else if (severity === 'warning') {
+        counts.warning++;
+      } else if (severity === 'info' || severity === 'debug') {
+        counts.info++;
+      }
+    });
+    return counts;
+  }, [issues]);
+
   return (
     <div
       className={cn(
