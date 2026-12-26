@@ -714,6 +714,11 @@ const CLAUDE_FAST_MODE_MULTIPLIER = 2;
 const CLAUDE_46_OR_LATER_MODEL_PATTERN =
   /^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)(?:-|$)|(?:fable|mythos|opus|sonnet|haiku)-5(?:-|$))/;
 
+type AnthropicPricingConfig = Pick<
+  AnthropicMessageOptions,
+  'cost' | 'inputCost' | 'outputCost' | 'extra_body'
+> & { regionalPremiumMultiplier?: number };
+
 /**
  * Mark a cost config for the Claude regional endpoint premium (see isClaudeRegionalPremiumModel),
  * unless the user supplied an explicit `cost`/`inputCost`/`outputCost` override. The premium is a
@@ -721,7 +726,10 @@ const CLAUDE_46_OR_LATER_MODEL_PATTERN =
  * with provider-selected long-context and cache pricing rather than overriding either. Callers
  * decide whether the request is regional.
  */
-export function applyClaudeRegionalPremium(modelName: string, config: any): any {
+export function applyClaudeRegionalPremium<T extends AnthropicPricingConfig>(
+  modelName: string,
+  config: T,
+): T & { regionalPremiumMultiplier?: number } {
   if (
     !isClaudeRegionalPremiumModel(modelName) ||
     config.cost != null ||
@@ -982,7 +990,7 @@ export function calculateCacheInputCost(
 
 export function calculateAnthropicCost(
   modelName: string,
-  config: any,
+  config: AnthropicPricingConfig,
   promptTokens?: number,
   completionTokens?: number,
   cacheReadTokens?: number,
@@ -1061,15 +1069,32 @@ export function calculateAnthropicCost(
   // rejects `undefined` at runtime but does not narrow the type.
   if (
     !usesFlatCost &&
-    modelInfo &&
-    (cacheRead || cacheCreation) &&
+    (cacheRead !== 0 || cacheCreation !== 0) &&
     typeof promptTokens !== 'undefined' &&
     typeof completionTokens !== 'undefined' &&
     Number.isFinite(promptTokens) &&
     Number.isFinite(completionTokens)
   ) {
-    const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo.cost.input;
-    const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo.cost.output;
+    const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo?.cost.input;
+    const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo?.cost.output;
+    // Cache reads and writes are billable input even when input_tokens is zero.
+    if (inputCost == null || (completionTokens > 0 && outputCost == null)) {
+      return undefined;
+    }
+    if (
+      !modelInfo &&
+      [
+        promptTokens,
+        completionTokens,
+        cacheRead,
+        cacheCreation,
+        cacheCreation1h,
+        inputCost,
+        outputCost ?? 0,
+      ].some((n) => !Number.isFinite(n) || n < 0)
+    ) {
+      return undefined;
+    }
     return withPricingMultipliers(
       calculateCacheInputCost(
         inputCost,
@@ -1079,7 +1104,7 @@ export function calculateAnthropicCost(
         pricingModelName,
         cacheCreation1h,
       ) +
-        completionTokens * outputCost,
+        completionTokens * (outputCost ?? 0),
     );
   }
 

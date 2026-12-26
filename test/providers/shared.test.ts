@@ -84,6 +84,48 @@ describe('calculateCost', () => {
     },
   ];
 
+  it('should honor a manual inputCost/outputCost override for a model not in the known list', () => {
+    const cost = calculateCost(
+      'brand-new-unreleased-model',
+      { inputCost: 0.000002, outputCost: 0.00001 },
+      1000,
+      500,
+      models,
+    );
+    expect(cost).toBeCloseTo(0.000002 * 1000 + 0.00001 * 500, 12);
+  });
+
+  it('should honor a manual flat cost override for a model not in the known list', () => {
+    const cost = calculateCost('brand-new-unreleased-model', { cost: 0.000005 }, 1000, 500, models);
+    expect(cost).toBeCloseTo(0.000005 * 1500, 12);
+  });
+
+  it('should price an unknown model when the side without a rate used no tokens', () => {
+    expect(
+      calculateCost('brand-new-embedding-model', { inputCost: 0.000002 }, 1000, 0, models),
+    ).toBeCloseTo(0.000002 * 1000, 12);
+  });
+
+  it('should still return undefined for an unknown model with only a partial override', () => {
+    // inputCost alone (no outputCost, no flat cost) isn't enough to price the completion side.
+    expect(
+      calculateCost('brand-new-unreleased-model', { inputCost: 0.000002 }, 1000, 500, models),
+    ).toBeUndefined();
+    expect(
+      calculateCost('brand-new-unreleased-model', { outputCost: 0.00001 }, 1000, 500, models),
+    ).toBeUndefined();
+  });
+
+  it('requires usable rates only for billable tokens on an unlisted model', () => {
+    expect(calculateCost('missing', { outputCost: 0 }, 0, 2, models)).toBe(0);
+    expect(calculateCost('missing', { inputCost: 1 }, 0, 0, models)).toBe(0);
+    expect(calculateCost('missing', {}, 0, 0, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: 1 }, -1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: -1 }, 1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: Number.NaN }, 1, 2, models)).toBeUndefined();
+    expect(calculateCost('missing', { cost: Infinity }, 1, 2, models)).toBeUndefined();
+  });
+
   it('bills both directions at the selected model rates above and at the prompt threshold', () => {
     expect(calculateCost('model', {}, 10, 2, models)).toBe(14);
     expect(calculateCost('model', {}, 11, 2, models)).toBe(41);

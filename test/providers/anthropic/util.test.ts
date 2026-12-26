@@ -229,8 +229,9 @@ describe('Anthropic utilities', () => {
       ).toBe(2800);
     });
 
-    it('leaves unknown models and missing token counts unpriced', () => {
-      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBeUndefined();
+    it('requires rates for unknown models and requires token counts', () => {
+      expect(calculateAnthropicCost('unknown', {}, 100, 200)).toBeUndefined();
+      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBe(4.5);
       expect(calculateAnthropicCost('claude-3-5-sonnet-20241022', { cost: 0.015 })).toBeUndefined();
     });
 
@@ -588,4 +589,26 @@ it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme'
       ],
     },
   ]);
+});
+
+it('prices additive reads and both cache-write durations for an unlisted model', () => {
+  const cost = calculateAnthropicCost(
+    'future-model',
+    { inputCost: 1e-6, outputCost: 2e-6 },
+    0,
+    1,
+    100,
+    1_000_000,
+    200_000,
+  );
+  expect(cost).toBeCloseTo(0.00001 + 1 + 0.4 + 0.000002, 12);
+  expect(calculateAnthropicCost('future-model', { outputCost: 2e-6 }, 0, 1, 100)).toBeUndefined();
+  expect(calculateAnthropicCost('future-model', { inputCost: 0 }, 0, 0, 100)).toBe(0);
+  expect(calculateAnthropicCost('future-model', { cost: 2e-6 }, 0, 1, 100)).toBe(2e-6);
+});
+
+it('leaves invalid manual cache usage or rates unpriced for an unlisted Claude model', () => {
+  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, -1)).toBeUndefined();
+  expect(calculateAnthropicCost('future', { inputCost: 1 }, 0, 0, Number.NaN)).toBeUndefined();
+  expect(calculateAnthropicCost('future', { inputCost: Infinity }, 0, 0, 1)).toBeUndefined();
 });

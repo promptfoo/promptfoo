@@ -20,7 +20,7 @@ import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
-  calculateCost,
+  calculateManualCost,
   clampCachedTokens,
   type ProviderConfig,
   parseChatPrompt,
@@ -746,7 +746,7 @@ export function calculateGoogleCost(
     !Number.isFinite(promptTokens) ||
     !Number.isFinite(completionTokens)
   ) {
-    return calculateCost(modelName, config, promptTokens, completionTokens, GOOGLE_MODELS);
+    return undefined;
   }
 
   const effectiveVertexRegion = vertexRegion ?? config.region;
@@ -758,8 +758,40 @@ export function calculateGoogleCost(
     isVertexMode,
     usesNonGlobalVertexEndpoint,
   );
+  const audioInputTokens = clampCachedTokens(audioPromptTokens, promptTokens);
+  const imageInputTokens = clampCachedTokens(
+    imagePromptTokens,
+    Math.max(promptTokens - audioInputTokens, 0),
+  );
+  const textInputTokens = Math.max(promptTokens - audioInputTokens - imageInputTokens, 0);
+  const audioOutputTokens = clampCachedTokens(audioCompletionTokens, completionTokens);
+  const videoOutputTokens = clampCachedTokens(
+    videoCompletionTokens,
+    Math.max(completionTokens - audioOutputTokens, 0),
+  );
+
   if (!baseModelCost) {
-    return undefined;
+    if (
+      promptTokens < 0 ||
+      completionTokens < 0 ||
+      [audioPromptTokens, imagePromptTokens, audioCompletionTokens, videoCompletionTokens].some(
+        (count) => count != null && !Number.isFinite(count),
+      )
+    ) {
+      return undefined;
+    }
+    // Cached Gemini tokens are already included in the prompt count. Explicit
+    // rates apply to cached and fresh tokens of the same modality alike.
+    const input = config.inputCost ?? config.cost;
+    const output = config.outputCost ?? config.cost;
+    return calculateManualCost([
+      [textInputTokens, input],
+      [audioInputTokens, config.audioInputCost ?? config.audioCost ?? input],
+      [imageInputTokens, config.imageInputCost ?? input],
+      [completionTokens - audioOutputTokens - videoOutputTokens, output],
+      [audioOutputTokens, config.audioOutputCost ?? config.audioCost ?? output],
+      [videoOutputTokens, config.videoOutputCost ?? output],
+    ]);
   }
 
   const vertexRegionalMultiplier =
@@ -803,12 +835,6 @@ export function calculateGoogleCost(
   const multiplier = tierCosts.serviceTierMultiplier;
   const inputCost = config.inputCost ?? config.cost ?? catalogInputCost * multiplier;
   const outputCost = config.outputCost ?? config.cost ?? catalogOutputCost * multiplier;
-  const audioInputTokens = clampCachedTokens(audioPromptTokens, promptTokens);
-  const imageInputTokens = clampCachedTokens(
-    imagePromptTokens,
-    Math.max(promptTokens - audioInputTokens, 0),
-  );
-  const textInputTokens = Math.max(promptTokens - audioInputTokens - imageInputTokens, 0);
   const cachedTokens = clampCachedTokens(cachedPromptTokens, promptTokens);
   let cachedAudioTokens = clampCachedTokens(
     cachedAudioPromptTokens,
@@ -829,11 +855,6 @@ export function calculateGoogleCost(
   const cachedTextTokens = Math.min(
     Math.max(cachedTokens - cachedAudioTokens - cachedImageTokens, 0),
     textInputTokens,
-  );
-  const audioOutputTokens = clampCachedTokens(audioCompletionTokens, completionTokens);
-  const videoOutputTokens = clampCachedTokens(
-    videoCompletionTokens,
-    Math.max(completionTokens - audioOutputTokens, 0),
   );
   const audioInputCost =
     config.audioInputCost ??

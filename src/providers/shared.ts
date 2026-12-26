@@ -143,6 +143,30 @@ export interface ProviderConfig {
   passthrough?: object;
 }
 
+// Without catalog prices every billable token needs an explicit rate.
+// Zero usage can omit a rate, but no rates at all means the cost is unknown.
+export function calculateManualCost(
+  charges: [tokens: number, rate: number | undefined][],
+): number | undefined {
+  let total: number | undefined;
+  for (const [tokens, rate] of charges) {
+    if (tokens === 0 && rate == null) {
+      continue;
+    }
+    if (
+      !Number.isFinite(tokens) ||
+      tokens < 0 ||
+      rate == null ||
+      !Number.isFinite(rate) ||
+      rate < 0
+    ) {
+      return undefined;
+    }
+    total = (total ?? 0) + tokens * rate;
+  }
+  return Number.isFinite(total) ? total : undefined;
+}
+
 /**
  * Calculates the cost of an API call based on the model and token usage.
  *
@@ -170,8 +194,13 @@ export function calculateCost(
   }
 
   const model = models.find((m) => m.id === modelName);
+
+  // Manual rates can price a model before it appears in the built-in catalog.
   if (!model || !model.cost) {
-    return undefined;
+    return calculateManualCost([
+      [promptTokens, config.inputCost ?? config.cost],
+      [completionTokens, config.outputCost ?? config.cost],
+    ]);
   }
 
   const longContextCost =
