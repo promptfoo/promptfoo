@@ -28,7 +28,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-async function loadFixture(id: string) {
+async function loadFixture(id: string, templated = false) {
   const file = path.join(directory, 'tools.mjs');
   await writeFile(
     file,
@@ -39,19 +39,34 @@ async function loadFixture(id: string) {
     ].join('\n'),
   );
   const { started, held } = await esm.importModule(file);
-  const config = { tools: 'file://' + file + ':get_tools', apiKey: 'key', maxRetries: 0 };
+  const reference = 'file://' + file + ':get_tools';
+  const config = { tools: templated ? '{{ reference }}' : reference, apiKey: 'key', maxRetries: 0 };
   const provider = await loadApiProvider(id, { options: { config } });
-  const context = id.startsWith('snowflake:')
-    ? { vars: {}, prompt: { raw: 'fixture', label: 'fixture', config: { tools: config.tools } } }
-    : undefined;
+  const snowflake = id.startsWith('snowflake:');
+  const context =
+    templated || snowflake
+      ? {
+          vars: { reference },
+          prompt: {
+            raw: 'fixture',
+            label: 'fixture',
+            config: snowflake ? { tools: config.tools } : {},
+          },
+        }
+      : undefined;
   return { started, held, provider, context };
 }
 
 describe('public Chat tool preparation', () => {
-  it.each([native, 'openrouter:fixture/model', 'snowflake:fixture-model'])(
-    '%s stops waiting for a JS tool definition and permits a new request with the loaded tools',
-    async (id) => {
-      const { started, held, provider, context } = await loadFixture(id);
+  it.each([
+    { id: native, templated: false },
+    { id: native, templated: true },
+    { id: 'openrouter:fixture/model', templated: false },
+    { id: 'snowflake:fixture-model', templated: false },
+  ])(
+    '$id cancels a held JS tool definition and permits a new request (templated: $templated)',
+    async ({ id, templated }) => {
+      const { started, held, provider, context } = await loadFixture(id, templated);
       const controller = new AbortController();
       const pending = provider.callApi('fixture', context, { abortSignal: controller.signal });
       try {
