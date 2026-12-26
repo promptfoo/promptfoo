@@ -45,6 +45,32 @@ describe('synthesize', () => {
   };
   afterEach(() => vi.resetAllMocks());
 
+  it('uses distinct, repeatable prompts for full batches and duplicate retries', async () => {
+    const provider = createMockProvider();
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    const vars = Array.from({ length: 20 }, (_, i) => ({ question: String(i) }));
+    for (let run = 0; run < 2; run++) {
+      provider.callApi
+        .mockResolvedValueOnce({ output: { personas: ['Customer'] } })
+        .mockResolvedValueOnce({ output: { vars } })
+        .mockResolvedValueOnce({ output: { vars } })
+        .mockResolvedValueOnce({
+          output: { vars: vars.map(({ question }) => ({ question: question + '?' })) },
+        });
+      const generated = await synthesize({
+        provider: 'mock-provider',
+        prompts: ['Answer {{question}}'],
+        tests: [],
+        numPersonas: 1,
+        numTestCasesPerPersona: 40,
+      });
+      expect(generated).toHaveLength(40);
+    }
+    const prompts = provider.callApi.mock.calls.map(([prompt]) => prompt);
+    expect(new Set(prompts.slice(0, 4)).size).toBe(4);
+    expect(prompts.slice(4)).toEqual(prompts.slice(0, 4));
+  });
+
   it('uses the prompts, extracted personas, variable names, instructions and examples to generate the requested rows', async () => {
     const callApi = vi
       .fn<ApiProvider['callApi']>()

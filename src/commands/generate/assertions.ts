@@ -4,12 +4,14 @@ import chalk from 'chalk';
 import { InvalidArgumentError } from 'commander';
 import * as yaml from 'js-yaml';
 import { synthesizeFromTestSuite } from '../../assertions/synthesis';
-import { disableCache } from '../../cache';
+import { disableCache, withCacheNamespace } from '../../cache';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { type TestSuite, type UnifiedConfig } from '../../types/index';
 import { resolveConfigs } from '../../util/config/load';
+import { sha256 } from '../../util/createHash';
 import { printBorder, setupEnv } from '../../util/index';
+import { safeJsonStringify } from '../../util/json';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { loadYaml } from '../../util/yamlLoad';
 import type { Command } from 'commander';
@@ -61,12 +63,22 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
     numTestsExisting: (testSuite.tests || []).length,
   });
 
-  const results = await synthesizeFromTestSuite(testSuite, {
-    instructions: options.instructions,
-    numQuestions: Number.parseInt(options.numAssertions || '5', 10),
-    provider: options.provider,
-    type: options.type,
-  });
+  // --write appends to defaultTest.assert. Keep those checks in the local cache
+  // identity without copying their values into the generation prompt.
+  const defaults =
+    typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest.assert : undefined;
+  const namespace =
+    options.cache && defaults?.length
+      ? `generate-assertions:${sha256(safeJsonStringify(defaults) ?? String(defaults.length))}`
+      : undefined;
+  const results = await withCacheNamespace(namespace, () =>
+    synthesizeFromTestSuite(testSuite, {
+      instructions: options.instructions,
+      numQuestions: Number.parseInt(options.numAssertions || '5', 10),
+      provider: options.provider,
+      type: options.type,
+    }),
+  );
   const configAddition = {
     assert: results,
   };
@@ -159,6 +171,6 @@ export function generateAssertionsCommand(
       '-i, --instructions [instructions]',
       'Additional instructions to follow while generating assertions',
     )
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
+    .option('--no-cache', 'Do not read or write results to disk cache')
     .action((opts) => doGenerateAssertions({ ...opts, defaultConfig, defaultConfigPath }));
 }

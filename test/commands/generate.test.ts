@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import { parse } from 'csv-parse/sync';
 import { dump, load } from 'js-yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
@@ -55,6 +56,10 @@ function run(command: 'assertions' | 'dataset', ...args: string[]) {
   for (const output of outputs[command]) {
     model.callApi.mockResolvedValueOnce({ output });
   }
+  return parseCommand(command, ...args);
+}
+
+function parseCommand(command: 'assertions' | 'dataset', ...args: string[]) {
   const program = new Command();
   generateDatasetCommand(program, {}, undefined);
   generateAssertionsCommand(program, {}, undefined);
@@ -83,6 +88,27 @@ it('appends generated assertions to defaultTest with --write', async () => {
   });
 });
 
+it('reuses an assertion preview until the defaults change without sending them to the model', async () => {
+  const generated = new Map<string, string>();
+  model.callApi.mockImplementation(async (prompt, context) => {
+    if (context) {
+      return { output: 'None' };
+    }
+    expect(prompt).not.toContain('Paris');
+    expect(prompt).not.toContain('Check 1');
+    const key = cache.getScopedCacheKey(prompt);
+    const question = generated.get(key) ?? `Check ${generated.size + 1}`;
+    generated.set(key, question);
+    return { output: { questions: [{ label: question, question }] } };
+  });
+  await parseCommand('assertions', '-c', configPath, '-o', outputPath);
+  await parseCommand('assertions', '-c', configPath, '--write');
+  await parseCommand('assertions', '-c', configPath, '--write');
+  expect(readYaml(configPath)).toMatchObject({
+    defaultTest: { assert: [existingAssertion, { value: 'Check 1' }, { value: 'Check 2' }] },
+  });
+});
+
 it('wraps generated variables as tests in a separate YAML file', async () => {
   await run('dataset', '-c', configPath, '-o', outputPath);
   expect(readYaml(outputPath)).toEqual({ tests });
@@ -104,6 +130,12 @@ it('appends generated tests to the config with --write', async () => {
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
+  it.each([false, true])('disables caching only for --no-cache (%s)', async (noCache) => {
+    using disable = vi.spyOn(cache, 'disableCache').mockImplementation(() => {});
+    await run(command, '-c', configPath, '-o', outputPath, ...(noCache ? ['--no-cache'] : []));
+    expect(disable).toHaveBeenCalledTimes(noCache ? 1 : 0);
+  });
+
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');
   });
