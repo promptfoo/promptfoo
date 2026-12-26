@@ -532,22 +532,19 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
 
         const toolCalls = message?.tool_calls;
         const functionCall = message?.function_call;
-        const hasToolCalls = Array.isArray(toolCalls) ? toolCalls.length > 0 : Boolean(toolCalls);
+        const tools: unknown[] = Array.isArray(toolCalls)
+          ? toolCalls
+          : toolCalls
+            ? [toolCalls]
+            : [];
+        const allCalls = functionCall ? [...tools, functionCall] : tools;
 
         // Completed tool calls can come with assistant text.
         if (
           (config.functionToolCallbacks || this.mcpClient) &&
-          (hasToolCalls || functionCall) &&
+          allCalls.length > 0 &&
           (output == null || (!isRefusal && finishReason === FINISH_REASON_MAP.tool_calls))
         ) {
-          const allCalls = [];
-          if (toolCalls) {
-            allCalls.push(...(Array.isArray(toolCalls) ? toolCalls : [toolCalls]));
-          }
-          if (functionCall) {
-            allCalls.push(functionCall);
-          }
-
           output = await this.functionCallbackHandler.processCalls(
             allCalls.length === 1 ? allCalls[0] : allCalls,
             config.functionToolCallbacks,
