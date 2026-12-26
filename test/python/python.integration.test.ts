@@ -43,10 +43,8 @@ async def call_api(prompt, options, context):
 
   expect(await call('Café 🚀')).toMatchObject({ output: 'Café 🚀', requests: ['Café 🚀'] });
   await expect(call('fail')).rejects.toThrow('intentional error');
-  expect(await call('你好')).toMatchObject({
-    output: '你好',
-    requests: ['Café 🚀', 'fail', '你好'],
-  });
+  const expected = { output: '你好', requests: ['Café 🚀', 'fail', '你好'] };
+  expect(await call('你好')).toMatchObject(expected);
 }, 10000);
 
 it('executes four provider calls concurrently when four workers are requested', async () => {

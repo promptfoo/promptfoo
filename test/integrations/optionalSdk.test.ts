@@ -51,9 +51,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks().unstubAllEnvs().unstubAllGlobals();
   removeTempDir(directory);
 });
 
@@ -64,10 +62,8 @@ function install(
 ) {
   const dir = join(root, 'node_modules', name);
   mkdirSync(join(dir, 'dist'), { recursive: true });
-  writeFileSync(
-    join(dir, 'package.json'),
-    JSON.stringify({ name, version, exports: './dist/index.mjs' }),
-  );
+  const exports = './dist/index.mjs';
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version, exports }));
   writeFileSync(join(dir, 'dist/package.json'), '{"type":"module"}');
   writeFileSync(
     join(dir, 'dist/index.mjs'),
@@ -82,17 +78,14 @@ function install(
 function installNestedCore(sdk: string, version: string | undefined) {
   const dir = join(sdk, 'node_modules', core);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    join(dir, 'package.json'),
-    JSON.stringify({ name: core, version, main: 'index.cjs' }),
-  );
+  const payload = { name: core, version, main: 'index.cjs' };
+  writeFileSync(join(dir, 'package.json'), JSON.stringify(payload));
   writeFileSync(join(dir, 'index.cjs'), 'module.exports = {};');
 }
 
 async function authenticate() {
-  const provider = (await loadApiProvider('watsonx:model', {
-    options: { config: { apiBearerToken: 'token' } },
-  })) as WatsonXProvider;
+  const options = { config: { apiBearerToken: 'token' } };
+  const provider = (await loadApiProvider('watsonx:model', { options })) as WatsonXProvider;
   const client = await provider.getClient();
   const request = { headers: {} };
   await (client as typeof client & BaseService).getAuthenticator().authenticate(request);
@@ -103,8 +96,7 @@ describe.each([
   {
     name: '@langfuse/client',
     activate: () => {
-      vi.stubEnv('LANGFUSE_PUBLIC_KEY', directory);
-      vi.stubEnv('LANGFUSE_SECRET_KEY', 'secret');
+      vi.stubEnv('LANGFUSE_PUBLIC_KEY', directory).stubEnv('LANGFUSE_SECRET_KEY', 'secret');
       vi.stubGlobal('fetch', async () => Response.json({ type: 'text', prompt: 'Hi {{name}}' }));
       return getPrompt('welcome', { name: 'Ada' }, 'text');
     },
@@ -229,40 +221,34 @@ describe.each([
   });
 });
 
-it.each(['5.6.3', undefined])(
-  'rejects nested WatsonX core %s despite a safe root',
-  async (version) => {
-    install(core, '5.6.2');
-    const sdk = install(watson, '1.7.16');
-    installNestedCore(sdk, version);
-    await expect(authenticate()).rejects.toThrow(
-      `requires ibm-cloud-sdk-core@5.6.2 (found ${version ?? 'unknown'})`,
-    );
-    expect(existsSync(join(sdk, 'loaded'))).toBe(false);
-  },
-);
+const versions = ['5.6.3', undefined];
+it.each(versions)('rejects nested WatsonX core %s despite a safe root', async (version) => {
+  install(core, '5.6.2');
+  const sdk = install(watson, '1.7.16');
+  installNestedCore(sdk, version);
+  await expect(authenticate()).rejects.toThrow(
+    `requires ibm-cloud-sdk-core@5.6.2 (found ${version ?? 'unknown'})`,
+  );
+  expect(existsSync(join(sdk, 'loaded'))).toBe(false);
+});
 
 it.each([
   { name: 'other-package', version: '8.1.1' },
   { name: '@slack/web-api', version: 123 },
 ])('rejects unusable SDK metadata %j', async (manifest) => {
   const sdk = install('@slack/web-api', '8.1.1');
-  writeFileSync(
-    join(sdk, 'package.json'),
-    JSON.stringify({ ...manifest, exports: './dist/index.mjs' }),
-  );
-  await expect(loadApiProvider('slack:C123')).rejects.toThrow(
-    'requires @slack/web-api@^8.1.1 (found unknown)',
-  );
+  const exports = './dist/index.mjs';
+  writeFileSync(join(sdk, 'package.json'), JSON.stringify({ ...manifest, exports }));
+  const expectedError = 'requires @slack/web-api@^8.1.1 (found unknown)';
+  await expect(loadApiProvider('slack:C123')).rejects.toThrow(expectedError);
 });
 
 it('imports the public API and runs an ordinary provider without the Agents SDK', async () => {
   const api = await import('../../src/index');
   const echo = await api.loadApiProvider('echo');
   expect((await echo.callApi('hello')).output).toBe('hello');
-  await expect(api.loadApiProvider('openai:agents:default-agent')).rejects.toThrow(
-    'npm install promptfoo @openai/agents@^0.23.0',
-  );
+  const expectedError = 'npm install promptfoo @openai/agents@^0.23.0';
+  await expect(api.loadApiProvider('openai:agents:default-agent')).rejects.toThrow(expectedError);
 });
 
 const loadMcp = () =>
@@ -282,9 +268,8 @@ it('reports a missing SDK to the MCP caller after eager initialization', async (
   await vi.waitFor(() => expect(existsSync(sdk)).toBe(false));
   await setImmediate();
   const { error } = await provider.callApi(lookup);
-  expect(error).toContain(
-    'The @modelcontextprotocol/sdk package is required for MCP provider support.',
-  );
+  const expected = 'The @modelcontextprotocol/sdk package is required for MCP provider support.';
+  expect(error).toContain(expected);
   expect(error).toContain(mcpInstall);
   expect(unhandled).not.toHaveBeenCalled();
 });

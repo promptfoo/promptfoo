@@ -41,17 +41,13 @@ it('recovers from serialization and transient read errors with special character
     await expect(worker.call('render', [null])).rejects.toThrow('not JSON serializable');
     expect(await fs.readdir(dir)).toEqual([]);
 
+    const message = 'Response file is temporarily unavailable';
     using _read = vi
       .spyOn(fs, 'readFile')
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Response file is temporarily unavailable'), { code: 'ENOENT' }),
-      );
+      .mockRejectedValueOnce(Object.assign(new Error(message), { code: 'ENOENT' }));
     const value = 'Renée | 東京\nnext line';
-    await expect(worker.call('render', [value])).resolves.toEqual({
-      value,
-      calls: 2,
-      encoding: 'ascii',
-    });
+    const pending = worker.call('render', [value]);
+    await expect(pending).resolves.toEqual({ value, calls: 2, encoding: 'ascii' });
     expect(await fs.readdir(dir)).toEqual([]);
   } finally {
     restoreEnv();

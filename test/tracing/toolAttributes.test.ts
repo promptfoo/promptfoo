@@ -12,13 +12,9 @@ it('recognizes tool names and decodes arguments from supported agent attributes'
     ['function.name', 'function.args', 'function.arguments', 'function.input'],
     ['function_name', 'function_args', 'function_arguments'],
     [
-      'gen_ai.tool.name',
-      'gen_ai.tool.args',
-      'gen_ai.tool.arguments',
-      'gen_ai.tool.input',
-      'gen_ai.tool.call.args',
-      'gen_ai.tool.call.arguments',
-    ],
+      ['gen_ai.tool.name', 'gen_ai.tool.args', 'gen_ai.tool.arguments', 'gen_ai.tool.input'],
+      ['gen_ai.tool.call.args', 'gen_ai.tool.call.arguments'],
+    ].flat(),
     ['agent.tool_name', 'agent.tool.args'],
     ['agent.toolName', 'agent.tool.arguments'],
     ['agent.tool', 'agent.tool.input'],
@@ -27,23 +23,19 @@ it('recognizes tool names and decodes arguments from supported agent attributes'
   for (const [tool, ...keys] of families) {
     expect(isRelevantSpan({ attributes: { [tool]: 'lookup' } }), tool).toBe(true);
     for (const arg of keys) {
-      const trace = createTrace([
-        { name: 'operation', attributes: { [tool]: 'lookup', [arg]: '{"book":7}' } },
-      ]);
-      expect(extractTrajectorySteps(trace), tool + ' with ' + arg).toMatchObject([
-        { name: 'lookup', type: 'tool', args: { book: 7 } },
-      ]);
+      const name = 'operation';
+      const trace = createTrace([{ name, attributes: { [tool]: 'lookup', [arg]: '{"book":7}' } }]);
+      const expected = [{ name: 'lookup', type: 'tool', args: { book: 7 } }];
+      expect(extractTrajectorySteps(trace), tool + ' with ' + arg).toMatchObject(expected);
     }
   }
 });
 
 it('prefers a usable generic tool name, then a vendor name, excluding unknown keys from tool relevance', () => {
+  const attributes = { 'tool.name': ' ', 'function.name': 42, 'ai.toolCall.name': 'fallback' };
   const trace = createTrace([
     { name: 'call', attributes: { 'tool.name': ' books ', 'ai.toolCall.name': 'ignored' } },
-    {
-      name: 'call',
-      attributes: { 'tool.name': ' ', 'function.name': 42, 'ai.toolCall.name': 'fallback' },
-    },
+    { name: 'call', attributes },
     { name: 'log', attributes: { 'workflow.tool': 'unknown', 'tool.description': 'text' } },
     { name: 'plain' },
   ]);

@@ -5,7 +5,7 @@ import { globSync } from 'glob/raw';
 import logger from '../logger';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parsePathOrGlob, relativeFilePath } from '../util/index';
-import invariant from '../util/invariant';
+import invariant, { ensure } from '../util/invariant';
 import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
 import { processExecutableFile } from './processors/executable';
@@ -120,9 +120,7 @@ async function processPrompt(
   }
 
   if (isPathPattern && maxRecursionDepth > 0) {
-    const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
-      windowsPathsNoEscape: true,
-    });
+    const globbedPath = globSync(filePath.replace(/\\/g, '/'), { windowsPathsNoEscape: true });
     logger.debug(
       `Expanded prompt ${prompt.raw} to ${filePath} and then to ${JSON.stringify(globbedPath)}`,
     );
@@ -196,9 +194,7 @@ export async function readPrompts(
         ? labelBasePath
         : relativeFilePath(process.cwd(), sourceBasePath),
     );
-    if (promptBatch.length === 0) {
-      throw new Error(`There are no prompts in ${JSON.stringify(prompt.raw)}`);
-    }
+    ensure(promptBatch.length !== 0, () => `There are no prompts in ${JSON.stringify(prompt.raw)}`);
     for (const result of promptBatch) {
       prompts.push(result);
     }
@@ -228,10 +224,7 @@ export async function processPrompts(
           logger.warn(
             `Prompt input is not a valid prompt schema: ${error}\nFalling back to serialized JSON as raw prompt.`,
           );
-          return {
-            raw: JSON.stringify(promptInput),
-            label: JSON.stringify(promptInput),
-          };
+          return { raw: JSON.stringify(promptInput), label: JSON.stringify(promptInput) };
         }
       }),
     )

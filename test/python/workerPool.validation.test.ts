@@ -15,16 +15,14 @@ import { PythonProvider } from '../../src/providers/pythonCompletion';
 import { PythonWorker } from '../../src/python/worker';
 import { PythonWorkerPool } from '../../src/python/workerPool';
 import * as files from '../../src/util/secureTempFiles';
-import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 const { probe, taskkill } = vi.hoisted(() => ({ probe: vi.fn(), taskkill: vi.fn() }));
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFile: Object.assign(taskkill, { [Symbol.for('nodejs.util.promisify.custom')]: probe }),
 }));
-vi.mock('../../src/logger', () => ({
-  default: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('../../src/logger', () => ({ default: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const children: Child[] = [];
 const pools: PythonWorkerPool[] = [];
@@ -59,7 +57,7 @@ class Child extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
   commands: string[] = [];
-  received = createDeferred<{ request: string; reply: (ending?: string) => void }>();
+  received = Promise.withResolvers<{ request: string; reply: (ending?: string) => void }>();
   autoReply = true;
   shutdown = () => this.exit(0);
   kill = vi.fn((signal: string) => {
@@ -108,8 +106,7 @@ class Child extends EventEmitter {
 }
 
 beforeEach(() => {
-  vi.stubEnv('PROMPTFOO_PYTHON_WORKERS', undefined);
-  vi.stubEnv('PROMPTFOO_PYTHON', undefined);
+  vi.stubEnv('PROMPTFOO_PYTHON_WORKERS', undefined).stubEnv('PROMPTFOO_PYTHON', undefined);
   vi.mocked(logger.warn).mockClear();
   probe.mockReset().mockResolvedValue(version);
   taskkill
@@ -138,9 +135,7 @@ afterEach(async () => {
   try {
     await Promise.all(stopping);
   } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    vi.useRealTimers();
+    vi.restoreAllMocks().unstubAllEnvs().useRealTimers();
     removeTempDir(directory);
   }
 });
@@ -158,7 +153,7 @@ async function startPool(count = 1, timeout?: number) {
 }
 
 function pauseProbe() {
-  const pending = createDeferred<typeof version>();
+  const pending = Promise.withResolvers<typeof version>();
   probe.mockReturnValueOnce(pending.promise);
   return () => pending.resolve(version);
 }
@@ -194,11 +189,8 @@ it('validates once per pool and launches each worker with the scoped executable 
       cliState.withEnvFileOverrides({ ...file, PATH: 'second' }, () => start('other.py')),
     ]),
   );
-  expect(probe.mock.calls.map((call) => call[2].env.PATH).sort()).toEqual([
-    'first',
-    'first',
-    'second',
-  ]);
+  const expected = ['first', 'first', 'second'];
+  expect(probe.mock.calls.map((call) => call[2].env.PATH).sort()).toEqual(expected);
   await start('later.py');
   const workers = vi
     .mocked(childProcess.spawn)
@@ -212,13 +204,10 @@ it('validates once per pool and launches each worker with the scoped executable 
 });
 
 it('runs a replacement call while disposing the prior pool', async () => {
-  const provider = await loadProvider(
-    { workers: 4, pythonExecutable: python },
-    settings('2', 'provider-python'),
-  );
+  const config = { workers: 4, pythonExecutable: python };
+  const provider = await loadProvider(config, settings('2', 'provider-python'));
   expect(provider.id()).toBe('custom-provider');
-  vi.stubEnv('PROMPTFOO_PYTHON_WORKERS', '3');
-  vi.stubEnv('PROMPTFOO_PYTHON', 'env-python');
+  vi.stubEnv('PROMPTFOO_PYTHON_WORKERS', '3').stubEnv('PROMPTFOO_PYTHON', 'env-python');
   const first = await cliState.withMaxConcurrency(8, () => provider.callApi('old'));
   expect(first.output).toBe('old');
   expect(launches()).toEqual(Array(4).fill(python));
@@ -280,8 +269,7 @@ it.each([
     });
     cliState.maxConcurrency = cli;
     vi.stubEnv('PROMPTFOO_PYTHON_WORKERS', env);
-    const provider = new PythonProvider('script.py', { config: { workers } });
-    await provider.initialize();
+    await new PythonProvider('script.py', { config: { workers } }).initialize();
     expect(children).toHaveLength(count);
     if (warning) {
       expect(logger.warn).toHaveBeenCalledWith(
@@ -306,9 +294,8 @@ it.each(['EPIPE', 'ERR_STREAM_DESTROYED'])(
   async (code) => {
     const workers = pool(4);
     autoReady = false;
-    const failed = expect(workers.initialize()).rejects.toThrow(
-      /before becoming ready.*exit code 1/,
-    );
+    const expected = /before becoming ready.*exit code 1/;
+    const failed = expect(workers.initialize()).rejects.toThrow(expected);
     await setImmediate();
     const [bad, starting, ready, broken] = children;
     ready.ready();
@@ -353,63 +340,58 @@ it('queues work for the last recovering peer and rejects further calls once it a
   await expect(queued).resolves.toBe('queued');
 
   children[2].exit();
-  await expect(workers.execute('call_api', [])).rejects.toThrow(
-    /All 2 Python worker.*fixture\.py.*could not be restarted.*stderr/,
-  );
+  const expected = /All 2 Python worker.*fixture\.py.*could not be restarted.*stderr/;
+  await expect(workers.execute('call_api', [])).rejects.toThrow(expected);
   await expect(workers.execute('call_api', [])).rejects.toThrow(exhausted);
   expect(children).toHaveLength(3);
 });
 
-it.each(['exit', 'timeout'])(
-  'exhausts the crash budget after repeated replacement startup %s',
-  async (cause) => {
-    const workers = await startPool();
-    autoReady = false;
-    children[0].exit();
-    const failed = expect(workers.execute('call_api', [])).rejects.toThrow(exhausted);
-    for (let i = 1; i <= 2; i++) {
-      await expectPending(failed);
-      if (cause === 'exit') {
-        children[i].exit();
-      } else {
-        await vi.advanceTimersByTimeAsync(30_000);
-      }
-    }
-    await failed;
-    expect(children).toHaveLength(3);
-    expect(vi.getTimerCount()).toBe(0);
-  },
-);
-
-it.each(['error', 'timeout'])(
-  'waits for exit after startup %s and ignores late readiness',
-  async (cause) => {
-    autoReady = false;
-    const worker = new PythonWorker('fixture.py', 'call_api', python);
-    const failed = expect(worker.initialize(python)).rejects.toThrow(
-      cause === 'error' ? 'first failure' : 'within timeout',
-    );
-    const child = children[0];
-    child.kill.mockReturnValue(true);
-    if (cause === 'error') {
-      child.emit('error', new Error('first failure'));
-      child.emit('error', new Error('duplicate failure'));
+const cases = ['exit', 'timeout'];
+it.each(cases)('exhausts the crash budget after repeated replacement startup %s', async (cause) => {
+  const workers = await startPool();
+  autoReady = false;
+  children[0].exit();
+  const failed = expect(workers.execute('call_api', [])).rejects.toThrow(exhausted);
+  for (let i = 1; i <= 2; i++) {
+    await expectPending(failed);
+    if (cause === 'exit') {
+      children[i].exit();
     } else {
       await vi.advanceTimersByTimeAsync(30_000);
     }
-    child.ready();
-    await expectPending(failed);
-    expect(child.kill).toHaveBeenCalledExactlyOnceWith(stopSignal);
-    expect(worker.isReady()).toBe(false);
-    child.exit();
-    await failed;
-    expect(vi.getTimerCount()).toBe(0);
-    autoReady = true;
-    await worker.initialize(python);
-    await expect(worker.call('call_api', ['retry'])).resolves.toBe('retry');
-    await worker.shutdown();
-  },
-);
+  }
+  await failed;
+  expect(children).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+const causeCases = ['error', 'timeout'];
+it.each(causeCases)('waits for exit after startup %s and ignores late readiness', async (cause) => {
+  autoReady = false;
+  const worker = new PythonWorker('fixture.py', 'call_api', python);
+  const failed = expect(worker.initialize(python)).rejects.toThrow(
+    cause === 'error' ? 'first failure' : 'within timeout',
+  );
+  const child = children[0];
+  child.kill.mockReturnValue(true);
+  if (cause === 'error') {
+    child.emit('error', new Error('first failure'));
+    child.emit('error', new Error('duplicate failure'));
+  } else {
+    await vi.advanceTimersByTimeAsync(30_000);
+  }
+  child.ready();
+  await expectPending(failed);
+  expect(child.kill).toHaveBeenCalledExactlyOnceWith(stopSignal);
+  expect(worker.isReady()).toBe(false);
+  child.exit();
+  await failed;
+  expect(vi.getTimerCount()).toBe(0);
+  autoReady = true;
+  await worker.initialize(python);
+  await expect(worker.call('call_api', ['retry'])).resolves.toBe('retry');
+  await worker.shutdown();
+});
 
 it('retries a failed replacement after exit without dispatching work on its late READY', async () => {
   const workers = await startPool();
@@ -478,8 +460,8 @@ it('keeps queued work for a healthy busy peer when another worker exhausts its r
 });
 
 function barrier() {
-  const started = createDeferred<string>();
-  const release = createDeferred<void>();
+  const started = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
   onTestFinished(() => release.resolve());
   return {
     started: started.promise,
@@ -554,15 +536,13 @@ it('waits for process exit and request cleanup after a dispatched timeout before
   child.kill.mockReturnValue(true);
   const cleanup = barrier();
   const remove = files.removeSecureTempDirectory;
-  const removing = vi
-    .spyOn(files, 'removeSecureTempDirectory')
-    .mockImplementationOnce(async (dir) => {
-      await cleanup.hold(dir);
-      await remove(dir);
-    });
-  const expired = expect(workers.execute('call_api', ['stale'])).rejects.toThrow(
-    'timed out after 25ms',
-  );
+  const removing = vi.spyOn(files, 'removeSecureTempDirectory');
+  removing.mockImplementationOnce(async (dir) => {
+    await cleanup.hold(dir);
+    await remove(dir);
+  });
+  const expected = 'timed out after 25ms';
+  const expired = expect(workers.execute('call_api', ['stale'])).rejects.toThrow(expected);
   const { request, reply } = await child.received.promise;
   const queued = workers.execute('call_api', ['current']);
   await vi.advanceTimersByTimeAsync(25);
@@ -677,45 +657,43 @@ it.each(['active', 'timed out'])(
   },
 );
 
-it.each(['succeeds', 'fails'])(
-  'shuts down a starting Windows worker when taskkill %s',
-  async (outcome) => {
-    autoReady = false;
-    const ready = vi.fn();
-    const worker = new PythonWorker('fixture.py', 'call_api', python, 10_000, ready);
-    const failed = expect(worker.initialize(python)).rejects.toThrow(/shutting down/);
-    const child = children[0];
-    child.kill.mockReturnValue(true);
+const outcomeCases = ['succeeds', 'fails'];
+it.each(outcomeCases)('shuts down a starting Windows worker when taskkill %s', async (outcome) => {
+  autoReady = false;
+  const ready = vi.fn();
+  const worker = new PythonWorker('fixture.py', 'call_api', python, 10_000, ready);
+  const failed = expect(worker.initialize(python)).rejects.toThrow(/shutting down/);
+  const child = children[0];
+  child.kill.mockReturnValue(true);
+  if (outcome === 'succeeds') {
+    taskkill.mockImplementationOnce((_bin, _args, _opts, done) => done(null));
+  }
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+  try {
+    const stopping = worker.shutdown();
+    expect(taskkill).toHaveBeenCalledWith(
+      'taskkill',
+      ['/pid', String(child.pid), '/t', '/f'],
+      { timeout: 2000 },
+      expect.any(Function),
+    );
     if (outcome === 'succeeds') {
-      taskkill.mockImplementationOnce((_bin, _args, _opts, done) => done(null));
+      expect(child.kill).not.toHaveBeenCalled();
+    } else {
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
     }
-    const platform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    try {
-      const stopping = worker.shutdown();
-      expect(taskkill).toHaveBeenCalledWith(
-        'taskkill',
-        ['/pid', String(child.pid), '/t', '/f'],
-        { timeout: 2000 },
-        expect.any(Function),
-      );
-      if (outcome === 'succeeds') {
-        expect(child.kill).not.toHaveBeenCalled();
-      } else {
-        expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-      }
-      child.ready();
-      await expectPending(stopping);
-      expect(worker.isReady()).toBe(false);
-      expect(ready).not.toHaveBeenCalled();
-      child.exit();
-      await stopping;
-      await failed;
-    } finally {
-      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-    }
-  },
-);
+    child.ready();
+    await expectPending(stopping);
+    expect(worker.isReady()).toBe(false);
+    expect(ready).not.toHaveBeenCalled();
+    child.exit();
+    await stopping;
+    await failed;
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  }
+});
 
 it('does not launch workers when shutdown interrupts the initial pool validation', async () => {
   const workers = pool(2);

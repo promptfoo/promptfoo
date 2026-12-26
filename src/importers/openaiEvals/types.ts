@@ -20,25 +20,11 @@ export interface OpenAISample {
 
 export interface OpenAIEvalsImportResult {
   evalId: string;
-  results: {
-    version: 3;
-    timestamp: string;
-    prompts: CompletedPrompt[];
-    results: EvaluateResult[];
-  };
+  results: { version: 3; timestamp: string; prompts: CompletedPrompt[]; results: EvaluateResult[] };
   config: {
     description: string;
     tests: AtomicTestCase[];
-    metadata: {
-      openaiEvalsImport: {
-        format: string;
-        rowCount: number;
-        runIds: string[];
-      };
-    };
+    metadata: { openaiEvalsImport: { format: string; rowCount: number; runIds: string[] } };
   };
-  metadata: {
-    evaluationCreatedAt: string;
-    openaiRunIds: string[];
-  };
+  metadata: { evaluationCreatedAt: string; openaiRunIds: string[] };
 }

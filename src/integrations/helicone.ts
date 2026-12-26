@@ -6,26 +6,18 @@ const buildFilter = (majorVersion?: number, minorVersion?: number) => {
     return {};
   }
 
-  return {
-    left: {
-      prompts_versions: {
-        [majorVersion === undefined ? 'minor_version' : 'major_version']: {
-          equals: majorVersion === undefined ? minorVersion : majorVersion,
-        },
+  const left = {
+    prompts_versions: {
+      [majorVersion === undefined ? 'minor_version' : 'major_version']: {
+        equals: majorVersion === undefined ? minorVersion : majorVersion,
       },
     },
-    operator: 'and',
-    right:
-      majorVersion !== undefined && minorVersion !== undefined
-        ? {
-            prompts_versions: {
-              minor_version: {
-                equals: minorVersion,
-              },
-            },
-          }
-        : 'all',
   };
+  const right =
+    majorVersion !== undefined && minorVersion !== undefined
+      ? { prompts_versions: { minor_version: { equals: minorVersion } } }
+      : 'all';
+  return { left, operator: 'and', right };
 };
 
 export async function getPrompt(
@@ -42,10 +34,7 @@ export async function getPrompt(
         'Content-Type': 'application/json',
       },
       method: 'POST',
-      body: JSON.stringify({
-        filter: buildFilter(majorVersion, minorVersion),
-        inputs: variables,
-      }),
+      body: JSON.stringify({ filter: buildFilter(majorVersion, minorVersion), inputs: variables }),
     });
     return (await res.json()) as
       | { data: { prompt_compiled: string }; error: null }

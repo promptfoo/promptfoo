@@ -3,10 +3,7 @@ import path from 'node:path';
 
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { getDirectory } from '../esm';
-import {
-  isMissingPackageImportError,
-  optionalPackageInstallHint,
-} from '../util/packageImportErrors';
+import * as importErrors from '../util/packageImportErrors';
 import { getPackageVersion } from '../util/packageVersion';
 
 const supportedVersions = '^5.11.1 || ^6.0.0';
@@ -22,15 +19,15 @@ export async function loadLangfuseClient<T>(load: () => Promise<T>): Promise<T> 
     const version = getPackageVersion('@langfuse/client', entryPoint);
     if (!version || !semverSatisfies(version, supportedVersions)) {
       throw new Error(
-        `Langfuse prompt management requires @langfuse/client ${supportedVersions} (found ${version ?? 'unknown'}). ${optionalPackageInstallHint(installCommand)}`,
+        `Langfuse prompt management requires @langfuse/client ${supportedVersions} (found ${version ?? 'unknown'}). ${importErrors.optionalPackageInstallHint(installCommand)}`,
       );
     }
 
     return await load();
   } catch (error) {
-    if (isMissingPackageImportError(error, '@langfuse/client')) {
+    if (importErrors.isMissingPackageImportError(error, '@langfuse/client')) {
       throw new Error(
-        `The @langfuse/client package is required for Langfuse prompt management. ${optionalPackageInstallHint(installCommand)}`,
+        `The @langfuse/client package is required for Langfuse prompt management. ${importErrors.optionalPackageInstallHint(installCommand)}`,
       );
     }
     throw error;

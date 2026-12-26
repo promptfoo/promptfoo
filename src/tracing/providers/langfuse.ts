@@ -1,21 +1,10 @@
 import logger from '../../logger';
 import { getNormalizedToolAttributes } from '../toolAttributes';
-import {
-  fetchWithProxy,
-  MAX_TRACE_RESPONSE_BYTES,
-  readLimitedResponse,
-  releaseResponse,
-  validateTraceProviderEndpoint,
-} from './fetch';
+import * as traces from './fetch';
 import { TraceProviderError } from './types';
 
 import type { SpanData } from '../store';
-import type {
-  FetchTraceOptions,
-  FetchTraceResult,
-  TraceProvider,
-  TraceProviderConfig,
-} from './types';
+import type * as Tracing from './types';
 
 interface LangfuseObservation {
   id?: unknown;
@@ -101,21 +90,15 @@ function safeAttributes(value: unknown): Record<string, unknown> {
   );
 }
 
-function firstNumericValue(...values: unknown[]): number | undefined {
-  return values.find(
-    (value): value is number => typeof value === 'number' && Number.isFinite(value),
-  );
-}
+const firstNumericValue = (...values: unknown[]): number | undefined =>
+  values.find((value): value is number => typeof value === 'number' && Number.isFinite(value));
 
 function normalizedModelParameters(value: unknown): Record<string, number> {
   const attributes: Record<string, number> = {};
 
   for (const [name, parameter] of Object.entries(safeAttributes(value))) {
-    if (
-      Object.prototype.hasOwnProperty.call(GEN_AI_MODEL_PARAMETER_NAMES, name) &&
-      typeof parameter === 'number' &&
-      Number.isFinite(parameter)
-    ) {
+    const knownParameter = Object.prototype.hasOwnProperty.call(GEN_AI_MODEL_PARAMETER_NAMES, name);
+    if (knownParameter && typeof parameter === 'number' && Number.isFinite(parameter)) {
       attributes[GEN_AI_MODEL_PARAMETER_NAMES[name]] = parameter;
     }
   }
@@ -182,10 +165,8 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
     usageDetails.cached_tokens,
   );
   const cacheCreationTokens = firstNumericValue(usageDetails.cache_creation_input_tokens);
-  const operationName = observationOperationName(observation, {
-    ...metadata,
-    ...telemetryAttributes,
-  });
+  const attributes = { ...metadata, ...telemetryAttributes };
+  const operationName = observationOperationName(observation, attributes);
   const parsedInput = parseJsonValue(observation.input);
   const parsedOutput = parseJsonValue(observation.output);
   const observationName =
@@ -197,9 +178,7 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
     ...normalizedModelParameters(observation.modelParameters),
     ...(operationName && { 'gen_ai.operation.name': operationName }),
     ...(typeof observation.type === 'string' && { 'langfuse.observation.type': observation.type }),
-    ...(observation.input !== undefined && {
-      'langfuse.input': parsedInput,
-    }),
+    ...(observation.input !== undefined && { 'langfuse.input': parsedInput }),
     ...(observation.type === 'TOOL' &&
       observationName && {
         ...getNormalizedToolAttributes(observationName, parsedInput),
@@ -214,9 +193,7 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
       observationName && { 'gen_ai.evaluation.name': observationName }),
     ...(observation.type === 'GUARDRAIL' &&
       observationName && { 'guardrail.name': observationName }),
-    ...(observation.output !== undefined && {
-      'langfuse.output': parsedOutput,
-    }),
+    ...(observation.output !== undefined && { 'langfuse.output': parsedOutput }),
     ...(typeof observation.providedModelName === 'string' && {
       'gen_ai.request.model': observation.providedModelName,
     }),
@@ -225,15 +202,9 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
         'langfuse.model.parameters': observation.modelParameters,
       }),
     ...(observation.usageDetails !== undefined &&
-      observation.usageDetails !== null && {
-        'langfuse.usage': observation.usageDetails,
-      }),
-    ...(inputTokens !== undefined && {
-      'gen_ai.usage.input_tokens': inputTokens,
-    }),
-    ...(outputTokens !== undefined && {
-      'gen_ai.usage.output_tokens': outputTokens,
-    }),
+      observation.usageDetails !== null && { 'langfuse.usage': observation.usageDetails }),
+    ...(inputTokens !== undefined && { 'gen_ai.usage.input_tokens': inputTokens }),
+    ...(outputTokens !== undefined && { 'gen_ai.usage.output_tokens': outputTokens }),
     ...(totalTokens !== undefined && {
       'langfuse.usage.total_tokens': totalTokens,
       'promptfoo.usage.total_tokens': totalTokens,
@@ -247,15 +218,9 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
     ...(cacheCreationTokens !== undefined && {
       'gen_ai.usage.cache_creation.input_tokens': cacheCreationTokens,
     }),
-    ...(typeof inputCost === 'number' && {
-      'langfuse.cost.input': inputCost,
-    }),
-    ...(typeof outputCost === 'number' && {
-      'langfuse.cost.output': outputCost,
-    }),
-    ...(typeof totalCost === 'number' && {
-      'langfuse.cost.total': totalCost,
-    }),
+    ...(typeof inputCost === 'number' && { 'langfuse.cost.input': inputCost }),
+    ...(typeof outputCost === 'number' && { 'langfuse.cost.output': outputCost }),
+    ...(typeof totalCost === 'number' && { 'langfuse.cost.total': totalCost }),
     ...telemetryAttributes,
   };
 }
@@ -263,7 +228,7 @@ function observationAttributes(observation: LangfuseObservation): Record<string,
 function transformObservation(
   observation: LangfuseObservation,
   traceId: string,
-  options?: FetchTraceOptions,
+  options?: Tracing.FetchTraceOptions,
 ): SpanData | null {
   if (
     typeof observation.id !== 'string' ||
@@ -310,9 +275,7 @@ function transformObservation(
     attributes: observationAttributes(observation),
     statusCode: observation.level === 'ERROR' ? 2 : 1,
     ...(typeof observation.statusMessage === 'string' &&
-      observation.statusMessage && {
-        statusMessage: observation.statusMessage,
-      }),
+      observation.statusMessage && { statusMessage: observation.statusMessage }),
   };
 }
 
@@ -322,7 +285,7 @@ function addObservations(
   seenSpanIds: Set<string>,
   traceId: string,
   maxSpans: number,
-  options?: FetchTraceOptions,
+  options?: Tracing.FetchTraceOptions,
 ): void {
   for (const observation of observations) {
     if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
@@ -345,10 +308,7 @@ function addObservations(
   }
 }
 
-function getNextCursor(
-  response: LangfuseObservationsResponse,
-  seenCursors: Set<string>,
-): string | undefined {
+function getNextCursor(response: LangfuseObservationsResponse, seenCursors: Set<string>) {
   const cursor = response.meta?.cursor;
   if (cursor == null) {
     return undefined;
@@ -365,14 +325,9 @@ function getNextCursor(
 
 function getNextPage(response: LangfuseObservationsResponse): number | undefined {
   const { page, totalPages } = response.meta ?? {};
-  if (page == null && totalPages == null) {
-    return undefined;
-  }
   if (
-    page === 1 &&
-    totalPages === 0 &&
-    Array.isArray(response.data) &&
-    response.data.length === 0
+    (page == null && totalPages == null) ||
+    (page === 1 && totalPages === 0 && Array.isArray(response.data) && response.data.length === 0)
   ) {
     return undefined;
   }
@@ -391,22 +346,21 @@ function getNextPage(response: LangfuseObservationsResponse): number | undefined
 }
 
 /** Retrieve trace observations from Langfuse's public v2 Observations API. */
-export class LangfuseProvider implements TraceProvider {
+export class LangfuseProvider implements Tracing.TraceProvider {
   readonly id = 'langfuse';
   private readonly baseUrl: string;
   private readonly authorization: string;
 
-  constructor(private readonly config: TraceProviderConfig) {
+  constructor(private readonly config: Tracing.TraceProviderConfig) {
     if (!config.endpoint) {
       throw new Error('Langfuse provider requires endpoint configuration');
     }
     if (!config.auth?.username || !config.auth.password || config.auth.token) {
-      throw new Error(
-        'Langfuse provider requires public and secret keys as basic-auth credentials',
-      );
+      const message = 'Langfuse provider requires public and secret keys as basic-auth credentials';
+      throw new Error(message);
     }
 
-    validateTraceProviderEndpoint(config.endpoint, 'Langfuse');
+    traces.validateTraceProviderEndpoint(config.endpoint, 'Langfuse');
     if (
       config.timeout !== undefined &&
       (!Number.isSafeInteger(config.timeout) || config.timeout <= 0)
@@ -427,7 +381,10 @@ export class LangfuseProvider implements TraceProvider {
     return { ...headers, Accept: 'application/json', Authorization: this.authorization };
   }
 
-  async fetchTrace(traceId: string, options?: FetchTraceOptions): Promise<FetchTraceResult | null> {
+  async fetchTrace(
+    traceId: string,
+    options?: Tracing.FetchTraceOptions,
+  ): Promise<Tracing.FetchTraceResult | null> {
     if (!TRACE_ID_PATTERN.test(traceId) || /^0+$/.test(traceId)) {
       throw new TraceProviderError('Trace ID must contain 32 hexadecimal characters');
     }
@@ -444,7 +401,7 @@ export class LangfuseProvider implements TraceProvider {
     const seenCursors = new Set<string>();
     let page: number | undefined;
     let cursor: string | undefined;
-    let remainingBytes = MAX_TRACE_RESPONSE_BYTES;
+    let remainingBytes = traces.MAX_TRACE_RESPONSE_BYTES;
 
     do {
       const url = new URL(`${this.baseUrl}/api/public/v2/observations`);
@@ -461,7 +418,7 @@ export class LangfuseProvider implements TraceProvider {
         url.searchParams.set('page', String(page));
       }
 
-      const response = await fetchWithProxy(url.toString(), {
+      const response = await traces.fetchWithProxy(url.toString(), {
         disableTransientRetries: true,
         method: 'GET',
         headers: this.buildHeaders(),
@@ -470,10 +427,10 @@ export class LangfuseProvider implements TraceProvider {
       });
 
       if (response.status === 404) {
-        await releaseResponse(response, 'Langfuse');
+        await traces.releaseResponse(response, 'Langfuse');
         return null;
       }
-      const body = await readLimitedResponse(response, 'Langfuse', remainingBytes);
+      const body = await traces.readLimitedResponse(response, 'Langfuse', remainingBytes);
       remainingBytes -= new TextEncoder().encode(body).byteLength;
       const result = JSON.parse(body) as LangfuseObservationsResponse;
       if (!Array.isArray(result.data)) {
@@ -485,10 +442,6 @@ export class LangfuseProvider implements TraceProvider {
       cursor = page ? undefined : getNextCursor(result, seenCursors);
     } while ((page || cursor) && spans.length < maxSpans);
 
-    if (spans.length === 0) {
-      return null;
-    }
-
-    return { spans, fetchedAt: Date.now() };
+    return spans.length === 0 ? null : { spans, fetchedAt: Date.now() };
   }
 }

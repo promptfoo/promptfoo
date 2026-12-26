@@ -52,20 +52,15 @@ const read = (options?: FetchTraceOptions) =>
   createTraceProvider(config).fetchTrace(traceId, options);
 const first = async (observation: object) => {
   network([observation]);
-  const result = await read();
-  return result!.spans[0];
+  return (await read())!.spans[0];
 };
 afterEach(() => vi.restoreAllMocks());
 
 it('requires a public and secret key and disallows bearer credentials', () => {
-  for (const auth of [
-    {},
-    { username: 'public' },
-    { password: 'secret' },
-    { ...config.auth, token: 'reader' },
-  ]) {
-    expect(() => createTraceProvider({ ...config, auth })).toThrow('basic-auth credentials');
-  }
+  [{}, { username: 'public' }, { password: 'secret' }, { ...config.auth, token: 'reader' }].forEach(
+    (auth) =>
+      expect(() => createTraceProvider({ ...config, auth })).toThrow('basic-auth credentials'),
+  );
 });
 
 it('requests observation fields under the proxy path, protecting auth and restoring hierarchy and model summaries', async () => {
@@ -75,22 +70,18 @@ it('requests observation fields under the proxy path, protecting auth and restor
   const url = new URL(String(path));
   expect(url.pathname).toBe('/team-west/api/public/v2/observations');
   expect(url.searchParams.get('traceId')).toBe(traceId);
-  expect(url.searchParams.get('fields')?.split(',')).toEqual(
-    expect.arrayContaining(['core', 'basic', 'io', 'metadata', 'model', 'usage']),
-  );
+  const expected = ['core', 'basic', 'io', 'metadata', 'model', 'usage'];
+  expect(url.searchParams.get('fields')?.split(',')).toEqual(expect.arrayContaining(expected));
   expect(init?.method).toBe('GET');
-  expect(Object.fromEntries(new Headers(init?.headers))).toMatchObject({
-    accept: 'application/json',
-    authorization: 'Basic cHVibGljOnNlY3JldA==',
-    'x-tenant': 'west',
-  });
+  const actual = Object.fromEntries(new Headers(init?.headers));
+  const authorization = 'Basic cHVibGljOnNlY3JldA==';
+  expect(actual).toMatchObject({ accept: 'application/json', authorization, 'x-tenant': 'west' });
+  const expectedSpanOutcome = { startTime: 1704067200000, endTime: 1704067201000, statusCode: 1 };
   expect(result?.spans).toMatchObject([
     {
       spanId: 'root',
       name: 'request',
-      startTime: 1704067200000,
-      endTime: 1704067201000,
-      statusCode: 1,
+      ...expectedSpanOutcome,
       attributes: {
         'service.name': 'bookstore',
         tenant: 'west',
@@ -123,13 +114,8 @@ it('requests observation fields under the proxy path, protecting auth and restor
 });
 
 it('normalizes parsed tool inputs and outputs for trajectory matching', async () => {
-  const tool = await first({
-    ...root,
-    type: 'TOOL',
-    name: 'search',
-    input: '{"title":"orders"}',
-    output: '{"count":3}',
-  });
+  const input = '{"title":"orders"}';
+  const tool = await first({ ...root, type: 'TOOL', name: 'search', input, output: '{"count":3}' });
   expect(tool.attributes).toMatchObject({
     'langfuse.observation.type': 'TOOL',
     'gen_ai.operation.name': 'execute_tool',
@@ -140,9 +126,8 @@ it('normalizes parsed tool inputs and outputs for trajectory matching', async ()
     'gen_ai.tool.call.result': { count: 3 },
   });
   expect(isRelevantSpan(tool)).toBe(true);
-  expect(extractTrajectorySteps(createTrace([tool]))).toMatchObject([
-    { type: 'tool', name: 'search', args: { title: 'orders' } },
-  ]);
+  const actual = extractTrajectorySteps(createTrace([tool]));
+  expect(actual).toMatchObject([{ type: 'tool', name: 'search', args: { title: 'orders' } }]);
 });
 
 it('keeps operation and name attributes relevant even for observations missing model, usage and status fields', async () => {
@@ -174,9 +159,8 @@ it('keeps operation and name attributes relevant even for observations missing m
 });
 
 it('restores original OpenTelemetry attributes over derived fields and discards reserved paths', async () => {
-  const reserved = JSON.parse(
-    '{"__proto__":{"polluted":true},"constructor":"unsafe","prototype":"unsafe"}',
-  );
+  const json = '{"__proto__":{"polluted":true},"constructor":"unsafe","prototype":"unsafe"}';
+  const reserved = JSON.parse(json);
   const attrs = {
     'gen_ai.operation.name': 'generate_content',
     'gen_ai.provider.name': 'gcp.gemini',
@@ -207,6 +191,7 @@ it('restores original OpenTelemetry attributes over derived fields and discards 
 });
 
 it('reads detailed usage, model parameters and current cost fields', async () => {
+  const tokenCounts = { total: 150, reasoning_tokens: 12, cache_read_input_tokens: 40 };
   const span = await first({
     ...root,
     type: 'GENERATION',
@@ -214,9 +199,7 @@ it('reads detailed usage, model parameters and current cost fields', async () =>
     usageDetails: {
       input: 120,
       output: 30,
-      total: 150,
-      reasoning_tokens: 12,
-      cache_read_input_tokens: 40,
+      ...tokenCounts,
       cache_creation_input_tokens: 10,
     },
     totalCost: 99,
@@ -307,10 +290,8 @@ it('discards malformed, unrelated and temporally invalid observations', async ()
 it('cancels the second page when it exceeds the remaining response size budget', async () => {
   const provider = createTraceProvider({ ...config, headers: { 'x-promptfoo-silent': 'true' } });
   const cancel = vi.fn();
-  const body = new ReadableStream(
-    { cancel, pull: (stream) => stream.close() },
-    { highWaterMark: 0 },
-  );
+  const strategy = { highWaterMark: 0 };
+  const body = new ReadableStream({ cancel, pull: (stream) => stream.close() }, strategy);
   const page = new Response(body, { headers: { 'content-length': '10485760' } });
   network([root], { page: 1, totalPages: 2 }).mockResolvedValueOnce(page);
   await expect(provider.fetchTrace(traceId)).rejects.toThrow('maximum response size');

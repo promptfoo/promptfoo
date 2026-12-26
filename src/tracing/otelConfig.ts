@@ -51,8 +51,5 @@ export function getOtelConfigFromEnv(): OtelConfig {
 export function getDefaultOtelConfig(): OtelConfig {
   const envConfig = getOtelConfigFromEnv();
   // Enable tracing by default when this is called (since we've determined tracing should be on)
-  return {
-    ...envConfig,
-    enabled: true,
-  };
+  return { ...envConfig, enabled: true };
 }

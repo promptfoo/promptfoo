@@ -15,20 +15,19 @@ it('preserves current and historical token metrics and redacts normalized creden
     'llm.usage.completion_tokens': 10,
     'llm.usage.total_tokens': 19,
   };
-  expect(
-    sanitizeTraceAttributes(
-      {
-        ...metrics,
-        'X-API-Key': 'sample',
-        'client.secret': 'private',
-        'login.pass_word': 'private',
-        'pass.phrase': 'private',
-        nested: { access_token: 'sample' },
-        customer_email: 'test@example.com',
-      },
-      { redactAttributes: ['email'] },
-    ),
-  ).toEqual({
+  const actual = sanitizeTraceAttributes(
+    {
+      ...metrics,
+      'X-API-Key': 'sample',
+      'client.secret': 'private',
+      'login.pass_word': 'private',
+      'pass.phrase': 'private',
+      nested: { access_token: 'sample' },
+      customer_email: 'test@example.com',
+    },
+    { redactAttributes: ['email'] },
+  );
+  expect(actual).toEqual({
     ...metrics,
     'X-API-Key': '<redacted>',
     'client.secret': '<redacted>',
@@ -55,9 +54,8 @@ it('applies explicit redactions with generic sanitization off and honors the tru
     nested: { customer_email: '[REDACTED]', full_input: text },
   });
   expect(sanitizeTraceAttributes(attributes, options)).toEqual(expected('x'.repeat(400) + '…'));
-  expect(sanitizeTraceAttributes(attributes, { ...options, truncateValues: false })).toEqual(
-    expected(full),
-  );
+  const actual = sanitizeTraceAttributes(attributes, { ...options, truncateValues: false });
+  expect(actual).toEqual(expected(full));
 });
 
 it('masks URL credentials before truncating span attributes and preserves safe values', () => {
@@ -65,17 +63,16 @@ it('masks URL credentials before truncating span attributes and preserves safe v
   const safeQuery = 'token=%5BREDACTED%5D&region=us';
   const url = 'https://user:pass@example.org/path?' + query;
   const safeUrl = 'https://***:***@example.org/path?' + safeQuery;
-  expect(
-    sanitizeTraceAttributes({
-      'url.full': url,
-      'url.query': query,
-      'url.fragment': query,
-      'url.original': 'https://example.org/%2f?label=a%20b',
-      'http.target': '/path?token=' + 'x'.repeat(500),
-      nested: { 'HTTP.URL': [url] },
-      query: 'unchanged',
-    }),
-  ).toEqual({
+  const actual = sanitizeTraceAttributes({
+    'url.full': url,
+    'url.query': query,
+    'url.fragment': query,
+    'url.original': 'https://example.org/%2f?label=a%20b',
+    'http.target': '/path?token=' + 'x'.repeat(500),
+    nested: { 'HTTP.URL': [url] },
+    query: 'unchanged',
+  });
+  expect(actual).toEqual({
     'url.full': safeUrl,
     'url.query': safeQuery,
     'url.fragment': safeQuery,

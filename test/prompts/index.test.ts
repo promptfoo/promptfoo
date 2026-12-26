@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { processPrompts, readPrompts } from '../../src/prompts';
 import { hashPrompt } from '../../src/prompts/utils';
+import * as msg from '../factories/messages';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const config = { temperature: 0, format: { type: 'json' }, literal: '{{env.KEY}}' };
@@ -25,31 +26,23 @@ it('preserves a literal descriptor and its persisted label-based identity', asyn
   const descriptor = { id: 'internal', label: 'abc', raw: 'Hello', config };
   const prompts = await readPrompts([descriptor]);
   expect(prompts).toEqual([descriptor]);
-  expect(hashPrompt(prompts[0])).toBe(
-    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-  );
+  const actual = hashPrompt(prompts[0]);
+  expect(actual).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
 
 it('keeps an authored prompt function even when its raw text resembles a missing file', async () => {
-  const prompt = {
-    label: 'Computed',
-    raw: 'missing.txt',
-    function: async () => 'computed',
-    config,
-  };
+  const raw = 'missing.txt';
+  const prompt = { label: 'Computed', raw, function: async () => 'computed', config };
   expect(await readPrompts([prompt])).toEqual([prompt]);
 });
 
 it.each([{ input: [] }, { input: {} }, { input: '' }])(
   'rejects empty prompt input $input',
-  async ({ input }) => {
-    await expect(readPrompts(input)).rejects.toThrow(/invalid input prompt/i);
-  },
+  ({ input }) => expect(readPrompts(input)).rejects.toThrow(/invalid input prompt/i),
 );
 
-it('rejects an entry missing both a body and an ID', async () => {
-  await expect(readPrompts([{ label: 'Empty' }])).rejects.toThrow(/raw.*string/);
-});
+it('rejects an entry missing both a body and an ID', () =>
+  expect(readPrompts([{ label: 'Empty' }])).rejects.toThrow(/raw.*string/));
 
 describe('prompt files', () => {
   let directory: string;
@@ -89,10 +82,8 @@ describe('prompt files', () => {
   it('rejects a component with too many extglobs while accepting ordinary alternatives', async () => {
     write('one.md', 'First');
     write('two.md', 'Second');
-    expect((await load('file://@(one|two).md')).map((p) => p.raw).sort()).toEqual([
-      'First',
-      'Second',
-    ]);
+    const expected = ['First', 'Second'];
+    expect((await load('file://@(one|two).md')).map((p) => p.raw).sort()).toEqual(expected);
     const component = '@(x)'.repeat(257);
     await expect(load('file://' + component + '.md')).rejects.toThrow(/too many extglobs/i);
   });
@@ -107,33 +98,26 @@ describe('prompt files', () => {
     });
   });
 
-  it.each(['prompts.jsonl', '*.jsonl'])(
-    'preserves all rows of a large JSONL source %s with one read',
-    async (source) => {
-      const chat = (content: string) =>
-        JSON.stringify([
-          { role: 'system', content: 'Be helpful.' },
-          { role: 'user', content },
-        ]);
-      const first = chat('Who won the world series in {{ year }}?');
-      const last = chat('Who won the superbowl in {{ year }}?');
-      write('prompts.jsonl', first + '\n' + '{}\n'.repeat(150_000) + last);
-      const read = vi.spyOn(fs, 'readFileSync');
+  const cases = ['prompts.jsonl', '*.jsonl'];
+  it.each(cases)('preserves all rows of a large JSONL source %s with one read', async (source) => {
+    const chat = (content: string) => JSON.stringify(msg.withSystem('Be helpful.', content));
+    const first = chat('Who won the world series in {{ year }}?');
+    const last = chat('Who won the superbowl in {{ year }}?');
+    write('prompts.jsonl', first + '\n' + '{}\n'.repeat(150_000) + last);
+    const read = vi.spyOn(fs, 'readFileSync');
+    syncBuiltinESMExports();
+    try {
+      const prompts = await load([source]);
+      expect(prompts).toHaveLength(150_002);
+      expect(prompts[0]).toEqual({ raw: first, label: 'prompts.jsonl: ' + first });
+      expect(prompts.at(-1)).toEqual({ raw: last, label: 'prompts.jsonl: ' + last });
+      const actual = read.mock.calls.filter(([file]) => String(file).endsWith('prompts.jsonl'));
+      expect(actual).toHaveLength(1);
+    } finally {
+      read.mockRestore();
       syncBuiltinESMExports();
-      try {
-        const prompts = await load([source]);
-        expect(prompts).toHaveLength(150_002);
-        expect(prompts[0]).toEqual({ raw: first, label: 'prompts.jsonl: ' + first });
-        expect(prompts.at(-1)).toEqual({ raw: last, label: 'prompts.jsonl: ' + last });
-        expect(
-          read.mock.calls.filter(([file]) => String(file).endsWith('prompts.jsonl')),
-        ).toHaveLength(1);
-      } finally {
-        read.mockRestore();
-        syncBuiltinESMExports();
-      }
-    },
-  );
+    }
+  });
 
   it('uses legacy map keys as sources and values as authored labels', async () => {
     write('one.md', 'First');
@@ -163,8 +147,7 @@ describe('prompt files', () => {
     mkdirSync(nested);
     write('same.md', 'Outer');
     write('nested/same.md', 'Inner');
-    const prompts = await readPrompts(['same.md', 'same.md'], directory, '', [nested]);
-    expect(prompts).toEqual([
+    expect(await readPrompts(['same.md', 'same.md'], directory, '', [nested])).toEqual([
       {
         raw: 'Inner',
         label: path.relative(process.cwd(), path.join(nested, 'same.md')) + ': Inner...',
@@ -176,9 +159,8 @@ describe('prompt files', () => {
   it('keeps unmatched globs literal with their metadata, while strict lookup reports the missing path', async () => {
     const descriptor = { id: 'file://absent-*.md', label: 'Absent', config };
     expect(await load([descriptor])).toEqual([{ ...descriptor, raw: descriptor.id }]);
-    await expect(
-      cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, () => load('absent.xyz')),
-    ).rejects.toThrow(/ENOENT.*absent\.xyz/);
+    const pending = cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, () => load('absent.xyz'));
+    await expect(pending).rejects.toThrow(/ENOENT.*absent\.xyz/);
   });
 
   it.each([
@@ -195,9 +177,8 @@ describe('prompt files', () => {
     const prefix = 'x'.repeat(50);
     const template = prefix + '\n---\n{% if user %}{{user}}{% endif %}\n';
     write('prompt.j2', template);
-    expect(await load([{ raw: 'prompt.j2', config }])).toEqual([
-      { raw: template, label: 'prompt.j2: ' + prefix + '...', config },
-    ]);
+    const actual = await load([{ raw: 'prompt.j2', config }]);
+    expect(actual).toEqual([{ raw: template, label: 'prompt.j2: ' + prefix + '...', config }]);
   });
 
   it.each([
@@ -214,13 +195,9 @@ describe('prompt files', () => {
       const prompts = await cliState.withBasePath(directory, () =>
         load([{ raw: file, label: 'Chat', config }]),
       );
-      expect(prompts).toEqual([
-        {
-          raw: '[{"role":"user","content":{"value":"Hello {{name}}","key":"value with    spaces","template":"{{ variable }}   ","empty":"","missing":null}}]',
-          label: 'Chat',
-          config,
-        },
-      ]);
+      const raw =
+        '[{"role":"user","content":{"value":"Hello {{name}}","key":"value with    spaces","template":"{{ variable }}   ","empty":"","missing":null}}]';
+      expect(prompts).toEqual([{ raw, label: 'Chat', config }]);
     },
   );
 
@@ -251,9 +228,8 @@ describe('prompt files', () => {
       return 'Hello';
     }
     const descriptor = { raw: 'Raw', label: 'Authored', config };
-    const messages = [{ role: 'user', content: 'Hi' }];
-    const prompts = await processPrompts([greet, 'rows.csv', descriptor, messages], directory);
-    expect(prompts).toEqual([
+    const messages = [msg.user('Hi')];
+    expect(await processPrompts([greet, 'rows.csv', descriptor, messages], directory)).toEqual([
       { raw: greet.toString(), label: 'greet', function: greet },
       { raw: 'First', label: 'A' },
       { raw: 'Second', label: 'B' },

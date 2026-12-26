@@ -1,19 +1,9 @@
 import logger from '../../logger';
-import {
-  fetchWithProxy,
-  readLimitedResponse,
-  releaseResponse,
-  validateTraceProviderEndpoint,
-} from './fetch';
+import * as traces from './fetch';
 import { TraceProviderError } from './types';
 
 import type { SpanData } from '../store';
-import type {
-  FetchTraceOptions,
-  FetchTraceResult,
-  TraceProvider,
-  TraceProviderConfig,
-} from './types';
+import type * as Tracing from './types';
 
 interface TempoAttributeValue {
   stringValue?: string;
@@ -40,10 +30,7 @@ interface TempoSpan {
 interface TempoTraceResponse {
   batches?: Array<{
     resource?: { attributes?: Array<{ key: string; value: TempoAttributeValue }> };
-    scopeSpans?: Array<{
-      scope?: { name?: string; version?: string };
-      spans?: TempoSpan[];
-    }>;
+    scopeSpans?: Array<{ scope?: { name?: string; version?: string }; spans?: TempoSpan[] }>;
   }>;
 }
 
@@ -81,10 +68,7 @@ function extractAttributeValue(value: TempoAttributeValue): unknown {
   if (value.arrayValue) {
     return (value.arrayValue.values ?? []).map(extractAttributeValue);
   }
-  if (value.kvlistValue) {
-    return attributesToRecord(value.kvlistValue.values);
-  }
-  return undefined;
+  return value.kvlistValue ? attributesToRecord(value.kvlistValue.values) : undefined;
 }
 
 function attributesToRecord(
@@ -114,10 +98,8 @@ function decodeId(
   }
 
   const decoded = Buffer.from(id, 'base64');
-  if (
-    decoded.length !== byteLength ||
-    decoded.toString('base64').replace(/=+$/, '') !== id.replace(/=+$/, '')
-  ) {
+  const lengthMismatch = decoded.length !== byteLength;
+  if (lengthMismatch || decoded.toString('base64').replace(/=+$/, '') !== id.replace(/=+$/, '')) {
     return undefined;
   }
 
@@ -210,16 +192,16 @@ function transformSpan(
   };
 }
 
-export class TempoProvider implements TraceProvider {
+export class TempoProvider implements Tracing.TraceProvider {
   readonly id = 'tempo';
   private readonly baseUrl: string;
 
-  constructor(private readonly config: TraceProviderConfig) {
+  constructor(private readonly config: Tracing.TraceProviderConfig) {
     if (!config.endpoint) {
       throw new Error('Tempo provider requires endpoint configuration');
     }
 
-    validateTraceProviderEndpoint(config.endpoint, 'Tempo');
+    traces.validateTraceProviderEndpoint(config.endpoint, 'Tempo');
     if (
       config.timeout !== undefined &&
       (!Number.isSafeInteger(config.timeout) || config.timeout <= 0)
@@ -236,10 +218,8 @@ export class TempoProvider implements TraceProvider {
     );
     for (const header of Object.keys(headers)) {
       const normalizedHeader = header.toLowerCase();
-      if (
-        normalizedHeader === 'accept' ||
-        (hasConfiguredAuthentication && normalizedHeader === 'authorization')
-      ) {
+      const isAccept = normalizedHeader === 'accept';
+      if (isAccept || (hasConfiguredAuthentication && normalizedHeader === 'authorization')) {
         delete headers[header];
       }
     }
@@ -301,7 +281,10 @@ export class TempoProvider implements TraceProvider {
     return spans;
   }
 
-  async fetchTrace(traceId: string, options?: FetchTraceOptions): Promise<FetchTraceResult | null> {
+  async fetchTrace(
+    traceId: string,
+    options?: Tracing.FetchTraceOptions,
+  ): Promise<Tracing.FetchTraceResult | null> {
     if (!TRACE_ID_PATTERN.test(traceId) || /^0+$/.test(traceId)) {
       throw new TraceProviderError('Trace ID must contain 32 hexadecimal characters');
     }
@@ -310,7 +293,7 @@ export class TempoProvider implements TraceProvider {
     const signal = options?.abortSignal
       ? AbortSignal.any([timeoutSignal, options.abortSignal])
       : timeoutSignal;
-    const response = await fetchWithProxy(`${this.baseUrl}/api/traces/${traceId}`, {
+    const response = await traces.fetchWithProxy(`${this.baseUrl}/api/traces/${traceId}`, {
       disableTransientRetries: true,
       method: 'GET',
       headers: this.buildHeaders(),
@@ -319,19 +302,16 @@ export class TempoProvider implements TraceProvider {
     });
 
     if (response.status === 404) {
-      await releaseResponse(response, 'Tempo');
+      await traces.releaseResponse(response, 'Tempo');
       return null;
     }
-    const body = await readLimitedResponse(response, 'Tempo');
+    const body = await traces.readLimitedResponse(response, 'Tempo');
     const data = JSON.parse(body) as TempoTraceResponse;
     if (!Array.isArray(data.batches)) {
       throw new TraceProviderError('Tempo returned an invalid trace response');
     }
 
     const spans = this.transformSpans(data, traceId);
-    return {
-      spans,
-      fetchedAt: Date.now(),
-    };
+    return { spans, fetchedAt: Date.now() };
   }
 }
