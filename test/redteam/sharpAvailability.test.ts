@@ -1,122 +1,56 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { validateSharpDependency } from '../../src/redteam/sharpAvailability';
+import { addImageToBase64 } from '../../src/redteam/strategies/simpleImage';
+import { readTest } from '../../src/util/testCaseReader';
 
-describe('validateSharpDependency', () => {
-  // Dependency-injected checkers for deterministic tests
-  const sharpAvailable = async () => true;
-  const sharpUnavailable = async () => false;
-
-  describe('when sharp is available', () => {
-    it('should not throw when image strategy is used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw when unsafebench plugin is used', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw when both image strategy and unsafebench plugin are used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-  });
-
-  describe('when sharp is not required', () => {
-    it('should not throw when no sharp-dependent features are used', async () => {
-      const strategies = [{ id: 'base64' }, { id: 'jailbreak' }];
-      const plugins = [
-        { id: 'harmful', numTests: 5 },
-        { id: 'pii', numTests: 3 },
-      ];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpUnavailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should not throw with empty strategies and plugins', async () => {
-      await expect(validateSharpDependency([], [], sharpUnavailable)).resolves.not.toThrow();
-    });
-  });
-
-  describe('when sharp is unavailable', () => {
-    it('should throw error when image strategy is used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "The sharp library is required for strategy 'image'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        'npm install sharp',
-      );
-    });
-
-    it('should throw error when unsafebench plugin is used', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "The sharp library is required for plugin 'unsafebench'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        'npm install sharp',
-      );
-    });
-
-    it('should list multiple features in error message when both are used', async () => {
-      const strategies = [{ id: 'image' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5 }];
-
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "strategy 'image'",
-      );
-      await expect(validateSharpDependency(strategies, plugins, sharpUnavailable)).rejects.toThrow(
-        "plugin 'unsafebench'",
-      );
-    });
-
-    it('should not throw when sharp is unavailable but not needed', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpUnavailable),
-      ).resolves.not.toThrow();
-    });
-  });
-
-  describe('edge cases', () => {
-    it('should handle strategies with config objects', async () => {
-      const strategies = [{ id: 'image', config: { someOption: true } }];
-      const plugins = [{ id: 'harmful', numTests: 5 }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-
-    it('should handle plugins with config objects', async () => {
-      const strategies = [{ id: 'base64' }];
-      const plugins = [{ id: 'unsafebench', numTests: 5, config: { categories: ['Violence'] } }];
-
-      await expect(
-        validateSharpDependency(strategies, plugins, sharpAvailable),
-      ).resolves.not.toThrow();
-    });
-  });
+beforeEach(() => {
+  vi.stubGlobal(
+    '__non_webpack_require__',
+    Object.assign(vi.fn(), {
+      resolve() {
+        throw new Error("Cannot find module 'sharp'");
+      },
+    }),
+  );
 });
+afterEach(() => vi.unstubAllGlobals());
+
+it('allows unrelated features without Sharp', async () => {
+  await validateSharpDependency(
+    [{ id: 'base64' }, { id: 'layer', config: { steps: ['audio'] } }],
+    [{ id: 'pii', numTests: 3 }],
+  );
+});
+
+it('names the features and explains how to install Sharp', async () => {
+  const result = validateSharpDependency([{ id: 'image' }], [{ id: 'unsafebench', numTests: 1 }]);
+  await expect(result).rejects.toThrow("strategy 'image', plugin 'unsafebench'");
+  await expect(result).rejects.toThrow('npm install promptfoo sharp@^0.35.5');
+});
+
+it.each(['image', { id: 'image' }])('checks for image steps inside layers (%j)', async (step) => {
+  await expect(
+    validateSharpDependency([{ id: 'layer', config: { steps: [step] } }], []),
+  ).rejects.toThrow("strategy 'layer'");
+});
+
+it('rejects replayed image steps before the rendering fallback can return text', async () => {
+  await expect(addImageToBase64([{ vars: { prompt: 'test' } }], 'prompt')).rejects.toThrow(
+    'npm install promptfoo sharp@^0.35.5',
+  );
+});
+
+it.each(['iterative:meta', 'goat'])(
+  'rejects saved %s image layers before any turns',
+  async (id) => {
+    await expect(
+      readTest({
+        vars: { prompt: 'test' },
+        provider: {
+          id: `promptfoo:redteam:${id}`,
+          config: { injectVar: 'prompt', _perTurnLayers: [{ id: 'image' }] },
+        },
+      }),
+    ).rejects.toThrow('npm install promptfoo sharp@^0.35.5');
+  },
+);
