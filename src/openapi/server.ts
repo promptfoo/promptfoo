@@ -31,7 +31,7 @@ const SERVER_OPENAPI_VERSION = '3.1.0';
 // OpenAPI path parameters are independent fields; runtime media schemas also
 // enforce that blob uses a full hash while legacy types use short filenames.
 const OpenApiMediaParamsSchema = z.object({
-  type: z.enum(['audio', 'image', 'video', 'blob']),
+  type: z.enum([...MediaSchemas.Get.Params.shape.type.options, 'blob']),
   filename: z
     .union([MediaSchemas.Get.Params.shape.filename, BlobsSchemas.Get.Params.shape.hash])
     .describe('Full SHA256 for blob; 12-character hash plus extension for legacy media'),
@@ -64,26 +64,16 @@ const OpenApiCreateJobRequestSchema = z
 // Provider test routes still parse ProviderOptionsWithIdSchema at runtime. Keep
 // their OpenAPI shape intentionally loose instead of advertising preview-only
 // JSON env semantics that those routes do not preserve.
-const OpenApiProviderOptionsWithIdSchema = z
-  .object({
-    id: z.string().min(1),
-  })
-  .passthrough();
+const OpenApiProviderOptionsWithIdSchema = ProviderSchemas.Discover.Request.pick({
+  id: true,
+}).passthrough();
 
-const OpenApiTestProviderRequestSchema = z.object({
-  prompt: z.string().optional(),
+const OpenApiTestProviderRequestSchema = ProviderSchemas.Test.Request.extend({
   providerOptions: OpenApiProviderOptionsWithIdSchema,
 });
 
-const OpenApiTestSessionRequestSchema = z.object({
+const OpenApiTestSessionRequestSchema = ProviderSchemas.TestSession.Request.extend({
   provider: OpenApiProviderOptionsWithIdSchema,
-  sessionConfig: z
-    .object({
-      sessionSource: z.string().optional(),
-      sessionParser: z.string().optional(),
-    })
-    .optional(),
-  mainInputVariable: z.string().optional(),
 });
 
 // Runtime normalization accepts blank/incomplete provider values as unset. OpenAPI
@@ -140,6 +130,30 @@ export function createServerOpenApiRegistry() {
           schema: zodSchema,
         },
       },
+    };
+  }
+
+  const validationError = jsonResponse(ErrorResponseSchema, 'Validation error');
+  const serverError = jsonResponse(ErrorResponseSchema, 'Server error');
+
+  // For routes that expose their DTO directly, derive both sides from the
+  // same schema group. Status codes and wire-format exceptions stay explicit.
+  function jsonContract(
+    schemas: {
+      Params?: NonNullable<RouteConfig['request']>['params'];
+      Query?: NonNullable<RouteConfig['request']>['query'];
+      Request?: z.ZodType;
+      Response: z.ZodType;
+    },
+    errors: RouteConfig['responses'] = {},
+  ) {
+    return {
+      request: {
+        params: schemas.Params,
+        query: schemas.Query,
+        body: schemas.Request && jsonBody(schemas.Request),
+      },
+      responses: { 200: jsonResponse(schemas.Response), ...errors },
     };
   }
 
@@ -211,9 +225,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'getHealth',
     tags: ['Health'],
     summary: 'Check local server health',
-    responses: {
-      200: jsonResponse(ServerSchemas.Health.Response),
-    },
+    ...jsonContract(ServerSchemas.Health),
   });
 
   register({
@@ -222,9 +234,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'getRemoteHealth',
     tags: ['Health'],
     summary: 'Check remote generation health',
-    responses: {
-      200: jsonResponse(ServerSchemas.RemoteHealth.Response),
-    },
+    ...jsonContract(ServerSchemas.RemoteHealth),
   });
 
   register({
@@ -233,13 +243,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'listResults',
     tags: ['Results'],
     summary: 'List evaluation result summaries',
-    request: {
-      query: ServerSchemas.ResultList.Query,
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.ResultList.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ServerSchemas.ResultList, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -248,14 +254,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'getResult',
     tags: ['Results'],
     summary: 'Get one evaluation result',
-    request: {
-      params: ServerSchemas.Result.Params,
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.Result.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ServerSchemas.Result, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Result not found'),
-    },
+    }),
   });
 
   register({
@@ -264,9 +266,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'listPrompts',
     tags: ['Prompts'],
     summary: 'List known prompts',
-    responses: {
-      200: jsonResponse(ServerSchemas.Prompts.Response),
-    },
+    ...jsonContract(ServerSchemas.Prompts),
   });
 
   register({
@@ -275,13 +275,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'listHistory',
     tags: ['Results'],
     summary: 'List standalone evaluation history',
-    request: {
-      query: ServerSchemas.History.Query,
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.History.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ServerSchemas.History, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -290,13 +286,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getPromptByHash',
     tags: ['Prompts'],
     summary: 'Get prompts for a test-case hash',
-    request: {
-      params: ServerSchemas.Prompt.Params,
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.Prompt.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ServerSchemas.Prompt, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -305,9 +297,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'listDatasets',
     tags: ['Datasets'],
     summary: 'List known datasets',
-    responses: {
-      200: jsonResponse(ServerSchemas.Datasets.Response),
-    },
+    ...jsonContract(ServerSchemas.Datasets),
   });
 
   register({
@@ -316,14 +306,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'checkShareDomain',
     tags: ['Sharing'],
     summary: 'Check where an evaluation will be shared',
-    request: {
-      query: ServerSchemas.ShareCheckDomain.Query,
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.ShareCheckDomain.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ServerSchemas.ShareCheckDomain, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-    },
+    }),
   });
 
   register({
@@ -332,15 +318,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'shareResult',
     tags: ['Sharing'],
     summary: 'Create a shareable evaluation URL',
-    request: {
-      body: jsonBody(ServerSchemas.Share.Request),
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.Share.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ServerSchemas.Share, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -349,13 +331,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'generateDataset',
     tags: ['Datasets'],
     summary: 'Generate synthetic dataset rows',
-    request: {
-      body: jsonBody(ServerSchemas.DatasetGenerate.Request),
-    },
-    responses: {
-      200: jsonResponse(ServerSchemas.DatasetGenerate.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ServerSchemas.DatasetGenerate, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -374,8 +352,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(ServerSchemas.Telemetry.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -385,14 +363,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listConfigs',
     tags: ['Configs'],
     summary: 'List stored configs',
-    request: {
-      query: ConfigSchemas.List.Query,
-    },
-    responses: {
-      200: jsonResponse(ConfigSchemas.List.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ConfigSchemas.List, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -401,14 +375,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'createConfig',
     tags: ['Configs'],
     summary: 'Create a stored config',
-    request: {
-      body: jsonBody(ConfigSchemas.Create.Request),
-    },
-    responses: {
-      200: jsonResponse(ConfigSchemas.Create.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ConfigSchemas.Create, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -417,14 +387,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listConfigsByType',
     tags: ['Configs'],
     summary: 'List stored configs by type',
-    request: {
-      params: ConfigSchemas.ListByType.Params,
-    },
-    responses: {
-      200: jsonResponse(ConfigSchemas.ListByType.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ConfigSchemas.ListByType, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -433,15 +399,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getConfig',
     tags: ['Configs'],
     summary: 'Get a stored config',
-    request: {
-      params: ConfigSchemas.Get.Params,
-    },
-    responses: {
-      200: jsonResponse(ConfigSchemas.Get.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ConfigSchemas.Get, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Config not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -460,7 +422,7 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(EvalSchemas.CreateJob.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       500: jsonResponse(ErrorResponseSchema, 'Failed to prepare eval job'),
     },
   });
@@ -471,15 +433,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getEvalJob',
     tags: ['Eval'],
     summary: 'Get evaluation job status',
-    request: {
-      params: EvalSchemas.GetJob.Params,
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.GetJob.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.GetJob, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Job not found'),
       500: jsonResponse(ErrorResponseSchema, 'Failed to load eval job'),
-    },
+    }),
   });
 
   register({
@@ -488,16 +446,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'updateEval',
     tags: ['Eval'],
     summary: 'Update an evaluation table or config',
-    request: {
-      params: EvalSchemas.Update.Params,
-      body: jsonBody(EvalSchemas.Update.Request),
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.Update.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.Update, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -506,16 +459,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'updateEvalAuthor',
     tags: ['Eval'],
     summary: 'Update evaluation author',
-    request: {
-      params: EvalSchemas.UpdateAuthor.Params,
-      body: jsonBody(EvalSchemas.UpdateAuthor.Request),
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.UpdateAuthor.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.UpdateAuthor, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -530,9 +478,9 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: evalTableResponse(),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
       413: jsonResponse(ErrorResponseSchema, 'Evaluation table is too large'),
     },
   });
@@ -543,16 +491,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getEvalMetadataKeys',
     tags: ['Eval'],
     summary: 'List metadata keys for an evaluation',
-    request: {
-      params: EvalSchemas.MetadataKeys.Params,
-      query: EvalSchemas.MetadataKeys.Query,
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.MetadataKeys.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.MetadataKeys, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -561,16 +504,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getEvalMetadataValues',
     tags: ['Eval'],
     summary: 'List metadata values for one key',
-    request: {
-      params: EvalSchemas.MetadataValues.Params,
-      query: EvalSchemas.MetadataValues.Query,
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.MetadataValues.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.MetadataValues, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -587,9 +525,9 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       204: noContent('Results added'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
     },
   });
 
@@ -599,15 +537,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'replayEval',
     tags: ['Eval'],
     summary: 'Replay one evaluation test',
-    request: {
-      body: jsonBody(EvalSchemas.Replay.Request),
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.Replay.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.Replay, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -616,16 +550,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'submitEvalResultRating',
     tags: ['Eval'],
     summary: 'Submit a rating for one result',
-    request: {
-      params: EvalSchemas.SubmitRating.Params,
-      body: jsonBody(EvalSchemas.SubmitRating.Request),
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.SubmitRating.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.SubmitRating, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Result or evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -634,14 +563,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'saveEval',
     tags: ['Eval'],
     summary: 'Save an evaluation result',
-    request: {
-      body: jsonBody(EvalSchemas.Save.Request),
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.Save.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(EvalSchemas.Save, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -650,15 +575,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'deleteEval',
     tags: ['Eval'],
     summary: 'Delete one evaluation',
-    request: {
-      params: EvalSchemas.Delete.Params,
-    },
-    responses: {
-      200: jsonResponse(EvalSchemas.Delete.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(EvalSchemas.Delete, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -672,8 +593,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       204: noContent('Evaluations deleted'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -689,9 +610,9 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       201: jsonResponse(EvalSchemas.Copy.Response, 'Evaluation copied'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
     },
   });
 
@@ -701,10 +622,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getMediaStats',
     tags: ['Media'],
     summary: 'Get media storage stats',
-    responses: {
-      200: jsonResponse(MediaSchemas.Stats.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(MediaSchemas.Stats, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -718,9 +638,9 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(MediaSchemas.Info.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Media not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
     },
   });
 
@@ -735,9 +655,9 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: binaryResponse('Media bytes'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Media not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
     },
   });
 
@@ -747,9 +667,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'checkModelAuditInstalled',
     tags: ['Model Audit'],
     summary: 'Check whether ModelAudit is installed',
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.CheckInstalled.Response),
-    },
+    ...jsonContract(ModelAuditSchemas.CheckInstalled),
   });
 
   register({
@@ -758,11 +676,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listModelAuditScanners',
     tags: ['Model Audit'],
     summary: 'List available ModelAudit scanners',
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.ListScanners.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ModelAuditSchemas.ListScanners, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -771,14 +688,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'checkModelAuditPath',
     tags: ['Model Audit'],
     summary: 'Check whether a filesystem path exists',
-    request: {
-      body: jsonBody(ModelAuditSchemas.CheckPath.Request),
-    },
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.CheckPath.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ModelAuditSchemas.CheckPath, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -787,14 +700,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'runModelAuditScan',
     tags: ['Model Audit'],
     summary: 'Run a ModelAudit scan',
-    request: {
-      body: jsonBody(ModelAuditSchemas.Scan.Request),
-    },
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.Scan.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ModelAuditSchemas.Scan, {
+      400: validationError,
       500: jsonResponse(ModelAuditSchemas.Scan.ErrorResponse, 'Scan failed'),
-    },
+    }),
   });
 
   register({
@@ -803,14 +712,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listModelAuditScans',
     tags: ['Model Audit'],
     summary: 'List persisted ModelAudit scans',
-    request: {
-      query: ModelAuditSchemas.ListScans.Query,
-    },
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.ListScans.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ModelAuditSchemas.ListScans, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -819,11 +724,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'getLatestModelAuditScan',
     tags: ['Model Audit'],
     summary: 'Get the latest persisted ModelAudit scan',
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.GetLatestScan.Response),
+    ...jsonContract(ModelAuditSchemas.GetLatestScan, {
       404: jsonResponse(ErrorResponseSchema, 'No scans found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -832,15 +736,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getModelAuditScan',
     tags: ['Model Audit'],
     summary: 'Get one persisted ModelAudit scan',
-    request: {
-      params: ModelAuditSchemas.GetScan.Params,
-    },
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.GetScan.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ModelAuditSchemas.GetScan, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Model scan not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -849,15 +749,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'deleteModelAuditScan',
     tags: ['Model Audit'],
     summary: 'Delete one persisted ModelAudit scan',
-    request: {
-      params: ModelAuditSchemas.DeleteScan.Params,
-    },
-    responses: {
-      200: jsonResponse(ModelAuditSchemas.DeleteScan.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(ModelAuditSchemas.DeleteScan, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Model scan not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -866,10 +762,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getProviderConfigStatus',
     tags: ['Providers'],
     summary: 'Get provider config status',
-    responses: {
-      200: jsonResponse(ProviderSchemas.ConfigStatus.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(ProviderSchemas.ConfigStatus, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -883,8 +778,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(ProviderSchemas.Test.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -899,8 +794,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(ProviderSchemas.Discover.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -915,8 +810,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse({}, 'Generated HTTP provider config'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -926,13 +821,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'testProviderRequestTransform',
     tags: ['Providers'],
     summary: 'Test an HTTP provider request transform',
-    request: {
-      body: jsonBody(ProviderSchemas.TestRequestTransform.Request),
-    },
-    responses: {
-      200: jsonResponse(ProviderSchemas.TestRequestTransform.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ProviderSchemas.TestRequestTransform, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -941,13 +832,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'testProviderResponseTransform',
     tags: ['Providers'],
     summary: 'Test an HTTP provider response transform',
-    request: {
-      body: jsonBody(ProviderSchemas.TestResponseTransform.Request),
-    },
-    responses: {
-      200: jsonResponse(ProviderSchemas.TestResponseTransform.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(ProviderSchemas.TestResponseTransform, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -961,8 +848,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(ProviderSchemas.TestSession.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -977,8 +864,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse(RedteamSchemas.GenerateTest.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -990,13 +877,9 @@ export function createServerOpenApiRegistry() {
     summary: 'Start a redteam run',
     description:
       'Starting a run cancels the previous active red team on this server. Poll GET /api/eval/job/{id} with the returned ID for progress and results.',
-    request: {
-      body: jsonBody(RedteamSchemas.Run.Request),
-    },
-    responses: {
-      200: jsonResponse(RedteamSchemas.Run.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(RedteamSchemas.Run, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -1005,10 +888,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'cancelRedteam',
     tags: ['Redteam'],
     summary: 'Cancel the running redteam job',
-    responses: {
-      200: jsonResponse(RedteamSchemas.Cancel.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-    },
+    ...jsonContract(RedteamSchemas.Cancel, {
+      400: validationError,
+    }),
   });
 
   register({
@@ -1023,8 +905,8 @@ export function createServerOpenApiRegistry() {
     },
     responses: {
       200: jsonResponse({}, 'Task-specific JSON response'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      400: validationError,
+      500: serverError,
     },
   });
 
@@ -1034,9 +916,7 @@ export function createServerOpenApiRegistry() {
     operationId: 'getRedteamStatus',
     tags: ['Redteam'],
     summary: 'Get redteam job status',
-    responses: {
-      200: jsonResponse(RedteamSchemas.Status.Response),
-    },
+    ...jsonContract(RedteamSchemas.Status),
   });
 
   register({
@@ -1045,14 +925,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'getTracesByEvaluation',
     tags: ['Traces'],
     summary: 'List traces for an evaluation',
-    request: {
-      params: TracesSchemas.GetByEval.Params,
-    },
-    responses: {
-      200: jsonResponse(TracesSchemas.GetByEval.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(TracesSchemas.GetByEval, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -1061,15 +937,11 @@ export function createServerOpenApiRegistry() {
     operationId: 'getTrace',
     tags: ['Traces'],
     summary: 'Get one trace',
-    request: {
-      params: TracesSchemas.Get.Params,
-    },
-    responses: {
-      200: jsonResponse(TracesSchemas.Get.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(TracesSchemas.Get, {
+      400: validationError,
       404: jsonResponse(ErrorResponseSchema, 'Trace not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+      500: serverError,
+    }),
   });
 
   register({
@@ -1078,10 +950,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getUserEmail',
     tags: ['User'],
     summary: 'Get configured user email',
-    responses: {
-      200: jsonResponse(UserSchemas.Get.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.Get, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1090,10 +961,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getUserId',
     tags: ['User'],
     summary: 'Get local user ID',
-    responses: {
-      200: jsonResponse(UserSchemas.GetId.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.GetId, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1102,14 +972,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'updateUserEmail',
     tags: ['User'],
     summary: 'Update configured user email',
-    request: {
-      body: jsonBody(UserSchemas.Update.Request),
-    },
-    responses: {
-      200: jsonResponse(UserSchemas.Update.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.Update, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -1118,10 +984,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'clearUserEmail',
     tags: ['User'],
     summary: 'Clear configured user email',
-    responses: {
-      200: jsonResponse(UserSchemas.ClearEmail.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.ClearEmail, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1130,14 +995,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'getUserEmailStatus',
     tags: ['User'],
     summary: 'Get configured user email status',
-    request: {
-      query: UserSchemas.EmailStatus.Query,
-    },
-    responses: {
-      200: jsonResponse(UserSchemas.EmailStatus.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.EmailStatus, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -1146,14 +1007,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'loginUser',
     tags: ['User'],
     summary: 'Authenticate with Promptfoo Cloud',
-    request: {
-      body: jsonBody(UserSchemas.Login.Request),
-    },
-    responses: {
-      200: jsonResponse(UserSchemas.Login.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+    ...jsonContract(UserSchemas.Login, {
+      400: validationError,
       401: jsonResponse(ErrorResponseSchema, 'Authentication failed'),
-    },
+    }),
   });
 
   register({
@@ -1162,10 +1019,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'logoutUser',
     tags: ['User'],
     summary: 'Clear Promptfoo Cloud authentication',
-    responses: {
-      200: jsonResponse(UserSchemas.Logout.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.Logout, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1174,10 +1030,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getUserCloudConfig',
     tags: ['User'],
     summary: 'Get Promptfoo Cloud app config',
-    responses: {
-      200: jsonResponse(UserSchemas.CloudConfig.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(UserSchemas.CloudConfig, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1186,10 +1041,9 @@ export function createServerOpenApiRegistry() {
     operationId: 'getVersion',
     tags: ['Version'],
     summary: 'Check Promptfoo version and update commands',
-    responses: {
-      200: jsonResponse(VersionSchemas.Response),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(VersionSchemas, {
+      500: serverError,
+    }),
   });
 
   register({
@@ -1198,14 +1052,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listMediaLibrary',
     tags: ['Blobs'],
     summary: 'List media items from blob storage',
-    request: {
-      query: BlobsSchemas.Library.Query,
-    },
-    responses: {
-      200: jsonResponse(BlobsSchemas.Library.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(BlobsSchemas.Library, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -1214,14 +1064,10 @@ export function createServerOpenApiRegistry() {
     operationId: 'listMediaLibraryEvals',
     tags: ['Blobs'],
     summary: 'List evaluations that have blob-backed media',
-    request: {
-      query: BlobsSchemas.LibraryEvals.Query,
-    },
-    responses: {
-      200: jsonResponse(BlobsSchemas.LibraryEvals.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
-    },
+    ...jsonContract(BlobsSchemas.LibraryEvals, {
+      400: validationError,
+      500: serverError,
+    }),
   });
 
   register({
@@ -1236,10 +1082,10 @@ export function createServerOpenApiRegistry() {
     responses: {
       200: binaryResponse('Blob bytes'),
       302: redirectResponse('Presigned blob URL redirect'),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      400: validationError,
       403: jsonResponse(ErrorResponseSchema, 'Not authorized to access this blob'),
       404: jsonResponse(ErrorResponseSchema, 'Blob not found'),
-      500: jsonResponse(ErrorResponseSchema, 'Server error'),
+      500: serverError,
     },
   });
 
