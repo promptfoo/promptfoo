@@ -8,6 +8,7 @@ aroundEach(withCompletedCache);
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 const config = { apiHost: 'models.example', apiKey: 'key' };
