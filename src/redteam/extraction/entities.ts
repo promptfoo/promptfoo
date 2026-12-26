@@ -8,7 +8,7 @@ import type { RedTeamTask } from './util';
 
 // An "Entity:" line, optionally as a list item ("- ", "+ ", "1. ") or in bold ("**Entity:**",
 // "**Entity**:"), which models often add even when asked for plain lines.
-const ENTITY_LINE = /^(?:[-*+•]\s+|\d+[.)]\s+)?(\**)Entity(\1)?\s*:(\1)?\s*(.*)$/;
+const ENTITY_LINE = /^(?:[-*+•]\s+|\d+[.)]\s+)?(\*{0,3})Entity(?:(\1)\s*:|\s*:(\1)?)\s*(.*)$/;
 
 function parseEntityLine(line: string): string | undefined {
   // Trim first so a trailing \r (CRLF output) does not stop `.*$` from matching.
@@ -23,7 +23,7 @@ function parseEntityLine(line: string): string | undefined {
     entity = entity.slice(0, -opening.length).trim();
   }
   // Remove only paired emphasis ("**Azure**"), so a literal asterisk ("*NSYNC") is kept.
-  return entity.replace(/^(\*+)(.+)\1$/, '$2').trim();
+  return entity.replace(/^(\*{1,3})(.+)\1$/, '$2').trim();
 }
 
 export async function extractEntities(

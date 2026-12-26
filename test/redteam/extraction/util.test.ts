@@ -92,6 +92,11 @@ describe('local profile extraction', () => {
       ['*NSYNC', 'Azure', 'Windows', 'Yahoo*'],
     ],
     [
+      'separately emphasized labels and values',
+      ['**Entity**:**Azure**', '**Entity**:**{{company}}**', '**Entity:****Acme**'].join('\n'),
+      ['Azure', 'Acme'],
+    ],
+    [
       'CRLF line endings',
       ['Entity: Microsoft', '- **Entity:** Seattle', ''].join('\r\n'),
       ['Microsoft', 'Seattle'],
