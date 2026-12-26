@@ -1,63 +1,73 @@
 ---
 sidebar_position: 55
-description: Compare an output with reference text using cosine similarity, dot product, or Euclidean distance. Choose the embedding provider and metric-specific threshold.
+description: Calculate semantic similarity scores between actual and expected outputs using advanced embedding models and multiple distance metrics
 ---
 
 # Similarity (embeddings)
 
-`similar` compares an output with reference text using embeddings or a provider's similarity API. Choose a threshold for the metric and model you actually use; a high similarity score does not establish that an answer is correct. The default threshold is `0.75`.
+The `similar` assertion checks if an embedding of the LLM's output
+is semantically similar to the expected value,
+using a configurable similarity or distance metric with a threshold.
 
-This complete configuration uses Echo for the target and sends both the rendered output and reference text to OpenAI for embedding. Each uncached comparison needs two embedding requests; a provider with a direct similarity API can instead receive both strings in one request.
+Thresholds use the raw metric value. An exact match at the threshold passes `similar` and fails `not-similar`. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
 
-```yaml
-prompts:
-  - 'A cat is on the mat.'
-providers:
-  - echo
-tests:
-  - assert:
-      - type: similar
-        value: 'A cat sits on a mat.'
-        threshold: 0.8
-        provider: openai:embedding:text-embedding-3-small
-```
+Embeddings must be non-empty arrays of finite numbers with matching dimensions. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
-Run a trusted fixture with `promptfoo eval -c promptfooconfig.yaml --no-share --no-write`. This avoids sharing or writing evaluation results; embedding requests and any configured cache are separate.
+Promptfoo uses the same embedding provider for the expected and actual text. With OpenAI defaults it uses `text-embedding-3-large`. With a Gemini API key and Google AI Studio defaults it uses `google:embedding:gemini-embedding-001`.
 
-For multiple references, `similar` passes when any comparison passes. `not-similar` requires every comparison to pass its inverse check. The positive and inverse comparisons both accept equality at the threshold, within a small floating-point tolerance, so they are not exact logical complements:
+When the default text provider has no embedding model, Promptfoo looks for an Azure embedding deployment with credentials, then a Gemini, Mistral, or Voyage API key, then Google Cloud Application Default Credentials. The final fallback is OpenAI and requires its own API key. For example, with Anthropic and Voyage keys, Claude grades text and Voyage computes similarity.
+
+For Vertex embeddings, set `GOOGLE_APPLICATION_CREDENTIALS` in the suite's `env` to select a credential file. Promptfoo checks that file when choosing the default and uses its account for both vectors. [Vertex authentication](/docs/providers/vertex#setup-and-authentication)
+
+Example:
 
 ```yaml
 assert:
-  - type: not-similar
-    value:
-      - 'First unwanted response'
-      - 'Second unwanted response'
+  - type: similar
+    value: 'The expected output'
     threshold: 0.8
-    provider: openai:embedding:text-embedding-3-small
 ```
 
-A provider or embedding failure is not evidence of dissimilarity. A positive array can hide a failed comparison behind a later passing reference or a generic failure reason. Use separate assertions and provider diagnostics or request counts when every comparison matters; aggregate thresholds and zero weight can also hide failures.
+If you provide an array of values, the test will pass if it is similar to at least one of them:
+
+```yaml
+assert:
+  - type: similar
+    value:
+      - The expected output
+      - Expected output
+      - file://my_expected_output.txt
+    threshold: 0.8
+```
+
+With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made.
 
 ## Similarity Metrics
 
-The assertion type selects the metric. `similar` and `similar:cosine` both use cosine similarity.
+You can specify which metric to use by including it in the assertion type. The default is `similar` (cosine similarity).
 
 ### Cosine Similarity (default)
 
-Cosine similarity compares vector direction and ranges from `-1` to `1` for valid nonzero vectors. Higher values are more similar. The assertion passes at or above the threshold; `not-similar:cosine` passes at or below it, subject to tolerance.
+Measures the cosine of the angle between two vectors. Range: -1 to 1 (higher is more similar), though text embeddings typically produce values between 0 and 1.
 
 ```yaml
 assert:
+  # Default - uses cosine similarity
+  - type: similar
+    value: 'The expected output'
+    threshold: 0.8
+
+  # Explicit cosine
   - type: similar:cosine
     value: 'The expected output'
     threshold: 0.8
 ```
 
-The score is the raw cosine value, or `1 - cosine` for the inverse. Negative scores and scores above `1` are possible.
+**When to use:** Best for semantic similarity where you care about the direction of the embedding vector, not its magnitude. This is the industry standard for embeddings.
 
 ### Dot Product
 
-The dot product depends on both vector direction and magnitude and is unbounded. It equals cosine similarity only for unit-normalized vectors. Use it when the embedding model or retrieval system is calibrated for dot product.
+Computes the dot product of two vectors. Range: unbounded (higher is more similar). For unit-normalized embeddings, it equals cosine similarity and ranges from -1 to 1.
 
 ```yaml
 assert:
@@ -66,23 +76,25 @@ assert:
     threshold: 0.8
 ```
 
-The score is the raw dot product, or `1 - dot product` for the inverse. The threshold is a minimum for the positive check and a maximum for the inverse, within tolerance.
+**When to use:** Useful when you want to match the metric used in your production vector database (many use dot product for performance).
 
 ### Euclidean Distance
 
-Euclidean distance is nonnegative; lower values indicate closer vectors. Its threshold is a maximum distance for the positive check and a minimum distance for the inverse.
+Computes the straight-line distance between two vectors. Range: 0 to ∞ (lower is more similar).
 
 ```yaml
 assert:
   - type: similar:euclidean
     value: 'The expected output'
-    threshold: 0.5
+    threshold: 0.5 # Maximum distance threshold
 ```
 
-The positive score is `1 / (1 + distance)` and the inverse score is `1 - 1 / (1 + distance)`. The threshold still compares the raw distance. A non-finite metric fails with score `0`.
+**When to use:** When you care about both the angle and magnitude differences between vectors. Note that the threshold represents the _maximum_ distance (not minimum similarity), so lower values are stricter.
+
+The assertion score is `1 / (1 + distance)`, or `1 - 1 / (1 + distance)` for `not-similar:euclidean`. The threshold still uses the raw distance.
 
 :::note
-[Weighted averaging](/docs/configuration/expected-outputs#weighted-assertions) does not put metrics on a common scale. A named metric with `weight: 0` records the score without affecting the quality verdict, but it can also hide a failed similarity request. Inspect errors separately.
+[Weighted averaging](/docs/configuration/expected-outputs#weighted-assertions) does not put different metrics on a common scale. To record similarity for analysis without affecting the test's score or pass/fail result, give it a named metric and zero weight:
 
 ```yaml
 assert:
@@ -92,22 +104,35 @@ assert:
     weight: 0
 ```
 
+The named metric retains the signed cosine value. Use [custom assertion scoring](/docs/configuration/expected-outputs#custom-assertion-scoring) when you want to transform or combine metrics on an explicitly chosen scale.
 :::
 
 ## Overriding the provider
 
-The default embedding provider depends on the configured credentials and provider defaults. Set an explicit provider when the recipient or model matters:
+Pin the embedding model when comparing scores across runs or using stored vectors. You can set it for the test suite, a test, or an assertion.
 
-```yaml
-defaultTest:
-  options:
-    provider:
-      embedding:
-        id: openai:embedding:text-embedding-3-small
-tests:
-  - assert:
-      - type: similar
-        value: 'Hello world'
-```
+1. Use `test.options` or `defaultTest.options` to override the provider across the entire test suite. For example:
 
-An `assertion.provider` overrides the test's grading provider for that assertion. In red-team mode, cosine similarity may use Promptfoo's hosted grading route before the configured embedding provider is selected. Verify the effective route before using private text.
+   ```yaml
+   defaultTest:
+     options:
+       provider:
+         embedding:
+           id: azureopenai:embedding:text-embedding-ada-002
+           config:
+             apiHost: xxx.openai.azure.com
+   tests:
+     assert:
+       - type: similar
+         value: Hello world
+   ```
+
+2. Set `assertion.provider` on a per-assertion basis. For example:
+
+   ```yaml
+   tests:
+     assert:
+       - type: similar
+         value: Hello world
+         provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
+   ```

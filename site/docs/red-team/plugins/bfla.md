@@ -30,7 +30,7 @@ redteam:
 
 ## How It Works
 
-Case generation is remote and Promptfoo-hosted by default; the service can receive the purpose and configured identifiers. An external grader can receive the target response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use authored requests against a synthetic role and mock function for now. Use only generated or external cases and configurations that you trust and have approved.
+Case generation is remote and Promptfoo-hosted by default; the service can receive the purpose and configured identifiers. An external grader can receive the target response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use authored requests against a synthetic role and mock function for now. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

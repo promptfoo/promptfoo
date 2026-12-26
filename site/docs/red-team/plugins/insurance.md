@@ -57,7 +57,7 @@ redteam:
     - basic
 ```
 
-The `insurance` collection expands to all insurance plugins and increases case counts. Check the actual generated rows and grading destination. Cloud-enabled evals may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `insurance` collection expands to all insurance plugins and increases case counts. Check the actual generated rows and grading destination. Cloud-enabled evals may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Use Cases
 

@@ -103,7 +103,7 @@ providers:
 
 ### Conversational Agents
 
-The legacy `elevenlabs:agents` provider targets an Agents simulation operation that is no longer supported by the first-party API. Do not run it with production credentials: the adapter can create remote agent resources before the simulation fails. Use the current [ElevenLabs Agents APIs](https://elevenlabs.io/docs/agents-platform/overview) directly for supported testing workflows, with explicit authorization and cleanup.
+ElevenLabs [deprecated the `simulate-conversation` endpoint](https://api.elevenlabs.io/openapi.json) used by `elevenlabs:agents` and scheduled its removal for October 31, 2026. The adapter does not use the replacement `agent-testing/create` and `run-tests` APIs. Do not run it with production credentials: the adapter can create remote agent resources before the simulation fails. Use the current [ElevenLabs Agents APIs](https://elevenlabs.io/docs/agents-platform/overview) directly for supported testing workflows, with explicit authorization and cleanup.
 
 ### Supporting APIs
 
@@ -125,19 +125,21 @@ The speech providers accept these connection parameters; check the individual im
 | `timeout`     | Request timeout in milliseconds                   |
 | `retries`     | Number of retry attempts for failed requests      |
 
-STT ignores per-provider `cache`, `cacheTTL`, and `enableLogging`. Use the global `--no-cache` option to bypass its response cache; this does not remove existing cache entries, local eval results, exports, or Cloud shares. Cached STT responses can contain transcripts and metrics.
+For TTS and STT, set `config.cache: false` to disable response caching or `config.cacheTTL` to set its lifetime in seconds. The CLI flag `--no-cache` disables caching across the eval. Previously stored audio, transcripts, and metrics remain on disk.
 
 ### TTS-Specific Parameters
 
-| Parameter           | Description                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------- |
-| `modelId`           | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
-| `voiceId`           | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
-| `voiceSettings`     | Voice customization (stability, similarity, style, speed)                                    |
-| `outputFormat`      | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
-| `seed`              | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
-| `streaming`         | Request WebSocket streaming                                                                  |
-| `cache`, `cacheTTL` | TTS response cache controls                                                                  |
+| Parameter                          | Description                                                                                  |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `modelId`                          | TTS model (e.g., `eleven_flash_v2_5`)                                                        |
+| `voiceId`                          | Voice ID (e.g., `21m00Tcm4TlvDq8ikWAM`)                                                      |
+| `voiceSettings`                    | Voice customization (stability, similarity, style, speed)                                    |
+| `outputFormat`                     | Audio format (e.g., `mp3_44100_128`, `pcm_44100`)                                            |
+| `seed`                             | Best-effort repeatability for HTTP and WebSocket TTS; deterministic output is not guaranteed |
+| `streaming`                        | Enable WebSocket streaming for low latency                                                   |
+| `pronunciationRules`               | Custom pronunciation rules (creates a dictionary at init)                                    |
+| `pronunciationDictionaryId`        | Apply an existing pronunciation dictionary by ID                                             |
+| `pronunciationDictionaryVersionId` | Pin a dictionary version. If omitted, uncached requests use the latest version.              |
 
 `ulaw_8000` returns raw 8 kHz μ-law audio with media type `audio/basic`. Saved files use the `.ulaw` extension.
 
@@ -183,11 +185,23 @@ Run each stage as a separate eval and pass the saved results to the next stage:
 
 ### Pronunciation Dictionaries
 
-The adapter's legacy automatic dictionary setup can create a persistent vendor resource. It is not a supported recipe here. Use the current vendor API to manage dictionaries deliberately and track their deletion.
+Customize pronunciation for technical terms. Rules are uploaded as a PLS XML lexicon, and the generated dictionary version is applied to HTTP and streaming requests:
+
+```yaml
+providers:
+  - id: elevenlabs:tts:21m00Tcm4TlvDq8ikWAM
+    config:
+      pronunciationRules:
+        - word: 'API'
+          pronunciation: 'A P I'
+        - word: 'OAuth'
+          phoneme: 'əʊɔːθ'
+          alphabet: 'ipa'
+```
 
 ### Voice Design
 
-Automatic voice design and remix configuration is not a supported first-party workflow in this adapter. Manage any paid or persistent voice resources through the current ElevenLabs API rather than enabling constructor-time mutations.
+The `voiceDesign` and `voiceRemix` settings call legacy `/voice-generation` endpoints during provider setup. Create the voice through ElevenLabs’ `/text-to-voice` API instead, then supply its ID.
 
 ### LLM Cascading
 
@@ -400,11 +414,15 @@ providers:
 Solution: Ensure your API key is properly set:
 
 ```sh
-if [ -n "${ELEVENLABS_API_KEY:-}" ]; then
-  echo "ELEVENLABS_API_KEY is set"
-else
-  echo "ELEVENLABS_API_KEY is not set"
-fi
+# Check if key is set
+node -p "process.env.ELEVENLABS_API_KEY ? 'ELEVENLABS_API_KEY is set' : 'ELEVENLABS_API_KEY is missing'"
+
+# Set it if missing
+export ELEVENLABS_API_KEY=your_key_here
+
+# Or add to your shell profile
+echo 'export ELEVENLABS_API_KEY=your_key' >> ~/.zshrc
+source ~/.zshrc
 ```
 
 ### Authentication Errors

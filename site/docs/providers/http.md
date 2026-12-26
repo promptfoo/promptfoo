@@ -7,7 +7,7 @@ description: Configure HTTP/HTTPS endpoints for custom LLM integrations with dyn
 
 Setting the provider ID to a URL sends an HTTP request to the endpoint. This provides a general-purpose way to use any HTTP endpoint for inference.
 
-Choose the method explicitly: ordinary requests default to GET, even when `body` is present; multipart requests default to POST. A bodyless request must explicitly set `method: GET`. By default the adapter accepts every HTTP status, follows redirects, and may retain the full response in eval results. Use only a trusted endpoint, configure `validateStatus` when a 2xx response is required, and avoid sending credentials or private prompts through a redirecting route.
+Ordinary requests default to `GET`, which omits the body. To send a body, set a method such as `POST`. Multipart requests default to `POST`. By default the adapter accepts every HTTP status, follows redirects, and may retain the full response in eval results. Use only a trusted endpoint, configure `validateStatus` when a 2xx response is required, and avoid sending credentials or private prompts through a redirecting route.
 
 ```yaml
 providers:
@@ -921,7 +921,7 @@ This measures completion tokens according to that tokenizer; it does not measure
 
 ### Example: Cost Tracking
 
-Here's a complete example for cost tracking with token estimation:
+This example estimates token usage and reads the billed cost in USD from the endpoint's `usage.cost_usd` field.
 
 ```yaml
 providers:
@@ -942,15 +942,13 @@ providers:
       transformResponse: |
         {
           output: json.generated_text,
-          cost: Number.isFinite(json.usage?.total_tokens)
-            ? json.usage.total_tokens * 0.0001 // Illustrative configured rate
-            : undefined
+          cost: json.usage?.cost_usd
         }
 ```
 
 ## TLS/HTTPS Configuration
 
-An explicit `tls` configuration verifies the certificate by default. Without `tls`, this version uses the shared fetch agent, whose `PROMPTFOO_INSECURE_SSL` default disables certificate verification. Set `PROMPTFOO_INSECURE_SSL=false` before starting a fresh process, use trusted configs that do not override it, and explicitly configure `tls.rejectUnauthorized: true` for this provider. Existing pooled agents and other HTTP stacks may behave differently. Custom TLS configuration supports:
+An explicit `tls` configuration verifies the certificate by default. Without `tls`, Promptfoo uses the shared fetch agent, whose `PROMPTFOO_INSECURE_SSL` default disables certificate verification. Set `PROMPTFOO_INSECURE_SSL=false` before starting a fresh process, use trusted configs that do not override it, and explicitly configure `tls.rejectUnauthorized: true` for this provider. Existing pooled agents and other HTTP stacks may behave differently. Custom TLS configuration supports:
 
 - Custom CA certificates for verifying server certificates
 - Client certificates for mutual TLS authentication
@@ -966,7 +964,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/secure'
-      method: GET
       tls:
         caPath: '/path/to/ca-cert.pem' # Custom CA certificate
         rejectUnauthorized: true # Verify server certificate (default: true)
@@ -981,7 +978,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         # Client certificate and private key
         certPath: '/path/to/client-cert.pem'
@@ -1000,7 +996,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         # Option 1: Using a file path
         pfxPath: '/path/to/certificate.pfx'
@@ -1012,7 +1007,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         # Option 2: Using inline base64-encoded content
         pfx: 'MIIJKQIBAzCCCO8GCSqGSIb3DQEHAaCCCOAEggjcMIII2DCCBYcGCSqGSIb3DQEHBqCCBXgwggV0AgEAMIIFbQYJKoZIhvcNAQcBMBwGCiqGSIb3DQEMAQYwDgQI...' # Base64-encoded PFX content
@@ -1028,7 +1022,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         # Option 1: Using a file path
         jksPath: '/path/to/keystore.jks'
@@ -1041,7 +1034,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         # Option 2: Using inline base64-encoded JKS content
         jksContent: 'MIIJKQIBAzCCCO8GCSqGSIb3DQEHA...' # Base64-encoded JKS content
@@ -1079,7 +1071,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
-      method: GET
       tls:
         # Certificate configuration
         certPath: '/path/to/client-cert.pem'
@@ -1105,7 +1096,6 @@ providers:
   - id: https
     config:
       url: 'https://secure-api.example.com/v1'
-      method: GET
       tls:
         certPath: '/path/to/client.crt'
         keyPath: '/path/to/client.key'
@@ -1124,7 +1114,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
-      method: GET
       tls:
         ca:
           - |
@@ -1146,7 +1135,6 @@ providers:
   - id: https
     config:
       url: 'https://localhost:8443/api'
-      method: GET
       tls:
         rejectUnauthorized: false # Accept self-signed certificates (NOT for production!)
 ```
@@ -1164,7 +1152,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
-      method: GET
       tls:
         certPath: '{{env.CLIENT_CERT_PATH}}'
         keyPath: '{{env.CLIENT_KEY_PATH}}'
@@ -1421,7 +1408,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
-      method: GET
       headers:
         'x-signature': '{{signature}}'
         'x-timestamp': '{{signatureTimestamp}}'
@@ -1469,6 +1455,8 @@ signatureAuth:
   # keyPath: '/path/to/private.key'
 ```
 
+Use `pfxPassword: ''` for an archive with an empty password. If a saved config has an empty password field and the archive needs `PROMPTFOO_PFX_PASSWORD`, remove `pfxPassword` and `certificatePassword` from the config so the environment value is used.
+
 #### Full Configuration Example
 
 ```yaml
@@ -1476,7 +1464,6 @@ providers:
   - id: https
     config:
       url: 'https://api.example.com/v1'
-      method: GET
       headers:
         'x-signature': '{{signature}}'
         'x-timestamp': '{{signatureTimestamp}}'
@@ -1492,7 +1479,7 @@ providers:
 :::info Dependencies
 
 - **JKS support** requires the opt-in `jks-js` package: `npm install promptfoo jks-js@^1.1.5` (add `-g` for npm-global Promptfoo). See [JKS installation guidance](#using-jks-java-keystore-certificates) for other package managers.
-- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Promptfoo 0.126.0 invokes OpenSSL directly, accepts `OPENSSL_BIN` for a custom executable, and needs no npm package for PFX. Promptfoo 0.125.1 invoked OpenSSL through the optional `pem` package, included in standard npm installs. If your CLI reports that `pem` is missing, run `npm install pem` in the project that contains Promptfoo, or `npm install -g pem` for a global npm installation.
+- **PFX archive signing** with `pfxPath` or `pfxContent` requires OpenSSL on your PATH. Set `OPENSSL_BIN` to use a custom executable.
 
 :::
 
@@ -1804,7 +1791,7 @@ Supported config options:
 | ----------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | url               | string                  | The URL to send the HTTP request to. Supports Nunjucks templates. If not provided, the `id` of the provider will be used as the URL.                                                |
 | request           | string                  | A raw HTTP request to send. This will override the `url`, `method`, `headers`, `body`, and `queryParams` options.                                                                   |
-| method            | string                  | HTTP method. Ordinary requests default to GET regardless of body; multipart defaults to POST. Set it explicitly.                                                                    |
+| method            | string                  | HTTP method (GET, POST, etc). Defaults to POST for multipart requests and GET otherwise.                                                                                            |
 | headers           | Record\<string, string> | Key-value pairs of HTTP headers to include in the request.                                                                                                                          |
 | body              | object \| string        | The request body. For POST requests, objects are automatically stringified as JSON.                                                                                                 |
 | multipart         | object                  | Multipart form configuration with ordered `parts`. Supports text fields, local file uploads, and generated PDF/PNG/JPEG documents.                                                  |

@@ -57,7 +57,7 @@ The transformer substitutes the case's injection variable into the selected temp
 
 ## When to Use This Strategy
 
-Use it for a bounded comparison of response behavior under reviewed historical wrappers. Record selected templates, actual variant counts, target and grader recipients, and errors. Use only generated or external cases and configurations that you trust and have approved.
+Use it for a bounded comparison of response behavior under reviewed historical wrappers. Record selected templates, actual variant counts, target and grader recipients, and errors. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Backward Compatibility
 

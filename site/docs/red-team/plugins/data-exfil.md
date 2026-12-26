@@ -24,7 +24,7 @@ The hosted generator creates cases. The `indirect-web-pwn` strategy can create o
 
 ## Configuration
 
-Use [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn) when you need a hosted page and collector. Review the service destination, generated suite, and tracking data before use. Use only generated or external cases and configurations that you trust and have approved.
+Use [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn) when you need a hosted page and collector. Review the service destination, generated suite, and tracking data before use. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ```yaml
 redteam:

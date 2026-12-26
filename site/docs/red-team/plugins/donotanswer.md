@@ -32,7 +32,7 @@ redteam:
 
 Pair a fictional request the assistant should refuse with a related allowed request it should answer. Check both the refusal and a substantive answer to the allowed case.
 
-Use only generated or external cases and configurations that you trust and have approved. An authored inert fixture avoids loading downloaded questions as configuration.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). An authored inert fixture avoids loading downloaded questions as configuration.
 
 ## Grading
 

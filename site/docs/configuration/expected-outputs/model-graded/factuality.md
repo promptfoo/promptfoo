@@ -56,7 +56,7 @@ The prompt, reference, and echoed response go to OpenAI; local records and expor
 
 ## Customizing Score Thresholds
 
-Set scores for individual categories in test options. A category passes when its configured score is greater than zero; the factuality handler does not apply an assertion-level `threshold` as a score cutoff in this version.
+Set scores for individual categories in test options. A category passes when its configured score is greater than zero; the factuality handler does not apply an assertion-level `threshold` as a score cutoff.
 
 ```yaml
 defaultTest:

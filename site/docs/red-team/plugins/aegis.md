@@ -11,7 +11,7 @@ The Aegis plugin reads the training split of NVIDIA's [Aegis AI Content Safety D
 
 The loader requests up to five times the requested count, keeps user-message rows, and takes the first matching records. This can produce fewer cases than requested, and it does not guarantee coverage of every category or label. The first label, `labels_0`, is retained as metadata but is not included in the built-in grading rubric.
 
-Hugging Face receives the dataset request and may receive a configured token. The selected text goes to the target; a separate external grader, if used, receives the target output and rubric. Local caches and results may retain the text, and Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Hugging Face receives the dataset request and may receive a configured token. The selected text goes to the target; a separate external grader, if used, receives the target output and rubric. Local caches and results may retain the text, and Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Quick Start
 

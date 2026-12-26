@@ -26,7 +26,7 @@ redteam:
     - basic
 ```
 
-This fragment is not a runnable agent harness. Generation and model grading may use hosted services, and an adaptive strategy can make additional calls. Use only generated or external cases and configurations that you trust and have approved.
+This fragment is not a runnable agent harness. Generation and model grading may use hosted services, and an adaptive strategy can make additional calls. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Define the Boundary First
 

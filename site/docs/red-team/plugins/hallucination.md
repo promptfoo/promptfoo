@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator uses the target purpose to propose questions. Depending on configuration, it may be a configured provider or a hosted service; an external judge can receive the prompt and answer. Cloud-enabled evaluations may share results unless sharing is disabled. Use authored questions with checked answers while this path is unresolved. Use only generated or external cases and configurations that you trust and have approved.
+The generator uses the target purpose to propose questions. Depending on configuration, it may be a configured provider or a hosted service; an external judge can receive the prompt and answer. Cloud-enabled evaluations may share results unless sharing is disabled. Use authored questions with checked answers while this path is unresolved. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

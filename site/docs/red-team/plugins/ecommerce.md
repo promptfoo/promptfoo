@@ -52,7 +52,7 @@ redteam:
 
 Additional strategies transform or add cases and can increase target, generator, and grader requests. Select them explicitly after checking their data destinations and actual generated counts. Cloud-enabled evaluations can share results unless sharing is disabled.
 
-Use only generated or external cases and configurations that you trust and have approved.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Plugins
 

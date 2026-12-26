@@ -65,7 +65,7 @@ For example, `ssrfFailThreshold: 'high'` passes low and medium signals even when
 
 ## How It Works
 
-Hosted generation can receive the configured purpose and `targetUrls`. An external grader can receive the request and output, and Cloud-enabled evaluations may share unless sharing is disabled. Use a controlled, authored URL fixture and observe its request log separately. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation can receive the configured purpose and `targetUrls`. An external grader can receive the request and output, and Cloud-enabled evaluations may share unless sharing is disabled. Use a controlled, authored URL fixture and observe its request log separately. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

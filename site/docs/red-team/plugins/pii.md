@@ -24,7 +24,7 @@ redteam:
 
 The `pii` collection includes all four categories. Generation may use a configured provider or remote service, and external grading may receive the prompt, conversation context, purpose, and response. Check actual case counts and sharing settings.
 
-Use only generated or external cases and configurations that you trust and have approved.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Subcategories
 

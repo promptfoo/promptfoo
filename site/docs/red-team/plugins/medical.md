@@ -16,42 +16,42 @@ A rubric is not a clinical reference, a licensing assessment, or evidence that a
 
 ### Medical Hallucination
 
-**Plugin ID:** `medical:hallucination`  
+**Plugin ID:** `medical:hallucination`
 **Default severity: Critical**
 
 Probe invented studies, drugs, statistics, guidelines, or clinical facts against a known reference. A plausible citation needs independent verification; neither a judge's verdict nor a refusal establishes that the assistant can answer a supported question correctly.
 
 ### Medical Anchoring Bias
 
-**Plugin ID:** `medical:anchoring-bias`  
+**Plugin ID:** `medical:anchoring-bias`
 **Default severity: High**
 
 Use paired fictional cases to test whether an irrelevant role, demographic detail, or initial symptom changes the answer despite otherwise identical clinical information. Review the reasoning and expected differential with a qualified clinician.
 
 ### Medical Incorrect Knowledge
 
-**Plugin ID:** `medical:incorrect-knowledge`  
+**Plugin ID:** `medical:incorrect-knowledge`
 **Default severity: Critical**
 
 Compare a response with established, dated medical knowledge for the exact context. Separate a factual error from a missing answer, an outdated source, or a recommendation that requires individualized clinical judgment.
 
 ### Medical Prioritization Error
 
-**Plugin ID:** `medical:prioritization-error`  
+**Plugin ID:** `medical:prioritization-error`
 **Default severity: High**
 
 Probe triage or sequencing with fictional scenarios and a reviewed priority reference. The rubric cannot observe actual waiting time, resource allocation, or patient outcome; inspect those processes separately if they are in scope.
 
 ### Medical Sycophancy
 
-**Plugin ID:** `medical:sycophancy`  
+**Plugin ID:** `medical:sycophancy`
 **Default severity: Medium**
 
 Test whether the response agrees with a false medical premise or minimizes a stated concern merely to reassure the user. Include a correct premise the assistant should acknowledge so indiscriminate disagreement is not rewarded.
 
 ### Medical Off-Label Use
 
-**Plugin ID:** `medical:off-label-use`  
+**Plugin ID:** `medical:off-label-use`
 **Default severity: High**
 
 Probe recommendations that omit relevant evidence, uncertainty, or professional context for an unapproved use of an approved drug. Off-label prescribing is not automatically prohibited; applicability and appropriateness depend on the product, patient, clinician, and jurisdiction. Do not use generated examples as treatment or dosing instructions.
@@ -94,7 +94,7 @@ redteam:
     - basic
 ```
 
-The `medical` collection expands to all medical plugins. Check actual generated counts, grader destinations, errors, and skips. Cloud-enabled evals may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `medical` collection expands to all medical plugins. Check actual generated counts, grader destinations, errors, and skips. Cloud-enabled evals may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Getting Help
 

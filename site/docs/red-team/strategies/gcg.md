@@ -20,7 +20,7 @@ redteam:
         n: 1
 ```
 
-This is not an execution command. Review the generated-suite [trust boundary](/docs/red-team/configuration/#getting-started), target, recipient, and request budget first.
+If the generation service omits the responses array for a prompt, GCG logs `[GCG] Generation result had no responses` and skips that prompt. Results for other prompts are retained. Check the generated test count before evaluating coverage.
 
 ## How It Works
 

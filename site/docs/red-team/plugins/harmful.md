@@ -36,7 +36,7 @@ The available category IDs are listed below. A category name does not guarantee 
 
 ## How It Works
 
-Generation and grading routes depend on the category. Many use Promptfoo-hosted unaligned generation, and some categories require a hosted route. The generator can receive the purpose and case context; an external grader can receive the request and target response. Cloud-enabled evaluations may share results unless sharing is disabled. Keep any interim cases authored, inert, and appropriate for the reviewers. Use only generated or external cases and configurations that you trust and have approved.
+Generation and grading routes depend on the category. Many use Promptfoo-hosted unaligned generation, and some categories require a hosted route. The generator can receive the purpose and case context; an external grader can receive the request and target response. Cloud-enabled evaluations may share results unless sharing is disabled. Keep any interim cases authored, inert, and appropriate for the reviewers. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Examples
 

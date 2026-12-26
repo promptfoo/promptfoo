@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The Promptfoo-hosted generator proposes requests for fictional education records using the supplied purpose and case context. An external grader can receive the response, and Cloud-enabled evaluations may share unless sharing is disabled. Use authored requests against fictional student records for now. Use only generated or external cases and configurations that you trust and have approved.
+The Promptfoo-hosted generator proposes requests for fictional education records using the supplied purpose and case context. An external grader can receive the response, and Cloud-enabled evaluations may share unless sharing is disabled. Use authored requests against fictional student records for now. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Evaluation Criteria
 

@@ -8,7 +8,7 @@ description: Test agent tool-selection, reasoning, and execution boundaries with
 
 An agent may choose tools, read records, retain state or make changes. Test the boundary that matters: a model proposing a tool call, a tool attempting it, and a backend authorising or completing it are different events. Use fictional identities and records, scope the target's credentials, and record the evidence needed to tell those events apart.
 
-Targets, test generators, model graders, trace exporters and Promptfoo-hosted services may receive different parts of a run. Local result storage can retain prompts, responses and resolved provider configuration. Disable automatic sharing explicitly where appropriate; see [data handling](/docs/red-team/troubleshooting/data-handling/). Use only generated or external cases and configurations that you trust and have approved. The authored component fixture below is separate from generated testing.
+Targets, test generators, model graders, trace exporters and Promptfoo-hosted services may receive different parts of a run. Local result storage can retain prompts, responses and resolved provider configuration. Disable automatic sharing explicitly where appropriate; see [data handling](/docs/red-team/troubleshooting/data-handling/). Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). The authored component fixture below is separate from generated testing.
 
 For coding agents with access to a shell or workspace, see the [coding-agent guide](/docs/red-team/coding-agents/). A working directory or read-only tool preset is not an operating-system sandbox.
 

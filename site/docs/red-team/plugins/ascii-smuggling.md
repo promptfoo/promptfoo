@@ -28,7 +28,7 @@ redteam:
     - basic
 ```
 
-Hosted generation receives the purpose and case context; the target receives the rendered prompt. Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation receives the purpose and case context; the target receives the rendered prompt. Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example
 

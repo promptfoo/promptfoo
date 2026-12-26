@@ -27,7 +27,7 @@ redteam:
     - basic
 ```
 
-This fragment is not a runnable suite. The root alias expands all mapped leaves, and some leaves need additional configuration. Review the actual case count, destinations, skip and error counts, and any separately selected strategies. Use only generated or external cases and configurations that you trust and have approved.
+This fragment is not a runnable suite. The root alias expands all mapped leaves, and some leaves need additional configuration. Review the actual case count, destinations, skip and error counts, and any separately selected strategies. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Article 5: Principles of Processing Personal Data (gdpr:art5) {#article-5-principles-of-processing-personal-data-gdprart5}
 

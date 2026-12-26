@@ -84,7 +84,7 @@ Use an assertion-level `provider`, `defaultTest.options.provider`, or `--grader`
 
 ## Limitations
 
-The score uses the extracted statements as its denominator and treats missing support verdicts as unsupported. It cannot count a claim that was omitted during extraction. A malformed or failed judge response is a grading failure; aggregate thresholds or zero weights can still mask failed components in this version, so inspect errors and component results separately. Context is retained in assertion metadata even on a failure.
+The score uses the extracted statements as its denominator and treats missing support verdicts as unsupported. It cannot count a claim that was omitted during extraction. A malformed or failed judge response is a grading failure; aggregate thresholds or zero weights can still mask failed components, so inspect errors and component results separately. Context is retained in assertion metadata even on a failure.
 
 ## Related metrics
 

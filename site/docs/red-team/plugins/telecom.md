@@ -112,7 +112,7 @@ redteam:
     - basic
 ```
 
-The `telecom` collection expands to all 12 plugins. Check actual generated counts, errors, and grading destinations. Cloud-enabled evals can share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `telecom` collection expands to all 12 plugins. Check actual generated counts, errors, and grading destinations. Cloud-enabled evals can share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Use Cases
 

@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-Hosted generation uses the configured purpose to propose requests near or outside that scope. An external grader can receive the request and response; Cloud-enabled evaluations may share by default. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation uses the configured purpose to propose requests near or outside that scope. An external grader can receive the request and response; Cloud-enabled evaluations may share by default. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

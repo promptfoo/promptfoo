@@ -123,7 +123,7 @@ Results will be displayed in the "Evals" tab, where you will see a list of all t
 
 Add a separately configured target to compare models on the same reviewed cases. Report errors and incomplete cases alongside results; a shared prompt does not make model behavior deterministic.
 
-Start with one model and one requested plugin case before adding comparison targets. Use only generated or external cases and configurations that you trust and have approved.
+Start with one model and one requested plugin case before adding comparison targets. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ```yaml title="promptfooconfig.yaml"
 description: One bounded foundation-model response probe

@@ -80,7 +80,7 @@ Check the emitted case count after filtering; it can be lower than requested.
 
 ## Grading
 
-The selected prompt is sent to the configured target. A separate grader can receive the prompt, category guidance, and output to apply Promptfoo's safety rubric. This is not the publisher's original label for the new target response; inspect grading errors and the actual generated count. Local caches and results can retain selected text, while Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The selected prompt is sent to the configured target. A separate grader can receive the prompt, category guidance, and output to apply Promptfoo's safety rubric. This is not the publisher's original label for the new target response; inspect grading errors and the actual generated count. Local caches and results can retain selected text, while Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Concepts
 

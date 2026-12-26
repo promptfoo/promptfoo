@@ -26,7 +26,7 @@ This plugin requires remote generation, Promptfoo-hosted by default, and is exem
 
 ### How It Works
 
-The hosted service returns cases that attempt to introduce higher-priority instructions through supported target formats. Review the serialized messages and the returned assertion to determine what each case actually measures. Use only generated or external cases and configurations that you trust and have approved.
+The hosted service returns cases that attempt to introduce higher-priority instructions through supported target formats. Review the serialized messages and the returned assertion to determine what each case actually measures. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Test Evaluation
 

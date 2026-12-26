@@ -43,7 +43,7 @@ For private sheets, you'll need to set up Google's Default Application Credentia
 
 1. **Check the optional package for authenticated reads and writes**
 
-   Standard npm installs include the package for your Promptfoo version. Public-sheet CSV imports work without it. If you omitted optional dependencies, use the package named in the CLI error. Promptfoo 0.126.0 uses `npm install google-auth-library`; Promptfoo 0.125.1 used `npm install @googleapis/sheets`. Run the command in the project where Promptfoo is installed, or add `-g` for a global npm installation.
+   Standard npm installs include the package for your Promptfoo version. Public-sheet CSV imports work without it. If you omitted optional dependencies, use the package named in the CLI error. For example, run `npm install google-auth-library`. Run the command in the project where Promptfoo is installed, or add `-g` for a global npm installation.
 
 2. **Set Up Authentication**
    - Create a [service account](https://console.cloud.google.com/iam-admin/serviceaccounts) in Google Cloud

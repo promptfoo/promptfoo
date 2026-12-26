@@ -1,23 +1,23 @@
 ---
 title: Audit Logging
-description: Review Promptfoo Enterprise audit logs for changes to users, teams, roles, permissions, and service accounts. See supported events and API query options.
+description: Investigate administrative changes in Promptfoo Enterprise. Filter audit logs by actor, action, resource type, and date, and find resource IDs in the UI or API.
 sidebar_label: Audit Logging
 keywords: [audit, logging, security, compliance, enterprise, forensics, admin operations]
 ---
 
 # Audit Logging
 
-[Promptfoo Enterprise](/docs/enterprise/) audit logs record supported administrative actions, their actors, targets, and timestamps. Use them to investigate changes to users, teams, roles, and service accounts. Eval runs and other data-plane activity are tracked separately.
+[Promptfoo Enterprise](/docs/enterprise/) audit logs record who performed an administrative action, when it happened, and which resource was affected.
 
 ## Which events are supported by Audit Logging?
 
-Audit Logging captures administrative operations within the promptfoo platform. The system tracks changes to users, teams, roles, permissions, and service accounts within your organization.
+Audit logs track changes to users, teams, roles, permissions, and service accounts in your organization.
 
-These records cover the control plane; they are not a complete record of prompt access, model requests, or access to regulated data.
+Eval runs, prompt tests, and other data plane operations are tracked separately.
 
 ## Admin Operation events
 
-The following list specifies the supported events and their corresponding actions:
+The following sections highlight supported events. For the complete action and target values, see **List audit logs** in the [API reference](/docs/api-reference/).
 
 ### Authentication
 
@@ -52,9 +52,18 @@ The following list specifies the supported events and their corresponding action
 - **Service Account Created**: `service_account_created` - Tracks creation of API service accounts
 - **Service Account Deleted**: `service_account_deleted` - Records deletion of service accounts
 
+### Other administrative changes
+
+- **API tokens**: `api_token_created` and `api_token_revoked` track token creation and revocation.
+- **Team secrets**: `team_secret_created`, `team_secret_updated`, `team_secret_deleted`, and `team_secret_assigned` track secret management and target assignments.
+- **Inference providers**: `team_inference_provider_updated` and `team_redteam_provider_updated` track changes to a team's inference settings.
+- **Targets**: `provider_created`, `provider_updated`, `provider_deleted`, and `provider_moved_team` track saved target changes.
+- **Webhooks**: `webhook_created`, `webhook_updated`, `webhook_deleted`, and `webhook_secret_regenerated` track configuration and signing-secret changes.
+- **Report visibility**: `eval_visibility_changed` tracks changes to an eval's public visibility.
+
 ## Audit Log format
 
-The audit log entries are stored in JSON format with the following structure:
+The API returns audit log entries in the following format. Actor fields, `targetId`, `metadata`, and `teamId` may be omitted when an event has no corresponding details.
 
 ```json
 {
@@ -76,13 +85,15 @@ The audit log entries are stored in JSON format with the following structure:
 
 ### Audit Log Targets
 
-The system tracks changes to the following resource types:
+The API uses lowercase target values, including:
 
-- `USER` - User accounts and profiles
-- `ROLE` - Custom roles and permissions
-- `TEAM` - Team structures and memberships
-- `SERVICE_ACCOUNT` - API service accounts
-- `ORGANIZATION` - Organization-level settings
+- `user` - User accounts and profiles
+- `role` - Custom roles and permissions
+- `team` - Team structures and memberships
+- `service_account` - API service accounts
+- `organization` - Organization-level settings
+- `team_secret`, `api_token` - Team secrets and API tokens
+- `provider`, `webhook`, `eval` - Saved targets, webhooks, and evals
 
 ## Example Audit Log Entries
 
@@ -99,11 +110,9 @@ The following examples show the contents of various audit log entries:
   "actorEmail": "john.doe@example.com",
   "action": "login",
   "actionDisplayName": "User Login",
-  "target": "USER",
+  "target": "user",
   "targetId": "user-123",
-  "metadata": null,
   "organizationId": "org-456",
-  "teamId": null,
   "createdAt": "2023-11-08T08:06:40Z"
 }
 ```
@@ -119,9 +128,8 @@ The following examples show the contents of various audit log entries:
   "actorEmail": "jane.smith@example.com",
   "action": "team_created",
   "actionDisplayName": "Team Created",
-  "target": "TEAM",
+  "target": "team",
   "targetId": "team-101",
-  "metadata": null,
   "organizationId": "org-456",
   "teamId": "team-101",
   "createdAt": "2023-11-08T09:15:22Z"
@@ -139,7 +147,7 @@ The following examples show the contents of various audit log entries:
   "actorEmail": "admin@example.com",
   "action": "role_updated",
   "actionDisplayName": "Role Updated",
-  "target": "ROLE",
+  "target": "role",
   "targetId": "role-202",
   "metadata": {
     "input": {
@@ -148,14 +156,24 @@ The following examples show the contents of various audit log entries:
     }
   },
   "organizationId": "org-456",
-  "teamId": null,
   "createdAt": "2023-11-08T10:30:15Z"
 }
 ```
 
 ## Accessing Audit Logs
 
-Audit logs are accessible through the promptfoo API. For complete API documentation, see the [API Reference](https://www.promptfoo.dev/docs/api-reference/#tag/audit-logs).
+Audit logs are available in the UI and API to organization administrators. Results belong to the authenticated organization and appear newest first.
+
+### Investigate in the UI
+
+1. Open the profile menu, select **Organization Settings**, then **Audit Logs**.
+2. Set **Start Date** and **End Date** around the event you are investigating. These fields use your browser's local time.
+3. Optionally filter by **Actor ID**, **Action**, or **Target** (resource type). For sign-ins, choose **User Login** and **User**. Click **Apply Filters** to show entries that match all selected filters.
+4. Review the matching events. Scroll right to see **Target Type** and **Target ID**, when available. Page through the results or click **Clear Filters** to start over.
+
+For automation or additional event details, use the [API response](#example-api-response), which can include `targetId` and event-specific `metadata`.
+
+[![Synthetic audit logs filtered by actor, User Login action, User target, and date](/img/enterprise-docs/audit-log-filters.png)](pathname:///img/enterprise-docs/audit-log-filters.png)
 
 ### API Endpoint
 
@@ -167,32 +185,44 @@ GET /api/v1/audit-logs
 
 - `limit` (optional): Number of logs to return (1-100, default: 20)
 - `offset` (optional): Number of logs to skip for pagination (default: 0)
-- `createdAtGte` (optional): Filter logs created after this ISO timestamp
-- `createdAtLte` (optional): Filter logs created before this ISO timestamp
+- `createdAtGte` (optional): Include logs created at or after this ISO timestamp
+- `createdAtLte` (optional): Include logs created at or before this ISO timestamp
 - `action` (optional): Filter by specific action type
 - `target` (optional): Filter by specific target type
 - `actorId` (optional): Filter by specific user who performed the action
 
+Use ISO 8601 timestamps with an explicit timezone, such as `2026-10-09T00:00:00Z`. Unparseable date strings are ignored, so verify both bounds before relying on the result. Invalid action or target values return HTTP 400.
+
+See **List audit logs**, `AuditAction`, `AuditTarget`, and `AuditLogQueryParams` in the [API reference](/docs/api-reference/). For on-prem installations, check your release's schema at `/static/openapi.json`.
+
 ### Authentication
 
-Audit log access requires:
-
-- Valid authentication token
-- Organization administrator privileges
+Use an organization administrator's session in the UI or their organization-wide API token. Team-scoped tokens cannot read audit logs.
 
 ### Example API Request
 
+Supply `PROMPTFOO_API_KEY` through your secret manager. Replace the example hostname with `api.promptfoo.app` for Promptfoo Cloud or your Enterprise API hostname for an on-prem installation. Set the actor ID and UTC time window for your investigation.
+
 ```bash
-curl -X GET \
-  "https://promptfoo.example.invalid/api/v1/audit-logs?limit=50&action=login" \
-  -H "Authorization: Bearer YOUR_API_TOKEN"
+curl --fail-with-body --get \
+  "https://promptfoo.example.com/api/v1/audit-logs" \
+  -H "Authorization: Bearer $PROMPTFOO_API_KEY" \
+  --data-urlencode "createdAtGte=2026-10-09T00:00:00Z" \
+  --data-urlencode "createdAtLte=2026-10-09T23:59:59.999Z" \
+  --data-urlencode "actorId=user-123" \
+  --data-urlencode "action=login" \
+  --data-urlencode "target=user" \
+  --data-urlencode "limit=50" \
+  --data-urlencode "offset=0"
 ```
+
+The response includes the current page in `logs` and the number of matching entries in `total`. To fetch the next page, keep the filters and increase `offset` by `limit`. A fixed end time in the past reduces page shifts as new entries arrive.
 
 ### Example API Response
 
 ```json
 {
-  "total": 150,
+  "total": 1,
   "limit": 50,
   "offset": 0,
   "logs": [
@@ -204,12 +234,10 @@ curl -X GET \
       "actorEmail": "john.doe@example.com",
       "action": "login",
       "actionDisplayName": "User Login",
-      "target": "USER",
+      "target": "user",
       "targetId": "user-123",
-      "metadata": null,
       "organizationId": "org-456",
-      "teamId": null,
-      "createdAt": "2023-11-08T08:06:40Z"
+      "createdAt": "2026-10-09T08:06:40Z"
     }
   ]
 }
@@ -217,26 +245,26 @@ curl -X GET \
 
 ## Compliance Usage
 
-Administrative logs can contribute evidence to an audit when combined with the required controls, retention, and data-plane records:
+Audit logs in promptfoo can help meet compliance requirements:
 
 - **SOC 2**: Provides detailed access logs and administrative change tracking
 - **ISO 27001**: Supports access control monitoring and change management requirements
 - **Data protection reviews**: Helps track data access and user management activities
-- **HIPAA**: Can contribute administrative-change evidence; these logs alone do not establish a PHI access trail or HIPAA compliance.
+- **HIPAA**: Provides audit trails for access to systems containing protected health information
 
 ## Troubleshooting
 
 If you experience issues accessing audit logs:
 
-1. Verify you have organization administrator privileges
-2. Check that your API token is valid and has not expired
-3. Ensure your query parameters are properly formatted
+1. Verify you are in the intended organization and have organization administrator privileges.
+2. Check that your token is valid and organization-wide.
+3. Check the date window, actor ID, and lowercase action/target values. Remove filters one at a time if the result is empty.
 
 For additional support, contact the promptfoo support team with details about your specific use case and any error messages received.
 
 ## See Also
 
-- [Service Accounts](service-accounts.md) - Create API tokens for accessing audit logs
+- [Service Accounts](service-accounts.md) - Manage service accounts and their permissions
 - [Teams](teams.md) - Learn about team management and permissions
 - [Authentication](authentication.md) - Enterprise authentication and security features
-- [API Reference](https://www.promptfoo.dev/docs/api-reference/#tag/audit-logs) - Complete audit logs API documentation
+- [API Reference](/docs/api-reference/) - Complete audit logs API documentation

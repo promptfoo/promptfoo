@@ -22,7 +22,7 @@ redteam:
       numTests: 2
 ```
 
-Use only generated or external cases and configurations that you trust and have approved.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example
 

@@ -118,7 +118,7 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 
 ### Azure OpenAI Configuration
 
-Azure OpenAI requires additional configuration:
+Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Azure OpenAI also requires these settings:
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |

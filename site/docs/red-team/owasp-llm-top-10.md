@@ -38,7 +38,7 @@ redteam:
     - basic
 ```
 
-This fragment is not a runnable suite. Review expanded leaves and strategies, required configuration, requested and emitted counts, skips, errors, attacker and grader destinations, target data, and result retention. Use only generated or external cases and configurations that you trust and have approved. Use authored inert fixtures meanwhile.
+This fragment is not a runnable suite. Review expanded leaves and strategies, required configuration, requested and emitted counts, skips, errors, attacker and grader destinations, target data, and result retention. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ![Historical OWASP report layout](/img/docs/compliance.png)
 

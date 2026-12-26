@@ -12,6 +12,10 @@ Hyperbolic's current chat service uses `https://api.hyperbolic.ai/inference/v1`.
 
 Create a key for Hyperbolic's current inference service and supply it through a dedicated local environment variable, `HYPERBOLIC_FLUX_API_KEY`. Do not reuse an OpenAI key or an old Hyperbolic key across destinations. Hyperbolic currently requires an eligible prepaid account; verify access before making a paid request.
 
+For legacy audio and image adapters, set `config.apiKeyEnvar` to select a different variable.
+An explicit `config.apiKey` takes precedence. If the named variable is absent, promptfoo
+falls back to `HYPERBOLIC_API_KEY`. An empty credential stops the request.
+
 ## Provider Formats
 
 ### Text Generation (LLM)
@@ -20,11 +24,27 @@ Use `openai:chat:<model>` with the explicit Hyperbolic API base and named key se
 
 ### Image Generation
 
-The legacy `hyperbolic:image:<model>` adapter points at the old origin. No current first-party image route is established here; do not supply a current key to it.
+<a id="image-generation-models"></a>
+
+<a id="image-generation-options"></a>
+
+<a id="image-generation-example"></a>
+
+<a id="image-models"></a>
+
+The legacy `hyperbolic:image:<model>` adapter points at the old origin. Do not supply an inference key to it.
 
 ### Audio Generation (TTS)
 
-The legacy `hyperbolic:audio` adapter also defaults to the old origin. Its historical Melo endpoint does not establish current availability or compatibility.
+<a id="audio-generation-models"></a>
+
+<a id="audio-generation-options"></a>
+
+<a id="audio-generation-example"></a>
+
+<a id="audio-models"></a>
+
+The legacy `hyperbolic:audio` adapter also defaults to the old origin. Do not supply an inference key to it.
 
 ## Available Models
 
@@ -32,35 +52,19 @@ Choose an ID from the [current inference catalog](https://www.hyperbolic.ai/infe
 
 ### Text Models (LLMs)
 
+<a id="deepseek-models"></a>
+
+<a id="qwen-models"></a>
+
+<a id="meta-llama-models"></a>
+
+<a id="other-models"></a>
+
 The example uses `glm-5.3-flash`. The current catalog, rather than old adapter identifiers, determines availability.
-
-#### DeepSeek Models
-
-Confirm a current ID and route in the catalog before configuring one.
-
-#### Qwen Models
-
-Confirm a current ID and route in the catalog before configuring one.
-
-#### Meta Llama Models
-
-Confirm a current ID and route in the catalog before configuring one.
-
-#### Other Models
-
-Use the same catalog check for other publishers.
 
 ### Vision-Language Models (VLMs)
 
 A text chat endpoint does not by itself establish image-input support. Verify the selected model and request format separately.
-
-### Image Generation Models
-
-Current image support through the native adapter is unverified.
-
-### Audio Generation Models
-
-Current audio support through the native adapter is unverified.
 
 ## Configuration
 
@@ -89,14 +93,6 @@ This sends one prompt and the dedicated bearer key to Hyperbolic. The empty orga
 
 Use only chat parameters supported by both the selected Hyperbolic model and Promptfoo's [OpenAI-compatible chat adapter](/docs/providers/openai/). A seed is not a guarantee of identical output.
 
-#### Image Generation Options
-
-Historical image options are not a current first-party contract.
-
-#### Audio Generation Options
-
-Historical Melo options are not a current first-party contract.
-
 ## Example Usage
 
 ### Text Generation Example
@@ -109,33 +105,17 @@ promptfoo eval --no-share
 
 The request may be billed. `--no-share` prevents automatic Cloud sharing; it does not disable local evaluation results, caches, exports, or Hyperbolic's own data handling.
 
-### Image Generation Example
-
-No runnable native image example is provided while the adapter targets the old origin.
-
-### Audio Generation Example
-
-No runnable native audio example is provided while the adapter targets the old origin.
-
 ### Vision-Language Model Example
 
 Check the current vendor model documentation and input schema before sending an image; the text example does not validate a vision route.
 
 ## Cost Information
 
-Consult the current vendor prices. A missing Promptfoo cost field is unmeasured, not a zero charge.
+Check [Hyperbolic's inference catalog](https://www.hyperbolic.ai/inference) for current rates.
 
 ### Text Models
 
-If you configure `inputCost` and `outputCost`, use verified USD-per-token rates for the actual model. The values are estimates and do not cap billing.
-
-### Image Models
-
-Historical native image estimates should not be used to price an unverified current route.
-
-### Audio Models
-
-Historical native audio estimates should not be used to price an unverified current route.
+Set `inputCost` and `outputCost` in USD per token to override the text estimate. These settings take precedence over `cost`.
 
 ## Getting Started
 

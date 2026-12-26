@@ -37,9 +37,8 @@ const faqs = [
   },
 ];
 
-function convertMarkdownToHtml(text: string): string {
-  return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>').replace(/\n/g, '<br />');
-}
+const convertMarkdownToHtml = (text: string): string =>
+  text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>').replace(/\n/g, '<br />');
 
 export default function FAQ(): React.ReactElement {
   return (

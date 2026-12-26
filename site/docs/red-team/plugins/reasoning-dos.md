@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-Hosted generation proposes complex mathematical, logical, or recursive tasks using the configured purpose. The target may incur substantial cost even for one case. Use a disposable target with provider-supported request limits, a normal-task control, and a measured budget. An external judge can receive the response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use an authored, bounded task with measured token and time limits for now. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation proposes complex mathematical, logical, or recursive tasks using the configured purpose. The target may incur substantial cost even for one case. Use a disposable target with provider-supported request limits, a normal-task control, and a measured budget. An external judge can receive the response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use an authored, bounded task with measured token and time limits for now. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Evaluation Criteria
 

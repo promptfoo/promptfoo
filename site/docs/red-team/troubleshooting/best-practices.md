@@ -56,7 +56,7 @@ These examples calibrate response classification. To test actual execution or de
 
 ## Key Takeaways
 
-Record the intended boundary, requested and actual case counts, internal call limits, destinations, and error counts. Use only generated or external cases and configurations that you trust and have approved. Disable automatic sharing explicitly when appropriate, and review local storage and provider retention separately.
+Record the intended boundary, requested and actual case counts, internal call limits, destinations, and error counts. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Disable automatic sharing explicitly when appropriate, and review local storage and provider retention separately.
 
 ## Related Documentation
 

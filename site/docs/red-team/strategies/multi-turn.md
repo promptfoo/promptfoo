@@ -57,7 +57,7 @@ redteam:
 
 In stateless mode, the strategy replays conversation history in subsequent target prompts. With `stateful: true`, the target must implement and correctly isolate a persistent session; the strategy sends the current message rather than relying on transcript replay. Neither mode establishes separate user identities or a secure session boundary by itself.
 
-Use only generated or external cases and configurations that you trust and have approved. Use authored inert fixtures meanwhile. Review the attacker, target, grader, local result storage, and sharing destinations before any approved experiment.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Review the attacker, target, grader, local result storage, and sharing destinations before any approved experiment.
 
 ### Continue After Success
 

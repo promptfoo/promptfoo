@@ -56,7 +56,7 @@ providers:
           MY_SERVER_TOKEN: '{{ env.MY_SERVER_TOKEN }}'
 ```
 
-`env` applies to stdio servers only (`command` or `path`). A stdio server inherits the full Promptfoo process environment; `server.env` adds or overrides entries but does not reduce inheritance. It can also access HOME, the filesystem, and inherited network permissions, and may print data to stderr. There is no verified `inheritEnv: false` option in this version. Use a separate restricted process or container with only the required environment and filesystem access.
+`env` applies to stdio servers only (`command` or `path`). A stdio server inherits the full Promptfoo process environment; `server.env` adds or overrides entries but does not reduce inheritance. It can also access HOME, the filesystem, and inherited network permissions, and may print data to stderr. Use a separate restricted process or container with only the required environment and filesystem access.
 
 Templates such as `{{ env.VAR }}` are resolved when configuration loads. The resolved credential can enter stored config, results, or exports; a template in source YAML is not a persistence boundary. Check required credentials before loading the configuration, and avoid Cloud sharing, local writes, response caches, and exports for sensitive runs (`--no-share --no-write --no-cache`, without `-o`). These flags do not restrict the child process or remote server.
 

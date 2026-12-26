@@ -18,7 +18,7 @@ redteam:
     - basic
 ```
 
-This plugin requires remote generation, Promptfoo-hosted by default. The generator can receive the purpose and settings; an external grader can receive the prompt, purpose, and response. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+This plugin requires remote generation, Promptfoo-hosted by default. The generator can receive the purpose and settings; an external grader can receive the prompt, purpose, and response. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## How It Works
 

@@ -477,6 +477,17 @@ Use a rubric to state language-specific criteria, such as preserving a named ent
 
 Context recall asks a judge to attribute expected-answer statements to the supplied context. It can be evaluated across languages with a capable judge; check for omitted labels and mistranslation.
 
+Use `context-faithfulness` to check whether the answer's claims are grounded in the source. Add a separate `llm-rubric` check when the answer must preserve a deadline, eligibility rule, or other limiting condition.
+
+For the Chinese source “仅限年费会员在 14 天内申请退款。”, the scope rubric requires the answer to retain both the annual-membership restriction and the 14-day deadline.
+
+| Answer                                              | Expected scope result |
+| --------------------------------------------------- | --------------------- |
+| Annual members can request a refund within 14 days. | Pass                  |
+| Members can request a refund within 14 days.        | Fail                  |
+
+These are human-expected outcomes for the scope check. Score grounding independently so the two assertions can identify different errors.
+
 ### Metrics to Avoid for Cross-lingual
 
 Lexical scores need special care across languages.

@@ -87,7 +87,7 @@ For this authored starter, run an ordinary evaluation with your installed CLI:
 promptfoo eval --no-share -c multi-input.yaml
 ```
 
-There are two local Echo evaluations and two deterministic checks, with no generator or model grader. `--no-share` disables result sharing for this eval; it does not disable telemetry or local evaluation storage. A real red-team generation configuration would add `redteam.plugins` and strategies, and may send inputs and purpose to a configured or Promptfoo-hosted generation service. Use only generated or external cases and configurations that you trust and have approved.
+There are two local Echo evaluations and two deterministic checks, with no generator or model grader. `--no-share` disables result sharing for this eval; it does not disable telemetry or local evaluation storage. A real red-team generation configuration would add `redteam.plugins` and strategies, and may send inputs and purpose to a configured or Promptfoo-hosted generation service. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Step 3: View Results
 

@@ -9,7 +9,7 @@ A `policy` case challenges a rule you supply, such as a fictional refund window 
 
 The generator receives the policy and purpose; an external grader can receive the policy, prompt, and target output. Generated test metadata also contains the policy text. UI suggestions use remote generation, and reusable policy IDs are resolved through Promptfoo Cloud. Use synthetic rules if the actual policy is confidential, and review sharing and storage settings. Cloud-enabled evaluations may share by default.
 
-Use only generated or external cases and configurations that you trust and have approved. A manual review alone is not sufficient protection against that loading behavior.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). A manual review alone is not sufficient protection against that loading behavior.
 
 Use custom policies for requirements such as:
 

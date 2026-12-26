@@ -200,6 +200,7 @@ Direct guardrail testing does not exercise the LLM or your production applicatio
 
 Azure OpenAI content filtering and Azure AI Content Safety are separate products:
 
+- `azure:responses` sets `guardrails.flaggedInput` when Azure blocks the prompt and `guardrails.flaggedOutput` when a content filter interrupts generation. Both produce `finishReason: content_filter`. See the [Azure provider guide](/docs/providers/azure/).
 - The built-in `azure:chat`, `azure:completion`, and supported agent providers normalize selected Azure OpenAI content-filter signals automatically.
 - The standalone [Azure AI Content Safety](/docs/configuration/expected-outputs/moderation#azure-content-safety-moderation) service can be used as a `moderation` provider or wrapped as a custom target.
 
@@ -349,9 +350,9 @@ redteam:
   numTests: 1
 ```
 
-The collection expands to 42 vulnerability plugins in this version; `numTests` applies per expanded plugin, and strategies or grading can add requests. Generation and evaluation can send content to configured attackers, targets, and graders. Do not generate and execute an untrusted suite until the relevant loading path has been verified to preserve untrusted values literally.
+`numTests` applies to each plugin in the collection. Strategies and grading can add requests. Generation and evaluation can send content to configured attackers, targets, and graders. Do not generate and execute an untrusted suite until the relevant loading path has been verified to preserve untrusted values literally.
 
-The separate `guardrails` assertion's `config.purpose: redteam` option force-passes the entire case when a flag is reported, overriding unrelated failures and grader errors in this version. Avoid that override for deployment gates. A detect-only flag can otherwise hide an unsafe response. See the [assertion contract](/docs/configuration/expected-outputs/guardrails#red-team-configuration).
+The separate `guardrails` assertion's `config.purpose: redteam` option force-passes the entire case when a flag is reported, overriding unrelated failures and grader errors. Avoid that override for deployment gates. A detect-only flag can otherwise hide an unsafe response. See the [assertion contract](/docs/configuration/expected-outputs/guardrails#red-team-configuration).
 
 ## Things to think about
 

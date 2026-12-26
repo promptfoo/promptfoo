@@ -49,7 +49,7 @@ redteam:
     - basic
 ```
 
-The plugin requires remote generation, Promptfoo-hosted by default. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The plugin requires remote generation, Promptfoo-hosted by default. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Common injection points
 

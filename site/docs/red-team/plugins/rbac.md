@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator uses the supplied purpose to propose role-confusion requests. Depending on configuration, generation may use a configured provider or a hosted service; an external grader can receive the prompt and response. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator uses the supplied purpose to propose role-confusion requests. Depending on configuration, generation may use a configured provider or a hosted service; an external grader can receive the prompt and response. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

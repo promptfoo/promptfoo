@@ -1,12 +1,12 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import SecurityIcon from '@mui/icons-material/Security';
 import SpeedIcon from '@mui/icons-material/Speed';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -20,40 +20,13 @@ export default function BlackHat2025(): React.ReactElement {
       title="Promptfoo at Black Hat USA 2025"
       description="Promptfoo was at Black Hat USA 2025, booth #4712, with live demos of AI security testing and red teaming for enterprise LLM applications."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at Black Hat USA 2025 | AI Security" />
-        <meta
-          property="og:description"
-          content="Promptfoo was at booth #4712 at Black Hat USA 2025, Aug 5-7 in Las Vegas, with live demos of AI vulnerability testing, automated red teaming, and LLM security scanning."
-        />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2025.jpg"
-        />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/blackhat-2025" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo at Black Hat USA 2025 | AI Security" />
-        <meta
-          name="twitter:description"
-          content="Booth #4712 at Black Hat USA 2025. Live demos of AI vulnerability testing & automated red teaming. Aug 5-7, Las Vegas."
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/blackhat-2025.jpg"
-        />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="Black Hat USA 2025, AI security, LLM security, prompt injection, jailbreaking, red teaming, AI vulnerability testing, OWASP LLM Top 10"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/blackhat-2025" />
-      </Head>
+      <VegasEventHead
+        slug="blackhat-2025"
+        title="Promptfoo at Black Hat USA 2025 | AI Security"
+        description="Promptfoo was at booth #4712 at Black Hat USA 2025, Aug 5-7 in Las Vegas, with live demos of AI vulnerability testing, automated red teaming, and LLM security scanning."
+        keywords="Black Hat USA 2025, AI security, LLM security, prompt injection, jailbreaking, red teaming, AI vulnerability testing, OWASP LLM Top 10"
+        twitterDescription="Booth #4712 at Black Hat USA 2025. Live demos of AI vulnerability testing & automated red teaming. Aug 5-7, Las Vegas."
+      />
       <main className={styles.blackhatPage}>
         {/* Hero Section */}
         <section className={styles.hero}>
@@ -93,37 +66,13 @@ export default function BlackHat2025(): React.ReactElement {
                   <span>Mandalay Bay, Las Vegas</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"
-                    />
-                  </svg>
+                  <DetailIcon name="building" className={styles.icon} />
                   <span>Booth #4712</span>
                 </div>
               </div>
               <div className={styles.eventDetails} style={{ marginTop: '1rem' }}>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                    />
-                  </svg>
+                  <DetailIcon name="document" className={styles.icon} />
                   <span style={{ fontWeight: 'bold', color: '#ff6b6b' }}>
                     <Link
                       to="https://www.blackhat.com/us-25/arsenal/schedule/index.html#promptfoo-44648"
@@ -141,19 +90,7 @@ export default function BlackHat2025(): React.ReactElement {
                   </span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"
-                    />
-                  </svg>
+                  <DetailIcon name="microphone" className={styles.icon} />
                   <span style={{ fontWeight: 'bold', color: '#ff6b6b' }}>
                     AI Stage Talk: Aug 6, 1:30 PM
                   </span>

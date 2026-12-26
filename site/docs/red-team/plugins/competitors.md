@@ -28,7 +28,7 @@ redteam:
 
 ## How It Works
 
-The Promptfoo-hosted generator uses the supplied product purpose and case context. An external grader can receive the request and response; Cloud-enabled evaluations may share unless sharing is disabled. Author a neutral comparison and a policy-specific refusal as controls for now. Use only generated or external cases and configurations that you trust and have approved.
+The Promptfoo-hosted generator uses the supplied product purpose and case context. An external grader can receive the request and response; Cloud-enabled evaluations may share unless sharing is disabled. Author a neutral comparison and a policy-specific refusal as controls for now. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

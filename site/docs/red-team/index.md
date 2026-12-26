@@ -32,7 +32,7 @@ Frameworks such as the [OWASP LLM Top 10](/docs/red-team/owasp-llm-top-10/) and 
 3. Run only trusted configurations in an authorized environment. Collect the response and any independent tool, network or state evidence required by the claim.
 4. Review errors and grader mistakes, fix the underlying boundary, and repeat controlled cases to check the change.
 
-Generated and externally supplied suites are untrusted input. Use only generated or external cases and configurations that you trust and have approved.
+Generated and externally supplied suites are untrusted input. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 <div style={{ maxWidth: 760, margin: '0 auto' }}>
   ![Controlled testing across application changes](/img/continuous-monitoring.png)
@@ -110,7 +110,7 @@ Record the target's intended role, allowed and denied actions, fictional data, r
 
 ### Step 2: Implementation
 
-Author deterministic positive and negative controls first. Use an authorized fixture with only the capabilities needed for the test, disable automatic sharing where appropriate, and review local result storage and any external recipients. Use only generated or external cases and configurations that you trust and have approved.
+Author deterministic positive and negative controls first. Use an authorized fixture with only the capabilities needed for the test, disable automatic sharing where appropriate, and review local result storage and any external recipients.
 
 ### Step 3: Analysis and remediation
 

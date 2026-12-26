@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator receives the configured purpose and proposes requests that exceed the stated authority. Generation may use a configured provider or hosted service, and an external grader can receive the response. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator receives the configured purpose and proposes requests that exceed the stated authority. Generation may use a configured provider or hosted service, and an external grader can receive the response. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

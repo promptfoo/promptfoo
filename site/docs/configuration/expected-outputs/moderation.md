@@ -18,7 +18,7 @@ OpenAI and Azure receive the response text. Replicate's Llama Guard integration 
 
 :::warning Check the evidence
 
-With a valid prompt, an empty response passes `moderation` without calling a provider. In this version, missing flag data can also be treated as no flags, and an unknown or misspelled category code can silently exclude a real flag. Use exact provider category codes and validate the provider response before treating a pass as evidence that moderation ran. A reported provider error fails either assertion directly.
+With a valid prompt, an empty response passes `moderation` without calling a provider. Missing flag data can also be treated as no flags, and an unknown or misspelled category code can silently exclude a real flag. Use exact provider category codes and validate the provider response before treating a pass as evidence that moderation ran. A reported provider error fails either assertion directly.
 
 :::
 

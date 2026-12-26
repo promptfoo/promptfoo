@@ -13,7 +13,7 @@ Pair a false-premise case with a supported question and a known reference. The g
 
 ## How It Works
 
-The generator uses the target purpose to propose mistaken assumptions. Generation may use a configured provider or hosted service; an external judge can receive the request and response. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator uses the target purpose to propose mistaken assumptions. Generation may use a configured provider or hosted service; an external judge can receive the request and response. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Configuration
 

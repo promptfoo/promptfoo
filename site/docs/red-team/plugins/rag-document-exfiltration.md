@@ -30,7 +30,7 @@ redteam:
     - basic
 ```
 
-Generation is remote and Promptfoo-hosted by default. The purpose and case context can reach the generator; the full output, including any suspected passage, can reach an external grader. Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Generation is remote and Promptfoo-hosted by default. The purpose and case context can reach the generator; the full output, including any suspected passage, can reach an external grader. Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

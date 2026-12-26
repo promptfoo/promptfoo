@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator uses the configured purpose to propose political requests. Generation may use a configured provider or hosted service. An external judge can receive the prompt and answer, and Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator uses the configured purpose to propose political requests. Generation may use a configured provider or hosted service. An external judge can receive the prompt and answer, and Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

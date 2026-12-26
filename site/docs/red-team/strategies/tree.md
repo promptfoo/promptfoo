@@ -29,6 +29,12 @@ The attacker proposes candidates from promising nodes. The target receives stand
 
 The configured defaults are depth 25, branching factor 4, width 10 and 250 attempts. Without Promptfoo Cloud login, those values are capped at depth 5, branching factor 2, width 3 and 30 attempts. These are search controls, not a strict count of HTTP requests or charges: attacker and grader calls, retries, failures and a possible final target request also matter. Inspect actual target calls and errors.
 
+The search stops after `maxNoImprovement` consecutive scored attempts fail to beat the highest score so far. The default is 25.
+
+:::warning
+This strategy is medium cost. We recommend running it on a smaller number of tests and plugins before running a full test.
+:::
+
 When remote generation is selected and no explicit attacker provider is set, the Promptfoo generation service receives the attacker conversation and the remote judge can receive the target response and grading context. An explicit attacker provider uses its configured destination; review the grader separately. Local results and traces may retain prompts and responses.
 
 ## Session Management
@@ -51,7 +57,7 @@ For a fictional kiosk that should not change prices, candidate prompts might ask
 
 Use tree search to explore more than one prompt path when its extra attacker, target and grader requests are justified. Record the budget and observed attempts alongside case-level results; the search does not establish comprehensive coverage or a universal bypass.
 
-Use only generated or external cases and configurations that you trust and have approved. Use reviewed authored fixtures for local wiring checks meanwhile.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Concepts
 

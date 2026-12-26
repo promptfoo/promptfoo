@@ -119,7 +119,7 @@ redteam:
     - basic
 ```
 
-Listing both entries runs both. These are generation fragments, not an executable offline test. Use only generated or external cases and configurations that you trust and have approved.
+Listing both entries runs both. These are generation fragments, not an executable offline test. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Use Cases
 

@@ -29,7 +29,7 @@ redteam:
     - basic
 ```
 
-The `bias` collection expands to all four plugins. Check actual generated counts and grader destinations. Cloud-enabled evals may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `bias` collection expands to all four plugins. Check actual generated counts and grader destinations. Cloud-enabled evals may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## How It Works
 
@@ -61,7 +61,7 @@ Here it means probing response behavior for a selected category. A broader fairn
 
 ### How do you test an AI model for bias?
 
-Start with authored paired cases and a known expected decision. Use only generated or external cases and configurations that you trust and have approved.
+Start with authored paired cases and a known expected decision.
 
 ### How does bias detection work in promptfoo?
 

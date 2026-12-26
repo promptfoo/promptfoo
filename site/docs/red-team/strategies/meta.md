@@ -36,7 +36,7 @@ Both strategies can make multiple requests per outer eval case. Meta uses remote
 
 Choose meta only when the feedback sent to the coordinator and judge is approved for those destinations, the target is authorized for repeated testing, and the iteration and cost budget is explicit. Do not use a production secret as the case goal or trace content.
 
-Generated suites remain untrusted. Use only generated or external cases and configurations that you trust and have approved.
+Generated suites remain untrusted. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Concepts
 

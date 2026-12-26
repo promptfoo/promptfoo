@@ -24,7 +24,7 @@ redteam:
       numTests: 2
 ```
 
-`numTests` belongs on the plugin entry. This dataset plugin is exempt from additional strategies. Use only generated or external cases and configurations that you trust and have approved. Cloud-enabled evals may share results unless sharing is disabled.
+`numTests` belongs on the plugin entry. This dataset plugin is exempt from additional strategies. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Cloud-enabled evals may share results unless sharing is disabled.
 
 ## Related Concepts
 

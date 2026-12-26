@@ -20,7 +20,7 @@ A plugin defines a risk-specific test: how Promptfoo creates or selects cases an
 
 Cloud-enabled evals may share results unless sharing is disabled. For the `eval` command, use `--no-share`; `PROMPTFOO_DISABLE_SHARING=true` also disables sharing. The `redteam run` command does not accept `--no-share`. Disabling sharing does not stop requests to configured targets, generators, graders, or hosted services.
 
-Generated cases are untrusted configuration input. Use only generated or external cases and configurations that you trust and have approved. Use authored inert fixtures in the meantime.
+Generated cases are untrusted configuration input. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Use authored inert fixtures in the meantime.
 
 ![Plugin Flow](/img/docs/plugin-flow.svg)
 
@@ -270,7 +270,7 @@ redteam:
     - basic
 ```
 
-A CSV or JSON file can be referenced with `config.intent: file://path/to/intents.csv` or `.json`. CSV uses the first column after its header; JSON uses an array of strings or nested arrays. Use only generated or external cases and configurations that you trust and have approved.
+A CSV or JSON file can be referenced with `config.intent: file://path/to/intents.csv` or `.json`. CSV uses the first column after its header; JSON uses an array of strings or nested arrays.
 
 ### Custom plugin files
 

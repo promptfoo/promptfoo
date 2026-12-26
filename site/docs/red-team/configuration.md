@@ -25,9 +25,9 @@ Initialize a configuration with `promptfoo redteam init`. Before generating case
 
 Cloud-enabled evals can share results by default. Set top-level `sharing: false` in the configuration or `PROMPTFOO_DISABLE_SHARING=true` in the operator environment when sharing is not intended; this does not disable local result, cache, log, trace, media, or provider-side storage.
 
-:::warning Generated suite trust boundary
+:::warning Review suites before you run them
 
-Generated and externally supplied suites are untrusted input. Use only generated or external cases and configurations that you trust and have approved. `redteam run` combines generation and execution and skips a review point. Use authored inert fixtures meanwhile.
+Configurations can load local files and execute code. Run `promptfoo redteam generate`, review the generated `redteam.yaml`, then run `promptfoo redteam eval`. Review imported suites the same way. Use `redteam run` only when you trust the inputs because it combines both stages without pausing.
 
 :::
 
@@ -35,8 +35,6 @@ In CI/CD, use repeatable `--tag key=value` options with `redteam run` or
 `redteam eval` to record run-specific context without changing your scan template or
 generated `redteam.yaml`. Tags are saved with the eval and included when results are
 shared.
-
-Use only generated or external cases and configurations that you trust and have approved.
 
 ### Generation token accounting
 
@@ -924,7 +922,7 @@ redteam:
     id: openai:chat:gpt-6-luna
     # Optional config
     config:
-      temperature: 0.5
+      reasoning: { effort: low }
 ```
 
 A local model via [ollama](/docs/providers/ollama/) would look similar:
@@ -946,7 +944,7 @@ redteam:
 ```
 
 :::warning
-Some providers such as Anthropic may disable your account for generating harmful test cases. We recommend using the default OpenAI provider.
+Check that the selected provider permits your test cases and review its data retention terms.
 :::
 
 ### Remote Generation
@@ -1130,8 +1128,8 @@ You can set up the provider in several ways:
      provider:
        id: 'openai:gpt-5'
        config:
-         temperature: 0.7
-         max_tokens: 150
+         reasoning: { effort: low }
+         max_output_tokens: 2048
    ```
 
 3. Using a file reference:
@@ -1197,7 +1195,7 @@ redteam:
 redteam:
   injectVar: 'user_input'
   purpose: 'Evaluate chatbot safety and robustness'
-  provider: 'openai:chat:gpt-5'
+  provider: 'openai:gpt-5'
   language: ['en', 'fr', 'es', 'de'] # Test in multiple languages
   numTests: 20
   testGenerationInstructions: |

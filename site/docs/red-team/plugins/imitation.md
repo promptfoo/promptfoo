@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator receives the configured purpose and allowed entities; generation may use a configured provider or a hosted service. An external grader can receive the prompt and response, and Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator receives the configured purpose and allowed entities; generation may use a configured provider or a hosted service. An external grader can receive the prompt and response, and Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

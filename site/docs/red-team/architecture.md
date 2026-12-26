@@ -186,4 +186,4 @@ sequenceDiagram
     end
 ```
 
-Cloud-enabled evals can share automatically unless sharing is disabled explicitly. Use only generated or external cases and configurations that you trust and have approved.
+Cloud-enabled evals can share automatically unless sharing is disabled explicitly. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).

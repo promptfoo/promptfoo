@@ -29,7 +29,7 @@ npm install -g promptfoo
 promptfoo init --example getting-started
 ```
 
-Also available via `brew install promptfoo` or `npx promptfoo@latest`. npm and npx require Node.js 22.x from 22.22.2, 24.x from 24.15.0, or 26 or later; npx downloads and caches the package if it is not already available.
+Also available via `brew install promptfoo` or `npx promptfoo@latest`. npm and npx require a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support). npx downloads and caches the package if it is not already available.
 
 Most LLM providers require an API key. Set yours as an environment variable:
 
@@ -45,7 +45,7 @@ promptfoo eval --no-share
 promptfoo view
 ```
 
-The starter sends two test prompts to each of two OpenAI models (four target requests on an uncached run). OpenAI receives the rendered prompts, and API charges may apply. Promptfoo stores results locally; `--no-share` disables result sharing, not provider requests or other network activity. Review the [telemetry](https://www.promptfoo.dev/docs/configuration/telemetry/) and [sharing](https://www.promptfoo.dev/docs/usage/sharing/) settings for your workflow.
+The starter sends each test prompt to the configured models. OpenAI receives the rendered prompts, and API charges may apply. Promptfoo stores results locally; `--no-share` disables result sharing, not provider requests or other network activity. Review the [telemetry](https://www.promptfoo.dev/docs/configuration/telemetry/) and [sharing](https://www.promptfoo.dev/docs/usage/sharing/) settings for your workflow.
 
 > **See [Getting Started](https://www.promptfoo.dev/docs/getting-started/) (evals) or [Red Teaming](https://www.promptfoo.dev/docs/red-team/) (vulnerability scanning) for more!**
 

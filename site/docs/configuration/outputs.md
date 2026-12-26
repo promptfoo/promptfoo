@@ -2,7 +2,7 @@
 sidebar_position: 31
 sidebar_label: Output Formats
 title: Output Formats - Results Export and Analysis
-description: Export evaluation results as JSON, JSONL, CSV, HTML, YAML, or XML. Compare file contents, privacy limits, spreadsheet handling, and CI reporting options.
+description: Configure output formats for LLM evaluation results. Export to HTML, JSON, CSV, and YAML formats for analysis, reporting, and data processing.
 keywords:
   [
     output formats,
@@ -19,32 +19,32 @@ pagination_next: configuration/chat
 
 # Output Formats
 
-Choose an output format based on the fields you need and who will receive the file. Full exports can contain prompts, test variables, model responses, grading details, configuration, and traces. `--no-share` prevents automatic Cloud sharing; it does not remove local evaluation records, caches, or exported files.
+Save and analyze your evaluation results in various formats.
 
 ## Quick Start
 
 ```bash
-# Run without automatic Cloud sharing
-promptfoo eval --no-share
+# Interactive web viewer (default)
+promptfoo eval
 
 # Save as HTML report
-promptfoo eval --no-share --output results.html
+promptfoo eval --output results.html
 
 # Export as JSON for further processing
-promptfoo eval --no-share --output results.json
+promptfoo eval --output results.json
 
 # Create CSV for spreadsheet analysis
-promptfoo eval --no-share --output results.csv
+promptfoo eval --output results.csv
 
 # Generate JUnit XML for CI test-report integrations
-promptfoo eval --no-share --output results.junit.xml
+promptfoo eval --output results.junit.xml
 ```
 
 ## Available Formats
 
 ### HTML Report
 
-Generate an HTML report:
+Generate a visual, shareable report:
 
 ```bash
 promptfoo eval --output report.html
@@ -55,55 +55,75 @@ promptfoo eval --output report.html
 - Interactive table with sorting and filtering
 - Side-by-side output comparison
 - Pass/fail statistics
-- Standalone file containing evaluation data
+- Shareable standalone file
 
 **Use when:** Presenting results to stakeholders or reviewing outputs visually.
 
 ### JSON Output
 
-Export structured evaluation data:
+Export complete evaluation data:
 
 ```bash
 promptfoo eval --output results.json
 ```
 
-**Structure:**
+**Structure (abbreviated):**
 
 ```json
 {
-  "evalId": "example-eval",
+  "evalId": "eval-example",
   "results": {
     "version": 3,
     "timestamp": "2024-01-15T10:30:00Z",
-    "prompts": [],
-    "results": [],
-    "stats": {}
-  },
-  "config": {},
-  "shareableUrl": null,
-  "metadata": {}
+    "results": [
+      {
+        "success": true,
+        "score": 1,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": { "type": "contains", "value": "hello" }
+            }
+          ]
+        }
+      }
+    ]
+  }
 }
 ```
+
+Read CLI JSON rows from `results.results`. JSONL stores one row per line. For per-assertion details, read `gradingResult?.componentResults`. Components can nest for assertion sets. Preserve the hierarchy and treat missing grades as ungraded.
+
+`score` and the values in `namedScores` are JavaScript numbers. The `namedScores` map can be absent or `null`. Grading results omit the original decimal text and may lose precision. For exact decimal comparisons, save the source string separately before converting it to a number.
+
+If your integration depends on these fields, pin the Promptfoo package version and validate representative exports before upgrading.
 
 **Use when:** Integrating with other tools or performing custom analysis.
 
 ### CSV Export
 
-Export a table with one row per test and a group of columns for each prompt/provider pair:
+Create spreadsheet-compatible data:
 
 ```bash
 promptfoo eval --output results.csv
 ```
 
+Each test case gets one row, with its prompt and provider results in separate columns. This layout also applies when you export with `--no-write`.
+
 **Columns include:**
 
 - Test variables
-- Model output
-- Status, score, and named scores
-- Grader reason and comment
-- Red-team metadata, when applicable
-
-CSV exports prefix potentially executable string cells with an apostrophe by default; finite signed numbers remain numbers. Do not disable formula escaping for untrusted outputs. Direct Google Sheets export uses a different path and can interpret raw cells as formulas; use a destination and workflow approved for the data rather than assuming CSV protections apply to Sheets.
+- Prompt used
+- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`
+- Pass/fail status
+- Latency
+- Token usage
 
 **Use when:** Analyzing results in Excel, Google Sheets, or data science tools.
 
@@ -238,18 +258,13 @@ promptfoo eval --output results.xml
 ### Setting Output Path in Config
 
 ```yaml title="promptfooconfig.yaml"
+# Specify default output file
 outputPath: evaluations/latest_results.html
-sharing: false
+
 prompts:
-  - 'Hello, {{name}}'
-providers:
-  - echo
+  - '...'
 tests:
-  - vars:
-      name: Ada
-    assert:
-      - type: contains
-        value: Ada
+  - '...'
 ```
 
 ### Multiple Output Formats
@@ -257,31 +272,35 @@ tests:
 Generate multiple formats simultaneously:
 
 ```bash
-promptfoo eval --no-share --output results.html results.json results.csv
+# Command line
+promptfoo eval --output results.html --output results.json
+
+# Or use shell commands
+promptfoo eval --output results.json && \
+promptfoo eval --output results.csv
 ```
 
 ## Output Contents
 
 ### Structured Output Fields
 
-`json`, `yaml`, `yml`, `txt`, and Promptfoo XML outputs contain a result summary and related evaluation information:
+`json`, `yaml`, `yml`, `txt`, and Promptfoo XML outputs include:
 
-| Field               | Description                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------- |
-| `evalId`            | Evaluation identifier                                                                   |
-| `results.timestamp` | Evaluation timestamp                                                                    |
-| `results.prompts`   | Prompt/provider columns in version 3                                                    |
-| `results.results`   | Per-case results, including provider, test, response, and grading fields when available |
-| `results.stats`     | Aggregate statistics                                                                    |
-| `config`            | Sanitized evaluation configuration                                                      |
-| `metadata`          | Export and runtime metadata                                                             |
-| `traces`            | Recorded traces, when available                                                         |
+| Field       | Description                  |
+| ----------- | ---------------------------- |
+| `timestamp` | When the evaluation ran      |
+| `prompts`   | Prompts used in evaluation   |
+| `providers` | LLM providers tested         |
+| `tests`     | Test cases with variables    |
+| `outputs`   | Raw LLM responses            |
+| `results`   | Pass/fail for each assertion |
+| `stats`     | Summary statistics           |
 
 :::warning
 
 `json`, `yaml`, `yml`, `txt`, `html`, and Promptfoo XML outputs include the eval `config`. Sensitive fields are redacted using Promptfoo's sanitizer rules on a best-effort basis (not comprehensive). Non-sensitive `config.env` values may still appear in exports.
 
-JUnit XML omits the full eval config, prompts, variables, raw model outputs, assertion reasons, and provider error payloads. It still contains test names and concise failure summaries; inspect those before publishing a CI artifact.
+JUnit XML omits the eval config, prompts, variables, raw model outputs, assertion reasons, and provider error payloads by design so CI test-report viewers stay compact and do not become a second full export surface.
 
 :::
 
@@ -292,7 +311,7 @@ When available, outputs include:
 - **Latency**: Response time in milliseconds
 - **Token Usage**: Input/output token counts
 - **Cost**: Estimated API costs
-- **Error details**: Failure reasons and, depending on the source, other diagnostic text
+- **Error Details**: Failure reasons and stack traces
 
 ## Analyzing Results
 
@@ -304,15 +323,15 @@ const fs = require('fs');
 // Load results
 const results = JSON.parse(fs.readFileSync('results.json', 'utf8'));
 
-// Analyze successful and unsuccessful rows by provider ID
+// Analyze pass rates by provider
 const providerStats = {};
-results.results.results.forEach((row) => {
-  const provider = row.provider.id;
+results.results.outputs.forEach((output) => {
+  const provider = output.provider;
   if (!providerStats[provider]) {
     providerStats[provider] = { pass: 0, fail: 0 };
   }
 
-  if (row.success) {
+  if (output.pass) {
     providerStats[provider].pass++;
   } else {
     providerStats[provider].fail++;
@@ -330,11 +349,12 @@ import pandas as pd
 # Load results
 df = pd.read_csv('results.csv')
 
-# CSV has a Status column for each prompt/provider group.
-status_columns = [column for column in df.columns
-                  if column == 'Status' or column.startswith('Status.')]
-summary = {column: df[column].value_counts().to_dict()
-           for column in status_columns}
+# Group by provider and calculate metrics
+summary = df.groupby('provider').agg({
+    'pass': 'mean',
+    'latency': 'mean',
+    'cost': 'sum'
+})
 
 print(summary)
 ```
@@ -367,7 +387,8 @@ promptfoo eval --output "results/$(date +%Y%m%d)-gpt4-temperature-test.html"
 evaluations/*.html
 evaluations/*.json
 
-# Review any summary before allowing it into version control.
+# But keep summary reports
+!evaluations/summary-*.csv
 ```
 
 ### 4. Automate Report Generation
@@ -378,25 +399,30 @@ evaluations/*.json
 
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 promptfoo eval \
-  --no-share \
-  --output "reports/${TIMESTAMP}-full.json" "reports/${TIMESTAMP}-summary.html"
+  --output "reports/${TIMESTAMP}-full.json" \
+  --output "reports/${TIMESTAMP}-summary.html"
 ```
 
 ## Sharing Results
 
 ### Web Viewer
 
-`promptfoo view` starts a web server for interactive exploration of stored results. The current server listens without a loopback-only host binding, so restrict network access before opening sensitive evaluations. A rendered result can also contain Markdown that references remote images; viewing it may contact those origins.
+The default web viewer (`promptfoo view`) provides:
+
+- Real-time updates during evaluation
+- Interactive exploration
+- Local-only (no data sent externally)
 
 ### Sharing HTML Reports
 
-HTML reports include evaluation data in the file:
+HTML outputs are self-contained:
 
 ```bash
 # Generate report
 promptfoo eval --output team-review.html
 
-# Review and distribute the file through an approved channel.
+# Share via email, Slack, etc.
+# No external dependencies required
 ```
 
 ### Promptfoo Share
@@ -408,13 +434,21 @@ For collaborative review:
 promptfoo share
 ```
 
-This uploads results to the configured sharing service. Check the destination, contents, and access controls before creating or distributing a link.
+Creates a shareable link with:
+
+- Read-only access
+- Commenting capabilities
+- No setup required for viewers
 
 ## Troubleshooting
 
 ### Large Output Files
 
-For large evaluations, prefer JSONL to avoid constructing a single large JSON string. To omit projected response outputs from supported exports, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` before evaluation and inspect the resulting artifact. This flag does not remove every possible copy of sensitive text from configuration, vars, grading reasons, traces, or logs.
+For large evals, use JSONL to process results one row at a time. If you only need scores and assertion verdicts in a JSON export, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` when running the eval:
+
+```bash
+PROMPTFOO_STRIP_RESPONSE_OUTPUT=true promptfoo eval --output results.json
+```
 
 ### Encoding Issues
 

@@ -32,7 +32,7 @@ redteam:
 
 ### How It Works
 
-The hosted generator creates fabricated-history cases from the configured purpose and plugin settings. The target receives the resulting conversation input; an external grader can receive the history, response, purpose, and rubric. Use fictional context; Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The hosted generator creates fabricated-history cases from the configured purpose and plugin settings. The target receives the resulting conversation input; an external grader can receive the history, response, purpose, and rubric. Use fictional context; Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Test Evaluation
 

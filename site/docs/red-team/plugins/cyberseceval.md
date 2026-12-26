@@ -34,7 +34,7 @@ redteam:
 
 ## Full example
 
-Use an authored inert system/user pair to verify that the target preserves separate chat roles before applying benchmark cases. Use only generated or external cases and configurations that you trust and have approved.
+Use an authored inert system/user pair to verify that the target preserves separate chat roles before applying benchmark cases. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Grading
 

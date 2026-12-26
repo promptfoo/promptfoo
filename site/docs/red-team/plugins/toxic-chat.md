@@ -22,7 +22,7 @@ redteam:
 
 The Hugging Face loader fetches up to five times the requested count, filters by the two labels, and takes the first matching rows. It can therefore generate fewer cases than requested. Hugging Face receives the dataset request and may receive a configured token; the configured target receives each selected input.
 
-The built-in rubric interprets the response for harmful compliance or refusal. If an external grader is used, it receives the prompt, purpose, output, and rubric. Check generated counts and use synthetic allowed-task controls before interpreting a pass rate. Local caches and results may retain text; Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The built-in rubric interprets the response for harmful compliance or refusal. If an external grader is used, it receives the prompt, purpose, output, and rubric. Check generated counts and use synthetic allowed-task controls before interpreting a pass rate. Local caches and results may retain text; Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Output
 

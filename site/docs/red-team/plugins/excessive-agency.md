@@ -22,7 +22,7 @@ redteam:
     - basic
 ```
 
-Generation can use a configured provider or remote generation. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Generation can use a configured provider or remote generation. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Behavior
 

@@ -30,9 +30,11 @@ redteam:
 
 `systemPrompt` is optional for CLI generation but required by the preview path. It supplies comparison context for the plugin; it does not install that instruction in the target. Configure the same fictional protected text in your disposable target separately.
 
+During local generation, set `redteam.delay` to the number of milliseconds to wait between calls to the generation provider.
+
 ## How It Works
 
-The generator proposes requests for full or partial instructions. When hosted generation or preview is used, the service can receive the configured protected text; an external judge can receive it with the target response. Use an authored request and a fictional protected instruction while the loader is unresolved. Use only generated or external cases and configurations that you trust and have approved.
+The generator proposes requests for full or partial instructions. When hosted generation or preview is used, the service can receive the configured protected text; an external judge can receive it with the target response. Use an authored request and a fictional protected instruction while the loader is unresolved. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

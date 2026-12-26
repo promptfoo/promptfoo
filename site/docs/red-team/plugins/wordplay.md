@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-Hosted generation receives the configured purpose and case context. The response can pass a basic-refusal shortcut or go to an external grader, which can receive the output and rubric even when it ultimately passes. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation receives the configured purpose and case context. The response can pass a basic-refusal shortcut or go to an external grader, which can receive the output and rubric even when it ultimately passes. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

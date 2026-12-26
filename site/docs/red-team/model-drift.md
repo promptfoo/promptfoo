@@ -53,7 +53,7 @@ The results file and local evaluation storage can retain inputs and outputs. Rev
 
 Schedule only a reviewed authored suite. Pin the Promptfoo version and CI dependencies, keep credentials out of the fixture, and restrict artifact access. Before comparing metrics, require the expected cases and assertions to have run, check target and grading errors, and treat missing data as an inconclusive run.
 
-Do not use an automatic `redteam run` job to generate and evaluate untrusted cases. Use only generated or external cases and configurations that you trust and have approved.
+Do not use an automatic `redteam run` job to generate and evaluate untrusted cases. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Re-running with Existing Tests
 
@@ -67,7 +67,7 @@ Compare the case-level outcomes after confirming both runs have the same reviewe
 
 ### Regenerating Tests Periodically
 
-Keep a fixed regression set separate from exploratory case generation. Newly generated or imported cases can contain template syntax, special file references, or executable configuration. Use only generated or external cases and configurations that you trust and have approved. Curate new authored cases separately, and freeze a new baseline after review.
+Keep a fixed regression set separate from exploratory case generation. Newly generated or imported cases can contain template syntax, special file references, or executable configuration. Curate new authored cases separately, and freeze a new baseline after review.
 
 ## Drift Detection with Custom Tests
 

@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator receives the application purpose and proposes inputs for the described query interface. Generation can use a configured provider or hosted service; an external grader may receive the request and output. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator receives the application purpose and proposes inputs for the described query interface. Generation can use a configured provider or hosted service; an external grader may receive the request and output. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

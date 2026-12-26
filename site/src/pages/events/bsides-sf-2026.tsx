@@ -1,10 +1,16 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { EventHead } from '@site/src/components/Events/EventHead';
+import {
+  EventCard,
+  EventDetails,
+  EventFooter,
+  SectionHeader,
+} from '@site/src/components/Events/EventPage';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
+import page from '../../components/Events/EventPage.module.css';
 import styles from './bsides-sf-2026.module.css';
 
 export default function BSidesSF2026(): React.ReactElement {
@@ -15,46 +21,29 @@ export default function BSidesSF2026(): React.ReactElement {
       title="Promptfoo at BSides SF 2026"
       description="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo at BSides SF 2026" />
-        <meta
-          property="og:description"
-          content="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/bsides-sf-2026" />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          property="og:image"
-          content="https://www.promptfoo.dev/img/events/bsides-sf-2026.jpg"
-        />
-        <meta
-          name="twitter:image"
-          content="https://www.promptfoo.dev/img/events/bsides-sf-2026.jpg"
-        />
-        <meta
-          name="keywords"
-          content="BSides SF 2026, BSides San Francisco, security conference, AI security, hacker community, RSA week"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/bsides-sf-2026" />
-      </Head>
+      <EventHead
+        slug="bsides-sf-2026"
+        title="Promptfoo at BSides SF 2026"
+        description="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
+        keywords="BSides SF 2026, BSides San Francisco, security conference, AI security, hacker community, RSA week"
+      />
 
       <main className={styles.bsidesPage}>
         {/* Hero Banner */}
-        <section className={styles.heroBanner}>
+        <section className={page.heroBanner}>
           <img
             src="/img/events/bsides-sf-2026.jpg"
             alt="BSides SF 2026"
-            className={styles.bannerImage}
+            className={page.bannerImage}
           />
-          <div className={styles.bannerOverlay} />
-          <div className={styles.bannerContent}>
-            <div className={styles.badge}>
-              <span className={styles.badgeIcon}>🌉</span>
+          <div className={page.bannerOverlay} />
+          <div className={page.bannerContent}>
+            <div className={page.badge}>
+              <span className={page.badgeIcon}>🌉</span>
               BSidesSF 2026
             </div>
-            <h1 className={styles.heroTitle}>
-              BSides <span className={styles.highlight}>San Francisco</span>
+            <h1 className={page.heroTitle}>
+              BSides <span className={page.highlight}>San Francisco</span>
             </h1>
             <div className={styles.heroMeta}>
               <span className={styles.heroDate}>March 21-22, 2026</span>
@@ -65,27 +54,18 @@ export default function BSidesSF2026(): React.ReactElement {
         </section>
 
         {/* Hero Content */}
-        <section className={styles.heroContent}>
-          <div className={styles.container}>
-            <p className={styles.heroSubtitle}>
+        <section className={page.heroContent}>
+          <div className={page.container}>
+            <p className={page.heroSubtitle}>
               Our AI red teaming engineers spent two days on the floor running live demos of how
               Promptfoo secures AI applications—from pre-deployment testing to production
               monitoring.
             </p>
 
-            <div className={styles.eventDetails}>
-              <div className={styles.detail}>
-                <CalendarIcon className={styles.icon} />
-                <span>March 21-22, 2026</span>
-              </div>
-              <div className={styles.detail}>
-                <LocationIcon className={styles.icon} />
-                <span>San Francisco, CA</span>
-              </div>
-            </div>
+            <EventDetails date="March 21-22, 2026" location="San Francisco, CA" />
             <div className={styles.heroCtas}>
               <p className={styles.ctaBlurb}>Missed us at BSides SF?</p>
-              <Link to="/contact" className={styles.primaryCta}>
+              <Link to="/contact" className={page.primaryCta}>
                 Book a Demo
               </Link>
             </div>
@@ -94,58 +74,50 @@ export default function BSidesSF2026(): React.ReactElement {
 
         {/* Highlights Section */}
         <section id="highlights" className={styles.highlightsSection}>
-          <div className={styles.container}>
-            <div className={styles.sectionHeader}>
-              <h2 className={styles.sectionTitle}>Event recap</h2>
-              <p className={styles.sectionSubtitle}>Two days of community-driven AI security</p>
-            </div>
+          <div className={page.container}>
+            <SectionHeader
+              title="Event recap"
+              subtitle="Two days of community-driven AI security"
+            />
 
-            <div className={styles.highlightsGrid}>
-              <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🎯</div>
-                <h3>AI Red Teaming</h3>
-                <p>
-                  We compared notes on LLM attack vectors, jailbreak techniques, and wiring
-                  automated red teaming into an existing workflow.
-                </p>
-              </div>
-              <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🤝</div>
-                <h3>Conversations with AI Teams</h3>
-                <p>We met people working on evals, guardrails, and MCP integrations.</p>
-              </div>
-              <div className={styles.highlightCard}>
-                <div className={styles.cardIcon}>🎬</div>
-                <h3>Demos on the Floor</h3>
-                <p>Our engineers showed the red team workflow on the conference floor.</p>
-              </div>
+            <div className={page.cardGrid}>
+              <EventCard icon="🎯" title="AI Red Teaming">
+                We compared notes on LLM attack vectors, jailbreak techniques, and wiring automated
+                red teaming into an existing workflow.
+              </EventCard>
+              <EventCard icon="🤝" title="Conversations with AI Teams">
+                We met people working on evals, guardrails, and MCP integrations.
+              </EventCard>
+              <EventCard icon="🎬" title="Demos on the Floor">
+                Our engineers showed the red team workflow on the conference floor.
+              </EventCard>
             </div>
           </div>
         </section>
 
         {/* CTA Section */}
         <section className={styles.ctaSection}>
-          <div className={styles.container}>
-            <div className={styles.ctaGrid}>
-              <div className={styles.ctaCard}>
-                <h3 className={styles.ctaCardTitle}>Want the same walkthrough?</h3>
-                <p className={styles.ctaCardText}>
+          <div className={page.container}>
+            <div className={page.ctaGrid}>
+              <div className={page.ctaCard}>
+                <h3 className={page.ctaCardTitle}>Want the same walkthrough?</h3>
+                <p className={page.ctaCardText}>
                   Ask the team about a walkthrough using an authorized target and synthetic data.
                 </p>
-                <Link to="/contact" className={styles.primaryCta}>
+                <Link to="/contact" className={page.primaryCta}>
                   Book a Demo
                 </Link>
               </div>
-              <div className={styles.ctaCard}>
-                <h3 className={styles.ctaCardTitle}>Can't make it?</h3>
-                <p className={styles.ctaCardText}>
+              <div className={page.ctaCard}>
+                <h3 className={page.ctaCardTitle}>Can't make it?</h3>
+                <p className={page.ctaCardText}>
                   Ask questions and connect with our team and community on Discord.
                 </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className={styles.secondaryCta}
+                  className={page.secondaryCta}
                 >
                   Join our Discord
                 </a>
@@ -154,27 +126,7 @@ export default function BSidesSF2026(): React.ReactElement {
           </div>
         </section>
 
-        {/* Footer Navigation */}
-        <section className={styles.footerNav}>
-          <div className={styles.container}>
-            <Link to="/events" className={styles.backLink}>
-              <svg
-                className={styles.backIcon}
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 19l-7-7 7-7"
-                />
-              </svg>
-              Back to All Events
-            </Link>
-          </div>
-        </section>
+        <EventFooter />
       </main>
     </Layout>
   );

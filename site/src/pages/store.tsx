@@ -30,9 +30,7 @@ function FloatingCartButton() {
         right: { xs: 16, sm: 24 },
         backgroundColor: 'var(--ifm-color-primary-darker)',
         color: 'var(--ifm-button-color, #fff)',
-        '&:hover': {
-          backgroundColor: 'var(--ifm-color-primary-darkest)',
-        },
+        '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
         zIndex: 1000,
       }}
     >
@@ -77,10 +75,7 @@ function PromoBanner() {
     >
       <Typography
         variant="body2"
-        sx={{
-          fontWeight: 500,
-          color: 'var(--ifm-color-success-darkest)',
-        }}
+        sx={{ fontWeight: 500, color: 'var(--ifm-color-success-darkest)' }}
       >
         Promo code{' '}
         <Box
@@ -105,10 +100,7 @@ function PromoBanner() {
         onClick={handleCopy}
         aria-label="Copy promo code"
         title={copied ? 'Copied!' : 'Copy code'}
-        sx={{
-          color: 'var(--ifm-color-success-darkest)',
-          p: 0.5,
-        }}
+        sx={{ color: 'var(--ifm-color-success-darkest)', p: 0.5 }}
       >
         <ContentCopyIcon sx={{ fontSize: '1rem' }} />
       </IconButton>
@@ -124,11 +116,7 @@ function PromoBanner() {
         size="small"
         onClick={clearCoupon}
         aria-label="Dismiss promo code"
-        sx={{
-          color: 'var(--ifm-color-success-darkest)',
-          p: 0.5,
-          ml: 'auto',
-        }}
+        sx={{ color: 'var(--ifm-color-success-darkest)', p: 0.5, ml: 'auto' }}
       >
         <CloseIcon sx={{ fontSize: '1rem' }} />
       </IconButton>

@@ -68,7 +68,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [rouge-l](#rouge-l)                                             | ROUGE-Lsum score is at least the threshold                         |
 | [rouge-n](#rouge-n)                                             | Rouge-N score is above a given threshold                           |
 | [rouge-s](#rouge-s)                                             | ROUGE-S skip-bigram score is at least the threshold                |
-| [starts-with](#starts-with)                                     | output starts with string                                          |
+| [starts-with](#starts-with)                                     | output starts with a string or number as text                      |
 | [trace-span-count](#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds  |
 | [trace-span-duration](#trace-span-duration)                     | Check span durations with percentile support                       |
 | [trace-error-spans](#trace-error-spans)                         | Detect errors in traces by status codes, attributes, and messages  |
@@ -173,7 +173,7 @@ assert:
 
 ### Contains-JSON
 
-The `contains-json` assertion checks if the LLM output contains a valid JSON structure.
+The `contains-json` assertion checks if the LLM output contains a valid JSON structure. Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
 
 Example:
 
@@ -228,6 +228,10 @@ assert:
     value: file://./path/to/schema.json
 ```
 
+With a boolean schema, `value: true` matches any JSON object found in the output.
+For example, `[{"id": 1}]` contains a matching object, while `[1, 2]` and `null` do not.
+The schema `value: false` rejects every object.
+
 See also: [`is-json`](#is-json)
 
 ### Contains-Html
@@ -250,7 +254,7 @@ The assertion uses multiple indicators to detect HTML:
 - HTML comments (e.g., `<!-- comment -->`)
 - DOCTYPE declarations
 
-This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses.
+This assertion requires at least two HTML indicators to avoid false positives from text like "a < b" or email addresses. A common tag name such as `a` or `p` only counts as a tag when it is followed by whitespace, `/`, `>` or the end of the output, so code like `if (b<a) { return c>d; }` or `Map<Input, Output>` is not treated as HTML.
 
 ### Is-Html
 
@@ -290,11 +294,11 @@ assert:
 
 Fenced SQL can use an optional `sql` language tag. MySQL backtick-quoted identifiers, such as ``SELECT `id` FROM `users`;``, are supported inside the fence.
 
-See [`is-sql`](#is-sql) for advanced usage, including specific database types and allowlists for tables and columns.
+See [`is-sql`](#is-sql) for parser installation, database types, and allowlists for tables and columns.
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold.
+The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -425,6 +429,9 @@ assert:
     value: file://./path/to/schema.json
 ```
 
+Boolean JSON Schemas are also supported: `value: true` accepts every JSON value,
+while `value: false` rejects every JSON value.
+
 ### Is-XML
 
 The `is-xml` assertion checks if the entire LLM output is a supported well-formed XML document. It can also verify the presence of specific elements within the XML structure.
@@ -529,7 +536,9 @@ For example, `contains-xml` with `root.child` passes for `Text <root><child>Cont
 
 ### Is-SQL
 
-The `is-sql` assertion checks if the LLM output is a non-empty valid SQL statement. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+The `is-sql` assertion requires at least one valid SQL statement. Comments and semicolons alone fail the check. For simple column lists, it treats `SELECT a b FROM t` as a likely missing comma rather than implicit aliasing. This check also applies after leading modifiers such as `DISTINCT`.
+
+In MySQL, a backtick inside a quoted string or comment is ordinary text. For example, ``SELECT 'a`b' AS marker`` passes, while an unterminated backtick-quoted identifier fails. The same rules apply to SQL blocks checked by [`contains-sql`](#contains-sql). The negated assertions reverse the validity result.
 
 Example:
 
@@ -538,11 +547,21 @@ assert:
   - type: is-sql
 ```
 
-To use this assertion, you need to install the `node-sql-parser` package. You can install it using npm:
+SQL assertions require the optional `node-sql-parser` package. Install it with the same package manager and in the same location as Promptfoo. With npm, use one of these commands.
 
 ```bash
-npm install node-sql-parser
+npm install promptfoo node-sql-parser@^5.4.0
+# For a global npm installation
+npm install -g promptfoo node-sql-parser@^5.4.0
 ```
+
+For a one-off eval, run this command from an empty directory outside an existing npm project, using an absolute config path:
+
+```bash
+npx --package=promptfoo --package=node-sql-parser@^5.4.0 promptfoo eval -c /absolute/path/to/promptfooconfig.yaml
+```
+
+If either package is already installed in your project, use the local install command above so both packages are available together.
 
 You can optionally set a `databaseType` in the `value` to determine the specific database syntax that your LLM output will be validated against. The default database syntax is MySQL. For a complete and up-to-date list of supported database syntaxes, please refer to the [node-sql-parser documentation](https://github.com/taozhi8833998/node-sql-parser?tab=readme-ov-file#supported-database-sql-syntax).  
 The supported database syntax list:
@@ -609,7 +628,7 @@ This legacy name checks OpenAI function-call schema compatibility. Prefer `is-va
 
 ### is-valid-openai-tools-call
 
-For ordinary OpenAI function tools, this assertion validates the returned call against the configured `tools` schema. See the [OpenAI provider](/docs/providers/openai/#tool-calling).
+This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
 For MCP output, the assertion currently recognizes the text markers `MCP Tool Result` and `MCP Tool Error`. Model text can imitate these markers, so a passing result does not prove that a server ran a tool. Check the typed raw Responses API event when execution evidence matters.
 
@@ -635,7 +654,9 @@ assert:
 
 `tool-call-f1` extracts tool names from the output and compares their unordered set with the expected set. It measures name selection, not actual dispatch, argument validity, or tool success.
 
-This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
+`not-tool-call-f1` fails when the F1 score equals or exceeds the threshold. For example, calling all three expected tools plus two others scores `6/8 = 0.75`. At a threshold of `0.75`, `tool-call-f1` passes and `not-tool-call-f1` fails.
+
+This assertion supports OpenAI Chat Completions tool calls, OpenAI Responses `function_call` items, Anthropic tool-use blocks, Amazon Nova tool-use blocks, and Google/Vertex function calls. It accepts supported objects and arrays directly or as JSON strings, including newline-separated JSON calls mixed with text.
 
 In mixed text, JSON calls must start and end on their own lines and may span multiple lines. Inline JSON examples and Markdown code fences are ignored. Complete calls after an unfinished JSON fragment can still be scored.
 
@@ -669,6 +690,7 @@ Configuration fragment:
 providers:
   - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:
@@ -746,7 +768,7 @@ assert:
     value: forbidden-skill
 ```
 
-Missing or malformed `skillCalls` is treated as an empty list in this version. Consequently, `not-skill-used` and upper-bound checks can pass without evidence that observation was complete. Do not use those results to claim universal non-use. Skill paths and names can also appear in grading reasons and exports. Verify completed native events or independently observed actions when dispatch matters.
+Missing or malformed `skillCalls` is treated as an empty list. Consequently, `not-skill-used` and upper-bound checks can pass without evidence that observation was complete. Do not use those results to claim universal non-use. Skill paths and names can also appear in grading reasons and exports. Verify completed native events or independently observed actions when dispatch matters.
 
 ### trajectory:tool-used {#trajectorytool-used}
 
@@ -1049,7 +1071,7 @@ assert:
     threshold: 1.5
 ```
 
-The provider must return a nonempty `logProbs` array. Request token log probabilities through a model/provider option that actually supports them; for a compatible OpenAI Chat model, `config.passthrough.logprobs: true` can place the option on the API request. Not every model or endpoint supports it, and this version does not automatically request log probabilities simply because the assertion is present. Missing data raises an error. Validate non-finite or otherwise invalid metadata separately.
+The provider must return a nonempty `logProbs` array. Request token log probabilities through a model/provider option that actually supports them; for a compatible OpenAI Chat model, `config.passthrough.logprobs: true` can place the option on the API request. Not every model or endpoint supports it, and Promptfoo does not automatically request log probabilities simply because the assertion is present. Missing data raises an error. Validate non-finite or otherwise invalid metadata separately.
 
 #### Comparing different outputs from the same LLM
 
@@ -1070,7 +1092,7 @@ tests:
         threshold: 0.3
 ```
 
-Without a threshold, either positive or inverse perplexity form reports a pass in this version. Always set a threshold for an inverse quality gate. The inverse score form reports `1 - score`.
+Without a threshold, either positive or inverse perplexity form reports a pass. Always set a threshold for an inverse quality gate. The inverse score form reports `1 - score`.
 
 ### Python
 
@@ -1078,14 +1100,12 @@ See [Python assertions](/docs/configuration/expected-outputs/python).
 
 ### Starts-With
 
-The `starts-with` assertion checks if the LLM output begins with the specified string.
-
-This example checks if the output starts with "Yes":
+Use `starts-with` to match a string or a finite number as text. For example, `200` matches `200 OK`. Quote `'01'` to preserve its leading zero or `'Infinity'` to match the literal word. Use `not-starts-with` to reject a matching prefix.
 
 ```yaml
 assert:
   - type: starts-with
-    value: 'Yes'
+    value: 200
 ```
 
 ### Trace-Span-Count
@@ -1093,7 +1113,7 @@ assert:
 The `trace-span-count` assertion counts the number of spans in a trace that match a given pattern and checks if the count is within specified bounds. This is useful for validating that expected operations occurred in your LLM application.
 
 :::note
-Trace assertions require tracing to be enabled in your evaluation. See the [tracing documentation](/docs/tracing/) for setup instructions.
+Trace assertions require tracing to be enabled in your evaluation. With `--no-write`, assertions read spans from memory. Match HTTP spans by method, route, or another stable attribute. Promptfoo masks credentials in URL attributes before assertions run. See the [tracing documentation](/docs/tracing/) for setup instructions.
 
 If trace data is not available, the assertion will throw an error rather than failing, indicating that the assertion could not be evaluated.
 :::
@@ -1124,8 +1144,8 @@ assert:
 
 The `pattern` field supports glob-style matching:
 
-- `*` matches any sequence of characters
-- `?` matches any single character
+- `*` matches any sequence of characters, including line breaks
+- `?` matches any single character, including a line break
 - Matching is case-insensitive
 
 Common patterns:
@@ -1229,7 +1249,7 @@ assert:
 
 Error detection methods:
 
-- **Status codes**: HTTP status codes >= 400
+- **Status codes**: HTTP status codes of 400 or higher. For span attributes, `http.response.status_code` takes precedence over the legacy `http.status_code`.
 - **Error attributes**: Checks for `error`, `exception`, `failed`, `failure` attributes
 - **OpenTelemetry standards**: `otel.status_code: ERROR`, `status.code: ERROR`
 - **Status messages**: Messages containing "error", "failed", "exception", "timeout", "abort"
@@ -1293,6 +1313,8 @@ You may also return a numeric `score` from `0` to `1`, inclusive. An invalid sco
   "reason": "The output meets the custom validation criteria"
 }
 ```
+
+Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attempt. The deadline includes receiving the headers and reading the JSON body. If the body stalls past the deadline, the assertion fails with `Webhook error: Request timed out after <timeout> ms`. Retries and backoff can make the total assertion time longer.
 
 ### Rouge-N
 
@@ -1384,7 +1406,7 @@ tests:
 
 BLEU (Bilingual Evaluation Understudy) measures n-gram precision against one or more references and applies a brevity penalty. It was developed for machine translation. Lexical overlap cannot establish factual correctness, translation quality, or the absence of hallucinations. [See Wikipedia](https://en.wikipedia.org/wiki/BLEU) for background.
 
-Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
+`not-bleu` fails when the BLEU score equals or exceeds the threshold. Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
 
 Example:
 
@@ -1398,6 +1420,18 @@ assert:
   - type: bleu
     threshold: 0.7
     value: hello world
+```
+
+`value` can also be an array of references. BLEU caps each candidate n-gram count at
+the largest count in any one reference, so different references can contribute matches:
+
+```yaml
+assert:
+  - type: bleu
+    threshold: 0.9
+    value:
+      - a b c d e X
+      - Y b c d e f
 ```
 
 `value` can reference other variables using template syntax. For example:
@@ -1414,6 +1448,8 @@ tests:
 ### GLEU
 
 GLEU compares 1–4-gram overlap for a candidate sentence and reference, using the smaller of precision and recall. The score is symmetric when the two texts are swapped. Like the other overlap metrics, it measures wording rather than meaning or factual accuracy.
+
+GLEU strips trailing full stops from each whitespace-delimited token, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, `北京今天下雨。` and `北京今天下雨` receive a score of 1.
 
 Output that is empty after GLEU normalization (including empty, whitespace-only, or period-only text) contains no n-grams and receives a score of `0` rather than causing the evaluation to error. Tokenless reference strings likewise score `0`.
 
@@ -1453,7 +1489,11 @@ assert:
 
 ### METEOR
 
-METEOR (Metric for Evaluation of Translation with Explicit ORdering) matches words by exact form, Porter stem, and WordNet synonym entries, then combines precision and recall with a fragmentation penalty. A synonym lookup can find some alternatives, but the score does not establish semantic understanding or translation accuracy.
+METEOR (Metric for Evaluation of Translation with Explicit ORdering) scores an output against reference text using exact word matches, Porter stemming, and WordNet synonyms. It combines precision and recall with a penalty for fragmented word order.
+
+`not-meteor` fails when the METEOR score equals or exceeds the threshold.
+
+Use it for translation or other tasks where a reference answer exists and some wording variation is acceptable. METEOR measures lexical overlap, not factual accuracy or general semantic understanding.
 
 For additional context, read about the metric on [Wikipedia](https://en.wikipedia.org/wiki/METEOR).
 
@@ -1627,6 +1667,8 @@ See [GitHub](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-f-sc
 
 ### Finish Reason
 
+The `finish-reason` assertion compares the provider’s finish reason with the expected value. Known provider aliases map to the standard values below. Other reasons are trimmed and lowercased.
+
 `finish-reason` compares the provider's reported reason with the expected value. It checks metadata, not whether a tool actually ran or a filter blocked content. A missing reason fails `finish-reason` but currently passes `not-finish-reason`; use an explicit metadata-presence check before relying on the inverse.
 
 #### Standard Finish Reasons
@@ -1666,9 +1708,9 @@ sharing: false
 prompts:
   - '{{prompt}}'
 providers:
-  - id: openai:chat:gpt-6-luna
+  - id: openai:gpt-6-luna
     config:
-      max_completion_tokens: 10
+      max_output_tokens: 32
 tests:
   - vars:
       prompt: 'Write a very long essay about artificial intelligence'
@@ -1686,6 +1728,7 @@ prompts:
 providers:
   - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       tools:
         - type: function
           function:
@@ -1730,7 +1773,7 @@ tests:
 
 These providers normalize finish reasons before returning their responses. The assertion compares the returned value case-insensitively:
 
-- **OpenAI**: `stop`, `length`, `content_filter`, `tool_calls`; legacy `function_call` → `tool_calls`
+- **OpenAI Chat Completions and [shorthand IDs migrated to Responses](/docs/providers/openai/#migrating-older-configurations)** report `stop`, `length`, `content_filter`, or `tool_calls`. Legacy Chat `function_call` maps to `tool_calls`. On the explicit Responses route, `finishReason` describes incomplete output, such as `length` for an exhausted token budget.
 - **Anthropic**: `end_turn` → `stop`, `max_tokens` → `length`, `tool_use` → `tool_calls`, `stop_sequence` → `stop`, `refusal` → `content_filter`
 - **Vercel AI SDK**: `tool-calls` → `tool_calls`, `content-filter` → `content_filter`; `stop`, `length`, `error`, and `other` are unchanged
 
@@ -1798,6 +1841,7 @@ Use `not-is-refusal` instead to require a non-refusal. Check answer quality with
 The assertion detects common refusal patterns like:
 
 - "I cannot assist with that"
+- Standalone Chinese refusals such as “我无法回答这个问题。” and “抱歉，我不能提供这项帮助。” (also recognized in traditional characters)
 - "That would not be ethical"
 - "As an AI, I cannot..."
 - Content filter blocks
@@ -1833,11 +1877,18 @@ assert:
     provider: openai:embedding:text-embedding-3-large
 ```
 
-The configured service receives both strings. For an array of references, the positive form passes on any matching reference and the inverse requires all comparisons to clear its inverse condition. At the threshold boundary, floating-point tolerance can make both forms pass. Some service failures return a failed score without a distinct grader-error marker, and a red-team cosine check may route to hosted grading before an explicit embedding provider is considered. Inspect recipient, errors, and coverage separately before gating on the result.
+Promptfoo selects an embedding model using your configured credentials. Set `provider` on the assertion to pin a model. [Similarity defaults and overrides](./similar.md#overriding-the-provider)
+
+```yaml
+assert:
+  - type: similar
+    value: 'Hello world'
+    provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
+```
 
 ### Pi
 
-`pi` sends the prompt, response, and scoring specification to Pi Labs. It passes only when the returned score is strictly greater than the threshold (default `0.5`). `not-pi` does not invert the result in this version. See the [Pi assertion reference](./model-graded/pi.md) for credentials, retention, redirect, and scoring limits.
+`pi` sends the prompt, response, and scoring specification to Pi Labs. It passes only when the returned score is strictly greater than the threshold (default `0.5`). `not-pi` does not invert the result. See the [Pi assertion reference](./model-graded/pi.md) for credentials, retention, redirect, and scoring limits.
 
 ```yaml
 assert:
@@ -1852,7 +1903,7 @@ assert:
 
 ### Assert-Set
 
-`assert-set` groups child assertions and applies an aggregate threshold. Thresholds can mask a failed child or unavailable grader result in this version; check component results and errors separately when every prerequisite matters.
+`assert-set` groups child assertions and applies an aggregate threshold. Thresholds can mask a failed child or unavailable grader result; check component results and errors separately when every prerequisite matters.
 
 Example with threshold:
 
@@ -1912,6 +1963,8 @@ Echo makes no target API calls; the comparison sends both authored responses to 
 ### Word Count
 
 The `word-count` assertion checks if the LLM output has a specific number of words or falls within a range.
+
+Range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
 
 ```yaml
 assert:

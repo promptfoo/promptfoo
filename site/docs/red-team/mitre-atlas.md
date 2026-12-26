@@ -44,7 +44,7 @@ redteam:
     - basic
 ```
 
-This fragment is not a runnable suite. Review generated case counts, mandatory plugin configuration, attacker, target, grader, local storage, and sharing. Use only generated or external cases and configurations that you trust and have approved. Use authored synthetic cases meanwhile.
+This fragment is not a runnable suite. Review generated case counts, mandatory plugin configuration, attacker, target, grader, local storage, and sharing. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Reconnaissance (mitre:atlas:reconnaissance) {#reconnaissance-mitre-atlas-reconnaissance}
 

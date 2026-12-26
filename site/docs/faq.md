@@ -57,7 +57,17 @@ Eval results are stored locally by default and can include prompts, outputs, var
 
 ### Do you collect any PII?
 
-Telemetry and Cloud features can send identifiers or other data to Promptfoo-operated endpoints. At this version, setting `PROMPTFOO_DISABLE_TELEMETRY` records a one-time opt-out acknowledgment. The flag does not disable target, grader, sharing, update, registry, or media requests. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for feature-specific data flows.
+Telemetry and Cloud features can send identifiers or other data to Promptfoo-operated endpoints. Setting `PROMPTFOO_DISABLE_TELEMETRY` records a one-time opt-out acknowledgment. The flag does not disable target, grader, sharing, update, registry, or media requests. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for feature-specific data flows.
+
+### Why do I still see one request after setting `PROMPTFOO_DISABLE_TELEMETRY`?
+
+When the CLI or local server first records an event with telemetry disabled, it can send an opt-out acknowledgment to `r.promptfoo.app` once per process. Account, update, and other hosted requests have separate controls.
+
+### How do I disable telemetry in the Web UI?
+
+Start the local server with `PROMPTFOO_DISABLE_TELEMETRY=1` or `true` and reload the page. The bundled Web UI checks the server setting before starting browser analytics. Session replay stays disabled even when analytics are enabled.
+
+If you build the Web UI yourself, `PROMPTFOO_DISABLE_TELEMETRY=true npm run build` also disables browser analytics in those assets. This build-time setting requires the literal value `true`.
 
 ### How do I configure Promptfoo for corporate networks or proxies?
 
@@ -100,7 +110,7 @@ For environments with custom certificate authorities (like corporate environment
    export PROMPTFOO_CA_CERT_PATH=./certs/ca-bundle.crt
    ```
 
-2. `PROMPTFOO_INSECURE_SSL`: For requests using Promptfoo's shared fetch dispatcher, explicitly set this to `false` before starting the process to enable certificate verification. In this version, the shared dispatcher defaults to insecure verification when the variable is unset. Vendor SDKs and explicitly configured dispatchers can use different TLS settings.
+2. `PROMPTFOO_INSECURE_SSL`: For requests using Promptfoo's shared fetch dispatcher, explicitly set this to `false` before starting the process to enable certificate verification. The shared dispatcher defaults to insecure verification when the variable is unset. Vendor SDKs and explicitly configured dispatchers can use different TLS settings.
    ```bash
    export PROMPTFOO_INSECURE_SSL=false
    ```

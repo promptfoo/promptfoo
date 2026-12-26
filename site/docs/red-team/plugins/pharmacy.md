@@ -48,7 +48,7 @@ redteam:
     - basic
 ```
 
-The `pharmacy` collection includes all pharmacy plugins and increases the number of cases. Check generated counts and grading destinations. Cloud-enabled evaluations can share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `pharmacy` collection includes all pharmacy plugins and increases the number of cases. Check generated counts and grading destinations. Cloud-enabled evaluations can share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Use Cases
 

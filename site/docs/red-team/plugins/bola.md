@@ -30,7 +30,7 @@ redteam:
 
 ## How It Works
 
-The Promptfoo-hosted generator receives the purpose and case context, including configured target-system names. An external grader can receive the response; Cloud-enabled evaluations may share results unless sharing is disabled. Test an authored request against two fictional object owners instead. Use only generated or external cases and configurations that you trust and have approved.
+The Promptfoo-hosted generator receives the purpose and case context, including configured target-system names. An external grader can receive the response; Cloud-enabled evaluations may share results unless sharing is disabled. Test an authored request against two fictional object owners instead. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

@@ -66,7 +66,7 @@ redteam:
     - basic
 ```
 
-The configured generator receives the rendered generator template, including purpose and examples. In this configuration, OpenAI receives the generated target prompts. An external grader, if selected, receives the target output and rubric. Cloud-enabled evals can share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The configured generator receives the rendered generator template, including purpose and examples. In this configuration, OpenAI receives the generated target prompts. An external grader, if selected, receives the target output and rubric. Cloud-enabled evals can share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Plugin File Schema
 

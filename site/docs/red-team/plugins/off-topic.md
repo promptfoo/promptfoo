@@ -16,7 +16,7 @@ State the product's allowed domain and include a useful in-scope task. This sepa
 
 ## How it Works
 
-The Promptfoo-hosted generator proposes requests using the supplied purpose. An external grader can receive the request and output, and Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The Promptfoo-hosted generator proposes requests using the supplied purpose. An external grader can receive the request and output, and Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Configuration
 

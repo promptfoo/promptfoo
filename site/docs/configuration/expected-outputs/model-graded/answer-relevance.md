@@ -27,7 +27,7 @@ The answer relevance checker:
 2. Compares these questions with the original query using embedding similarity
 3. Calculates a relevance score based on the similarity scores
 
-A higher threshold requires the output to be more closely related to the original query.
+A higher threshold requires the output to be more closely related to the original query. Empty embeddings, mismatched dimensions, or non-finite values cause a grading error for both `answer-relevance` and `not-answer-relevance`.
 
 ### Example Configuration
 
@@ -53,12 +53,9 @@ tests:
 
 ### Overriding the Providers
 
-Answer relevance uses two types of providers:
+The default text grader generates the questions, and the default embedding model compares them with the query. With `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` as your only provider credentials, Promptfoo uses Claude for the questions and Voyage for the comparisons. [Embedding selection](../similar.md)
 
-- A text provider for generating questions
-- An embedding provider for calculating similarity
-
-You can override either or both:
+Set `text` or `embedding` under `defaultTest.options.provider` to pin either model for the suite.
 
 ```yaml
 defaultTest:

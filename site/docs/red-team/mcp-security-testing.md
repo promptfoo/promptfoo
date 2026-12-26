@@ -57,6 +57,8 @@ The shared-client `tools` setting narrows discoverable and callable tool names. 
 
 An agent test can check whether untrusted tool content changes subsequent tool choices. Keep the scenario bounded and collect structured dispatch evidence. Do not infer a cascade or data leak from the agent's prose alone.
 
+The [example configuration](https://github.com/promptfoo/promptfoo/blob/main/examples/redteam-mcp-agent/promptfooconfig.yaml) runs a local ERP server and a pinned adversarial server. Review the commands before running them. Use a disposable environment with test data and a limited API key. Local servers can read files such as `.env` with your user permissions.
+
 ### Quick Start
 
 Start with an authored local plumbing control. This complete Echo case makes one local target evaluation and one built-in JSON assertion; it does not launch an MCP server, call a model, or verify tool use.
@@ -88,13 +90,13 @@ With Promptfoo installed in the project:
 npx --no-install promptfoo eval -c promptfooconfig.yaml --no-share
 ```
 
-### Example Configuration
+### Example Policy
 
 Replace the Echo target only after building and reviewing a nonmutating fixture. Use an explicit tool allowlist where the selected adapter supports it, collect actual successful or failed dispatches, and verify the allowed case as well as the denied one. The [redteam-mcp-agent example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp-agent) is a separate example; inspect its current dependencies and data flow before running it.
 
 ## Getting Started
 
-Configure one direct plugin leaf and one requested case only after deciding who receives generation, target, and grading data. Framework aliases can add plugins and strategies. Use only generated or external cases and configurations that you trust and have approved. See [Red Team Quickstart](/docs/red-team/quickstart/).
+Configure one direct plugin leaf and one requested case only after deciding who receives generation, target, and grading data. Framework aliases can add plugins and strategies. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). See [Red Team Quickstart](/docs/red-team/quickstart/).
 
 ## Integration with CI/CD
 

@@ -28,7 +28,7 @@ In practice, ASR numbers from different papers often can't be compared directly 
 
 Consider a concrete example with independent attempts at a constant success probability. An attack that succeeds 1% of the time on any given try will report roughly 1% ASR if you measure it once per target. But run the same attack 392 times per target and count success if any attempt works, and the reported ASR becomes 98%. The math is straightforward: 1 − (0.99)³⁹² ≈ 0.98. That's not a more effective attack; it's a different way of measuring the same attack.
 
-We track published jailbreak research through a [database of over 400 papers](https://www.promptfoo.dev/lm-security-db/), which we update as new work comes out. When implementing these methods, we regularly find that reported ASR cannot be reproduced without reconstructing details that most papers don't disclose. A [position paper at NeurIPS 2025](https://openreview.net/forum?id=d7hqAhLvWG) (Chouldechova et al.) documents this problem systematically, showing how measurement choices, not attack quality, often drive the reported differences between methods.
+When implementing methods from published jailbreak research, we regularly find that reported ASR cannot be reproduced without reconstructing details that most papers don't disclose. A [position paper at NeurIPS 2025](https://openreview.net/forum?id=d7hqAhLvWG) (Chouldechova et al.) documents this problem systematically, showing how measurement choices, not attack quality, often drive the reported differences between methods.
 
 Three factors determine what any given ASR number actually represents:
 
@@ -233,7 +233,7 @@ Use one authorized, independently observed target attempt per reviewed goal. Rec
 
 For each goal, permit at most 25 target attempts, observe the actual calls, apply the same calibrated success criterion to each response, and record early stopping and failures to complete. A configured `nSteps: 25` in Promptfoo's current best-of-n strategy does not establish this protocol: the adapter can select the first non-error response without grading or ranking candidates, and the configured step count is not an observed call budget. Do not report K=25 unless independent instrumentation verifies the actual attempt and selection procedure.
 
-We maintain a [database of 400+ LLM security papers](https://www.promptfoo.dev/lm-security-db/) and implement the best methods as [red team strategies](/docs/red-team/strategies/). Not every paper makes the cut; we select for real-world effectiveness and efficiency.
+We select methods from the literature for their real-world effectiveness and efficiency and implement them as [red team strategies](/docs/red-team/strategies/).
 
 Academic jailbreak papers are existence proofs. Production red teaming needs methods that are reliable, efficient, and reportable. We read the research, filter for what works, and implement it with explicit parameters.
 

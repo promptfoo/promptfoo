@@ -182,23 +182,19 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
    From the root of the cloned repository, install the chart using its local path. Provide a release name (e.g., `my-promptfoo`):
    ```bash
    helm install my-promptfoo ./helm/chart/promptfoo \
-     --set image.tag=latest \
-     --set imagePullSecrets=null
+     --set service.type=ClusterIP
    ```
 
 ### Configuration
 
-The chart creates a PVC named `promptfoo` requesting 1Gi with the explicitly named `default` StorageClass. Verify that class exists in your cluster. The checked-in values also contain a placeholder image-pull secret and image tag; override them for the image you intend to run. Keep the service internal and restrict cluster access with network policy or an authenticated proxy.
+The chart creates a PVC named `promptfoo` requesting 1Gi with the explicitly named `default` StorageClass. Verify that class exists in your cluster. Keep the service internal and restrict cluster access with network policy or an authenticated proxy.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
+The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
-image:
-  tag: latest # Prefer a verified immutable release tag or digest
-imagePullSecrets: []
-
 persistentVolumesClaims:
   - name: promptfoo
     size: 10Gi
@@ -236,8 +232,6 @@ Or use `--set` for quick changes:
 ```bash
 # Ensure you are in the root of the cloned promptfoo repository
 helm install my-promptfoo ./helm/chart/promptfoo \
-  --set image.tag=latest \
-  --set imagePullSecrets=null \
   --set service.type=ClusterIP
 ```
 
@@ -245,7 +239,7 @@ Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob
 
 ### Persistence Considerations
 
-Set `persistentVolumesClaims[*].storageClassName` to an existing class that supports the requested access mode. The spelling `persistentVolumesClaims` matches the checked-in chart.
+Set `persistentVolumesClaims[*].storageClassName` to an existing class that supports the requested access mode.
 
 ## Alternative: Building from Source
 
@@ -266,6 +260,14 @@ docker build -t promptfoo:custom .
 
 # Or build for a specific platform like linux/amd64
 # docker build --platform linux/amd64 -t promptfoo:custom .
+```
+
+The default runtime image includes Node.js, Python, and pip. It omits npm, npx, Yarn, Corepack, curl, and setuptools. Run the installed CLI as `promptfoo` or `pf`.
+
+If a custom provider or MCP server launches through `npx`, build with npm and npx included. This also restores npm's bundled dependencies. Only launch trusted packages.
+
+```sh
+docker build --build-arg INCLUDE_NPM=true -t promptfoo:with-npm .
 ```
 
 Images built from this Dockerfile are marked as custom containers. To apply a Promptfoo update,
@@ -361,6 +363,8 @@ The displayed link can also be affected by `PROMPTFOO_REMOTE_APP_BASE_URL`, so i
 ### Expected URL Format
 
 A self-hosted upload uses `/api/eval`, and its share link uses `/eval/?evalId={evalId}` when a custom self-hosted view URL is configured. For the loopback example, the API endpoint is `http://127.0.0.1:3000/api/eval`.
+
+For direct chunked uploads, send the v4 payload to `POST /api/eval` with `config`, `results: []`, and `prompts` containing complete metrics for each prompt. Then append scored rows with `POST /api/eval/{id}/results`. Send complete rows, such as the `results.results` entries of a JSON export: the endpoint accepts rows without `prompt`, `testCase`, and `provider`, but the eval then fails to load. Appending rows preserves the stored prompt metrics. Summaries of legacy v3 evals omit appended rows.
 
 ## Advanced Configuration
 
@@ -518,8 +522,8 @@ providers:
 - **OpenAI:** `openai:gpt-6-luna`
 - **Anthropic:** `anthropic:messages:claude-sonnet-5`
 - **AWS Bedrock:** `bedrock:us.anthropic.claude-sonnet-5`
-- **Azure OpenAI:** `azureopenai:chat:deployment-name`
-- **Custom HTTP:** `https://gateway.example.invalid/v1` (replace with a verified endpoint)
+- **Azure OpenAI:** `azure:responses:deployment-name`, `azure:chat:deployment-name`
+- **Custom HTTP:** `http://your-api.com/v1` or `https://...`
 
 See [Provider Documentation](/docs/providers/) for complete list.
 

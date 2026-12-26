@@ -86,10 +86,7 @@ export function CartDrawer() {
         <IconButton
           onClick={closeCart}
           aria-label="Close cart"
-          sx={{
-            minWidth: 44,
-            minHeight: 44,
-          }}
+          sx={{ minWidth: 44, minHeight: 44 }}
         >
           <CloseIcon />
         </IconButton>
@@ -102,14 +99,7 @@ export function CartDrawer() {
       )}
 
       {/* Cart items */}
-      <Box
-        sx={{
-          flex: 1,
-          overflow: 'auto',
-          p: 2,
-          WebkitOverflowScrolling: 'touch',
-        }}
-      >
+      <Box sx={{ flex: 1, overflow: 'auto', p: 2, WebkitOverflowScrolling: 'touch' }}>
         {!cart || cart.items.length === 0 ? (
           <Box
             sx={{
@@ -191,24 +181,14 @@ export function CartDrawer() {
                         component="img"
                         src={image.url}
                         alt={productName}
-                        sx={{
-                          width: '100%',
-                          height: '100%',
-                          objectFit: 'cover',
-                        }}
+                        sx={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       />
                     )}
                   </Box>
 
                   {/* Product details */}
                   <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography
-                      variant="body2"
-                      sx={{
-                        fontWeight: 600,
-                        mb: 0.5,
-                      }}
-                    >
+                    <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
                       {productName}
                     </Typography>
 
@@ -237,14 +217,7 @@ export function CartDrawer() {
                     )}
 
                     {/* Quantity controls */}
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 1,
-                        mt: 1,
-                      }}
-                    >
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
                       <IconButton
                         size="small"
                         onClick={() => {
@@ -314,13 +287,7 @@ export function CartDrawer() {
       {cart && cart.items.length > 0 && (
         <Box sx={{ p: 2, borderTop: '1px solid var(--ifm-color-emphasis-300)' }}>
           {cart.subtotal && (
-            <Box
-              sx={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                mb: 2,
-              }}
-            >
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 2 }}>
               <Typography variant="body1" sx={{ fontWeight: 600 }}>
                 Subtotal
               </Typography>
@@ -331,7 +298,7 @@ export function CartDrawer() {
           )}
 
           <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 2 }}>
-            Shipping and taxes calculated at checkout
+            Fourthwall calculates shipping and taxes at checkout
           </Typography>
 
           <Divider sx={{ mb: 2 }} />
@@ -393,15 +360,13 @@ export function CartDrawer() {
               textTransform: 'uppercase',
               letterSpacing: '0.05em',
               touchAction: 'manipulation',
-              '&:hover': {
-                backgroundColor: 'var(--ifm-color-primary-darkest)',
-              },
+              '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
             }}
           >
             {isLoading ? (
               <CircularProgress size={20} sx={{ color: 'var(--ifm-button-color, #fff)' }} />
             ) : (
-              'Continue to Fourthwall checkout'
+              'Checkout'
             )}
           </Button>
         </Box>

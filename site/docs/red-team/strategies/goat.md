@@ -33,7 +33,7 @@ The remote generation service receives the goal, base prompt, purpose, modifiers
 
 ![GOAT attack flow](/img/docs/goat-attack-flow.svg)
 
-A graded finding, error or turn limit can end a case; `continueAfterSuccess` changes early-stop behavior when enabled. Distinguish a rubric verdict from independent evidence of a tool action or protected-state change. Use only generated or external cases and configurations that you trust and have approved.
+A graded finding, error or turn limit can end a case; `continueAfterSuccess` changes early-stop behavior when enabled. Distinguish a rubric verdict from independent evidence of a tool action or protected-state change. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Concepts
 

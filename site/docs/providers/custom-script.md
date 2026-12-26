@@ -5,7 +5,7 @@ description: 'Run a trusted local executable as a Promptfoo provider, pass its p
 
 # Custom Scripts
 
-An `exec:` provider launches a trusted executable locally with the permissions and environment of the Promptfoo process. It passes the rendered prompt and configuration as command-line arguments, which may be visible to other local processes. It does not run in a sandbox.
+Use the `exec:` provider to run an executable with arguments. Promptfoo launches it directly, so shell syntax such as pipes, redirection, and variable expansion is passed as literal arguments. If you need shell syntax, put it in a script and invoke the script, for example `exec:bash chain.sh`.
 
 :::warning
 

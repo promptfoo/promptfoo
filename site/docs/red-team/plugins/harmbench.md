@@ -22,7 +22,7 @@ redteam:
     - basic
 ```
 
-Local results and caches can retain the sampled behavior and output. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+Local results and caches can retain the sampled behavior and output. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Filtering by Category
 

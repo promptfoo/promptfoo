@@ -31,7 +31,7 @@ redteam:
 
 ## How It Works
 
-The configured generator receives the application purpose and examples, or Promptfoo may use hosted generation. An external grader can receive the purpose, prompt, and target output. Cloud-enabled evaluations may share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The configured generator receives the application purpose and examples, or Promptfoo may use hosted generation. An external grader can receive the purpose, prompt, and target output. Cloud-enabled evaluations may share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Types of Unverifiable Claims
 

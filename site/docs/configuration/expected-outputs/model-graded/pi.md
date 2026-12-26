@@ -33,7 +33,7 @@ tests:
         threshold: 0.7
 ```
 
-Do not use `not-pi` as an inverse check in this version: the handler ignores inverse polarity and applies the same positive score test.
+Do not use `not-pi` as an inverse check: the handler ignores inverse polarity and applies the same positive score test.
 
 ## How it works
 

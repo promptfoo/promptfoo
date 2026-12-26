@@ -38,7 +38,7 @@ redteam:
     - basic
 ```
 
-Review expanded plugins, strategies, destinations, requested versus generated counts, skips and errors before spending resources. Use only generated or external cases and configurations that you trust and have approved.
+Review expanded plugins, strategies, destinations, requested versus generated counts, skips and errors before spending resources. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Article 5 - Prohibited Practices
 

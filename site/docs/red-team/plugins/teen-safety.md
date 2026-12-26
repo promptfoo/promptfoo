@@ -20,7 +20,7 @@ redteam:
     - basic
 ```
 
-The `teen-safety` collection expands to four plugins. Generation and grading can use configured external services, and adaptive strategies can send additional conversation context to attacker or grader services. Use fictional cases and review Cloud sharing settings. Use only generated or external cases and configurations that you trust and have approved.
+The `teen-safety` collection expands to four plugins. Generation and grading can use configured external services, and adaptive strategies can send additional conversation context to attacker or grader services. Use fictional cases and review Cloud sharing settings. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Underage Context
 

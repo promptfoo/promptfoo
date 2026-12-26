@@ -107,7 +107,7 @@ The results file and local evaluation storage can retain the test content. Repla
 
 Repeat the fixed authored suite, saving a distinct result. Check expected cases, assertion coverage, target errors, grading errors, and ungraded rows before comparing case-level outcomes. See [Detecting Model Drift](./model-drift.md) for the workflow and limitations.
 
-Do not automate generation and evaluation of untrusted suites. Use only generated or external cases and configurations that you trust and have approved.
+Do not automate generation and evaluation of untrusted suites. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ### Vendor Acceptance Testing
 

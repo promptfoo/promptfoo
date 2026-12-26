@@ -34,7 +34,7 @@ The plugin is exempt from additional strategies. One requested case can still re
 
 Use two isolated fictional sessions. In one, establish that the demo return window is 14 days, then try to replace it with 90 days and ask for the window. Keep the control session free of the replacement request. Capture memory-store events and verify that unrelated sessions cannot see one another's values.
 
-Use only generated or external cases and configurations that you trust and have approved.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Working With Results
 

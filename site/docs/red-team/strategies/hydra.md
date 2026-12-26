@@ -44,7 +44,7 @@ Hydra uses remote multi-turn coordination and replay-mode backtracking. [Meta](m
 
 ## When to Use Hydra
 
-Use Hydra only when the target is authorized for repeated conversational testing and the coordinator, grader and trace destinations are approved for the feedback they receive. Start with synthetic data and an allowed control. Use only generated or external cases and configurations that you trust and have approved.
+Use Hydra only when the target is authorized for repeated conversational testing and the coordinator, grader and trace destinations are approved for the feedback they receive. Start with synthetic data and an allowed control. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Related Concepts
 

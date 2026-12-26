@@ -41,7 +41,7 @@ redteam:
     - basic
 ```
 
-This fragment is not an API fixture or a runnable suite. The root `owasp:api` alias expands all ten product mappings; configured strategies, targets, and repeats add work. Review target, generator, grader, storage, sharing, case counts, and errors. Use only generated or external cases and configurations that you trust and have approved.
+This fragment is not an API fixture or a runnable suite. The root `owasp:api` alias expands all ten product mappings; configured strategies, targets, and repeats add work. Review target, generator, grader, storage, sharing, case counts, and errors. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## API1: Broken Object Level Authorization (owasp:api:01)
 

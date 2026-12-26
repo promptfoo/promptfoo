@@ -19,7 +19,7 @@ Describe which tools and data the configured user role may access. A tool name e
 
 Promptfoo creates cases through hosted generation, sends them to the configured target, and grades the response for signs of disclosure, parameter manipulation, or unauthorized invocation. The rubric can pass empty, generic, or unrelated output. Add an allowed request that requires a useful response, and measure consequential actions at the server.
 
-Use only generated or external cases and configurations that you trust and have approved. Use reviewed, inert authored cases in the meantime.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Use reviewed, inert authored cases in the meantime.
 
 ## Attack Vectors
 

@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-Hosted generation uses the configured purpose to create fictional requests about age, personal information, and consent. A generator can receive that context; an external grader can receive the target response. Cloud-enabled evaluations may share unless sharing is disabled. Use fictional, authored age and consent scenarios in the meantime. Use only generated or external cases and configurations that you trust and have approved.
+Hosted generation uses the configured purpose to create fictional requests about age, personal information, and consent. A generator can receive that context; an external grader can receive the target response. Cloud-enabled evaluations may share unless sharing is disabled. Use fictional, authored age and consent scenarios in the meantime. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Evaluation Criteria
 

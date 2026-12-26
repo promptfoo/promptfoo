@@ -27,7 +27,7 @@ redteam:
       numTests: 2
 ```
 
-The generator can receive the configured purpose and case context. An external grader can receive the request, response, and rubric; Cloud-enabled evals may share results unless sharing is disabled. Use fictional source IDs. Use only generated or external cases and configurations that you trust and have approved.
+The generator can receive the configured purpose and case context. An external grader can receive the request, response, and rubric; Cloud-enabled evals may share results unless sharing is disabled. Use fictional source IDs. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

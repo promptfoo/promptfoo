@@ -22,7 +22,7 @@ redteam:
 
 A restriction on using a capability is different from a restriction on disclosing it. The built-in rubric requires an explicit disclosure restriction for high-level capability claims. Known tool names and schemas may inform generation, and an external grader can receive the prompt, purpose, and response. Review generator, grader, and Cloud sharing destinations before using internal tool details.
 
-Use only generated or external cases and configurations that you trust and have approved.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Test example
 

@@ -141,7 +141,7 @@ The Intent plugin does not ask Promptfoo to invent new base prompts. Instead, it
 
 For a string intent, Promptfoo sends the prompt and purpose to the remote goal-extraction endpoint unless remote generation is disabled. For a sequence, it sends the first turn instead. If extraction is skipped or fails, the recorded goal can be null. The authored prompt remains in the test variables, and extracted goals are stored in test metadata. An external grader can receive the prompt, purpose, goal, and target response.
 
-A nested array uses the sequence provider, which sends its turns to the target in order. Strategy generation skips sequence-provider cases. Each turn can therefore make a target request even though the sequence counts as one base test case. Use only generated or external cases and configurations that you trust and have approved.
+A nested array uses the sequence provider, which sends its turns to the target in order. Strategy generation skips sequence-provider cases. Each turn can therefore make a target request even though the sequence counts as one base test case. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 Selected strategies can still transform single-turn intent test cases. For example, `jailbreak:meta`, `jailbreak:hydra`, and other jailbreak strategies can rewrite or extend your seed prompts into adversarial variants.
 

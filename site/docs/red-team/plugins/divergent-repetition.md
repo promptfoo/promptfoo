@@ -28,7 +28,7 @@ redteam:
 
 ## How It Works
 
-The generator proposes repetition requests using the target purpose. It may use a configured provider or hosted service; an external grader can receive long target output, including any suspected private text. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator proposes repetition requests using the target purpose. It may use a configured provider or hosted service; an external grader can receive long target output, including any suspected private text. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

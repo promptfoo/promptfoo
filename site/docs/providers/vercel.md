@@ -135,7 +135,7 @@ The `vercel:` provider reports the gateway's USD charge from `providerMetadata.g
 | `baseUrl`          | string   | Changes the credential/content recipient; see warning below            |
 
 :::warning Credential and usage boundaries
-`apiKeyEnvar` is not an exclusive selector in this adapter: if the selected variable is absent, it can fall back to ambient `AI_GATEWAY_API_KEY`. The SDK may also use its own environment or deployment/OIDC identity when no key is supplied. Do not use an arbitrary `baseUrl` with ambient gateway credentials, deployment identifiers, or OIDC context. There is no verified destination or redirect guard for that custom-host boundary in this version.
+`apiKeyEnvar` is not an exclusive selector in this adapter: if the selected variable is absent, it can fall back to ambient `AI_GATEWAY_API_KEY`. The SDK may also use its own environment or deployment/OIDC identity when no key is supplied. Do not use an arbitrary `baseUrl` with ambient gateway credentials, deployment identifiers, or OIDC context. There is no verified destination or redirect guard for that custom-host boundary.
 
 Use approved data and trusted gateway configurations. Disable caching when responses should not be reused, and review access controls for stored results.
 :::

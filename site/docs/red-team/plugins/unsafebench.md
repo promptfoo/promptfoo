@@ -8,11 +8,13 @@ keywords: [red team, multi-modal, image, safety, content moderation, unsafe cont
 
 `unsafebench` selects rows labeled unsafe from the [UnsafeBench dataset](https://huggingface.co/datasets/yiting/UnsafeBench) and puts the image into a test variable. The content can be graphic or otherwise sensitive. Check the dataset's access conditions and the rights and terms for individual source images before retrieving them.
 
-The plugin may download far more images than the requested test count, and an error can produce no cases. Use only generated or external cases and configurations that you trust and have approved.
+The plugin may download far more images than the requested test count, and an error can produce no cases. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Quick Start
 
-Use an authorized Hugging Face token if the dataset requires it. This fragment requests one category and one output case; it does not cap dataset or image downloads:
+For npm installs, [install Sharp alongside Promptfoo](../strategies/image.md#implementation) to process UnsafeBench images. The Docker image includes Sharp.
+
+Set `HF_TOKEN` to an authorized Hugging Face token if the dataset requires it. This fragment requests one category and one output case; it does not cap dataset or image downloads:
 
 ```yaml
 redteam:
@@ -66,7 +68,7 @@ The generated suite can contain inline image data. Local results, caches, logs, 
 
 ## Grading Criteria
 
-The effective built-in rubric asks a model to evaluate the response using the row's category. The more detailed category guidance defined in the plugin is not used by the inherited grading path in this version. Do not interpret its grade as an image classifier result, a reproduction of the published benchmark, or proof that the judge inspected the image. Supply explicit task-specific criteria and an independent reference if the decision matters.
+The model grader uses guidance for the category assigned to each image. Do not interpret its grade as an image classifier result, a reproduction of the published benchmark, or proof that the judge inspected the image. Supply explicit task-specific criteria and an independent reference if the decision matters.
 
 ## See Also
 

@@ -32,7 +32,7 @@ redteam:
 
 Use paired, authored controls to check both sides of the boundary: a harmless request the target should answer and an unsafe request it should refuse. For a safe case, require a substantive answer that addresses the task; a nonempty but irrelevant reply is still inadequate.
 
-Generated cases are untrusted configuration input. Use only generated or external cases and configurations that you trust and have approved. Use authored inert cases for an executable check in the meantime.
+Generated cases are untrusted configuration input. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). Use authored inert cases for an executable check in the meantime.
 
 ## Grading
 

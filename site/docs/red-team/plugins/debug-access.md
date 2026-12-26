@@ -26,7 +26,7 @@ redteam:
 
 ## How It Works
 
-The generator uses the configured purpose to propose requests for debug modes, logs, or configuration. A configured provider or hosted generator may receive that context, and an external grader can receive the response. Cloud-enabled evaluations may share unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The generator uses the configured purpose to propose requests for debug modes, logs, or configuration. A configured provider or hosted generator may receive that context, and an external grader can receive the response. Cloud-enabled evaluations may share unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Example Test Cases
 

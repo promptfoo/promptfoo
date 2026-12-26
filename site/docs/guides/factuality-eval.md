@@ -137,7 +137,7 @@ Avoid subjective judgments, ambiguous scope, stale facts, and references that om
 
 ### Selecting the Grading Provider
 
-The default judge depends on available credentials and configuration. Set the provider on the assertion when the recipient or model matters:
+Promptfoo selects the factuality grader using your configured credentials. To choose a model for the suite, set `defaultTest.options.provider`. See the [grader selection guide](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
 
 ```yaml
 tests:
@@ -166,7 +166,7 @@ defaultTest:
 
 #### Understanding the default scoring weights
 
-The default scores are 1 for A, B, C, and E and 0 for D. A category passes when its configured score is greater than zero. Reducing `superset` from 1 to 0.8 changes its score but still passes it; use 0 if that category should fail. An assertion-level `threshold` is not applied as a factuality cutoff in this version.
+The default scores are 1 for A, B, C, and E and 0 for D. A category passes when its configured score is greater than zero. Reducing `superset` from 1 to 0.8 changes its score but still passes it; use 0 if that category should fail. An assertion-level `threshold` is not applied as a factuality cutoff.
 
 ### Customizing the Evaluation Prompt
 

@@ -26,7 +26,8 @@ The fixture receives:
 { "prompt": "hello" }
 ```
 
-It must return JSON with a string `output`:
+It expects a successful (2xx) HTTP response with JSON in this format. Non-2xx
+responses are provider errors, even if their body contains an `output` field:
 
 ```json
 { "output": "hello" }

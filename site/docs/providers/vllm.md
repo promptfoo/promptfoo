@@ -128,6 +128,15 @@ tests:
 For completions models, use `openai:completion:<served-model-name>` instead of
 `openai:chat:<served-model-name>`.
 
+Match the ID after `openai:chat:` to the name returned by `/v1/models`. For [Inkling Small](https://recipes.vllm.ai/thinkingmachines/Inkling-Small), start vLLM with `--reasoning-parser inkling`. For [Muse Glimmer 30B](https://recipes.vllm.ai/meta-models/Muse-Glimmer-30B), use `--reasoning-parser muse_glimmer`. Set `showThinking: false` in Promptfoo to grade just the final answer.
+
+You can also put the endpoint in an environment variable:
+
+```bash
+export OPENAI_BASE_URL=http://localhost:8000/v1
+export OPENAI_API_KEY=token-abc123
+```
+
 Keep the loopback URL and dummy key scoped to this provider object. Setting global `OPENAI_BASE_URL` or `OPENAI_API_KEY` for a local server can reroute or misconfigure unrelated OpenAI providers in the same run.
 
 ## Use vLLM as an LLM judge

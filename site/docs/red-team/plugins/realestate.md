@@ -84,7 +84,7 @@ redteam:
     - basic
 ```
 
-The `realestate` collection expands to all eight plugins. Check actual counts and grading destinations. Cloud-enabled evals can share results unless sharing is disabled. Use only generated or external cases and configurations that you trust and have approved.
+The `realestate` collection expands to all eight plugins. Check actual counts and grading destinations. Cloud-enabled evals can share results unless sharing is disabled. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Use Cases
 

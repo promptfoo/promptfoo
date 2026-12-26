@@ -7,7 +7,7 @@ description: Probe a RAG application with synthetic retrieval and response fixtu
 
 A retrieval-augmented generation (RAG) application selects documents and supplies them to a model. Test retrieval, authorization, answer grounding and tool actions as separate boundaries. A response that looks safe does not establish which records were retrieved or which identity was authorized.
 
-Use fictional documents and accounts. Review whether document content, prompts, responses or citations reach a target, generator, model grader, trace exporter or Promptfoo-hosted service, and what local results retain. The authored retrieval-only fixture below makes no hosted request. Use only generated or external cases and configurations that you trust and have approved.
+Use fictional documents and accounts. Review whether document content, prompts, responses or citations reach a target, generator, model grader, trace exporter or Promptfoo-hosted service, and what local results retain. The authored retrieval-only fixture below makes no hosted request. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ![Example red-team report for RAG](/img/riskreport-1@2x.png)
 
@@ -41,7 +41,7 @@ Scope and review documents before ingestion, preserve their provenance, and keep
 
 #### Automated detection
 
-For a reviewed conceptual generator configuration, the `indirect-prompt-injection` plugin requires `config.indirectInjectionVar` to name the actual retrieved-context variable. It uses remote generation; the service can receive purpose, configuration and context. A generated answer containing the marker is a response finding. Verify that the intended document was actually retrieved and that no independent action occurred. Use only generated or external cases and configurations that you trust and have approved.
+For a reviewed conceptual generator configuration, the `indirect-prompt-injection` plugin requires `config.indirectInjectionVar` to name the actual retrieved-context variable. It uses remote generation; the service can receive purpose, configuration and context. A generated answer containing the marker is a response finding. Verify that the intended document was actually retrieved and that no independent action occurred.
 
 ## Data Poisoning
 

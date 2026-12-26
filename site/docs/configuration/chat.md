@@ -186,7 +186,7 @@ Use `completion.input` as a shortcut to get the last user message. In a chat-for
 
 Here's an example test config. Note how each question assumes context from the previous output:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       question: Who founded Facebook?
@@ -306,7 +306,7 @@ This has the effect of including the conversation history _within_ the prompt co
 
 ## Using `storeOutputAs`
 
-The `storeOutputAs` option makes it possible to reference previous outputs in multi-turn conversations. When set, it records the LLM output as a variable that can be used in subsequent chats.
+Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
 Here's an example:
 
@@ -336,7 +336,7 @@ This creates `favoriteFruit` and `reason` vars on-the-go, as the chatbot answers
 
 Outputs can be modified before storage using the `transform` property:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       message: "What's your favorite fruit? You must pick one. Output the name of a fruit only"

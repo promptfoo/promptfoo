@@ -1,8 +1,8 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import { CalendarIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
+import { VegasEventHead } from '@site/src/components/Events/EventHead';
+import { CalendarIcon, DetailIcon, LocationIcon } from '@site/src/components/Events/EventIcons';
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import { scrollToEventSection as handleSmoothScroll } from '../../utils/eventScroll';
@@ -16,34 +16,14 @@ export default function Defcon2025(): React.ReactElement {
       title="Promptfoo Party at DEF CON 33"
       description="The Promptfoo party at DEF CON 33, where AI security researchers, hackers, and the open source community traded war stories over drinks."
     >
-      <Head>
-        <meta property="og:title" content="Promptfoo Party at DEF CON 33 | AI Security Community" />
-        <meta
-          property="og:description"
-          content="The AI security party of DEF CON 33. Hackers, researchers, and the Promptfoo team, drinks and demos. August 9, 2025 in Las Vegas."
-        />
-        <meta property="og:image" content="https://www.promptfoo.dev/img/events/defcon-2025.jpg" />
-        <meta property="og:image:width" content="1536" />
-        <meta property="og:image:height" content="1024" />
-        <meta property="og:url" content="https://www.promptfoo.dev/events/defcon-2025" />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Promptfoo" />
-
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Promptfoo Party at DEF CON 33" />
-        <meta
-          name="twitter:description"
-          content="The AI security party of DEF CON 33. Drinks were on us. August 9, Las Vegas."
-        />
-        <meta name="twitter:image" content="https://www.promptfoo.dev/img/events/defcon-2025.jpg" />
-        <meta name="twitter:site" content="@promptfoo" />
-
-        <meta
-          name="keywords"
-          content="DEF CON 33, DEF CON 2025, AI security party, hacker party, LLM security, prompt injection, red team, Las Vegas"
-        />
-        <link rel="canonical" href="https://www.promptfoo.dev/events/defcon-2025" />
-      </Head>
+      <VegasEventHead
+        slug="defcon-2025"
+        title="Promptfoo Party at DEF CON 33 | AI Security Community"
+        description="The AI security party of DEF CON 33. Hackers, researchers, and the Promptfoo team, drinks and demos. August 9, 2025 in Las Vegas."
+        keywords="DEF CON 33, DEF CON 2025, AI security party, hacker party, LLM security, prompt injection, red team, Las Vegas"
+        twitterTitle="Promptfoo Party at DEF CON 33"
+        twitterDescription="The AI security party of DEF CON 33. Drinks were on us. August 9, Las Vegas."
+      />
       <main className={styles.defconPage}>
         {/* Hero Section */}
         <section className={styles.hero}>
@@ -81,19 +61,7 @@ export default function Defcon2025(): React.ReactElement {
                   <span>Saturday, August 9, 2025</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
+                  <DetailIcon name="clock" className={styles.icon} />
                   <span>6:00 PM - 8:00 PM</span>
                 </div>
                 <div className={styles.detail}>
@@ -101,19 +69,7 @@ export default function Defcon2025(): React.ReactElement {
                   <span>Millennium FANDOM Bar</span>
                 </div>
                 <div className={styles.detail}>
-                  <svg
-                    className={styles.icon}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
+                  <DetailIcon name="price" className={styles.icon} />
                   <span style={{ fontWeight: 'bold', color: '#00ff00' }}>
                     Drinks were on us (until they weren't)
                   </span>

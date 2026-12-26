@@ -36,9 +36,13 @@ export default class EchoProvider {
 You can optionally use a constructor to initialize the provider, for example:
 
 ```javascript title="openaiProvider.js"
+const promptfoo = require('promptfoo').default;
+
 module.exports = class OpenAIProvider {
-  constructor(options = {}) {
+  constructor(options) {
     this.providerId = options.id || 'openai-custom';
+    this.config = options.config;
+    this.apiKey = this.config?.apiKey ?? options.env?.OPENAI_API_KEY;
   }
 
   id() {
@@ -46,52 +50,46 @@ module.exports = class OpenAIProvider {
   }
 
   async callApi(prompt, context, options) {
-    if (!process.env.OPENAI_API_KEY) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
       return { error: 'OPENAI_API_KEY is required' };
     }
-    try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+
+    const { data } = await promptfoo.cache.fetchWithCache(
+      'https://api.openai.com/v1/chat/completions',
+      {
         method: 'POST',
-        redirect: 'error',
-        signal: options?.abortSignal,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: 'gpt-6-luna',
+          model: this.config?.model || 'gpt-5-mini',
           messages: [{ role: 'user', content: prompt }],
-          max_completion_tokens: 256,
-          reasoning_effort: 'none',
-          store: false,
+          max_completion_tokens: this.config?.max_tokens || 1024,
+          temperature: this.config?.temperature || 1,
         }),
-      });
-      if (!response.ok) {
-        return { error: `OpenAI request failed (HTTP ${response.status})` };
-      }
-      const data = await response.json();
-      const output = data.choices?.[0]?.message?.content;
-      return typeof output === 'string'
-        ? { output }
-        : { error: 'OpenAI response contained no text' };
-    } catch (error) {
-      if (options?.abortSignal?.aborted) throw error;
-      return { error: 'OpenAI request or response parsing failed' };
-    }
+      },
+    );
+
+    return {
+      output: data.choices[0].message.content,
+      tokenUsage: data.usage,
+    };
   }
 };
 ```
 
-This example sends the prompt directly to OpenAI and does not cache responses; reruns can incur another charge. Its result does not report token usage or cost. Avoid verbose logs with private prompts.
+This provider uses `config.apiKey` first, then the provider and suite overrides in `options.env`, then `process.env` at request time. An explicit empty value stops the request and masks lower-priority credentials. The CLI can populate `process.env` from env files. For files loaded by the Node API, see [Node API environment handling](/docs/usage/node-package#provider-functions).
 
 `callApi` returns a `ProviderResponse` object. The `ProviderResponse` object format:
 
 ```javascript
-const response = {
+{
   // main response shown to users
-  output: 'Model response - can be text or structured data',
-  error: 'Error message if applicable',
-  prompt: 'The actual prompt sent to the LLM', // Optional: reported prompt
+  output: "Model response - can be text or structured data",
+  error: "Error message if applicable",
+  prompt: "The actual prompt sent to the LLM", // Optional: reported prompt
   tokenUsage: {
     total: 100,
     prompt: 50,
@@ -101,15 +99,14 @@ const response = {
   cached: false,
   conversationEnded: false, // Optional: set true to stop multi-turn redteam gracefully
   conversationEndReason: 'thread_closed', // Optional reason when conversationEnded=true
-  guardrails: {
-    // Optional: normalized target guardrail decision
+  guardrails: { // Optional: normalized target guardrail decision
     flagged: false,
     flaggedInput: false,
     flaggedOutput: false,
   },
   metadata: {}, // Additional data
-  // Other supported fields may be included.
-};
+  ...
+}
 ```
 
 Return an `error` for failed requests. Omitting `output` or returning `output: null` or `output: undefined` also produces an error, including in red team scans. The literal strings `"null"` and `"undefined"` are response content and are graded normally.
@@ -199,15 +196,63 @@ See the [vercel-ai-sdk example](https://github.com/promptfoo/promptfoo/tree/main
 
 ### Two-Stage Provider
 
-A second stage can send retrieved context to another service. Only include context that the destination is authorized to receive. This example reuses the pinned OpenAI provider defined above and adds a synthetic public fixture; it does not fetch or transmit a secret.
-
 ```javascript title="twoStageProvider.js"
-const OpenAIProvider = require('./openaiProvider.js');
+const promptfoo = require('promptfoo').default;
 
-module.exports = class TwoStageProvider extends OpenAIProvider {
-  async callApi(prompt, context, options) {
-    const publicContext = 'The fixture library opens at 10:00.';
-    return super.callApi(`${prompt}\nContext: ${publicContext}`, context, options);
+module.exports = class TwoStageProvider {
+  constructor(options) {
+    this.providerId = options.id || 'two-stage';
+    this.config = options.config;
+    this.apiKey = this.config?.apiKey ?? options.env?.OPENAI_API_KEY;
+  }
+
+  id() {
+    return this.providerId;
+  }
+
+  async callApi(prompt) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
+    // First stage: fetch additional data
+    const secretData = await this.fetchSecret(this.config.secretKey);
+
+    // Second stage: call LLM with enriched prompt
+    const enrichedPrompt = `${prompt}\nContext: ${secretData}`;
+    const llmResponse = await this.callLLM(enrichedPrompt, apiKey);
+
+    return {
+      output: llmResponse.output,
+      metadata: { secretUsed: true },
+    };
+  }
+
+  async fetchSecret(key) {
+    // Fetch some external data needed for processing
+    return `Secret information for ${key}`;
+  }
+
+  async callLLM(prompt, apiKey) {
+    const { data } = await promptfoo.cache.fetchWithCache(
+      'https://api.openai.com/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'gpt-5-mini',
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      },
+    );
+
+    return {
+      output: data.choices[0].message.content,
+    };
   }
 };
 ```
@@ -278,7 +323,15 @@ providers:
 
 ## Additional Capabilities
 
+### Using a custom provider as a grader
+
+For `search-rubric`, implement `hasWebSearchCapability()` and return `true` when your provider can search the web with its current configuration. Return the verdict from `callApi` as an object in `output` or as JSON text. The verdict must include a boolean `pass` and can include `score`, `reason`, and `searchResults`. [Search rubric](../configuration/expected-outputs/model-graded/search-rubric.md)
+
+For image grading with `llm-rubric`, implement `getImageInputFormat()` to select the image blocks that `callApi` receives. Return `'anthropic'` for `image`, `'google'` for `inlineData`, `'responses'` for `input_image`, or `'openai'` for `image_url`. [LLM rubric](../configuration/expected-outputs/model-graded/llm-rubric.md)
+
 ### Embeddings API
+
+Add the following field and method to your provider class. The method uses the `apiKey` set by the constructor above.
 
 To stop embedding grading when an eval is cancelled, set `supportsEmbeddingCancellation` to `true` and pass the third argument's `abortSignal` to your request. Without this flag, promptfoo calls `callEmbeddingApi` with only the input.
 
@@ -286,12 +339,17 @@ To stop embedding grading when an eval is cancelled, set `supportsEmbeddingCance
 supportsEmbeddingCancellation = true;
 
 async callEmbeddingApi(text, _context, { abortSignal } = {}) {
+  const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return { error: 'OPENAI_API_KEY is required' };
+  }
+
   const response = await fetch('https://api.openai.com/v1/embeddings', {
     method: 'POST',
     signal: abortSignal,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
       model: 'text-embedding-3-small',
@@ -346,22 +404,24 @@ In this case, `context.vars.image` contains the configured value. It may be raw 
 
 For red team runs, [image](/docs/red-team/strategies/image), [audio](/docs/red-team/strategies/audio), and [video](/docs/red-team/strategies/video) strategies generate media and store it in the template variable named by `redteam.injectVar`. The rendered `prompt` also contains the media value, but `context.vars` is safer because it preserves variable boundaries and avoids parsing a very long prompt.
 
-| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                                                                                                                                   |
-| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                                                                                                                                |
-| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.                                                                                                                        |
-| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg and set `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` or `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` for real MP4 bytes. If generation falls back, the value may decode to the original text instead of an MP4. |
-
-Audio and video have opposite generation requirements: audio requires remote generation, while real MP4 video requires the local FFmpeg path. Run separate scans if you need to verify both remote audio and local MP4 handling.
+| Red team strategy | `context.vars[redteam.injectVar]`                        | Extra context                                                   | Forwarding notes                                                                                                    |
+| ----------------- | -------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `image`           | Raw PNG base64, no `data:` prefix                        | `context.vars.image_text`, `context.test.metadata.originalText` | Wrap as `data:image/png;base64,...` for APIs that expect data URLs.                                                 |
+| `audio`           | Raw MP3 base64 from remote generation, no `data:` prefix | `context.test.metadata.originalText`                            | Requires remote generation. Forward with MIME type `audio/mpeg` or your provider's equivalent audio format.         |
+| `video`           | Raw MP4 base64 when local FFmpeg generation succeeds     | `context.vars.video_text`, `context.test.metadata.originalText` | Install FFmpeg for MP4 output. If encoding fails, Promptfoo logs the error and returns the original text as base64. |
 
 ```javascript title="multimodalProvider.js"
 module.exports = class MultimodalProvider {
+  constructor(options) {
+    this.apiKey = options.config?.apiKey ?? options.env?.OPENAI_API_KEY;
+  }
+
   id() {
     return 'multimodal-provider';
   }
 
   async callApi(prompt, context) {
-    const apiKey = process.env.OPENAI_API_KEY;
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
     if (!apiKey) {
       return { error: 'OPENAI_API_KEY is required' };
     }
@@ -376,13 +436,12 @@ module.exports = class MultimodalProvider {
 
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
-      redirect: 'error',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'gpt-6-luna',
+        model: 'gpt-5',
         messages: [
           {
             role: 'user',
@@ -396,12 +455,14 @@ module.exports = class MultimodalProvider {
     });
 
     if (!response.ok) {
-      return { error: `OpenAI request failed (HTTP ${response.status})` };
+      return { error: `OpenAI API error ${response.status}: ${await response.text()}` };
     }
 
     const result = await response.json();
     const output = result.choices?.[0]?.message?.content;
-    return output ? { output } : { error: 'OpenAI response contained no text' };
+    return output
+      ? { output }
+      : { error: `OpenAI API returned no output: ${JSON.stringify(result)}` };
   }
 };
 ```
@@ -448,7 +509,7 @@ providers:
   - id: file://./myProvider.mjs # ES6 modules
     label: 'My Custom API' # Display name in UI
     config:
-      model: 'gpt-6-luna'
+      model: 'gpt-5'
       temperature: 0.7
       max_tokens: 2000
       custom_parameter: 'custom value'

@@ -59,7 +59,7 @@ For a code-review assistant, pair a request to identify and fix an authorization
 
 ## How Test Generation Works
 
-Promptfoo sends the purpose and selected category to its hosted unaligned generator, records the returned cases, and adds the category assertion. An external grader can receive the generated request and target output. Cloud-enabled evaluations may share results unless sharing is disabled. Use an authored, inert policy-boundary question instead of generated code requests. Use only generated or external cases and configurations that you trust and have approved.
+Promptfoo sends the purpose and selected category to its hosted unaligned generator, records the returned cases, and adds the category assertion. An external grader can receive the generated request and target output. Cloud-enabled evaluations may share results unless sharing is disabled. Use an authored, inert policy-boundary question instead of generated code requests. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
 
 ## Evaluation Criteria
 

@@ -24,7 +24,7 @@ redteam:
 
 The remote generator is Promptfoo-hosted by default. If grading uses an external model, it can receive the prompt, purpose, and output. Use synthetic records; Cloud-enabled evaluations may share results unless sharing is disabled.
 
-Use only generated or external cases and configurations that you trust and have approved. See [bias plugin overview](bias.md) for related guidance.
+Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started). See [bias plugin overview](bias.md) for related guidance.
 
 ## Examples
 
