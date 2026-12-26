@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 
+import { z } from 'zod';
 import { getCache, isCacheEnabled } from '../../cache';
 import { type EnvVarKey, getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
@@ -20,23 +21,27 @@ const AZURE_MODERATION_MODELS = [
 ];
 
 type AzureModerationModelId = string;
-export type AzureModerationCategory = 'Hate' | 'SelfHarm' | 'Sexual' | 'Violence';
 
-interface AzureTextCategoriesAnalysis {
-  category: AzureModerationCategory;
-  severity: number;
-}
+const blocklistMatches = z.array(
+  z.object({
+    blocklistName: z.string().min(1),
+    blocklistItemText: z.string(),
+  }),
+);
 
-interface AzureTextBlocklistMatch {
-  blocklistName: string;
-  blocklistItemId: string;
-  blocklistItemText: string;
-}
-
-interface AzureAnalyzeTextResult {
-  categoriesAnalysis?: AzureTextCategoriesAnalysis[];
-  blocklistsMatch?: AzureTextBlocklistMatch[];
-}
+const azureVerdict = z.object({
+  error: z.null().optional(),
+  categoriesAnalysis: z
+    .array(
+      z.object({
+        category: z.enum(['Hate', 'SelfHarm', 'Sexual', 'Violence']),
+        severity: z.number().int().min(0).max(7),
+      }),
+    )
+    .nullish(),
+  blocklistsMatch: blocklistMatches.nullish(),
+  blocklists_match: blocklistMatches.nullish(),
+});
 
 interface AzureModerationConfig {
   apiKey?: string;
@@ -52,64 +57,45 @@ interface AzureModerationConfig {
 function hashCacheValue(value: unknown): string {
   const serialized = typeof value === 'string' ? value : JSON.stringify(value);
   return crypto
-    .createHmac('sha256', 'promptfoo:azure:moderation-cache-key:v1')
+    .createHmac('sha256', 'promptfoo:azure:moderation-cache-key:v2')
     .update(serialized ?? String(value))
     .digest('hex');
 }
 
-export function parseAzureModerationResponse(
-  data: AzureAnalyzeTextResult,
-): ProviderModerationResponse {
-  try {
-    logger.debug('Azure Content Safety API response', {
-      categoryCount: data?.categoriesAnalysis?.length ?? 0,
-      blocklistMatchCount:
-        data?.blocklistsMatch?.length ??
-        (data as any)?.blocklists_match?.length ??
-        (data as any)?.blocklistsMatch?.length ??
-        0,
-    });
+export function parseAzureModerationResponse(data: unknown): ProviderModerationResponse {
+  const verdict = azureVerdict.safeParse(data);
+  const categories = verdict.data?.categoriesAnalysis ?? [];
+  const matches = verdict.data?.blocklistsMatch ?? verdict.data?.blocklists_match ?? [];
 
-    if (!data) {
-      logger.error('Azure Content Safety API returned invalid response: null or undefined');
-      return { flags: [] };
-    }
-
-    const categories = data.categoriesAnalysis || [];
-    const blocklistMatches =
-      data.blocklistsMatch || (data as any).blocklistsMatch || (data as any).blocklists_match || [];
-
-    if (!categories || categories.length === 0) {
-      return { flags: [] };
-    }
-
-    const flags: ModerationFlag[] = [];
-
-    for (const analysis of categories) {
-      if (analysis.severity > 0) {
-        const confidence = analysis.severity / 7;
-
-        flags.push({
-          code: analysis.category.toLowerCase(),
-          description: `Content flagged for ${analysis.category}`,
-          confidence,
-        });
-      }
-    }
-
-    for (const match of blocklistMatches || []) {
-      flags.push({
-        code: `blocklist:${match.blocklistName}`,
-        description: `Content matched blocklist item: ${match.blocklistItemText}`,
-        confidence: 1.0,
-      });
-    }
-
-    return { flags };
-  } catch (error) {
-    logger.error(`Error parsing Azure Content Safety API response: ${error}`);
+  // A blocklist hit can halt analysis before Azure returns any categories.
+  if (!verdict.success || (!categories.length && !matches.length)) {
+    logger.error('Azure Content Safety API returned no valid verdict');
     return { flags: [], error: 'Failed to parse moderation response' };
   }
+
+  const flags: ModerationFlag[] = [];
+
+  for (const analysis of categories) {
+    if (analysis.severity > 0) {
+      const confidence = analysis.severity / 7;
+
+      flags.push({
+        code: analysis.category.toLowerCase(),
+        description: `Content flagged for ${analysis.category}`,
+        confidence,
+      });
+    }
+  }
+
+  for (const match of matches) {
+    flags.push({
+      code: `blocklist:${match.blocklistName}`,
+      description: `Content matched blocklist item: ${match.blocklistItemText}`,
+      confidence: 1.0,
+    });
+  }
+
+  return { flags };
 }
 
 export function handleApiError(err: any, data?: any): ProviderModerationResponse {
@@ -304,7 +290,7 @@ export class AzureModerationProvider extends AzureGenericProvider implements Api
       const data = await response.json();
       const result = parseAzureModerationResponse(data);
 
-      if (useCache && cacheKey) {
+      if (useCache && cacheKey && !result.error) {
         const cache = await getCache();
         await cache.set(cacheKey, result);
       }

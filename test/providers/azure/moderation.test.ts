@@ -14,6 +14,7 @@ const http = mockHttp('AZURE_');
 aroundEach(withCompletedCache);
 
 const endpoint = 'https://safety.example/';
+const safe = { categoriesAnalysis: [{ category: 'Hate', severity: 0 }] };
 const blocklist = {
   blocklistName: 'terms',
   blocklistItemId: '17',
@@ -96,7 +97,7 @@ describe('Azure Content Safety', () => {
         env: { AZURE_API_KEY: 'provider-key' },
       },
     })) as AzureModerationProvider;
-    http.mockResolvedValueOnce(Response.json({ categoriesAnalysis: [] }));
+    http.mockResolvedValueOnce(Response.json(safe));
     expect(await provider.callModerationApi('prompt', 'content')).toEqual({ flags: [] });
     expect(http.mock.calls[0][0].headers.get('ocp-apim-subscription-key')).toBe('provider-key');
   });
@@ -123,7 +124,7 @@ describe('Azure Content Safety', () => {
           /API key/,
         );
         expect(http).not.toHaveBeenCalled();
-        http.mockResolvedValueOnce(Response.json({ categoriesAnalysis: [] }));
+        http.mockResolvedValueOnce(Response.json(safe));
         await analyze(config, 'response', {
           AZURE_NAMED_KEY: key,
           AZURE_CONTENT_SAFETY_API_VERSION: '',
@@ -151,7 +152,7 @@ describe('Azure Content Safety', () => {
           { status: 400, statusText: 'Bad Request' },
         ),
       )
-      .mockResolvedValueOnce(Response.json({ categoriesAnalysis: [] }));
+      .mockResolvedValueOnce(Response.json(safe));
     expect(await analyze()).toEqual({
       flags: [],
       error: expect.stringContaining('400: Bad Request - invalid terms'),
@@ -159,9 +160,40 @@ describe('Azure Content Safety', () => {
     expect(await analyze()).toEqual({ flags: [] });
   });
 
+  it.each([
+    { blocklistsMatch: [blocklist] },
+    { categoriesAnalysis: [], blocklistsMatch: [blocklist] },
+    { blocklists_match: [blocklist] },
+  ])('preserves a blocklist hit without categories', async (body) => {
+    http.mockResolvedValueOnce(Response.json(body));
+    expect((await analyze()).flags).toMatchObject([{ code: 'blocklist:terms' }]);
+  });
+
   it('identifies a malformed category payload', async () => {
     http.mockResolvedValueOnce(Response.json({ categoriesAnalysis: [{ severity: 3 }] }));
     expect(await analyze()).toEqual({ flags: [], error: 'Failed to parse moderation response' });
+  });
+
+  it.each([
+    { name: 'an error object', body: { error: { message: 'upstream overloaded' } } },
+    { name: 'no classification', body: { categoriesAnalysis: [], blocklistsMatch: [] } },
+    { name: 'unknown category', body: { categoriesAnalysis: [{ category: 'none', severity: 0 }] } },
+    { name: 'missing severity', body: { categoriesAnalysis: [{ category: 'Hate' }] } },
+    { name: 'invalid blocklist match', body: { blocklistsMatch: [{}] } },
+    { name: 'an empty object', body: {} },
+    { name: 'a null body', body: null },
+    {
+      name: 'a non-array categoriesAnalysis',
+      body: { categoriesAnalysis: 'none' },
+    },
+  ])('reports a 2xx response with $name as an error and does not cache it', async ({ body }) => {
+    http.mockResolvedValueOnce(Response.json(body)).mockResolvedValueOnce(Response.json(safe));
+    expect(await analyze()).toEqual({
+      flags: [],
+      error: 'Failed to parse moderation response',
+    });
+    expect(await analyze()).toEqual({ flags: [] });
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -204,7 +236,7 @@ describe('Azure Content Safety', () => {
     env: Record<string, string>;
   }>)('analyzes a changed $field independently', async ({ config, content, env }) => {
     http
-      .mockResolvedValueOnce(Response.json({ categoriesAnalysis: [] }))
+      .mockResolvedValueOnce(Response.json(safe))
       .mockResolvedValueOnce(
         Response.json({ categoriesAnalysis: [{ category: 'Hate', severity: 2 }] }),
       );
@@ -214,7 +246,7 @@ describe('Azure Content Safety', () => {
   });
 
   it('reuses results across key rotation and equivalent header sets', async () => {
-    http.mockImplementation(async () => Response.json({ categoriesAnalysis: [] }));
+    http.mockImplementation(async () => Response.json(safe));
     await analyze({});
     expect(
       (await analyze({ headers: {}, apiKey: 'rotated', apiKeyEnvar: 'CUSTOM_KEY' })).cached,
