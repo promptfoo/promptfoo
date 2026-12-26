@@ -1009,12 +1009,14 @@ describe('file-based generation', () => {
       yaml: file('config.yaml', 'nested: yaml'),
       json: file('config.json', '{"nested":"json"}'),
       text: file('config.txt', 'nested: unchanged\n'),
+      csv: file('config.csv', 'column\nvalue\n'),
       value: 'literal',
     };
     expect(resolvePluginConfig(config)).toEqual({
       yaml: { nested: 'yaml' },
       json: { nested: 'json' },
       text: 'nested: unchanged\n',
+      csv: 'column\nvalue\n',
       value: 'literal',
     });
     expect(resolvePluginConfig(undefined)).toEqual({});
