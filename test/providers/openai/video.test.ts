@@ -193,6 +193,26 @@ describe('Sora generation', () => {
     expect((await content(result.video![enabled]!)).data).toEqual(Buffer.from(`${enabled}-1`));
   });
 
+  it('does not replace a cached generation with a remix of the same prompt', async () => {
+    const video = create();
+    const original = await video.callApi(prompt);
+    const remix = await create({ remix_video_id: 'source' }).callApi(prompt);
+    expect(remix.cached).toBe(false);
+    expect((await content(remix.video!.url!)).data).toEqual(Buffer.from('video-2'));
+    expect(await readdir(mappings())).toHaveLength(1);
+
+    resetMediaStorage();
+    http.mockClear();
+    const replay = await video.callApi(prompt);
+    expect(replay.cached).toBe(true);
+    expect((await content(replay.video!.url!)).data).toEqual(Buffer.from('video-1'));
+    expect(replay.video).toMatchObject({
+      thumbnail: original.video!.thumbnail,
+      spritesheet: original.video!.spritesheet,
+    });
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('remixes even with a matching cached generation and uses the completed job for billing', async () => {
     const headers = { 'OpenAI-Project': 'project-a' };
     await create({ headers }).callApi(prompt);
