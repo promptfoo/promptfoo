@@ -1,5 +1,6 @@
 import { Button } from '@app/components/ui/button';
 import { DownloadIcon } from '@app/components/ui/icons';
+import { stringifyCsv } from '@app/utils/csv';
 import { formatASRForDisplay } from '@promptfoo/app/src/utils/redteam';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
 import {
@@ -9,7 +10,6 @@ import {
   riskCategorySeverityMap,
   Severity,
 } from '@promptfoo/redteam/constants';
-import { stringify } from 'csv-stringify/browser/esm/sync';
 import {
   type CategoryStats,
   categorizePlugins,
@@ -107,7 +107,7 @@ function getRows({
 }
 
 function toCsv(rows: FrameworkRow[]) {
-  return stringify([
+  return stringifyCsv([
     [
       'Framework',
       'Category',

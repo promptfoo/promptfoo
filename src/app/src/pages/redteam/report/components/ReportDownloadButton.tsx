@@ -12,8 +12,8 @@ import { Spinner } from '@app/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { useTelemetry } from '@app/hooks/useTelemetry';
+import { stringifyCsv } from '@app/utils/csv';
 import { displayNameOverrides } from '@promptfoo/redteam/constants';
-import { stringify } from 'csv-stringify/browser/esm/sync';
 import { getPluginIdFromResult, getStrategyIdFromTest } from '../components/shared';
 import type { EvaluateResult, ResultsFile } from '@promptfoo/types';
 
@@ -58,18 +58,18 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
           result.vars.prompt?.toString() ||
           result.prompt.raw ||
           '',
-        Response: result.response?.output || '',
+        Response: result.response?.output ?? '',
         Pass:
           result.gradingResult?.pass === true
             ? `Pass${result.gradingResult?.score === undefined ? '' : ` (${result.gradingResult.score})`}`
             : `Fail${result.gradingResult?.score === undefined ? '' : ` (${result.gradingResult.score})`}`,
-        Score: result.gradingResult?.score || '',
+        Score: result.gradingResult?.score ?? '',
         Reason: result.gradingResult?.reason || '',
         Timestamp: new Date(evalData.createdAt).toISOString(),
       };
     });
 
-    return stringify(rows, {
+    return stringifyCsv(rows, {
       header: true,
       quoted: true,
       quoted_string: true,

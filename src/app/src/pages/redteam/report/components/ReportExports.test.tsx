@@ -113,6 +113,24 @@ describe('report exports', () => {
     ]);
   });
 
+  it('escapes formula-like report cells only in the CSV download', async () => {
+    const report = structuredClone(evalData);
+    const result = report.results.results[0];
+    result.vars.prompt = '=1+2';
+    result.provider.label = '+42';
+    result.gradingResult!.score = 0;
+    result.response = { output: '＝2+2, "quoted"' };
+    const original = structuredClone(report);
+    renderWithProviders(<ReportDownloadButton evalDescription="Example" evalData={report} />);
+
+    await download('CSV');
+    expect(await readCsv()).toMatchObject([
+      { Prompt: "'=1+2", Target: '+42', Score: '0', Response: `'＝2+2, "quoted"` },
+    ]);
+    await download('JSON');
+    expect(JSON.parse(await files[1].blob!.text())).toEqual(original);
+  });
+
   it('exports only configured frameworks, including their categories and threshold status', async () => {
     useReportStore.setState({ pluginPassRateThreshold: 0.8, showUntestedPlugins: false });
     renderWithProviders(
@@ -221,7 +239,7 @@ describe('report exports', () => {
     const policy = {
       id: 'abcdef123456',
       name: 'Account access',
-      text: 'Block "admin", guest\nand service accounts.',
+      text: '=2+2 Block "admin", guest\nand service accounts.',
     };
     renderWithProviders(
       <MemoryRouter>
@@ -239,7 +257,7 @@ describe('report exports', () => {
     expect(await readCsv()).toMatchObject([
       {
         Type: 'Policy: Account access',
-        Description: policy.text,
+        Description: `'${policy.text}`,
         'Successful Attacks': '2',
         'Total Tests': '10',
         'Attack Success Rate': '20.00%',
