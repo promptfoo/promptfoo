@@ -1,6 +1,7 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
+import { restoreTestTimers, useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +13,12 @@ import { useResultsViewSettingsStore, useTableStore } from './store';
 
 // The grid manages its own pagination requests and detail hashes.
 vi.mock('./ResultsTable', () => ({ default: () => null }));
+vi.mock('@app/constants', async (original) => ({
+  ...(await original<typeof import('@app/constants')>()),
+  get IS_RUNNING_LOCALLY() {
+    return !import.meta.env.VITE_IS_HOSTED;
+  },
+}));
 
 type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
 const socket = {
@@ -82,6 +89,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   router.dispose();
+  vi.unstubAllEnvs();
+  restoreTestTimers();
   useTableStore.setState(useTableStore.getInitialState(), true);
   useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
   useApiConfig.setState(useApiConfig.getInitialState(), true);
@@ -156,6 +165,68 @@ it('uses the last requested evaluation when both responses arrive after navigati
   });
   expectResults('next', 'Destination');
 });
+
+it('restores the search for each evaluation on navigation and Back', async () => {
+  await visit('/eval/first?search=weather');
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  await userEvent.type(screen.getByDisplayValue('weather'), 's');
+  await go('/eval/next?search=rain');
+  expect(screen.getByDisplayValue('rain')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
+  await act(() => router.navigate(-1));
+  await act(() => timers.advanceByAsync(350));
+  expect(new URLSearchParams(location.search).get('search')).toBe('weather');
+  expect(screen.getByDisplayValue('weather')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
+});
+
+it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  if (fails) {
+    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  }
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  if (fails) {
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  } else {
+    expectResults('first');
+  }
+});
+
+it('ignores a stale 404 after navigating to another evaluation', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await go('/eval/next');
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('next');
+});
+
+it('does not restore a deleted table when the initial request completes', async () => {
+  const finish = deferTable();
+  await visit();
+  await send(null);
+  await act(async () => finish('Deleted'));
+  expectEmpty();
+});
+
+it.each(['{', '{}', '[null]', '[{"type":"unknown"}]'])(
+  'loads the evaluation despite an invalid filter parameter %s',
+  async (raw) => {
+    await visit('/eval/first?filter=' + encodeURIComponent(raw));
+    expectResults('first');
+    expect(table.mock.calls[0][1].searchParams.has('filter')).toBe(false);
+  },
+);
 
 it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
   recents = null;
@@ -356,7 +427,7 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
 });
 
-it('preserves legacy filter key order and drafts in the URL while sending the initial query', async () => {
+it('keeps shared search, presence filters and detail hints on first load and refresh', async () => {
   const legacy = { value: 'speed', sortIndex: 9, type: 'metric', operator: 'equals', id: 'old' };
   const exists = {
     type: 'metadata',
@@ -365,14 +436,28 @@ it('preserves legacy filter key order and drafts in the URL while sending the in
     value: '',
     logicOperator: 'or',
   };
-  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
-  const [metric] = state().filters.values;
-  expect(metric.id).not.toBe(legacy.id);
-  expect(state().filters.appliedCount).toBe(1);
-  expect(table.mock.calls[0][1].searchParams.getAll('filter')).toEqual([
-    JSON.stringify({ logicOperator: 'and', type: 'metric', operator: 'equals', value: 'speed' }),
-  ]);
-  expect(new URLSearchParams(location.search).get('filter')).toBe(JSON.stringify([legacy, exists]));
+  const defined = { type: 'metric', field: 'accuracy', operator: 'is_defined', value: '' };
+  const filters = [legacy, exists, defined, { ...filter, value: '' }];
+  const source =
+    '/eval/first?search=weather&rowId=51&filter=' +
+    encodeURIComponent(JSON.stringify(filters)) +
+    hash;
+  useResultsViewSettingsStore.getState().setComparisonEvalIds(['previous']);
+  await visit(source);
+  await send({ evalId: 'first' });
+  expect(url()).toBe(source);
+  expect(state().filters.values[0].id).not.toBe(legacy.id);
+  expect(state().filters.appliedCount).toBe(3);
+  expect(table).toHaveBeenCalledTimes(2);
+  for (const [, { searchParams }] of table.mock.calls) {
+    expect(searchParams.has('comparisonEvalIds')).toBe(false);
+    expect(searchParams.get('search')).toBe('weather');
+    expect(searchParams.getAll('filter').map((raw) => JSON.parse(raw))).toMatchObject([
+      { ...defined, field: 'speed', logicOperator: 'and' },
+      exists,
+      defined,
+    ]);
+  }
 });
 
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
@@ -406,3 +491,45 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it('does not retain previous server results when a newer table request fails', async () => {
+  await visit();
+  const pending = deferred<Response>();
+  table.mockReturnValueOnce(pending.promise);
+  await act(async () => useApiConfig.getState().setApiBaseUrl('/proxy'));
+  expect(state().table).toBeNull();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(async () => {
+    await state().fetchEvalData('first');
+    pending.resolve(result('Stale'));
+  });
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+  expect(state().table).toBeNull();
+});
+
+it('distinguishes a hosted discovery failure from an empty account', async () => {
+  vi.stubEnv('VITE_IS_HOSTED', 'true');
+  recents = null;
+  await visit('/eval');
+  expect(screen.getByText('Unable to load evaluations')).toBeVisible();
+});
+
+it.each([0, 7])('preserves numeric metadata equality for %s', async (value) => {
+  const numeric = { ...filter, field: 'rank', value };
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([numeric])));
+  expect(JSON.parse(table.mock.calls[0][1].searchParams.get('filter')!)).toMatchObject(numeric);
+  act(() => state().addFilter(filter));
+  expect(JSON.parse(new URLSearchParams(location.search).get('filter')!)[0]).toMatchObject(numeric);
+});
+
+it('keeps the picker and retries the requested page after a failed update', async () => {
+  await visit();
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(() => state().fetchEvalData('first', { pageIndex: 1, searchText: 'rain' }));
+  expectResults('first');
+  expect(screen.getByText(/Showing the last successful table/)).toBeVisible();
+  const failedUrl = table.mock.lastCall![1].href;
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(table.mock.lastCall![1].href).toBe(failedUrl);
+  expect(screen.queryByText(/Showing the last successful table/)).toBeNull();
+});

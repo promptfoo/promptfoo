@@ -8,6 +8,7 @@ import {
   makeDefaultPolicyName,
   makeInlinePolicyId,
 } from '@promptfoo/redteam/plugins/policy/utils';
+import { z } from 'zod';
 import { create } from 'zustand';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import logger from '../../../../../logger';
@@ -179,45 +180,34 @@ interface ColumnState {
   columnVisibility: VisibilityState;
 }
 
-export type ResultsFilterType =
-  | 'metric'
-  | 'metadata'
-  | 'plugin'
-  | 'strategy'
-  | 'severity'
-  | 'policy';
+export const resultsFilterSchema = z.object({
+  type: z.enum(['metric', 'metadata', 'plugin', 'strategy', 'severity', 'policy']),
+  operator: z.enum([
+    'equals',
+    'not_equals',
+    'contains',
+    'not_contains',
+    'exists',
+    'is_defined',
+    'eq',
+    'neq',
+    'gt',
+    'gte',
+    'lt',
+    'lte',
+  ]),
+  value: z.union([z.string(), z.number()]).default(''),
+  logicOperator: z.enum(['and', 'or']).optional(),
+  field: z.string().optional(),
+});
 
-export type ResultsFilterOperator =
-  | 'equals'
-  | 'not_equals'
-  | 'contains'
-  | 'not_contains'
-  | 'exists'
-  | 'is_defined'
-  | 'eq'
-  | 'neq'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte';
+type FilterInput = z.infer<typeof resultsFilterSchema>;
+export type ResultsFilterType = FilterInput['type'];
+export type ResultsFilterOperator = FilterInput['operator'];
 
-export type ResultsFilter = {
-  /**
-   * A unique identifier for the filter.
-   */
+export type ResultsFilter = FilterInput & {
   id: string;
-  type: ResultsFilterType;
-  value: string;
-  operator: ResultsFilterOperator;
   logicOperator: 'and' | 'or';
-  /**
-   * For metadata filters, this is the field name in the metadata object.
-   * For metric filters, this is the metric key name.
-   */
-  field?: string;
-  /**
-   * The order in which this filter was added (for maintaining consistent ordering)
-   */
   sortIndex: number;
 };
 
@@ -228,7 +218,7 @@ type MetadataValues =
 
 interface TableState {
   evalId: string | null;
-  setEvalId: (evalId: string) => void;
+  setEvalId: (evalId: string | null) => void;
 
   author: string | null;
   setAuthor: (author: string | null) => void;
@@ -263,19 +253,14 @@ interface TableState {
 
   fetchEvalData: (id: string, options?: FetchEvalOptions) => Promise<EvalTableDTO | null>;
   activeEvalQuery: EvalTableQuery | null;
+  tableError: string | null;
   isFetching: boolean;
   isStreaming: boolean;
   setIsStreaming: (isStreaming: boolean) => void;
 
   shouldHighlightSearchText: boolean;
 
-  addFilter: (filter: {
-    type: ResultsFilterType;
-    operator: ResultsFilter['operator'];
-    value: string;
-    logicOperator?: ResultsFilter['logicOperator'];
-    field?: string;
-  }) => void;
+  addFilter: (filter: FilterInput) => void;
 
   removeFilter: (id: ResultsFilter['id']) => void;
   resetFilters: () => void;
@@ -441,7 +426,7 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
     return Boolean(filter.field);
   }
   if (filter.type === 'metadata' || filter.type === 'metric') {
-    return Boolean(filter.value && filter.field);
+    return Boolean(filter.field) && filter.value != null && filter.value !== '';
   }
   return Boolean(filter.value);
 }
@@ -485,7 +470,18 @@ function requestMetadata(evalId: string, signal: AbortSignal, key?: string) {
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
     evalId: null,
-    setEvalId: (evalId: string) => set(() => ({ evalId, filteredMetrics: null })),
+    setEvalId: (evalId) =>
+      set((state) => ({
+        evalId,
+        filteredMetrics: null,
+        ...((!evalId || state.evalId !== evalId) && {
+          table: null,
+          config: null,
+          author: null,
+          activeEvalQuery: null,
+          tableError: null,
+        }),
+      })),
 
     author: null,
     setAuthor: (author: string | null) => set(() => ({ author })),
@@ -526,6 +522,7 @@ export const useTableStore = create<TableState>()(
 
     shouldHighlightSearchText: false,
     activeEvalQuery: null,
+    tableError: null,
 
     fetchEvalData: async (id: string, options: FetchEvalOptions = {}) => {
       const {
@@ -545,6 +542,7 @@ export const useTableStore = create<TableState>()(
       if (
         skipLoadingState &&
         pendingForeground?.query.evalId === id &&
+        get().activeEvalQuery === pendingForeground.query &&
         JSON.stringify(pendingForeground.query.options) === JSON.stringify(query.options)
       ) {
         // Let the selected page commit before refreshing it. A failed refresh
@@ -578,6 +576,13 @@ export const useTableStore = create<TableState>()(
         currentMetadataKeysRequest: null,
         metadataValues: new Map(),
       });
+
+      const fail = (status?: number) => {
+        if (get().activeEvalQuery === query && (!skipLoadingState || !get().table)) {
+          set({ tableError: status === 404 ? '404 Eval not found' : 'Unable to load evaluation' });
+        }
+        return null;
+      };
 
       try {
         logger.debug('[EvalStore] Fetching eval table data', { evalId: id, options });
@@ -619,7 +624,9 @@ export const useTableStore = create<TableState>()(
           }
 
           set((prevState) => ({
+            evalId: id,
             table: data.table,
+            tableError: null,
             filteredResultsCount: data.filteredCount,
             totalResultsCount: data.totalCount,
             highlightedResultsCount: computeHighlightCount(data.table),
@@ -648,7 +655,7 @@ export const useTableStore = create<TableState>()(
           return data;
         }
 
-        return null;
+        return fail(resp.status);
       } catch (error) {
         console.error('Error fetching eval data:', error);
         if (get().activeEvalQuery === query) {
@@ -657,7 +664,7 @@ export const useTableStore = create<TableState>()(
             currentMetadataKeysRequest: null,
           });
         }
-        return null;
+        return fail();
       } finally {
         if (request) {
           if (foregroundEvalRequest === request) {
