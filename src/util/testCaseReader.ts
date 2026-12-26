@@ -216,7 +216,7 @@ function getLocalTestWorkbookPath(reference: string): string | undefined {
     return undefined;
   }
   // Without a workbook, let the YAML loader handle both exact filenames and globs.
-  const fallback = /\.ya?ml$/.test(reference) || (script && fs.existsSync(reference));
+  const fallback = /\.ya?ml$/i.test(reference) || (script && fs.existsSync(reference));
   return fallback && !fs.existsSync(workbook) ? undefined : workbook;
 }
 
@@ -248,25 +248,26 @@ async function readLocalStandaloneTestsFile(
     return readPythonTestCases(pathWithoutFunction, maybeFunctionName, finalConfig);
   }
 
-  if (fileExtension === 'csv') {
+  const dataExtension = fileExtension.toLowerCase();
+  if (dataExtension === 'csv') {
     telemetry.record('feature_used', {
       feature: 'csv tests file - local',
     });
     return csvRowsToTestCases(await readLocalCsvRows(resolvedVarsPath));
   }
-  if (fileExtension === 'json') {
+  if (dataExtension === 'json') {
     telemetry.record('feature_used', {
       feature: 'json tests file',
     });
     return readJsonTestCases(resolvedVarsPath);
   }
-  if (fileExtension === 'jsonl') {
+  if (dataExtension === 'jsonl') {
     telemetry.record('feature_used', {
       feature: 'jsonl tests file',
     });
     return readJsonlTestCases(resolvedVarsPath);
   }
-  if (fileExtension === 'yaml' || fileExtension === 'yml') {
+  if (dataExtension === 'yaml' || dataExtension === 'yml') {
     telemetry.record('feature_used', {
       feature: 'yaml tests file',
     });
@@ -721,23 +722,24 @@ async function loadTestsFromGlobWithEnv(
   for (const testFile of testFiles) {
     let testCases: TestCase[] | undefined;
 
+    const normalizedTestFile = testFile.toLowerCase();
     if (
-      testFile.endsWith('.csv') ||
+      normalizedTestFile.endsWith('.csv') ||
       testFile.startsWith('https://docs.google.com/spreadsheets/') ||
       getTestGeneratorPath(testFile) ||
       getLocalTestWorkbookPath(testFile)
     ) {
       testCases = await readStandaloneTestsFile(testFile, basePath);
-    } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
+    } else if (normalizedTestFile.endsWith('.yaml') || normalizedTestFile.endsWith('.yml')) {
       const rawContent = loadYaml(await fsPromises.readFile(testFile, 'utf-8'));
       testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
       testCases = await _deref(testCases, testFile);
-    } else if (testFile.endsWith('.jsonl')) {
+    } else if (normalizedTestFile.endsWith('.jsonl')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf-8');
       const rawCases = parseJsonlLines(fileContent, testFile);
       testCases = maybeLoadConfigFromExternalFile(rawCases) as TestCase[];
       testCases = await _deref(testCases, testFile);
-    } else if (testFile.endsWith('.json')) {
+    } else if (normalizedTestFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
         fileContent.replace(/^\uFEFF/, ''),
@@ -791,6 +793,15 @@ export async function readTestConfigs(
   );
 }
 
+function usesYamlTestLoader(source: string): boolean {
+  // Keep legacy routing for lowercase suffixes. Only extend matching to local data files.
+  return (
+    source.endsWith('yaml') ||
+    source.endsWith('yml') ||
+    (/\.ya?ml$/i.test(source) && !isRemoteTestsReference(source) && !getTestGeneratorPath(source))
+  );
+}
+
 function resolveStandaloneWorkbook(source: string, basePath: string): string | undefined {
   if (isRemoteTestsReference(source)) {
     return undefined;
@@ -828,7 +839,7 @@ async function readTestsWithEnv(
       return loadStandalone(source);
     }
     // Points to a tests file with multiple test cases
-    if (source.endsWith('yaml') || source.endsWith('yml')) {
+    if (usesYamlTestLoader(withoutScheme)) {
       return loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
     }
     if (!hasGlobMagic(withoutScheme) || fs.existsSync(path.resolve(basePath, withoutScheme))) {
@@ -991,8 +1002,9 @@ function collectNestedFileReferences(
   basePath: string,
   varsBasePath: string,
 ): string[] {
-  const ext = parsePath(testsFile).ext.slice(1).toLowerCase();
-  if (!['yaml', 'yml', 'json', 'jsonl'].includes(ext)) {
+  // Match dotfiles such as .YAML too, just like the test loaders.
+  const ext = /\.(yaml|yml|jsonl?)$/.exec(path.basename(testsFile).toLowerCase())?.[1];
+  if (!ext) {
     return [];
   }
   try {
@@ -1088,8 +1100,7 @@ export function resolveTestsWatchPaths(
       const source = renderEnvOnlyInObject(entry).replace(/^file:\/\//, '');
       const useSourceDirectory =
         Array.isArray(tests) ||
-        source.endsWith('yaml') ||
-        source.endsWith('yml') ||
+        usesYamlTestLoader(source) ||
         (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
       return resolveTestsFileReference(entry, basePath).flatMap((file) => [
         file,
