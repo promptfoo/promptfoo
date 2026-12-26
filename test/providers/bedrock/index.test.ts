@@ -15,7 +15,6 @@ import {
   vi,
 } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
-import { handleFinishReason } from '../../../src/assertions/finishReason';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -2066,11 +2065,6 @@ it.each(['', 'Partial'])(
 describe('finishReason on the InvokeModel route', () => {
   const claude = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
 
-  function invokeWith(model: string, responseBody: unknown) {
-    send.mockResolvedValueOnce(reply(responseBody));
-    return provider({}, model).callApi('hello');
-  }
-
   it.each([
     ['max_tokens', 'length'],
     ['end_turn', 'stop'],
@@ -2078,7 +2072,7 @@ describe('finishReason on the InvokeModel route', () => {
     ['tool_use', 'tool_calls'],
     ['refusal', 'content_filter'],
   ])('maps Claude stop_reason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invokeWith(claude, {
+    const response = await invoke(claude, {
       type: 'message',
       role: 'assistant',
       content: [{ type: 'text', text: 'Once upon a' }],
@@ -2089,18 +2083,19 @@ describe('finishReason on the InvokeModel route', () => {
     expect(response.output).toBe('Once upon a');
     expect(response.finishReason).toBe(expected);
     expect(
-      handleFinishReason({
+      await runAssertion({
         assertion: { type: 'finish-reason', value: expected },
         providerResponse: response,
-      } as Parameters<typeof handleFinishReason>[0]).pass,
-    ).toBe(true);
+        test: {},
+      }),
+    ).toMatchObject({ pass: true });
   });
 
   it.each([
     ['length', 'length'],
     ['stop', 'stop'],
   ])('maps Llama stop_reason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invokeWith('meta.llama3-1-8b-instruct-v1:0', {
+    const response = await invoke('meta.llama3-1-8b-instruct-v1:0', {
       generation: 'hello',
       stop_reason: stopReason,
       prompt_token_count: 3,
@@ -2117,7 +2112,7 @@ describe('finishReason on the InvokeModel route', () => {
     ['tool_use', 'tool_calls'],
     ['content_filtered', 'content_filter'],
   ])('maps Nova stopReason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invokeWith('amazon.nova-lite-v1:0', {
+    const response = await invoke('amazon.nova-lite-v1:0', {
       output: { message: { role: 'assistant', content: [{ text: 'hi' }] } },
       stopReason,
       usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
@@ -2127,8 +2122,47 @@ describe('finishReason on the InvokeModel route', () => {
     expect(response.finishReason).toBe(expected);
   });
 
+  it.each([
+    [
+      claude,
+      {},
+      {
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'max_tokens',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+      'length',
+    ],
+    [
+      opaqueArn,
+      { inferenceModelType: 'titan' },
+      { results: [{ outputText: 'ok', completionReason: ' FINISH ' }] },
+      'stop',
+    ],
+    [
+      'cohere.command-custom',
+      {},
+      { generations: [{ text: 'ok', finish_reason: 'COMPLETE' }] },
+      'stop',
+    ],
+    ['cohere.command-r-v1:0', {}, { text: 'ok', finish_reason: 'ERROR_TOXIC' }, 'content_filter'],
+    ['cohere.command-r-v1:0', {}, { text: 'ok', finish_reason: '  CUSTOM ' }, 'custom'],
+  ] as const)(
+    'maps native reasons from %s on cache hits and misses (%#)',
+    async (model, config, body, expected) => {
+      useCache();
+      send.mockResolvedValueOnce(reply(body));
+      const target = await loadApiProvider('bedrock:' + model, { options: { config } });
+      const live = await target.callApi('hello');
+      const cached = await target.callApi('hello');
+      expect(live).toMatchObject({ output: 'ok', finishReason: expected });
+      expect(cached).toMatchObject({ output: 'ok', finishReason: expected, cached: true });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
   it('maps Mistral outputs stop_reason to finishReason', async () => {
-    const response = await invokeWith('mistral.mistral-7b-instruct-v0:2', {
+    const response = await invoke('mistral.mistral-7b-instruct-v0:2', {
       outputs: [{ text: 'bonjour', stop_reason: 'length' }],
       usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
     });
@@ -2138,7 +2172,7 @@ describe('finishReason on the InvokeModel route', () => {
   });
 
   it('maps OpenAI-compatible choices finish_reason to finishReason', async () => {
-    const response = await invokeWith('us.xai.grok-4.7', {
+    const response = await invoke('us.xai.grok-4.7', {
       choices: [{ message: { content: 'ok' }, finish_reason: 'tool_calls' }],
       usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
     });
@@ -2147,23 +2181,8 @@ describe('finishReason on the InvokeModel route', () => {
     expect(response.finishReason).toBe('tool_calls');
   });
 
-  it('sets finishReason on a cached response', async () => {
-    useCache();
-    await invokeWith(claude, {
-      content: [{ type: 'text', text: 'cached text' }],
-      stop_reason: 'max_tokens',
-      usage: { input_tokens: 10, output_tokens: 5 },
-    });
-    expect(await provider({}, claude).callApi('hello')).toMatchObject({
-      cached: true,
-      output: 'cached text',
-      finishReason: 'length',
-    });
-    expect(send).toHaveBeenCalledOnce();
-  });
-
   it('omits finishReason when the response carries no stop field', async () => {
-    const response = await invokeWith(claude, {
+    const response = await invoke(claude, {
       type: 'message',
       role: 'assistant',
       content: [{ type: 'text', text: 'no stop field' }],
@@ -2188,9 +2207,14 @@ describe('finishReason on the InvokeModel route', () => {
       ['OPENAI', { choices: [{ finish_reason: 'length' }] }, 'length'],
       ['QWEN', { choices: [{ finish_reason: 'tool_calls' }] }, 'tool_calls'],
       ['OPENAI_COMPAT', { choices: [{ finish_reason: 'stop' }] }, 'stop'],
-    ])('%s extracts the raw stop value', (handler, body, expected) => {
-      const model = BEDROCK_MODEL[handler as keyof typeof BEDROCK_MODEL];
+    ] as const)('%s extracts the raw stop value', (handler, body, expected) => {
+      const model = BEDROCK_MODEL[handler];
       expect(model.finishReason?.(body)).toBe(expected);
+    });
+
+    it('ignores malformed finish reasons', () => {
+      expect(BEDROCK_MODEL.CLAUDE_MESSAGES.finishReason?.({ stop_reason: 42 })).toBeUndefined();
+      expect(BEDROCK_MODEL.OPENAI_COMPAT.finishReason?.({ choices: [null] })).toBeUndefined();
     });
 
     it('returns undefined when the stop field is absent', () => {
@@ -2206,4 +2230,21 @@ describe('finishReason on the InvokeModel route', () => {
       ).toBeUndefined();
     });
   });
+});
+
+it('does not infer a finish reason from a numeric object key on live or cached replies', async () => {
+  useCache();
+  const client = provider({}, 'deepseek.v3-v1:0');
+  send.mockResolvedValueOnce(
+    reply({ choices: { 0: { message: { content: 'ok' }, finish_reason: 'stop' } } }),
+  );
+
+  const live = await client.callApi('hello');
+  const cached = await client.callApi('hello');
+
+  expect(live.output).toBe('ok');
+  expect(cached).toMatchObject({ cached: true, output: 'ok' });
+  expect(send).toHaveBeenCalledOnce();
+  expect(live.finishReason).toBeUndefined();
+  expect(cached.finishReason).toBeUndefined();
 });

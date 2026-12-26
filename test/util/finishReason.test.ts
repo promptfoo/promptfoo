@@ -2,25 +2,13 @@ import { expect, it } from 'vitest';
 import { normalizeFinishReason } from '../../src/util/finishReason';
 
 it('preserves standard and unfamiliar reasons after trimming and case normalization', () => {
-  for (const reason of [
-    'stop',
-    'length',
-    'content_filter',
-    'tool_calls',
-    'pause_turn',
-    'constructor',
-    '__proto__',
-  ]) {
+  for (const reason of ['stop', 'length', 'content_filter', 'tool_calls', 'pause_turn']) {
     expect(normalizeFinishReason(reason)).toBe(reason);
   }
   expect(normalizeFinishReason('\tCustom_Reason\n')).toBe('custom_reason');
 });
 
 it.each([
-  ['FINISH', 'stop'],
-  ['COMPLETE', 'stop'],
-  ['ERROR_TOXIC', 'content_filter'],
-  ['content_filtered', 'content_filter'],
   ['function_call', 'tool_calls'],
   ['max_output_tokens', 'length'],
   [' End_Turn ', 'stop'],
@@ -49,3 +37,10 @@ it.each([
 ])('should preserve inherited object key %s as a normalized string', (raw, expected) => {
   expect(normalizeFinishReason(raw)).toBe(expected);
 });
+
+it.each(['FINISH', 'COMPLETE', 'ERROR_TOXIC', 'content_filtered'])(
+  'keeps InvokeModel alias %s local to Bedrock',
+  (raw) => {
+    expect(normalizeFinishReason(raw)).toBe(raw.toLowerCase());
+  },
+);
