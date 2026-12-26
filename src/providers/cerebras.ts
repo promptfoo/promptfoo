@@ -2,27 +2,17 @@ import { resolveProviderCreatorInput } from './creator';
 import { calculateCustomUsageCost, extractOpenAIBillingUsage } from './openai/billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from './openai/chat';
 import { splitLocalOptions } from './openai/localOptions';
-import { calculateCost } from './shared';
 
 import type { ApiProvider, CallApiContextParams, CallApiOptionsParams } from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 // Developer tier rates from https://www.cerebras.ai/pricing.
-const CEREBRAS_CHAT_MODELS = [
-  {
-    id: 'gpt-oss-120b',
-    cost: { input: 0.35 / 1e6, output: 0.75 / 1e6 },
-  },
-  {
-    id: 'qwen-3.8-27b',
-    cost: { input: 0.99 / 1e6, output: 1.49 / 1e6 },
-  },
-  {
-    id: 'inkling-2-small',
-    cost: { input: 0.19 / 1e6, output: 1.5 / 1e6 },
-  },
-];
+const TEXT_RATES = new Map([
+  ['gpt-oss-120b', { input: 0.35e-6, output: 0.75e-6 }],
+  ['qwen-3.8-27b', { input: 0.99e-6, output: 1.49e-6 }],
+  ['inkling-2-small', { input: 0.19e-6, output: 1.5e-6 }],
+]);
 
 class CerebrasProvider extends OpenAiChatCompletionProvider {
   override getOrganization(): string | undefined {
@@ -34,19 +24,17 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ) {
-    // Get the body from the parent method
     const { body, config } = await super.getOpenAiBody(prompt, context, callApiOptions);
 
     // Cerebras API doesn't support both max_tokens and max_completion_tokens
-    // If max_completion_tokens is set, use it and remove max_tokens
     if (body.max_completion_tokens) {
       delete body.max_tokens;
     }
 
-    // Promptfoo pricing overrides are local billing metadata, not Cerebras request fields.
-    delete body.cost;
-    delete body.inputCost;
-    delete body.outputCost;
+    // Explicit passthrough can also contain credentials and local billing options.
+    for (const key of Object.keys(splitLocalOptions(body).localOptions)) {
+      delete body[key];
+    }
 
     return { body, config };
   }
@@ -60,25 +48,26 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
       return 0;
     }
 
-    const passthrough = (config.passthrough ?? {}) as Partial<OpenAiCompletionOptions> & {
-      model?: unknown;
-    };
-    const effectiveConfig = { ...passthrough, ...config };
-    // The request body uses the provider selector unless passthrough overrides it.
-    const modelName = typeof passthrough.model === 'string' ? passthrough.model : this.modelName;
     if (!data.usage) {
       return undefined;
     }
-    return (
-      calculateCustomUsageCost(extractOpenAIBillingUsage(data.usage), effectiveConfig, false) ??
-      calculateCost(
-        modelName,
-        effectiveConfig,
-        data.usage.prompt_tokens,
-        data.usage.completion_tokens,
-        CEREBRAS_CHAT_MODELS,
-      )
-    );
+    const { prompt_tokens: input, completion_tokens: output } = data.usage;
+    if ([input, output].some((n) => typeof n === 'number' && (!Number.isSafeInteger(n) || n < 0))) {
+      return undefined;
+    }
+    const rates = { ...config.passthrough, ...config };
+    // Catalog prices require both meters and apply only to text. Never guess the
+    // input/output split or charge an unpriced audio token at the text rate.
+    if (
+      typeof input === 'number' &&
+      typeof output === 'number' &&
+      (input || output || !data.usage.total_tokens)
+    ) {
+      const catalog = TEXT_RATES.get(this.getBillingModelName(config));
+      rates.inputCost ??= rates.cost ?? catalog?.input;
+      rates.outputCost ??= rates.cost ?? catalog?.output;
+    }
+    return calculateCustomUsageCost(extractOpenAIBillingUsage(data.usage), rates, false);
   }
 }
 

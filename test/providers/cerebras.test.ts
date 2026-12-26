@@ -64,7 +64,9 @@ describe('Cerebras provider', () => {
           passthrough: {
             top_p: 0.6,
             max_completion_tokens: 64,
+            apiKey: 'local-misplaced-key',
             cost: 10,
+            audioInputCost: 5,
             inputCost: 20,
             outputCost: 30,
           },
@@ -92,6 +94,7 @@ describe('Cerebras provider', () => {
       'max_tokens',
       'cost',
       'inputCost',
+      'audioInputCost',
       'outputCost',
       'apiKey',
       'apiBaseUrl',
@@ -203,6 +206,10 @@ describe('Cerebras provider', () => {
     ['qwen-3.8-27b', { completion_tokens: 500 }, {}, undefined],
     ['qwen-3.8-27b', complete, { inputCost: 1e-6 }, 0.001745],
     ['qwen-3.8-27b', audio, { ...rates, audioInputCost: 3e-6 }, 0.0024],
+    ['qwen-3.8-27b', audio, {}, undefined],
+    ['qwen-3.8-27b', audio, { audioInputCost: 3e-6 }, 0.002137],
+    ['qwen-3.8-27b', totalOnly, {}, undefined],
+    ['qwen-3.8-27b', { ...complete, completion_tokens: -1 }, {}, undefined],
     ['dedicated', audio, rates, undefined],
     ['dedicated', { ...complete, prompt_tokens: 'unknown' }, rates, 0.001],
   ])('bills normalized usage for %s with %j at %j', async (model, usage, config, cost) => {
