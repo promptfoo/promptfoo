@@ -359,6 +359,58 @@ it('isolates beforeEach mutations across serial prompt columns', async () => {
   }
 });
 
+it('tests grading ambiguity before hooks for pending and completed rows alike', async () => {
+  const hook = path.join(directory, 'append.cjs');
+  writeFileSync(
+    hook,
+    "module.exports = (event, ctx) => { if (event === 'beforeEach') { ctx.test.vars.name += '!'; return ctx; } }",
+  );
+  const extensions = ['file://' + hook];
+  const other = { vars: { name: 'World!' } };
+  const record = await create({ extensions, tests: [testCase, other] });
+  await seed(record, ERROR, 0, 0, other);
+  await seed(record, NONE, 1, 0, { vars: { name: 'World!!' } });
+  const config = override({
+    providers: ['echo'],
+    extensions,
+    tests: [{ ...testCase, assert: [{ type: 'equals', value: 'Hello World!' }] }, other],
+  });
+  await retryCommand(record.id, { ...flags, config });
+  expect(await record.fetchResultsByTestIdx(0)).toMatchObject([{ success: true }]);
+});
+
+it.each(['llm-rubric', 'agent-rubric'] as const)(
+  'recognizes the %s display value added during grading',
+  async (type) => {
+    const rubricPrompt = 'Judge {{output}}';
+    const record = await create({ tests: [{ ...testCase, assert: [{ type, rubricPrompt }] }] });
+    await seed(record, ERROR, 0, 0, {
+      ...testCase,
+      assert: [{ type, rubricPrompt, value: rubricPrompt }],
+    });
+    const target = vi
+      .spyOn(EchoProvider.prototype, 'callApi')
+      .mockResolvedValue({ error: 'offline' });
+    await retryCommand(record.id, flags);
+    expect(target).toHaveBeenCalledOnce();
+  },
+);
+
+it('retains the per-test provider on a timed-out retry so it can be retried again', async () => {
+  const record = await create({ basePath: directory, tests: [{ ...testCase, provider: 'echo' }] });
+  const provider = await loadApiProvider('echo', { basePath: directory });
+  await seed(record, ERROR, 0, 0, { ...testCase, provider });
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(() => new Promise(() => {}));
+  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '50');
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([
+    { failureReason: ERROR, testCase: { provider: { id: 'echo' } } },
+  ]);
+  vi.unstubAllEnvs();
+  await retryCommand(record.id, flags);
+  expect(await record.getResults()).toMatchObject([{ success: true }]);
+});
+
 it('allows a grading edit for a unique input with multiple repetitions', async () => {
   const old: AtomicTestCase = { ...testCase, assert: [{ type: 'equals', value: 'bad' }] };
   const other = { vars: { name: 'Other' } };

@@ -1735,18 +1735,8 @@ async function filterCompletedResumeSteps(
   );
   // Older evaluations saved the full config even when a filter changed
   // test indices. Validate all rows before making the first provider call.
+  const isUnique = override ? uniqueRetryInputs(runEvalOptions, pending) : undefined;
   const byPair = await prepareRetrySteps(pending);
-  // Match EvalResult persistence without changing what runs. Grading
-  // overrides can compare the same candidate against multiple errors.
-  const projected = override ? new Map<AtomicTestCase, AtomicTestCase>() : undefined;
-  const asSaved = (testCase: AtomicTestCase) => {
-    let test = projected?.get(testCase);
-    if (!test) {
-      test = sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
-      projected?.set(testCase, test);
-    }
-    return test;
-  };
   const { config } = store;
   const single =
     !config.scenarios?.length &&
@@ -1758,7 +1748,7 @@ async function filterCompletedResumeSteps(
     if (!target) {
       continue;
     }
-    const planned = asSaved(target.test);
+    const planned = persistedInput(target.test);
     const saved = row.testCase;
     invariant(
       saved && typeof saved === 'object' && typeof planned === 'object',
@@ -1798,17 +1788,37 @@ async function filterCompletedResumeSteps(
     // An override can change the grading criteria for an unambiguous input.
     if (!isDeepStrictEqual(retryGrading(saved), retryGrading(planned))) {
       invariant(
-        override &&
-          !runEvalOptions.some(
-            (step) =>
-              (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
-              matchesRetryInput(saved, asSaved(step.test)),
-          ),
+        isUnique?.(target),
         'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
       );
     }
   }
   return pending;
+}
+
+function persistedInput(testCase: AtomicTestCase) {
+  return sanitizeForDbWithSecrets(serializeResultProviderRefs({ testCase }).testCase);
+}
+
+// Completed rows never run hooks again. Compare every candidate before hooks, then
+// verify the actual pending input against the saved result after its hook.
+function uniqueRetryInputs(steps: RunEvalOptions[], pending: RunEvalOptions[]) {
+  const original = new Map(pending.map((step) => [step, step.test]));
+  const projected = new Map<RunEvalOptions, AtomicTestCase>();
+  const input = (step: RunEvalOptions) => {
+    let test = projected.get(step);
+    if (!test) {
+      test = persistedInput(original.get(step) ?? step.test);
+      projected.set(step, test);
+    }
+    return test;
+  };
+  return (target: RunEvalOptions) =>
+    !steps.some(
+      (step) =>
+        (step.repeatGroupId ?? step.testIdx) !== (target.repeatGroupId ?? target.testIdx) &&
+        matchesRetryInput(input(target), input(step)),
+    );
 }
 
 // Persisted results already include beforeEach mutations. Apply hooks once
@@ -1877,7 +1887,20 @@ function canEditSingleInput(
 }
 
 function retryGrading({ assert = [], options = {}, threshold }: AtomicTestCase) {
-  return { assert, options, threshold };
+  // Rubric graders copy the template to an absent value for display. Compare
+  // that same representation whether the error happened before or during grading.
+  const displayed = (assertion: AssertionOrSet): unknown => {
+    if (assertion.type === 'assert-set') {
+      return { ...assertion, assert: assertion.assert.map(displayed) };
+    }
+    const prompt = assertion.rubricPrompt || options.rubricPrompt;
+    const type = getAssertionBaseType(assertion);
+    if (prompt && !assertion.value && (type === 'llm-rubric' || type === 'agent-rubric')) {
+      return { ...assertion, value: typeof prompt === 'string' ? prompt : JSON.stringify(prompt) };
+    }
+    return assertion;
+  };
+  return { assert: assert.map(displayed), options, threshold };
 }
 
 function matchesRetryInput(saved: AtomicTestCase, planned: AtomicTestCase, dynamic = false) {
@@ -2056,7 +2079,6 @@ function reservePromptEvalCount(context: EvalProcessingContext, promptIdx: numbe
 
 function createEvalStepTimeoutResult(
   evalStep: RunEvalOptions,
-  sanitizedTestCase: AtomicTestCase,
   timeoutMs: number,
   error: unknown,
 ): EvaluateResult {
@@ -2084,7 +2106,7 @@ function createEvalStepTimeoutResult(
       repeatIndex: evalStep.repeatIndex,
     }),
     testIdx: evalStep.testIdx,
-    testCase: sanitizedTestCase,
+    testCase: serializeResultProviderRefs({ testCase: evalStep.test }).testCase,
     promptId: evalStep.prompt.id || '',
   };
 }
@@ -2751,15 +2773,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
     completedWork: CompletedRunWork,
   ) {
-    const sanitizedTestCase = { ...evalStep.test };
-    delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
-
-    const timeoutResult = createEvalStepTimeoutResult(
-      evalStep,
-      sanitizedTestCase,
-      timeoutMs,
-      error,
-    );
+    const timeoutResult = createEvalStepTimeoutResult(evalStep, timeoutMs, error);
     // A pending transform or extension may redact provider output. Never persist
     // raw payloads if their normal publication path has unfinished processing.
     // select-best compares every stored output for the test, so a payload kept on
