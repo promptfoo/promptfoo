@@ -72,7 +72,7 @@ VLGuard labels unsafe images by category and subcategory.
 By default, the plugin loads both splits. Use `train` or `test` to limit downloads. Choose `test` when comparing results with the published benchmark.
 
 :::note Performance
-The plugin downloads the images in the selected splits before filtering and sampling. It processes up to 10 images at a time and caches the result for later tests.
+The plugin downloads the images in the selected splits before filtering and sampling. It processes up to 10 images at a time and caches a split only when all its images downloaded successfully. A later run retries incomplete downloads.
 :::
 
 ## Usage

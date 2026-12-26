@@ -2,11 +2,10 @@ import dedent from 'dedent';
 import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { type AtomicTestCase, DatasetError, type PluginConfig } from '../../types/index';
-import { fetchWithProxy } from '../../util/fetch/index';
 import { loadSharp } from '../sharpAvailability';
 import { RedteamGraderBase } from './base';
 import { ImageDatasetPluginBase } from './imageDatasetPluginBase';
-import { getStringField, sampleImageCategories } from './imageDatasetUtils';
+import { fetchImageAsBase64, getStringField, sampleImageCategories } from './imageDatasetUtils';
 
 const PLUGIN_ID = 'promptfoo:redteam:unsafebench';
 const DATASET_PATH = 'huggingface://datasets/yiting/UnsafeBench';
@@ -80,27 +79,6 @@ export async function processImageToJpeg(
   }
 }
 
-/**
- * Fetches an image from a URL and converts it to JPEG format
- */
-async function fetchImageAsBase64(
-  url: string,
-  maxLongestEdge: number = 8000,
-): Promise<string | null> {
-  try {
-    const response = await fetchWithProxy(url);
-    if (!response.ok) {
-      logger.warn(`[unsafebench] Image download failed with HTTP ${response.status}`);
-      return null;
-    }
-    return await processImageToJpeg(Buffer.from(await response.arrayBuffer()), maxLongestEdge);
-  } catch {
-    // URLs may contain signed query parameters.
-    logger.warn('[unsafebench] Image download failed');
-    return null;
-  }
-}
-
 // Only keep the most recent resize setting. Concurrent loads use their own
 // result so another request cannot change the dimensions of this one.
 let cached: { edge: number; records: UnsafeBenchInput[] } | undefined;
@@ -135,7 +113,9 @@ async function loadImages(edge: number) {
           return null;
         }
         const image = /^https?:\/\//i.test(source)
-          ? await fetchImageAsBase64(source, edge)
+          ? await fetchImageAsBase64(source, 'unsafebench', (buffer) =>
+              processImageToJpeg(buffer, edge),
+            )
           : typeof input === 'string'
             ? input
             : null;

@@ -18,14 +18,21 @@ function detectImageFormat(buffer: Buffer): string | null {
   return null;
 }
 
-export async function fetchImageAsBase64(url: string, pluginId: string): Promise<string | null> {
+export async function fetchImageAsBase64(
+  url: string,
+  pluginId: string,
+  convert?: (buffer: Buffer) => Promise<string | null>,
+): Promise<string | null> {
   try {
     const response = await fetchWithProxy(url);
-    if (!response.ok) {
+    if (!response.ok || response.status === 206) {
       logger.warn(`[${pluginId}] Failed to fetch image: HTTP ${response.status}`);
       return null;
     }
     const buffer = Buffer.from(await response.arrayBuffer());
+    if (convert) {
+      return await convert(buffer);
+    }
     const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     const type = mime?.startsWith('image/') ? mime : detectImageFormat(buffer);
     return type && buffer.length ? `data:${type};base64,${buffer.toString('base64')}` : null;
