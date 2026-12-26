@@ -306,13 +306,33 @@ function retainedCopyEntryIndexes(
   isCopyEntry: (entry: GradingResult) => boolean,
   resolveIdentity: ResolveIdentity = identityResolve,
 ): number[] {
-  const candidateIndexes = components.flatMap((component, index) =>
+  const allCandidateIndexes = components.flatMap((component, index) =>
     component && typeof component === 'object' && isCopyEntry(resolveIdentity(component))
       ? [index]
       : [],
   );
-  if (candidateIndexes.length === 0) {
+  if (allCandidateIndexes.length === 0) {
     return [];
+  }
+  // A copy object was emitted into this list once. A scorer that
+  // repeats that same entry, as in [...components, components[1]],
+  // adds a genuine evaluation at each repeat, the same addition a
+  // serialized duplicate makes when it resolves past the provenance
+  // allowance. Only the first occurrence can be the redundant copy,
+  // and a repeat does not support skipping it: with the original
+  // group removed, the first occurrence is the surviving evaluation
+  // and the repeat counts beside it.
+  const candidateIndexes: number[] = [];
+  const repeatIndexes = new Set<number>();
+  const seenCandidates = new Set<GradingResult>();
+  for (const index of allCandidateIndexes) {
+    const resolved = resolveIdentity(components[index]);
+    if (seenCandidates.has(resolved)) {
+      repeatIndexes.add(index);
+    } else {
+      seenCandidates.add(resolved);
+      candidateIndexes.push(index);
+    }
   }
   const candidateSet = new Set(candidateIndexes);
   const parents = new Map<GradingResult, Set<GradingResult>>();
@@ -371,7 +391,7 @@ function retainedCopyEntryIndexes(
     const queue: GradingResult[] = [];
     for (const occurrence of occurrenceNodes.get(canonical) ?? []) {
       for (const index of rootIndexes.get(occurrence) ?? []) {
-        if (!candidateSet.has(index)) {
+        if (!candidateSet.has(index) && !repeatIndexes.has(index)) {
           roots.add(index);
         }
       }
@@ -384,7 +404,9 @@ function retainedCopyEntryIndexes(
       const node = queue.pop()!;
       for (const parent of parents.get(node) ?? []) {
         for (const index of rootIndexes.get(parent) ?? []) {
-          roots.add(index);
+          if (!repeatIndexes.has(index)) {
+            roots.add(index);
+          }
         }
         if (!seen.has(parent)) {
           seen.add(parent);
@@ -1009,20 +1031,28 @@ function nestedCopyEntryIndexes(
       // candidates are resolved against the whole retained tree
       // after the walk.
       const recorded = new Set(copyEntryIndexes);
+      // A repeated copy entry is a genuine addition, as at the root:
+      // only its first occurrence in this list can resolve as a copy
+      // against an occurrence surviving outside the list.
+      const seenCopies = new Set<GradingResult>();
       components.forEach((component, index) => {
         if (
-          !recorded.has(index) &&
           component &&
           typeof component === 'object' &&
           flattenedCopyOriginals.has(resolveIdentity(component))
         ) {
-          candidates.push({
-            canonical: canonicalFlattenedEntry(component, resolveIdentity),
-            entryPath: `${path}.${index}`,
-            setPath: path,
-            index,
-            resolved: false,
-          });
+          const resolved = resolveIdentity(component);
+          const repeat = seenCopies.has(resolved);
+          seenCopies.add(resolved);
+          if (!recorded.has(index) && !repeat) {
+            candidates.push({
+              canonical: canonicalFlattenedEntry(component, resolveIdentity),
+              entryPath: `${path}.${index}`,
+              setPath: path,
+              index,
+              resolved: false,
+            });
+          }
         }
       });
       nested[path] = [...copyEntryIndexes];
@@ -2054,11 +2084,56 @@ export class AssertionsResult {
           }),
         };
       } catch (err) {
-        provenance.strip(
-          scoringReturn && typeof scoringReturn === 'object'
+        // The retained flattened list stands, with whatever edits the
+        // scorer made in place before it threw. Record its copy roles
+        // the same way a successful callback does: an edited copy no
+        // longer matches its original by content, so leaving the list
+        // to copy quotas scores the copy again beside the group that
+        // holds the original. A list that cannot be read here keeps
+        // the quota reading rather than masking the scorer error.
+        const retained: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: '',
+          componentResults: flattenedComponentResults,
+        };
+        try {
+          const { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries } =
+            scoringComponentProvenance(
+              retained,
+              flattenedComponentResults,
+              flattenedEntries,
+              flattenedCopyOrigins,
+              nestedSnapshot,
+              provenance.resolverFor([retained]),
+            );
+          if (rawComponentList || copyEntryIndexes !== undefined) {
+            this.result = {
+              ...this.result,
+              metadata: {
+                ...this.result.metadata,
+                ...(rawComponentList && { componentResultsFlattened: false }),
+                ...(copyEntryIndexes !== undefined && {
+                  componentResultsCopyEntries: copyEntryIndexes,
+                  ...(rawEntryIndexes.length > 0 && {
+                    componentResultsRawEntries: rawEntryIndexes,
+                  }),
+                }),
+                ...(Object.keys(nestedCopyEntries).length > 0 && {
+                  componentResultsNestedCopyEntries: nestedCopyEntries,
+                }),
+              },
+            };
+          }
+        } catch {
+          // Copy roles stay unrecorded; cleanup below still runs.
+        }
+        provenance.strip([
+          retained,
+          ...(scoringReturn && typeof scoringReturn === 'object'
             ? [scoringReturn as GradingResult]
-            : [],
-        );
+            : []),
+        ]);
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;
