@@ -26,6 +26,7 @@ import { getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCostFromUsage,
   getGoogleApiBaseUrl,
+  getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
   getVertexServiceTierHeaders,
   normalizeGoogleServiceTier,
@@ -374,7 +375,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
           usage?.total_output_tokens ?? 0,
           !!this.config.vertexai,
           usage,
-          responseHeaders?.['x-gemini-service-tier'],
+          getGoogleResponseServiceTier(responseHeaders, usage, this.config.vertexai),
           endpoint.region,
           endpoint.tier,
         ),

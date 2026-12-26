@@ -79,6 +79,7 @@ describe('Vertex Decisions', () => {
 
   it.each([
     'vertex:gemini-decision-2',
+    'google:decisions:gemini-decision-2',
     'vertex:decisions',
     'vertex:decisions:unknown',
     'vertex:chat:gemini-decision-2',
@@ -134,7 +135,7 @@ describe('Vertex Decisions', () => {
     const provider = await load({ service_tier: 'priority' });
     mockFetch.mockResolvedValueOnce({
       ...ok,
-      headers: { 'x-gemini-service-tier': 'standard' },
+      headers: { 'X-Gemini-Service-Tier': 'standard' },
       data: { answers: { relevant: answer }, usage },
     });
     expect((await provider.callApi('sample')).cost).toBeCloseTo(0.00001, 12);

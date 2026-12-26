@@ -66,6 +66,29 @@ function validateGoogleModelRoute(
 // constructs, never the whole Google provider surface.
 export const googleProviderFactories: ProviderFactory[] = [
   {
+    test: (path) =>
+      /^(?:vertex|google|palm):decisions(?:$|:)/.test(path) ||
+      path === `google:${GEMINI_DECISION_MODEL}` ||
+      path === `palm:${GEMINI_DECISION_MODEL}`,
+    create: async (providerPath, providerOptions, context) => {
+      const vertex = providerPath.startsWith('vertex:');
+      const modelName = vertex ? 'gemini-decision-2' : GEMINI_DECISION_MODEL;
+      const [, service, ...rest] = providerPath.split(':');
+      if (service === 'decisions' && rest.join(':') !== modelName) {
+        throw new Error(
+          'Use vertex:decisions:gemini-decision-2 or google:decisions:gemini-decision-1.',
+        );
+      }
+      const { GoogleDecisionsProvider } = await import('../google/decisions');
+      return new GoogleDecisionsProvider(modelName, {
+        ...providerOptions,
+        id: providerOptions.id ?? providerPath,
+        env: providerOptions.env ?? context.env,
+        config: vertex ? { ...providerOptions.config, vertexai: true } : providerOptions.config,
+      });
+    },
+  },
+  {
     test: (providerPath: string) => providerPath.startsWith('vertex:'),
     create: async (providerPath, providerOptions, context) => {
       const openAiModel = getVertexResponsesModel(providerPath, providerOptions.config?.model);
@@ -80,19 +103,6 @@ export const googleProviderFactories: ProviderFactory[] = [
       }
       const splits = providerPath.split(':');
       const firstPart = splits[1];
-      if (firstPart === 'decisions') {
-        if (providerPath !== 'vertex:decisions:gemini-decision-2') {
-          throw new Error(
-            'Use vertex:decisions:gemini-decision-2 or google:decisions:gemini-decision-1.',
-          );
-        }
-        const { GoogleDecisionsProvider } = await import('../google/decisions');
-        return new GoogleDecisionsProvider(splits[2], {
-          ...providerOptions,
-          env: providerOptions.env ?? context.env,
-          config: { ...providerOptions.config, vertexai: true },
-        });
-      }
       if (firstPart === 'live') {
         const modelName = splits.slice(2).join(':');
         if (!modelName) {
@@ -187,27 +197,6 @@ export const googleProviderFactories: ProviderFactory[] = [
         ...providerOptions,
         id: providerOptions.id ?? pinnedId,
         preferInteractions: !pinned,
-      });
-    },
-  },
-  {
-    test: (path) =>
-      /^(?:google|palm):decisions(?:$|:)/.test(path) ||
-      path === `google:${GEMINI_DECISION_MODEL}` ||
-      path === `palm:${GEMINI_DECISION_MODEL}`,
-    create: async (providerPath, providerOptions, context) => {
-      const [prefix] = providerPath.split(':');
-      const modelName = getGoogleProviderRoute(providerPath)!.modelName;
-      if (modelName !== GEMINI_DECISION_MODEL) {
-        throw new Error(
-          `The Gemini Decisions API requires model "${GEMINI_DECISION_MODEL}". Use ${prefix}:decisions:${GEMINI_DECISION_MODEL}.`,
-        );
-      }
-      const { GoogleDecisionsProvider } = await import('../google/decisions');
-      return new GoogleDecisionsProvider(modelName, {
-        ...providerOptions,
-        id: providerOptions.id ?? providerPath,
-        env: providerOptions.env ?? context.env,
       });
     },
   },
