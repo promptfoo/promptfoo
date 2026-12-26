@@ -957,7 +957,7 @@ export default class Eval {
   }
 
   /** Share parameterized filter predicates between table pages and metrics. */
-  private buildFilterWhereSql(opts: ResultFilters, target: 'page' | 'metrics'): SQL<unknown> {
+  private buildFilterWhereSql(opts: ResultFilters): SQL<unknown> {
     const mode: EvalResultsFilterMode = opts.filterMode ?? 'all';
 
     // Build filter conditions as SQL fragments
@@ -1071,20 +1071,14 @@ export default class Eval {
             )`;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
-          const isCategory = Object.keys(PLUGIN_CATEGORIES).includes(value);
-
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const match = Object.hasOwn(PLUGIN_CATEGORIES, value)
+            ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
+            : sql`${plugin} = ${value}`;
           if (operator === 'equals') {
-            if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
-            } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
-            }
+            condition = match;
           } else if (operator === 'not_equals') {
-            if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
-            } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
-            }
+            condition = sql`(${plugin} IS NULL OR NOT (${match}))`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
           if (value === 'basic') {
@@ -1143,13 +1137,8 @@ export default class Eval {
     if (opts.searchQuery && opts.searchQuery.trim() !== '') {
       const searchPattern = `%${opts.searchQuery}%`;
 
-      const response = sql`response LIKE ${searchPattern}`;
-      // Plain pages avoid the JSON search used by metrics and pages with additional filters.
-      if (target === 'page' && !opts.filters?.length) {
-        return sql.join([...conditions, response], sql` AND `);
-      }
       const searchConditions = [
-        response,
+        sql`response LIKE ${searchPattern}`,
         sql`json_extract(grading_result, '$.reason') LIKE ${searchPattern}`,
         sql`json_extract(grading_result, '$.comment') LIKE ${searchPattern}`,
         sql`json_extract(named_scores, '$') LIKE ${searchPattern}`,
@@ -1169,9 +1158,9 @@ export default class Eval {
   }
 
   private async queryTestIndices(opts: ResultFilters & { offset?: number; limit?: number }) {
-    const { offset, limit, filterMode, searchQuery, filters } = opts;
+    const { offset, limit } = opts;
     const db = await getDb();
-    const whereSql = this.buildFilterWhereSql({ filterMode, searchQuery, filters }, 'page');
+    const whereSql = this.buildFilterWhereSql(opts);
 
     const countStart = Date.now();
     const countResult = await db.get<{ count: number }>(sql`
@@ -1196,7 +1185,7 @@ export default class Eval {
     return calculateFilteredMetrics({
       evalId: this.id,
       numPrompts: this.prompts.length,
-      whereSql: this.buildFilterWhereSql(opts, 'metrics'),
+      whereSql: this.buildFilterWhereSql(opts),
     });
   }
 
