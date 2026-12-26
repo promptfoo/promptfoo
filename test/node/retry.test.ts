@@ -265,12 +265,15 @@ it('checks nested grading criteria even when the expected value matches', async 
 });
 
 it.each([
-  { name: 'Other', nonce: oldUuid },
-  { name: 'World', nonce: 'fixed' },
+  { name: 'Other', nonce: oldUuid, _tenant: 'same' },
+  { name: 'World', nonce: 'fixed', _tenant: 'same' },
   { name: 'World', nonce: oldUuid, _tenant: 'other' },
 ])('does not let a generated UUID mask changed inputs (%j)', async (vars) => {
   const record = await create({
-    defaultTest: { options: { transformVars: '({ nonce: context.uuid })' } },
+    defaultTest: {
+      vars: { _tenant: 'same' },
+      options: { transformVars: '({ nonce: context.uuid })' },
+    },
   });
   const id = await seed(record, ERROR, 0, 0, { vars });
   const target = vi.spyOn(EchoProvider.prototype, 'callApi');
@@ -385,7 +388,9 @@ it('shares the retry timeout between beforeEach and the target, then closes the 
       closed();
     }
   });
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
     vi.advanceTimersByTime(60);
     return { output: 'late' };

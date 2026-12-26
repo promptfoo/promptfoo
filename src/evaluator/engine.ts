@@ -105,7 +105,6 @@ import {
   sanitizeUrl,
 } from '../util/sanitizer';
 import { sleep } from '../util/time';
-import { isUuid } from '../util/uuid';
 import {
   accumulateAssertionTokenUsage,
   accumulateGradingRequest,
@@ -115,6 +114,7 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
+import { isUuid } from '../util/uuid';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
@@ -1025,12 +1025,12 @@ async function prepareTestVariables(tests: AtomicTestCase[], testSuite: TestSuit
     const uuid = await applyInputTransform(testCase, inputTransformDefault);
     if (uuid && cliState.retryMode) {
       // Only new fields set to this transform's context.uuid may change on replay.
-      generated.set(
-        uuid,
-        Object.keys(testCase.vars).filter(
-          (key) => !Object.hasOwn(authored, key) && testCase.vars?.[key] === uuid,
-        ),
+      const fields = Object.keys(testCase.vars).filter(
+        (key) => !Object.hasOwn(authored, key) && testCase.vars?.[key] === uuid,
       );
+      if (fields.length) {
+        generated.set(uuid, fields);
+      }
     }
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
@@ -1771,8 +1771,7 @@ async function filterCompletedResumeSteps(
       continue;
     }
     const saved = mapTestProviderRefs(row.testCase, retryProvider);
-    const source = saved?.metadata?.__promptfoo;
-    const planned = persistedInput(target.test, source?.beforeEachPending);
+    const planned = persistedInput(target.test, saved?.metadata?.__promptfoo?.beforeEachPending);
     invariant(
       saved && typeof saved === 'object' && typeof planned === 'object',
       'Cannot verify the recorded ERROR input. Existing errors were preserved.',
@@ -1786,25 +1785,16 @@ async function filterCompletedResumeSteps(
     ) {
       delete planned.provider;
     }
-    const current = planned.metadata?.__promptfoo;
-    const sameSource =
-      Number.isInteger(source?.sourceTestIndex) &&
-      source.sourceTestIndex === current?.sourceTestIndex &&
-      source.scenarioIndex === current?.scenarioIndex;
-    const sameTuple = (source?.expansionId ?? '') === (current?.expansionId ?? '');
-    const regenerate = !override && (single || sameSource) && sameTuple;
     invariant(
-      (source?.expansionId === undefined || sameTuple) &&
-        matchesRetryInput(saved, planned, edit, regenerate ? generated : undefined),
+      matchesRetryInput(saved, planned, edit, single, override ? undefined : generated),
       'Cannot retry because the planned test differs from the recorded ERROR. Existing errors were preserved. Start a new evaluation if hooks or transforms changed the inputs.',
     );
     // An override can change the grading criteria for an unambiguous input.
-    if (!isDeepStrictEqual(retryGrading(saved), retryGrading(planned))) {
-      invariant(
-        ambiguous && !ambiguous.has(target.repeatGroupId ?? target.testIdx),
-        'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
-      );
-    }
+    invariant(
+      (ambiguous && !ambiguous.has(target.repeatGroupId ?? target.testIdx)) ||
+        isDeepStrictEqual(retryGrading(saved), retryGrading(planned)),
+      'Cannot retry because the planned test differs from the recorded ERROR in its assertions. Existing errors were preserved.',
+    );
   }
   return pending;
 }
@@ -1813,11 +1803,22 @@ function matchesRetryInput(
   saved: AtomicTestCase,
   planned: AtomicTestCase,
   edit: boolean,
+  single: boolean,
   generated?: Map<string, string[]>,
 ) {
+  const source = saved.metadata?.__promptfoo;
+  const current = planned.metadata?.__promptfoo;
+  const sameTuple = (source?.expansionId ?? '') === (current?.expansionId ?? '');
+  if (source?.expansionId !== undefined && !sameTuple) {
+    return false;
+  }
+  const sameSource =
+    Number.isInteger(source?.sourceTestIndex) &&
+    source.sourceTestIndex === current?.sourceTestIndex &&
+    source.scenarioIndex === current?.scenarioIndex;
   const previous = retryInput(saved);
   const next = retryInput(planned);
-  if (edit || generated?.size) {
+  if (edit || (generated?.size && sameTuple && (single || sameSource))) {
     for (const [key, value] of Object.entries(next.vars)) {
       const prior = previous.vars[key];
       if (
@@ -2833,14 +2834,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           context,
         ),
         new Promise<void>((_, reject) => {
-          timeoutId = setTimeout(
-            () => {
-              completedWork.deadlineReached = true;
-              abortController.abort();
-              reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
-            },
-            timeoutMs - (retryHookMs.get(evalStep) ?? 0),
-          );
+          const remainingMs = timeoutMs - (retryHookMs.get(evalStep) ?? 0);
+          timeoutId = setTimeout(() => {
+            completedWork.deadlineReached = true;
+            abortController.abort();
+            reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
+          }, remainingMs);
         }),
       ]);
     } catch (error) {
