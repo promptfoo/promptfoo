@@ -5,6 +5,11 @@ import { getNunjucksEngine } from './templates';
 
 import type { EnvOverrides, TestCase, VarValue } from '../types';
 
+/** Recorded fields must survive both environment rendering and external file loading. */
+export function literalConfigKeys(parent: object, field: string): string[] | undefined {
+  return field === 'vars' ? recordedOutputKeys(parent as TestCase) : undefined;
+}
+
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the
  * next `}}`, so its content may contain `}` but not `}}`. The scan is linear in the length
@@ -133,7 +138,7 @@ export function renderEnvOnlyInObject<T>(
         if (key === '_conversation' || literalKeys?.includes(key)) {
           return child;
         }
-        return render(child, key === 'vars' ? recordedOutputKeys(value as TestCase) : undefined);
+        return render(child, literalConfigKeys(value, key));
       });
     }
 

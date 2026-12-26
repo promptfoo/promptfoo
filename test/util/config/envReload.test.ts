@@ -900,10 +900,17 @@ describe('suite environment loading', () => {
 
     const initial = await resolveConfigs({ assertions, modelOutputs }, {});
     const saved = sanitizeConfigForOutput(initial.config, { shouldStripMetadata: true });
-    const replay = await load(
-      writeConfig('offline-replay', { ...saved, env: { REPORT_LABEL: 'December report' } }),
+    const replayConfig = { ...saved, env: { REPORT_LABEL: 'synthetic-credential' } };
+    const replay = await load(writeConfig('offline-replay', replayConfig));
+    writeFiles({ 'recorded.yaml': dump(saved.tests) });
+    const external = await load(
+      writeConfig('external-replay', {
+        ...replayConfig,
+        basePath: tempDir,
+        tests: 'recorded.yaml',
+      }),
     );
-    for (const { config, testSuite } of [initial, replay]) {
+    for (const { config, testSuite } of [initial, replay, external]) {
       const offline = await evaluateResolved(testSuite, new Eval(config), { cache: false });
       const rows = await offline.getResults();
       expect(rows.map((row) => row.response?.output).sort()).toEqual([...recorded].sort());
