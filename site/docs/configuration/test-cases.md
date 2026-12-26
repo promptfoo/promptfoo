@@ -261,6 +261,15 @@ question,expectedAnswer
 
 Variables are automatically mapped from column headers.
 
+### CSV parsing options
+
+These environment variables apply to CSV test files read locally or from [Azure Blob Storage](#azure-blob-storage). Each row must have the same number of fields as the header, even when quote handling is relaxed.
+
+| Variable                  | Description                                                                                                                        | Default |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `PROMPTFOO_CSV_DELIMITER` | Set the field separator to match the file, for example `;` for semicolon-separated data.                                           | `,`     |
+| `PROMPTFOO_CSV_STRICT`    | Set to `true` to report quoting errors without retrying. By default, Promptfoo retries a failed parse with relaxed quote handling. | `false` |
+
 ### Excel (XLSX/XLS) Support
 
 Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97–2003 workbook (`.xls`), open it in Excel or LibreOffice and save it as `.xlsx` before importing it.
