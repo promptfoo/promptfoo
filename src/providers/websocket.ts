@@ -1,5 +1,7 @@
 import path from 'path';
+import { isPromise } from 'util/types';
 
+import { type Expression, parseExpressionAt, type Super } from 'acorn';
 import WebSocket, { type ClientOptions } from 'ws';
 import cliState from '../cliState';
 import { importModule } from '../esm';
@@ -133,6 +135,57 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
+function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
+  // A bound function is still an inline handler, but context.callback.bind(...)
+  // must never turn a value from the caller into an executable transform.
+  while (expression?.type === 'CallExpression' && expression.callee.type === 'MemberExpression') {
+    const { computed, property, object } = expression.callee;
+    const bind = computed
+      ? property.type === 'Literal' && property.value === 'bind'
+      : property.type === 'Identifier' && property.name === 'bind';
+    if (!bind) {
+      return false;
+    }
+    expression = object;
+  }
+  return (
+    expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
+  );
+}
+
+function compileStreamResponse(source: string) {
+  const params = ['accumulator', 'data', 'context', 'process'];
+  // Inspect only the outer expression. Nested callbacks belong to the tuple
+  // or statement body and returning an existing function must not invoke it.
+  const expression = `(${source}\n)`;
+  try {
+    // Parse in the same function context as new Function (including new.target).
+    const fn = parseExpressionAt(`function(){ return ${expression}; }`, 0, {
+      ecmaVersion: 'latest',
+    });
+    const first = fn.type === 'FunctionExpression' && fn.body.body[0];
+    const invoke = first && first.type === 'ReturnStatement' && isInlineHandler(first.argument);
+    return new Function(
+      ...params,
+      `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
+    );
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
+      throw error;
+    }
+    // Keep local declarations in a separate scope from the injected parameters.
+    return new Function(...params, `{\n${source}\n}`);
+  }
+}
+
+function requireSynchronousFrame(frame: unknown): void {
+  if (isPromise(frame)) {
+    // Consume any rejection before closing the socket.
+    void frame.catch(() => undefined);
+    throw new TypeError('streamResponse must return [result, complete] synchronously');
+  }
+}
+
 export async function createStreamResponse(
   transform: string | Function | undefined,
 ): Promise<
@@ -184,54 +237,17 @@ export async function createStreamResponse(
       `stream response malformed: ${filename} must export a function or have a default export as a function`,
     );
   } else if (typeof transform === 'string') {
+    const source = transform.trim();
+    let compiled: Function | undefined;
     return (accumulator, data, context) => {
-      const trimmedTransform = transform.trim();
-      // Check if it's a function expression (either arrow or regular)
-      const isFunctionExpression = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(trimmedTransform);
-
-      let transformFn: Function;
-      // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-      if (isFunctionExpression) {
-        // For function expressions, call them with the arguments
-        transformFn = new Function(
-          'accumulator',
-          'data',
-          'context',
-          'process',
-          `try { return (${trimmedTransform})(accumulator, data, context); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message) }`,
-        );
-      } else {
-        // Check if it contains a return statement
-        const hasReturn = /\breturn\b/.test(trimmedTransform);
-
-        if (hasReturn) {
-          // Use as function body if it has return statements
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { ${trimmedTransform} } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        } else {
-          // Wrap simple expressions with return
-          transformFn = new Function(
-            'accumulator',
-            'data',
-            'context',
-            'process',
-            `try { return (${trimmedTransform}); } catch(e) { throw new Error('Error executing streamResponse function: ' + e.message); }`,
-          );
-        }
+      // Compile lazily so malformed handlers still surface through the frame error path.
+      compiled ??= compileStreamResponse(source);
+      try {
+        return compiled(accumulator, data, context, getProcessShim());
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Error executing streamResponse function: ${message}`);
       }
-
-      const result: [ProviderResponse, boolean] = transformFn(
-        accumulator,
-        data,
-        context,
-        getProcessShim(),
-      );
-      return result;
     };
   }
 
@@ -371,14 +387,17 @@ export class WebSocketProvider implements ApiProvider {
             // Logging must not interrupt the stream.
           }
           try {
-            const [newAccumulator, isComplete] = streamResponse(accumulator, event, context);
+            const frame = streamResponse(accumulator, event, context);
+            requireSynchronousFrame(frame);
+            const [newAccumulator, isComplete] = frame;
             accumulator = newAccumulator;
             if (isComplete) {
               settle(processResult(accumulator));
             }
           } catch (err) {
-            logger.debug(`[WebSocket Provider]: ${(err as Error).message}`);
-            settle(new Error(`Error executing streamResponse function: ${(err as Error).message}`));
+            const message = err instanceof Error ? err.message : String(err);
+            logger.debug(`[WebSocket Provider]: ${message}`);
+            settle(new Error(`Error executing streamResponse function: ${message}`));
           }
           return;
         }

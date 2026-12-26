@@ -431,7 +431,15 @@ it.each([
   ['throwing function', throwing(new Error('broken stream')), /broken stream/],
   ['thrown string', throwing('broken stream'), /broken stream/],
   ['throwing expression', '(a, b) => { throw new Error("broken stream") }', /broken stream/],
+  ['thrown null', '(a, b) => { throw null }', /streamResponse/],
+  ['thrown undefined', '(a, b) => { throw undefined }', /streamResponse/],
   ['bad syntax', 'invalid !!!', /streamResponse/],
+  ['rejected promise', '(a,\nb) => Promise.reject("broken")', /synchronously/],
+  ['async callback', 'async (a, b) => { throw new Error("broken") }', /synchronously/],
+  ['resolved promise', 'async (a, b) => [a, true]', /synchronously/],
+  ['computed callback', '[() => [{ output: "bad" }, true]][0]', /streamResponse/],
+  ['returned callback', 'return () => [{ output: "bad" }, true]', /streamResponse/],
+  ['bound callback value', '[() => [{ output: "bad" }, true]][0].bind(null)', /streamResponse/],
   ['malformed result', () => ({}), /streamResponse/],
 ] as const)(
   'reports a stream transform failure (%s) and closes its socket',
@@ -439,6 +447,49 @@ it.each([
     await expect(fromPeer({ streamResponse }, 'part')).rejects.toThrow(message);
   },
 );
+
+it('lets local declarations in a statement body shadow injected parameters', async () => {
+  const streamResponse = `const context = JSON.parse(data.data);
+    return [{ output: context.text }, true];`;
+  expect(await fromPeer({ streamResponse }, '{"text":"answer"}')).toEqual({ output: 'answer' });
+});
+
+it('parses stream expressions in the same function context in which they run', async () => {
+  const streamResponse = '(a, d) => [{ output: new.target ? "other" : d.data }, true]';
+  expect(await fromPeer({ streamResponse }, 'part')).toEqual({ output: 'part' });
+});
+
+it('calls a bound inline stream function with its receiver', async () => {
+  const streamResponse = `function (a, d) {
+    return [{ output: this.prefix + d.data }, true];
+  }.bind({ prefix: 'result: ' })`;
+  expect(await fromPeer({ streamResponse }, 'part')).toEqual({ output: 'result: part' });
+});
+
+it('keeps multiline statements with a nested callback as a function body', async () => {
+  const streamResponse = `(accumulator.output ??= []).push(
+    ...JSON.parse(data.data).map((part) => part.text));
+    return [{ output: accumulator.output.join('') }, true];`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
+
+it('keeps the tuple returned by a multiline expression with a nested callback', async () => {
+  const streamResponse = `(
+    [{ output: JSON.parse(data.data).map((part) => part.text).join('') }, true]
+  )`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
+
+it('handles a multiline arrow function in streamResponse (#12490)', async () => {
+  const multilineArrow = ['(accumulator,', ' event) => [{ output: event.data }, true]'].join('\n');
+  expect(await fromPeer({ streamResponse: multilineArrow }, 'answer')).toEqual({
+    output: 'answer',
+  });
+});
 
 it.each([
   [1001, true, false],
