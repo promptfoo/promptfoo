@@ -9,8 +9,8 @@ import cliState from '../../../src/cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../../../src/constants';
 import * as envars from '../../../src/envars';
 import {
-  checkEmailStatusAndMaybeExit,
   EmailValidationError,
+  ensureEmailForRemoteGeneration,
   getAuthor,
   getUserEmail,
 } from '../../../src/globalConfig/accounts';
@@ -66,8 +66,7 @@ vi.mock('../../../src/globalConfig/accounts', async (importOriginal) => ({
   ...(await importOriginal()),
   getAuthor: vi.fn(),
   getUserEmail: vi.fn(),
-  promptForEmailUnverified: async () => ({ emailNeedsValidation: true }),
-  checkEmailStatusAndMaybeExit: vi.fn(),
+  ensureEmailForRemoteGeneration: vi.fn(),
 }));
 vi.mock('../../../src/util/redteamProbeLimit');
 vi.mock('../../../src/util/cloud', async (importOriginal) => ({
@@ -1170,13 +1169,13 @@ describe('redteam generate command', () => {
   it('loads the selected cloud configuration and retains the server’s target settings', async () => {
     const targets = [{ id: providerId, config: { temperature: 0.5 } }];
     vi.mocked(neverGenerateRemote).mockReturnValue(false);
-    vi.mocked(checkEmailStatusAndMaybeExit).mockResolvedValue('ok');
+    vi.mocked(ensureEmailForRemoteGeneration).mockResolvedValue(undefined);
     const cloud = { prompts: ['{{prompt}}'], providers: [], targets };
     vi.mocked(getConfigFromCloud).mockResolvedValue(cloud);
 
     await runCommand(['-c', configId, '-t', targetId, '--description', 'Cloud scan']);
 
-    expect(checkEmailStatusAndMaybeExit).toHaveBeenCalledWith({ validate: true });
+    expect(ensureEmailForRemoteGeneration).toHaveBeenCalledOnce();
     expect(getConfigFromCloud).toHaveBeenCalledWith(configId, targetId);
     expect(readConfig('redteam.yaml')).toMatchObject({
       description: 'Cloud scan',
@@ -1223,7 +1222,7 @@ describe('redteam generate command', () => {
 
   it('reports a recoverable email error once and sets the exit code', async () => {
     vi.mocked(neverGenerateRemote).mockReturnValue(false);
-    vi.mocked(checkEmailStatusAndMaybeExit).mockImplementation(async () => {
+    vi.mocked(ensureEmailForRemoteGeneration).mockImplementation(async () => {
       logger.error('Verify your address');
       throw new EmailValidationError('email_verification_required', 'Verify your address');
     });

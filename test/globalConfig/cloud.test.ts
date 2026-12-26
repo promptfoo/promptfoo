@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getEnvString } from '../../src/envars';
 import { CloudConfig, cloudConfig } from '../../src/globalConfig/cloud';
-import { readGlobalConfig, writeGlobalConfig } from '../../src/globalConfig/globalConfig';
+import * as profile from '../../src/globalConfig/globalConfig';
 import logger from '../../src/logger';
 
 const publicApi = 'https://api.promptfoo.app';
@@ -12,8 +12,8 @@ const privateApp = 'https://reports.example';
 const cutoff = '2026-03-09T00:00:00.000Z';
 const beforeCutoff = '2026-03-08T23:59:59.999Z';
 const identity = {
-  user: { id: 'user-1', createdAt: cutoff },
-  organization: { id: 'org-1' },
+  user: { id: 'user-1', name: 'User', email: 'user@example.com', createdAt: cutoff },
+  organization: { id: 'org-1', name: 'Organization' },
   app: { url: privateApp },
 };
 
@@ -29,10 +29,10 @@ describe('CloudConfig', () => {
   });
 
   it('reads the selected configuration when a deferred instance is first used', () => {
-    writeGlobalConfig({ cloud: { apiKey: 'early' } });
+    profile.writeGlobalConfig({ cloud: { apiKey: 'early' } });
     const eager = new CloudConfig();
     const deferred = new CloudConfig(false);
-    writeGlobalConfig({ cloud: { apiKey: 'selected' } });
+    profile.writeGlobalConfig({ cloud: { apiKey: 'selected' } });
     expect(eager.getApiKey()).toBe('early');
     expect(deferred.getApiKey()).toBe('selected');
   });
@@ -53,7 +53,7 @@ describe('CloudConfig', () => {
     vi.stubEnv('PROMPTFOO_CLOUD_API_URL', 'https://env.example/prefix///');
     vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', 'X-Env');
     vi.stubEnv('PROMPTFOO_API_KEY', 'env-key');
-    writeGlobalConfig({
+    profile.writeGlobalConfig({
       id: 'installation',
       cloud: {
         apiHost: privateApi + '///',
@@ -70,7 +70,7 @@ describe('CloudConfig', () => {
     expect(saved.getAppUrl()).toBe(privateApp);
     expect(saved.getSharing()).toBe(false);
     saved.delete();
-    const persisted = readGlobalConfig();
+    const persisted = profile.readGlobalConfig();
     expect(persisted.id).toBe('installation');
     expect(persisted.cloud?.apiKey).toBeUndefined();
     expect(saved.getApiHost()).toBe('https://env.example/prefix');
@@ -81,7 +81,7 @@ describe('CloudConfig', () => {
   });
 
   it('validates a login token under its requested header instead of the saved header', async () => {
-    writeGlobalConfig({ cloud: { authHeaderName: 'X-Saved' } });
+    profile.writeGlobalConfig({ cloud: { authHeaderName: 'X-Saved' } });
     const saved = new CloudConfig();
     await saved.validateApiToken('candidate-token', privateApi, 'X-Login');
     const [url, options] = vi.mocked(fetch).mock.calls[0];
@@ -89,6 +89,33 @@ describe('CloudConfig', () => {
     const headers = new Headers(options?.headers);
     expect(headers.get('X-Login')).toBe('Bearer candidate-token');
     expect(headers.has('X-Saved')).toBe(false);
+  });
+
+  it('saves a validated key and its destination together, even when switching hosts', async () => {
+    cloudConfig.setApiKey('previous');
+    const save = vi.spyOn(profile, 'writeGlobalConfigPartial');
+    save.mockImplementationOnce(() => {
+      throw new Error('write failed');
+    });
+
+    await expect(cloudConfig.validateAndSetApiToken('next', privateApi)).rejects.toThrow(
+      'write failed',
+    );
+    expect(cloudConfig.getApiKey()).toBe('previous');
+    expect(cloudConfig.getApiHost()).toBe(publicApi);
+    expect(new CloudConfig().getApiKey()).toBe('previous');
+
+    save.mockClear();
+    await cloudConfig.validateAndSetApiToken('next', privateApi);
+    expect(save).toHaveBeenCalledExactlyOnceWith({
+      cloud: expect.objectContaining({
+        apiKey: 'next',
+        apiHost: privateApi,
+        appUrl: privateApp,
+        currentOrganizationId: identity.organization.id,
+      }),
+      account: expect.objectContaining({ email: identity.user.email }),
+    });
   });
 
   it('warns once if the generic API_HOST might be mistaken for the cloud destination', () => {

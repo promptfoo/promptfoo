@@ -3,18 +3,10 @@ import { z } from 'zod';
 import { TestSuiteSchema, UnifiedConfigSchema } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { ConfigResolutionError, resolveConfigs } from '../../../util/config/load';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { TestCase, TestSuite, UnifiedConfig } from '../../../types/index';
-
-interface ValidationResults {
-  isValid: boolean;
-  errors: string[];
-  warnings: string[];
-  config?: Partial<UnifiedConfig>;
-  testSuite?: Partial<TestSuite>;
-}
+import type { TestCase, UnifiedConfig } from '../../../types/index';
 
 /**
  * Tool to validate promptfoo configuration files
@@ -30,7 +22,7 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
           dedent`
             Paths to configuration files to validate.
             Examples: ["promptfooconfig.yaml"], ["config/eval.yaml", "config/prompts.yaml"].
-            Defaults to "promptfooconfig.yaml" in current directory.
+            Defaults to the promptfooconfig file in the current directory.
           `,
         ),
     },
@@ -38,92 +30,40 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
       const { configPaths } = args;
 
       try {
-        // Load default configuration
-        let defaultConfig;
-        try {
-          const result = await loadDefaultConfig();
-          defaultConfig = result.defaultConfig;
-        } catch (error) {
-          return createToolResponse(
-            'validate_promptfoo_config',
-            false,
-            {
-              originalError: error instanceof Error ? error.message : 'Unknown error',
-            },
-            'Failed to load default configuration. Ensure promptfoo is properly installed.',
-          );
-        }
-
-        // Use the same logic as the validate command
-        const configPathsArray =
-          configPaths || (process.cwd() ? ['promptfooconfig.yaml'] : undefined);
+        const { defaultConfig, defaultConfigPath } = configPaths?.length
+          ? { defaultConfig: {}, defaultConfigPath: undefined }
+          : await loadDefaultConfig();
+        const configPathsArray = configPaths?.length
+          ? configPaths
+          : [defaultConfigPath || 'promptfooconfig.yaml'];
 
         const { config, testSuite } = await resolveConfigs(
           { config: configPathsArray },
           defaultConfig,
         );
 
-        const validationResults: ValidationResults = {
-          isValid: true,
-          errors: [],
-          warnings: [],
-        };
-
-        // Validate config schema
         const configParse = UnifiedConfigSchema.safeParse(config);
-        if (configParse.success) {
-          validationResults.config = config;
-        } else {
-          const formattedError = z.prettifyError(configParse.error);
-          validationResults.errors.push(`Configuration validation error: ${formattedError}`);
-          validationResults.isValid = false;
-        }
-
-        // Validate test suite schema
         const suiteParse = TestSuiteSchema.safeParse(testSuite);
-        if (suiteParse.success) {
-          validationResults.testSuite = testSuite;
-        } else {
-          const formattedError = z.prettifyError(suiteParse.error);
-          validationResults.errors.push(`Test suite validation error: ${formattedError}`);
-          validationResults.isValid = false;
+        if (!configParse.success) {
+          return toolError('validate_promptfoo_config', 'Configuration validation failed');
         }
 
-        // Add helpful warnings and analysis
-        if (configParse.success) {
-          const analysis = analyzeConfiguration(config);
-          validationResults.warnings.push(...analysis.warnings);
-
-          // Add summary information
-          const summary = {
-            promptCount: analysis.promptCount,
-            providerCount: analysis.providerCount,
-            testCount: analysis.testCount,
-            totalEvaluations: analysis.totalEvaluations,
-            hasAssertions: analysis.hasAssertions,
-            configFiles: configPathsArray,
-          };
-
-          return createToolResponse('validate_promptfoo_config', true, {
-            ...validationResults,
-            summary,
-          });
-        }
-
-        return validationResults.isValid
-          ? createToolResponse('validate_promptfoo_config', true, validationResults)
-          : createToolResponse(
-              'validate_promptfoo_config',
-              false,
-              validationResults,
-              'Configuration validation failed',
-            );
+        // A valid configuration still returns its analysis when the resolved suite is invalid.
+        const { warnings, ...summary } = analyzeConfiguration(config);
+        return toolSuccess('validate_promptfoo_config', {
+          isValid: suiteParse.success,
+          errors: suiteParse.success
+            ? []
+            : ['Test suite validation error: ' + z.prettifyError(suiteParse.error)],
+          warnings,
+          config,
+          testSuite: suiteParse.success ? testSuite : undefined,
+          summary: { ...summary, configFiles: configPathsArray },
+        });
       } catch (error: unknown) {
         if (error instanceof Error && error.message.includes('ENOENT')) {
-          return createToolResponse(
+          return toolError(
             'validate_promptfoo_config',
-            false,
-            undefined,
             'Configuration file not found. Check the file path or create a new config.',
           );
         }
@@ -134,10 +74,8 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
             : error instanceof Error
               ? error.message
               : 'Unknown error occurred';
-        return createToolResponse(
+        return toolError(
           'validate_promptfoo_config',
-          false,
-          undefined,
           `Failed to validate configuration: ${errorMessage}`,
         );
       }
@@ -145,16 +83,7 @@ export function registerValidatePromptfooConfigTool(server: McpServer) {
   );
 }
 
-interface ConfigurationAnalysis {
-  warnings: string[];
-  promptCount: number;
-  providerCount: number;
-  testCount: number;
-  totalEvaluations: number;
-  hasAssertions: boolean;
-}
-
-function analyzeConfiguration(config: Partial<UnifiedConfig>): ConfigurationAnalysis {
+function analyzeConfiguration(config: Partial<UnifiedConfig>) {
   const warnings: string[] = [];
 
   const promptCount = Array.isArray(config.prompts)

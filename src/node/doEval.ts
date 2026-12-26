@@ -14,10 +14,9 @@ import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
 import {
-  checkEmailStatusAndMaybeExit,
   EmailValidationError,
+  ensureEmailForRemoteGeneration,
   getAuthor,
-  promptForEmailUnverified,
 } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger, { getLogLevel } from '../logger';
@@ -29,7 +28,6 @@ import { createShareableUrl, isSharingEnabled } from '../share';
 import { generateTable } from '../table';
 import telemetry from '../telemetry';
 import { flushOtel, shutdownOtel } from '../tracing/otelSdk';
-import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
 import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
 import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
@@ -305,11 +303,13 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+type SelectSuite = (suite: TestSuite, config: Partial<UnifiedConfig>) => void;
+
 export async function doEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  { selectSuite, ...evaluateOptions }: InternalEvaluateOptions & { selectSuite?: SelectSuite },
   useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
@@ -322,6 +322,7 @@ export async function doEval(
       evaluateOptions,
       envFileOverrides,
       useEnvironmentDelay,
+      selectSuite,
     ),
   );
 }
@@ -333,6 +334,7 @@ async function doEvalWithEnv(
   evaluateOptions: InternalEvaluateOptions,
   envFileOverrides: EnvOverrides | undefined,
   useEnvironmentDelay: boolean,
+  selectSuite?: SelectSuite,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
@@ -566,6 +568,8 @@ async function doEvalWithEnv(
         await runDbMigrations();
       }
     }
+    // Apply caller selections to the resolved suite before validation or persistence.
+    selectSuite?.(testSuite, config);
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
     cliState.basePath = _basePath;
@@ -667,7 +671,8 @@ async function doEvalWithEnv(
         (useEnvironmentDelay ? getEnvInt('PROMPTFOO_DELAY_MS', 0) : 0);
     }
 
-    if (cache === false) {
+    // The evaluator scopes cache=false per run. Only CLI runs may change the process default.
+    if (isCliInvocation && cache === false) {
       logger.info('Cache is disabled.');
       disableCache();
     }
@@ -764,12 +769,7 @@ async function doEvalWithEnv(
       testSuite.tests &&
       testSuite.tests.length > 0
     ) {
-      let hasValidEmail = false;
-      while (!hasValidEmail) {
-        const { emailNeedsValidation } = await promptForEmailUnverified();
-        const res = await checkEmailStatusAndMaybeExit({ validate: emailNeedsValidation });
-        hasValidEmail = res === EMAIL_OK_STATUS;
-      }
+      await ensureEmailForRemoteGeneration();
     }
 
     if (!resumeEval) {

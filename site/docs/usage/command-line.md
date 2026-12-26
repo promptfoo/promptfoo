@@ -299,7 +299,7 @@ List various resources like evals, prompts, and datasets.
 
 ## `promptfoo logs`
 
-View promptfoo log files directly from the command line.
+View promptfoo log files directly from the command line. A partial name selects the newest matching log of the requested type. If a log disappears during the search, promptfoo skips it.
 
 | Option                 | Description                                | Default |
 | ---------------------- | ------------------------------------------ | ------- |
@@ -837,6 +837,7 @@ BETA: Generate synthetic test cases based on existing prompts and variables.
 | `--numPersonas <number>`            | Number of personas to generate                             | 5                    |
 | `--numTestCasesPerPersona <number>` | Number of test cases per persona                           | 3                    |
 | `--provider <provider>`             | Provider to use for generating test cases                  | default grader       |
+| `--env-file <path>`                 | Path to an environment file for generation                 |                      |
 | `--no-cache`                        | Do not read or write results to disk cache                 | false                |
 
 For example, this command will modify your default config file (usually `promptfooconfig.yaml`) with new test cases:
@@ -873,9 +874,10 @@ When brainstorming assertions:
 | `-o, --output <path>`       | Path to write the generated assertions                          | stdout               |
 | `--numAssertions <number>`  | Number of assertions to generate                                | 5                    |
 | `--provider <provider>`     | Provider to use for generating assertions                       | default grader       |
+| `--env-file <path>`         | Path to an environment file for generation                      |                      |
 | `--no-cache`                | Do not read or write results to disk cache                      | false                |
 
-For example, this command will modify your default config file (usually `promptfooconfig.yaml`) with new test cases:
+This command appends assertions to `defaultTest.assert` in a YAML or JSON config. If `defaultTest` references an external file, use `--output` to save the assertions separately.
 
 ```sh
 promptfoo generate assertions -w
@@ -884,7 +886,7 @@ promptfoo generate assertions -w
 This command will generate `pi` and `python` assertions for a specific config and write them to a file, while following special instructions:
 
 ```sh
-promptfoo generate assertions -c my_config.yaml -o new_tests.yaml -i 'I need assertions about pronunciation'
+promptfoo generate assertions -c my_config.yaml -o new_assertions.yaml -i 'I need assertions about pronunciation'
 ```
 
 ## `promptfoo generate redteam`

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  createToolResponse,
+  toolError,
+  toolSuccess,
   truncateText,
   withTimeout,
 } from '../../../../src/commands/mcp/lib/utils';
@@ -11,14 +12,14 @@ it('serializes a falsy tool result and omits data from an error response', () =>
   vi.useFakeTimers({ toFake: ['Date'] });
   const timestamp = '2026-01-01T00:00:00.000Z';
   vi.setSystemTime(new Date(timestamp));
-  const ok = createToolResponse('tool', true, false);
+  const ok = toolSuccess('tool', false);
   expect(JSON.parse(ok.content[0].text)).toEqual({
     tool: 'tool',
     success: true,
     timestamp,
     data: false,
   });
-  const failure = createToolResponse('tool', false, { secret: 'private' }, 'denied');
+  const failure = toolError('tool', 'denied');
   expect(JSON.parse(failure.content[0].text)).toEqual({
     tool: 'tool',
     success: false,

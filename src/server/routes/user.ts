@@ -124,13 +124,6 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
     // Use the same validation logic as CLI
     const { user, organization, app } = await cloudConfig.validateAndSetApiToken(apiKey, host);
 
-    // Sync email to local config (same as CLI)
-    const existingEmail = getUserEmail();
-    if (existingEmail && existingEmail !== user.email) {
-      logger.info(`Updating local email configuration from ${existingEmail} to ${user.email}`);
-    }
-    setUserEmail(user.email);
-
     // Record telemetry and consent
     await telemetry.record('webui_api', {
       event: 'api_key_login',

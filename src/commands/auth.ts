@@ -29,80 +29,70 @@ type LoginCommandOptions = {
 
 type UserTeam = Awaited<ReturnType<typeof getUserTeams>>[number];
 
-function getOrganizationTeams(
+function resolveLoginTeams(
   teams: UserTeam[],
-  requestedOrganizationId: string | undefined,
-  fallbackOrganizationId: string,
-): { organizationId: string; teams: UserTeam[] } {
-  const organizationId = requestedOrganizationId || fallbackOrganizationId;
-  const organizationTeams = teams.filter((team) => team.organizationId === organizationId);
-  if (organizationTeams.length === 0 && organizationId !== fallbackOrganizationId) {
+  { org, team }: LoginCommandOptions,
+  tokenOrganizationId: string,
+) {
+  const organizationId = org || tokenOrganizationId;
+  const organizationTeams = teams.filter((t) => t.organizationId === organizationId);
+  if (!organizationTeams.length && organizationId !== tokenOrganizationId) {
     const organizationIds = [
-      ...new Set([fallbackOrganizationId, ...teams.map((team) => team.organizationId)]),
+      ...new Set([tokenOrganizationId, ...teams.map((t) => t.organizationId)]),
     ].join(', ');
     throw new Error(
       `Organization '${organizationId}' not found in your accessible teams. Available organizations: ${organizationIds}`,
     );
   }
-  return { organizationId, teams: organizationTeams };
-}
-
-function resolveTeamFromOrganizationTeams(
-  teams: UserTeam[],
-  teamIdentifier: string,
-  organizationId: string,
-): UserTeam {
-  const selectedTeam = findTeam(teams, teamIdentifier);
-  if (selectedTeam) {
-    return selectedTeam;
+  if (!team) {
+    return { organizationId, teams: organizationTeams };
   }
 
-  const availableTeams = teams.map((team) => team.name).join(', ');
-  throw new Error(
-    `Team '${teamIdentifier}' not found in organization '${organizationId}'. Available teams: ${availableTeams}`,
-  );
+  // --org restricts the search. Otherwise prefer the token's organization for names and slugs.
+  const candidates = org ? organizationTeams : teams;
+  const selectedTeam = findTeam(candidates, team, org ? undefined : organizationId);
+  if (!selectedTeam) {
+    const availableTeams = candidates.map((t) => t.name).join(', ');
+    const scope = org ? ` in organization '${organizationId}'` : '';
+    throw new Error(`Team '${team}' not found${scope}. Available teams: ${availableTeams}`);
+  }
+  return {
+    organizationId: selectedTeam.organizationId,
+    teams: teams.filter((t) => t.organizationId === selectedTeam.organizationId),
+    selectedTeam,
+  };
 }
 
-async function setupTeamContext(
+async function selectLoginTeam(
   cmdObj: LoginCommandOptions,
-  organizationId: string,
-  teams?: UserTeam[],
-): Promise<void> {
+  apiHost: string,
+  authHeaderName: string,
+  tokenOrganizationId: string,
+) {
   try {
-    let organizationTeams = teams;
-
-    if (!organizationTeams) {
-      const allTeams = await getUserTeams();
-      organizationTeams = allTeams.filter((team) => team.organizationId === organizationId);
-      if (organizationTeams.length === 0 && allTeams.length > 0) {
-        logger.warn(
-          `No accessible teams in organization '${organizationId}'. Log in with an API key for the organization you want to use: 'promptfoo auth login --api-key <apiKey>'.`,
-        );
-      }
+    const teams = await getUserTeams(apiHost, cmdObj.apiKey!, authHeaderName);
+    const {
+      organizationId,
+      teams: organizationTeams,
+      selectedTeam: explicitTeam,
+    } = resolveLoginTeams(teams, cmdObj, tokenOrganizationId);
+    if (!cmdObj.org && !organizationTeams.length && teams.length) {
+      logger.warn(
+        `No accessible teams in organization '${organizationId}'. Log in with an API key for the organization you want to use: 'promptfoo auth login --api-key <apiKey>'.`,
+      );
     }
 
-    cloudConfig.cacheTeams(organizationTeams, organizationId);
-
-    const savedTeamId = cloudConfig.getCurrentTeamId(organizationId);
-    const savedTeam = organizationTeams.find((team) => team.id === savedTeamId);
-    let selectedTeam;
+    const savedTeamId =
+      cloudConfig.getApiHost() === apiHost
+        ? cloudConfig.getCurrentTeamId(organizationId)
+        : undefined;
+    let selectedTeam = explicitTeam ?? organizationTeams.find((team) => team.id === savedTeamId);
     let teamLabelSuffix = '';
 
-    if (cmdObj.team) {
-      selectedTeam = resolveTeamFromOrganizationTeams(
-        organizationTeams,
-        cmdObj.team,
-        organizationId,
-      );
-    } else if (savedTeam) {
-      // Each organization remembers its team selection across logins.
-      selectedTeam = savedTeam;
-    } else if (savedTeamId && organizationTeams.length > 0) {
-      selectedTeam = getOldestTeam(organizationTeams);
-    } else if (organizationTeams.length === 1) {
-      selectedTeam = organizationTeams[0];
-    } else if (organizationTeams.length > 1) {
-      if (isNonInteractive()) {
+    if (!selectedTeam && organizationTeams.length > 0) {
+      if (savedTeamId || organizationTeams.length === 1) {
+        selectedTeam = getOldestTeam(organizationTeams);
+      } else if (isNonInteractive()) {
         selectedTeam = getOldestTeam(organizationTeams);
         logger.warn(
           chalk.yellow(
@@ -141,9 +131,9 @@ async function setupTeamContext(
     }
 
     if (selectedTeam) {
-      cloudConfig.setCurrentTeamId(selectedTeam.id, organizationId);
       logger.info(`Team: ${chalk.cyan(selectedTeam.name)}${teamLabelSuffix}`);
     }
+    return { organizationId, teamId: selectedTeam?.id };
   } catch (teamError) {
     if (cmdObj.org || cmdObj.team) {
       throw teamError;
@@ -156,61 +146,20 @@ async function setupTeamContext(
 
 async function loginWithApiKey(cmdObj: LoginCommandOptions, apiHost: string): Promise<void> {
   const authHeaderName = cmdObj.authHeaderName || cloudConfig.getAuthHeaderName();
-  const { user, organization, app, hasActiveLicense } = await cloudConfig.validateApiToken(
-    cmdObj.apiKey!,
-    apiHost,
-    authHeaderName,
-  );
-
+  const login = await cloudConfig.validateApiToken(cmdObj.apiKey!, apiHost, authHeaderName);
+  const { user, organization } = login;
+  const selection = await selectLoginTeam(cmdObj, apiHost, authHeaderName, organization.id);
   const existingEmail = getUserEmail();
-  let organizationId = organization.id;
-  let organizationTeams: UserTeam[] | undefined;
-
-  if (cmdObj.org || cmdObj.team) {
-    const allTeams = await getUserTeams(apiHost, cmdObj.apiKey!, authHeaderName);
-    const resolvedOrganizationTeams = getOrganizationTeams(allTeams, cmdObj.org, organization.id);
-    organizationId = resolvedOrganizationTeams.organizationId;
-    organizationTeams = resolvedOrganizationTeams.teams;
-
-    if (cmdObj.team && !cmdObj.org) {
-      // Prefer the key's organization when several organizations share a team name or slug.
-      const selectedTeam = findTeam(allTeams, cmdObj.team, organizationId);
-      if (!selectedTeam) {
-        const availableTeams = allTeams.map((team) => team.name).join(', ');
-        throw new Error(`Team '${cmdObj.team}' not found. Available teams: ${availableTeams}`);
-      }
-      organizationId = selectedTeam.organizationId;
-      organizationTeams = allTeams.filter((team) => team.organizationId === organizationId);
-    }
-
-    if (cmdObj.team) {
-      resolveTeamFromOrganizationTeams(organizationTeams, cmdObj.team, organizationId);
-    }
-  }
-
-  cloudConfig.saveValidatedApiToken(
-    cmdObj.apiKey!,
-    apiHost,
-    user,
-    app,
-    hasActiveLicense,
-    authHeaderName,
-  );
+  cloudConfig.saveValidatedApiToken(cmdObj.apiKey!, apiHost, authHeaderName, login, selection);
   if (existingEmail && existingEmail !== user.email) {
     logger.info(
       chalk.yellow(`Updating local email configuration from ${existingEmail} to ${user.email}`),
     );
   }
-  setUserEmail(user.email);
-  cloudConfig.setCurrentOrganization(organizationId);
-
-  await setupTeamContext(cmdObj, organizationId, organizationTeams);
 
   logger.info(chalk.green.bold('Successfully logged in'));
   logger.info(`User: ${chalk.cyan(user.email)}`);
-  logger.info(
-    `Organization: ${chalk.cyan(getCloudOrganizationLabel(organization, organizationId))}`,
-  );
+  logger.info(`Organization: ${chalk.cyan(getCloudOrganizationLabel(organization))}`);
   logger.info(`App: ${chalk.cyan(cloudConfig.getAppUrl())}`);
 }
 

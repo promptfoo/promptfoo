@@ -130,6 +130,8 @@ describe('POST /api/user/login', () => {
     'persists a 512-character key at the requested host with custom header %s',
     async (header) => {
       cloudConfig.setApiKey('previous');
+      cloudConfig.setCurrentOrganization('previous-org');
+      cloudConfig.setCurrentTeamId('previous-team', 'org');
       vi.stubEnv('PROMPTFOO_CLOUD_AUTH_HEADER', header);
       const apiKey = 'k'.repeat(512);
       const apiHost = 'https://tenant.example';
@@ -141,7 +143,10 @@ describe('POST /api/user/login', () => {
       vi.mocked(fetch).mockResolvedValue(
         Response.json({ ...identity, user: { ...identity.user, apiKey }, hasActiveLicense: false }),
       );
-      const response = await api.post('/api/user/login').send({ apiKey, apiHost }).expect(200);
+      const response = await api
+        .post('/api/user/login')
+        .send({ apiKey, apiHost: apiHost + '/' })
+        .expect(200);
       const request = new Request(...vi.mocked(fetch).mock.calls[0]);
       expect(request.url).toBe(apiHost + '/api/v1/users/me');
       expect(request.headers.get(header ?? 'authorization')).toBe('Bearer ' + apiKey);
@@ -153,12 +158,25 @@ describe('POST /api/user/login', () => {
       expect(getUserEmail()).toBe(email);
       const saved = new CloudConfig();
       expect(saved.getApiHost()).toBe(apiHost);
+      expect(saved.getCurrentOrganizationId()).toBe('org');
+      expect(saved.getCurrentTeamId('org')).toBeUndefined();
       expect(saved.getApiKey()).toBe(apiKey);
       expect(saved.getAppUrl()).toBe(identity.app.url);
       expect(saved.getSharing()).toBe(true);
       expect(saved.getAuthHeaders()).toEqual({ [header ?? 'Authorization']: 'Bearer ' + apiKey });
     },
   );
+
+  it('preserves the saved profile when a successful HTTP response is missing the user', async () => {
+    cloudConfig.setApiKey('previous');
+    const before = readGlobalConfig();
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json({ organization: { id: 'org' }, app: { url: 'https://app.example' } }),
+    );
+    await api.post('/api/user/login').send({ apiKey: 'candidate-key' }).expect(401);
+    expect(readGlobalConfig()).toEqual(before);
+    expect(cloudConfig.getApiKey()).toBe('previous');
+  });
 
   it('hides upstream error details and preserves the saved login after a 401', async () => {
     cloudConfig.setApiHost('https://previous.example');

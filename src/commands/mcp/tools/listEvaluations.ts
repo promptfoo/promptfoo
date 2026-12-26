@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getEvalSummaries } from '../../../models/eval';
 import { paginate } from '../lib/performance';
-import { createToolResponse } from '../lib/utils';
+import { toolError, toolSuccess } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 export function registerListEvaluationsTool(server: McpServer) {
@@ -48,28 +48,21 @@ export function registerListEvaluationsTool(server: McpServer) {
           cacheStats: { size: 0, calculatedSize: 0 },
         };
 
-        return createToolResponse('list_evaluations', true, {
+        return toolSuccess('list_evaluations', {
           evaluations: paginatedResult.data,
           pagination: paginatedResult.pagination,
           summary,
         });
       } catch (error: unknown) {
         if (error instanceof Error && error.message.includes('database')) {
-          return createToolResponse(
+          return toolError(
             'list_evaluations',
-            false,
-            { originalError: error.message },
             'Failed to access evaluation database. Ensure promptfoo is properly initialized.',
           );
         }
 
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        return createToolResponse(
-          'list_evaluations',
-          false,
-          undefined,
-          `Failed to list evaluations: ${errorMessage}`,
-        );
+        return toolError('list_evaluations', `Failed to list evaluations: ${errorMessage}`);
       }
     },
   );

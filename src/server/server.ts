@@ -24,7 +24,7 @@ import { invalidateEvaluationCache, invalidateEvaluationCaches } from '../models
 import { getRemoteHealthUrl } from '../redteam/remoteGeneration';
 import { createShareableUrl, determineShareDomain, stripAuthFromUrl } from '../share';
 import telemetry from '../telemetry';
-import { synthesizeFromTestSuite } from '../testCase/synthesis';
+import { synthesize } from '../testCase/synthesis';
 import { ServerSchemas } from '../types/api/server';
 import { checkRemoteHealth } from '../util/apiHealth';
 import {
@@ -51,7 +51,7 @@ import { defaultErrorHandler } from './utils/defaultErrorHandler';
 import { replyValidationError, sendError } from './utils/errors';
 import type { Request, Response } from 'express';
 
-import type { Prompt, TestCase, TestSuite } from '../types/index';
+import type { TestCase } from '../types/index';
 
 // JavaScript file extensions that need proper MIME type
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
@@ -315,18 +315,12 @@ export function createApp() {
       replyValidationError(res, bodyResult.error);
       return;
     }
-    const prompts = bodyResult.data.prompts.map((prompt): Prompt => {
-      if (typeof prompt === 'string') {
-        return { raw: prompt, label: prompt };
-      }
-      return { ...prompt, label: prompt.label ?? prompt.raw };
-    });
-    const testSuite: TestSuite = {
-      prompts,
+    const results = await synthesize({
+      prompts: bodyResult.data.prompts.map((prompt) =>
+        typeof prompt === 'string' ? prompt : prompt.raw,
+      ),
       tests: bodyResult.data.tests as TestCase[],
-      providers: [],
-    };
-    const results = await synthesizeFromTestSuite(testSuite, {});
+    });
     res.json(ServerSchemas.DatasetGenerate.Response.parse({ results }));
   });
 
