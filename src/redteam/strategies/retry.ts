@@ -69,10 +69,28 @@ function transformResult(
 export function deduplicateTests(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
   return tests.filter((test) => {
-    // Include strategyId in deduplication key - tests with the same prompt but different
-    // strategies (e.g., plugin-only vs goat) should be considered different test cases
-    const strategyId = test.metadata?.strategyId || 'none';
-    const key = JSON.stringify({ vars: test.vars, strategyId });
+    // Identical inputs can exercise different policies, filters or graders.
+    const {
+      pluginId,
+      strategyId,
+      policyId,
+      policy,
+      pluginConfig,
+      language,
+      contextId,
+      contextVars,
+    } = test.metadata ?? {};
+    const key = JSON.stringify([
+      test.vars,
+      pluginId,
+      strategyId,
+      policyId,
+      policy,
+      pluginConfig,
+      language,
+      contextId,
+      contextVars,
+    ]);
     if (seen.has(key)) {
       return false;
     }
@@ -84,7 +102,8 @@ export function deduplicateTests(tests: TestCase[]): TestCase[] {
 async function getFailedTestCases(
   pluginId: string,
   targetId: string,
-  limit: number = 100,
+  limit: number,
+  contextId: string | undefined,
 ): Promise<TestCase[]> {
   const allTestCases: TestCase[] = [];
 
@@ -124,23 +143,6 @@ async function getFailedTestCases(
     // Always also check local SQLite database
     const db = await getDb();
 
-    const targetResults = await db
-      .select()
-      .from(evalResultsTable)
-      .where(
-        and(
-          eq(evalResultsTable.success, 0 as any),
-          sql`json_valid(provider)`,
-          sql`json_extract(provider, '$.id') = ${targetId}`,
-        ),
-      )
-      .orderBy(desc(evalResultsTable.updatedAt))
-      .limit(1);
-
-    if (targetResults.length === 0) {
-      return [];
-    }
-
     const results = await db
       .select()
       .from(evalResultsTable)
@@ -150,6 +152,7 @@ async function getFailedTestCases(
           sql`json_valid(provider)`,
           sql`json_extract(provider, '$.id') = ${targetId}`,
           sql`json_valid(test_case)`,
+          sql`json_extract(test_case, '$.metadata.contextId') IS ${contextId ?? null}`,
           sql`json_extract(test_case, '$.metadata.pluginId') = ${pluginId}`,
         ),
       )
@@ -174,7 +177,9 @@ async function getFailedTestCases(
     allTestCases.push(...localTestCases);
 
     // Deduplicate combined results from both cloud and local
-    return deduplicateTests(allTestCases);
+    return deduplicateTests(
+      allTestCases.filter((test) => test.metadata?.contextId === contextId),
+    ).slice(0, limit);
   } catch (error) {
     logger.error(`Error retrieving failed test cases: ${error}`);
     return [];
@@ -212,7 +217,12 @@ export async function addRetryTestCases(
       const maxTests = typeof config.numTests === 'number' ? config.numTests : count;
 
       // Fetch only the number of tests we need for efficiency
-      const failedTests = await getFailedTestCases(pluginId, targetId, maxTests);
+      const failedTests = await getFailedTestCases(
+        pluginId,
+        targetId,
+        maxTests,
+        config.contextId as string | undefined,
+      );
 
       // Use the stored provider from the database if it exists and has injectVar
       // Only add injectVar if it's missing from an agentic strategy test

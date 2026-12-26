@@ -292,6 +292,7 @@ export interface RedteamFileConfig extends CommonOptions {
 }
 
 export interface SynthesizeOptions extends CommonOptions {
+  context?: RedteamContext;
   abortSignal?: AbortSignal;
   redteamGenerationContext?: RedteamGenerationContext;
   /** Cloud target database ID used to preserve target-owned task context during generation. */

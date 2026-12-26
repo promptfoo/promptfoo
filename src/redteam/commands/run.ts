@@ -38,7 +38,7 @@ export function redteamRunCommand(program: Command) {
       '-o, --output [path]',
       'Use YAML to save reusable tests or JSON to export scan results. Defaults to redteam.yaml next to the configuration file.',
     )
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
+    .option('--no-cache', 'Do not read or write results to disk cache')
     .option('-j, --max-concurrency <number>', 'Maximum number of concurrent API calls', (val) =>
       Number.parseInt(val, 10),
     )

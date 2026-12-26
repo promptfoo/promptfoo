@@ -49,14 +49,9 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
   try {
     let configPath: string = options.config ?? 'promptfooconfig.yaml';
 
-    // If output filepath is not provided, locate the out file in the same directory as the config file:
-    let redteamPath;
-    if (options.output) {
-      redteamPath = options.output;
-    } else {
-      const configDir = path.dirname(configPath);
-      redteamPath = path.join(configDir, 'redteam.yaml');
-    }
+    const suiteOutput =
+      options.output && /\.ya?ml$/i.test(options.output) ? options.output : undefined;
+    let redteamPath = options.output || path.join(path.dirname(configPath), 'redteam.yaml');
 
     if (options.liveRedteamConfig) {
       // Write liveRedteamConfig to a temporary file
@@ -68,7 +63,7 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
         flag: 'wx',
         mode: 0o600,
       });
-      redteamPath = tmpFile;
+      redteamPath = suiteOutput ?? tmpFile;
       // Do not use default config.
       configPath = tmpFile;
       logger.debug(`Using live config from ${tmpFile}`);
@@ -119,7 +114,7 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
         ...evalOptions,
         config: [redteamPath],
         // A YAML path is the reusable suite. Never overwrite it with the evaluation report.
-        output: options.output && !/\.ya?ml$/i.test(options.output) ? [options.output] : undefined,
+        output: options.output && !suiteOutput ? [options.output] : undefined,
         cache: options.cache ?? true,
         write: true,
         filterPrompts: options.filterPrompts,

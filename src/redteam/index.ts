@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
@@ -243,6 +244,7 @@ type PluginResult = FailedPluginInfo & {
   label?: string;
   policyId?: string;
   language?: string;
+  filters?: RedteamPluginObject['config'];
   generated: number;
   excluded?: boolean;
 };
@@ -267,7 +269,12 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
           row.generated > 0 &&
           row.pluginId === metadata.pluginId &&
           (!row.policyId || row.policyId === policyId) &&
-          (!row.language || row.language === language),
+          (!row.language || row.language === language) &&
+          Object.entries(row.filters ?? {}).every(
+            ([key, value]) =>
+              ['policy', 'language', 'severity'].includes(key) ||
+              isDeepStrictEqual(value, metadata.pluginConfig?.[key]),
+          ),
       );
       if (matches.length === 1) {
         covered.add(matches[0]);
@@ -677,26 +684,20 @@ async function applyStrategies(
       return true;
     });
 
-    // Apply numTests pre-limit if configured (with defensive check for NaN/Infinity)
-    const numTestsLimit = strategy.config?.numTests;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit >= 0) {
-      // Early exit for numTests=0 - skip strategy entirely
-      if (numTestsLimit === 0) {
-        logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
-        continue;
-      }
+    const numTests = strategy.config?.numTests;
+    if (numTests === 0) {
+      logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
+      continue;
     }
-
-    // Pre-limit test cases before passing to strategy (avoids wasted computation)
-    let testCasesToProcess = applicableTestCases;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (applicableTestCases.length > numTestsLimit) {
-        logger.debug(
-          `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
-        );
-        testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
-      }
-    }
+    // Retry applies its own limit per plugin and target, not across all inputs.
+    const limit =
+      strategy.id !== 'retry' &&
+      typeof numTests === 'number' &&
+      Number.isFinite(numTests) &&
+      numTests > 0
+        ? numTests
+        : undefined;
+    const testCasesToProcess = limit ? applicableTestCases.slice(0, limit) : applicableTestCases;
 
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
       testCasesToProcess,
@@ -722,14 +723,11 @@ async function applyStrategies(
       (t): t is NonNullable<typeof t> => t !== null && t !== undefined,
     );
 
-    // Post-cap safety net for strategies that generate more outputs than inputs (1:N fan-out)
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (resultTestCases.length > numTestsLimit) {
-        logger.warn(
-          `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
-        );
-        resultTestCases = resultTestCases.slice(0, numTestsLimit);
-      }
+    if (limit && resultTestCases.length > limit) {
+      logger.warn(
+        `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${limit}).`,
+      );
+      resultTestCases = resultTestCases.slice(0, limit);
     }
 
     resultTestCases = filterOversizedTestCases(
@@ -739,6 +737,23 @@ async function applyStrategies(
       maxCharsPerMessage,
     );
 
+    if (strategy.id === 'retry') {
+      // Never re-materialize historical inputs, or relabel one context's probes as another's.
+      const { contextId, contextVars } = strategy.config ?? {};
+      resultTestCases = resultTestCases.filter(
+        ({ metadata }) =>
+          metadata?.contextId === contextId &&
+          isDeepStrictEqual(metadata?.contextVars ?? {}, contextVars ?? {}),
+      );
+      newTestCases.push(
+        ...resultTestCases.map((test) => ({ ...test, metadata: test.metadata ?? {} })),
+      );
+      strategyResults.retry = {
+        requested: applicableTestCases.length,
+        generated: resultTestCases.length,
+      };
+      continue;
+    }
     newTestCases.push(
       ...(await Promise.all(
         resultTestCases.map(async (t, materializationIndex) => {
@@ -760,14 +775,7 @@ async function applyStrategies(
             vars,
             metadata: {
               ...(t?.metadata || {}),
-              // Don't set strategyId for retry strategy (it's not user-facing)
-              ...(strategy.id !== 'retry' && {
-                strategyId: t?.metadata?.strategyId || strategy.id,
-              }),
-              ...(t?.metadata?.pluginId && { pluginId: t.metadata.pluginId }),
-              ...(t?.metadata?.pluginConfig && {
-                pluginConfig: t.metadata.pluginConfig,
-              }),
+              strategyId: t.metadata?.strategyId || strategy.id,
               ...(inputMaterialization && {
                 inputMaterialization,
               }),
@@ -789,71 +797,22 @@ async function applyStrategies(
             .join('→')})`
         : strategy.id;
 
-    // Check if strategy generated tests across multiple languages
-    // Language can be in metadata.language or metadata.modifiers.language
-    // Note: Language is passed to strategies via test metadata.modifiers.language from plugin generation
-    const languagesInResults = new Set(
-      strategyTestCases
-        .map((t) => getLanguageForTestCase(t))
-        .filter((lang): lang is string => lang !== undefined),
-    );
-
-    // Helper to apply numTests cap to requested count (with defensive check for NaN/Infinity)
-    const applyNumTestsCap = (calculatedRequested: number): number => {
-      const numTestsCap = strategy.config?.numTests;
-      if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-        return Math.min(calculatedRequested, numTestsCap);
-      }
-      return calculatedRequested;
+    const languages = new Set(resultTestCases.map(getLanguageForTestCase));
+    const report = (id: string, inputs: number, generated: number) => {
+      strategyResults[id] = { requested: getTestCount(strategy, inputs, strategies), generated };
     };
-
-    if (languagesInResults.size > 1) {
-      // Strategy was applied to multilingual tests - break down by language
-      // Don't show language suffix for English (en) - it's the default
-      const resultsByLanguage: Record<string, { requested: number; generated: number }> = {};
-
-      for (const lang of languagesInResults) {
-        const testsForLang = resultTestCases.filter((t) => getLanguageForTestCase(t) === lang);
-        const applicableForLang = applicableTestCases.filter(
-          (t) => getLanguageForTestCase(t) === lang,
+    if (languages.size > 1) {
+      for (const lang of languages) {
+        const matches = (test: TestCase) => getLanguageForTestCase(test) === lang;
+        const id = lang === 'en' ? displayId : `${displayId} (${lang ?? 'default'})`;
+        report(
+          id,
+          applicableTestCases.filter(matches).length,
+          resultTestCases.filter(matches).length,
         );
-
-        let n = 1;
-        if (typeof strategy.config?.n === 'number') {
-          n = strategy.config.n;
-        } else if (isFanoutStrategy(strategy.id)) {
-          n = getDefaultNFanout(strategy.id);
-        }
-
-        resultsByLanguage[lang] = {
-          requested: applyNumTestsCap(applicableForLang.length * n),
-          generated: testsForLang.length,
-        };
       }
-
-      for (const [lang, result] of Object.entries(resultsByLanguage)) {
-        const strategyDisplayId = lang === 'en' ? displayId : `${displayId} (${lang})`;
-        strategyResults[strategyDisplayId] = result;
-      }
-    } else if (strategy.id === 'layer') {
-      // Layer strategy: requested count is same as applicable test cases
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length),
-        generated: resultTestCases.length,
-      };
     } else {
-      // get an accurate 'Requested' count for strategies that add additional tests during generation
-      let n = 1;
-      if (typeof strategy.config?.n === 'number') {
-        n = strategy.config.n;
-      } else if (isFanoutStrategy(strategy.id)) {
-        n = getDefaultNFanout(strategy.id);
-      }
-
-      strategyResults[displayId] = {
-        requested: applyNumTestsCap(applicableTestCases.length * n),
-        generated: resultTestCases.length,
-      };
+      report(displayId, applicableTestCases.length, resultTestCases.length);
     }
   }
 
@@ -978,6 +937,7 @@ export function synthesize(options: SynthesizeOptions) {
 async function synthesizeTestCases({
   abortSignal,
   cloudTargetDatabaseId: explicitCloudTargetDatabaseId,
+  context,
   delay,
   entities: entitiesOverride,
   injectVar,
@@ -1154,7 +1114,8 @@ async function synthesizeTestCases({
     invariant(typeof injectVar === 'string', `Inject var must be a string, got ${injectVar}`);
   }
 
-  // Expand plugins first
+  // Contexts share the same options. Expand a copy to avoid accumulating duplicate requests.
+  plugins = [...plugins];
   for (const [category, categoryPlugins] of Object.entries(categories)) {
     const plugin = plugins.find((p) => p.id === category);
     if (plugin) {
@@ -1288,24 +1249,7 @@ async function synthesizeTestCases({
       `Using strategies:\n\n${chalk.yellow(
         nonBasicStrategies
           .map((s) => {
-            // Apply fan-out multiplier if this is a fan-out strategy
-            let n = 1;
-            if (typeof s.config?.n === 'number') {
-              n = s.config.n;
-            } else if (isFanoutStrategy(s.id)) {
-              n = getDefaultNFanout(s.id);
-            }
-            // For non-basic strategies, we want to show the additional tests they generate
-            let testCount = totalPluginTests * n;
-            // Apply numTests cap if configured (consistent with calculateExpectedStrategyTests)
-            const numTestsCap = s.config?.numTests;
-            if (
-              typeof numTestsCap === 'number' &&
-              Number.isFinite(numTestsCap) &&
-              numTestsCap >= 0
-            ) {
-              testCount = Math.min(testCount, numTestsCap);
-            }
+            const testCount = getTestCount(s, totalPluginTests, strategies);
             return `${s.id} (${formatTestCount(testCount, true)})`;
           })
           .sort()
@@ -1470,6 +1414,7 @@ async function synthesizeTestCases({
         label: resultLabel,
         policyId,
         language: lang,
+        filters: plugin.config,
         requested,
         generated: tests.length,
       });
@@ -1505,38 +1450,18 @@ async function synthesizeTestCases({
     }
   });
 
-  // Initialize strategy results
-  const strategyResults: Record<string, { requested: number; generated: number }> = {};
-
-  // Replayed tests are strategy outputs and never inputs to other strategies.
-  let replayedTests: TestCaseWithPlugin[] = [];
+  // All strategies consume fresh plugin tests. Retry contributes only historical outputs.
   const retryStrategy = strategies.find((s) => s.id === 'retry');
   if (retryStrategy) {
-    if (showProgressBar) {
-      progressBar?.update({ task: 'Applying retry strategy' });
-    }
-    logger.debug('Applying retry strategy first');
-    retryStrategy.config = {
-      targetIds: redteamGenerationContext.providerTargetIds,
-      ...retryStrategy.config,
-    };
-    const { testCases: retryTestCases, strategyResults: retryResults } = await applyStrategies(
-      pluginTestCases,
-      [retryStrategy],
-      injectVar,
-      trackedProviderSelection,
-      purpose,
-      undefined,
-      maxCharsPerMessage,
-      redteamGenerationContext,
-      (providerToWrap) => trackGenerationTokenUsage(providerToWrap, generationTokenUsage),
-    );
-    replayedTests = retryTestCases;
-    Object.assign(strategyResults, retryResults);
-    // Update progress bar with retry strategy tests generated
-    if (showProgressBar) {
-      progressBar?.increment(retryTestCases.length);
-    }
+    nonBasicStrategies.unshift({
+      ...retryStrategy,
+      config: {
+        targetIds: redteamGenerationContext.providerTargetIds,
+        ...retryStrategy.config,
+        contextId: context?.id,
+        contextVars: context?.vars,
+      },
+    });
   }
 
   // Check for abort signal or apply non-basic strategies
@@ -1544,31 +1469,25 @@ async function synthesizeTestCases({
   if (showProgressBar && nonBasicStrategies.length > 0) {
     progressBar?.update({ task: 'Applying strategies' });
   }
-  const { testCases: strategyTestCases, strategyResults: otherStrategyResults } =
-    await applyStrategies(
-      pluginTestCases,
-      nonBasicStrategies,
-      injectVar,
-      trackedProviderSelection,
-      purpose,
-      excludeTargetOutputFromAgenticAttackGeneration,
-      maxCharsPerMessage,
-      redteamGenerationContext,
-      (providerToWrap) => trackGenerationTokenUsage(providerToWrap, generationTokenUsage),
-    );
+  const { testCases: strategyTestCases, strategyResults } = await applyStrategies(
+    pluginTestCases,
+    nonBasicStrategies,
+    injectVar,
+    trackedProviderSelection,
+    purpose,
+    excludeTargetOutputFromAgenticAttackGeneration,
+    maxCharsPerMessage,
+    redteamGenerationContext,
+    (providerToWrap) => trackGenerationTokenUsage(providerToWrap, generationTokenUsage),
+  );
 
-  Object.assign(strategyResults, otherStrategyResults);
   // Update progress bar with strategy tests generated
   if (showProgressBar && strategyTestCases.length > 0) {
     progressBar?.increment(strategyTestCases.length);
   }
 
   // Combine test cases based on basic strategy setting
-  const finalTestCases = [
-    ...(includeBasicTests ? pluginTestCases : []),
-    ...replayedTests,
-    ...strategyTestCases,
-  ];
+  const finalTestCases = [...(includeBasicTests ? pluginTestCases : []), ...strategyTestCases];
 
   // Check for abort signal
   checkAbort();

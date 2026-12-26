@@ -6,7 +6,7 @@ description: Implement regression testing by automatically retrying failed cases
 
 # Retry Strategy
 
-The retry strategy replays previously failed test cases to check for regressions. Replayed tests stay in the suite even when you disable the Basic strategy. Other strategies apply only to newly generated tests.
+The retry strategy replays previously failed test cases to check for regressions. Replayed tests stay in the suite even when you disable the Basic strategy. Only failures from the same context and context variables are replayed. A replay counts toward coverage only if its metadata matches the requested policy, language, and plugin filters. Other strategies apply only to newly generated tests.
 
 :::note
 The retry strategy is target-specific - it only retries test cases that previously failed against the same target system (identified by target label). This ensures that the retried test cases are relevant to the specific target's known vulnerabilities.

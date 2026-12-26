@@ -303,6 +303,19 @@ describe('scans of generated configurations', () => {
       },
     );
 
+    it.each(['redteam_generate', 'redteam_run'])(
+      'keeps malformed YAML private in %s',
+      async (tool) => {
+        fs.writeFileSync(files.output, 'apiKey: private-sentinel\nbroken: [');
+        const message = await session.error(tool, {
+          configPath: files.config,
+          output: files.output,
+        });
+        expect(message).toContain('failed');
+        expect(message).not.toContain('private-sentinel');
+      },
+    );
+
     it('reports only failing probes and charges usage only to the original scan', async () => {
       const tokenUsage = { cached: 2, completion: 7, numRequests: 2, prompt: 13, total: 20 };
       const generated = synthesisResult();
@@ -445,6 +458,7 @@ describe('scans of generated configurations', () => {
     fs.writeFileSync(path.join(loadedFromCloud ? '.' : 'tmp', name + '.txt'), name + ' {{prompt}}');
     const result = await doRedteamRun({
       loadedFromCloud,
+      output: loadedFromCloud ? files.output : undefined,
       liveRedteamConfig: {
         providers: ['echo'],
         prompts: ['file://' + name + '.txt'],
@@ -457,7 +471,9 @@ describe('scans of generated configurations', () => {
   }
 
   it('resolves cloud prompts from the project and respects command-line concurrency', async () => {
+    fs.writeFileSync(files.output, 'description: previous suite');
     expect(await scanLiveConfig('cloud', true)).toBe('cloud List my reservations');
+    expect(readConfig().tests).toHaveLength(1);
   });
 
   it('keeps local scans separate when another scan finishes during synthesis', async () => {
@@ -575,6 +591,19 @@ describe('generated configuration', () => {
     expect(metadata).not.toHaveProperty('generationTokenUsage');
     expect(metadata).not.toHaveProperty('generation.tokenUsage');
     expect(metadata).not.toHaveProperty('generationAccounting');
+  });
+
+  it('does not reuse a successful suite when strict generation requests a different plugin', async () => {
+    await doGenerateRedteam(files);
+    const previous = fs.readFileSync(files.output, 'utf8');
+    synthesize.mockResolvedValue({
+      ...synthesisResult(),
+      failedPlugins: [{ pluginId: 'politics', requested: 1 }],
+    });
+    await expect(
+      doGenerateRedteam({ ...files, strict: true, plugins: [{ id: 'politics' }] }),
+    ).rejects.toThrow('politics');
+    expect(fs.readFileSync(files.output, 'utf8')).toBe(previous);
   });
 
   it.each(['filterProviders', 'filterTargets'] as const)(
@@ -1284,7 +1313,9 @@ describe('generation failures', () => {
     const config = await doGenerateRedteam(files);
 
     expect(config?.tests).toEqual([generatedTest]);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'));
+    expect(logger.warn).toHaveBeenCalledWith('Error during provider cleanup', {
+      error: new Error('cleanup failed'),
+    });
   });
 });
 

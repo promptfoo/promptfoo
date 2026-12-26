@@ -10,6 +10,7 @@ import {
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
   REDTEAM_MODEL,
 } from '../../../redteam/constants';
+import { getRedteamRunErrorMessage } from '../../../redteam/shared';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { RedteamGenerateOptionsSchema } from '../../../validators/redteam';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
@@ -173,21 +174,7 @@ export function registerRedteamGenerateTool(server: McpServer) {
           progressBar = true,
         } = args;
 
-        // Load default config
-        let defaultConfig;
-        let defaultConfigPath;
-        try {
-          const result = await loadDefaultConfig();
-          defaultConfig = result.defaultConfig;
-          defaultConfigPath = result.defaultConfigPath;
-        } catch (error) {
-          return createToolResponse(
-            'redteam_generate',
-            false,
-            undefined,
-            `Failed to load default config: ${error instanceof Error ? error.message : 'Unknown error'}`,
-          );
-        }
+        const { defaultConfig, defaultConfigPath } = await loadDefaultConfig();
 
         // Prepare generation options
         const options: Partial<RedteamCliGenerateOptions> = {
@@ -325,20 +312,13 @@ export function registerRedteamGenerateTool(server: McpServer) {
 
         return createToolResponse('redteam_generate', true, generationData);
       } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        logger.error(`Redteam generation failed: ${errorMessage}`);
-
-        // Handle timeout specifically
-        if (errorMessage.includes('timed out')) {
-          return createToolResponse(
-            'redteam_generate',
-            false,
-            undefined,
-            'Redteam test generation timed out',
-          );
-        }
-
-        return createToolResponse('redteam_generate', false, undefined, errorMessage);
+        const message =
+          getRedteamRunErrorMessage(error) ??
+          (error instanceof Error && error.message.includes('timed out')
+            ? 'Redteam test generation timed out'
+            : 'Redteam test generation failed');
+        logger.error(message);
+        return createToolResponse('redteam_generate', false, undefined, message);
       }
     },
   );

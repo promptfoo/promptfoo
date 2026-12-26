@@ -149,17 +149,23 @@ function getNoTestCasesGeneratedMessage(strategies: RedteamStrategyObject[]): st
 
 async function getConfigHash(
   configPath: string,
-  options: Pick<RedteamCliGenerateOptions, 'filterProviders' | 'filterTargets'>,
+  options: Partial<RedteamCliGenerateOptions>,
 ): Promise<string> {
-  const content = await fs.readFile(configPath, 'utf8');
-  const filters = {
-    ...(options.filterProviders ? { filterProviders: options.filterProviders } : {}),
-    ...(options.filterTargets ? { filterTargets: options.filterTargets } : {}),
-  };
-  const hashInput =
-    Object.keys(filters).length > 0
-      ? JSON.stringify({ version: VERSION, content, filters })
-      : `${VERSION}:${content}`;
+  // CLI/MCP overrides can change coverage without changing the file on disk.
+  const hashInput = JSON.stringify({
+    version: VERSION,
+    content: await fs.readFile(configPath, 'utf8'),
+    filterProviders: options.filterProviders,
+    filterTargets: options.filterTargets,
+    plugins: options.plugins,
+    strategies: options.strategies,
+    numTests: options.numTests,
+    language: options.language,
+    frameworks: options.frameworks,
+    purpose: options.purpose,
+    provider: options.provider,
+    injectVar: options.injectVar,
+  });
   return createHash('sha256').update(hashInput).digest('hex');
 }
 
@@ -270,6 +276,7 @@ async function doGenerateRedteamInternal(
   // Skip generation when a YAML output already matches the current config hash.
   if (
     !options.force &&
+    (!options.write || options.output) &&
     !options.configFromCloud &&
     !outputPath.endsWith('.burp') &&
     (await pathExists(outputPath)) &&
@@ -616,8 +623,8 @@ async function doGenerateRedteamInternal(
 
   // Check for contexts - if present, generate tests for each context
   const contexts = redteamConfig?.contexts;
-  let redteamTests: any[] = [];
-  let purpose: string;
+  const redteamTests: any[] = [];
+  let purpose = '';
   let entities: string[] = [];
   let finalInjectVar: string = '';
   const failedPlugins: FailedPluginInfo[] = [];
@@ -630,142 +637,67 @@ async function doGenerateRedteamInternal(
     total: 0,
   };
 
-  if (contexts && contexts.length > 0) {
-    // Multi-context mode: generate tests for each context
-    logger.info(`Generating tests for ${contexts.length} contexts...`);
-
-    let firstContextPurpose: string | undefined;
-
-    for (const context of contexts) {
-      logger.info(`  Generating tests for context: ${context.id}`);
-
-      const contextPurpose = resolveEffectivePurpose({
-        contextPurpose: context.purpose,
-        contextVars: context.vars,
-        extraDetails: purposeDetails,
-        rootPurpose,
-        testSuite,
-      });
-
-      const contextResult = await withGenerationConcurrency(
-        config.maxConcurrency,
-        config.delay,
-        () =>
-          synthesize({
-            ...parsedConfig.data,
-            inputs: targetInputs,
-            purpose: contextPurpose,
-            numTests: config.numTests,
-            prompts: testSuite.prompts.map((prompt) => prompt.raw),
-            maxConcurrency: config.maxConcurrency,
-            delay: config.delay,
-            abortSignal: options.abortSignal,
-            redteamGenerationContext,
-            cloudTargetDatabaseId,
-            targetIds,
-            showProgressBar: options.progressBar !== false,
-            testGenerationInstructions: augmentedTestGenerationInstructions,
-          } as SynthesizeOptions),
+  try {
+    // A scan without named contexts makes one request using the root purpose.
+    for (const context of contexts?.length ? contexts : [undefined]) {
+      if (context) {
+        logger.info(`Generating tests for context: ${context.id}`);
+      }
+      const result = await withGenerationConcurrency(config.maxConcurrency, config.delay, () =>
+        synthesize({
+          ...parsedConfig.data,
+          context,
+          inputs: targetInputs,
+          purpose: resolveEffectivePurpose({
+            contextPurpose: context?.purpose,
+            contextVars: context?.vars,
+            extraDetails: purposeDetails,
+            rootPurpose,
+            testSuite,
+          }),
+          numTests: config.numTests,
+          prompts: testSuite.prompts.map((prompt) => prompt.raw),
+          maxConcurrency: config.maxConcurrency,
+          delay: config.delay,
+          abortSignal: options.abortSignal,
+          redteamGenerationContext,
+          cloudTargetDatabaseId,
+          targetIds,
+          showProgressBar: options.progressBar !== false,
+          testGenerationInstructions: augmentedTestGenerationInstructions,
+        } as SynthesizeOptions),
       );
 
-      for (const failure of contextResult.failedPlugins) {
-        failedPlugins.push({ ...failure, contextId: context.id });
+      for (const failure of result.failedPlugins) {
+        failedPlugins.push(context ? { ...failure, contextId: context.id } : failure);
       }
-      if (!contextResult.testCases.length && !contextResult.failedPlugins.length) {
+      if (context && !result.testCases.length && !result.failedPlugins.length) {
         emptyContexts.push(context.id);
       }
-      accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
-      firstContextPurpose ??= contextResult.purpose;
-
-      // Tag each test with context metadata and merge context vars
-      // IMPORTANT: Set metadata.purpose so graders and strategies use the correct context purpose
-      const taggedTests = contextResult.testCases.map((test: any) => ({
-        ...test,
-        vars: {
-          ...test.vars,
-          ...(context.vars || {}),
-        },
-        metadata: {
-          ...test.metadata,
-          purpose: contextResult.purpose,
-          contextId: context.id,
-          contextVars: context.vars,
-        },
-      }));
-
-      redteamTests = redteamTests.concat(taggedTests);
-
-      // Keep track of entities and injectVar from first context
+      accumulateTokenUsage(generationTokenUsage, result.generationTokenUsage);
+      purpose ||= result.purpose;
+      finalInjectVar ||= result.injectVar;
       if (!entities.length) {
-        entities = contextResult.entities;
+        entities = result.entities;
       }
-      if (!finalInjectVar) {
-        finalInjectVar = contextResult.injectVar;
+      for (const test of result.testCases) {
+        redteamTests.push(
+          context
+            ? {
+                ...test,
+                vars: { ...test.vars, ...context.vars },
+                metadata: {
+                  ...test.metadata,
+                  purpose: result.purpose,
+                  contextId: context.id,
+                  contextVars: context.vars,
+                },
+              }
+            : test,
+        );
       }
     }
 
-    // Use the first generated context purpose for backward compatibility in shared metadata.
-    purpose = firstContextPurpose || '';
-    logger.info(
-      `Generated ${redteamTests.length} total test cases across ${contexts.length} contexts`,
-    );
-  } else {
-    // Single purpose mode (existing behavior)
-    const effectivePurpose = resolveEffectivePurpose({
-      extraDetails: purposeDetails,
-      rootPurpose,
-      testSuite,
-    });
-    const result = await withGenerationConcurrency(config.maxConcurrency, config.delay, () =>
-      synthesize({
-        ...parsedConfig.data,
-        inputs: targetInputs,
-        purpose: effectivePurpose,
-        numTests: config.numTests,
-        prompts: testSuite.prompts.map((prompt) => prompt.raw),
-        maxConcurrency: config.maxConcurrency,
-        delay: config.delay,
-        abortSignal: options.abortSignal,
-        redteamGenerationContext,
-        cloudTargetDatabaseId,
-        targetIds,
-        showProgressBar: options.progressBar !== false,
-        testGenerationInstructions: augmentedTestGenerationInstructions,
-      } as SynthesizeOptions),
-    );
-
-    redteamTests = result.testCases;
-    purpose = result.purpose;
-    entities = result.entities;
-    finalInjectVar = result.injectVar;
-    failedPlugins.push(...result.failedPlugins);
-    accumulateTokenUsage(generationTokenUsage, result.generationTokenUsage);
-  }
-
-  /**
-   * Cleans up the provider after redteam generation completes.
-   * This should always be called before returning, since providers are
-   * re-initialized when running the red team. Cleanup is particularly
-   * important for MCP servers to release resources and prevent memory leaks.
-   */
-  const cleanupProvider = async (): Promise<void> => {
-    try {
-      logger.debug('Cleaning up provider');
-      const provider = testSuite.providers[0] as ApiProvider;
-      if (provider && typeof provider.cleanup === 'function') {
-        const cleanupResult = provider.cleanup();
-        if (cleanupResult instanceof Promise) {
-          await cleanupResult;
-        }
-      }
-    } catch (cleanupErr) {
-      logger.warn(`Error during provider cleanup: ${cleanupErr}`);
-    }
-  };
-
-  // Use try/finally to ensure cleanup runs even if an exception is thrown
-  // (e.g., --strict mode failures, write errors)
-  try {
     if (redteamTests.length === 0 && !failedPlugins.length) {
       throw new ConfigResolutionError(getNoTestCasesGeneratedMessage(strategyObjs));
     }
@@ -1019,7 +951,12 @@ async function doGenerateRedteamInternal(
 
     return ret;
   } finally {
-    await cleanupProvider();
+    // The target is re-initialized for evaluation. Release it even on synthesis failures.
+    try {
+      await (testSuite.providers[0] as ApiProvider | undefined)?.cleanup?.();
+    } catch (error) {
+      logger.warn('Error during provider cleanup', { error });
+    }
   }
 }
 
@@ -1089,7 +1026,7 @@ export function redteamGenerateCommand(
       '--language <language>',
       'Specify the language for generated tests. Defaults to English',
     )
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
+    .option('--no-cache', 'Do not read or write results to disk cache')
     .option('-j, --max-concurrency <number>', 'Maximum number of concurrent API calls', (val) =>
       Number.parseInt(val, 10),
     )

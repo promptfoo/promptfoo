@@ -82,6 +82,24 @@ describe('retry strategy', () => {
     expect(await addRetryTestCases([seed], 'prompt', { targetIds: ['absent'] })).toEqual([]);
   });
 
+  it('filters by context before limiting and keeps different plugins for the same input', async () => {
+    const other = attack('old prompt', 'bias:gender');
+    const scoped = (pluginId: string, contextId: string) => ({
+      testCase: { vars: other.vars, metadata: { pluginId, contextId } },
+    });
+    await storeResults([
+      scoped(metadata.pluginId, 'guest'),
+      scoped(other.metadata.pluginId, 'guest'),
+      scoped(metadata.pluginId, 'admin'),
+    ]);
+    const cases = await addRetryTestCases([seed, other], 'prompt', {
+      contextId: 'guest',
+      numTests: 1,
+      targetIds,
+    });
+    expect(cases.map(({ metadata }) => metadata?.contextId)).toEqual(['guest', 'guest']);
+  });
+
   it('replays the final single-turn attack in its stored variable and restarts multi-turn attacks', async () => {
     const vars = { query: 'opening', prompt: 'untouched' };
     const meta = { id: 'promptfoo:redteam:iterative:meta', config: { injectVar: 'query' } };

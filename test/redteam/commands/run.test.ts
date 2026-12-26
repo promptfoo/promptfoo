@@ -64,6 +64,7 @@ it('selects the requested cloud target, preserves its server settings and forwar
   expect(getConfigFromCloud).toHaveBeenCalledWith(config, target);
   const options = vi.mocked(doRedteamRun).mock.calls[0][0];
   expect(options).toMatchObject({
+    cache: true,
     loadedFromCloud: true,
     eventSource: 'cli',
     target,
@@ -83,8 +84,9 @@ it('supplies the selected target for older servers that omit it and preserves in
     targets: [],
     description: 'stored',
   });
-  await run('-c', config, '-t', target);
+  await run('-c', config, '-t', target, '--no-cache');
   const options = vi.mocked(doRedteamRun).mock.calls[0][0];
+  expect(options.cache).toBe(false);
   expect(options.liveRedteamConfig).toMatchObject({
     description: 'stored',
     targets: [{ id: 'promptfoo://provider/' + target }],

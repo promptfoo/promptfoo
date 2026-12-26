@@ -706,6 +706,47 @@ describe('strategy selection and results', () => {
     expect(logs()).toMatch(/Total tests:\s+1\b/);
   });
 
+  it('rejects replays in another context or with outdated context variables', async () => {
+    pluginAction().mockResolvedValue([row('fresh')]);
+    const context = { id: 'guest', vars: { role: 'guest' } };
+    strategyAction('retry').mockResolvedValue(
+      ['admin', 'guest'].map((contextId) => ({
+        vars: { query: 'old', adminOnly: 'yes' },
+        metadata: {
+          pluginId: 'contracts',
+          retry: true,
+          contextId,
+          contextVars: { adminOnly: 'yes' },
+        },
+      })),
+    );
+    const result = await generate({ context, strategies: [disableBasic, { id: 'retry' }] });
+    expect(result.testCases).toEqual([]);
+    expect(result.failedPlugins).toEqual([{ pluginId: 'contracts', requested: 1 }]);
+  });
+
+  it.each([undefined, 'harassment_bullying', 'copyright'])(
+    'only credits a HarmBench replay with the requested filters (%s)',
+    async (category) => {
+      pluginAction('harmbench').mockResolvedValue([row('fresh')]);
+      strategyAction('retry').mockResolvedValue([
+        {
+          ...row('previous'),
+          metadata: {
+            pluginId: 'harmbench',
+            retry: true,
+            pluginConfig: { categories: category && [category] },
+          },
+        },
+      ]);
+      const { failedPlugins } = await generate({
+        plugins: [{ id: 'harmbench', numTests: 1, config: { categories: ['copyright'] } }],
+        strategies: [disableBasic, { id: 'retry' }],
+      });
+      expect(failedPlugins).toHaveLength(category === 'copyright' ? 0 : 1);
+    },
+  );
+
   it.each([
     { policyId: 'abc123def456', language: 'de' },
     { policyId: 'abc123def457', language: 'fr' },
