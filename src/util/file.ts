@@ -115,7 +115,11 @@ function parseExternalFileContents(contents: string, filePath: string) {
     return loadYaml(contents);
   }
   if (filePath.endsWith('.csv')) {
-    const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
+    const records = csvParse<Record<string, string>>(contents, {
+      bom: true,
+      columns: true,
+      skip_empty_lines: true,
+    });
     // A single CSV column represents a list of values.
     if (records.length > 0 && Object.keys(records[0]).length === 1) {
       return records.map((record) => Object.values(record)[0]);
