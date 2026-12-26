@@ -182,11 +182,27 @@ export function getHumanRating(output: EvaluateTableOutput | null | undefined) {
 
 type NamedMetricTotalsSource = Pick<PromptMetrics, 'namedScoresCount' | 'namedScoreWeights'>;
 
+/** Missing keys such as __proto__ must not resolve to Object.prototype members. */
+export function getOwnMetricValue(
+  values: Record<string, number> | undefined,
+  metric: string,
+): number | undefined {
+  if (!values || !Object.prototype.hasOwnProperty.call(values, metric)) {
+    return undefined;
+  }
+  const value = values[metric];
+  return Number.isFinite(value) ? value : undefined;
+}
+
 export function getNamedMetricTotal(
   metrics: NamedMetricTotalsSource | null | undefined,
   metric: string,
 ): number {
-  return metrics?.namedScoreWeights?.[metric] ?? metrics?.namedScoresCount?.[metric] ?? 0;
+  return (
+    getOwnMetricValue(metrics?.namedScoreWeights, metric) ??
+    getOwnMetricValue(metrics?.namedScoresCount, metric) ??
+    0
+  );
 }
 
 export function getNamedMetricTotals(

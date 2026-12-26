@@ -138,3 +138,19 @@ it('shows policy names when configured, preserving unknown metrics and filtering
   expect(onClose).toHaveBeenCalledOnce();
   expect(filters()).toMatchObject([{ type: 'policy', operator: 'equals', value: policy.id }]);
 });
+
+it('treats a prototype-named score missing from another prompt as absent', () => {
+  show(
+    { metrics: { namedScores: { ['__proto__']: 1 }, namedScoresCount: { ['__proto__']: 2 } } },
+    { metrics: { namedScores: {}, namedScoresCount: {} } },
+  );
+  expect(cells('__proto__').slice(0, 7)).toEqual([
+    '__proto__',
+    '50.00%',
+    '1',
+    '2',
+    '0.00%',
+    '0',
+    '0',
+  ]);
+});
