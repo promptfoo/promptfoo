@@ -403,6 +403,14 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
 }
 
 function hasSensitiveCacheText(text: string, fieldName: string): boolean {
+  // Form and query keys in arbitrary text can make URL sanitization costly.
+  // Skip the cache instead of partially scanning an oversized candidate.
+  if (
+    text.length > 16_384 &&
+    (text.includes('=') || (text.includes('?') && (text.startsWith('/') || URL.canParse(text))))
+  ) {
+    return true;
+  }
   if (
     looksLikeSecret(text) ||
     text.includes('PRIVATE KEY-----') ||
@@ -452,7 +460,14 @@ export function hasSensitiveCacheValue(value: unknown, fieldName = '', depth = 0
     const text = value.trim();
     if (text.startsWith('{') || text.startsWith('[')) {
       try {
-        return hasSensitiveCacheValue(JSON.parse(text), fieldName, depth + 1);
+        const parsed = JSON.parse(text);
+        // Cache identity uses the original bytes. A lossy parse (e.g. duplicate
+        // keys) can discard credentials. Allow whitespace from pretty-printing.
+        const compact = JSON.stringify(parsed);
+        if (compact !== text && compact.replace(/\s/g, '') !== text.replace(/\s/g, '')) {
+          return true;
+        }
+        return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
       } catch {
         // A bracketed role marker can start plain text. Keep malformed
         // structured payloads out of the cache.
