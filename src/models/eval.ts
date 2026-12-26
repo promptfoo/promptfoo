@@ -101,6 +101,57 @@ interface MetadataKeyResult {
   key: string;
 }
 
+// Only the legacy table needs editing. Keep unknown numeric tokens exact when
+// detaching it, including IDs outside the range of safe JavaScript integers.
+function readLegacySummary(raw: string): object | undefined {
+  const summary: unknown = JSON.parse(
+    raw,
+    (_key, value: unknown, context?: { source?: string }): unknown => {
+      if (typeof value === 'number' && context?.source && context.source !== String(value)) {
+        invariant(
+          'rawJSON' in JSON && typeof JSON.rawJSON === 'function',
+          'Cannot copy number exactly',
+        );
+        return JSON.rawJSON(context.source);
+      }
+      return value;
+    },
+  );
+  return summary && typeof summary === 'object' && 'table' in summary ? summary : undefined;
+}
+
+/** Remove source trace references from a detached legacy payload and count its flat rows. */
+function unlinkLegacyTraces(summary: object): number {
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  const unlinkTrace = (result: unknown) => {
+    if (!isRecord(result)) {
+      return;
+    }
+    delete result.traceId;
+    delete result.evaluationId;
+    if (isRecord(result.metadata)) {
+      result.metadata = stripTraceLinkageFromMetadata(result.metadata);
+    }
+  };
+
+  if (!isRecord(summary)) {
+    return 0;
+  }
+  if (isRecord(summary.table) && Array.isArray(summary.table.body)) {
+    for (const row of summary.table.body) {
+      if (isRecord(row) && Array.isArray(row.outputs)) {
+        row.outputs.forEach(unlinkTrace);
+      }
+    }
+  }
+  if (!Array.isArray(summary.results)) {
+    return 0;
+  }
+  summary.results.forEach(unlinkTrace);
+  return summary.results.length;
+}
+
 export function createEvalId(createdAt: Date = new Date()) {
   return `eval-${randomSequence(6)}-${createdAt.toISOString().slice(0, 19)}`;
 }
@@ -1662,7 +1713,7 @@ export default class Eval {
     // When both formats are present, the table and export use the legacy payload.
     const { table, results } = this.oldResults;
     if (Array.isArray(table?.body) && table.body.every((row) => Array.isArray(row?.outputs))) {
-      return table.body.length;
+      return this.getResultsCount();
     }
 
     // Older flat rows can omit testIdx. Prompt outputs and equal vars cannot identify tests.
@@ -1695,39 +1746,34 @@ export default class Eval {
 
     const newPrompts = structuredClone(this.prompts);
     const newVars = this.vars ? structuredClone(this.vars) : [];
-    const legacyResults = this.oldResults ? structuredClone(this.oldResults) : undefined;
-    if (legacyResults) {
-      // Like normalized copies, legacy copies do not inherit the source's traces.
-      const unlinkTrace = (value: unknown) => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-          return;
-        }
-        const result = value as Record<string, unknown>;
-        delete result.traceId;
-        delete result.evaluationId;
-        const metadata = result.metadata;
-        if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
-          result.metadata = stripTraceLinkageFromMetadata(metadata as Record<string, unknown>);
-        }
-      };
-      if (Array.isArray(legacyResults.results)) {
-        legacyResults.results.forEach(unlinkTrace);
-      }
-      if (Array.isArray(legacyResults.table?.body)) {
-        for (const row of legacyResults.table.body) {
-          if (row && typeof row === 'object' && !Array.isArray(row) && Array.isArray(row.outputs)) {
-            row.outputs.forEach(unlinkTrace);
-          }
-        }
-      }
-    }
     const author = getAuthor();
 
     const db = await getDb();
 
     // Copy eval, results, and relationships within transaction for atomicity
-    let copiedCount = Array.isArray(legacyResults?.results) ? legacyResults.results.length : 0;
+    let copiedCount = 0;
     const newEvalId = await db.transaction(async (tx) => {
+      // List queries omit embedded results and a saved table can change after load.
+      // Use the same snapshot as the result rows. Keep normalized metadata verbatim.
+      let legacyResults: object | undefined;
+      let results: object;
+      if (this.persisted) {
+        const row = await tx
+          .select({ raw: sql<string>`${evalsTable.results}` })
+          .from(evalsTable)
+          .where(eq(evalsTable.id, this.id))
+          .get();
+        invariant(row, 'Source evaluation no longer exists');
+        legacyResults = readLegacySummary(row.raw);
+        results = legacyResults ?? sql`${row.raw}`;
+      } else {
+        legacyResults = structuredClone(this.oldResults);
+        results = legacyResults ?? {};
+      }
+      if (legacyResults) {
+        copiedCount = unlinkLegacyTraces(legacyResults);
+      }
+
       // Create the new eval record first
       const id = await insertEval(tx, {
         createdAt: Date.now(),
@@ -1735,9 +1781,7 @@ export default class Eval {
         description: copyDescription,
         config: sanitizeTracingConfigForPersistence(newConfig),
         // The parent row stores the entire legacy summary, or duration metadata for newer runs.
-        results: legacyResults ?? (this.persisted
-          ? sql`(SELECT ${evalsTable.results} FROM ${evalsTable} WHERE ${evalsTable.id} = ${this.id})`
-          : {}),
+        results,
         prompts: newPrompts,
         vars: newVars,
         runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),

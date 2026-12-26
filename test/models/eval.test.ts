@@ -2,7 +2,12 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
-import { evalsTable, evalsToDatasetsTable, evalsToPromptsTable, evalsToTagsTable } from '../../src/database/tables';
+import {
+  evalsTable,
+  evalsToDatasetsTable,
+  evalsToPromptsTable,
+  evalsToTagsTable,
+} from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../src/migrate';
 import Eval, { EvalQueries, getEvalSummaries } from '../../src/models/eval';
@@ -600,6 +605,82 @@ describe('evaluator', () => {
   });
 
   describe('copy', () => {
+    it('unlinks embedded trace IDs when copying an entry from the evaluation list', async () => {
+      const stored = await EvalFactory.createOldResult();
+      const source = (await Eval.findById(stored.id))!;
+      const summary = source.oldResults!;
+      const original = structuredClone(summary);
+      const link = { traceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', evaluationId: source.id };
+      Object.assign(summary.results[0], link);
+      Object.assign(summary.table.body[0].outputs[0], link);
+      await source.save();
+
+      const [listed] = await Eval.getMany();
+      const copied = await listed.copy();
+
+      expect(copied.oldResults).toEqual(original);
+      expect((await Eval.findById(stored.id))!.oldResults).toEqual(summary);
+    });
+
+    it('unlinks an in-memory legacy copy without mutating its source', async () => {
+      const stored = await EvalFactory.createOldResult();
+      const memory = new Eval({}, { persisted: false });
+      memory.oldResults = (await Eval.findById(stored.id))!.oldResults;
+      const original = structuredClone(memory.oldResults);
+      const result = memory.oldResults!.results[0];
+      result.traceId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+      const copied = await memory.copy();
+
+      expect(copied.oldResults).toEqual(original);
+      expect(result.traceId).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    });
+
+    it('keeps normalized duration data and unknown JSON values intact', async () => {
+      const source = await Eval.create({}, []);
+      const payload = '{"durationMs":7,"extensionId":9007199254740993}';
+      const db = await getDb();
+      await db.run(sql`UPDATE evals SET results = ${payload} WHERE id = ${source.id}`);
+
+      const copied = await source.copy();
+      const row = await db
+        .select({ results: sql<string>`${evalsTable.results}` })
+        .from(evalsTable)
+        .where(eq(evalsTable.id, copied.id))
+        .get();
+
+      expect(copied.durationMs).toBe(7);
+      expect(row?.results).toBe(payload);
+    });
+
+    it('keeps unknown legacy numbers exact while unlinking traces', async () => {
+      const source = await EvalFactory.createOldResult();
+      const db = await getDb();
+      const payload = '{"table":{"body":[]},"results":[{"traceId":"old","id":9007199254740993}]}';
+      await db.run(sql`UPDATE evals SET results = ${payload} WHERE id = ${source.id}`);
+
+      const copy = await (await Eval.findById(source.id))!.copy();
+      const row = await db
+        .select({ results: sql<string>`${evalsTable.results}` })
+        .from(evalsTable)
+        .where(eq(evalsTable.id, copy.id))
+        .get();
+
+      expect(row?.results).toContain('"id":9007199254740993');
+      expect(copy.oldResults?.results[0]).not.toHaveProperty('traceId');
+    });
+
+    it('copies the latest persisted legacy summary after another writer updates it', async () => {
+      const stored = await EvalFactory.createOldResult();
+      const stale = (await Eval.findById(stored.id))!;
+      const writer = (await Eval.findById(stored.id))!;
+      writer.oldResults!.table.body[0].outputs[0].text = 'Changed after load';
+      await writer.save();
+
+      const copied = await stale.copy();
+      expect((await copied.getTable()).body[0].outputs[0].text).toBe('Changed after load');
+    });
+
     it('preserves legacy results, tables, and statistics without changing the source', async () => {
       const stored = await EvalFactory.createOldResult();
       const fixture = (await Eval.findById(stored.id))!;
@@ -667,22 +748,9 @@ describe('evaluator', () => {
           traceLinkage: { traceId, evaluationId: source.id },
         },
       };
-      const result = source.oldResults!.results[0];
-      Object.assign(result, {
-        traceId,
-        evaluationId: source.id,
-        metadata,
-        vars: { ...result.vars, traceId: 'test-variable' },
-        response: {
-          ...result.response,
-          metadata: { traceId: 'provider-data', evaluationId: 'provider-evaluation' },
-        },
-      });
-      Object.assign(source.oldResults!.table.body[0].outputs[0], {
-        traceId,
-        evaluationId: source.id,
-        metadata: structuredClone(metadata),
-      });
+      const summary = source.oldResults!;
+      const result = summary.results[0];
+      const firstRow = summary.table.body[0];
       const malformedEntries = [
         null,
         42,
@@ -692,31 +760,47 @@ describe('evaluator', () => {
         { metadata: 'legacy-metadata' },
         { metadata: [{ traceId: 'user-data' }] },
       ];
-      (source.oldResults!.results as unknown[]).push(...structuredClone(malformedEntries));
-      (source.oldResults!.table.body[0].outputs as unknown[]).push(
-        ...structuredClone(malformedEntries),
-      );
-      (source.oldResults!.table.body as unknown[]).push(
-        null,
-        'legacy-row',
-        [],
-        { outputs: null },
-        { outputs: 'legacy-outputs' },
-        { outputs: { traceId: 'user-data' } },
-      );
-      await source.save();
-      const original = structuredClone(source.oldResults!);
-      const expected = structuredClone(original);
-      delete expected.results[0].traceId;
-      delete expected.results[0].evaluationId;
-      expected.results[0].metadata = retainedMetadata;
-      const expectedOutput = expected.table.body[0].outputs[0] as unknown as Record<
-        string,
-        unknown
-      >;
-      delete expectedOutput.traceId;
-      delete expectedOutput.evaluationId;
-      expectedOutput.metadata = retainedMetadata;
+      // Store historical shapes directly without claiming they are valid current rows.
+      const makePayload = (link: object) => ({
+        ...summary,
+        results: [
+          {
+            ...result,
+            vars: { ...result.vars, traceId: 'test-variable' },
+            response: {
+              ...result.response,
+              metadata: { traceId: 'provider-data', evaluationId: 'provider-evaluation' },
+            },
+            ...link,
+          },
+          ...summary.results.slice(1),
+          ...malformedEntries,
+        ],
+        table: {
+          ...summary.table,
+          body: [
+            {
+              ...firstRow,
+              outputs: [
+                { ...firstRow.outputs[0], ...link },
+                ...firstRow.outputs.slice(1),
+                ...malformedEntries,
+              ],
+            },
+            null,
+            'legacy-row',
+            [],
+            { outputs: null },
+            { outputs: 'legacy-outputs' },
+            { outputs: { traceId: 'user-data' } },
+          ],
+        },
+      });
+      const original = makePayload({ traceId, evaluationId: source.id, metadata });
+      const expected = makePayload({ metadata: retainedMetadata });
+      const db = await getDb();
+      await db.update(evalsTable).set({ results: original }).where(eq(evalsTable.id, source.id));
+      const loaded = (await Eval.findById(source.id))!;
 
       const traceStore = new TraceStore();
       await traceStore.createTrace({ traceId, evaluationId: source.id, testCaseId: 'legacy-test' });
@@ -724,9 +808,9 @@ describe('evaluator', () => {
         { spanId: 'bbbbbbbbbbbbbbbb', name: 'legacy-span', startTime: 1 },
       ]);
 
-      const copied = await source.copy('Legacy trace copy');
+      const copied = await loaded.copy('Legacy trace copy');
       expect(copied.oldResults).toEqual(expected);
-      expect(source.oldResults).toEqual(original);
+      expect(loaded.oldResults).toEqual(original);
       expect((await Eval.findById(source.id))!.oldResults).toEqual(original);
       expect(await traceStore.getTracesByEvaluation(source.id)).toHaveLength(1);
       expect(await traceStore.getTracesByEvaluation(copied.id)).toHaveLength(0);
@@ -759,7 +843,8 @@ describe('evaluator', () => {
       await source.save();
 
       const copied = await source.copy();
-      expect(await copied.getResultsCount()).toBe(2);
+      expect(await EvalResult.findManyByEvalId(copied.id)).toHaveLength(2);
+      expect(await copied.getResultsCount()).toBe(1);
       expect((await copied.getTable()).body).toHaveLength(1);
       expect(await copied.getCopyTestCount()).toBe(1);
     });

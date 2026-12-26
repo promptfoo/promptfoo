@@ -929,11 +929,9 @@ evalRouter.post('/:id/copy', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // Get distinct test count for response and pass to copy to avoid duplicate query
-    const distinctTestCount = await sourceEval.getCopyTestCount();
-
-    // Create copy
-    const newEval = await sourceEval.copy(description, distinctTestCount);
+    // The copy may include a newer saved edit than the source object.
+    const newEval = await sourceEval.copy(description);
+    const distinctTestCount = await newEval.getCopyTestCount();
 
     logger.info('Eval copied via API', {
       sourceEvalId: id,
