@@ -23,7 +23,7 @@ export AIML_API_KEY=your_api_key_here
 
 Get your API key at [aimlapi.com](https://aimlapi.com/app/?utm_source=promptfoo&utm_medium=github&utm_campaign=integration).
 
-To use a trusted proxy, set `config.apiBaseUrl` and select the proxy's credential. The configured URL receives your prompts and the selected key.
+To use a trusted proxy, set `config.apiBaseUrl` and select its credential with `config.apiKeyEnvar` or `config.apiKey`. For a proxy without authentication, set `config.apiKeyRequired: false`. The default gateway key is only used on the gateway's HTTPS origin.
 
 ## Provider Formats
 
