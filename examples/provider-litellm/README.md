@@ -25,7 +25,7 @@ LiteLLM provides a unified interface to 400+ LLMs. Instead of managing different
    export GOOGLE_AI_API_KEY=your-google-key
    ```
 
-   The proxy can start with any one of these keys. To evaluate a subset, remove unused chat providers from `promptfooconfig.yaml` and their routes from `litellm_config.yaml`, or use a promptfoo config that selects only routes with configured credentials.
+   The proxy can start with any one of these keys. To evaluate a subset, leave the shared YAML settings in place and filter the chat providers in step 4. For example, run `npx promptfoo@latest eval --filter-providers claude-sonnet-5` to use only Claude for chat.
 
    Keep `OPENAI_API_KEY` for the default embedding route even if you omit GPT chat. To run without OpenAI, configure an embedding provider you can access in both configs, or remove the `similar` assertion and its `defaultTest.options.provider.embedding` setting.
 
