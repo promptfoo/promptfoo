@@ -228,14 +228,17 @@ it('validates a configured URL with silent requests and includes both connectivi
   ]);
 });
 
-it('calls the basic provider identified by a cloud target', async () => {
-  const result = await withCloudProviderResolver(
-    () => ({ id: 'echo' }),
-    () => target('--target', cloudId),
-  );
-  expect(result.code, result.error).toBe(0);
-  expect(result.info).toContain('Response: "Hello, world!"');
-});
+it.each([cloudId, '0191ab19-7d3a-7e7c-8c22-3651cd50e791'])(
+  'calls the provider identified by cloud target %s',
+  async (id) => {
+    const result = await withCloudProviderResolver(
+      () => ({ id: 'echo' }),
+      () => target('--target', id),
+    );
+    expect(result.code, result.error).toBe(0);
+    expect(result.info).toContain('Response: "Hello, world!"');
+  },
+);
 
 it('resolves a cloud target, preserves its body and headers and reports a session failure', async () => {
   vi.mocked(doRemoteGrading).mockResolvedValue({
