@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, type TestContext, vi } from 'vitest';
 import { checkCodexCliCompatibility } from '../../../src/providers/openai/codexCliCompatibility';
 
 // This executable runs directly under the probe or as the child of a Node wrapper.
@@ -55,12 +55,14 @@ const child = spawn(process.execPath, [path.join(directory, '..', 'worker.mjs')]
   });
 process.on('SIGTERM', () => child.kill('SIGTERM'));
 child.on('exit', (code) => process.exit(code ?? 1));
-if (mode === 'overflow' || mode === 'early-exit') {
+if (mode === 'overflow' || mode.startsWith('early-')) {
   const timer = setInterval(() => {
     if (!fs.existsSync(path.join(directory, 'pids.json'))) return;
     clearInterval(timer);
     if (mode === 'overflow') {
       process.stdout.write('x'.repeat(2 * 1024 * 1024));
+    } else if (mode === 'early-failure') {
+      process.stderr.write('CLI unavailable', () => process.exit(2));
     } else {
       process.stdout.write('codex-cli 0.130.0' + String.fromCharCode(10), () => process.exit(0));
     }
@@ -77,37 +79,9 @@ await new Promise(() => {});
 type OwnedPids = { wrapper: number; child?: number; supervisor: number };
 
 describe('Codex compatibility probe process ownership', () => {
-  let directory: string;
-  let sdkEntryPoint: string;
-  let preloadPath: string;
-  let workerPath: string;
-  const calls: Promise<unknown>[] = [];
-  const cases: string[] = [];
-  const owners: ChildProcess[] = [];
-
-  beforeEach(() => {
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-preflight-'));
-    fs.mkdirSync(path.join(directory, 'sdk', 'dist'), { recursive: true });
-    sdkEntryPoint = path.join(directory, 'sdk', 'dist', 'index.js');
-    fs.writeFileSync(sdkEntryPoint, '');
-    fs.writeFileSync(
-      path.join(directory, 'sdk', 'package.json'),
-      JSON.stringify({ name: '@openai/codex-sdk', dependencies: { '@openai/codex': '0.130.0' } }),
-    );
-    preloadPath = path.join(directory, 'preload.mjs');
-    fs.writeFileSync(preloadPath, preload);
-    workerPath = path.join(directory, 'worker.mjs');
-    fs.writeFileSync(workerPath, worker);
-  });
-
-  function isPresent(pid: number | undefined) {
-    if (pid === undefined) {
-      return false;
-    }
+  function signal(pid: number, sig: 0 | 'SIGKILL') {
     try {
-      process.kill(pid, 0);
-      // A zombie still has a PID. Only absence proves that it was reaped.
-      return true;
+      return process.kill(pid, sig);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
         return false;
@@ -116,18 +90,20 @@ describe('Codex compatibility probe process ownership', () => {
     }
   }
 
+  // A zombie still has a PID. Only absence proves that it was reaped.
+  const isPresent = (pid: number | undefined) => pid !== undefined && signal(pid, 0);
+
   function waitUntil(condition: () => boolean, timeout = 5_000) {
     return vi.waitUntil(condition, { timeout, interval: 20 });
   }
 
-  async function expectPromptSettlement(result: Promise<void>) {
-    // Natural EOF and abort should finish before the full ten-second deadline.
-    const settled = vi.fn();
-    void result.then(settled, settled);
-    await waitUntil(() => settled.mock.calls.length > 0);
-  }
-
-  async function expectTreeGone(pids: OwnedPids) {
+  async function expectGone({ expect }: TestContext, pids: OwnedPids, direct = false) {
+    if (direct) {
+      expect(pids.child).toBeUndefined();
+      // A directly spawned CLI must already have been reaped at settlement.
+      expect(isPresent(pids.wrapper)).toBe(false);
+      return;
+    }
     expect(pids.child).toBeGreaterThan(1);
     await expect
       .poll(() => ({ wrapper: isPresent(pids.wrapper), child: isPresent(pids.child) }), {
@@ -141,85 +117,108 @@ describe('Codex compatibility probe process ownership', () => {
     return JSON.parse(fs.readFileSync(path.join(caseDirectory, 'pids.json'), 'utf8'));
   }
 
-  function createCase(name: string, mode: string) {
-    const caseDirectory = path.join(directory, name);
-    fs.mkdirSync(caseDirectory);
-    cases.push(caseDirectory);
-    const env = Object.fromEntries(
-      Object.entries({
-        PATH: process.env.PATH,
-        SystemRoot: process.env.SystemRoot,
-        NODE_OPTIONS: `--import=${pathToFileURL(mode.startsWith('direct-') ? workerPath : preloadPath).href}`,
-        CODEX_PREFLIGHT_TEST_DIR: caseDirectory,
-        CODEX_PREFLIGHT_TEST_MODE: mode,
-      }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-    );
-    return { caseDirectory, env };
-  }
-
-  function start(name: string, mode = 'stall', signal?: AbortSignal) {
-    const { caseDirectory, env } = createCase(name, mode);
-    const result = checkCodexCliCompatibility({
-      sdkEntryPoint,
-      codexPathOverride: process.execPath,
-      env,
-      signal,
-    });
-    void result.catch(() => {});
-    calls.push(result);
-    return { caseDirectory, result };
-  }
-
   async function ready(caseDirectory: string) {
     await waitUntil(() => fs.existsSync(path.join(caseDirectory, 'pids.json')));
     return pids(caseDirectory);
   }
 
-  afterEach(async () => {
-    // Only PIDs emitted by this test's owned launchers are eligible for cleanup.
-    for (const caseDirectory of cases.splice(0)) {
-      if (!fs.existsSync(path.join(caseDirectory, 'pids.json'))) {
-        continue;
-      }
-      const owned = pids(caseDirectory);
-      const processes = [owned.wrapper];
-      if (owned.child !== undefined) {
-        processes.push(owned.child);
-      }
-      if (
-        owned.supervisor !== process.pid &&
-        !owners.some((owner) => owner.pid === owned.supervisor)
-      ) {
-        processes.push(owned.supervisor);
-      }
-      for (const pid of processes) {
-        if (isPresent(pid)) {
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            // The process may exit between inspection and the owned-PID kill.
+  function probes({ onTestFinished }: TestContext) {
+    const pending = new Set<AbortController>();
+    const cases: string[] = [];
+    const owners: ChildProcess[] = [];
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-preflight-'));
+    function killRecordedProcesses() {
+      const protectedPids = [process.pid, ...owners.map((owner) => owner.pid)];
+      for (const caseDirectory of cases) {
+        if (!fs.existsSync(path.join(caseDirectory, 'pids.json'))) {
+          continue;
+        }
+        const { child, wrapper, supervisor } = pids(caseDirectory);
+        for (const pid of [child, wrapper, supervisor]) {
+          if (pid && pid > 1 && !protectedPids.includes(pid) && isPresent(pid)) {
+            signal(pid, 'SIGKILL');
           }
         }
       }
     }
-    for (const owner of owners.splice(0)) {
-      if (owner.exitCode === null && owner.signalCode === null) {
-        const exited = once(owner, 'exit');
-        owner.kill('SIGKILL');
-        await exited;
-      }
-      owner.stdout?.destroy();
-      owner.stderr?.destroy();
-    }
-    await Promise.allSettled(calls.splice(0));
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
 
-  it.each([
+    onTestFinished(async ({ task }) => {
+      // Even an early readiness failure must stop only this test's probes.
+      for (const controller of pending) {
+        controller.abort();
+      }
+      for (const owner of owners) {
+        if (owner.exitCode === null && owner.signalCode === null) {
+          owner.kill('SIGKILL');
+        }
+        owner.stdout?.destroy();
+        owner.stderr?.destroy();
+      }
+      try {
+        await waitUntil(
+          () =>
+            pending.size === 0 &&
+            owners.every((owner) => owner.exitCode !== null || owner.signalCode !== null),
+        );
+      } finally {
+        // After a passing check the recorded PIDs are stale and may be reused.
+        if (task.result?.state !== 'pass') {
+          killRecordedProcesses();
+        }
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    fs.mkdirSync(path.join(directory, 'sdk', 'dist'), { recursive: true });
+    const sdkEntryPoint = path.join(directory, 'sdk', 'dist', 'index.js');
+    fs.writeFileSync(sdkEntryPoint, '');
+    fs.writeFileSync(
+      path.join(directory, 'sdk', 'package.json'),
+      JSON.stringify({ name: '@openai/codex-sdk', dependencies: { '@openai/codex': '0.130.0' } }),
+    );
+    const preloadPath = path.join(directory, 'preload.mjs');
+    fs.writeFileSync(preloadPath, preload);
+    const workerPath = path.join(directory, 'worker.mjs');
+    fs.writeFileSync(workerPath, worker);
+
+    function createCase(mode: string) {
+      const caseDirectory = fs.mkdtempSync(path.join(directory, mode + '-'));
+      cases.push(caseDirectory);
+      const env = Object.fromEntries(
+        Object.entries({
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          NODE_OPTIONS: `--import=${pathToFileURL(mode.startsWith('direct-') ? workerPath : preloadPath).href}`,
+          CODEX_PREFLIGHT_TEST_DIR: caseDirectory,
+          CODEX_PREFLIGHT_TEST_MODE: mode,
+        }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+      );
+      return { caseDirectory, env };
+    }
+
+    function start(mode: string) {
+      const { caseDirectory, env } = createCase(mode);
+      const controller = new AbortController();
+      const result = checkCodexCliCompatibility({
+        sdkEntryPoint,
+        codexPathOverride: process.execPath,
+        env,
+        signal: controller.signal,
+      });
+      pending.add(controller);
+      const done = () => pending.delete(controller);
+      void result.then(done, done);
+      return { caseDirectory, result, controller, settled: () => !pending.has(controller) };
+    }
+    return { start, createCase, owners, sdkEntryPoint, workerPath };
+  }
+
+  it.for([
     ['absolute path', process.execPath],
     ['PATH command', path.basename(process.execPath)],
-  ])('rechecks the custom %s after errors and version changes', async (_, codexPathOverride) => {
-    const { env, caseDirectory } = createCase('version', 'direct-version');
+  ])('rechecks %s after errors and version changes', async ([, codexPathOverride], ctx) => {
+    const { createCase, sdkEntryPoint, workerPath } = probes(ctx);
+    const { env, caseDirectory } = createCase('direct-version');
     env.PATH = path.dirname(process.execPath);
     const record = path.join(caseDirectory, 'received.json');
     env.CODEX_HOME = caseDirectory;
@@ -253,44 +252,40 @@ process.exit(${diagnostic ? 2 : 0});
     );
   });
 
-  it('reaps a direct CLI before an aborted call settles without stopping another probe', async () => {
-    const controller = new AbortController();
-    const aborted = start('direct-abort', 'direct-stall', controller.signal);
-    const survivor = start('direct-survivor', 'direct-success');
-    const [abortedPids, survivorPids] = await Promise.all([
+  it.for(['direct-stall', 'stall'])('aborts one %s without stopping another', async (mode, ctx) => {
+    const { start } = probes(ctx);
+    const direct = mode === 'direct-stall';
+    const aborted = start(mode);
+    const survivor = start(mode);
+    const [stopped, active] = await Promise.all([
       ready(aborted.caseDirectory),
       ready(survivor.caseDirectory),
     ]);
-    expect(survivorPids.child).toBeUndefined();
-    controller.abort();
+    aborted.controller.abort();
+    if (!direct) {
+      await waitUntil(aborted.settled);
+    }
     await expect(aborted.result).rejects.toMatchObject({ name: 'AbortError' });
-    expect(isPresent(abortedPids.wrapper)).toBe(false);
-    expect(isPresent(survivorPids.wrapper)).toBe(true);
+    await expectGone(ctx, stopped, direct);
+    expect(isPresent(active.wrapper)).toBe(true);
+    if (!direct) {
+      expect(isPresent(active.child)).toBe(true);
+    }
     fs.writeFileSync(path.join(survivor.caseDirectory, 'release'), 'release');
     await expect(survivor.result).resolves.toBeUndefined();
-    expect(isPresent(survivorPids.wrapper)).toBe(false);
+    await expectGone(ctx, active, direct);
   });
 
-  it('reaps a direct CLI before the ten-second deadline error settles', async () => {
-    const probe = start('direct-timeout', 'direct-stall');
+  it.for(['stdout', 'stderr'])('reaps a direct CLI on %s overflow', async (stream, ctx) => {
+    const probe = probes(ctx).start('direct-overflow-' + stream);
     const owned = await ready(probe.caseDirectory);
-    await expect(probe.result).rejects.toThrow('timed out after 10000ms');
-    expect(isPresent(owned.wrapper)).toBe(false);
+    fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'overflow');
+    await expect(probe.result).rejects.toThrow(`${stream} exceeded`);
+    await expectGone(ctx, owned, true);
   });
 
-  it.each(['stdout', 'stderr'] as const)(
-    'reaps a direct CLI before the %s limit error settles',
-    async (stream) => {
-      const probe = start(`direct-overflow-${stream}`, `direct-overflow-${stream}`);
-      const owned = await ready(probe.caseDirectory);
-      fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'overflow');
-      await expect(probe.result).rejects.toThrow(`${stream} exceeded`);
-      expect(isPresent(owned.wrapper)).toBe(false);
-    },
-  );
-
-  it('stops the owned tree when the root probe process dies before reporting a version', async () => {
-    const probe = start('root-exit');
+  it('stops the owned tree when the root probe process dies before reporting a version', async (ctx) => {
+    const probe = probes(ctx).start('stall');
     const owned = await ready(probe.caseDirectory);
     expect(isPresent(owned.wrapper)).toBe(true);
     expect(isPresent(owned.child)).toBe(true);
@@ -301,20 +296,13 @@ process.exit(${diagnostic ? 2 : 0});
     process.kill(rootPid, 'SIGKILL');
 
     await expect(probe.result).rejects.toThrow();
-    await expectTreeGone(owned);
+    await expectGone(ctx, owned);
   });
 
-  it('closes inherited pipes when a successful Node wrapper exits before its child', async () => {
-    const probe = start('early-exit', 'early-exit');
-    const owned = await ready(probe.caseDirectory);
-    await expect(probe.result).resolves.toBeUndefined();
-    await expectTreeGone(owned);
-  });
-
-  it.each(['stdout', 'stderr'] as const)(
+  it.for(['stdout', 'stderr'] as const)(
     "drains the child's complete %s and accepts its trailing version at EOF",
-    async (stream) => {
-      const probe = start(`drain-${stream}`, `drain-${stream}`);
+    async (stream, ctx) => {
+      const probe = probes(ctx).start(`drain-${stream}`);
       const owned = await ready(probe.caseDirectory);
       if (process.platform === 'win32') {
         // A Windows Node wrapper owns its child through a kill-on-close job.
@@ -327,14 +315,15 @@ process.exit(${diagnostic ? 2 : 0});
       }
       expect(isPresent(owned.child)).toBe(true);
       fs.writeFileSync(path.join(probe.caseDirectory, 'release'), 'write');
-      await expectPromptSettlement(probe.result);
+      await waitUntil(probe.settled);
       await expect(probe.result).resolves.toBeUndefined();
-      await expectTreeGone(owned);
+      await expectGone(ctx, owned);
     },
   );
 
-  it('stops the probe when its owning process is terminated', async () => {
-    const { caseDirectory, env } = createCase('owner-exit', 'stall');
+  it('stops the probe when its owning process is terminated', async (ctx) => {
+    const { createCase, sdkEntryPoint, owners } = probes(ctx);
+    const { caseDirectory, env } = createCase('stall');
     const helper = new URL(
       '../../../src/providers/openai/codexCliCompatibility.ts',
       import.meta.url,
@@ -378,39 +367,33 @@ process.exit(${diagnostic ? 2 : 0});
       process.kill(-owner.pid!, 'SIGKILL');
     }
     await exited;
-    await expectTreeGone(owned);
+    await expectGone(ctx, owned);
   });
 
-  it('terminates the wrapper and its descendant at the ten-second deadline', async () => {
-    const probe = start('timeout');
-    const owned = await ready(probe.caseDirectory);
-    await expect(probe.result).rejects.toThrow('timed out after 10000ms');
-    await expectTreeGone(owned);
-  });
-
-  it('aborts one probe without stopping a concurrent successful probe', async () => {
-    const controller = new AbortController();
-    const aborted = start('aborted', 'stall', controller.signal);
-    const successful = start('successful');
-    const [abortedPids, successfulPids] = await Promise.all([
-      ready(aborted.caseDirectory),
-      ready(successful.caseDirectory),
-    ]);
-    controller.abort();
-    await expectPromptSettlement(aborted.result);
-    await expect(aborted.result).rejects.toMatchObject({ name: 'AbortError' });
-    await expectTreeGone(abortedPids);
-    expect(isPresent(successfulPids.wrapper)).toBe(true);
-    expect(isPresent(successfulPids.child)).toBe(true);
-    fs.writeFileSync(path.join(successful.caseDirectory, 'release'), 'release');
-    await expect(successful.result).resolves.toBeUndefined();
-    await expectTreeGone(successfulPids);
-  });
-
-  it('terminates the owned tree when captured output exceeds the limit', async () => {
-    const probe = start('overflow', 'overflow');
+  it('terminates the owned tree when captured output exceeds the limit', async (ctx) => {
+    const probe = probes(ctx).start('overflow');
     const owned = await ready(probe.caseDirectory);
     await expect(probe.result).rejects.toThrow('stdout exceeded');
-    await expectTreeGone(owned);
+    await expectGone(ctx, owned);
+  });
+
+  // Each probe owns its directory and process tree. Keep the real ten-second
+  // capture window, including when a wrapper exits but a child retains its pipes.
+  describe.concurrent('capture deadline', () => {
+    it.for([
+      ['direct-stall', 'timed out after 10000ms'],
+      ['stall', 'timed out after 10000ms'],
+      ['early-exit', undefined],
+      ['early-failure', 'exited with 2: CLI unavailable'],
+    ] as const)('preserves the %s outcome and reaps its processes', async ([mode, error], ctx) => {
+      const probe = probes(ctx).start(mode);
+      const owned = await ready(probe.caseDirectory);
+      if (error) {
+        await ctx.expect(probe.result).rejects.toThrow(error);
+      } else {
+        await ctx.expect(probe.result).resolves.toBeUndefined();
+      }
+      await expectGone(ctx, owned, mode === 'direct-stall');
+    });
   });
 });

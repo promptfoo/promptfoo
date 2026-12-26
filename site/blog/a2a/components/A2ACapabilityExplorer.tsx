@@ -10,10 +10,7 @@ interface AgentCapability {
   contentTypes: string[];
   inputFormat?: string;
   outputFormat?: string;
-  performance?: {
-    avgResponseTime: string;
-    successRate: number;
-  };
+  performance?: { avgResponseTime: string; successRate: number };
 }
 
 interface AgentCard {
@@ -48,10 +45,7 @@ const sampleAgents: AgentCard[] = [
         contentTypes: ['application/json'],
         inputFormat: 'JSON with lead details',
         outputFormat: 'Qualification score and analysis',
-        performance: {
-          avgResponseTime: '2.5s',
-          successRate: 0.98,
-        },
+        performance: { avgResponseTime: '2.5s', successRate: 0.98 },
       },
       {
         name: 'meeting_scheduler',
@@ -60,10 +54,7 @@ const sampleAgents: AgentCard[] = [
         contentTypes: ['text/calendar', 'application/json'],
         inputFormat: 'Participant availability and preferences',
         outputFormat: 'Calendar invites and confirmations',
-        performance: {
-          avgResponseTime: '1.8s',
-          successRate: 0.99,
-        },
+        performance: { avgResponseTime: '1.8s', successRate: 0.99 },
       },
       {
         name: 'product_recommendations',
@@ -72,10 +63,7 @@ const sampleAgents: AgentCard[] = [
         contentTypes: ['application/json', 'image/png'],
         inputFormat: 'Customer profile and preferences',
         outputFormat: 'Ranked product list with visuals',
-        performance: {
-          avgResponseTime: '3.2s',
-          successRate: 0.95,
-        },
+        performance: { avgResponseTime: '3.2s', successRate: 0.95 },
       },
     ],
   },
@@ -96,10 +84,7 @@ const sampleAgents: AgentCard[] = [
         contentTypes: ['text/plain', 'application/json'],
         inputFormat: 'Error logs and system info',
         outputFormat: 'Diagnostic report and solutions',
-        performance: {
-          avgResponseTime: '4.5s',
-          successRate: 0.92,
-        },
+        performance: { avgResponseTime: '4.5s', successRate: 0.92 },
       },
       {
         name: 'system_health_check',
@@ -108,41 +93,27 @@ const sampleAgents: AgentCard[] = [
         contentTypes: ['application/json'],
         inputFormat: 'System metrics and thresholds',
         outputFormat: 'Health status and recommendations',
-        performance: {
-          avgResponseTime: '2.0s',
-          successRate: 0.97,
-        },
+        performance: { avgResponseTime: '2.0s', successRate: 0.97 },
       },
     ],
   },
 ];
 
+// Registration shows just the first advertised capability of the sales agent.
+const salesAgent = sampleAgents[0];
 const sampleAgentCard = {
-  name: 'AI Sales Assistant',
-  version: '1.0.0',
-  description: 'Enterprise sales automation and lead management',
-  endpoint: 'https://agents.example.com/sales-assistant',
-  authMethods: ['bearer', 'oauth2'],
-  protocolVersion: '1.0',
-  capabilities: [
-    {
-      name: 'lead_qualification',
-      description: 'Evaluate and score sales leads based on multiple criteria',
-      requiresAuth: true,
-      contentTypes: ['application/json'],
-      inputFormat: 'JSON with lead details',
-      outputFormat: 'Qualification score and analysis',
-      performance: {
-        avgResponseTime: '2.5s',
-        successRate: 0.98,
-      },
-    },
-  ],
+  name: salesAgent.name,
+  version: salesAgent.version,
+  description: salesAgent.description,
+  endpoint: salesAgent.endpoint,
+  authMethods: salesAgent.authMethods,
+  protocolVersion: salesAgent.protocolVersion,
+  capabilities: salesAgent.capabilities.slice(0, 1),
 };
 
 const JsonPreview = ({ data }: { data: Record<string, any> }) => {
-  const formatJson = (obj: Record<string, any> | any[], indent = 0): React.ReactElement[] => {
-    return Object.entries(obj).map(([key, value], index) => {
+  const formatJson = (obj: Record<string, any> | any[], indent = 0): React.ReactElement[] =>
+    Object.entries(obj).map(([key, value], index) => {
       const isLast = index === Object.entries(obj).length - 1;
       const comma = isLast ? '' : ',';
       const indentation = '  '.repeat(indent);
@@ -182,7 +153,6 @@ const JsonPreview = ({ data }: { data: Record<string, any> }) => {
         </div>
       );
     });
-  };
 
   return (
     <div className={styles.jsonPreview}>
@@ -434,10 +404,7 @@ export default function A2ACapabilityExplorer() {
                     <select
                       value={filterCriteria.dataType}
                       onChange={(e) =>
-                        setFilterCriteria({
-                          ...filterCriteria,
-                          dataType: e.target.value,
-                        })
+                        setFilterCriteria({ ...filterCriteria, dataType: e.target.value })
                       }
                     >
                       <option value="all">All Types</option>
