@@ -11,6 +11,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
     'xai.grok-4.6',
     'xai.grok-4.7',
     'openai.gpt-5.6-sol',
+    'openai.gpt-6.2-sol',
+    'openai.gpt-6.3-astra',
   ])('rejects unsupported profiles for the known model %s', (model) => {
     for (const prefix of ['eu.', 'fabricated.', 'us.eu.', '']) {
       const id = `${prefix}${model}`;
@@ -46,6 +48,8 @@ describe.each(['runtime-chat', 'runtime-responses'] as const)('%s profile valida
   it.each([
     'us.openai.gpt-5.4',
     'global.openai.gpt-5.5',
+    'global.openai.gpt-6.3-astra',
+    'us.openai.gpt-6.2-astra',
     'in.openai.gpt-5.6-luna',
     'in.openai.gpt-5.6-terra',
     'us-gov.openai.gpt-5.6-terra',
