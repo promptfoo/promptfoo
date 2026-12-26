@@ -136,6 +136,13 @@ it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
   { message: 'Use sk-' + 'a'.repeat(48) },
   { request: 'Authorization: Basic dTpwYXNz' },
+  { request: 'Basic dTpwYXNz' },
+  { request: 'Use bAsIc dTpw, please.' },
+  { request: 'Use Bearer short' },
+  { endpoints: { 'https://user:pass@example.test/run': 1 } },
+  { endpoints: { 'https://example.test/run?api_key=opaque': '' } },
+  { references: { ['ghp_' + 'a'.repeat(36)]: null } },
+  { message: 'Please use get_customer_transaction_history with ghp_' + 'a'.repeat(36) },
   { request: 'Please use {"api_key": "opaque"} for this request' },
   { sessionId: customerId },
   { endpoint: `https://example.test/${customerId}` },
@@ -195,16 +202,19 @@ it('preserves observable key order and keeps inputs out of the cache key', async
   expect([...cache.keys()][0]).toMatch(/^exec:[a-f0-9]{64}$/);
 });
 
-it.each(['[INST] Hello [/INST]', '{Example} Hello'])(
-  'reuses text prompt %s',
-  async (instruction) => {
-    enableCache();
-    write('console.log("ran")');
-    const target = new ScriptCompletionProvider(script);
-    expect(await target.callApi(instruction)).toEqual({ output: 'ran' });
-    expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
-  },
-);
+it.each([
+  '[INST] Hello [/INST]',
+  '{Example} Hello',
+  'Please use get_customer_transaction_history.',
+  'Teach me basic math',
+])('reuses text prompt %s', async (instruction) => {
+  enableCache();
+  const scriptFile = path.join(dir, 'custom_provider_completion.cjs');
+  fs.writeFileSync(scriptFile, 'console.log("ran")');
+  const target = new ScriptCompletionProvider(`node "${scriptFile}"`);
+  expect(await target.callApi(instruction)).toEqual({ output: 'ran' });
+  expect(await target.callApi(instruction)).toEqual({ output: 'ran', cached: true });
+});
 
 it('bypasses reads and writes when the caller busts the cache', async () => {
   enableCache();
