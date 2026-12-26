@@ -880,7 +880,7 @@ describe('variable cells', () => {
     expect(nested.textContent).toBe(json);
   });
 
-  it('shows a rewritten image and its original OCR text in the configured injection column', () => {
+  it('shows a rewritten image and its original OCR text in the configured injection column', async () => {
     store.setState({ config: { redteam } });
     renderTable(
       variables(['question'], ['Original'], [{ ...output, response: { prompt: image } }], {
@@ -890,6 +890,11 @@ describe('variable cells', () => {
     const cell = screen.getAllByRole('cell')[0];
     expect(within(cell).getByRole('img')).toHaveAttribute('src', image);
     expect(cell).toHaveTextContent('Original (image text): Read the map');
+    await userEvent.click(within(cell).getByRole('img'));
+    const lightbox = screen.getByRole('img', { name: 'Lightbox' });
+    expect(lightbox).toHaveAttribute('src', image);
+    await userEvent.click(lightbox);
+    expect(screen.queryByRole('img', { name: 'Lightbox' })).toBeNull();
   });
 
   it('renders input files with their paths, keeping unplayable local audio as text', async () => {
