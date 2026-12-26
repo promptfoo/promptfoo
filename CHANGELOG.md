@@ -4,6 +4,99 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.129.0](https://github.com/promptfoo/promptfoo/compare/0.128.0...0.129.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **providers:** make Vercel AI SDK opt-in ([#11128](https://github.com/promptfoo/promptfoo/issues/11128))
+* **deps:** make PDF and SQL parsers opt-in ([#11127](https://github.com/promptfoo/promptfoo/issues/11127))
+* **deps:** make Sharp opt-in for npm installs ([#12627](https://github.com/promptfoo/promptfoo/issues/12627))
+
+### Features
+
+* **redteam:** compare coding agent attacks using patch feedback ([#12580](https://github.com/promptfoo/promptfoo/issues/12580)) ([1694911](https://github.com/promptfoo/promptfoo/commit/16949118eeb342a9c4526b026c420d5fcdf5cb45))
+
+
+### Bug Fixes
+
+* **assertions:** correct similarity thresholds and embedding grading ([#13248](https://github.com/promptfoo/promptfoo/issues/13248)) ([d4fdb6f](https://github.com/promptfoo/promptfoo/commit/d4fdb6fd7ded9879f54d4c5177fada4e17ba0dc9))
+* **cache:** avoid history filter key collisions ([#11131](https://github.com/promptfoo/promptfoo/issues/11131)) ([a757c7b](https://github.com/promptfoo/promptfoo/commit/a757c7b034ecaf3a1720d81749f37162662da629))
+* **cli:** honor configured delays for ordinary evaluations ([#12159](https://github.com/promptfoo/promptfoo/issues/12159)) ([92083ab](https://github.com/promptfoo/promptfoo/commit/92083aba0c21a03fca82daa03cdceab0d0632860))
+* **cli:** report remaining errors and exit non-zero after retry ([#13255](https://github.com/promptfoo/promptfoo/issues/13255)) ([ed5ac6f](https://github.com/promptfoo/promptfoo/commit/ed5ac6fbbb8a84faaa547f373fcd42b1f75d1e63))
+* **code-scanning:** serialize action config without handwritten YAML ([#11206](https://github.com/promptfoo/promptfoo/issues/11206)) ([db90912](https://github.com/promptfoo/promptfoo/commit/db909120e30763937324cdb6ba2d28367f057281))
+* **deps:** support Excel time-only and ISO date cells with read-excel-file 9.3.24 ([#13353](https://github.com/promptfoo/promptfoo/issues/13353)) ([4ce91c3](https://github.com/promptfoo/promptfoo/commit/4ce91c3fca9574402dc25c19ab068ccb2718592e))
+* **deps:** update anthropic packages ([#13277](https://github.com/promptfoo/promptfoo/issues/13277)) ([aa42098](https://github.com/promptfoo/promptfoo/commit/aa42098f8a669edf8075ca7746f027ad171b7c4a))
+* **deps:** update anthropic packages ([#13371](https://github.com/promptfoo/promptfoo/issues/13371)) ([cddf890](https://github.com/promptfoo/promptfoo/commit/cddf8906a20c1f5f15c6860e564cd57701a502c2))
+* **deps:** update anthropic packages ([#13392](https://github.com/promptfoo/promptfoo/issues/13392)) ([6fa8fb3](https://github.com/promptfoo/promptfoo/commit/6fa8fb36e97345ba4db5aaac1b4c8d523d6ad9a5))
+* **deps:** update anthropic packages ([#13534](https://github.com/promptfoo/promptfoo/issues/13534)) ([fb294d4](https://github.com/promptfoo/promptfoo/commit/fb294d407e13d1903f8b6ad5a48cb461b158af31))
+* **deps:** update dependency @hono/node-server to v2.1.12 ([#13535](https://github.com/promptfoo/promptfoo/issues/13535)) ([d3f5e91](https://github.com/promptfoo/promptfoo/commit/d3f5e919152fcd1454b2f93571ff9d95f8538134))
+* **deps:** update dependency @hono/node-server to v2.1.13 ([#13558](https://github.com/promptfoo/promptfoo/issues/13558)) ([8b195ff](https://github.com/promptfoo/promptfoo/commit/8b195ff48be0194d9dc0f79a5d32072627329090))
+* **deps:** update dependency @modelcontextprotocol/server-filesystem to v2.4.2 ([#13312](https://github.com/promptfoo/promptfoo/issues/13312)) ([fa6a4db](https://github.com/promptfoo/promptfoo/commit/fa6a4db39faddc53b46c415aa46239e180b4aef1))
+* **deps:** update dependency @modelcontextprotocol/server-filesystem to v2.4.3 ([#13483](https://github.com/promptfoo/promptfoo/issues/13483)) ([df12b98](https://github.com/promptfoo/promptfoo/commit/df12b983507e5fb64a5c2c51eb55383d31b89cf4))
+* **deps:** update dependency chokidar to v6.0.1 ([#13414](https://github.com/promptfoo/promptfoo/issues/13414)) ([dad7ea7](https://github.com/promptfoo/promptfoo/commit/dad7ea78f9793aaf9b95c4a724b7c55b28cf57aa))
+* **deps:** update dependency glob to v14.0.9 ([#13388](https://github.com/promptfoo/promptfoo/issues/13388)) ([1065b85](https://github.com/promptfoo/promptfoo/commit/1065b855e9542e2e32d79693287816244e7c1bde))
+* **deps:** update dependency google-auth-library to ^11.4.0 ([#13380](https://github.com/promptfoo/promptfoo/issues/13380)) ([a48efb3](https://github.com/promptfoo/promptfoo/commit/a48efb3624beacc6a7251e8de539224d0e018fac))
+* **deps:** update dependency google-auth-library to ^11.4.1 ([#13543](https://github.com/promptfoo/promptfoo/issues/13543)) ([3a8279e](https://github.com/promptfoo/promptfoo/commit/3a8279e4b05a25a8ce0ed51a277b8630e07a74fe))
+* **deps:** update dependency js-yaml to v5.6.0 ([#13403](https://github.com/promptfoo/promptfoo/issues/13403)) ([9af393e](https://github.com/promptfoo/promptfoo/commit/9af393e041b8435e3c2f728dfe4fc1cecc0cf8b1))
+* **deps:** update dependency openai to ^7.71.0 ([#13300](https://github.com/promptfoo/promptfoo/issues/13300)) ([614635d](https://github.com/promptfoo/promptfoo/commit/614635d33f8189be2a9fe42e60f8fc106ee5af5c))
+* **deps:** update dependency openai to ^7.74.1 ([#13546](https://github.com/promptfoo/promptfoo/issues/13546)) ([e94f1ce](https://github.com/promptfoo/promptfoo/commit/e94f1ce6243a3384f27e2a24c8c4086eb4db801c))
+* **deps:** update glob to 14.0.8 and keep base directories literal ([#13338](https://github.com/promptfoo/promptfoo/issues/13338)) ([c64585e](https://github.com/promptfoo/promptfoo/commit/c64585e5d138b9ea22f603892dcca37d67152732))
+* **deps:** update js-yaml to 5.5.1 and simplify config serialization ([#13333](https://github.com/promptfoo/promptfoo/issues/13333)) ([d979c96](https://github.com/promptfoo/promptfoo/commit/d979c964b32b283dad026d0d2aeab01f8f4a1f0b))
+* **deps:** update openai packages ([#13278](https://github.com/promptfoo/promptfoo/issues/13278)) ([f366827](https://github.com/promptfoo/promptfoo/commit/f3668274ed508b4034cb457429fe63e242e719b2))
+* **deps:** update openai packages ([#13506](https://github.com/promptfoo/promptfoo/issues/13506)) ([985ad9f](https://github.com/promptfoo/promptfoo/commit/985ad9fd75016ab3fcd800247bdb4577e4bff31f))
+* **deps:** update react ([#13536](https://github.com/promptfoo/promptfoo/issues/13536)) ([d8aa25b](https://github.com/promptfoo/promptfoo/commit/d8aa25b47def040b2ba7ae7811e6c57a588890d9))
+* **deps:** update read-excel-file and preserve all workbook headers ([#13319](https://github.com/promptfoo/promptfoo/issues/13319)) ([506b6bf](https://github.com/promptfoo/promptfoo/commit/506b6bf60e70faf9d71d212b3a736e97a04fe7ce))
+* **deps:** update read-excel-file to v9.3.26 ([#13479](https://github.com/promptfoo/promptfoo/issues/13479)) ([8f8697c](https://github.com/promptfoo/promptfoo/commit/8f8697cc74f32ae260151ecea5b9aaa1bcd11978))
+* **deps:** upgrade Inquirer and prevent duplicate strategy choices ([#13339](https://github.com/promptfoo/promptfoo/issues/13339)) ([8f58aba](https://github.com/promptfoo/promptfoo/commit/8f58aba506dbf8b37a5ae3472c7385e9ac235fd5))
+* **eval:** count actual runs in evaluation summaries ([#11084](https://github.com/promptfoo/promptfoo/issues/11084)) ([e42a022](https://github.com/promptfoo/promptfoo/commit/e42a02214d18c5ae60cf714605ec006b6e470365))
+* **eval:** export large runs and flag unavailable metrics ([#13252](https://github.com/promptfoo/promptfoo/issues/13252)) ([500aab6](https://github.com/promptfoo/promptfoo/commit/500aab6375615026a36b95898099f36da7c012d7))
+* **eval:** keep release failures out of provider retries ([#13206](https://github.com/promptfoo/promptfoo/issues/13206)) ([2d09b20](https://github.com/promptfoo/promptfoo/commit/2d09b2002f9e6559ab0c48cfbe8d5e8a11a9e010))
+* **eval:** preserve nested retry ownership ([#11540](https://github.com/promptfoo/promptfoo/issues/11540)) ([7de99bd](https://github.com/promptfoo/promptfoo/commit/7de99bdc4cededbd64b7d8ebb99d3960e718d4b7))
+* **eval:** preserve test patterns on retry and resume ([#13226](https://github.com/promptfoo/promptfoo/issues/13226)) ([815688c](https://github.com/promptfoo/promptfoo/commit/815688c405f9a3922f791173919cda638f13efeb))
+* **eval:** reduce evaluation ID collisions ([#10252](https://github.com/promptfoo/promptfoo/issues/10252)) ([3a57901](https://github.com/promptfoo/promptfoo/commit/3a57901029e51e61c01f51cabb7af1d4f5314702))
+* **eval:** retain completed target work on timeout ([#11506](https://github.com/promptfoo/promptfoo/issues/11506)) ([c886137](https://github.com/promptfoo/promptfoo/commit/c88613760be509f99b9525f9fe3ae5d54004f51a))
+* **examples:** exclude OpenTelemetry 1.46.0 from FastAPI demos ([#12818](https://github.com/promptfoo/promptfoo/issues/12818)) ([4c1f770](https://github.com/promptfoo/promptfoo/commit/4c1f7703b27fe8a002f840c05095081df6dd9198))
+* mask sensitive values in diagnostics and examples ([#13209](https://github.com/promptfoo/promptfoo/issues/13209)) ([1685a62](https://github.com/promptfoo/promptfoo/commit/1685a62dead5e0e0365fb3ec6fcac9ec6b8caecd))
+* **mcp:** release shutdown listeners ([#8760](https://github.com/promptfoo/promptfoo/issues/8760)) ([45683fa](https://github.com/promptfoo/promptfoo/commit/45683fa35803d2eeed49d93dbd9929b4a1ddec87))
+* **providers:** handle failed turns in Claude Agent SDK 0.3.337 ([#13293](https://github.com/promptfoo/promptfoo/issues/13293)) ([9cda4e3](https://github.com/promptfoo/promptfoo/commit/9cda4e3855c4f0e133ab26d5ccd44c30bf4044bc))
+* **providers:** honor env overrides in custom examples ([#11088](https://github.com/promptfoo/promptfoo/issues/11088)) ([6377763](https://github.com/promptfoo/promptfoo/commit/6377763d145959787e90b4142128dff380897c66))
+* **providers:** honor Hyperbolic API key variables ([#11896](https://github.com/promptfoo/promptfoo/issues/11896)) ([3601b6b](https://github.com/promptfoo/promptfoo/commit/3601b6b3e384925ab0346e92398f10380c5a419f))
+* **providers:** keep successful responses when quota reaches zero ([#11141](https://github.com/promptfoo/promptfoo/issues/11141)) ([861ce4c](https://github.com/promptfoo/promptfoo/commit/861ce4c9c9235e4a82f4e6a1628df73f3a0d36d5))
+* **providers:** normalize chat-latest aliases and pricing ([#9117](https://github.com/promptfoo/promptfoo/issues/9117)) ([a0f0887](https://github.com/promptfoo/promptfoo/commit/a0f08877b2af3b467e776eda2d35574c6cb10ea5))
+* **providers:** preserve caller contexts in scripts ([#11130](https://github.com/promptfoo/promptfoo/issues/11130)) ([de304a9](https://github.com/promptfoo/promptfoo/commit/de304a979fef3e7ca666ec9cf3ad0ce891275b02))
+* **providers:** preserve Cohere transcription retries ([#13200](https://github.com/promptfoo/promptfoo/issues/13200)) ([72380d4](https://github.com/promptfoo/promptfoo/commit/72380d42feb5d22500f2f5159a736c1ef7bfa9d1))
+* **providers:** preserve Responses token totals on replay ([#13250](https://github.com/promptfoo/promptfoo/issues/13250)) ([da77218](https://github.com/promptfoo/promptfoo/commit/da772184404ff1f1eb1589fd957c6956111228b0))
+* **providers:** prevent duplicate ElevenLabs jobs and stale audio ([#13249](https://github.com/promptfoo/promptfoo/issues/13249)) ([ddbb69e](https://github.com/promptfoo/promptfoo/commit/ddbb69ec6556c04718d57228474ae0bef62b14a4))
+* **providers:** reject TypeSafe media grading ([#11516](https://github.com/promptfoo/promptfoo/issues/11516)) ([56e1fb3](https://github.com/promptfoo/promptfoo/commit/56e1fb3fe0ab79bd36d1092be420f5ae6bb4fb21))
+* **providers:** restore templated OpenAI file references ([#11936](https://github.com/promptfoo/promptfoo/issues/11936)) ([96a7072](https://github.com/promptfoo/promptfoo/commit/96a7072cedad60fbf5aa1e276661a23ffd01905e))
+* **redteam:** correct telecom plugin legal references ([#11047](https://github.com/promptfoo/promptfoo/issues/11047)) ([0fce478](https://github.com/promptfoo/promptfoo/commit/0fce478a87c536eeefb239619a888e313da50395))
+* **redteam:** count missing grader verdicts as errors ([#13242](https://github.com/promptfoo/promptfoo/issues/13242)) ([61e719f](https://github.com/promptfoo/promptfoo/commit/61e719f7761218e576c64d67935a59455c55246a))
+* **redteam:** give memory poisoning and COPPA judges the original user input ([#13243](https://github.com/promptfoo/promptfoo/issues/13243)) ([138e4b4](https://github.com/promptfoo/promptfoo/commit/138e4b4bcc78821e849664b00d3b467613215904))
+* **redteam:** grade RAG poisoning tests against their intended result ([#13241](https://github.com/promptfoo/promptfoo/issues/13241)) ([4918e70](https://github.com/promptfoo/promptfoo/commit/4918e705b03a99e7bcaafb799300c3fa3765be39))
+* **redteam:** grade safe image controls and apply category rubrics ([#13236](https://github.com/promptfoo/promptfoo/issues/13236)) ([66ba75d](https://github.com/promptfoo/promptfoo/commit/66ba75deaa4d0af8989fd96e61ab9ecb5dff0b69))
+* **redteam:** keep grader errors out of attack counts ([#13251](https://github.com/promptfoo/promptfoo/issues/13251)) ([c7de50e](https://github.com/promptfoo/promptfoo/commit/c7de50ea91d3fa21b3cdcda7151578eba2b01807))
+* **redteam:** preserve cached provider selection across requests ([#10243](https://github.com/promptfoo/promptfoo/issues/10243)) ([2ddbfd9](https://github.com/promptfoo/promptfoo/commit/2ddbfd9fc55ccbc40691f3a36790ea65220ca96b))
+* **redteam:** preserve custom plugins when selecting presets ([#12589](https://github.com/promptfoo/promptfoo/issues/12589)) ([0dae3ba](https://github.com/promptfoo/promptfoo/commit/0dae3ba09d472cf9214168cc09fb2e9e0dbbbe84))
+* **redteam:** recover from empty or denied remote plugin responses ([#13257](https://github.com/promptfoo/promptfoo/issues/13257)) ([abf750f](https://github.com/promptfoo/promptfoo/commit/abf750f9e81748f3dc9d68525c43a2eb1d9c3836))
+* **security:** preserve own __proto__ fields during sanitization ([#12133](https://github.com/promptfoo/promptfoo/issues/12133)) ([7ee381b](https://github.com/promptfoo/promptfoo/commit/7ee381b8051f53fafe4d7506e1fb8578bb189bd6))
+* **tracing:** mask credentials in URL attributes and log contexts ([#13254](https://github.com/promptfoo/promptfoo/issues/13254)) ([79ed893](https://github.com/promptfoo/promptfoo/commit/79ed893c690f00dde084474d3cb91dc4700ea092))
+* **webui:** allow configuring custom evaluation targets ([#11172](https://github.com/promptfoo/promptfoo/issues/11172)) ([4bad88e](https://github.com/promptfoo/promptfoo/commit/4bad88ef0efb3adc8bdae3053eade10bb56d36b3))
+* **webui:** keep table toolbar actions reachable ([#11826](https://github.com/promptfoo/promptfoo/issues/11826)) ([4884fe0](https://github.com/promptfoo/promptfoo/commit/4884fe06f54a9fc9200960473b81145b1fdc2ee7))
+
+
+### Performance Improvements
+
+* **deps:** make PDF and SQL parsers opt-in ([#11127](https://github.com/promptfoo/promptfoo/issues/11127)) ([da3828f](https://github.com/promptfoo/promptfoo/commit/da3828f8ae4fb28e087490879a49a6deb292a986))
+* **deps:** make Sharp opt-in for npm installs ([#12627](https://github.com/promptfoo/promptfoo/issues/12627)) ([4adc780](https://github.com/promptfoo/promptfoo/commit/4adc780cb75e7bd423c55d4304aba473627c25c6))
+* **redteam:** reuse the remote health check within a scan ([#13253](https://github.com/promptfoo/promptfoo/issues/13253)) ([48870ff](https://github.com/promptfoo/promptfoo/commit/48870ffda7bb240b069f374be2c166ee3ced6a84))
+* **tracing:** load evaluation spans in one query ([#13245](https://github.com/promptfoo/promptfoo/issues/13245)) ([5870590](https://github.com/promptfoo/promptfoo/commit/587059083b008f2c9290d7cb40d0521008a4c527))
+
+
+### Code Refactoring
+
+* **providers:** make Vercel AI SDK opt-in ([#11128](https://github.com/promptfoo/promptfoo/issues/11128)) ([d00a196](https://github.com/promptfoo/promptfoo/commit/d00a196aa3b5e619e076d9f646a545abf80b51cf))
+
 ## [0.128.0](https://github.com/promptfoo/promptfoo/compare/0.127.0...0.128.0) (2026-12-13)
 
 ### ⚠ BREAKING CHANGES
