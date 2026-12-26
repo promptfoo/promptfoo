@@ -41,6 +41,7 @@ beforeEach(() => useStore.getState().reset());
 it('exports run options, default assertions and derived metrics from the form draft', () => {
   const draft = {
     evaluateOptions: { repeat: 3 },
+    resultsTable: { defaultHiddenVars: ['context'] },
     defaultTest: { assert: [{ type: 'llm-rubric' as const, value: 'Names the source' }] },
     derivedMetrics: [{ name: 'precision', value: 'tp / (tp + fp)' }],
   };

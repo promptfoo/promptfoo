@@ -510,14 +510,11 @@ export default function ResultsView({
 
   const schemaHash = React.useMemo(() => hashVarSchema(head.vars), [head.vars]);
 
-  const defaultHiddenVarNames = React.useMemo(
-    () => getDefaultHiddenVarNames(head.vars, config?.resultsTable),
-    [head.vars, config?.resultsTable],
-  );
-
   const hiddenVarNames = React.useMemo(
-    () => hiddenVarNamesBySchema[schemaHash] ?? defaultHiddenVarNames,
-    [hiddenVarNamesBySchema, schemaHash, defaultHiddenVarNames],
+    () =>
+      hiddenVarNamesBySchema[schemaHash] ??
+      getDefaultHiddenVarNames(head.vars, config?.resultsTable),
+    [hiddenVarNamesBySchema, schemaHash, head.vars, config?.resultsTable],
   );
 
   const currentColumnState = React.useMemo(() => {

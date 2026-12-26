@@ -1345,6 +1345,7 @@ export const useStore = create<EvalConfigState>()(
           evaluateOptions: config.evaluateOptions,
           defaultTest: config.defaultTest,
           derivedMetrics: config.derivedMetrics,
+          resultsTable: config.resultsTable,
         } as EvaluateTestSuiteWithEvaluateOptions;
       },
     }),

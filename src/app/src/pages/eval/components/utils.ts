@@ -165,13 +165,13 @@ export function getDefaultHiddenVarNames(
   resultsTableConfig: UnifiedConfig['resultsTable'],
 ): string[] {
   const defaultVisibleVars = resultsTableConfig?.defaultVisibleVars;
-  if (defaultVisibleVars) {
+  if (Array.isArray(defaultVisibleVars)) {
     const visibleSet = new Set(defaultVisibleVars);
     return varNames.filter((name) => !visibleSet.has(name));
   }
 
   const defaultHiddenVars = resultsTableConfig?.defaultHiddenVars;
-  if (defaultHiddenVars && defaultHiddenVars.length > 0) {
+  if (Array.isArray(defaultHiddenVars) && defaultHiddenVars.length > 0) {
     const hiddenSet = new Set(defaultHiddenVars);
     return varNames.filter((name) => hiddenSet.has(name));
   }

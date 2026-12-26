@@ -95,6 +95,11 @@ it('preserves inline prompt metadata when submitting a test generator', async ()
   expect(await submit(structuredClone(config))).toMatchObject(config);
 });
 
+it('preserves result column defaults when submitting a job', async () => {
+  const resultsTable = { defaultVisibleVars: [] };
+  expect((await submit({ resultsTable })).resultsTable).toEqual(resultsTable);
+});
+
 it('submits trace settings and credentials held in memory', async () => {
   const tracing = {
     enabled: true,
