@@ -68,7 +68,7 @@ providers:
 
 ## Prerequisites
 
-Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, the browser packages, and Chromium with the profile cleanup override.
+Follow the [browser provider setup](https://www.promptfoo.dev/docs/providers/browser/#prerequisites) to install Promptfoo, copy its cleanup package into this project's `vendor/`, and configure the scoped overrides for npm or pnpm before installing browser packages and Chromium. Keep the copied files, project `.npmrc`, manifest and lockfile together, including the pnpm workspace configuration you create during setup. Existing pnpm projects can retain their 2.3.3 rule while copying the files, then apply both pnpm overrides and regenerate the lock. Connecting to your existing browser does not grant Promptfoo ownership of its profile.
 
 ## Files
 

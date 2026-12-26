@@ -52,10 +52,8 @@ each SDK incompatible, in ESM and CommonJS. The default profile installs both SD
 and exercises real text/chat requests against a local bearer-token server, plus
 IAM authenticator construction without external token requests.
 
-Both profiles check a missing Vercel AI SDK, an incompatible version, and an SDK
-with unexported package metadata in ESM and CommonJS. The default profile installs
-the real SDK and checks text, streaming, structured output, embeddings, and
-preserved gateway errors against a loopback HTTP server.
+Both profiles check missing and incompatible Vercel AI SDKs in ESM and CommonJS.
+The default profile runs the real SDK with a stubbed gateway response.
 
 Both profiles verify that Claude Agent and Codex SDKs are absent by default, in
 ESM and CommonJS. The default profile installs incompatible and supported real
@@ -135,8 +133,13 @@ Add `--browser` to the default profile to install compatible browser SDKs and te
 npm run test:package-artifact -- --browser
 ```
 
+The harness runs the shipped dependency-free setup command before installing browser
+peers, copies the compatibility package into the consumer project, and configures the
+scoped npm override with `install-links=true`. The fixture verifies the actual
+stealth → user-preferences → user-data-dir importer uses those shipped bytes.
 The installed Playwright CLI downloads matching Chromium into a temporary directory.
 The fixture checks Unicode input, clicks, extraction, stealth, a missing-selector
-error, and recovery on local HTML. Expected scores are 1/0/1. This runs on Linux
+error, and recovery on local HTML. It also checks concurrent cleanup, cleanup after
+a failed launch, and borrowed browser preservation. Expected scores are 1/0/1. This runs on Linux
 Node 24 in CI; other jobs require `--browser`. Missing-SDK checks run in both profiles
 without this flag.
