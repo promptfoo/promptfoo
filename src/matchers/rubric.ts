@@ -70,7 +70,7 @@ export async function loadRubricPrompt(
 
     // Parse the file URL to extract file path and function name
     // This handles colon splitting correctly, including Windows drive letters and :functionName suffix
-    const { filePath, functionName } = parseFileUrl(renderedFilePath);
+    const { filePath, functionName } = parseFileUrl(renderedFilePath, { basePath });
     const resolvedPath = path.resolve(basePath, filePath);
 
     if (isJavascriptFile(filePath)) {

@@ -290,6 +290,10 @@ export class GeminiImageProvider implements ApiProvider {
     config.tools = await loadGoogleTools(promptConfig?.tools ?? this.config.tools, context?.vars, {
       skipExecutableToolFiles: toolsDisabled,
       abortSignal: options?.abortSignal,
+      basePath:
+        promptConfig?.tools == null
+          ? this.config.basePath
+          : (promptConfig?.basePath ?? this.config.basePath),
     });
 
     const projectId = isVertexMode

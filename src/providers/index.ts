@@ -387,7 +387,7 @@ async function createApiProvider(
   }
 
   for (const factory of await getProviderFactories(renderedProviderPath)) {
-    if (factory.test(renderedProviderPath)) {
+    if (factory.test(renderedProviderPath, providerOptions)) {
       const ret = await cliState.withEnv(mergedEnv, () =>
         factory.create(renderedProviderPath, providerOptions, { ...context, env: mergedEnv }),
       );

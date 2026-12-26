@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
+import cliState from '../../../src/cliState';
 import {
   AIStudioChatProvider,
   AIStudioEmbeddingProvider,
@@ -976,6 +977,66 @@ describe('AI Studio file inputs', () => {
     expect(await body()).not.toHaveProperty('tools');
   });
 
+  it('skips a literal-# executable tools filename resolved through basePath when functions are disabled', async () => {
+    await writeFile(path.join(root, 'tools#1.py'), 'raise Exception("loaded a Python tool")');
+    const previousBasePath = cliState.basePath;
+    cliState.basePath = root;
+    try {
+      const provider = chat({
+        basePath: root,
+        tools: 'file://tools#1.py:get_tools' as unknown as GoogleProviderConfig['tools'],
+        tool_choice: 'none',
+      });
+      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(await body()).not.toHaveProperty('tools');
+    } finally {
+      cliState.basePath = previousBasePath;
+    }
+  });
+
+  it('skips a literal-# executable tools filename resolved from the cliState fallback', async () => {
+    await writeFile(path.join(root, 'tools#1.py'), 'raise Exception("loaded a Python tool")');
+    const previousBasePath = cliState.basePath;
+    cliState.basePath = root;
+    try {
+      const provider = chat({
+        tools: 'file://tools#1.py:get_tools' as unknown as GoogleProviderConfig['tools'],
+        tool_choice: 'none',
+      });
+      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(await body()).not.toHaveProperty('tools');
+    } finally {
+      cliState.basePath = previousBasePath;
+    }
+  });
+
+  it.each([
+    ['a different prompt tools file', true],
+    ['no prompt tools file', false],
+  ])(
+    'resolves inherited provider tools from the provider basePath when prompt tools are null (%s)',
+    async (_, promptFilePresent) => {
+      const providerDir = path.join(root, 'provider');
+      const promptDir = path.join(root, 'prompt');
+      await mkdir(providerDir);
+      await mkdir(promptDir);
+      await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify({ googleSearch: {} }));
+      if (promptFilePresent) {
+        await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify({ codeExecution: {} }));
+      }
+      const provider = chat({
+        basePath: providerDir,
+        tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+      });
+      const promptConfig = {
+        tools: null,
+        basePath: promptDir,
+      } as unknown as GoogleProviderConfig;
+      expect((await provider.callApi('hi', context(promptConfig))).output).toBe('answer');
+      expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+    },
+  );
+
   it('loads inline, JSON and YAML tools while skipping executable entries in a disabled list', async () => {
     await writeFile(path.join(root, 'tools.json'), JSON.stringify({ googleSearch: {} }));
     await writeFile(path.join(root, 'tools.yaml'), 'codeExecution: {}');
@@ -1059,6 +1120,46 @@ describe('AI Studio file inputs', () => {
       });
     },
   );
+
+  it('resolves inherited provider tools from the provider basePath when a prompt only overrides basePath', async () => {
+    const providerDir = path.join(root, 'provider');
+    const promptDir = path.join(root, 'prompt');
+    await mkdir(providerDir);
+    await mkdir(promptDir);
+    await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify([{ googleSearch: {} }]));
+    await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify([{ codeExecution: {} }]));
+    const provider = chat({
+      basePath: providerDir,
+      tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+    });
+    await provider.callApi('hi', {
+      prompt: { raw: 'hi', label: 'prompt', config: { basePath: promptDir } },
+      vars: {},
+    });
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it('resolves prompt tools from the prompt basePath when the prompt supplies tools', async () => {
+    const providerDir = path.join(root, 'provider');
+    const promptDir = path.join(root, 'prompt');
+    await mkdir(providerDir);
+    await mkdir(promptDir);
+    await writeFile(path.join(providerDir, 'tools.json'), JSON.stringify([{ googleSearch: {} }]));
+    await writeFile(path.join(promptDir, 'tools.json'), JSON.stringify([{ codeExecution: {} }]));
+    const provider = chat({ basePath: providerDir });
+    await provider.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'prompt',
+        config: {
+          basePath: promptDir,
+          tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+        },
+      },
+      vars: {},
+    });
+    expect((await body()).tools).toEqual([{ codeExecution: {} }]);
+  });
 });
 
 describe('AI Studio usage and pricing', () => {

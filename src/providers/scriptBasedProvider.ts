@@ -1,4 +1,4 @@
-import { getResolvedRelativePath, localFilePath } from '../util/file';
+import { getResolvedRelativePath, localFilePath, matchesScriptFileExtension } from '../util/file';
 import { parsePathOrGlob } from '../util/index';
 import { relativeFilePath } from '../util/pathUtils';
 
@@ -24,7 +24,7 @@ export function createScriptBasedProviderFactory(
   providerConstructor: new (scriptPath: string, options: ProviderOptions) => ApiProvider,
 ) {
   return {
-    test: (providerPath: string) => {
+    test: (providerPath: string, providerOptions?: ProviderOptions) => {
       // Test if path matches the prefix or file extension pattern
       if (providerPath.startsWith(`${prefix}:`)) {
         return true;
@@ -32,9 +32,11 @@ export function createScriptBasedProviderFactory(
 
       // Check file extension only if fileExtension is provided
       if (fileExtension && providerPath.startsWith('file://')) {
-        return (
-          providerPath.endsWith(`.${fileExtension}`) || providerPath.includes(`.${fileExtension}:`)
-        );
+        // Cloud configs resolve scripts from the working directory, not the config basePath.
+        const isCloudConfig = providerOptions?.config?.isCloudConfig === true;
+        return matchesScriptFileExtension(localFilePath(providerPath), fileExtension, {
+          basePath: isCloudConfig ? process.cwd() : providerOptions?.config?.basePath,
+        });
       }
 
       return false;

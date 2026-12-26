@@ -79,6 +79,20 @@ describe('config file references', () => {
     });
   });
 
+  it('calls the Python config function for an existing filename containing #', async () => {
+    files.write('settings#1.py', 'def get_config():\n    return {"limit": 4}\n');
+    vi.mocked(runPython).mockResolvedValue({ limit: 4 });
+    await expect(
+      loadFileReference('file://settings#1.py:get_config', files.directory),
+    ).resolves.toEqual({ limit: 4 });
+    expect(runPython).toHaveBeenCalledWith(
+      path.join(files.directory, 'settings#1.py'),
+      'get_config',
+      [],
+      { abortSignal: undefined },
+    );
+  });
+
   it('passes cancellation through nested Python references and skips later files', async () => {
     const controller = new AbortController();
     vi.mocked(runPython).mockImplementationOnce(async (_path, _method, _args, options) => {

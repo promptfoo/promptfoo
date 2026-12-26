@@ -335,6 +335,31 @@ describe('structured test files', () => {
     ]);
   });
 
+  it.each([
+    ['yaml', 'file://grader#1.py'],
+    ['yaml', 'file://grader#1.py:get_assert'],
+    ['json', 'file://grader#1.py'],
+    ['json', 'file://grader#1.py:get_assert'],
+  ] as const)('preserves existing # Python graders in %s test files for %s', async (ext, value) => {
+    write('grader#1.py', 'def get_assert(output, context):\n    return output\n');
+    const assertions = [{ type: 'python', value }];
+    write(
+      `graders.${ext}`,
+      ext === 'yaml'
+        ? [
+            '- vars: { q: hello }',
+            '  assert:',
+            '    - type: python',
+            `      value: ${value}`,
+            '',
+          ].join('\n')
+        : JSON.stringify([{ vars: { q: 'hello' }, assert: assertions }]),
+    );
+
+    const [row] = await readTests([`graders.${ext}`], base);
+    expect(row.assert).toEqual(assertions);
+  });
+
   it('rejects invalid CSV bytes and preserves valid UTF-8 text with a BOM', async () => {
     const file = write('encoding.csv', '\uFEFFquestion\n서울');
     await expect(readTests(file)).resolves.toMatchObject([{ vars: { question: '서울' } }]);

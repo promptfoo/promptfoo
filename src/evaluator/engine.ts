@@ -1220,7 +1220,9 @@ async function prepareTestCaseForEval(
   testCase.providers = testCase.providers ?? defaultTest?.providers;
 
   if (typeof testCase.assertScoringFunction === 'string') {
-    const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction);
+    const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction, {
+      basePath: cliState.basePath || '',
+    });
     testCase.assertScoringFunction = await loadFunction<ScoringFunction>({
       filePath: resolvedPath,
       functionName,

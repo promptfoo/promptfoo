@@ -28,6 +28,7 @@ import {
   resolveGoogleToolConfig,
   stripExecutableToolFileReferences,
   validateFunctionCall,
+  withGoogleToolsBasePath,
 } from './util';
 import type WebSocket from 'ws';
 
@@ -731,11 +732,14 @@ export class GoogleLiveProvider implements ApiProvider {
     // Load and validate tools before starting the stateful worker or creating a WebSocket.
     // Disabled mode removes executable Python/JS tool refs before loading so non-function
     // tools stay available without executing user code.
+    const toolsBasePath = promptConfig?.tools == null ? this.config.basePath : promptBasePath;
     const configTools = toolsDisabled
-      ? stripExecutableToolFileReferences(config.tools, context?.vars)
+      ? stripExecutableToolFileReferences(config.tools, context?.vars, toolsBasePath)
       : config.tools;
     const fileTools = configTools
-      ? await maybeLoadToolsFromExternalFile(configTools, context?.vars)
+      ? await withGoogleToolsBasePath(toolsBasePath, () =>
+          maybeLoadToolsFromExternalFile(configTools, context?.vars),
+        )
       : [];
     const normalizedTools = fileTools
       ? normalizeTools(Array.isArray(fileTools) ? fileTools : [fileTools])
