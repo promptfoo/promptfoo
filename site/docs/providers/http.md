@@ -351,7 +351,7 @@ transformRequest: 'file://transforms/request.js:transformRequest'
 
 Compressed responses are decoded automatically. A request fails if a decompression stage produces more than 64 MiB of data.
 
-The `transformResponse` option allows you to extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
+The `transformResponse` option lets you extract and transform the API response. If no `transformResponse` is specified, the provider will attempt to parse the response as JSON. If JSON parsing fails, it will return the raw text response.
 
 You can override this behavior by specifying a `transformResponse` in the provider config. The `transformResponse` can be one of the following:
 
@@ -919,7 +919,7 @@ module.exports = (json, text, context) => {
 
 ### Example: Cost Tracking
 
-Here's a complete example for cost tracking with token estimation:
+This example estimates token usage and reads the billed cost in USD from the endpoint's `usage.cost_usd` field.
 
 ```yaml
 providers:
@@ -940,7 +940,7 @@ providers:
       transformResponse: |
         {
           output: json.generated_text,
-          cost: (json.usage?.total_tokens || 0) * 0.0001 // $0.0001 per token
+          cost: json.usage?.cost_usd
         }
 ```
 
@@ -1491,6 +1491,8 @@ signatureAuth:
   # keyPath: '/path/to/private.key'
 ```
 
+Use `pfxPassword: ''` for an archive with an empty password. If a saved config has an empty password field and the archive needs `PROMPTFOO_PFX_PASSWORD`, remove `pfxPassword` and `certificatePassword` from the config so the environment value is used.
+
 #### Full Configuration Example
 
 ```yaml
@@ -1797,7 +1799,7 @@ providers:
               }
             } catch {}
           }
-          return out.trim();
+          return out;
         }
 ```
 

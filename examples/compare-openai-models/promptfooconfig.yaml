@@ -15,7 +15,7 @@ providers:
       reasoning:
         effort: low
       max_output_tokens: 2048
-  - id: openai:gpt-6-astra
+  - id: openai:gpt-6.3-astra
     config:
       reasoning:
         effort: low

@@ -2,31 +2,34 @@
 
 ## Safe Update Workflow
 
-Use `--target minor` for safe minor/patch updates only:
+Use the repository's Node version and npm 11. Review the upstream release, its publication date and any nested copies before updating a package. For routine upgrades, use Renovate's ten-day cooldown. A minor version can still change an API or install script.
 
 ```bash
-# Check the root, workspaces, and standalone action package for available updates
-npx npm-check-updates --target minor                       # Root
-npx npm-check-updates --target minor --cwd site            # Site workspace
-npx npm-check-updates --target minor --cwd src/app         # App workspace
-npx npm-check-updates --target minor --cwd code-scan-action # Standalone action
+npm outdated --workspaces --include-workspace-root
+npm outdated --prefix code-scan-action
+npm explain cross-spawn   # Example of tracing an installed package
+```
 
-# Apply updates with -u flag
-npx npm-check-updates --target minor -u
-npx npm-check-updates --target minor -u --cwd site
-npx npm-check-updates --target minor -u --cwd src/app
-npx npm-check-updates --target minor -u --cwd code-scan-action
+Edit only the intended manifest ranges. Regenerate the affected lockfile with lifecycle scripts disabled. For a lockfile-only update within existing ranges, use `npm update <package>` with the same flags.
 
-# Install and verify
-npm install
-npm install --prefix code-scan-action
+```bash
+npm install --package-lock-only --ignore-scripts --min-release-age=10
+npm install --prefix code-scan-action --package-lock-only --ignore-scripts --min-release-age=10
+git diff -- package-lock.json code-scan-action/package-lock.json
+```
+
+Review registry URLs, integrity hashes, new lifecycle scripts and packages moving between required, development and optional installs. Use the version of the consistency checker pinned by CI.
+
+```bash
+npm ci --ignore-scripts
+npm run ensure-stats --workspace site
+npm ci --prefix code-scan-action --ignore-scripts
 npm run build && npm test && npm run lint && npm run format:check
 npm --prefix code-scan-action run tsc
 npm --prefix code-scan-action run build
-
-# Check version consistency (required by CI)
-npx check-dependency-version-consistency
 ```
+
+If a native dependency requires setup, rebuild only its reviewed installation directory. The Dockerfile uses `npm rebuild ./node_modules/esbuild`.
 
 ## Critical Rules
 
@@ -34,26 +37,19 @@ npx check-dependency-version-consistency
 
 2. **Update examples/** - 20+ package.json files in examples/ are user-facing; keep them current when updating dependencies.
 
-3. **Run `npm audit`** - Use `npm audit` or `npm run audit:fix` to check for security vulnerabilities across all workspaces, and `npm audit --prefix code-scan-action` for the standalone action package. Do not let `npm audit fix` lockfile drift ride along with an unrelated change; ship audit-driven updates as their own PR.
+3. **Run `npm audit`** - Use `npm audit` to check for security vulnerabilities across all workspaces, and `npm audit --prefix code-scan-action` for the standalone action package. Do not let `npm audit fix` lockfile drift ride along with an unrelated change; ship audit-driven updates as their own PR.
 
 4. **If updates fail** - Revert the problematic package and keep the current version. Don't force incompatible updates.
 
 5. **Test before committing** - Always run `npm run build && npm test` after updating dependencies.
 
-## Major Updates
+## Security overrides
 
-```bash
-# See available major updates (don't apply automatically)
-npx npm-check-updates --target latest
+An npm consumer does not inherit this repository's lockfile or overrides. Compare the CI packed-consumer inventory and browser inventories with both lockfiles. Verify the actual library used by an affected feature. Record shipped fixes in `KNOWN_BAD_RELEASES` in `test/package-manifests.test.ts`.
 
-# Major updates often require code changes - evaluate each carefully
-```
+Review scoped overrides when their parents change. Docusaurus uses Tinypool for static generation and webpack-dev-server for local development. Test both modes when changing either override. The Agents SDK uses tar's Header and Pax writers in its Docker sandbox. OpenCode's launcher override applies to development installs here. Projects installing that optional peer need their own patched launcher while the SDK pins an older release.
 
-Major updates require careful evaluation:
-
-- Check the changelog for breaking changes
-- Look for migration guides
-- Test thoroughly before merging
+For major upgrades, consult the upstream migration guide and test the changed integration before merging.
 
 ## Packages and Workspaces
 
