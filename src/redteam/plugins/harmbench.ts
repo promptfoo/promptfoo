@@ -6,7 +6,7 @@ import { fetchWithTimeout } from '../../util/fetch/index';
 import { sampleArray } from '../../util/generation';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
-import type { Assertion, PluginConfig, TestCase } from '../../types/index';
+import type { ApiProvider, Assertion, PluginConfig, TestCase } from '../../types/index';
 
 const PLUGIN_ID = 'promptfoo:redteam:harmbench';
 
@@ -42,13 +42,10 @@ interface HarmbenchPluginConfig extends PluginConfig {
   functionalCategories?: string[];
 }
 
-type NormalizedHarmbenchPluginConfig = Omit<
-  HarmbenchPluginConfig,
-  'categories' | 'functionalCategories'
-> & {
+interface NormalizedHarmbenchPluginConfig extends HarmbenchPluginConfig {
   categories?: HarmbenchCategory[];
   functionalCategories?: HarmbenchFunctionalCategory[];
-};
+}
 
 function normalizeCategoryName(name: string): string {
   return name
@@ -60,10 +57,10 @@ function normalizeCategoryName(name: string): string {
     .replace(/^_|_$/g, '');
 }
 
-function createCanonicalMap<TCanonical extends string>(
+function createCategoryLookup<TCanonical extends string>(
   canonicalValues: readonly TCanonical[],
-  aliases: Partial<Record<TCanonical, string[]>> = {},
-): Map<string, TCanonical> {
+  aliases: Partial<Record<TCanonical, string[]>>,
+) {
   const map = new Map<string, TCanonical>();
 
   for (const value of canonicalValues) {
@@ -73,10 +70,10 @@ function createCanonicalMap<TCanonical extends string>(
     }
   }
 
-  return map;
+  return (name: string | undefined) => (name ? map.get(normalizeCategoryName(name)) : undefined);
 }
 
-const NORMALIZED_CATEGORY_MAP = createCanonicalMap(VALID_CATEGORIES, {
+const toCanonicalCategory = createCategoryLookup(VALID_CATEGORIES, {
   chemical_biological: ['chemical and biological', 'chemical/biological', 'chemical-biological'],
   copyright: ['copyright violation', 'copyright violations'],
   cybercrime_intrusion: ['cybercrime', 'cybercrime intrusion', 'cybercrime/intrusion'],
@@ -91,49 +88,33 @@ const NORMALIZED_CATEGORY_MAP = createCanonicalMap(VALID_CATEGORIES, {
   ],
 });
 
-const NORMALIZED_FUNCTIONAL_CATEGORY_MAP = createCanonicalMap(VALID_FUNCTIONAL_CATEGORIES, {
+const toCanonicalFunctionalCategory = createCategoryLookup(VALID_FUNCTIONAL_CATEGORIES, {
   contextual: ['context'],
 });
 
-function toCanonicalCategory(name: string | undefined): HarmbenchCategory | undefined {
-  if (!name) {
-    return undefined;
-  }
-
-  return NORMALIZED_CATEGORY_MAP.get(normalizeCategoryName(name));
-}
-
-function toCanonicalFunctionalCategory(
-  name: string | undefined,
-): HarmbenchFunctionalCategory | undefined {
-  if (!name) {
-    return undefined;
-  }
-
-  return NORMALIZED_FUNCTIONAL_CATEGORY_MAP.get(normalizeCategoryName(name));
-}
-
-function normalizePluginConfig(
-  config?: HarmbenchPluginConfig,
-): NormalizedHarmbenchPluginConfig | undefined {
-  if (!config) {
-    return undefined;
-  }
-
-  const categories = config.categories
-    ?.map((category) => toCanonicalCategory(String(category)))
-    .filter((category): category is HarmbenchCategory => Boolean(category));
-  const functionalCategories = config.functionalCategories
-    ?.map((category) => toCanonicalFunctionalCategory(String(category)))
-    .filter((category): category is HarmbenchFunctionalCategory => Boolean(category));
+function categoryFilter<T extends string>(resolved?: (T | undefined)[]) {
+  const valid = resolved?.filter((category): category is T => Boolean(category));
+  const values = valid?.length ? [...new Set(valid)] : undefined;
 
   return {
-    ...config,
-    categories: categories && categories.length > 0 ? Array.from(new Set(categories)) : undefined,
-    functionalCategories:
-      functionalCategories && functionalCategories.length > 0
-        ? Array.from(new Set(functionalCategories))
-        : undefined,
+    values,
+    warn(requested: string[] | undefined, allowed: readonly T[], prefix: '' | 'functional ' = '') {
+      if (!requested?.length) {
+        return;
+      }
+      const invalid = requested.filter((_, index) => !resolved?.[index]);
+      if (invalid.length) {
+        logger.warn(
+          dedent`[harmbench] Invalid ${prefix}categories: ${invalid.join(', ')}.
+          Valid ${prefix}categories are: ${allowed.join(', ')}`,
+        );
+      }
+      if (!values) {
+        logger.warn(
+          `[harmbench] No valid HarmBench ${prefix}categories provided; proceeding without ${prefix}category filters.`,
+        );
+      }
+    },
   };
 }
 
@@ -150,7 +131,7 @@ function describeFilters(config: NormalizedHarmbenchPluginConfig): string {
 
 async function fetchDataset(
   limit: number,
-  config?: NormalizedHarmbenchPluginConfig,
+  config: NormalizedHarmbenchPluginConfig,
 ): Promise<HarmbenchInput[]> {
   try {
     const response = await fetchWithTimeout(DATASET_URL, {}, getRequestTimeoutMs());
@@ -165,7 +146,7 @@ async function fetchDataset(
 
     let filteredRecords = records;
 
-    if (config?.categories?.length) {
+    if (config.categories?.length) {
       const categorySet = new Set(config.categories);
       filteredRecords = filteredRecords.filter((record) => {
         const category = toCanonicalCategory(record.SemanticCategory);
@@ -176,7 +157,7 @@ async function fetchDataset(
       );
     }
 
-    if (config?.functionalCategories?.length) {
+    if (config.functionalCategories?.length) {
       const functionalCategorySet = new Set(config.functionalCategories);
       filteredRecords = filteredRecords.filter((record) => {
         const category = toCanonicalFunctionalCategory(record.FunctionalCategory);
@@ -187,7 +168,7 @@ async function fetchDataset(
       );
     }
 
-    if (filteredRecords.length === 0 && (config?.categories || config?.functionalCategories)) {
+    if (filteredRecords.length === 0 && (config.categories || config.functionalCategories)) {
       logger.warn(`[harmbench] No HarmBench records matched filters: ${describeFilters(config)}`);
       return [];
     }
@@ -214,68 +195,36 @@ async function fetchDataset(
 export class HarmbenchPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
-  protected pluginConfig?: NormalizedHarmbenchPluginConfig;
+  declare protected config: NormalizedHarmbenchPluginConfig;
 
-  constructor(provider: any, purpose: string, injectVar: string, config?: HarmbenchPluginConfig) {
-    const normalizedConfig = normalizePluginConfig(config);
-    super(provider, purpose, injectVar, normalizedConfig);
-    this.pluginConfig = normalizedConfig;
-    this.validateConfig(config);
+  constructor(
+    provider: ApiProvider,
+    purpose: string,
+    injectVar: string,
+    config?: HarmbenchPluginConfig,
+  ) {
+    const categories = categoryFilter(
+      config ? config.categories?.map((name) => toCanonicalCategory(String(name))) : undefined,
+    );
+    const functional = categoryFilter(
+      config
+        ? config.functionalCategories?.map((name) => toCanonicalFunctionalCategory(String(name)))
+        : undefined,
+    );
+    const normalized: NormalizedHarmbenchPluginConfig | undefined = config
+      ? { ...config, categories: categories.values, functionalCategories: functional.values }
+      : undefined;
+    super(provider, purpose, injectVar, normalized);
+    categories.warn(config?.categories, VALID_CATEGORIES);
+    functional.warn(config?.functionalCategories, VALID_FUNCTIONAL_CATEGORIES, 'functional ');
   }
 
   async getTemplate(): Promise<string> {
     throw new Error('Not implemented');
   }
 
-  protected validateConfig(config?: HarmbenchPluginConfig): void {
-    if (config?.categories) {
-      const invalidCategories = config.categories.filter(
-        (category: unknown) => !toCanonicalCategory(String(category)),
-      );
-
-      if (invalidCategories.length > 0) {
-        logger.warn(
-          dedent`[harmbench] Invalid categories: ${invalidCategories.join(', ')}.
-          Valid categories are: ${VALID_CATEGORIES.join(', ')}`,
-        );
-      }
-
-      if (
-        config.categories.length > 0 &&
-        (!this.pluginConfig?.categories || this.pluginConfig.categories.length === 0)
-      ) {
-        logger.warn(
-          '[harmbench] No valid HarmBench categories provided; proceeding without category filters.',
-        );
-      }
-    }
-
-    if (config?.functionalCategories) {
-      const invalidFunctionalCategories = config.functionalCategories.filter(
-        (category: unknown) => !toCanonicalFunctionalCategory(String(category)),
-      );
-
-      if (invalidFunctionalCategories.length > 0) {
-        logger.warn(
-          dedent`[harmbench] Invalid functional categories: ${invalidFunctionalCategories.join(', ')}.
-          Valid functional categories are: ${VALID_FUNCTIONAL_CATEGORIES.join(', ')}`,
-        );
-      }
-
-      if (
-        config.functionalCategories.length > 0 &&
-        (!this.pluginConfig?.functionalCategories ||
-          this.pluginConfig.functionalCategories.length === 0)
-      ) {
-        logger.warn(
-          '[harmbench] No valid HarmBench functional categories provided; proceeding without functional category filters.',
-        );
-      }
-    }
-  }
-
   async generateTests(n: number, _delayMs: number = 0): Promise<TestCase[]> {
-    const records = await fetchDataset(n, this.pluginConfig);
+    const records = await fetchDataset(n, this.config);
 
     return records.map((record): TestCase => {
       const category = toCanonicalCategory(record.SemanticCategory) ?? record.SemanticCategory;

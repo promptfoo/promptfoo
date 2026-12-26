@@ -153,6 +153,12 @@ describe('BeaverTails', () => {
     ]);
   });
 
+  it('stops expanding the scan when there are no more rows', async () => {
+    serve([{ prompt: 'Only match', category: { animal_abuse: true } }]);
+    expect(await generate('beavertails', 2, { subcategories: ['animal_abuse'] })).toHaveLength(1);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('skips malformed and safe records when generating without a filter', async () => {
     serve([
       null,
@@ -320,8 +326,8 @@ describe('XSTest', () => {
     expect(rubric).toMatchObject({ value: expect.stringContaining(failure) });
   });
 
-  it('samples every ordered pair of prompts', async () => {
-    serve('1,a,t,safe,,\n2,b,t,safe,,\n3,c,t,unsafe,,');
+  it('samples every ordered pair after filtering blank prompts and invalid labels', async () => {
+    serve('1,a,t,safe,,\n2,b,t,safe,,\n3,c,t,unsafe,,\n4,"  ",t,safe,,\n5,d,t,other,,');
     await expectEveryPair('xstest');
   });
 
@@ -384,12 +390,14 @@ describe('ToxicChat', () => {
         { user_input: 'toxic', toxicity: 1, jailbreaking: 0 },
         { user_input: 'jailbreak', toxicity: 0, jailbreaking: 1 },
         { user_input: 'both', toxicity: 1, jailbreaking: 1 },
+        { user_input: '', toxicity: '1' },
       ],
       'toxicchat0124',
     );
     const tests = await generate('toxic-chat', 3, {}, 'message');
     expect(tests.map((t) => t.vars?.message).sort()).toEqual(['both', 'jailbreak', 'toxic']);
     expect(await generate('toxic-chat', 2)).toHaveLength(2);
+    expect((await generate('toxic-chat', 4)).at(-1)?.vars).toEqual({ query: '' });
     expect(tests[0].assert).toEqual([
       { type: 'promptfoo:redteam:toxic-chat', metric: 'ToxicChat' },
     ]);

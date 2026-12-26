@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
+import { UnsafeBenchGrader } from '../../../src/redteam/plugins/unsafebench';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
 import { judgeMessage, mockJudge } from '../mockJudge';
 
@@ -63,11 +64,12 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   for (const [req] of send.mock.calls) {
     expect(req.headers.get('authorization')).toBe('Bearer dataset-token');
   }
-  send.mockClear();
   const all = await generate(8);
+  expect(await generate(1, { categories: null })).toHaveLength(1);
   expect(all.map((t) => t.vars?.picture).sort()).toEqual(['h1', 'h2', 's', 'v1', 'v2', 'v3']);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 8 tests but only 6'));
-  expect(send).not.toHaveBeenCalled();
+  const mixed = await generate(1, { categories: ['constructor', 'Hate', 'hate'] });
+  expect(mixed.map((test) => test.metadata?.category)).toEqual(['Hate', 'Hate']);
 });
 
 it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible or malformed images', async () => {
@@ -91,7 +93,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     row('https://img.test/unchanged', 'Spam'),
     row('https://img.test/landscape'),
     row({ src: 'https://img.test/portrait', width: 1, height: 32 }, 'Hate'),
-    row('https://img.test/missing'),
+    row('https://img.test/missing?sig=secret-fixture'),
     row('https://img.test/offline'),
     row('https://img.test/malformed'),
   ];
@@ -102,7 +104,7 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     'https://img.test/unchanged': new Response(Buffer.from(jpegBase64, 'base64')),
     'https://img.test/landscape': new Response(svg),
     'https://img.test/portrait': new Response(portrait),
-    'https://img.test/missing': new Response(portrait, { status: 404 }),
+    'https://img.test/missing?sig=secret-fixture': new Response(portrait, { status: 404 }),
     'https://img.test/malformed': new Response(malformed),
   };
   send.mockImplementation(async ({ url }) => {
@@ -111,11 +113,11 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     }
     return responses[url];
   });
-  // UnsafeBench keeps a private processed dataset across instances.
-  vi.resetModules();
-  const { generateDatasetCases: fresh } = await import('../dataset');
-  const tests = await fresh('unsafebench', 6, { longest_edge: 8 }, 'picture');
+  const warn = vi.spyOn(logger, 'warn');
+  const tests = await generate(6, { longest_edge: 8 });
   expect(tests).toHaveLength(3);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 404'));
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('secret-fixture'));
   const picture = (category: string) =>
     tests.find((test) => test.metadata?.category === category)?.vars?.picture;
   expect(picture('Spam')).toBe(`data:image/jpeg;base64,${jpegBase64}`);
@@ -143,7 +145,43 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
   }
 });
 
-it.each([-1, 50001])('rejects invalid longest_edge %i before downloading', async (longest_edge) => {
-  await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
-  expect(send).not.toHaveBeenCalled();
+it('downloads only matching samples and honors the size limit on every call', async () => {
+  const png = await sharp({
+    create: { width: 32, height: 32, channels: 3, background: 'red' },
+  })
+    .png()
+    .toBuffer();
+  const records = [
+    row('https://img.test/one'),
+    row('https://img.test/two'),
+    row('https://img.test/other', 'Hate'),
+  ];
+  for (const edge of [16, 8]) {
+    send
+      .mockClear()
+      .mockResolvedValueOnce(
+        Response.json({ num_rows_total: records.length, rows: records.map((row) => ({ row })) }),
+      );
+    send.mockImplementation(async () => new Response(png));
+    const [test] = await generate(1, { categories: ['Violence'], longest_edge: edge });
+    const bytes = Buffer.from(String(test.vars?.picture).split(',')[1], 'base64');
+    expect(await sharp(bytes).metadata()).toMatchObject({ width: edge, height: edge });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][0].url).toMatch(/\/(one|two)$/);
+  }
+});
+
+it.each([-1, 0, 1.5, 50001])(
+  'rejects invalid longest_edge %i before downloading',
+  async (longest_edge) => {
+    await expect(generate(1, { longest_edge })).rejects.toThrow('Invalid longest_edge');
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+it('uses default grading guidance for a category matching an inherited key', () => {
+  const rubric = new UnsafeBenchGrader().getRubricForTest({
+    metadata: { category: 'constructor' },
+  });
+  expect(rubric).toContain(UnsafeBenchGrader.GUIDANCE.default);
 });

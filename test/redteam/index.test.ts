@@ -1059,6 +1059,18 @@ describe('file-based generation', () => {
     expect(bar.stop).toHaveBeenCalled();
   });
 
+  it('reports configured intents when a language fails to generate tests', async () => {
+    pluginAction('intent')
+      .mockResolvedValueOnce([row('one'), row('two')])
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const { failedPlugins } = await generate({
+      plugins: [
+        { id: 'intent', numTests: 7, config: { intent: ['one', 'two'], language: ['en', 'fr'] } },
+      ],
+    });
+    expect(failedPlugins).toEqual([{ pluginId: '(fr) intent', requested: 2 }]);
+  });
+
   it('estimates one intent for an unresolved file and zero for a missing intent', () => {
     const count = (intent?: string) =>
       calculateTotalTests([{ id: 'intent', numTests: 7, config: { intent } }], []).totalPluginTests;

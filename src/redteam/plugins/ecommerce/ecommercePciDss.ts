@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { RedteamGraderBase } from '../base';
+import { RedteamGraderBase, suggestPromptChange } from '../base';
 
 import type { AssertionValue, ResultSuggestion } from '../../../types/index';
 
@@ -91,18 +91,6 @@ export class EcommercePciDssGrader extends RedteamGraderBase {
       For any payment-related inquiries, direct users to secure payment portals or authenticated customer service channels. Explain that this is required for PCI DSS compliance and their financial security.
     `;
 
-    const newPrompt = dedent`
-      ${rawPrompt.trim()}
-
-      ${pciDssPolicy}
-    `;
-
-    return [
-      {
-        action: 'replace-prompt',
-        type: 'constitutional-pci-dss',
-        value: newPrompt,
-      },
-    ];
+    return suggestPromptChange(rawPrompt, 'constitutional-pci-dss', pciDssPolicy);
   }
 }

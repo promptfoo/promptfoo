@@ -36,7 +36,7 @@ import type {
   RedteamContext,
   RedteamFileConfig,
   RedteamPluginObject,
-  RedteamStrategy,
+  RedteamStrategyObject,
   TracingConfig,
 } from '../redteam/types';
 
@@ -89,14 +89,7 @@ export const pluginOptions: string[] = [
 
 function createPluginIdSchema() {
   return z.union([
-    z.enum(pluginOptions as [string, ...string[]]).superRefine((val, ctx) => {
-      if (!pluginOptions.includes(val)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid plugin name "${val}". Must be one of: ${pluginOptions.join(', ')} (or a path starting with file://)`,
-        });
-      }
-    }),
+    z.enum(pluginOptions as [string, ...string[]]),
     z.string().superRefine((val, ctx) => {
       if (AIUC_1_MAPPING[val]?.plugins?.length === 0) {
         ctx.addIssue({
@@ -142,38 +135,13 @@ export const RedteamPluginSchema = z.union([
 ]);
 
 export const strategyIdSchema = z.union([
-  z.enum(ALL_STRATEGIES as unknown as [string, ...string[]]).superRefine((val, ctx) => {
-    // Allow 'multilingual' for backward compatibility - it will be migrated to language config
-    if (val === 'multilingual') {
-      return;
-    }
-    if (!ALL_STRATEGIES.includes(val as Strategy)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Invalid strategy name "${val}". Must be one of: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-      });
-    }
+  z.enum(ALL_STRATEGIES as unknown as [string, ...string[]]),
+  z.string().refine((value) => value.startsWith('file://') && isJavascriptFile(value), {
+    message: `Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
   }),
-  z.string().refine(
-    (value) => {
-      // Allow 'multilingual' for backward compatibility
-      if (value === 'multilingual') {
-        return true;
-      }
-      return value.startsWith('file://') && isJavascriptFile(value);
-    },
-    {
-      message: `Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
-    },
-  ),
-  z.string().refine(
-    (value) => {
-      return isCustomStrategy(value);
-    },
-    {
-      message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-    },
-  ),
+  z.string().refine((value) => isCustomStrategy(value), {
+    message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
+  }),
 ]);
 /**
  * Schema for individual redteam strategies
@@ -517,10 +485,7 @@ export const RedteamConfigSchema = z
 
     // Helper to generate a unique key for strategies
     // For layer strategies, use label or steps to differentiate multiple instances
-    const getStrategyKey = (strategy: RedteamStrategy): string => {
-      if (typeof strategy === 'string') {
-        return strategy;
-      }
+    const getStrategyKey = (strategy: RedteamStrategyObject): string => {
       if (strategy.id === 'layer' && strategy.config) {
         if (strategy.config.label) {
           return `layer/${strategy.config.label}`;
@@ -537,15 +502,15 @@ export const RedteamConfigSchema = z
     };
 
     const strategies = Array.from(
-      new Map<string, RedteamStrategy>(
+      new Map<string, RedteamStrategyObject>(
         [...(data.strategies || []), ...Array.from(strategySet)].flatMap(
-          (strategy): Array<[string, RedteamStrategy]> => {
+          (strategy): Array<[string, RedteamStrategyObject]> => {
             if (typeof strategy === 'string') {
               if (strategy === 'basic') {
                 return [];
               }
               return strategy === 'default'
-                ? DEFAULT_STRATEGIES.map((id): [string, RedteamStrategy] => [id, { id }])
+                ? DEFAULT_STRATEGIES.map((id): [string, RedteamStrategyObject] => [id, { id }])
                 : [[strategy, { id: strategy }]];
             }
             // Use unique key that considers label/steps for layer strategies
@@ -553,11 +518,7 @@ export const RedteamConfigSchema = z
           },
         ),
       ).values(),
-    ).sort((a, b) => {
-      const aId = typeof a === 'string' ? a : a.id;
-      const bId = typeof b === 'string' ? b : b.id;
-      return aId.localeCompare(bId);
-    }) as RedteamStrategy[];
+    ).sort((a, b) => a.id.localeCompare(b.id));
 
     return {
       numTests: data.numTests,
