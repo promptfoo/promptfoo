@@ -425,22 +425,19 @@ describe.each([
   });
 
   it.each([
-    [undefined, contributorCost, undefined],
-    [0, 0, 0],
-  ] as const)(
-    'prices fresh and replayed overrides with cost %s',
-    async (cost, freshPrice, replayPrice) => {
-      enableCache();
-      const provider = await load(path, { passthrough: { model: contributor }, cost });
-      const fresh = await provider.callApi('hi');
-      const cached = await provider.callApi('hi');
-      expect(fresh.cached).not.toBe(true);
-      expect(fresh.cost).toBeCloseTo(freshPrice, 12);
-      expect(cached).toMatchObject({ output: 'hi', cached: true });
-      expect(cached.cost).toBe(replayPrice);
-      expect(http).toHaveBeenCalledOnce();
-    },
-  );
+    [undefined, contributorCost],
+    [0, 0],
+  ] as const)('prices fresh and replayed overrides with cost %s', async (cost, freshPrice) => {
+    enableCache();
+    const provider = await load(path, { passthrough: { model: contributor }, cost });
+    const fresh = await provider.callApi('hi');
+    const cached = await provider.callApi('hi');
+    expect(fresh.cached).not.toBe(true);
+    expect(fresh.cost).toBeCloseTo(freshPrice, 12);
+    expect(cached).toMatchObject({ output: 'hi', cached: true });
+    expect(cached.cost).toBe(fresh.cost);
+    expect(http).toHaveBeenCalledOnce();
+  });
 });
 
 it('validates rendered effort and honors sampling and prompt costs on chat model overrides', async () => {

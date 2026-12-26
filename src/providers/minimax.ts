@@ -3,7 +3,7 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { prepareOpenAiReasoningEffort } from './openai/prepare';
 import { getOpenAICompletionTokenDetails } from './openai/util';
 import { serializeProvider } from './serialization';
-import { calculateCachedTokenCost } from './shared';
+import { calculateCachedTokenCost, tokenRates } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -22,21 +22,10 @@ type MiniMaxConfig = OpenAiCompletionOptions & {
   cacheReadCost?: number;
 };
 
-type MiniMaxModelCost = {
-  input: number;
-  output: number;
-  cache_read: number;
-  longContext?: {
-    threshold: number;
-    input: number;
-    output: number;
-    cache_read: number;
-  };
-};
-
+type MiniMaxRates = ReturnType<typeof tokenRates>;
 type MiniMaxModel = {
   id: string;
-  cost: MiniMaxModelCost;
+  cost: MiniMaxRates & { longContext?: MiniMaxRates & { threshold: number } };
   supportsReasoningEffort?: boolean;
   usHostingPremium?: boolean;
 };
@@ -53,56 +42,35 @@ type MiniMaxProviderOptions = Omit<ProviderOptions, 'config'> & {
 export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
   {
     id: 'MiniMax-M4',
-    cost: { input: 0.8 / 1e6, output: 3.1 / 1e6, cache_read: 0.05 / 1e6 },
+    cost: tokenRates(0.8, 0.05, 3.1),
     supportsReasoningEffort: true,
     usHostingPremium: true,
   },
   {
     id: 'MiniMax-M4-Highspeed',
-    cost: { input: 1.6 / 1e6, output: 6.2 / 1e6, cache_read: 0.1 / 1e6 },
+    cost: tokenRates(1.6, 0.1, 6.2),
     supportsReasoningEffort: true,
     usHostingPremium: true,
   },
   {
     id: 'MiniMax-M3.1-Flash',
-    cost: { input: 0.15 / 1e6, output: 0.6 / 1e6, cache_read: 0.015 / 1e6 },
+    cost: tokenRates(0.15, 0.015, 0.6),
     supportsReasoningEffort: true,
   },
   {
     id: 'DeepSeek-Flash',
-    cost: { input: 0.3 / 1e6, output: 1.2 / 1e6, cache_read: 0.006 / 1e6 }, // Peak
+    cost: tokenRates(0.3, 0.006, 1.2), // Peak
     supportsReasoningEffort: true,
   },
   {
     id: 'MiniMax-M3',
     cost: {
-      input: 0.3 / 1e6,
-      output: 1.2 / 1e6,
-      cache_read: 0.06 / 1e6,
-      longContext: {
-        threshold: 512_000,
-        input: 0.6 / 1e6,
-        output: 2.4 / 1e6,
-        cache_read: 0.12 / 1e6,
-      },
+      ...tokenRates(0.3, 0.06, 1.2),
+      longContext: { threshold: 512_000, ...tokenRates(0.6, 0.12, 2.4) },
     },
   },
-  {
-    id: 'MiniMax-M2.7',
-    cost: {
-      input: 0.3 / 1e6,
-      output: 1.2 / 1e6,
-      cache_read: 0.06 / 1e6,
-    },
-  },
-  {
-    id: 'MiniMax-M2.7-highspeed',
-    cost: {
-      input: 0.6 / 1e6,
-      output: 2.4 / 1e6,
-      cache_read: 0.06 / 1e6,
-    },
-  },
+  { id: 'MiniMax-M2.7', cost: tokenRates(0.3, 0.06, 1.2) },
+  { id: 'MiniMax-M2.7-highspeed', cost: tokenRates(0.6, 0.06, 2.4) },
 ];
 
 /**
@@ -127,7 +95,7 @@ export function calculateMiniMaxCost(
   return calculateCachedTokenCost(
     rates && { input: rates.input * multiplier, output: rates.output * multiplier },
     // MiniMax keeps its published cache rate even with a custom input price.
-    { ...config, cacheReadCost: config.cacheReadCost ?? (rates && rates.cache_read * multiplier) },
+    { ...config, cacheReadCost: config.cacheReadCost ?? (rates && rates.cachedInput * multiplier) },
     promptTokens,
     completionTokens,
     cachedTokens,
@@ -236,11 +204,7 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
   protected override calculateResponseCost(
     data: OpenAiChatCompletionCostData,
     config: OpenAiCompletionOptions,
-    cached: boolean,
   ): number | undefined {
-    if (cached) {
-      return 0;
-    }
     return calculateMiniMaxCost(
       this.getBillingModelName(config),
       {

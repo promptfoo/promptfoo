@@ -2,10 +2,10 @@ import { loadCallbackFromFileUrl } from '../../util/functions/loadFunction';
 import { providerRegistry } from '../providerRegistry';
 import { getRequestTimeoutMs } from '../shared';
 import { decodeUrlComponent } from '../urlEncoding';
-import { hasHeaderOverride, OpenAiGenericProvider } from './index';
+import { hasHeaderOverride, OpenAiGenericProvider, resolveOpenAiApiUrl } from './index';
 import { getLiveBytesPerSecond, LIVE_MAX_CAPTURE_MS, prepareLiveInput } from './liveInput';
 import { isLiveCredentialHeader, LIVE_FRAME_MS, LiveSession } from './liveSession';
-import { appendOpenAiApiPath, assertOpenAiApiModel } from './util';
+import { appendOpenAiApiPath, assertOpenAiApiModel, isOpenAiFirstPartyApiUrl } from './util';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -35,15 +35,21 @@ function positiveTimeout(value: number, name: string): number {
   return value;
 }
 
+function defaultLiveModel(apiUrl: string): string {
+  return isOpenAiFirstPartyApiUrl(apiUrl) ? 'gpt-live-1.2' : 'gpt-live-1';
+}
+
 /** One independent, finite capture per eval. Live has no authoritative voice-turn-done event. */
 export class OpenAiLiveProvider extends OpenAiGenericProvider {
   declare config: OpenAiLiveOptions;
   private activeSessions = new Set<AbortController>();
 
   constructor(
-    modelName: string,
+    private readonly pinnedModel: string | undefined,
     options: { config?: OpenAiLiveOptions; id?: string; env?: EnvOverrides } = {},
   ) {
+    const modelName =
+      pinnedModel ?? defaultLiveModel(resolveOpenAiApiUrl(options.config, options.env));
     if (modelName === 'gpt-live-transcribe' || modelName.startsWith('gpt-live-transcribe-')) {
       assertOpenAiApiModel(modelName);
     }
@@ -227,9 +233,10 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
       const delegationHandler = await resolveHandler(config.delegationHandler);
       const functionCallHandler = await resolveHandler(config.functionCallHandler);
       controller.signal.throwIfAborted();
+      const connection = this.getConnection(config);
       const session = new LiveSession({
-        ...this.getConnection(config),
-        model: this.modelName,
+        ...connection,
+        model: this.pinnedModel ?? defaultLiveModel(connection.url),
         config,
         format,
         ...input,

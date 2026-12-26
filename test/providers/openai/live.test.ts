@@ -751,6 +751,23 @@ describe('OpenAiLiveProvider', () => {
     expect(response.cost).toBe(expected);
   });
 
+  it.each([
+    ['https://api.openai.com/v1', 'gateway.example', 'gpt-live-1'],
+    ['https://gateway.example/v1', 'api.openai.com', 'gpt-live-1.2'],
+  ])(
+    'selects the default model when a prompt switches %s to %s',
+    async (apiBaseUrl, apiHost, model) => {
+      const p = new OpenAiLiveProvider(undefined, {
+        config: { apiBaseUrl, apiKey: 'fixture-key' },
+      });
+      const { finish, socket } = await open(p, { apiHost });
+      expect(socket.sent[0]).toMatchObject({ session: { model } });
+      start(socket);
+      text(socket);
+      expect((await finish()).error).toBeUndefined();
+    },
+  );
+
   it('sends reply timing and the opt-in to delegate caller audio at session startup', async () => {
     const responses = { model: 'gpt-6.3-astra', include_input_audio: true };
     const { finish, socket } = await open(

@@ -236,6 +236,10 @@ describe('Mistral chat', () => {
       });
       expect(await request().json()).toMatchObject({ reasoning_effort: 'low' });
       expect(await provider.callApi('quote')).toMatchObject({ cached: true, cost: result.cost });
+      const replay = await new MistralChatCompletionProvider('mistral-5-0-flash', {
+        config: { reasoning_effort: 'low', cost: 0, cacheReadCost: 1e-6 },
+      }).callApi('quote');
+      expect(replay.cost).toBeCloseTo(Math.min(400, cached) * 1e-6, 10);
       expect(http).toHaveBeenCalledOnce();
     },
   );
@@ -355,7 +359,7 @@ describe('Mistral chat', () => {
     expect(await new Reloaded('mistral-tiny', options).callApi(secret)).toEqual({
       ...stored,
       cached: true,
-      tokenUsage: { ...stored.tokenUsage, cached: 10 },
+      tokenUsage: { ...stored.tokenUsage, cached: 10, numRequests: 0, incurredTokenUsage: {} },
     });
     expect(http).toHaveBeenCalledOnce();
   });
@@ -473,10 +477,13 @@ describe('Mistral embeddings', () => {
     const plural = await loadApiProvider('mistral:embeddings:mistral-embed');
     expect(plural.id()).toBe('mistral:embedding:mistral-embed');
     const cached = await plural.callEmbeddingApi!(secret);
-    expect(cached.tokenUsage).toEqual({ total: 5, cached: 5, completion: 0, numRequests: 1 });
-    expect(cached).toMatchObject({ embedding, cached: true });
-    expect(cached.cost).toBeGreaterThanOrEqual(0);
-    expect(cached.cost).toBeLessThanOrEqual(fresh.cost!);
+    expect(cached.tokenUsage).toEqual({
+      ...fresh.tokenUsage,
+      cached: 5,
+      numRequests: 0,
+      incurredTokenUsage: {},
+    });
+    expect(cached).toMatchObject({ embedding, cached: true, cost: fresh.cost });
     expect(await provider.callApi(secret)).toEqual({
       output: JSON.stringify(embedding),
       tokenUsage: cached.tokenUsage,
@@ -541,6 +548,13 @@ describe.each([
     reply(response([2]));
     await provider.callApi(secret);
     const fresh = await withCacheEnabled(false, () => provider.callApi(secret));
+    reply(response([3]));
+    const forced = await provider.callApi(secret, {
+      bustCache: true,
+      vars: {},
+      prompt: { raw: '', label: '' },
+    });
+    expect(forced.output).toBe('[3]');
     expect(fresh.output).toBe('[2]');
     expect(fresh.cached).toBeFalsy();
     expect(await provider.callApi(secret)).toMatchObject({ cached: true, output: '[1]' });

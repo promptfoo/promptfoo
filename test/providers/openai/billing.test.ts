@@ -1004,6 +1004,7 @@ describe('mixed cache lifetimes', () => {
         expect(catalogCost(model, reads, { serviceTier })).toBeUndefined();
       }
       expect(catalogCost(model, reads, { provider: 'azure' })).toBeUndefined();
+      expect(catalogCost(model, reads, { provider: 'bedrock' })).toBeUndefined();
     },
   );
 

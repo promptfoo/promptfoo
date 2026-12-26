@@ -382,7 +382,7 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     config: MetaConfig,
     cached: boolean,
   ): number | undefined {
-    const usage = cached ? undefined : data.usage;
+    const usage = data.usage;
     const cost = calculateMetaCost(
       this.getBillingModelName(config),
       config,
@@ -482,7 +482,7 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
     config: OpenAiCompletionOptions,
     cached: boolean,
   ): ProviderResponse {
-    const usage = cached ? undefined : data?.usage;
+    const usage = data?.usage;
     const cost = calculateMetaCost(
       this.getBillingModelName(config),
       config as MetaConfig,

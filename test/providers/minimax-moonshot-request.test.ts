@@ -367,7 +367,7 @@ describe('MiniMax requests', () => {
     expect(result.cost).toBeCloseTo(cost, 14);
   });
 
-  it('bills response priority on long-context mixed usage and reports no new cost on replay', async () => {
+  it('bills response priority on long-context mixed usage and preserves the estimate on replay', async () => {
     reply(
       { prompt_tokens: 1_000_000, completion_tokens: 1_000_000, cached_tokens: 500_000 },
       'priority',
@@ -380,7 +380,7 @@ describe('MiniMax requests', () => {
     expect(await provider.callApi('hello')).toMatchObject({
       output: 'answer',
       cached: true,
-      cost: 0,
+      cost: expect.closeTo(4.14, 12),
     });
     expect(send).toHaveBeenCalledOnce();
   });
