@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as primaryCache from '../src/cache';
 import { runEval } from '../src/evaluator';
 import { mockHttp } from './providers/mockHttp';
+import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 import type { ApiProvider } from '../src/types';
 
@@ -27,6 +28,69 @@ describe('cache policy across module copies', () => {
       second.enableCache();
     }
     expect(first.isCacheEnabled()).toBe(true);
+  });
+
+  it.each(['clear', 'namespace'])(
+    'persists responses after the first %s access happens while disabled in another copy',
+    async (action) => {
+      const directory = createTempDir();
+      const restore = mockProcessEnv({
+        PROMPTFOO_CACHE_TYPE: 'disk',
+        PROMPTFOO_CACHE_PATH: directory,
+      });
+      try {
+        const { first, second } = await loadCopies();
+        first.disableCache();
+        try {
+          if (action === 'clear') {
+            await second.clearCache();
+          } else {
+            await second.withCacheNamespace('run', async () => second.getCache());
+          }
+        } finally {
+          first.enableCache();
+        }
+
+        await second.withCacheNamespace('run', () => second.getCache().set('result', 'saved'));
+        await second.getCache().disconnect();
+
+        const { second: fresh } = await loadCopies();
+        await fresh.withCacheNamespace('run', async () => {
+          expect(await fresh.getCache().get('result')).toBe('saved');
+        });
+        await fresh.getCache().disconnect();
+      } finally {
+        restore();
+        removeTempDir(directory);
+      }
+    },
+  );
+
+  it('keeps responses cached by an enabled scope when the default is restored', async () => {
+    const directory = createTempDir();
+    const restore = mockProcessEnv({
+      PROMPTFOO_CACHE_TYPE: 'disk',
+      PROMPTFOO_CACHE_PATH: directory,
+      PROMPTFOO_CACHE_ENABLED: 'true',
+    });
+    try {
+      const { first, second } = await loadCopies();
+      const fetch = () => second.fetchWithCache('https://example.test/enabled');
+      send.mockImplementation(async () => Response.json('answer'));
+      first.disableCache();
+      try {
+        expect((await first.withCacheEnabled(true, fetch)).cached).toBe(false);
+        expect((await first.withCacheEnabled(true, fetch)).cached).toBe(true);
+      } finally {
+        first.enableCache();
+      }
+      expect((await fetch()).cached).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      await second.getCache().disconnect();
+    } finally {
+      restore();
+      removeTempDir(directory);
+    }
   });
 
   it.each(['global', 'evaluation'])(

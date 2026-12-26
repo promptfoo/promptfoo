@@ -54,7 +54,9 @@ const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
     namespace: string;
   }>());
 
-const envCacheEnabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+// Keep first-use storage selection local. A temporary disable in another copy
+// must not leave this one backed by memory for the rest of the process.
+let localCacheEnabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
 
 const cacheType =
   getEnvString('PROMPTFOO_CACHE_TYPE') || (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk');
@@ -106,7 +108,7 @@ function getCacheInstance() {
     let cachePath = '';
     let diskCache: Cache | undefined;
 
-    if (cacheType === 'disk' && isCacheEnabledByDefault()) {
+    if (cacheType === 'disk' && localCacheEnabled) {
       cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
@@ -302,8 +304,9 @@ export function withCacheEnabled<T>(enabledOverride: boolean | undefined, fn: ()
   return cacheEnabledStorage.run({ enabled: enabledOverride }, fn);
 }
 
-function isCacheEnabledByDefault() {
-  return cacheContextGlobal[CACHE_EXPLICIT_ENABLED] ?? envCacheEnabled;
+function setCacheEnabled(enabled: boolean) {
+  localCacheEnabled = enabled;
+  cacheContextGlobal[CACHE_EXPLICIT_ENABLED] = enabled;
 }
 
 export type FetchWithCacheResult<T> = {
@@ -1176,12 +1179,12 @@ export async function fetchWithCache<T = unknown>(
 
 /** Enable provider caching by default across module copies. */
 export function enableCache() {
-  cacheContextGlobal[CACHE_EXPLICIT_ENABLED] = true;
+  setCacheEnabled(true);
 }
 
 /** Disable provider caching by default across module copies. */
 export function disableCache() {
-  cacheContextGlobal[CACHE_EXPLICIT_ENABLED] = false;
+  setCacheEnabled(false);
 }
 
 /**
@@ -1214,5 +1217,9 @@ export async function clearCache() {
 
 /** Return the cache setting for the current eval or the process default. */
 export function isCacheEnabled() {
-  return cacheEnabledStorage.getStore()?.enabled ?? isCacheEnabledByDefault();
+  return (
+    cacheEnabledStorage.getStore()?.enabled ??
+    cacheContextGlobal[CACHE_EXPLICIT_ENABLED] ??
+    localCacheEnabled
+  );
 }
