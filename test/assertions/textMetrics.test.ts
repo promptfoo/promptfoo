@@ -172,6 +172,10 @@ describe('BLEU', () => {
     expect(score).toBeLessThan(1);
   });
 
+  it('counts supplementary CJK ideographs once alongside Latin words', () => {
+    expect(calculateBleuScore('Go𠀀東京', ['go 𠀀 東 京'])).toBe(1);
+  });
+
   it('matches an equivalent spaced-out character tokenization', () => {
     const weights = [0.25, 0.25, 0.25, 0.25];
     expect(
