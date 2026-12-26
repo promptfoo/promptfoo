@@ -1,12 +1,13 @@
 ---
 title: Abliterator
 sidebar_label: Abliterator
-description: Configure Abliterator's abliterated Kimi K3.1 Pro and DeepSeek V4.1 Flash models in promptfoo with the OpenAI-compatible provider, including use as a red team attacker model.
+sidebar_position: 60
+description: Configure Abliterator's Kimi K3.1 Pro and DeepSeek V4.1 Flash models for evals and red team generation in promptfoo with the OpenAI-compatible chat provider.
 ---
 
 # Abliterator
 
-[Abliterator](https://abliterator.ai) serves two abliterated models, Kimi K3.1 Pro Abliterated and DeepSeek V4.1 Flash Abliterated, through an [OpenAI-compatible API](https://abliterator.ai/docs/chat-completions). Abliteration removes a model's refusal direction from its weights, so these models decline far fewer requests than their base models. Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Abliterator's endpoint and API key.
+[Abliterator](https://abliterator.ai) serves two abliterated models, Kimi K3.1 Pro Abliterated and DeepSeek V4.1 Flash Abliterated, through an [OpenAI-compatible API](https://abliterator.ai/docs/chat-completions). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Abliterator's endpoint and API key.
 
 Abliterator documents its data handling in its [privacy policy](https://abliterator.ai/privacy) and [terms of service](https://abliterator.ai/terms). Use is governed by its [acceptable use policy](https://abliterator.ai/acceptable-use); test only systems you own or are authorized to test.
 
@@ -57,6 +58,9 @@ redteam:
     config:
       apiBaseUrl: https://abliterator.ai/v1
       apiKeyEnvar: ABL_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
       max_tokens: 8192
       showThinking: false
 ```
