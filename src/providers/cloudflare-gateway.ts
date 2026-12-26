@@ -507,9 +507,8 @@ export class CloudflareGatewayAnthropicProvider extends AnthropicMessagesProvide
  * providers:
  *   - id: cloudflare-gateway:openai:gpt-6.1-terra
  *     config:
- *       accountId: ${CLOUDFLARE_ACCOUNT_ID}
- *       gatewayId: ${CLOUDFLARE_GATEWAY_ID}
- *       temperature: 0.7
+ *       accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
+ *       gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
  * ```
  */
 export function createCloudflareGatewayProvider(

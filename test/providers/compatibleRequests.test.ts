@@ -116,7 +116,7 @@ async function requestFor(key: string | null) {
 
 describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
   it.each(modes)('routes %s with its scoped credential', async (mode, operation) => {
-    mockProcessEnv({ [vendorKey]: 'host-vendor-secret' });
+    mockProcessEnv({ [vendorKey]: 'host-vendor-secret', OPENAI_ORGANIZATION: 'unrelated-org' });
     send.mockResolvedValueOnce(Response.json(operation.reply));
     const providerKey = family === 'nscale' ? 'NSCALE_API_KEY' : vendorKey;
     const options = ProviderOptionsSchema.parse({
@@ -134,23 +134,45 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(provider.id()).toBe(mode === 'default' ? model : 'custom-id');
     expect(JSON.stringify(provider.config)).not.toContain('-secret');
     expect(await invoke(provider, operation.endpoint)).toMatchObject(operation.result);
-    const { url, body } = await requestFor('provider-secret');
+    const { url, headers, body } = await requestFor('provider-secret');
+    if (family === 'aimlapi' || family === 'cometapi') {
+      expect(headers.has('openai-organization')).toBe(false);
+    }
     expect(url).toBe(`${base}/${operation.endpoint}`);
     expect(body).toMatchObject({ model, ...operation.input });
   });
 });
 
+it.each(['aimlapi', 'cometapi'])('%s Responses requires the selected key', async (gateway) => {
+  const path = route(gateway, 'responses');
+  const provider = await loadApiProvider(path, {
+    options: { config: { apiKeyEnvar: 'MISSING_VENDOR_KEY' } },
+  });
+  expect(provider.id()).toBe(path);
+  await expect(provider.callApi('hello')).rejects.toThrow('MISSING_VENDOR_KEY');
+  expect(send).not.toHaveBeenCalled();
+});
+
 it.each(['aimlapi', 'cometapi'])(
-  '%s Responses requires a model and the selected key',
+  '%s sends a proxy credential to the selected URL',
   async (gateway) => {
-    const path = route(gateway, 'responses');
-    const provider = await loadApiProvider(path, {
-      options: { config: { apiKeyEnvar: 'MISSING_VENDOR_KEY' } },
+    const model = gateway === 'aimlapi' ? 'openai/gpt-6.3-astra' : 'gpt-6.3-astra';
+    const config = { store: false, max_output_tokens: 2048, reasoning: { effort: 'low' } };
+    const provider = await loadApiProvider(`${gateway}:responses:${model}`, {
+      options: {
+        config: {
+          ...config,
+          apiBaseUrl: 'https://proxy.example/v2',
+          apiKeyEnvar: 'SELECTED_VENDOR_KEY',
+        },
+      },
     });
-    expect(provider.id()).toBe(path);
-    await expect(provider.callApi('hello')).rejects.toThrow('MISSING_VENDOR_KEY');
-    expect(send).not.toHaveBeenCalled();
-    await expect(loadApiProvider(`${gateway}:responses:  `)).rejects.toThrow('model ID');
+    send.mockResolvedValueOnce(Response.json(responses.reply));
+    expect(await provider.callApi('hello')).toMatchObject(responses.result);
+    const { url, body } = await requestFor('host-selected-secret');
+    expect(url).toBe('https://proxy.example/v2/responses');
+    expect(body).toMatchObject({ model, ...config });
+    expect(body).not.toHaveProperty('temperature');
   },
 );
 

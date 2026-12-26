@@ -352,39 +352,38 @@ function configuredProviderFactory(
 }
 
 function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): ProviderFactory {
+  const routes = new Map(
+    Object.entries({
+      chat: OpenAiChatCompletionProvider,
+      responses: OpenAiResponsesProvider,
+      completion: OpenAiCompletionProvider,
+      embedding: OpenAiEmbeddingProvider,
+      embeddings: OpenAiEmbeddingProvider,
+      image: gateway === 'cometapi' ? OpenAiImageProvider : undefined,
+    }),
+  );
   return {
     test: (path) => path.startsWith(`${gateway}:`),
-    create: async (path, providerOptions, context) => {
+    create: async (path, { config, env, id }, context) => {
       const [, type, ...parts] = path.split(':');
-      const model = parts.join(':');
-      const options = {
-        ...providerOptions,
-        env: providerOptions.env ?? context.env,
-        config: {
-          ...providerOptions.config,
-          apiBaseUrl: `https://api.${gateway}.com/v1`,
-          apiKeyEnvar: providerOptions.config?.apiKeyEnvar || key,
-        },
-      };
-      switch (type) {
-        case 'responses':
-          if (!model.trim()) {
-            throw new Error(`Use ${gateway}:responses:<model> with a model ID from the catalog.`);
-          }
-          return new OpenAiResponsesProvider(model, { ...options, id: options.id ?? path });
-        case 'chat':
-          return new OpenAiChatCompletionProvider(model, options);
-        case 'completion':
-          return new OpenAiCompletionProvider(model, options);
-        case 'embedding':
-        case 'embeddings':
-          return new OpenAiEmbeddingProvider(model, options);
-        case 'image':
-          if (gateway === 'cometapi') {
-            return new OpenAiImageProvider(model, options);
-          }
+      const Provider = routes.get(type);
+      const model = Provider ? parts.join(':') : path.slice(gateway.length + 1);
+      if (!model.trim()) {
+        throw new Error(
+          `Use ${gateway}:${type || 'chat'}:<model> with a model ID from the catalog.`,
+        );
       }
-      return new OpenAiChatCompletionProvider(path.slice(gateway.length + 1), options);
+      return new (Provider ?? OpenAiChatCompletionProvider)(model, {
+        id: id ?? (type === 'responses' ? path : undefined),
+        env: env ?? context.env,
+        config: {
+          ...config,
+          apiBaseUrl: config?.apiBaseUrl || `https://api.${gateway}.com/v1`,
+          apiKeyEnvar: config?.apiKeyEnvar || key,
+          // Do not send an unrelated OPENAI_ORGANIZATION to a gateway.
+          organization: config?.organization ?? '',
+        },
+      });
     },
   };
 }
