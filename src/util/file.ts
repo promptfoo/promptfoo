@@ -15,10 +15,11 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
+import { recordedOutputKeys } from '../types/recordedOutput';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
-import { literalConfigKeys, renderVarsInObject } from './render';
+import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
@@ -315,7 +316,11 @@ function loadConfigReferences(
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
       const value = literalKeys?.includes(key)
         ? child
-        : loadConfigReferences(child, childContext, literalConfigKeys(config, key));
+        : loadConfigReferences(
+            child,
+            childContext,
+            isVarsField ? recordedOutputKeys(config) : undefined,
+          );
 
       if (key === '__proto__') {
         Object.defineProperty(result, key, {

@@ -795,6 +795,23 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+/** Keep only fields required to replay a saved test. Remote rows must not inherit local paths. */
+function replayMetadata(marker: unknown) {
+  if (!marker || typeof marker !== 'object') {
+    return undefined;
+  }
+  const replay: { remote?: true; providerBasePath?: string; standaloneModelOutput?: true } = {};
+  if ('remote' in marker && marker.remote === true) {
+    replay.remote = true;
+  } else if ('providerBasePath' in marker && typeof marker.providerBasePath === 'string') {
+    replay.providerBasePath = marker.providerBasePath;
+  }
+  if ('standaloneModelOutput' in marker && marker.standaloneModelOutput === true) {
+    replay.standaloneModelOutput = true;
+  }
+  return Object.keys(replay).length > 0 ? replay : undefined;
+}
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -881,21 +898,11 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
-      // Keep operational metadata needed to replay the saved rows.
-      const standaloneModelOutput = test.metadata?.__promptfoo?.standaloneModelOutput === true;
-      if (test.metadata?.__promptfoo?.remote === true) {
-        test.metadata = { __promptfoo: { remote: true } };
-      } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
-        test.metadata = {
-          __promptfoo: { providerBasePath: test.metadata.__promptfoo.providerBasePath },
-        };
+      const replay = replayMetadata(test.metadata?.__promptfoo);
+      if (replay) {
+        test.metadata = { __promptfoo: replay };
       } else {
         delete test.metadata;
-      }
-      if (standaloneModelOutput) {
-        test.metadata = {
-          __promptfoo: { ...test.metadata?.__promptfoo, standaloneModelOutput: true },
-        };
       }
     }
     if (stripOutput && 'providerOutput' in test) {

@@ -3,12 +3,7 @@ import logger from '../logger';
 import { recordedOutputKeys } from '../types/recordedOutput';
 import { getNunjucksEngine } from './templates';
 
-import type { EnvOverrides, TestCase, VarValue } from '../types';
-
-/** Recorded fields must survive both environment rendering and external file loading. */
-export function literalConfigKeys(parent: object, field: string): string[] | undefined {
-  return field === 'vars' ? recordedOutputKeys(parent as TestCase) : undefined;
-}
+import type { EnvOverrides, VarValue } from '../types';
 
 /**
  * Replaces every Nunjucks template `{{ ... }}` in `value`. A template runs from `{{` to the
@@ -138,7 +133,7 @@ export function renderEnvOnlyInObject<T>(
         if (key === '_conversation' || literalKeys?.includes(key)) {
           return child;
         }
-        return render(child, literalConfigKeys(value, key));
+        return render(child, key === 'vars' ? recordedOutputKeys(value) : undefined);
       });
     }
 

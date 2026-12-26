@@ -884,6 +884,8 @@ describe('suite environment loading', () => {
     const modelOutputs = path.join(tempDir, 'outputs.json');
     const recorded = [
       'Hello {{ tags }}! Title: {{ env.REPORT_LABEL }}\n',
+      '',
+      'line one\r\nline two\n',
       'file://reports/December.png',
       'file://reports/{{ env.REPORT_LABEL }}.txt',
     ];
