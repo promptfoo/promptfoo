@@ -239,6 +239,7 @@
     "husky": "^9.1.7",
     "ibm-cloud-sdk-core": "5.6.2",
     "knip": "~6.27.0",
+    "natural": "^8.2.6",
     "node-sql-parser": "^5.4.0",
     "oxc-parser": "^0.163.0",
     "pdf-parse": "^2.4.5",
@@ -272,7 +273,6 @@
     "@smithy/node-http-handler": "^4.4.14",
     "google-auth-library": "^11.4.1",
     "hono": "^4.13.26",
-    "natural": "^8.2.6",
     "read-excel-file": "^9.3.28"
   },
   "dependencies": {
@@ -384,6 +384,7 @@
     "ai": "*",
     "ibm-cloud-sdk-core": "*",
     "jks-js": "^1.1.5",
+    "natural": "*",
     "node-sql-parser": "*",
     "pdf-parse": "*",
     "playwright": "*",
@@ -426,6 +427,9 @@
       "optional": true
     },
     "jks-js": {
+      "optional": true
+    },
+    "natural": {
       "optional": true
     },
     "node-sql-parser": {
