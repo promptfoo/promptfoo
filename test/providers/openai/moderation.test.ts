@@ -5,7 +5,7 @@ import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { isImageInput, OpenAiModerationProvider } from '../../../src/providers/openai/moderation';
 import { fetchWithRetries } from '../../../src/util/fetch/index';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { withCompletedCache } from './shared';
 
 import type { ImageInput, TextInput } from '../../../src/providers/openai/moderation';
@@ -163,6 +163,48 @@ describe('moderation requests and flags', () => {
     expect((await moderate('Answer')).error).toMatch(/403.*Forbidden/);
     reply(violation);
     expect(await moderate('Answer')).toEqual({ flags });
+  });
+});
+
+describe('OpenAI moderation cancellation', () => {
+  function call(abortSignal: AbortSignal) {
+    return new OpenAiModerationProvider().callModerationApi('prompt', 'answer', undefined, {
+      abortSignal,
+    });
+  }
+
+  it('skips dispatch if the caller already cancelled', async () => {
+    await expect(call(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('forwards the signal on successful requests', async () => {
+    const { signal } = new AbortController();
+    reply(safe);
+    await expect(call(signal)).resolves.toEqual({ flags: [] });
+    expect(http.mock.lastCall![1]?.signal).toBe(signal);
+  });
+
+  it('cancels only one of two identical in-flight requests and preserves its abort reason', async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const response = createDeferred<Response>();
+    http.mockReturnValueOnce(response.promise);
+    const cancelled = call(first.signal);
+    await vi.waitFor(() => expect(http).toHaveBeenCalledOnce());
+    reply(safe);
+    const survivor = call(second.signal);
+    await vi.waitFor(() => expect(http).toHaveBeenCalledTimes(2));
+    expect(http.mock.calls.map(([, options]) => options?.signal)).toEqual([
+      first.signal,
+      second.signal,
+    ]);
+    const reason = new DOMException('Evaluation stopped', 'AbortError');
+    first.abort(reason);
+    response.reject(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(survivor).resolves.toEqual({ flags: [] });
+    expect(second.signal.aborted).toBe(false);
   });
 });
 
