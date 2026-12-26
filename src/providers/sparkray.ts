@@ -773,19 +773,35 @@ export class SparkRayTaskProvider implements ApiProvider {
         };
       }
 
-      const response = await fetchWithRetries(
-        `${request.origin}/v1/tasks/${encodeURIComponent(created.taskId)}`,
-        {
-          method: 'GET',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${apiKey}`,
+      let response: Response;
+      try {
+        response = await fetchWithRetries(
+          `${request.origin}/v1/tasks/${encodeURIComponent(created.taskId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            signal,
+            redirect: 'error',
           },
-          signal,
-          redirect: 'error',
-        },
-        Math.min(getRequestTimeoutMs(), remainingMs),
-      );
+          Math.min(getRequestTimeoutMs(), remainingMs),
+        );
+      } catch (error) {
+        throwIfAborted(signal);
+        if (
+          error instanceof Error &&
+          /timeout|timed out/i.test(error.message) &&
+          Date.now() >= deadline
+        ) {
+          return {
+            error: `SparkRay task ${created.taskId} timed out after ${request.timeoutMs}ms.`,
+            metadata: { taskId: created.taskId, model: this.modelName, state: lastState },
+          };
+        }
+        throw error;
+      }
       throwIfAborted(signal);
       if (!response.ok) {
         await response.body?.cancel();

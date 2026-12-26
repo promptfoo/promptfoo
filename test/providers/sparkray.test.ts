@@ -446,7 +446,7 @@ it('reports terminal task failure, HTTP 409 price change, and poll timeout witho
     .mockImplementation(async () =>
       taskRecord({ taskId: 'tsk_slow', state: 'running', output: null }),
     );
-  const timedOut = await provider(imageModel, { pollIntervalMs: 10, timeoutMs: 25 }).callApi(
+  const timedOut = await provider(imageModel, { pollIntervalMs: 15, timeoutMs: 150 }).callApi(
     'Slow task',
   );
   expect(timedOut.error).toMatch(/tsk_slow timed out/);
@@ -484,14 +484,14 @@ it('forwards cancellation during HTTP requests and poll waits', async () => {
   http
     .mockResolvedValueOnce(quoteOk('0.02'))
     .mockResolvedValueOnce(taskCreated('tsk_wait_abort'))
-    .mockResolvedValueOnce(
-      taskRecord({ taskId: 'tsk_wait_abort', state: 'running', output: null }),
-    );
+    .mockImplementationOnce(async () => {
+      setTimeout(() => pollAbort.abort(), 10);
+      return taskRecord({ taskId: 'tsk_wait_abort', state: 'running', output: null });
+    });
   const waiting = provider(imageModel, { pollIntervalMs: 5_000, timeoutMs: 30_000 }).callApi(
     'Abort during sleep',
     undefined,
     { abortSignal: pollAbort.signal },
   );
-  setTimeout(() => pollAbort.abort(), 25);
   await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
 });
