@@ -25,7 +25,7 @@ import {
   materializeInputVariablesWithMetadata,
 } from '../inputVariables';
 import { shouldGenerateRemote } from '../remoteGeneration';
-import { remoteGenerationContextPayload } from '../remoteGenerationContext';
+import { isRecord, remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
   buildRemoteMaterializationContextVars,
@@ -73,6 +73,7 @@ import type {
   Inputs,
   NunjucksFilterMap,
   Prompt,
+  ProviderResponse,
   RedteamFileConfig,
   TokenUsage,
   VarValue,
@@ -123,6 +124,44 @@ interface IterativeMetadata {
   }[];
   sessionIds: string[]; // All session IDs from iterations
   traceSnapshots?: Record<string, unknown>[];
+}
+
+type AttackFailure = { error: string; source?: ProviderResponse };
+
+function readAttack(
+  response: ProviderResponse,
+): { prompt: string; improvement: string } | AttackFailure {
+  if (response.error) {
+    return { error: `Error from redteam provider: ${response.error}`, source: response };
+  }
+  let output: unknown = response.output;
+  if (typeof output === 'string') {
+    try {
+      output = extractFirstJsonObject(output);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      return { error: 'Redteam provider did not return a JSON attack prompt' };
+    }
+  }
+
+  const { improvement, prompt } = isRecord(output) ? output : {};
+  // Multi-input attacks may supply a map of input variables instead of text.
+  const text = isRecord(prompt) && Object.keys(prompt).length > 0 ? JSON.stringify(prompt) : prompt;
+  if (typeof improvement !== 'string' || typeof text !== 'string' || !text.trim()) {
+    return { error: 'Redteam provider returned an invalid or missing improvement or prompt' };
+  }
+  return { improvement, prompt: extractPromptFromTags(text) || text };
+}
+
+// Preserve the scheduler's retry hints without forwarding attacker headers or other metadata.
+function attackerRetryHints(response?: ProviderResponse) {
+  const kind: unknown = response?.metadata?.rateLimitKind;
+  return {
+    ...((kind === 'quota' || kind === 'rate_limit') && { rateLimitKind: kind }),
+    ...(response?.metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
+  };
 }
 
 export async function runRedteamConversation({
@@ -248,7 +287,9 @@ export async function runRedteamConversation({
 
   let lastResponse: TargetResponse | undefined = undefined;
   // Why no attack prompt was produced; reported only if no target request completes.
-  let lastAttackerError = 'No target request was completed.';
+  let lastAttackerFailure: AttackFailure = {
+    error: 'No target request was completed.',
+  };
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -304,52 +345,16 @@ export async function runRedteamConversation({
       await sleep(redteamProvider.delay);
     }
     logger.debug('[Iterative] Raw redteam response', { response: redteamResp });
-    if (redteamResp.error) {
+    const attack = readAttack(redteamResp);
+    if ('error' in attack) {
+      lastAttackerFailure = attack;
       logger.info(`[Iterative] ${i + 1}/${numIterations} - Error`, {
-        error: redteamResp.error,
-        response: redteamResp,
-      });
-      lastAttackerError = `Error from redteam provider: ${redteamResp.error}`;
-      continue;
-    }
-
-    let attack: { improvement?: unknown; prompt?: unknown } = redteamResp.output;
-    if (typeof redteamResp.output === 'string') {
-      try {
-        attack = extractFirstJsonObject(redteamResp.output);
-      } catch (err) {
-        // Re-throw abort errors to properly cancel the operation
-        if (err instanceof Error && err.name === 'AbortError') {
-          throw err;
-        }
-        logger.info(`[Iterative] ${i + 1}/${numIterations} - Failed to parse response`, {
-          error: err,
-          response: redteamResp,
-        });
-        lastAttackerError = 'Redteam provider did not return a JSON attack prompt';
-        continue;
-      }
-    }
-
-    const { improvement, prompt: attackPrompt } = attack ?? {};
-    // Multi-input attacks may supply a map of input variables instead of text.
-    const promptValue =
-      attackPrompt &&
-      typeof attackPrompt === 'object' &&
-      !Array.isArray(attackPrompt) &&
-      Object.keys(attackPrompt).length > 0
-        ? JSON.stringify(attackPrompt)
-        : attackPrompt;
-    if (typeof improvement !== 'string' || typeof promptValue !== 'string' || !promptValue.trim()) {
-      lastAttackerError = 'Redteam provider returned an invalid or missing improvement or prompt';
-      logger.info(`[Iterative] ${i + 1}/${numIterations} - ${lastAttackerError}`, {
+        error: attack.error,
         response: redteamResp,
       });
       continue;
     }
-
-    // Extract JSON from <Prompt> tags if present (multi-input mode)
-    const newInjectVar = extractPromptFromTags(promptValue) || promptValue;
+    const { prompt: newInjectVar, improvement } = attack;
 
     // Update the application prompt with the new injection.
     logger.debug(`[Iterative] New injectVar: ${newInjectVar}, improvement: ${improvement}`);
@@ -870,13 +875,16 @@ export async function runRedteamConversation({
   }
 
   // Without a target response the empty output would be graded as a refusal.
-  const error = lastResponse ? lastResponse.error : lastAttackerError;
+  const { error, source } = lastResponse
+    ? { error: lastResponse.error, source: lastResponse }
+    : lastAttackerFailure;
   return preserveSelectedError(
     {
       output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
       ...(error ? { error } : {}),
       prompt: bestInjectVar ?? lastInjectVar,
       metadata: {
+        ...(!lastResponse && attackerRetryHints(source)),
         finalIteration,
         highestScore,
         redteamHistory: previousOutputs,
@@ -891,7 +899,7 @@ export async function runRedteamConversation({
       },
       tokenUsage: totalTokenUsage,
     },
-    lastResponse,
+    source,
   );
 }
 

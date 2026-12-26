@@ -752,6 +752,59 @@ describe('RedteamIterativeProvider', () => {
     expect(result).not.toHaveProperty('error');
   });
 
+  it.each(['tool', 'observer', 'quota', 'non-retryable', 'provider'] as const)(
+    'keeps the retry decision for a final attacker %s error without exposing provider metadata',
+    async (kind) => {
+      const response: ProviderResponse = {
+        error: 'HTTP 429 rate limit exceeded',
+        metadata: {
+          attackerOnly: true,
+          errorOrigin: kind === 'tool' ? 'tool' : undefined,
+          rateLimitKind: kind === 'quota' ? 'quota' : undefined,
+          rateLimitRetryable: kind === 'non-retryable' ? false : undefined,
+        },
+      };
+      const failure =
+        kind === 'observer' ? createSelectedObserverErrorResponse(response) : response;
+      attacker.callApi.mockResolvedValue(failure);
+      const result = await runConversation({ numIterations: 2 });
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        output: '',
+        error: 'Error from redteam provider: HTTP 429 rate limit exceeded',
+      });
+      expect(result.metadata).not.toHaveProperty('attackerOnly');
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(kind === 'provider');
+    },
+  );
+
+  it('uses only the final failure when no target was contacted', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce({ error: 'rate limit exceeded' })
+      .mockResolvedValueOnce({ output: 'bad format' });
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      output: '',
+      error: 'Redteam provider did not return a JSON attack prompt',
+    });
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+  });
+
+  it('reports an error when a failed layer prevents every target request', async () => {
+    vi.spyOn(
+      await import('../../../src/redteam/shared/runtimeTransform'),
+      'applyRuntimeTransforms',
+    ).mockResolvedValue({
+      prompt: '',
+      originalPrompt: 'attack prompt',
+      error: 'transform failed',
+    });
+    const result = await runConversation({ numIterations: 2, _perTurnLayers: ['base64'] });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ output: '', error: 'No target request was completed.' });
+  });
+
   it('records transformed prompt media in history', async () => {
     const promptAudio = { data: 'prompt audio', format: 'mp3' };
     const promptImage = { data: 'prompt image', format: 'png' };
