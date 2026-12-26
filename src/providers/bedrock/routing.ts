@@ -19,9 +19,9 @@ export function isBedrockErgoProfile(modelName: string): boolean {
   return id === 'us.amazon.ergo-1.0' || id === 'global.amazon.ergo-1.0';
 }
 
-export function isBedrockGlm54Profile(modelName: string): boolean {
+export function getBedrockGlmProfileVersion(modelName: string): string | undefined {
   const id = modelName.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
-  return id === 'us.zai.glm-5.4' || id === 'global.zai.glm-5.4';
+  return /^(?:us|global)\.zai\.glm-(5\.[34])$/.exec(id)?.[1];
 }
 
 export function isBedrockErgoModel(modelName: string, inferenceModelType?: string): boolean {
@@ -44,23 +44,17 @@ export function getBedrockModelRouteError(
 ): string | undefined {
   const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
   const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
-  if (/^(?:[^:/]+\.)?zai\.glm-5\.4$/.test(profileModel)) {
-    if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
-      const api = mode === 'chat' ? 'chat' : 'responses';
-      return `GLM 5.4 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.zai.glm-5.4 or bedrock:runtime:${api}:global.zai.glm-5.4.`;
-    }
-    if (!isBedrockGlm54Profile(modelName)) {
-      return 'GLM 5.4 requires a system inference profile, such as us.zai.glm-5.4 or global.zai.glm-5.4.';
-    }
-  }
   const isFoundationModelArn = foundationModel !== modelName;
-  if (/^(?:[^:/]+\.)?amazon\.ergo-1\.0$/.test(profileModel)) {
+  const runtimeOnly = /^(?:[^:/]+\.)?(amazon\.ergo-1\.0|zai\.glm-5\.4)$/.exec(profileModel)?.[1];
+  if (runtimeOnly) {
+    const ergo = runtimeOnly === 'amazon.ergo-1.0';
+    const name = ergo ? 'Ergo 1.0' : 'GLM 5.4';
     if (mode === 'chat' || mode === 'responses' || mode === 'messages') {
       const api = mode === 'chat' ? 'chat' : 'responses';
-      return `Ergo 1.0 requires Bedrock Runtime. Use bedrock:runtime:${api}:us.amazon.ergo-1.0 or bedrock:runtime:${api}:global.amazon.ergo-1.0.`;
+      return `${name} requires Bedrock Runtime. Use bedrock:runtime:${api}:us.${runtimeOnly} or bedrock:runtime:${api}:global.${runtimeOnly}.`;
     }
-    if (!isBedrockErgoProfile(modelName)) {
-      return 'Ergo 1.0 requires a cross-region inference profile. Use us.amazon.ergo-1.0 or global.amazon.ergo-1.0.';
+    if (!isBedrockErgoProfile(modelName) && !getBedrockGlmProfileVersion(modelName)) {
+      return `${name} requires a ${ergo ? 'cross-region' : 'system'} inference profile. Use us.${runtimeOnly} or global.${runtimeOnly}.`;
     }
   }
   if (mode !== 'runtime-chat' && mode !== 'runtime-responses') {
@@ -77,7 +71,7 @@ export function getBedrockModelRouteError(
   }
   if (
     /^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|global)\.zai\.glm-5\.3$/.test(profileModel))
+    !getBedrockGlmProfileVersion(modelName)
   ) {
     return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
   }

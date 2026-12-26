@@ -442,6 +442,7 @@ describe.each([
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
     ['us.zai.glm-5.4', 0.00638, 0.0061677],
     ['global.zai.glm-5.4', 0.0058, 0.005607],
+    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.4', 0.00638, 0.0061677],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',

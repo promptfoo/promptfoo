@@ -36,9 +36,9 @@ import {
 } from './pricing';
 import {
   assertBedrockModelRoute,
+  getBedrockGlmProfileVersion,
   isBedrockErgoModel,
   isBedrockErgoProfile,
-  isBedrockGlm54Profile,
   requiresBedrockAnthropicMessagesModel,
 } from './routing';
 import {
@@ -2327,7 +2327,7 @@ export const AWS_BEDROCK_MODELS: Record<string, IBedrockModel> = {
   // use `{ messages, max_tokens, ... }` -> `{ choices: [{ message: { content } }] }`, so they
   // share BEDROCK_MODEL.OPENAI_COMPAT.
 
-  // Grok 4.7, GLM 5.3, and Kimi K3 require Runtime cross-region inference profiles.
+  // Grok 4.7
   'us.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
   'global.xai.grok-4.7': BEDROCK_MODEL.OPENAI_COMPAT,
 
@@ -2709,7 +2709,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (ergo) {
       omitErgoUnsupportedFields(params);
     }
-    const supportsTierHeader = ergo || isBedrockGlm54Profile(this.modelName);
+    const supportsTierHeader = ergo || getBedrockGlmProfileVersion(this.modelName) === '5.4';
     const requestTier = supportsTierHeader ? mergedConfig.service_tier : undefined;
     const grok = isBedrockGrokRuntimeProfile(this.modelName);
     const grok47 = grok && this.modelName.endsWith('grok-4.7');
