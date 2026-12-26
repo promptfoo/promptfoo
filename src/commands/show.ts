@@ -8,8 +8,8 @@ import type { Command } from 'commander';
 
 type MatchedPrompt = NonNullable<Awaited<ReturnType<typeof getPromptFromHash>>>;
 
-// Keep eval IDs on one line for copying into `promptfoo show eval`.
-const evalColumnWidths = { 'Eval ID': 32 };
+// createEvalId emits 31 characters. cli-table3 pads both sides by one.
+const evalColumnWidths = { 'Eval ID': 33 };
 
 function formatMetrics(metrics: MatchedPrompt['evals'][number]['metrics']) {
   const rawScore = metrics?.score?.toFixed(2) || '-';
