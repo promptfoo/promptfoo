@@ -1,13 +1,13 @@
 import { getCache, isCacheEnabled } from '../../cache';
-import { getEnvInt } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { sha256 } from '../../util/createHash';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import { isSamplingParamsDeprecatedClaudeModel } from '../anthropic/util';
 import { AwsBedrockGenericProvider } from './base';
+import { prepareClientForCache } from './cacheIdentity';
 import { assertBedrockModelIsAvailable } from './index';
-import { createBedrockRequestHandler, hasProxyEnv, INFERENCE_PROFILE_PREFIX } from './util';
+import { INFERENCE_PROFILE_PREFIX } from './util';
 import type {
   BedrockAgentRuntimeClient,
   RetrieveAndGenerateCommandInput,
@@ -109,34 +109,9 @@ export class AwsBedrockKnowledgeBaseProvider
 
   async getKnowledgeBaseClient() {
     this.checkAgentRuntimeCacheIdentity();
-    if (!this.knowledgeBaseClient) {
-      // client-bedrock-agent-runtime already defaults to HTTP/1.1, so we only
-      // need a custom handler for proxy or API key authentication.
-      const apiKey = this.getApiKey();
-      const handler =
-        hasProxyEnv() || apiKey ? await createBedrockRequestHandler({ apiKey }) : undefined;
-
-      try {
-        const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
-        const credentials = await this.getCredentials();
-        if (credentials) {
-          this.allowSharedAgentRuntimeCache = false;
-        }
-        const client = new BedrockAgentRuntimeClient({
-          region: this.getRegion(),
-          maxAttempts: getEnvInt('AWS_BEDROCK_MAX_RETRIES', 10),
-          retryMode: 'adaptive',
-          ...(handler ? { requestHandler: handler } : {}),
-          ...(credentials ? { credentials } : {}),
-        });
-        this.knowledgeBaseClient = client;
-      } catch (err) {
-        throw new Error(
-          `The @aws-sdk/client-bedrock-agent-runtime package is required as a peer dependency. Please install it in your project or globally. Error: ${err}`,
-        );
-      }
+    if (!this.knowledgeBaseClient || !this.isCurrentClient(this.knowledgeBaseClient)) {
+      this.knowledgeBaseClient = await this.createAgentRuntimeClient('knowledgeBase');
     }
-
     return this.knowledgeBaseClient;
   }
 
@@ -181,7 +156,11 @@ export class AwsBedrockKnowledgeBaseProvider
       };
     }
 
-    const client = await this.getKnowledgeBaseClient();
+    const runtimeClient = await this.getKnowledgeBaseClient();
+    const { client, cache } = await prepareClientForCache(
+      runtimeClient,
+      isCacheEnabled() && this.allowSharedAgentRuntimeCache ? await getCache() : undefined,
+    );
 
     // Prepare the request parameters
     let modelArn = this.kbConfig.modelArn;
@@ -231,8 +210,6 @@ export class AwsBedrockKnowledgeBaseProvider
       hasRetrievalConfiguration: Boolean(knowledgeBaseConfiguration.retrievalConfiguration),
     });
 
-    const cache = this.allowSharedAgentRuntimeCache ? await getCache() : undefined;
-
     const sensitiveKeys = ['accessKeyId', 'apiKey', 'secretAccessKey', 'sessionToken'];
     const cacheConfig = {
       region: this.getRegion(),
@@ -243,8 +220,7 @@ export class AwsBedrockKnowledgeBaseProvider
     };
 
     const configStr = JSON.stringify(cacheConfig, Object.keys(cacheConfig).sort());
-    // Older entries may contain responses from explicitly credentialed clients.
-    const cacheKey = `bedrock-kb:v3:${this.kbConfig.knowledgeBaseId}:${modelArn}:${this.getRegion()}:${sha256(
+    const cacheKey = `bedrock-kb:v4:${this.kbConfig.knowledgeBaseId}:${modelArn}:${this.getRegion()}:${sha256(
       JSON.stringify({
         configStr,
         prompt,

@@ -7,13 +7,11 @@ prompts:
 providers:
   # Nova 2 Lite with reasoning enabled (high effort)
   # Note: Must use cross-region model ID (us.) for on-demand access
-  # Temperature must not be set when reasoning is enabled
+  # Nova 2 Lite manages its own token budget and sampling at high effort.
   - id: bedrock:us.amazon.nova-2-lite-v1:0
     label: Nova 2 Lite (High Reasoning)
     config:
       region: 'us-east-1'
-      interfaceConfig:
-        max_new_tokens: 4096
       reasoningConfig:
         type: enabled
         maxReasoningEffort: high
@@ -24,7 +22,7 @@ providers:
     config:
       region: 'us-east-1'
       interfaceConfig:
-        max_new_tokens: 4096
+        maxTokens: 4096
       reasoningConfig:
         type: enabled
         maxReasoningEffort: medium
@@ -35,7 +33,7 @@ providers:
     config:
       region: 'us-east-1'
       interfaceConfig:
-        max_new_tokens: 2048
+        maxTokens: 2048
         temperature: 0.7
       reasoningConfig:
         type: disabled
