@@ -149,6 +149,8 @@ export interface XaiVideoOptions {
 // =============================================================================
 
 const PROVIDER_NAME = 'xAI Video';
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_VIDEO_DOWNLOAD_REDIRECTS = 5;
 const DEFAULT_MODEL: XaiVideoModel = 'grok-imagine-video';
 const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 
@@ -646,6 +648,42 @@ export class XAIVideoProvider implements ApiProvider {
     return { error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds` };
   }
 
+  /** Once a redirect leaves the API origin, never reattach credentials. */
+  private async fetchVideo(url: string): Promise<Response> {
+    const apiOrigin = new URL(this.getApiUrl()).origin;
+    let current = new URL(url);
+    let authenticated = true;
+    for (let redirects = 0; ; redirects++) {
+      if (current.protocol !== 'https:' && current.protocol !== 'http:') {
+        throw new Error('Unsupported video download protocol');
+      }
+      authenticated &&= current.origin === apiOrigin;
+      const controller = new AbortController();
+      const response = await fetchWithProxy(current.href, {
+        skipCloudAuthInjection: true,
+        signal: controller.signal,
+        method: 'GET',
+        ...(authenticated ? { headers: this.getAuthHeaders() } : {}),
+        redirect: 'manual',
+      });
+      // The transport logger can clone the stream. Abort both readers without
+      // waiting for a redirect or an error body to finish.
+      if (!response.ok) {
+        controller.abort();
+      }
+      const location = REDIRECT_STATUSES.has(response.status)
+        ? response.headers.get('location')
+        : null;
+      if (!location) {
+        return response;
+      }
+      if (redirects >= MAX_VIDEO_DOWNLOAD_REDIRECTS) {
+        throw new Error(`Too many redirects (more than ${MAX_VIDEO_DOWNLOAD_REDIRECTS})`);
+      }
+      current = new URL(location, current);
+    }
+  }
+
   /**
    * Download video from URL and store in media storage
    */
@@ -655,12 +693,7 @@ export class XAIVideoProvider implements ApiProvider {
     evalId?: string,
   ): Promise<{ storageKey?: string; error?: string }> {
     try {
-      logger.debug(`[${PROVIDER_NAME}] Downloading video from ${videoUrl}`);
-
-      const response = await fetchWithProxy(videoUrl, {
-        method: 'GET',
-        headers: this.getAuthHeaders(),
-      });
+      const response = await this.fetchVideo(videoUrl);
 
       if (!response.ok) {
         return {
