@@ -100,6 +100,18 @@ const launchers = [
   ['localEntrypoint.ts', 'main.ts'],
 ];
 
+it.each(launchers)('%s ignores version flags belonging to its importer', (entry) => {
+  const url = pathToFileURL(path.join(src, entry)).href;
+  const script = `process.argv = ['node', 'host.mjs', '--version']; await import(${JSON.stringify(url)});`;
+  const result = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', script],
+    { encoding: 'utf8' },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe('');
+});
+
 const forwardedArgs = [
   ['eval', '--version'],
   ['--', '--version'],

@@ -8,7 +8,6 @@
  * that cause cryptic syntax errors on unsupported Node.js versions. By checking the version first,
  * we can provide a helpful error message instead.
  */
-import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
@@ -150,27 +149,15 @@ if (!isBun && !isDeno) {
   }
 }
 
-// Only mutate global state when this file is the actual CLI entry point. Test runners
-// that import this module (e.g. to exercise version checks) keep `process.argv` from the
-// runner itself, which would otherwise leak `LOG_LEVEL=error` into the test process.
-const entryUrl = fileURLToPath(import.meta.url);
-const invokedAsCli =
-  typeof process.argv[1] === 'string' && path.resolve(process.argv[1]) === entryUrl;
-
-// Structured code-scan modes reserve stdout for the payload. This has to happen
-// before importing main.ts because some startup modules log while they initialize.
-if (invokedAsCli && requestsStructuredCodeScanOutput(process.argv.slice(2))) {
-  // Reserve stdout for the SARIF/JSON payload: quiet the logger and route
-  // whatever it still emits to stderr so it cannot corrupt that payload.
-  Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+// import.meta.main also recognizes an installed bin reached through a symlink.
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const { printStandaloneVersion } = await import('./commands/version.js');
+  if (!printStandaloneVersion(args)) {
+    if (requestsStructuredCodeScanOutput(args)) {
+      Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+    }
+    process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
+    await import('./main.js');
+  }
 }
-
-const { printStandaloneVersion } = await import('./commands/version.js');
-if (!printStandaloneVersion(process.argv.slice(2))) {
-  // Point argv[1] at main so its isMainModule() check detects CLI execution.
-  process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
-  await import('./main.js');
-}
-
-// Required for top-level await - makes this file an ES module
-export {};
