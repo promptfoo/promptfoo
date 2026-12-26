@@ -66,7 +66,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [python](/docs/configuration/expected-outputs/python)           | provided Python function validates the output                      |
 | [regex](#regex)                                                 | output matches regex                                               |
 | [rouge-l](#rouge-l)                                             | ROUGE-Lsum score is at least the threshold                         |
-| [rouge-n](#rouge-n)                                             | Rouge-N score is above a given threshold                           |
+| [rouge-n](#rouge-n)                                             | ROUGE-N score is at least the threshold                            |
 | [rouge-s](#rouge-s)                                             | ROUGE-S skip-bigram score is at least the threshold                |
 | [starts-with](#starts-with)                                     | output starts with a string or number as text                      |
 | [trace-span-count](#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds  |
@@ -1343,7 +1343,7 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 ### Rouge-N
 
-The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold.
+The `rouge-n` assertion passes when the ROUGE-N score meets or exceeds the threshold. A score of 0.75 passes at the default threshold of 0.75 and fails `not-rouge-n`.
 
 ROUGE-N is a **recall-oriented** metric that measures how much of the reference text appears in the generated output. It counts overlapping n-grams (word sequences) between the two texts.
 
