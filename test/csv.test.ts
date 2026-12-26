@@ -346,3 +346,49 @@ it('does not redirect configuration from a blank numbered column to __expected',
   expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 0 }]);
   expect(result.metadata).toBeUndefined();
 });
+
+it.each([
+  ['levenshtein(3):cats', '', [0]],
+  ['', 'levenshtein(3):cats', [1]],
+  ['levenshtein(3):cats', 'levenshtein(3):cats', [0, 1]],
+] as const)('keeps distinct numbered columns %s and %s separate', (first, second, thresholds) => {
+  const result = testCaseFromCsvRow({
+    '__config:__expected02:threshold': '1',
+    __expected2: first,
+    __expected02: second,
+    '__config:__expected2:threshold': '0',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual(thresholds);
+  expect(result.metadata).toEqual({ threshold: thresholds.at(-1) });
+});
+
+it('resolves leading-zero aliases when only one column owns the number', () => {
+  const result = testCaseFromCsvRow({
+    '__config:__expected02:threshold': '1',
+    __expected002: 'levenshtein:cats',
+  });
+
+  expect(result.assert).toMatchObject([{ threshold: 1 }]);
+});
+
+it('keeps an unmatched numeric alias as a fallback without overwriting a named column', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: 'levenshtein(1):cats',
+    __expected01: 'levenshtein(2):cats',
+    '__config:__expected01:threshold': '1',
+    '__config:__expected001:threshold': '0',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual([0, 1]);
+});
+
+it('does not copy one legacy positional alias to two different columns', () => {
+  const result = testCaseFromCsvRow({
+    __expected1: 'levenshtein(0):cat',
+    __expected01: 'levenshtein(0):cats',
+    '__config:__expected001:threshold': '99',
+  });
+
+  expect(result.assert?.map(({ threshold }) => threshold)).toEqual([99, 0]);
+});
