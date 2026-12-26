@@ -17,11 +17,16 @@ Coverage follows the current runtime: AWS credentials/profile/bearer key, region
 endpoint, guardrails, sampling aliases, thinking, Nova reasoning, service tiers,
 MCP, the three tool formats, tool choices, and callback strings. The config does
 not toggle streaming; streaming uses a separate runtime entry point.
-Tool files and template strings are retained for execution. Native Converse tools
-require `type: object` in `toolSpec.inputSchema.json`. OpenAI `function.parameters`,
-Anthropic `input_schema`, and shorthand `parameters` follow the same rule, but may
-be omitted or set to `{}` for no-argument tools. The provider supplies an empty
-object schema at runtime in those cases. It maps OpenAI `function.strict` to
+
+The schema preserves templates in single tool file references and lists of references.
+For example, set `tools: '{{ env.BEDROCK_TOOLS }}'` with `BEDROCK_TOOLS=file://tools.json`.
+The provider renders each reference before loading the file.
+
+Native Converse tools require `type: object` in `toolSpec.inputSchema.json`.
+OpenAI `function.parameters`, Anthropic `input_schema`, and shorthand `parameters`
+follow the same rule, but may be omitted or set to `{}` for no-argument tools.
+The provider supplies an empty object schema at runtime in those cases. It maps
+OpenAI `function.strict` to
 `toolSpec.strict` when supplied. Nested schema keywords and
 `additionalModelRequestFields` remain open JSON. Runtime callback functions are
 excluded. No defaults, credentials, file reads or SDK initialization occur in the
