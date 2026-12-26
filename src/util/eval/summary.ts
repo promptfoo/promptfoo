@@ -17,12 +17,16 @@ export interface EvalSummaryParams {
   isRedteam: boolean;
   /** Whether results should be written to database */
   writeToDatabase: boolean;
-  /** The summary is printed before any pending upload finishes. */
-  sharing: 'off' | 'unavailable' | 'pending';
+  /** URL for sharing the evaluation results (if created) */
+  shareableUrl: string | null;
+  /** Whether the user requested sharing */
+  wantsToShare: boolean;
   /** Whether sharing was explicitly disabled via --no-share flag */
   hasExplicitDisable: boolean;
   /** Whether cloud features are enabled */
   cloudEnabled: boolean;
+  /** Whether sharing is actively in progress (for async background sharing) */
+  activelySharing?: boolean;
   /** Token usage statistics for the evaluation */
   tokenUsage: TokenUsage;
   /** Number of successful test cases */
@@ -55,21 +59,38 @@ function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
 }
 
 function getCompletionMessage({
-  isRedteam,
+  completionType,
   evalId,
-  targetErrorStatus,
+  shareableUrl,
+  wasAborted,
   writeToDatabase,
-  sharing,
-}: EvalSummaryParams): string {
-  const type = isRedteam ? 'Red team' : 'Eval';
-  if (targetErrorStatus != null) {
-    const id = writeToDatabase ? ` (ID: ${chalk.cyan(evalId)})` : '';
-    return `${chalk.red('✗')} ${type} aborted${id}`;
+  activelySharing,
+}: {
+  completionType: string;
+  evalId: string;
+  shareableUrl: string | null;
+  wasAborted: boolean;
+  writeToDatabase: boolean;
+  activelySharing: boolean;
+}): string {
+  if (wasAborted) {
+    const idSuffix = writeToDatabase ? ` (ID: ${chalk.cyan(evalId)})` : '';
+    return `${chalk.red('✗')} ${completionType} aborted${idSuffix}`;
   }
-  const message = `${chalk.green('✓')} ${type} complete`;
-  return writeToDatabase && sharing !== 'pending'
-    ? `${message} (ID: ${chalk.cyan(evalId)})`
-    : message;
+
+  if (writeToDatabase && shareableUrl) {
+    return `${chalk.green('✓')} ${completionType} complete: ${shareableUrl}`;
+  }
+
+  if (writeToDatabase && activelySharing) {
+    return `${chalk.green('✓')} ${completionType} complete`;
+  }
+
+  if (writeToDatabase) {
+    return `${chalk.green('✓')} ${completionType} complete (ID: ${chalk.cyan(evalId)})`;
+  }
+
+  return `${chalk.green('✓')} ${completionType} complete`;
 }
 
 function getAbortSummaryLines(targetErrorStatus: number | undefined): string[] {
@@ -93,11 +114,20 @@ function getAbortSummaryLines(targetErrorStatus: number | undefined): string[] {
 
 function getGuidanceLines({
   writeToDatabase,
-  sharing,
+  shareableUrl,
+  wantsToShare,
+  activelySharing,
   hasExplicitDisable,
   cloudEnabled,
-}: EvalSummaryParams): string[] {
-  if (!writeToDatabase || sharing !== 'off') {
+}: {
+  writeToDatabase: boolean;
+  shareableUrl: string | null;
+  wantsToShare: boolean;
+  activelySharing: boolean;
+  hasExplicitDisable: boolean;
+  cloudEnabled: boolean;
+}): string[] {
+  if (!writeToDatabase || shareableUrl || wantsToShare || activelySharing) {
     return [];
   }
 
@@ -401,7 +431,8 @@ function getRepeatStabilityLines(summary: RepeatStabilitySummary | undefined): s
  *   evalId: 'eval-123',
  *   isRedteam: false,
  *   writeToDatabase: true,
- *   sharing: 'off',
+ *   shareableUrl: null,
+ *   wantsToShare: false,
  *   hasExplicitDisable: false,
  *   cloudEnabled: false,
  *   tokenUsage: { total: 1000, prompt: 400, completion: 600 },
@@ -417,10 +448,25 @@ function getRepeatStabilityLines(summary: RepeatStabilitySummary | undefined): s
  * ```
  */
 export function generateEvalSummary(params: EvalSummaryParams): string[] {
+  const completionType = params.isRedteam ? 'Red team' : 'Eval';
   return [
-    getCompletionMessage(params),
+    getCompletionMessage({
+      completionType,
+      evalId: params.evalId,
+      shareableUrl: params.shareableUrl,
+      wasAborted: params.targetErrorStatus != null,
+      writeToDatabase: params.writeToDatabase,
+      activelySharing: params.activelySharing ?? false,
+    }),
     ...getAbortSummaryLines(params.targetErrorStatus),
-    ...getGuidanceLines(params),
+    ...getGuidanceLines({
+      writeToDatabase: params.writeToDatabase,
+      shareableUrl: params.shareableUrl,
+      wantsToShare: params.wantsToShare,
+      activelySharing: params.activelySharing ?? false,
+      hasExplicitDisable: params.hasExplicitDisable,
+      cloudEnabled: params.cloudEnabled,
+    }),
     '',
     ...getTokenUsageLines(params.tokenUsage, params.isRedteam, params.tracker),
     ...getRepeatStabilityLines(params.repeatStability),

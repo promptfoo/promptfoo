@@ -17,7 +17,8 @@ function summary(options: Partial<EvalSummaryParams> = {}) {
     evalId: 'eval-123',
     isRedteam: false,
     writeToDatabase: false,
-    sharing: 'off',
+    shareableUrl: null,
+    wantsToShare: false,
     hasExplicitDisable: false,
     cloudEnabled: false,
     tokenUsage: {},
@@ -31,15 +32,6 @@ function summary(options: Partial<EvalSummaryParams> = {}) {
   });
   return stripAnsi(lines.join('\n'));
 }
-
-it('omits the persisted ID only while an upload is pending on a completed run', () => {
-  const pending = { writeToDatabase: true, sharing: 'pending' } as const;
-  expect(summary(pending)).toMatch(/^✓ Eval complete\n/);
-  expect(summary({ ...pending, targetErrorStatus: 403 })).toContain('aborted (ID: eval-123)');
-  const unavailable = summary({ writeToDatabase: true, sharing: 'unavailable' });
-  expect(unavailable).toContain('complete (ID: eval-123)');
-  expect(unavailable).not.toContain('promptfoo view');
-});
 
 it('explains an aborted scan after an authentication failure', () => {
   const output = summary({

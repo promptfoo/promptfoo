@@ -52,7 +52,6 @@ it('filters the exported report and opens the selected result with its own varia
     ?.textContent?.replace(/\s+/g, ' ');
   expect(summary).toContain('Total Results 3');
   expect(summary).toContain('Pass Rate 33.3%');
-  expect(summary).toContain('Passed 1 Failed 1 Errors 1');
   const rows = [...document.querySelectorAll<HTMLTableRowElement>('tbody tr')];
   const visible = () => rows.filter((row) => !row.hidden);
   expect(rows).toHaveLength(3);

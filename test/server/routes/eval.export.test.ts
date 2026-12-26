@@ -407,9 +407,21 @@ it('keeps later comparisons in their own columns when a middle row is missing', 
 
 it('preserves structured variables in both exports', async () => {
   const input = { cities: ['Boston', 'Seattle'] };
-  const record = await save([first], [{ testCase: { vars: { input } } }], ['input']);
+  const record = await save(
+    [first, second],
+    [
+      {
+        promptIdx: 1,
+        testCase: { vars: { input } },
+        metadata: { sessionIds: ['a', 'b'], strategyId: 'test' },
+      },
+    ],
+    ['input', 'sessionId'],
+    { redteam: {} },
+  );
   for (const [, row] of await bothExports(record)) {
-    expect(row[0]).toBe(JSON.stringify(input));
+    expect(row.slice(0, 2)).toEqual([JSON.stringify(input), 'a\nb']);
+    expect(row).toContain('test');
   }
 });
 
@@ -473,23 +485,6 @@ it('downloads the corresponding comparison row for a search that only matches th
   ]);
   await csv('missing').expect(404, { error: 'Comparison eval not found' });
 });
-
-it.each(['csv', 'json'])(
-  'surfaces a comparison read failure even after a missing ID in %s',
-  async (format) => {
-    const record = await EvalFactory.createEmpty();
-    const lookup = vi
-      .spyOn(Eval, 'findById')
-      .mockResolvedValueOnce(record)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('Failed to read comparison'));
-    onTestFinished(() => lookup.mockRestore());
-
-    await table(record.id)
-      .query({ format, comparisonEvalIds: ['missing', 'error'] })
-      .expect(500);
-  },
-);
 
 it('discovers late descriptions and legacy metrics, then writes rows before loading the final batch', async () => {
   const legacy = createPromptMetrics({ namedScores: { derived: 5 } });

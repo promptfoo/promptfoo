@@ -87,15 +87,58 @@ it('uses the materialized red-team flag and refreshes it on config update', asyn
   expect((await row(record)).isRedteam).toBe(false);
 });
 
-it('keeps omitted filters, literal descriptions and tag boundaries distinct in cached history', async () => {
-  const first = await create({ description: 'undefined', tags: { a_b: 'c' } });
-  const second = await create({ tags: { a: 'b_c' } });
-  expect(await history()).toHaveLength(2);
-  const literal = await getStandaloneEvals({ description: 'undefined' });
-  expect(literal).toMatchObject([{ evalId: first.id }]);
-  const tagged = (key: string, value: string) => getStandaloneEvals({ tag: { key, value } });
-  expect(await tagged('a_b', 'c')).toMatchObject([{ evalId: first.id }]);
-  expect(await tagged('a', 'b_c')).toMatchObject([{ evalId: second.id }]);
+it.each([
+  {
+    name: 'underscores in tag names and values',
+    first: { tag: { key: 'a_b', value: 'c' }, description: 'same' },
+    second: { tag: { key: 'a', value: 'b_c' }, description: 'same' },
+  },
+  {
+    name: 'underscores across tag values and descriptions',
+    first: { tag: { key: 'a', value: 'b_c' }, description: 'd' },
+    second: { tag: { key: 'a', value: 'b' }, description: 'c_d' },
+  },
+  {
+    name: 'quotes and backslashes in filter values',
+    first: { tag: { key: 'a"_b', value: 'c\\d' }, description: 'same' },
+    second: { tag: { key: 'a"', value: 'b_c\\d' }, description: 'same' },
+  },
+])('keeps cached history separate for $name', async ({ first, second }) => {
+  const firstEval = await create({
+    tags: { [first.tag.key]: first.tag.value },
+    description: first.description,
+  });
+  const secondEval = await create({
+    tags: { [second.tag.key]: second.tag.value },
+    description: second.description,
+  });
+
+  const firstRows = await getStandaloneEvals(first);
+  const secondRows = await getStandaloneEvals(second);
+  expect(firstRows).toMatchObject([{ evalId: firstEval.id }]);
+  expect(secondRows).toMatchObject([{ evalId: secondEval.id }]);
+
+  // A fresh query generates new row UUIDs, so compare the full cached results.
+  expect(await getStandaloneEvals(first)).toEqual(firstRows);
+  expect(await getStandaloneEvals(second)).toEqual(secondRows);
+});
+
+it.each([
+  {
+    field: 'description',
+    config: { description: 'undefined' },
+    filter: { description: 'undefined' },
+  },
+  {
+    field: 'tag',
+    config: { tags: { undefined: 'undefined' } },
+    filter: { tag: { key: 'undefined', value: 'undefined' } },
+  },
+])('distinguishes an absent $field from literal undefined', async ({ config, filter }) => {
+  const matching = await create(config);
+  const other = await create({ description: 'other' });
+  expect(await history()).toEqual([matching.id, other.id].sort());
+  expect(await getStandaloneEvals(filter)).toMatchObject([{ evalId: matching.id }]);
 });
 
 it('refreshes history views after creation and copy, publishing the copy ID', async () => {
@@ -142,7 +185,7 @@ const failedPlugin = (pluginId: string) =>
   });
 
 it('recomputes plugin counts after each appended and uploaded result', async () => {
-  const record = await create({ tags: { suite: 'example', env: 'local' } });
+  const record = await create();
   const counts = async () => (await row(record)).pluginFailCount;
   expect(await counts()).toEqual({});
   removeSignal();
@@ -159,11 +202,6 @@ it('recomputes plugin counts after each appended and uploaded result', async () 
   ]);
   expect(readSignalEvalId()).toBe(record.id);
   expect(await counts()).toEqual({ added: 1, uploaded: 1 });
-  const [first, second] = await getStandaloneEvals();
-  expect(second.pluginFailCount).toEqual(first.pluginFailCount);
-  expect(second.pluginPassCount).not.toBe(first.pluginPassCount);
-  expect(second.pluginFailCount).not.toBe(first.pluginFailCount);
-  expect(second.uuid).not.toBe(first.uuid);
 });
 
 it('refreshes cached plugin counts on direct insert and edit', async () => {

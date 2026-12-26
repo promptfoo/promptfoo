@@ -22,7 +22,7 @@ import {
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
 import { readTests } from './util/testCaseReader';
-import { getTransformLabel, TRANSFORM_KEYS } from './util/transform';
+import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
   EnvOverrides,
@@ -65,7 +65,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function withSerializableProvider(record: Record<string, unknown>): Record<string, unknown> {
+function withSerializableProvider<T extends Record<string, unknown>>(record: T): T {
   if (!isApiProvider(record.provider) && !isProviderTypeMap(record.provider)) {
     return record;
   }
@@ -75,68 +75,107 @@ function withSerializableProvider(record: Record<string, unknown>): Record<strin
   };
 }
 
+/**
+ * Function-valued transforms are first-class at runtime but are silently dropped
+ * by `JSON.stringify`. Persisted eval configs (drizzle-stored) must never retain
+ * a function reference, so replace every `transform`-like field with a
+ * `[inline function]: name` marker. Non-function values pass through unchanged.
+ *
+ * `droppedRef.value` is flipped to `true` the first time a function is replaced
+ * so the caller can emit a single warning instead of logging per field.
+ */
+function replaceFunctionTransforms<T extends Record<string, unknown>>(
+  record: T,
+  droppedRef: { value: boolean },
+): T {
+  let result: T | undefined;
+  for (const key of TRANSFORM_KEYS) {
+    const value = record[key];
+    if (!isTransformFunction(value)) {
+      continue;
+    }
+    if (!result) {
+      result = { ...record };
+    }
+    (result as Record<string, unknown>)[key] = value.name
+      ? `${INLINE_FUNCTION_LABEL}: ${value.name}`
+      : INLINE_FUNCTION_LABEL;
+    droppedRef.value = true;
+  }
+  return result ?? record;
+}
+
+function toSerializableAssertion(assertion: unknown, droppedRef: { value: boolean }): unknown {
+  if (!isRecord(assertion)) {
+    return assertion;
+  }
+
+  let sanitizedAssertion = withSerializableProvider(assertion);
+  sanitizedAssertion = replaceFunctionTransforms(sanitizedAssertion, droppedRef);
+
+  if (Array.isArray(assertion.assert)) {
+    sanitizedAssertion = {
+      ...sanitizedAssertion,
+      assert: assertion.assert.map((a) => toSerializableAssertion(a, droppedRef)),
+    };
+  }
+
+  return sanitizedAssertion;
+}
+
+function toSerializableTestCase(test: unknown, droppedRef: { value: boolean }): unknown {
+  if (!isRecord(test)) {
+    return test;
+  }
+
+  let sanitizedTest = withSerializableProvider(test);
+
+  if (isRecord(test.options)) {
+    let options = withSerializableProvider(test.options);
+    options = replaceFunctionTransforms(options, droppedRef);
+    if (options !== test.options) {
+      sanitizedTest = {
+        ...sanitizedTest,
+        options,
+      };
+    }
+  }
+
+  if (Array.isArray(test.assert)) {
+    sanitizedTest = {
+      ...sanitizedTest,
+      assert: test.assert.map((a) => toSerializableAssertion(a, droppedRef)),
+    };
+  }
+
+  return sanitizedTest;
+}
+
+function toSerializableScenario(scenario: unknown, droppedRef: { value: boolean }): unknown {
+  if (!isRecord(scenario)) {
+    return scenario;
+  }
+
+  if (!Array.isArray(scenario.tests) && !Array.isArray(scenario.config)) {
+    return scenario;
+  }
+
+  return {
+    ...scenario,
+    ...(Array.isArray(scenario.config) && {
+      config: scenario.config.map((t) => toSerializableTestCase(t, droppedRef)),
+    }),
+    ...(Array.isArray(scenario.tests) && {
+      tests: scenario.tests.map((t) => toSerializableTestCase(t, droppedRef)),
+    }),
+  };
+}
+
 function createSerializableUnifiedConfig(
   testSuite: EvaluateTestSuite,
   prompts: TestSuite['prompts'],
 ): Partial<UnifiedConfig> {
-  let replacedTransforms = false;
-
-  // Assertions and test options can both carry live graders and inline transforms.
-  // Keep a replay marker for functions that JSON.stringify would silently omit.
-  function serializeGradingConfig(record: Record<string, unknown>) {
-    const settings = withSerializableProvider(record);
-    let copy: Record<string, unknown> | undefined;
-    for (const key of TRANSFORM_KEYS) {
-      const value = settings[key];
-      if (isTransformFunction(value)) {
-        copy ??= { ...settings };
-        copy[key] = getTransformLabel(value);
-        replacedTransforms = true;
-      }
-    }
-    return copy ?? settings;
-  }
-
-  function serializeAssertion(assertion: unknown): unknown {
-    if (!isRecord(assertion)) {
-      return assertion;
-    }
-    const saved = serializeGradingConfig(assertion);
-    return Array.isArray(assertion.assert)
-      ? { ...saved, assert: assertion.assert.map(serializeAssertion) }
-      : saved;
-  }
-
-  function serializeTest(test: unknown): unknown {
-    if (!isRecord(test)) {
-      return test;
-    }
-    let saved = withSerializableProvider(test);
-    if (isRecord(test.options)) {
-      const options = serializeGradingConfig(test.options);
-      if (options !== test.options) {
-        saved = { ...saved, options };
-      }
-    }
-    return Array.isArray(test.assert)
-      ? { ...saved, assert: test.assert.map(serializeAssertion) }
-      : saved;
-  }
-
-  function serializeScenario(scenario: unknown): unknown {
-    if (
-      !isRecord(scenario) ||
-      (!Array.isArray(scenario.tests) && !Array.isArray(scenario.config))
-    ) {
-      return scenario;
-    }
-    return {
-      ...scenario,
-      ...(Array.isArray(scenario.config) && { config: scenario.config.map(serializeTest) }),
-      ...(Array.isArray(scenario.tests) && { tests: scenario.tests.map(serializeTest) }),
-    };
-  }
-
+  const droppedRef = { value: false };
   const config = {
     ...testSuite,
     basePath: cliState.basePath,
@@ -144,15 +183,17 @@ function createSerializableUnifiedConfig(
       isApiProvider(testSuite.providers) ? [testSuite.providers] : testSuite.providers,
       'target',
     ),
-    defaultTest: serializeTest(testSuite.defaultTest),
-    tests: Array.isArray(testSuite.tests) ? testSuite.tests.map(serializeTest) : testSuite.tests,
+    defaultTest: toSerializableTestCase(testSuite.defaultTest, droppedRef),
+    tests: Array.isArray(testSuite.tests)
+      ? testSuite.tests.map((t) => toSerializableTestCase(t, droppedRef))
+      : testSuite.tests,
     scenarios: Array.isArray(testSuite.scenarios)
-      ? testSuite.scenarios.map(serializeScenario)
+      ? testSuite.scenarios.map((s) => toSerializableScenario(s, droppedRef))
       : testSuite.scenarios,
     prompts,
   } as Partial<UnifiedConfig>;
 
-  if (replacedTransforms && testSuite.writeLatestResults) {
+  if (droppedRef.value && testSuite.writeLatestResults) {
     logger.warn(
       'Function-valued transform(s) in testSuite were replaced with "[inline function]" markers in the persisted config. Re-running the saved eval will not invoke them; use string expressions or file:// references if you need the config to round-trip.',
     );

@@ -4,6 +4,7 @@ import * as path from 'path';
 import chalk from 'chalk';
 import chokidar from 'chokidar';
 import dedent from 'dedent';
+import ora from 'ora';
 import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
@@ -30,7 +31,7 @@ import telemetry from '../telemetry';
 import { flushOtel, shutdownOtel } from '../tracing/otelSdk';
 import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
-import { CommandLineOptionsSchema, TestSuiteSchema } from '../types/index';
+import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
 import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
@@ -45,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests } from '../util/eval/filterTests';
+import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -63,10 +64,17 @@ import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
-import { finishShare, notCloudEnabledShareInstructions } from './shareInstructions';
+import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
+import type { Command } from 'commander';
 
-import type { EnvOverrides, EvalRuntimeOptions, TestSuite, UnifiedConfig } from '../types/index';
+import type {
+  CommandLineOptions,
+  EnvOverrides,
+  EvalRuntimeOptions,
+  TestSuite,
+  UnifiedConfig,
+} from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { FilterOptions } from '../util/eval/filterTests';
 
@@ -74,16 +82,24 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
   help: z.boolean().optional(),
   interactiveProviders: z.boolean().optional(),
   remote: z.boolean().optional(),
+  noShare: z.boolean().optional(),
+  retryErrors: z.boolean().optional(),
   // CLI alias preserved for the existing --suggest-prompts <n> flag; canonical key is suggestionsCount.
-  suggestPrompts: CommandLineOptionsSchema.shape.suggestionsCount,
+  suggestPrompts: z.coerce.number().int().positive().max(MAX_SUGGESTIONS_COUNT).optional(),
+  extension: z.array(z.string()).optional(),
   // Allow --resume or --resume <id>
   resume: z.union([z.string(), z.boolean()]).optional(),
 }).partial();
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
 
+export function getFailedTestExitCode(): number {
+  const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
+  return Number.isSafeInteger(code) ? code : 100;
+}
+
 function runtimeTagsForEval(
-  cmdObj: EvalCommandOptions,
+  cmdObj: Partial<CommandLineOptions & Command>,
   commandLineOptions: Record<string, any> | undefined,
 ): Record<string, string> | undefined {
   const tags = {
@@ -124,6 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -240,11 +257,11 @@ export function terminateOnSigterm(): () => void {
 }
 
 function resolveSuggestionOptions(
-  cmdObj: EvalCommandOptions,
+  cmdObj: Partial<CommandLineOptions & Command>,
   commandLineOptions: Record<string, any> | undefined,
   evaluateOptions: InternalEvaluateOptions,
 ): Pick<InternalEvaluateOptions, 'generateSuggestions' | 'suggestionsCount'> {
-  const { suggestPrompts } = cmdObj;
+  const { suggestPrompts } = cmdObj as EvalCommandOptions;
 
   // --suggest-prompts is itself an enable signal — passing a count opts in even
   // if some other source explicitly set generateSuggestions=false.
@@ -289,24 +306,33 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
 }
 
 export async function doEval(
-  cmdObj: EvalCommandOptions,
+  cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
+  useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
   setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
   return cliState.withEnvFileOverrides(envFileOverrides, () =>
-    doEvalWithEnv(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions, envFileOverrides),
+    doEvalWithEnv(
+      cmdObj,
+      defaultConfig,
+      defaultConfigPath,
+      evaluateOptions,
+      envFileOverrides,
+      useEnvironmentDelay,
+    ),
   );
 }
 
 async function doEvalWithEnv(
-  cmdObj: EvalCommandOptions,
+  cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
   envFileOverrides: EnvOverrides | undefined,
+  useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
@@ -353,12 +379,17 @@ async function doEvalWithEnv(
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
     envFileOverrides: EnvOverrides | undefined,
-    cmdObj: EvalCommandOptions,
+    cmdObj: Partial<CommandLineOptions & Command>,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
     initialization?: boolean,
   ) => {
     const startTime = Date.now();
+    let config: Partial<UnifiedConfig>;
+    let testSuite: TestSuite;
+    let _basePath: string | undefined;
+    let commandLineOptions: Record<string, any> | undefined;
+    let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
     telemetry.record('command_used', {
       name: 'eval - started',
       watch: Boolean(cmdObj.watch),
@@ -420,7 +451,10 @@ async function doEvalWithEnv(
       }
     }
 
-    const { resume: resumeRaw, retryErrors } = cmdObj;
+    // Check for conflicting options
+    const resumeRaw = (cmdObj as any).resume as string | boolean | undefined;
+    const retryErrors = cmdObj.retryErrors;
+
     if (resumeRaw && retryErrors) {
       return failEvalRun(
         'Cannot use --resume and --retry-errors together. Please use one or the other.',
@@ -429,63 +463,100 @@ async function doEvalWithEnv(
     }
 
     const hasRuntimeTags = Boolean(cmdObj.tags && Object.keys(cmdObj.tags).length > 0);
+    if (resumeRaw && hasRuntimeTags) {
+      return failEvalRun(
+        'Cannot use --tag with --resume. Resumed evaluations keep their original tags.',
+        isCliInvocation,
+      );
+    }
+    if (retryErrors && hasRuntimeTags) {
+      return failEvalRun(
+        'Cannot use --tag with --retry-errors. Retried evaluations keep their original tags.',
+        isCliInvocation,
+      );
+    }
+
+    // If resuming, load config from existing eval and avoid CLI filters that could change indices
     let resumeEval: Eval | undefined;
     let retryErrorResultIds: string[] | undefined;
-    if (resumeRaw || retryErrors) {
-      if (hasRuntimeTags) {
+    const resumeId =
+      resumeRaw === true || resumeRaw === undefined ? 'latest' : (resumeRaw as string);
+    if (resumeRaw) {
+      // Check if --no-write is set with --resume
+      if (cmdObj.write === false) {
         return failEvalRun(
-          retryErrors
-            ? 'Cannot use --tag with --retry-errors. Retried evaluations keep their original tags.'
-            : 'Cannot use --tag with --resume. Resumed evaluations keep their original tags.',
+          'Cannot use --resume with --no-write. Resume functionality requires database persistence.',
           isCliInvocation,
         );
       }
+      resumeEval = resumeId === 'latest' ? await Eval.latest() : await Eval.findById(resumeId);
+      if (!resumeEval) {
+        const message = `Could not find evaluation to resume: ${resumeId}`;
+        return failEvalRun(message, isCliInvocation, {
+          logForCli: () => logger.error(message),
+        });
+      }
+      logger.info(chalk.cyan(`Resuming evaluation ${resumeEval.id}...`));
+      // Use the saved config as our base to ensure identical test ordering
+      ({
+        config,
+        testSuite,
+        basePath: _basePath,
+        commandLineOptions,
+      } = await resolveReplayConfigs(resumeEval, 'resuming'));
+    } else if (retryErrors) {
+      // Check if --no-write is set with --retry-errors
       if (cmdObj.write === false) {
         return failEvalRun(
-          retryErrors
-            ? 'Cannot use --retry-errors with --no-write. Retry functionality requires database persistence.'
-            : 'Cannot use --resume with --no-write. Resume functionality requires database persistence.',
+          'Cannot use --retry-errors with --no-write. Retry functionality requires database persistence.',
           isCliInvocation,
         );
       }
 
-      if (retryErrors) {
-        logger.info('🔄 Retrying ERROR results from latest evaluation...');
-      }
-      const resumeId = !resumeRaw || resumeRaw === true ? 'latest' : resumeRaw;
-      resumeEval = resumeId === 'latest' ? await Eval.latest() : await Eval.findById(resumeId);
-      if (!resumeEval) {
-        const message = retryErrors
-          ? 'No previous evaluation found to retry errors from'
-          : `Could not find evaluation to resume: ${resumeId}`;
+      logger.info('🔄 Retrying ERROR results from latest evaluation...');
+
+      // Find the latest evaluation
+      const latestEval = await Eval.latest();
+      if (!latestEval) {
+        const message = 'No previous evaluation found to retry errors from';
         return failEvalRun(message, isCliInvocation, {
           logForCli: () => logger.error(message),
         });
       }
 
-      if (retryErrors) {
-        // Capture the old rows before retrying and keep each until its replacement is saved.
-        retryErrorResultIds = await getErrorResultIds(resumeEval.id);
-        if (retryErrorResultIds.length === 0) {
-          logger.info('✅ No ERROR results found in the latest evaluation');
-          return resumeEval;
-        }
-        logger.info(`Found ${retryErrorResultIds.length} ERROR results to retry`);
-        logger.info(
-          `🔄 Running evaluation with resume mode to retry ${retryErrorResultIds.length} test cases...`,
-        );
-      } else {
-        logger.info(chalk.cyan(`Resuming evaluation ${resumeEval.id}...`));
+      // Get all ERROR result IDs - capture BEFORE retry so we know what to delete on success
+      retryErrorResultIds = await getErrorResultIds(latestEval.id);
+      if (retryErrorResultIds.length === 0) {
+        logger.info('✅ No ERROR results found in the latest evaluation');
+        return latestEval;
       }
-    }
 
-    // Replay from the saved config so CLI filters cannot change test indices.
-    const replayAction = retryErrors ? 'retrying errors for' : 'resuming';
-    const resolved = resumeEval
-      ? await resolveReplayConfigs(resumeEval, replayAction)
-      : await resolveConfigs(cmdObj, defaultConfig);
-    let { config } = resolved;
-    const { testSuite, basePath: resolvedBasePath, commandLineOptions, testSources } = resolved;
+      logger.info(`Found ${retryErrorResultIds.length} ERROR results to retry`);
+
+      // Keep each old error until its replacement is saved.
+      logger.info(
+        `🔄 Running evaluation with resume mode to retry ${retryErrorResultIds.length} test cases...`,
+      );
+
+      // Set up for resume mode
+      resumeEval = latestEval;
+
+      // Use the saved config as our base to ensure identical test ordering
+      ({
+        config,
+        testSuite,
+        basePath: _basePath,
+        commandLineOptions,
+      } = await resolveReplayConfigs(resumeEval, 'retrying errors for'));
+    } else {
+      ({
+        config,
+        testSuite,
+        basePath: _basePath,
+        commandLineOptions,
+        testSources,
+      } = await resolveConfigs(cmdObj, defaultConfig));
+    }
 
     // Clean up the providers this run loaded once no evaluation is using them.
     await providerRegistry.cleanupWhenIdle(testSuite.providers, evaluateOptions.abortSignal);
@@ -497,10 +568,13 @@ async function doEvalWithEnv(
     }
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
-    cliState.basePath = resolvedBasePath;
+    cliState.basePath = _basePath;
     if (commandLineOptions?.safeMode) {
       cliState.safeMode = true;
     }
+
+    const describeReplayAction = (isRetryErrors: boolean | undefined) =>
+      isRetryErrors ? 'retrying errors for' : 'resuming';
 
     const persistedProviderFilterOptions = resumeEval
       ? getPersistedProviderFilterOptions(resumeEval.runtimeOptions?.providerFilter)
@@ -509,12 +583,12 @@ async function doEvalWithEnv(
     const cliProviderFilter = cmdObj.filterProviders || cmdObj.filterTargets;
     if (resumeEval && cliProviderFilter && cliProviderFilter !== persistedProviderFilter) {
       logger.warn(
-        `Ignoring --filter-providers/--filter-targets "${cliProviderFilter}": ${replayAction} evaluation ${resumeEval.id} with stored provider filter ${persistedProviderFilter ? `"${persistedProviderFilter}"` : '(none)'} to preserve test indices.`,
+        `Ignoring --filter-providers/--filter-targets "${cliProviderFilter}": ${describeReplayAction(retryErrors)} evaluation ${resumeEval.id} with stored provider filter ${persistedProviderFilter ? `"${persistedProviderFilter}"` : '(none)'} to preserve test indices.`,
       );
     }
     if (resumeEval && persistedProviderFilter && testSuite.providers.length === 0) {
       return failEvalRun(
-        `Stored provider filter "${persistedProviderFilter}" matched no providers while ${replayAction} evaluation ${resumeEval.id}. The evaluation was not changed.`,
+        `Stored provider filter "${persistedProviderFilter}" matched no providers while ${describeReplayAction(retryErrors)} evaluation ${resumeEval.id}. The evaluation was not changed.`,
         isCliInvocation,
       );
     }
@@ -585,7 +659,12 @@ async function doEvalWithEnv(
         commandLineOptions?.maxConcurrency ??
         evaluateOptions.maxConcurrency ??
         DEFAULT_MAX_CONCURRENCY;
-      delay = cmdObj.delay ?? commandLineOptions?.delay ?? evaluateOptions.delay ?? 0;
+      // Read the CLI default after the selected config and env files are in scope.
+      delay =
+        cmdObj.delay ??
+        commandLineOptions?.delay ??
+        evaluateOptions.delay ??
+        (useEnvironmentDelay ? getEnvInt('PROMPTFOO_DELAY_MS', 0) : 0);
     }
 
     if (cache === false) {
@@ -597,11 +676,14 @@ async function doEvalWithEnv(
     // Check if maxConcurrency was explicitly set (not using DEFAULT_MAX_CONCURRENCY)
     // For resume mode, include persisted value as "explicit", with fallback to config when
     // runtimeOptions are missing (e.g., older evals that didn't persist runtimeOptions)
-    const explicitMaxConcurrency =
-      resumeEval?.runtimeOptions?.maxConcurrency ??
-      cmdObj.maxConcurrency ??
-      commandLineOptions?.maxConcurrency ??
-      evaluateOptions.maxConcurrency;
+    const explicitMaxConcurrency = resumeEval
+      ? ((resumeEval?.runtimeOptions as InternalEvaluateOptions | undefined)?.maxConcurrency ??
+        cmdObj.maxConcurrency ??
+        commandLineOptions?.maxConcurrency ??
+        evaluateOptions.maxConcurrency)
+      : (cmdObj.maxConcurrency ??
+        commandLineOptions?.maxConcurrency ??
+        evaluateOptions.maxConcurrency);
 
     if (delay > 0) {
       maxConcurrency = 1;
@@ -805,6 +887,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
+      filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
@@ -978,9 +1061,13 @@ async function doEvalWithEnv(
     logger.debug(`Wants to share: ${wantsToShare}`);
     logger.debug(`Can share eval: ${canShareEval}`);
 
-    const sharing = wantsToShare ? (canShareEval ? 'pending' : 'unavailable') : 'off';
-    const sharePromise =
-      sharing === 'pending' ? createShareableUrl(evalRecord, { silent: true }) : null;
+    // Start sharing in background (don't await yet) - this allows us to show results immediately
+    const willShare = wantsToShare && canShareEval;
+    let sharePromise: Promise<string | null> | null = null;
+    if (willShare) {
+      // Start the share operation in background with silent mode (no progress bar)
+      sharePromise = createShareableUrl(evalRecord, { silent: true });
+    }
 
     const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
     const totalTests = successes + failures + errors;
@@ -1035,9 +1122,11 @@ async function doEvalWithEnv(
       evalId: evalRecord.id,
       isRedteam,
       writeToDatabase: cmdObj.write !== false,
-      sharing,
+      shareableUrl: null, // Not available yet if sharing in background
+      wantsToShare,
       hasExplicitDisable,
       cloudEnabled: cloudConfig.isEnabled(),
+      activelySharing: willShare,
       tokenUsage,
       successes,
       failures,
@@ -1050,7 +1139,7 @@ async function doEvalWithEnv(
       repeatStability,
     });
 
-    const showShareInstructions = cmdObj.write && sharing === 'unavailable';
+    const showShareInstructions = cmdObj.write && wantsToShare && !canShareEval;
     for (const [index, line] of summaryLines.entries()) {
       logger.info(line);
       if (index === 0 && showShareInstructions) {
@@ -1067,10 +1156,38 @@ async function doEvalWithEnv(
         ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
         : '';
 
-      const text = process.stdout.isTTY && !isCI() ? `Sharing${orgSuffix}...` : undefined;
-      shareableUrl = await finishShare(sharePromise, text, () => {
-        evalRecord.shared = true;
-      });
+      // Only show spinner in TTY (not CI)
+      if (process.stdout.isTTY && !isCI()) {
+        const spinner = ora({
+          text: `Sharing${orgSuffix}...`,
+          prefixText: chalk.dim('»'),
+          spinner: 'dots',
+        }).start();
+
+        try {
+          shareableUrl = await sharePromise;
+          if (shareableUrl) {
+            evalRecord.shared = true;
+            spinner.succeed(shareableUrl);
+          } else {
+            spinner.fail(chalk.red('Share failed'));
+          }
+        } catch (error) {
+          spinner.fail(chalk.red('Share failed'));
+          logger.debug(`Share error: ${error}`);
+        }
+      } else {
+        // CI mode - just await and log result
+        try {
+          shareableUrl = await sharePromise;
+          if (shareableUrl) {
+            evalRecord.shared = true;
+            logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
+          }
+        } catch (error) {
+          logger.debug(`Share error: ${error}`);
+        }
+      }
     }
 
     logger.debug(`Shareable URL: ${shareableUrl}`);
@@ -1178,7 +1295,6 @@ async function doEvalWithEnv(
       }
     } else {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
-      const failedTestExitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
 
       const belowThreshold =
         passRate < (Number.isFinite(passRateThreshold) ? passRateThreshold : 100);
@@ -1192,7 +1308,7 @@ async function doEvalWithEnv(
             ),
           );
         }
-        process.exitCode = Number.isSafeInteger(failedTestExitCode) ? failedTestExitCode : 100;
+        process.exitCode = getFailedTestExitCode();
         // A run that failed its tests returns here, as it always has. A run stopped by its
         // target goes on to clean up its providers, as it did when it still exited with 0.
         if (targetErrorStatus == null) {

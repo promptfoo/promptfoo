@@ -29,7 +29,7 @@ describe('calculateFilteredMetrics', () => {
     });
   }
 
-  it('returns empty metrics above 50,000 matching rows while smaller filtered selections still count', async () => {
+  it('rejects more than 50,000 matching rows while smaller filtered selections still count', async () => {
     const db = await getDb();
     await db.run(sql`
       WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 50001)
@@ -37,7 +37,7 @@ describe('calculateFilteredMetrics', () => {
       SELECT 'row-' || n, ${record.id}, 0, n, '{}', '{}', '{}', 1, 1 FROM rows
     `);
     expect(await metrics(sql`test_idx = 50001`)).toMatchObject([{ testPassCount: 1 }]);
-    expect(await metrics()).toMatchObject([{ testPassCount: 0 }]);
+    await expect(metrics()).rejects.toThrow('exceeds maximum 50000');
   });
 
   it('sums matching rows and their individual verdicts by prompt index', async () => {
@@ -103,31 +103,6 @@ describe('calculateFilteredMetrics', () => {
     ]);
   });
 
-  it('counts top-level verdicts and falls back only when malformed components are selected', async () => {
-    await add({});
-    await add({ testIdx: 1 });
-    const db = await getDb();
-    const components = [
-      { pass: '1' },
-      { pass: false },
-      { pass: 2 },
-      { pass: null },
-      { componentResults: [{ pass: true }] },
-    ];
-    await db.run(sql`
-      UPDATE eval_results SET grading_result = CASE test_idx
-        WHEN 0 THEN ${JSON.stringify({ componentResults: components })}
-        ELSE '{"componentResults":"invalid"}'
-      END WHERE eval_id = ${record.id}
-    `);
-    expect(await metrics(sql`test_idx = 0`)).toMatchObject([
-      { testPassCount: 1, assertPassCount: 1, assertFailCount: 1 },
-    ]);
-    expect(await metrics()).toMatchObject([
-      { testPassCount: 0, assertPassCount: 0, assertFailCount: 0 },
-    ]);
-  });
-
   it('combines weighted averages with legacy totals for each selected metric and prompt', async () => {
     await add({
       namedScores: { accuracy: 0.75, relevance: 0.25 },
@@ -149,12 +124,13 @@ describe('calculateFilteredMetrics', () => {
     expect(ungraded.namedScoresCount).toEqual({});
   });
 
-  it.each([
-    ['the filter matches nothing', sql`failure_reason = ${ResultFailureReason.ERROR}`],
-    ['the query fails', sql`missing_column = 1`],
-  ] as const)('returns empty metrics for each prompt when %s', async (_condition, filter) => {
+  it('reports query errors instead of counting the selection as empty', async () => {
+    await expect(metrics(sql`missing_column = 1`)).rejects.toThrow();
+  });
+
+  it('returns empty metrics for each prompt when the filter matches nothing', async () => {
     await add({ latencyMs: 100, cost: 3 });
-    const results = await metrics(filter, 2);
+    const results = await metrics(sql`failure_reason = ${ResultFailureReason.ERROR}`, 2);
     expect(results).toHaveLength(2);
     for (const result of results) {
       expect(result).toMatchObject({

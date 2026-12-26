@@ -12,7 +12,7 @@ import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from '../util/outp
 import { promptfooCommand } from '../util/promptfooCommand';
 import type { Command } from 'commander';
 
-import type { UnifiedConfig } from '../types/index';
+import type { CommandLineOptions, UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export function evalCommand(
@@ -180,9 +180,16 @@ export function evalCommand(
     .option('--description <description>', 'Description of the eval run')
     .option('--no-progress-bar', 'Do not show progress bar')
     .action(async (opts: EvalCommandOptions, command: Command) => {
-      let validatedOpts: EvalCommandOptions;
+      const ordinaryEval = !program.parent;
+      let validatedOpts: z.infer<typeof EvalCommandSchema>;
       try {
-        const optsWithAliases = normalizeTagOption(opts);
+        const optsWithAliases = normalizeTagOption(
+          opts as EvalCommandOptions & { tag?: Record<string, string> },
+        );
+        if (ordinaryEval) {
+          // Commander may consume common options on the parent command.
+          optsWithAliases.envPath = command.optsWithGlobals().envPath;
+        }
         // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
         // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
         if (command.getOptionValueSource('cache') !== 'cli') {
@@ -197,6 +204,10 @@ export function evalCommand(
           delete optsWithAliases.write;
         }
         validatedOpts = EvalCommandSchema.parse(optsWithAliases);
+        // The shared schema supplies zero, so recover omission for config and env fallback.
+        if (ordinaryEval && opts.delay === undefined) {
+          delete validatedOpts.delay;
+        }
       } catch (err) {
         logger.error(dedent`
         Invalid command options:
@@ -245,10 +256,13 @@ export function evalCommand(
           `Unsupported output file format: ${maybeFilePath}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
         );
       }
-      await doEval(validatedOpts, defaultConfig, defaultConfigPath, {
-        ...evaluateOptions,
-        eventSource: 'cli',
-      });
+      await doEval(
+        validatedOpts as Partial<CommandLineOptions & Command>,
+        defaultConfig,
+        defaultConfigPath,
+        { ...evaluateOptions, eventSource: 'cli' },
+        ordinaryEval,
+      );
     });
 
   return evalCmd;

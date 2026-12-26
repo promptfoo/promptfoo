@@ -10,6 +10,7 @@ import EvalResult from '../../src/models/evalResult';
 import { createApp } from '../../src/server/server';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { clearStandaloneEvalCache } from '../../src/util/database';
+import { STRIPPED_TABLE_CELL_PROMPT } from '../../src/util/eval/evalTableUtils';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
@@ -350,7 +351,7 @@ describe('oversized tables', () => {
     medium = 'medium prompt. '.repeat(20),
     large = 'longer prompt. '.repeat(40);
   const short = 'short '.repeat(10);
-  const stripped = '';
+  const stripped = STRIPPED_TABLE_CELL_PROMPT;
   async function limitTableBy(deficit: number) {
     const record = await EvalFactory.createEmpty();
     const first = record.prompts[0];

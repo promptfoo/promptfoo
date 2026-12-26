@@ -1,9 +1,16 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import { ResultFailureReason } from '../../types/index';
-import { formatTableVariable } from '../exportToFile';
+import { formatTableVariables } from '../exportToFile';
 
 import type Eval from '../../models/eval';
-import type { CompletedPrompt, EnvOverrides, EvaluateTableRow, Prompt } from '../../types/index';
+import type {
+  CompletedPrompt,
+  EnvOverrides,
+  EvalResultsFilterMode,
+  EvalTableDTO,
+  EvaluateTableRow,
+  Prompt,
+} from '../../types/index';
 
 /**
  * Type representing the table page result from eval.getTablePage().
@@ -14,12 +21,42 @@ export type TablePageResult = {
   body: EvaluateTableRow[];
 };
 
+/**
+ * Options for generating CSV from an evaluation.
+ */
+export interface GenerateEvalCsvOptions {
+  /** Filter mode for results (all, passes, failures, errors, highlights) */
+  filterMode?: EvalResultsFilterMode;
+  /** Search query to filter results */
+  searchQuery?: string;
+  /** Additional filter conditions */
+  filters?: string[];
+  /** Comparison eval IDs for side-by-side comparison exports */
+  comparisonEvalIds?: string[];
+  /**
+   * Function to find an eval by ID. Required for comparison exports.
+   * Pass Eval.findById when calling from server routes.
+   * If not provided, comparison exports will throw an error.
+   */
+  findEvalById?: (id: string) => Promise<Eval | null | undefined>;
+}
+
 /** Options shared by direct table-to-CSV exports. */
 export interface EvalTableCsvOptions {
   /** Whether to include redteam metadata columns. */
   isRedteam?: boolean;
   /** Evaluation-level environment overrides, which take precedence over process.env. */
   env?: EnvOverrides;
+}
+
+/**
+ * Error thrown when a comparison eval is not found.
+ */
+export class ComparisonEvalNotFoundError extends Error {
+  constructor(evalId: string) {
+    super(`Comparison eval not found: ${evalId}`);
+    this.name = 'ComparisonEvalNotFoundError';
+  }
 }
 
 /**
@@ -41,12 +78,18 @@ export const REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES = {
 
 const REDTEAM_METADATA_COLUMNS = Object.values(REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES);
 
+export const STRIPPED_TABLE_CELL_PROMPT = '';
+
+export type EvalTableOutputPromptLocation = {
+  rowIndex: number;
+  outputIndex: number;
+  length: number;
+};
+
 /**
  * Get the status string for an output
  */
-function getOutputStatus(
-  output: NonNullable<CsvRow['outputs'][number]>,
-): 'PASS' | 'FAIL' | 'ERROR' {
+function getOutputStatus(output: EvaluateTableRow['outputs'][0]): 'PASS' | 'FAIL' | 'ERROR' {
   if (output.pass) {
     return 'PASS';
   }
@@ -82,24 +125,133 @@ function compareMetricNames(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function collectMetricNames(names: Set<string>, scores?: Record<string, number>) {
-  if (!scores) {
-    return;
-  }
-  for (const [name, value] of Object.entries(scores)) {
-    if (typeof value === 'number' && !Number.isNaN(value)) {
-      names.add(name);
+/**
+ * Collect per-row named metric names by scanning row outputs. Used by the
+ * non-streaming WebUI export, which has the full table in memory.
+ *
+ * Returns one sorted name list per prompt, aligned with `table.head.prompts`.
+ * Names whose only values are non-numeric or NaN are skipped so we don't emit
+ * blank columns for invalid data.
+ */
+function collectNamedScoreNamesByPrompt(table: {
+  head: { prompts: Prompt[]; vars: string[] };
+  body: EvaluateTableRow[];
+}): string[][] {
+  return table.head.prompts.map((_, promptIndex) => {
+    const names = new Set<string>();
+    for (const row of table.body) {
+      const namedScores = row.outputs[promptIndex]?.namedScores;
+      if (!namedScores) {
+        continue;
+      }
+      for (const [name, value] of Object.entries(namedScores)) {
+        if (typeof value === 'number' && !Number.isNaN(value)) {
+          names.add(name);
+        }
+      }
+    }
+    return [...names].sort(compareMetricNames);
+  });
+}
+
+/**
+ * Collect per-row named metric names from prompt-level aggregate metrics, for
+ * use by the streaming CSV path which cannot scan rows up front.
+ *
+ * Uses `namedScoresCount` because it is incremented only when a per-row
+ * result contributes a metric (`src/util/namedMetrics.ts`). Derived metrics
+ * write to `namedScores` but not `namedScoresCount` (`src/evaluator.ts`
+ * `updateDerivedMetrics`), so this keeps the streaming column set aligned
+ * with what `collectNamedScoreNamesByPrompt` would produce from row outputs.
+ *
+ * Returns an empty list both for prompts with no per-row contributions
+ * (`namedScoresCount: {}` — modern eval with no named metrics configured)
+ * and for prompts whose count map is missing entirely (legacy/imported
+ * evals). Use `promptNeedsDiscoveryFallback` to distinguish the two: only
+ * the latter requires a row-scan pre-pass.
+ */
+function collectNamedScoreNamesByPromptFromAggregate(prompts: Prompt[]): string[][] {
+  return prompts.map((prompt) => {
+    const counts = (prompt as CompletedPrompt).metrics?.namedScoresCount;
+    if (!counts) {
+      return [];
+    }
+    return Object.keys(counts)
+      .filter((name) => (counts[name] ?? 0) > 0)
+      .sort(compareMetricNames);
+  });
+}
+
+/**
+ * True when a prompt's aggregate `metrics.namedScoresCount` is missing/absent,
+ * not merely empty. Legacy evals persisted before count tracking shipped, and
+ * external imports via `POST /api/eval` that don't backfill the count, both
+ * land here. Modern evals always have an object (possibly empty) and skip the
+ * discovery pass.
+ */
+function promptNeedsDiscoveryFallback(prompt: Prompt): boolean {
+  const metrics = (prompt as CompletedPrompt).metrics;
+  return !metrics || !metrics.namedScoresCount;
+}
+
+/**
+ * Accumulator for the `streamEvalCsv` legacy-eval discovery pass. Records
+ * per-prompt metric name sets and whether any row carries a description, so
+ * `streamEvalCsv` can size CSV columns correctly before emitting headers.
+ *
+ * Lives outside the streaming hot path; populated incrementally by
+ * `scanBatchForDiscovery` so we never retain row content across batches.
+ */
+type DiscoveryAccumulator = {
+  metricNamesByPrompt: Map<number, Set<string>>;
+  hasDescriptions: boolean;
+};
+
+/**
+ * Scan one batch of `EvalResult` rows for the metric names that will need
+ * dedicated `Metric: <name>` columns. Only inspects the prompts in
+ * `fallbackPromptIndices` (those whose aggregate `namedScoresCount` is
+ * missing/empty), and only touches `namedScores` + `testCase.description` —
+ * not the full row shape — so the discovery pass stays allocation-light even
+ * for very large legacy evals.
+ *
+ * Mirrors the row-output filter in `collectNamedScoreNamesByPrompt` so the
+ * streaming CSV column set matches the WebUI CSV column set.
+ */
+function scanBatchForDiscovery(
+  batchResults: Iterable<{
+    promptIdx: number;
+    testCase?: { description?: string };
+    namedScores?: Record<string, number>;
+  }>,
+  acc: DiscoveryAccumulator,
+  fallbackPromptIndices: ReadonlySet<number>,
+): void {
+  for (const result of batchResults) {
+    if (!acc.hasDescriptions && result.testCase?.description) {
+      acc.hasDescriptions = true;
+    }
+    if (!fallbackPromptIndices.has(result.promptIdx)) {
+      continue;
+    }
+    const namedScores = result.namedScores;
+    if (!namedScores) {
+      continue;
+    }
+    let names = acc.metricNamesByPrompt.get(result.promptIdx);
+    if (!names) {
+      names = new Set();
+      acc.metricNamesByPrompt.set(result.promptIdx, names);
+    }
+    for (const [name, value] of Object.entries(namedScores)) {
+      if (typeof value === 'number' && !Number.isNaN(value)) {
+        names.add(name);
+      }
     }
   }
 }
 
-type CsvColumnOptions = {
-  hasDescriptions?: boolean;
-  isRedteam?: boolean;
-  namedScoreNamesByPrompt?: string[][];
-};
-
-type CsvRow = {
+type StreamRow = {
   vars: string[];
   outputs: Array<{
     text: string;
@@ -134,13 +286,13 @@ function batchToStreamRows(
   }>,
   varNames: string[],
   numPrompts: number,
-): CsvRow[] {
-  const rowsByTestIdx = new Map<number, CsvRow>();
+): StreamRow[] {
+  const rowsByTestIdx = new Map<number, StreamRow>();
   for (const result of batchResults) {
     let row = rowsByTestIdx.get(result.testIdx);
     if (!row) {
       row = {
-        vars: varNames.map((name) => formatTableVariable(result.testCase?.vars?.[name])),
+        vars: formatTableVariables(result, varNames),
         outputs: new Array(numPrompts).fill(null),
         test: { description: result.testCase?.description },
       };
@@ -175,7 +327,11 @@ function batchToStreamRows(
 export function buildCsvHeaders(
   vars: string[],
   prompts: Prompt[],
-  options: CsvColumnOptions = {},
+  options: {
+    hasDescriptions?: boolean;
+    isRedteam?: boolean;
+    namedScoreNamesByPrompt?: string[][];
+  } = {},
 ): string[] {
   const headers: string[] = [
     ...(options.hasDescriptions ? ['Description'] : []),
@@ -214,8 +370,12 @@ export function buildCsvHeaders(
  * @returns Array of values for the CSV row
  */
 export function tableRowToCsvValues(
-  row: CsvRow,
-  options: CsvColumnOptions = {},
+  row: EvaluateTableRow,
+  options: {
+    hasDescriptions?: boolean;
+    isRedteam?: boolean;
+    namedScoreNamesByPrompt?: string[][];
+  } = {},
 ): (string | number | boolean)[] {
   // Outputs can be sparse when a test targets only some providers.
   const columns = options.namedScoreNamesByPrompt ?? Array.from(row.outputs, () => []);
@@ -250,7 +410,7 @@ export function tableRowToCsvValues(
   // Add redteam metadata once per row (using first output's metadata)
   if (options.isRedteam) {
     const redteamKeys = Object.keys(REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES);
-    const firstOutputMetadata = row.outputs[0]?.metadata;
+    const firstOutputMetadata = row.outputs.find(Boolean)?.metadata;
     for (const key of redteamKeys) {
       let value = firstOutputMetadata?.[key];
       if (key === 'strategyId' && (value === null || value === undefined)) {
@@ -365,13 +525,7 @@ export function evalTableToCsv(
   const { env, isRedteam = false } = options;
   const hasDescriptions = table.body.some((row) => row.test.description);
 
-  const namedScoreNamesByPrompt = table.head.prompts.map((_, promptIndex) => {
-    const names = new Set<string>();
-    for (const row of table.body) {
-      collectMetricNames(names, row.outputs[promptIndex]?.namedScores);
-    }
-    return [...names].sort(compareMetricNames);
-  });
+  const namedScoreNamesByPrompt = collectNamedScoreNamesByPrompt(table);
   const columnOptions = { hasDescriptions, isRedteam, namedScoreNamesByPrompt };
   const headers = buildCsvHeaders(table.head.vars, table.head.prompts, columnOptions);
   const csvRows = [headers, ...table.body.map((row) => tableRowToCsvValues(row, columnOptions))];
@@ -379,49 +533,188 @@ export function evalTableToCsv(
   return csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env));
 }
 
-/** Each table owns one column per prompt, even if the whole row is absent. */
-function outputColumns(table: TablePageResult, row?: EvaluateTableRow) {
-  const outputs = row?.outputs.slice() ?? [];
-  outputs.length = table.head.prompts.length;
-  return outputs;
+/**
+ * Generate JSON data from evaluation table
+ * @param table Evaluation table data
+ * @returns JSON object
+ */
+export function evalTableToJson(table: {
+  head: { prompts: Prompt[]; vars: string[] };
+  body: EvaluateTableRow[];
+}): unknown {
+  return table;
 }
 
+export function getEvalTableOutputPromptLocationsBySize(
+  payload: EvalTableDTO,
+): EvalTableOutputPromptLocation[] {
+  return payload.table.body
+    .flatMap((row, rowIndex) =>
+      row.outputs.flatMap((output, outputIndex) =>
+        output?.prompt
+          ? [
+              {
+                rowIndex,
+                outputIndex,
+                length: output.prompt.length,
+              },
+            ]
+          : [],
+      ),
+    )
+    .sort((a, b) => b.length - a.length);
+}
+
+function stripEvalTableOutputPrompts(
+  payload: EvalTableDTO,
+  locationsToStrip: Set<string>,
+): EvalTableDTO {
+  return {
+    ...payload,
+    table: {
+      ...payload.table,
+      body: payload.table.body.map((row, rowIndex) => ({
+        ...row,
+        outputs: row.outputs.map((output, outputIndex) => {
+          if (!output || !locationsToStrip.has(`${rowIndex}:${outputIndex}`)) {
+            return output;
+          }
+          return { ...output, prompt: STRIPPED_TABLE_CELL_PROMPT };
+        }),
+      })),
+    },
+  } as EvalTableDTO;
+}
+
+export function getEvalTablePromptStrippedPayload(
+  payload: EvalTableDTO,
+  promptLocations: EvalTableOutputPromptLocation[],
+  promptCountToStrip: number,
+): EvalTableDTO {
+  const locationsToStrip = new Set(
+    promptLocations
+      .slice(0, promptCountToStrip)
+      .map(({ rowIndex, outputIndex }) => `${rowIndex}:${outputIndex}`),
+  );
+  return stripEvalTableOutputPrompts(payload, locationsToStrip);
+}
+
+/**
+ * Merges comparison tables with the main table for side-by-side CSV export.
+ *
+ * @param mainEvalId - The ID of the main evaluation
+ * @param mainTable - The main evaluation table
+ * @param comparisonData - Array of comparison eval data (eval ID and table)
+ * @returns Merged table with all prompts and outputs combined
+ */
 export function mergeComparisonTables(
   mainEvalId: string,
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
-  const promptsFor = (evalId: string, table: TablePageResult) =>
-    table.head.prompts.map((prompt) => ({ ...prompt, label: `[${evalId}] ${prompt.label || ''}` }));
-  const prompts = [
-    ...promptsFor(mainEvalId, mainTable),
-    ...comparisonData.flatMap(({ evalId, table }) => promptsFor(evalId, table)),
-  ];
-  const requested = new Set<number>();
-  mainTable.body.forEach((row) => requested.add(row.testIdx));
+  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData];
+  const prompts = tables.flatMap(({ evalId, table }) =>
+    table.head.prompts.map((prompt) => ({ ...prompt, label: `[${evalId}] ${prompt.label || ''}` })),
+  );
+
+  // Index the first matching row once instead of searching each comparison for every row.
   const comparisons = comparisonData.map(({ table }) => {
     const rows = new Map<number, EvaluateTableRow>();
-    // Keep the first strict-equality match for each requested row. NaN never matches.
-    for (let i = 0; i < table.body.length && rows.size < requested.size; i++) {
-      const row = table.body[i];
-      const testIdx = row.testIdx;
-      if (requested.has(testIdx) && !Number.isNaN(testIdx) && !rows.has(testIdx)) {
-        rows.set(testIdx, row);
+    for (const row of table.body) {
+      if (!rows.has(row.testIdx)) {
+        rows.set(row.testIdx, row);
       }
     }
-    return { table, rows };
+    return rows;
   });
 
   return {
     head: { prompts, vars: mainTable.head.vars },
-    body: mainTable.body.map((row) => {
-      const outputs = outputColumns(mainTable, row);
-      for (const { table, rows } of comparisons) {
-        outputs.push(...outputColumns(table, rows.get(row.testIdx)));
-      }
-      return { ...row, outputs };
-    }),
+    body: mainTable.body.map((row) => ({
+      ...row,
+      // Use header widths even when a comparison or a trailing provider is missing.
+      outputs: tables.flatMap(({ table }, i) => {
+        const match = i === 0 ? row : comparisons[i - 1].get(row.testIdx);
+        const cells = match?.outputs ?? [];
+        return table.head.prompts.map((_, index) => cells[index]);
+      }),
+    })),
   };
+}
+
+/**
+ * High-level function to generate CSV from an evaluation.
+ *
+ * Used by WebUI for CSV downloads (with or without comparison evals).
+ * For CLI exports, use `streamEvalCsv` which is more memory-efficient
+ * for large datasets.
+ *
+ * Both functions use the same underlying formatting (`evalTableToCsv`,
+ * `buildCsvHeaders`, `tableRowToCsvValues`) to ensure consistent output.
+ *
+ * @param eval_ - The evaluation to export
+ * @param options - Export options including filters and comparison eval IDs
+ * @returns CSV formatted string
+ * @throws ComparisonEvalNotFoundError if a comparison eval ID is not found
+ * @throws Error if comparison exports requested without findEvalById callback
+ */
+export async function generateEvalCsv(
+  eval_: Eval,
+  options: GenerateEvalCsvOptions = {},
+): Promise<string> {
+  const UNLIMITED_RESULTS = Number.MAX_SAFE_INTEGER;
+
+  // Fetch main table
+  const mainTable = await eval_.getTablePage({
+    offset: 0,
+    limit: UNLIMITED_RESULTS,
+    filterMode: options.filterMode,
+    searchQuery: options.searchQuery,
+    filters: options.filters,
+  });
+
+  let finalTable: TablePageResult = mainTable;
+
+  // Handle comparison evals if provided
+  if (options.comparisonEvalIds && options.comparisonEvalIds.length > 0) {
+    if (!options.findEvalById) {
+      throw new Error(
+        'findEvalById callback is required for comparison exports. ' +
+          'Pass Eval.findById when calling from server routes.',
+      );
+    }
+
+    const indices = mainTable.body.map((row) => row.testIdx);
+
+    // Fetch comparison evals and their tables
+    const comparisonData = await Promise.all(
+      options.comparisonEvalIds.map(async (comparisonEvalId) => {
+        const comparisonEval = await options.findEvalById!(comparisonEvalId);
+        if (!comparisonEval) {
+          throw new ComparisonEvalNotFoundError(comparisonEvalId);
+        }
+
+        const table = await comparisonEval.getTablePage({
+          offset: 0,
+          limit: indices.length,
+          filterMode: 'all',
+          testIndices: indices,
+          searchQuery: options.searchQuery,
+          filters: options.filters,
+        });
+
+        return { evalId: comparisonEval.id, table };
+      }),
+    );
+
+    // Merge tables for comparison export
+    finalTable = mergeComparisonTables(eval_.id, mainTable, comparisonData);
+  }
+
+  return evalTableToCsv(finalTable, {
+    env: eval_.config.env,
+    isRedteam: Boolean(eval_.config.redteam),
+  });
 }
 
 /**
@@ -454,49 +747,59 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
-  // Counts exclude derived metrics. An empty count map is authoritative, but
-  // legacy and imported prompts without counts need row-level discovery.
-  const legacyMetrics = new Map<number, Set<string>>();
-  const namedScoreNamesByPrompt = prompts.map((prompt, index) => {
-    const counts = (prompt as CompletedPrompt).metrics?.namedScoresCount;
-    if (!counts) {
-      legacyMetrics.set(index, new Set());
-      return [];
-    }
-    return Object.keys(counts)
-      .filter((name) => (counts[name] ?? 0) > 0)
-      .sort(compareMetricNames);
-  });
-
-  // A description or metric may appear in the last batch. Retain only names
-  // before writing headers. Concurrent writes after this pass can add scores
-  // to the JSON cell, but cannot create new columns.
-  let hasDescriptions = false;
-  for await (const batch of eval_.fetchResultsBatched()) {
-    for (const result of batch) {
-      if (!hasDescriptions && result.testCase?.description) {
-        hasDescriptions = true;
-      }
-      const names = legacyMetrics.get(result.promptIdx);
-      if (names) {
-        collectMetricNames(names, result.namedScores);
-      }
-    }
-    if (hasDescriptions && !legacyMetrics.size) {
+  // Derive metric column names from `namedScoresCount` so derived/aggregate-only
+  // metrics don't introduce columns that the WebUI path would omit.
+  const namedScoreNamesByPrompt = collectNamedScoreNamesByPromptFromAggregate(prompts);
+  // Run a bounded-memory discovery pass before writing headers so descriptions
+  // and legacy row-level metrics that first appear in later batches still get
+  // dedicated columns. The pass only inspects `namedScores` keys and
+  // `testCase.description`, never the full row, so memory stays
+  // O(prompts × distinct metric names). Metric discovery remains limited to
+  // prompts whose aggregate `namedScoresCount` is missing; a present-but-empty
+  // count is authoritative and means "no metric columns."
+  //
+  // Note: in the rare case of concurrent writes between the two passes (e.g. a
+  // CLI export run while results are still being persisted), a metric that
+  // appears only in a row added after the discovery pass would be missing from
+  // the column header but still present in the JSON `Named Scores` cell. CLI
+  // exports normally run after the eval completes, so this is a documented
+  // limitation rather than a defended invariant.
+  const fallbackPromptIndices = prompts.flatMap((prompt, promptIndex) =>
+    promptNeedsDiscoveryFallback(prompt) ? [promptIndex] : [],
+  );
+  const fallbackPromptIndexSet = new Set(fallbackPromptIndices);
+  const accumulator: DiscoveryAccumulator = {
+    metricNamesByPrompt: new Map(),
+    hasDescriptions: false,
+  };
+  for await (const batchResults of eval_.fetchResultsBatched()) {
+    scanBatchForDiscovery(batchResults, accumulator, fallbackPromptIndexSet);
+    if (accumulator.hasDescriptions && !fallbackPromptIndexSet.size) {
       break;
     }
   }
-  for (const [index, names] of legacyMetrics) {
-    namedScoreNamesByPrompt[index] = [...names].sort(compareMetricNames);
+  const hasDescriptions = accumulator.hasDescriptions;
+  for (const promptIndex of fallbackPromptIndices) {
+    const names = accumulator.metricNamesByPrompt.get(promptIndex);
+    namedScoreNamesByPrompt[promptIndex] = names ? [...names].sort(compareMetricNames) : [];
   }
 
-  const columnOptions = { hasDescriptions, isRedteam, namedScoreNamesByPrompt };
-  const headers = buildCsvHeaders(varNames, prompts, columnOptions);
+  const headers = buildCsvHeaders(varNames, prompts, {
+    hasDescriptions,
+    isRedteam,
+    namedScoreNamesByPrompt,
+  });
   await write(csvStringify(escapeCsvRowsForFormulaInjection([headers], env)));
 
   for await (const batchResults of eval_.fetchResultsBatched(100, { groupByTest: true })) {
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
-    const csvRows = rows.map((row) => tableRowToCsvValues(row, columnOptions));
+    const csvRows = rows.map((row) =>
+      tableRowToCsvValues(row as unknown as EvaluateTableRow, {
+        hasDescriptions,
+        isRedteam,
+        namedScoreNamesByPrompt,
+      }),
+    );
 
     if (csvRows.length > 0) {
       await write(csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env)));

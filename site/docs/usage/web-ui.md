@@ -32,8 +32,6 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 - **Search** - Text or regex
 - **Filters** - By metrics, metadata, pass/fail. Operators: `=`, `contains`, `>`, `<`
 
-Filtered metrics include up to 50,000 matching results across all pages. Each response counts as one result. If more than 50,000 results match, the metrics show zeros. Narrow the filter to see the counts. Search alone checks responses. With a filter such as a metric or metadata field, search also checks grading reasons, comments, named scores, variables, and metadata.
-
 ![Display mode dropdown](/img/docs/web-ui-display-mode.png)
 
 ## Table Settings

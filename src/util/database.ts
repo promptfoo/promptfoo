@@ -33,7 +33,6 @@ import {
 import {
   getCachedStandaloneEvals,
   getStandaloneEvalCacheKey,
-  type StandaloneEvalCacheKeyOptions,
   setCachedStandaloneEvals,
 } from './standaloneEvalCache';
 
@@ -306,27 +305,15 @@ export async function deleteAllEvals(): Promise<void> {
   notifyEvaluationsDeleted();
 }
 
-function countPluginResults(table: EvaluateTable, index: number) {
-  return table.body.reduce<Pick<StandaloneEval, 'pluginPassCount' | 'pluginFailCount'>>(
-    (counts, row) => {
-      const pluginId = row.test.metadata?.pluginId;
-      if (pluginId) {
-        const pass = row.outputs[index].pass;
-        const { pluginPassCount, pluginFailCount } = counts;
-        pluginPassCount[pluginId] = (pluginPassCount[pluginId] || 0) + (pass ? 1 : 0);
-        pluginFailCount[pluginId] = (pluginFailCount[pluginId] || 0) + (pass ? 0 : 1);
-      }
-      return counts;
-    },
-    { pluginPassCount: {}, pluginFailCount: {} },
-  );
-}
-
 export async function getStandaloneEvals({
   limit = DEFAULT_QUERY_LIMIT,
   tag,
   description,
-}: StandaloneEvalCacheKeyOptions = {}): Promise<StandaloneEval[]> {
+}: {
+  limit?: number;
+  tag?: { key: string; value: string };
+  description?: string;
+} = {}): Promise<StandaloneEval[]> {
   const cacheKey = getStandaloneEvalCacheKey({ limit, tag, description });
   const cachedResult = getCachedStandaloneEvals(cacheKey);
 
@@ -335,16 +322,15 @@ export async function getStandaloneEvals({
   }
 
   const db = await getDb();
-  const rows = await db
+  const results = await db
     .select({
       evalId: evalsTable.id,
       description: evalsTable.description,
+      results: evalsTable.results,
+      createdAt: evalsTable.createdAt,
       promptId: evalsToPromptsTable.promptId,
       datasetId: evalsToDatasetsTable.datasetId,
-      createdAt: evalsTable.createdAt,
       isRedteam: evalsTable.isRedteam,
-      // Decode legacy results before findById can backfill vars on any selected eval.
-      results: evalsTable.results,
     })
     .from(evalsTable)
     .leftJoin(evalsToPromptsTable, eq(evalsTable.id, evalsToPromptsTable.evalId))
@@ -361,32 +347,65 @@ export async function getStandaloneEvals({
     .limit(limit)
     .all();
 
-  // Joins can repeat an eval. Load and count each prompt once, in first-seen eval order.
-  const ids = new Set(rows.map(({ evalId }) => evalId));
-  const evals = await Promise.all(
-    Array.from(ids, async (evalId) => {
-      const eval_ = await Eval.findById(evalId);
-      invariant(eval_, `Eval with ID ${evalId} not found`);
-      return { evalId, eval_, table: await eval_.getTable() };
-    }),
-  );
-  const columns = new Map(
-    evals.map(({ evalId, eval_, table }) => [
-      evalId,
-      eval_.getPrompts().map((prompt, index) => ({ prompt, ...countPluginResults(table, index) })),
-    ]),
-  );
+  // Conservative optimization: Reduce N+1 by batching eval lookups while maintaining exact logic
+  const uniqueEvalIds = Array.from(new Set(results.map((r) => r.evalId)));
 
-  const history = rows.flatMap(({ results: _results, ...row }) =>
-    columns.get(row.evalId)!.map(({ prompt, pluginPassCount, pluginFailCount }) => ({
-      ...row,
-      pluginPassCount: { ...pluginPassCount },
-      pluginFailCount: { ...pluginFailCount },
-      ...prompt,
-      uuid: crypto.randomUUID(),
-    })),
-  );
+  // Batch load all unique evals to reduce N+1 queries
+  const evalPromises = uniqueEvalIds.map(async (evalId) => {
+    const eval_ = await Eval.findById(evalId);
+    invariant(eval_, `Eval with ID ${evalId} not found`);
+    const table = (await eval_.getTable()) || { body: [] };
+    return [evalId, { eval_, table }] as const;
+  });
 
-  setCachedStandaloneEvals(cacheKey, history);
-  return history;
+  const evalMap = new Map(await Promise.all(evalPromises));
+
+  const standaloneEvals = results.flatMap((result) => {
+    const { description, createdAt, evalId, promptId, datasetId, isRedteam } = result;
+
+    const evalInfo = evalMap.get(evalId);
+    invariant(evalInfo, `Eval with ID ${evalId} not found in map`);
+    const { eval_, table } = evalInfo;
+
+    // @ts-ignore
+    return eval_.getPrompts().map((col, index) => {
+      // Compute some stats - keep original logic exactly
+      const pluginCounts = table.body.reduce<{
+        pluginPassCount: Record<string, number>;
+        pluginFailCount: Record<string, number>;
+      }>(
+        // @ts-ignore
+        (acc, row) => {
+          const pluginId = row.test.metadata?.pluginId;
+          if (pluginId) {
+            const isPass = row.outputs[index].pass;
+            acc.pluginPassCount[pluginId] = (acc.pluginPassCount[pluginId] || 0) + (isPass ? 1 : 0);
+            acc.pluginFailCount[pluginId] = (acc.pluginFailCount[pluginId] || 0) + (isPass ? 0 : 1);
+          }
+          return acc;
+        },
+        { pluginPassCount: {}, pluginFailCount: {} },
+      );
+
+      return {
+        evalId,
+        description,
+        promptId,
+        datasetId,
+        createdAt,
+        isRedteam,
+        ...pluginCounts,
+        ...col,
+      };
+    });
+  });
+
+  // Ensure each row has a UUID as the `id` and `evalId` properties are not unique!
+  const withUUIDs = standaloneEvals.map((eval_) => ({
+    ...eval_,
+    uuid: crypto.randomUUID(),
+  }));
+
+  setCachedStandaloneEvals(cacheKey, withUUIDs);
+  return withUUIDs;
 }

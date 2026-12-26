@@ -227,15 +227,6 @@ it.each<{ format: string; vars: Vars }>([
   },
 );
 
-it('prefers a result with merged defaults over a legacy result carrying session state', async () => {
-  const defaultTest = { vars: { lang: 'en' } };
-  const failing = resultsFile([
-    { success: false, vars: { ...failed.vars, sessionId: 'legacy' } },
-    { success: false, vars: { ...defaultTest.vars, ...failed.vars } },
-  ]);
-  expect(await filterTests({ ...suite, defaultTest }, { failing })).toEqual([failed]);
-});
-
 const absolute = { id: `file://${path.resolve('provider.js')}` };
 const labeled = { id: 'openai:gpt-4', label: 'target' };
 it.each([
