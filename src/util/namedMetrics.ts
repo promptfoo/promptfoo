@@ -16,11 +16,12 @@ interface NamedMetricContribution {
 }
 
 function addNamedMetricValue(record: Record<string, number>, name: string, value: number): void {
-  setNamedMetricValue(
-    record,
-    name,
-    (Object.hasOwn(record, name) ? (record[name] ?? 0) : 0) + value,
-  );
+  if (Object.hasOwn(record, name)) {
+    record[name] = (record[name] ?? 0) + value;
+  } else {
+    // Define the first contribution as data even for the inherited __proto__ setter.
+    setNamedMetricValue(record, name, value);
+  }
 }
 
 function getContributingAssertionCount(
@@ -97,7 +98,7 @@ export function backfillNamedScoreWeights(accumulator: NamedMetricAccumulator): 
   accumulator.namedScoreWeights ||= {};
 
   for (const [metricName, assertionCount] of Object.entries(accumulator.namedScoresCount)) {
-    if (!Object.prototype.hasOwnProperty.call(accumulator.namedScoreWeights, metricName)) {
+    if (!Object.hasOwn(accumulator.namedScoreWeights, metricName)) {
       setNamedMetricValue(accumulator.namedScoreWeights, metricName, assertionCount);
     }
   }
