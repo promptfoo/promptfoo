@@ -78,6 +78,15 @@ describe('xAI Responses requests', () => {
     expect(request().url).toBe('https://proxy.example/v1/responses');
   });
 
+  it('inserts the endpoint before a gateway query without rewriting its value', async () => {
+    const responses = provider('grok-4.7', {
+      apiBaseUrl: 'https://proxy.example/v1//?route=alpha/',
+    });
+    const result = await responses.callApi('hello');
+    expect(result.output).toBe('answer');
+    expect(request().url).toBe('https://proxy.example/v1/responses?route=alpha/');
+  });
+
   it('loads a prompt-selected tool file and returns the callback result', async () => {
     const tool = {
       type: 'function',
