@@ -1234,7 +1234,7 @@ Key features:
 
 - `pattern` (optional): Filter spans by name pattern. Defaults to `*` (all spans)
 - `attributes` (optional): Filter by exact span attributes, as described under [Trace-Span-Count](#trace-span-count)
-- `max`: Maximum allowed duration in milliseconds
+- `max`: Maximum allowed duration in milliseconds. Use a finite number. The assertion rejects `NaN` and positive or negative infinity.
 - `percentile` (optional): Check percentile instead of all spans (e.g., 50 for median, 95 for 95th percentile). Must be a number from 0 to 100 inclusive; out-of-range values cause an assertion error. Use the 0-100 scale, not 0-1 — `0.95` is accepted as the 0.95th percentile (effectively the fastest span), not p95
 
 The assertion will show the slowest spans when a threshold is exceeded, making it easy to identify performance bottlenecks.
