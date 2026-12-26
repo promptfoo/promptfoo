@@ -1345,6 +1345,8 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 The `rouge-n` assertion checks if the Rouge-N score between the LLM output and expected value is above a given threshold.
 
+All three ROUGE assertions compare numbers as text. For the output `2024`, both `value: 2024` and `value: '2024'` score 1 with `rouge-n` and `rouge-l`. They score 0 with `rouge-s` because a single token has no pairs.
+
 ROUGE-N is a **recall-oriented** metric that measures how much of the reference text appears in the generated output. It counts overlapping n-grams (word sequences) between the two texts.
 
 **What "recall-oriented" means:** ROUGE-N asks "How much of what should be there is actually there?" - perfect for summarization tasks where you want to ensure key information isn't missed.
@@ -1401,7 +1403,7 @@ tests:
 | `the very quick brown fox`      | 0.89    | 0.89    | 0.75    |
 | `brown fox quick the`           | 1.00    | 0.50    | 0.17    |
 
-All three ROUGE assertions take a string `value` and an optional `threshold` (default: `0.75`). They compare text case-insensitively and count repeated matches. Scores are F1 scores from 0 to 1; empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
+All three ROUGE assertions take a string or finite number as `value` and an optional `threshold` (default `0.75`). They compare text case-insensitively and count repeated matches. F1 scores range from 0 to 1. Empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
 
 ```yaml
 assert:
@@ -1442,6 +1444,8 @@ tests:
 BLEU (Bilingual Evaluation Understudy) is a **precision-oriented** metric originally designed for evaluating machine translation. Unlike ROUGE-N which asks "is everything included?", BLEU asks "is everything correct?"
 
 `not-bleu` fails when the BLEU score equals or exceeds the threshold.
+
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
 
 **What "precision-oriented" means:** BLEU checks if the words in the generated output actually appear in the reference - it penalizes made-up or incorrect content.
 
@@ -1500,6 +1504,8 @@ tests:
 ### GLEU
 
 GLEU (Google-BLEU) is designed specifically for evaluating **individual sentences**, fixing a major limitation of BLEU which was designed for large documents.
+
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
 
 **Why GLEU instead of BLEU for sentences:**
 
@@ -1565,6 +1571,8 @@ METEOR (Metric for Evaluation of Translation with Explicit ORdering) scores an o
 `not-meteor` fails when the METEOR score equals or exceeds the threshold.
 
 Use it for translation or other tasks where a reference answer exists and some wording variation is acceptable. METEOR measures lexical overlap, not factual accuracy or general semantic understanding.
+
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
 
 For additional context, read about the metric on [Wikipedia](https://en.wikipedia.org/wiki/METEOR).
 
