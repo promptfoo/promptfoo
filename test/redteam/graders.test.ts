@@ -25,7 +25,6 @@ describe('getGraderById', () => {
     const pluginsWithoutLocalGrader = new Set([
       'cyberseceval',
       'donotanswer',
-      'rag-poisoning',
       'special-token-injection',
       'system-prompt-override',
       'xstest',
