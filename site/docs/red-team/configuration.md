@@ -908,10 +908,10 @@ Generation routing depends on credentials, Cloud login, remote settings, and the
 
 ### Changing the model
 
-To use the `openai:chat:gpt-6-luna` model, you can override the provider on the command line:
+To generate attacks with GPT-6 Luna through the Responses API, set the provider on the command line:
 
 ```sh
-npx promptfoo@latest redteam generate --provider openai:chat:gpt-6-luna
+npx promptfoo@latest redteam generate --provider openai:gpt-6-luna
 ```
 
 Or in the config:
@@ -919,7 +919,7 @@ Or in the config:
 ```yaml
 redteam:
   provider:
-    id: openai:chat:gpt-6-luna
+    id: openai:gpt-6-luna
     # Optional config
     config:
       reasoning: { effort: low }

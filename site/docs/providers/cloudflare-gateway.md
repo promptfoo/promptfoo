@@ -31,7 +31,7 @@ export CLOUDFLARE_GATEWAY_ID=your_gateway_id_here
 
 ### Provider API Keys
 
-You need API keys for the providers you're routing through:
+To pass a provider key through the gateway, set the variable for your route. For keys stored in Cloudflare, see [Using BYOK](#using-byok-bring-your-own-keys).
 
 ```sh
 # For OpenAI
@@ -46,11 +46,21 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-Cloudflare supports gateway-stored [BYOK credentials](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), but the provider-specific Promptfoo wrappers still require their upstream provider's credential. Do not omit that credential or send an unrelated ambient key. Use Cloudflare's supported account API or gateway route when you need a true gateway-only BYOK flow.
+If you store [provider keys in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), authenticate your gateway with `CF_AIG_TOKEN`. For routes such as `openai` and `groq`, use both settings below to permit a missing provider key and skip the route's default key variable:
+
+```yaml
+providers:
+  - id: cloudflare-gateway:openai:gpt-5.2
+    config:
+      apiKeyRequired: false
+      useDefaultApiKey: false
+```
+
+Leave `apiKey` and `apiKeyEnvar` unset so Cloudflare uses the stored key. The `anthropic` and `azure-openai` routes still require upstream credentials.
 
 ### Authenticated Gateways
 
-New gateways require authentication. Supply the dedicated gateway token through `CF_AIG_TOKEN` rather than interpolating it into configuration:
+For an [authenticated gateway](https://developers.cloudflare.com/ai-gateway/configuration/authentication/), supply the token through `CF_AIG_TOKEN` rather than interpolating it into configuration:
 
 ```sh
 export CF_AIG_TOKEN=your_gateway_token_here
@@ -68,11 +78,7 @@ prompts:
   - 'Answer this question: {{question}}'
 
 providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      temperature: 0.7
+  - cloudflare-gateway:openai:gpt-5.2
 
 tests:
   - vars:
@@ -118,7 +124,7 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 
 ### Azure OpenAI Configuration
 
-Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Azure OpenAI also requires these settings:
+Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Set the resource and deployment for the Azure route.
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |
@@ -130,18 +136,10 @@ Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptf
 providers:
   - id: cloudflare-gateway:azure-openai:gpt-4
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       resourceName: my-azure-resource
       deploymentName: my-gpt4-deployment
       apiVersion: 2024-12-01-preview
-      apiKeyRequired: false
-      useDefaultApiKey: false
-      headers:
-        OpenAI-Organization: ''
 ```
-
-Set only the destination-specific `AZURE_OPENAI_API_KEY` for this route. Both flags are needed: disabling the key requirement alone does not stop an ambient `OPENAI_API_KEY` from being sent as an unrelated bearer credential. Do not also set `config.apiKey`, which the compatible adapter could use for bearer auth.
 
 ### Workers AI Configuration
 
@@ -169,11 +167,8 @@ Only options emitted by the selected Promptfoo adapter and accepted by the exact
 providers:
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      temperature: 0.8
-      max_tokens: 1000
-      top_p: 0.9
+      reasoning_effort: low
+      max_completion_tokens: 1000
 ```
 
 The `anthropic` route sends the same Messages request as the [Anthropic provider](/docs/providers/anthropic), so Claude options such as `tools`, `thinking`, `effort`, `stop_sequences`, and `output_format` work unchanged:
@@ -198,20 +193,9 @@ prompts:
   - 'Explain {{topic}} in simple terms.'
 
 providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:anthropic:claude-sonnet-5
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:groq:openai/gpt-oss-120b
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
+  - cloudflare-gateway:openai:gpt-5.2
+  - cloudflare-gateway:anthropic:claude-sonnet-5
+  - cloudflare-gateway:groq:openai/gpt-oss-120b
 
 tests:
   - vars:
@@ -220,15 +204,7 @@ tests:
 
 ### Authenticated Gateway
 
-If your AI Gateway requires authentication:
-
-```yaml
-providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-```
+For all three routes, set [`CF_AIG_TOKEN`](#authenticated-gateways) to authenticate with the gateway.
 
 ### Custom Environment Variables
 
