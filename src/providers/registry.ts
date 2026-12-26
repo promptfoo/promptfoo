@@ -97,6 +97,7 @@ import {
 } from './openai/util';
 import { OpenAiVideoProvider } from './openai/video';
 import { createOpenRouterProvider } from './openrouter';
+import { createMartLLMProvider } from './martllm';
 import { createOrcaRouterProvider } from './orcarouter';
 import { parsePackageProvider } from './packageParser';
 import { createPerplexityProvider } from './perplexity';
@@ -1459,6 +1460,7 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('openrouter:', () => createOpenRouterProvider),
   configuredProviderFactory('orcarouter:', () => createOrcaRouterProvider),
+  configuredProviderFactory('martllm:', () => createMartLLMProvider),
   {
     test: (providerPath: string) => providerPath.startsWith('package:'),
     create: async (
