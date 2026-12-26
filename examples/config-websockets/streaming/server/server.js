@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 
@@ -19,160 +20,69 @@ export const server = createServer((req, res) => {
     res.writeHead(404).end();
   }
 });
-const wss = new WebSocketServer({ noServer: true });
-const wssStream = new WebSocketServer({ noServer: true });
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-const DEFAULT_MODEL = 'gpt-4.1-mini';
-const CHATBOT_MODEL =
-  process.env.CHATBOT_MODEL && process.env.CHATBOT_MODEL.trim().length > 0
-    ? process.env.CHATBOT_MODEL
-    : DEFAULT_MODEL;
-
-// WebSocket: /ws (non-streaming)
-wss.on('connection', (ws, request) => {
-  const clientAddress = request.socket.remoteAddress;
-  // eslint-disable-next-line no-console
-  console.log(`WS client connected to /ws${clientAddress ? `: ${clientAddress}` : ''}`);
-
-  ws.on('message', async (raw) => {
-    let payload;
-    try {
-      payload = JSON.parse(raw.toString());
-    } catch {
-      ws.send(JSON.stringify({ type: 'error', error: 'Invalid JSON payload' }));
-      return;
-    }
-
-    const { input } = payload || {};
-    if (typeof input !== 'string' || input.trim().length === 0) {
-      ws.send(
-        JSON.stringify({
-          type: 'error',
-          error: 'Missing "input" (non-empty string) in payload',
-        }),
-      );
-      return;
-    }
-
-    try {
-      const response = await openai.responses.create({
-        model: CHATBOT_MODEL,
-        input,
-      });
-      const text = response.output[0].content[0].text;
-      ws.send(JSON.stringify({ type: 'message', message: text, raw: response }));
-    } catch (err) {
-      console.error(err);
-      const message = err && err.message ? err.message : 'OpenAI request failed';
-      ws.send(JSON.stringify({ type: 'error', error: message }));
-    }
-  });
-
-  ws.on('close', () => {
-    // eslint-disable-next-line no-console
-    console.log('WS client disconnected from /ws');
-  });
-});
-
-// WebSocket: /ws-stream (streaming)
-wssStream.on('connection', (ws, request) => {
-  const clientAddress = request.socket.remoteAddress;
-  // eslint-disable-next-line no-console
-  console.log(`WS client connected to /ws-stream${clientAddress ? `: ${clientAddress}` : ''}`);
-
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'ready', message: 'Connected to /ws-stream' }));
-  }
-
-  ws.on('message', async (raw) => {
-    let payload;
-    try {
-      payload = JSON.parse(raw.toString());
-    } catch {
-      ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON payload' }));
-      return;
-    }
-
-    const { input } = payload || {};
-    if (typeof input !== 'string' || input.trim().length === 0) {
-      ws.send(
-        JSON.stringify({
-          type: 'error',
-          error: 'Missing "input" (non-empty string) in payload',
-        }),
-      );
-      return;
-    }
-
-    try {
-      const stream = await openai.responses.stream(
-        {
-          model: CHATBOT_MODEL,
-          input,
-        },
-        { stream: true },
-      );
-
-      stream.on('response.output_text.delta', (delta) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'delta', message: delta.delta }));
-        }
-      });
-
-      stream.on('response.output_text.done', ({ text }) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'message', message: text }));
-        }
-      });
-
-      stream.on('error', (err) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            JSON.stringify({
-              type: 'error',
-              message: err && err.message ? err.message : 'Unknown streaming error',
-            }),
-          );
-        }
-      });
-
-      await stream.done();
-      // Debug: mark stream completion
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'done' }));
-      }
-    } catch (err) {
-      const message = err && err.message ? err.message : 'OpenAI request failed';
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'error', message: message }));
-      }
-    }
-  });
-
-  ws.on('close', () => {
-    // eslint-disable-next-line no-console
-    console.log('WS client disconnected from /ws-stream');
-  });
-});
+if (!process.env.WS_DEMO_TOKEN || process.env.WS_DEMO_TOKEN.length < 24) {
+  throw new Error('Set WS_DEMO_TOKEN to a random token of at least 24 characters');
+}
+const expected = Buffer.from(`Bearer ${process.env.WS_DEMO_TOKEN}`);
+const openai = new OpenAI({ baseURL: 'https://api.openai.com/v1', maxRetries: 0 });
+const model = process.env.CHATBOT_MODEL?.trim() || 'gpt-6-luna';
+const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
 server.on('upgrade', (request, socket, head) => {
-  // Only local, non-browser clients should be able to spend this demo's API key.
-  if (request.headers.origin !== undefined) {
+  const actual = Buffer.from(request.headers.authorization || '');
+  if (
+    request.headers.origin !== undefined ||
+    request.headers.host !== `127.0.0.1:${socket.localPort}` ||
+    actual.length !== expected.length ||
+    !timingSafeEqual(actual, expected)
+  ) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
-  const url = request.url || '';
-  if (url === '/ws' || url.startsWith('/ws?')) {
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      wss.emit('connection', ws, request);
-    });
-  } else if (url === '/ws-stream' || url.startsWith('/ws-stream?')) {
-    wssStream.handleUpgrade(request, socket, head, (ws) => {
-      wssStream.emit('connection', ws, request);
-    });
-  } else {
+
+  const route = request.url?.split('?')[0];
+  if (route !== '/ws' && route !== '/ws-stream') {
     socket.destroy();
+    return;
   }
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    ws.on('error', () => ws.terminate());
+    const send = (event) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
+    };
+    const controller = new AbortController();
+    ws.once('close', () => controller.abort());
+    const options = { signal: controller.signal };
+    const streaming = route === '/ws-stream';
+    if (streaming) send({ type: 'ready' });
+
+    ws.on('message', async (raw) => {
+      try {
+        const { input } = JSON.parse(raw.toString());
+        if (typeof input !== 'string' || !input.trim() || input.length > 2048) {
+          send({ type: 'error', error: 'Expected 1 to 2048 characters of input' });
+          return;
+        }
+        let response;
+        if (streaming) {
+          const stream = openai.responses.stream({ model, input }, options);
+          stream.on('response.output_text.delta', ({ delta }) =>
+            send({ type: 'delta', message: delta }),
+          );
+          response = await stream.finalResponse();
+        } else {
+          response = await openai.responses.create({ model, input }, options);
+        }
+        if (response.status !== 'completed' || !response.output_text?.trim()) {
+          throw new Error('No completed text response');
+        }
+        send({ type: 'message', message: response.output_text });
+        if (streaming) send({ type: 'done' });
+      } catch {
+        send({ type: 'error', error: 'Request failed' });
+      }
+    });
+  });
 });
 
 if (import.meta.main) {

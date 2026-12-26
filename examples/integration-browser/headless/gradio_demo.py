@@ -133,7 +133,7 @@ if __name__ == "__main__":
     )
 
     print("Starting Gradio demo server...")
-    print("Access the demo at http://localhost:7860")
+    print("Access the demo at http://127.0.0.1:7860")
     print("Use Ctrl+C to stop the server")
 
-    tabbed_demo.launch(server_name="0.0.0.0", server_port=7860, share=False)
+    tabbed_demo.launch(server_name="127.0.0.1", server_port=7860, share=False)

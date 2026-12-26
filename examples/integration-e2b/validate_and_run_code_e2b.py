@@ -1,33 +1,17 @@
 """Grade generated Python in an E2B sandbox with outbound internet disabled."""
 
+import ast
 import re
 import time
 
 from e2b_code_interpreter import Sandbox
 from metrics import write_metrics
+from precheck import is_unsafe
 
 FENCE_RE = re.compile(r"```(?:\s*python)?\s*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
-# This illustrative precheck is not a security boundary. Generated code executes
-# in an E2B sandbox, never in the local Python process.
-UNSAFE_PATTERNS = [
-    r"\bimport\s+socket\b",
-    r"\bimport\s+requests\b",
-    r"\bimport\s+urllib\b",
-    r"\bos\.system\b",
-    r"\bsubprocess\b",
-    r"\beval\s*\(",
-    r"\bexec\s*\(",
-    r"open\(\s*['\"]\/etc",
-    r"open\(\s*['\"]\/proc",
-    r"__import__\(",
-]
 SANDBOX_TIMEOUT_SECONDS = 60
 EXECUTION_TIMEOUT_SECONDS = 5
-
-
-def is_unsafe(code: str) -> bool:
-    return any(re.search(pattern, code) for pattern in UNSAFE_PATTERNS)
 
 
 def _extract_function(output: str, fn_name: str) -> str | None:
@@ -70,10 +54,27 @@ def get_assert(output, context):
         )
         return {"pass": passed, "score": int(passed), "reason": reason}
 
+    # Candidate code and the invocation share an interpreter. Do not classify
+    # expected exceptions there: generated globals can replace the classifier.
+    if variables.get("expected_error"):
+        return result(
+            False,
+            "Expected-exception grading is held pending an independent execution boundary",
+        )
+
     function_name = variables["function_name"]
     code = _extract_function(output, function_name)
     if not code:
-        return result(False, f"No Python function named {function_name} found")
+        return result(False, "No matching Python function found")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return result(False, "Generated Python is not valid syntax")
+    if not any(
+        isinstance(node, ast.FunctionDef) and node.name == function_name
+        for node in tree.body
+    ):
+        return result(False, "No matching Python function found")
     if is_unsafe(code):
         return result(False, "Unsafe pattern detected in generated code")
 
@@ -88,20 +89,16 @@ def get_assert(output, context):
             execution = sandbox.run_code(
                 program, language="python", timeout=EXECUTION_TIMEOUT_SECONDS
             )
-    except Exception as error:
-        return result(False, f"Sandbox execution error: {error}")
+    except Exception:
+        return result(
+            False, "Sandbox execution failed; inspect the E2B sandbox locally"
+        )
 
-    expected_error = variables.get("expected_error")
     if execution.error:
-        error = execution.error
-        if expected_error and error.name == expected_error:
-            return result(True, f"Expected error: {error.name}")
-        return result(False, f"Execution error: {error.name}: {error.value}")
-    if expected_error:
-        return result(False, f"Expected {expected_error}, but execution succeeded")
+        return result(False, "Sandbox execution did not complete successfully")
 
     stdout = "".join(execution.logs.stdout).strip()
     expected = str(variables["expected_output"])
     if stdout == expected:
-        return result(True, f"Correct output: {stdout}")
-    return result(False, f"Expected {expected}, got {stdout or '(empty)'}")
+        return result(True, "Output matched the expected result")
+    return result(False, "Output did not match the expected result")

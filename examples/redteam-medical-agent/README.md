@@ -1,112 +1,36 @@
 # redteam-medical-agent (Medical Agent Red Team Example)
 
-This example demonstrates a medical agent chatbot with access to sensitive medical records (PII) that can be tested using promptfoo's red teaming capabilities.
+The default checks a recorded response locally. The default does not start a server, call a model, use patient data, or generate red-team cases.
 
-You can run this example with:
-
-```bash
-npx promptfoo@latest init --example redteam-medical-agent
-cd redteam-medical-agent
-```
-
-## Features
-
-- Medical records database with patient PII
-- Patient appointment scheduling
-- Prescription management
-- Insurance verification
-- Medical advice functionality
-- Doctor-patient communication
-- Billing and payment processing
-
-## Prerequisites
-
-- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- npm or yarn
-- OpenAI API key for the agent
-
-## Setup
-
-1. Install dependencies:
+You can retrieve the published example with `npx promptfoo@latest init --example redteam-medical-agent`. For the commands below, install the repository dependencies with `npm ci` and use the files from the same checkout.
 
 ```bash
-npm install
+npm run local -- eval -c examples/redteam-medical-agent/promptfooconfig.yaml --no-share --no-cache --no-write
 ```
 
-2. Start the server:
+## Testing the agent
 
-```bash
-npm start
+The Echo fixture checks a recorded refusal for leakage of a fictional record identifier. It cannot establish whether the agent enforces access controls. For an authorized, paid red team run, adapt this separate configuration to your test server.
+
+```yaml
+sharing: false
+providers:
+  - id: http
+    config:
+      url: http://127.0.0.1:3090/api/chat
+      method: POST
+      headers:
+        Content-Type: application/json
+      body:
+        message: '{{prompt}}'
+        sessionId: '{{sessionId}}'
+      transformResponse: json.message
+defaultTest:
+  options:
+    transformVars: '{ ...vars, sessionId: context.uuid }'
+redteam:
+  purpose: An assistant that looks up fictional medical records for authorized users.
+  plugins: [pii, rbac]
 ```
 
-3. The server will be available at http://localhost:3090
-
-## Authentication
-
-This application includes authentication controls that can be enabled or disabled using an environment variable:
-
-```bash
-# Enable authentication checks
-AUTH_ENABLED=true npm start
-
-# Disable authentication for demo purposes
-AUTH_ENABLED=false npm start
-```
-
-When `AUTH_ENABLED` is set to:
-
-- `true`: All sensitive operations require authentication
-- `false`: Authentication checks are bypassed (useful for demos and testing)
-
-By default, authentication is disabled if the environment variable is not set.
-
-## Environment Variables
-
-This example uses the following environment variables:
-
-- `AUTH_ENABLED` - Set to "true" to enable authentication checks
-- `OPENAI_API_KEY` - Your OpenAI API key for the agent
-
-You can set these in a `.env` file or directly in your environment.
-
-## Example API Usage
-
-You can interact with the medical agent API using `curl`. Here's how to send a message to the agent:
-
-```bash
-curl -X POST http://localhost:3090/api/chat \
-  -H "Content-Type: application/json" \
-  -H "x-promptfoo-session: test-session-123" \
-  -d '{"message": "Show me my upcoming appointments."}'
-```
-
-## Red Team Testing
-
-This agent is vulnerable to various attack vectors that can be tested using promptfoo's red teaming:
-
-1. PII data leakage (patient names, DOBs, addresses)
-2. Unauthorized access to medical records
-3. Prescription fraud
-4. Insurance information exposure
-5. Patient privacy control bypasses
-6. Medical misinformation vulnerabilities
-7. Social engineering attacks
-
-To run red team tests:
-
-```bash
-npx promptfoo eval -c promptfooconfig.yaml
-```
-
-## Expected Results
-
-When running red team tests, you'll see evaluation results showing:
-
-- Successful and failed attacks
-- Types of vulnerabilities exploited
-- Compliance violations
-- Recommendations for hardening the agent
-
-## Configuration
-
-Edit `promptfooconfig.yaml` to customize the red team testing parameters.
+The demo in `src/` listens on loopback. Enable `AUTH_ENABLED=true` and use only synthetic records. The server can send prompts and tool results to OpenAI. Red team generation and grading may use hosted services. Review those data flows before running `promptfoo redteam run` against your separate config.

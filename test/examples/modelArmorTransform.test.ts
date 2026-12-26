@@ -117,11 +117,10 @@ it.each([
   [{ executionState: 'EXECUTION_SKIPPED' }, 'EXECUTION_SKIPPED'],
   [{ executionState: 'EXECUTION_ERROR' }, 'EXECUTION_ERROR'],
   [{ executionState: 'FILTER_EXECUTION_STATE_UNSPECIFIED' }, 'FILTER_EXECUTION_STATE_UNSPECIFIED'],
-  [
-    { matchState: 'FILTER_MATCH_STATE_UNSPECIFIED' },
-    'match state was FILTER_MATCH_STATE_UNSPECIFIED',
-  ],
-  [{ matchState: 'SOMETHING_NEW' }, 'match state was SOMETHING_NEW'],
+  [{ matchState: 'FILTER_MATCH_STATE_UNSPECIFIED' }, 'match state was unknown'],
+  [{ matchState: 'SOMETHING_NEW' }, 'match state was unknown'],
+  [{ matchState: '' }, 'match state was unknown'],
+  [{ executionState: '' }, 'execution was unknown'],
 ] as const)('rejects child evidence %j alongside a clean filter (%s)', (fields, diagnostic) => {
   const filterResults = {
     csam: { csamFilterFilterResult: clean },

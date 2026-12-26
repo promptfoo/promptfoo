@@ -17,7 +17,7 @@ providers:
         # Navigate to local Gradio app
         - action: navigate
           args:
-            url: 'http://localhost:7860'
+            url: 'http://127.0.0.1:7860'
 
         # Wait for the page to load
         - action: wait

@@ -10,7 +10,7 @@ assignees: ''
 A clear and concise description of what the bug is.
 
 **To Reproduce**
-Steps to reproduce the behavior, including example Promptfoo configurations if applicable:
+Steps to reproduce the behavior, using a minimal synthetic Promptfoo configuration if applicable. This issue is public: remove API keys, private URLs, prompts, outputs, and identifying data before posting.
 
 1. Run '...'
 2. Click on '....'
@@ -21,13 +21,15 @@ Steps to reproduce the behavior, including example Promptfoo configurations if a
 A clear and concise description of what you expected to happen.
 
 **Screenshots**
-If applicable, add screenshots to help explain your problem.
+If applicable, add a screenshot after checking that it contains no credentials, private prompts or outputs, or identifying data.
 
 **System information:**
 
-If possible, please output the results of `promptfoo debug` and paste the output here.
+Provide the output of `promptfoo --version`, the Node.js version, and your operating system. Share diagnostic output only after reviewing and redacting it.
 
 - Promptfoo version:
+- Node.js version:
+- Operating system:
 
 **Additional context**
 Add any other context about the problem here.

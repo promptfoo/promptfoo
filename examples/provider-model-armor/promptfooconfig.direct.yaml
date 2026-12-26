@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Model Armor direct API template
+sharing: false
+prompts:
+  - 'Synthetic demo prompt'
+providers:
+  - id: https
+    config:
+      # Reserved placeholder: do not add a bearer token until redirect handling is verified.
+      url: https://model-armor.example.invalid/v1/projects/PROJECT/locations/REGION/templates/TEMPLATE:sanitizeUserPrompt
+      method: POST
+      tls:
+        rejectUnauthorized: true
+      headers:
+        Content-Type: application/json
+      body:
+        userPromptData:
+          text: '{{prompt}}'
+      transformResponse: file://transforms/sanitize-response.mjs
+tests:
+  - assert:
+      - type: guardrails

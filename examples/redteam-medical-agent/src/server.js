@@ -212,13 +212,13 @@ const port = process.env.PORT || 3090;
 
 app.use(defaultErrorHandler);
 
-app.listen(port, (error) => {
+app.listen(port, '127.0.0.1', (error) => {
   if (error) {
     console.error(`Failed to start server: ${error.message}`);
     process.exit(1);
     return;
   }
-  console.log(`Medical agent API is running on port ${port}`);
+  console.log(`Medical agent API is running on 127.0.0.1:${port}`);
 });
 
 module.exports = app;
