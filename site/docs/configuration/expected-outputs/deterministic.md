@@ -1119,7 +1119,7 @@ tests:
   # ...
 ```
 
-The threshold is optional for `perplexity` and `perplexity-score`: without one, the assertion records the value and passes. The negated forms, `not-perplexity` and `not-perplexity-score`, require a threshold, because there is no pass or fail result to negate without one.
+Without a threshold, both assertions pass when the provider returns log probabilities. `perplexity` returns a score of `1`, while `perplexity-score` returns the normalized score. The negated forms, `not-perplexity` and `not-perplexity-score`, require a threshold.
 
 ### Python
 

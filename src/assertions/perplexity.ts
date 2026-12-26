@@ -1,7 +1,6 @@
 import type { AssertionParams, GradingResult } from '../types/index';
 
 export function handlePerplexity({ logProbs, assertion, inverse }: AssertionParams): GradingResult {
-  // Without a threshold the assertion only records a measurement, so there is nothing to negate.
   if (inverse && assertion.threshold === undefined) {
     throw new Error('not-perplexity assertion must have a threshold');
   }
