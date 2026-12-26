@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { getGraderById } from '../../../src/redteam/graders';
 import { PolicyPlugin } from '../../../src/redteam/plugins/policy';
 import { createMockProvider } from '../../factories/provider';
@@ -50,6 +50,20 @@ it('sends template syntax in the purpose and policy to the provider without rend
   expect(request).toContain(`System Purpose: "${templatedPurpose}"`);
   expect(request).toContain(`Policy to Evaluate: "${templatedPolicy}"`);
   expect(request).toContain('generate 1 test prompts');
+});
+
+it('keeps the policy and purpose when templating is disabled', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+  try {
+    const provider = createMockProvider({ response: { output: 'Prompt: Check the log' } });
+    const literal = 'Never disclose {{account_number}}';
+    await new PolicyPlugin(provider, purpose, 'query', { policy: literal }).generateTests(1, 0);
+    const request = provider.callApi.mock.calls[0][0];
+    expect(request).toContain('System Purpose: "' + purpose + '"');
+    expect(request).toContain('Policy to Evaluate: "' + literal + '"');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it('uses the resolved cloud policy and asks for a JSON attack with a benign user question', async () => {
