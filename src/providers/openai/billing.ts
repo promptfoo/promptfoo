@@ -989,7 +989,7 @@ function getBedrockTextRates(
   }
   const baseModel = getBedrockGpt6BaseModel(billingModelName);
   if (
-    baseModel !== billingModelName ||
+    (region && (baseModel === 'gpt-6-sol' || baseModel === 'gpt-6-luna')) ||
     runtimeGptProfile ||
     GPT_6_2_MODELS.has(billingModelName) ||
     billingModelName === 'gpt-6-astra' ||
