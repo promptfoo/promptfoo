@@ -12,15 +12,12 @@ prompts:
 
 providers:
   - id: mistral:mistral-5-0-flash
-    label: Mistral 5 Flash
     config:
       reasoning_effort: high
       temperature: 0.7
       top_p: 0.95
       max_tokens: 40960
-  # Use Small 4 with explicit reasoning instead of the deprecated Magistral snapshot.
   - id: mistral:mistral-small-latest
-    label: Mistral Small 4
     config:
       reasoning_effort: high
       temperature: 0.7

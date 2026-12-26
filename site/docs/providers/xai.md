@@ -63,7 +63,7 @@ xAI documents Grok 4.7 on its global and [US regional endpoints](https://docs.x.
 
 - `xai:grok-4.7` - Responses API with a 500K context, text and image input, text output, and server-side tools
 
-xAI lists [`grok-4.7-latest`](https://docs.grok.com/developers/models/grok-4.7) as an alias. [Grok 4.7 Fast](https://docs.x.ai/developers/grok-4-7#fast-variant) is available in Cursor and Grok Build, but not on the public xAI API.
+xAI lists [`grok-4.7-latest`](https://docs.grok.com/developers/models/grok-4.7) as an alias. [Grok 4.7 Fast](https://docs.x.ai/developers/grok-4-7#fast-variant) is unavailable on the public API.
 
 ### Grok 4.6 Models
 
@@ -256,18 +256,16 @@ providers:
 
 ### Region Support
 
-You can specify a region to use a region-specific API endpoint:
+To use the [US regional endpoint](https://docs.grok.com/developers/advanced-api-usage/regions) for Grok 4.7 or 4.6, set `apiBaseUrl`.
 
 ```yaml
 providers:
-  - id: xai:grok-4.3
+  - id: xai:grok-4.7
     config:
-      region: eu-west-1 # Will use https://eu-west-1.api.x.ai/v1
+      apiBaseUrl: https://us.api.grok.com/v1
 ```
 
-This is equivalent to setting `base_url="https://eu-west-1.api.x.ai/v1"` in the Python client. The same `region` option is also accepted by the xAI image, video, and realtime voice providers.
-
-xAI's global endpoint routes requests to models available to your team. For data residency, check [regional availability](https://docs.x.ai/developers/advanced-api-usage/regions) before selecting an endpoint. The US endpoint (`region: us`) currently serves only Grok 4.7 and 4.6. It does not serve `grok-4.3` or the image, video, and voice APIs.
+Promptfoo supports both `api.grok.com` and `api.x.ai`. For these models, the US endpoints add 10% to the estimated token cost. `region: us` selects `https://us.api.x.ai/v1`. Check regional availability before choosing a model.
 
 ### Live Search (Beta)
 
