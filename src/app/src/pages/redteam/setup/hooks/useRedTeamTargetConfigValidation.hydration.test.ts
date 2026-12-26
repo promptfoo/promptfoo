@@ -19,19 +19,27 @@ const replacement = {
 };
 const malformed = { ...replacement, config: null as unknown as ProviderOptions['config'] };
 
-async function reload() {
-  vi.resetModules();
+async function loadStores() {
   const { useRedTeamConfig } = await import('./useRedTeamConfig');
   const { useRedTeamTargetConfigValidation } = await import('./useRedTeamTargetConfigValidation');
   return {
     settings: useRedTeamConfig.getState,
+    rehydrate: useRedTeamConfig.persist.rehydrate,
     validation: useRedTeamTargetConfigValidation.getState,
   };
 }
 
+function reload() {
+  vi.resetModules();
+  return loadStores();
+}
+
+function storeTarget(target: ProviderOptions, marker: string) {
+  localStorage.setItem(storageKey, JSON.stringify({ state: { config: { target } }, version: 0 }));
+  localStorage.setItem(markerKey, marker);
+}
+
 beforeEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
   document.cookie = `${markerKey}=; Max-Age=0; Path=/`;
 });
 
@@ -42,10 +50,9 @@ it('honors a persisted correction for the same target and session after reload',
     label: 'Corrigé',
     config: { sandbox_mode: 'read-only', approval_policy: 'on-request' },
   };
-  localStorage.setItem(storageKey, JSON.stringify({ state: { config: { target } }, version: 0 }));
   sessionStorage.setItem(markerKey, 'invalid-json:mxaq2db4-0-81l30hqbs5f');
-  localStorage.setItem(
-    markerKey,
+  storeTarget(
+    target,
     'clear:mxaq2db4-0-81l30hqbs5f:33:862bd6beaeb0bdc4b36b37a4d81ee3f6f3582142d5d80caa5488420dd457d71c',
   );
 
@@ -63,19 +70,16 @@ it.each([
     error: nonObject,
   },
 ] as const)(
-  'restores the saved $saved.id after $error and requires a settings change to resume',
+  'keeps $saved.id blocked after $error until the edited connection is safe',
   async ({ saved, target, error }) => {
     const old = await reload();
     old.settings().setFullConfig({ ...old.settings().config, target: saved });
 
     const quota = mockLocalStorageQuotaExceeded(storageKey);
-    try {
-      expect(() => old.settings().setFullConfig({ ...old.settings().config, target })).toThrow(
-        'The quota has been exceeded.',
-      );
-    } finally {
-      quota.mockRestore();
-    }
+    expect(() => old.settings().setFullConfig({ ...old.settings().config, target })).toThrow(
+      'The quota has been exceeded.',
+    );
+    quota.mockRestore();
     const { settings, validation } = await reload();
     expect(settings().config.target).toEqual(saved);
     expect(validation().targetConfigError).toBe(error);
@@ -85,9 +89,19 @@ it.each([
     settings().updateConfig('target', renamed);
     expect(validation().targetConfigError).toBe(error);
 
+    const credentialed = {
+      ...renamed,
+      config: { ...renamed.config, headers: { Authorization: 'secret' } },
+    };
+    settings().updateConfig('target', credentialed);
+    expect(validation().targetConfigError).toBe(error);
+    const blocked = await reload();
+    expect(blocked.settings().config.target).toEqual(credentialed);
+    expect(blocked.validation().targetConfigError).toBe(error);
+
     const edited = { ...renamed, config: { ...renamed.config, timeoutMs: 45000 } };
-    settings().updateConfig('target', edited);
-    expect(validation().targetConfigError).toBeNull();
+    blocked.settings().updateConfig('target', edited);
+    expect(blocked.validation().targetConfigError).toBeNull();
 
     const next = await reload();
     expect(next.settings().config.target).toEqual(edited);
@@ -95,27 +109,37 @@ it.each([
   },
 );
 
-// A failed write leaves the previous target and the import error marker together in storage.
-async function editAfterReload(
+it('keeps a malformed editor draft blocked on a safe settings change after reload', async () => {
+  storeTarget(savedHttp, 'invalid-json:draft-token');
+  const { settings, validation } = await reload();
+  expect(validation().targetConfigError).toBe(invalidJson);
+  settings().updateConfig('target', { ...savedHttp, config: { ...post, timeoutMs: 45000 } });
+  expect(validation().targetConfigError).toBe(invalidJson);
+});
+
+// Cold starts above exercise marker restoration. Here a peer writes the marker
+// and the active store rehydrates the previous target before the timeout edit.
+async function editRestoredTarget(
   target: ProviderOptions,
   marker = 'invalid-import-json:import-token',
 ) {
-  localStorage.setItem(storageKey, JSON.stringify({ state: { config: { target } }, version: 0 }));
-  localStorage.setItem(markerKey, marker);
-  const { settings, validation } = await reload();
+  const { settings, validation, rehydrate } = await loadStores();
+  validation().clearTargetConfigValidation();
+  storeTarget(target, marker);
+  window.dispatchEvent(new StorageEvent('storage', { key: markerKey, newValue: marker }));
+  await rehydrate();
+  expect(settings().config.target).toEqual(target);
   expect(validation().targetConfigError).not.toBeNull();
-  const saved = settings().config.target;
-  settings().updateConfig('target', { ...saved, config: { ...saved.config, timeoutMs: 45000 } });
+  expect(validation().targetConfigDraft).toBeNull();
+  const edited = { ...target, config: { ...target.config, timeoutMs: 45000 } };
+  settings().updateConfig('target', edited);
+  expect(settings().config.target).toEqual(edited);
   return validation().targetConfigError;
 }
 
-it('preserves a malformed editor draft on a settings change after reload', async () => {
-  expect(await editAfterReload(savedHttp, 'invalid-json:draft-token')).toBe(invalidJson);
-});
-
 it('preserves a non-object import block on an unrelated edit to a credentialed target', async () => {
   const target = { ...savedHttp, config: { ...post, headers: { Authorization: 'value' } } };
-  expect(await editAfterReload(target, 'non-object-json:import-token')).toBe(nonObject);
+  expect(await editRestoredTarget(target, 'non-object-json:import-token')).toBe(nonObject);
 });
 
 const openai = 'openai:responses:gpt-5';
@@ -135,8 +159,8 @@ it.each([
   [agent, { url: 'https://agent.example/a2a' }],
   ['browser', { steps }],
   [openai, { temperature: 0.2 }],
-] as const)('recovers the saved %s after a failed replacement and reload', async (id, config) => {
-  expect(await editAfterReload({ id, config })).toBeNull();
+] as const)('recovers hydrated %s after a failed replacement', async (id, config) => {
+  expect(await editRestoredTarget({ id, config })).toBeNull();
 });
 
 it.each([
@@ -162,12 +186,12 @@ it.each([
   ['voyage:voyage-3', { inputType: 'document' }],
   ['fireworks:chat:accounts/fireworks/models/llama-v3p1-8b-instruct', { temperature: 0.2 }],
   [huggingface, { temperature: 0.2 }],
-] as const)('recovers %s with %j after a non-object import and reload', async (id, config) => {
-  expect(await editAfterReload({ id, config }, 'non-object-json:import-token')).toBeNull();
+] as const)('recovers %s with %j after a non-object import and hydration', async (id, config) => {
+  expect(await editRestoredTarget({ id, config }, 'non-object-json:import-token')).toBeNull();
 });
 
 async function expectBlocked(id: string, config: Record<string, unknown>) {
-  expect(await editAfterReload({ id, config })).toBe(invalidJson);
+  expect(await editRestoredTarget({ id, config })).toBe(invalidJson);
 }
 
 function raw(header: string, body = '{{prompt}}') {
@@ -194,7 +218,7 @@ it.each([
       parts: [{ kind: 'file', name: 'document', source: { type: 'path', path: '/tmp/document' } }],
     },
   },
-])('keeps the saved HTTP request blocked after reload for %j', async (config) => {
+])('keeps the saved HTTP request blocked after hydration for %j', async (config) => {
   await expectBlocked('http', config);
 });
 
@@ -221,7 +245,7 @@ it.each([
   { transformResponse: script },
   { validateStatus: script },
   { session: { url, responseParser: script } },
-])('keeps the saved HTTP connection blocked after reload for %j', async (config) => {
+])('keeps the saved HTTP connection blocked after hydration for %j', async (config) => {
   await expectBlocked('http', { ...post, ...config });
 });
 
@@ -230,7 +254,7 @@ it.each([
   '{{ env.SECRET',
   '{{ range.constructor("return process.env.SECRET")() }}',
   "{{ cycler['con' ~ 'structor'](\"return process.getBuiltinModule('node:fs').readFileSync('/tmp/secret','utf8')\")() }}",
-])('keeps the saved header template %s blocked after reload', async (value) => {
+])('keeps the saved header template %s blocked after hydration', async (value) => {
   await expectBlocked('http', { ...post, headers: { 'X-Data': value } });
 });
 
@@ -248,8 +272,8 @@ it.each([
   { id: 'websocket', config: { ...socket, url: `${socket.url}?token=value` } },
   { id: 'websocket', config: { ...socket, messageTemplate: '{{ env["SECRET"] }}' } },
   { id: 'websocket', config: { ...socket, streamResponse: script } },
-])('keeps the saved endpoint blocked after reload for %j', async (target) => {
-  expect(await editAfterReload(target)).toBe(invalidJson);
+])('keeps the saved endpoint blocked after hydration for %j', async (target) => {
+  expect(await editRestoredTarget(target)).toBe(invalidJson);
 });
 
 it.each([
@@ -263,7 +287,7 @@ it.each([
   { steps: [navigate('data:text/html,<script>fetch("/test")</script>')] },
   { steps: [navigate('javascript:fetch("/test")')] },
   { steps: [navigate("{{ 'file:' ~ '///tmp/secret.html' }}")] },
-])('keeps the saved browser blocked after reload for %j', async (config) => {
+])('keeps the saved browser blocked after hydration for %j', async (config) => {
   await expectBlocked('browser', { steps, ...config });
 });
 
@@ -335,7 +359,7 @@ it.each([
   [google, { tools: [{ googleSearch: {} }] }],
   [google, { tools: [{ codeExecution: {} }] }],
   [google, { tools: [{ urlContext: {} }] }],
-] as const)('keeps saved %s settings %j blocked after reload', expectBlocked);
+] as const)('keeps saved %s settings %j blocked after hydration', expectBlocked);
 
 it.each([
   [openai, { type: 'web_search' }],
@@ -352,8 +376,11 @@ it.each([
     },
   ],
   [openai, { type: 'computer' }],
+  [openai, { type: 'image_generation' }],
   [openai, { type: 'local_shell' }],
   [openai, { type: 'apply_patch' }],
+  [openai, { type: 'clock' }],
+  [openai, { type: 'video_read', execution: 'server' }],
   [anthropic, { type: 'web_search_20250305', name: 'web_search' }],
   [anthropic, { type: 'web_fetch_20260309', name: 'web_fetch' }],
   [anthropic, { type: 'memory_20250818', name: 'memory' }],
@@ -362,7 +389,7 @@ it.each([
   [xai, { type: 'x_search' }],
   [xai, { type: 'code_execution' }],
   [xai, { type: 'collections_search', collection_ids: ['demo'] }],
-] as const)('keeps %s with the hosted tool %j blocked after reload', async (id, tool) => {
+] as const)('keeps %s with the hosted tool %j blocked after hydration', async (id, tool) => {
   await expectBlocked(id, { tools: [tool] });
 });
 
@@ -384,6 +411,6 @@ it.each([
   'groq:groq/compound',
   'groq:groq/compound-mini',
   'perplexity:sonar',
-])('keeps the saved %s target blocked after reload even with default settings', async (id) => {
+])('keeps the saved %s target blocked after hydration even with default settings', async (id) => {
   await expectBlocked(id, {});
 });

@@ -15,6 +15,7 @@ import {
   shutdownOtel,
 } from '../../src/tracing/otelSdk';
 import { VERSION } from '../../src/version';
+import { receiveHttp } from '../providers/http/receiver';
 import { mockProcessEnv } from '../util/utils';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
@@ -126,6 +127,38 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([
+  { destination: 'loopback', proxied: false },
+  { destination: 'a remote hostname with a loopback prefix', proxied: true },
+])('routes spans and collector headers correctly for $destination', async ({ proxied }) => {
+  const collector = await receiveHttp();
+  const proxy = await receiveHttp();
+  const restore = mockProcessEnv({
+    HTTP_PROXY: proxy.origin,
+    http_proxy: proxy.origin,
+    NO_PROXY: '',
+    no_proxy: '',
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: 'x-trace-test=fixture',
+  });
+  try {
+    const origin = proxied ? 'http://127.0.0.1.example.invalid' : collector.origin;
+    initializeOtel({ ...config, endpoint: `${origin}/v1/traces` });
+    trace.getTracer('test').startSpan('lookup').end();
+    await flushOtel();
+
+    const [recipient, other] = proxied ? [proxy, collector] : [collector, proxy];
+    expect(other.requests).toHaveLength(0);
+    expect(recipient.requests).toMatchObject([
+      {
+        url: proxied ? `${origin}/v1/traces` : '/v1/traces',
+        headers: { 'x-trace-test': 'fixture' },
+      },
+    ]);
+  } finally {
+    restore();
+  }
+});
 
 it('enables debug diagnostics on request', () => {
   const setLogger = vi.spyOn(diag, 'setLogger').mockReturnValue(true);
