@@ -24,7 +24,7 @@ export default function LocalServerApiReference() {
           <p>
             This quickstart uses the built-in <code>echo</code> provider and keeps the result on
             your machine. Use a Bash-compatible shell with a{' '}
-            <a href="/docs/installation#nodejs-runtime-support">supported Node.js version</a>, curl
+            <a href="/docs/installation/#nodejs-runtime-support">supported Node.js version</a>, curl
             7.82 or later, and jq. No API key is required.
           </p>
           <p>
