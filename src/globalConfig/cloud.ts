@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { type LoginResponse, UserSchemas } from '../types/api/user';
 import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
 import type { GlobalConfig } from '../configTypes';
@@ -42,40 +43,10 @@ function warnOnceAboutLegacyApiHost(): void {
   );
 }
 
-interface CloudUser {
-  id: string;
-  name: string;
-  email: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-interface CloudOrganization {
-  id: string;
-  name: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-interface CloudTeam {
-  id: string;
-  name: string;
-  slug: string;
-  organizationId: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface CloudApp {
-  url: string;
-}
-
-interface CloudTokenValidation {
-  user: CloudUser;
-  organization: CloudOrganization;
-  app: CloudApp;
+type CloudTokenValidation = Omit<LoginResponse, 'success'> & {
+  user: { createdAt?: string };
   hasActiveLicense?: boolean;
-}
+};
 
 type CloudConfigState = NonNullable<GlobalConfig['cloud']> & { appUrl: string };
 
@@ -95,16 +66,7 @@ export class CloudConfig {
 
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
-    return {
-      appUrl: savedConfig.appUrl || DEFAULT_APP_URL,
-      apiHost: savedConfig.apiHost,
-      apiKey: savedConfig.apiKey,
-      authHeaderName: savedConfig.authHeaderName,
-      sharing: savedConfig.sharing,
-      currentOrganizationId: savedConfig.currentOrganizationId,
-      currentTeamId: savedConfig.currentTeamId,
-      teams: savedConfig.teams,
-    };
+    return { ...savedConfig, appUrl: savedConfig.appUrl || DEFAULT_APP_URL };
   }
 
   /**
@@ -164,13 +126,11 @@ export class CloudConfig {
   }
 
   setApiHost(apiHost: string): void {
-    this.config.apiHost = normalizeApiHost(apiHost);
-    this.saveConfig();
+    this.saveConfig({ ...this.config, apiHost: normalizeApiHost(apiHost) });
   }
 
   setApiKey(apiKey: string): void {
-    this.config.apiKey = apiKey;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, apiKey });
   }
 
   getApiKey(): string | undefined {
@@ -182,8 +142,7 @@ export class CloudConfig {
   }
 
   setAuthHeaderName(authHeaderName: string): void {
-    this.config.authHeaderName = authHeaderName;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, authHeaderName });
   }
 
   getAuthHeaderName(): string {
@@ -205,8 +164,7 @@ export class CloudConfig {
   }
 
   setAppUrl(appUrl: string): void {
-    this.config.appUrl = appUrl;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, appUrl });
   }
 
   getAppUrl(): string {
@@ -223,15 +181,14 @@ export class CloudConfig {
    * changes between re-authentications.
    */
   setSharing(sharing: boolean): void {
-    this.config.sharing = sharing;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, sharing });
   }
 
   delete(): void {
     this.saveConfig({});
   }
 
-  private saveConfig(cloud: GlobalConfig['cloud'] = this.config): void {
+  private saveConfig(cloud: GlobalConfig['cloud']): void {
     writeGlobalConfigPartial({ cloud });
     this.configState = this.readConfig();
   }
@@ -239,20 +196,25 @@ export class CloudConfig {
   saveValidatedApiToken(
     token: string,
     apiHost: string,
-    user: CloudUser,
-    app: CloudApp,
-    hasActiveLicense?: boolean,
-    authHeaderName?: string,
+    authHeaderName: string,
+    { user, organization, app, hasActiveLicense }: CloudTokenValidation,
+    selection?: { organizationId: string; teamId?: string },
   ): void {
-    // Never expose a new key with the previous host or header, even if saving fails.
-    const cloud = {
-      ...this.config,
+    // Team IDs and sharing preferences only have meaning within the original host.
+    const host = normalizeApiHost(apiHost);
+    const cloud: CloudConfigState = {
+      ...(host === this.getApiHost() && this.config),
       apiKey: token,
-      apiHost: normalizeApiHost(apiHost),
-      appUrl: app.url || DEFAULT_APP_URL,
+      apiHost: host,
+      authHeaderName,
+      appUrl: app.url,
+      currentOrganizationId: selection?.organizationId ?? organization.id,
     };
-    if (authHeaderName) {
-      cloud.authHeaderName = authHeaderName;
+    if (selection?.teamId) {
+      cloud.teams = {
+        ...cloud.teams,
+        [selection.organizationId]: { currentTeamId: selection.teamId },
+      };
     }
     // On-prem installations are always enterprise deployments. Applying the
     // public-cloud hasActiveLicense gate to on-prem hosts incorrectly disables
@@ -267,7 +229,13 @@ export class CloudConfig {
       const isGrandfathered = createdAt != null && createdAt < SHARING_CUTOFF_DATE;
       cloud.sharing = hasActiveLicense || isGrandfathered;
     }
-    this.saveConfig(cloud);
+    // Publish the credentials and their identity in one write.
+    const { account } = readGlobalConfig();
+    writeGlobalConfigPartial({
+      cloud,
+      account: account?.email === user.email ? account : { email: user.email },
+    });
+    this.configState = cloud;
   }
 
   async validateApiToken(
@@ -277,7 +245,7 @@ export class CloudConfig {
   ): Promise<CloudTokenValidation> {
     try {
       const { fetchWithProxy } = await import('../util/fetch/index');
-      const response = await fetchWithProxy(`${apiHost}/api/v1/users/me`, {
+      const response = await fetchWithProxy(`${normalizeApiHost(apiHost)}/api/v1/users/me`, {
         headers: {
           [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
         },
@@ -285,20 +253,26 @@ export class CloudConfig {
       });
 
       if (!response.ok) {
-        const errorMessage = await response.text();
-        logger.error(
-          `[Cloud] Failed to validate API token: ${errorMessage}. HTTP Status: ${response.status} - ${response.statusText}.`,
-        );
         throw new Error('Failed to validate API token: ' + response.statusText);
       }
 
-      const { user, organization, app, hasActiveLicense } = await response.json();
-
+      const data = await response.json();
+      const identity = UserSchemas.Login.Response.safeParse({ ...data, success: true });
+      if (
+        !identity.success ||
+        !identity.data.organization.id ||
+        !identity.data.user.id ||
+        !identity.data.app.url
+      ) {
+        throw new Error('Invalid Cloud login response');
+      }
+      const { user, organization, app } = identity.data;
       return {
-        user,
+        user: { ...user, createdAt: data.user.createdAt },
         organization,
         app,
-        ...(typeof hasActiveLicense === 'boolean' ? { hasActiveLicense } : {}),
+        hasActiveLicense:
+          typeof data.hasActiveLicense === 'boolean' ? data.hasActiveLicense : undefined,
       };
     } catch (err) {
       const error = err as Error & { cause?: string };
@@ -316,19 +290,9 @@ export class CloudConfig {
     apiHost: string,
   ): Promise<CloudTokenValidation & { hasActiveLicense: boolean }> {
     const authHeaderName = this.getAuthHeaderName();
-    const { user, organization, app, hasActiveLicense } = await this.validateApiToken(
-      token,
-      apiHost,
-      authHeaderName,
-    );
-    this.saveValidatedApiToken(token, apiHost, user, app, hasActiveLicense, authHeaderName);
-
-    return {
-      user,
-      organization,
-      app,
-      hasActiveLicense: typeof hasActiveLicense === 'boolean' ? hasActiveLicense : false,
-    };
+    const login = await this.validateApiToken(token, apiHost, authHeaderName);
+    this.saveValidatedApiToken(token, apiHost, authHeaderName, login);
+    return { ...login, hasActiveLicense: login.hasActiveLicense ?? false };
   }
 
   getCurrentOrganizationId(): string | undefined {
@@ -336,8 +300,7 @@ export class CloudConfig {
   }
 
   setCurrentOrganization(organizationId: string): void {
-    this.config.currentOrganizationId = organizationId;
-    this.saveConfig();
+    this.saveConfig({ ...this.config, currentOrganizationId: organizationId });
   }
 
   getCurrentTeamId(organizationId?: string): string | undefined {
@@ -347,30 +310,14 @@ export class CloudConfig {
     return this.config.currentTeamId;
   }
 
-  private organizationTeams(organizationId: string) {
-    this.config.teams ||= {};
-    return (this.config.teams[organizationId] ||= {});
-  }
-
   setCurrentTeamId(teamId: string, organizationId?: string): void {
-    if (organizationId) {
-      this.organizationTeams(organizationId).currentTeamId = teamId;
-    } else {
-      this.config.currentTeamId = teamId;
-    }
-    this.saveConfig();
-  }
-
-  cacheTeams(teams: CloudTeam[], organizationId?: string): void {
-    if (organizationId) {
-      this.organizationTeams(organizationId).cache = teams.map((t) => ({
-        id: t.id,
-        name: t.name,
-        slug: t.slug,
-        lastFetched: new Date().toISOString(),
-      }));
-    }
-    this.saveConfig();
+    const selection = { currentTeamId: teamId };
+    this.saveConfig({
+      ...this.config,
+      ...(organizationId
+        ? { teams: { ...this.config.teams, [organizationId]: selection } }
+        : selection),
+    });
   }
 }
 

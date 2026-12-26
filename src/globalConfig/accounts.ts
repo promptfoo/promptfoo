@@ -63,11 +63,13 @@ export function getUserEmail(): string | null {
 }
 
 function updateAccount(fields: NonNullable<GlobalConfig['account']>) {
-  const account: Record<string, unknown> = readGlobalConfig()?.account ?? {};
-  // Direct assignment still rejects malformed primitive accounts instead of boxing them.
-  for (const [key, value] of Object.entries(fields)) {
-    account[key] = value;
+  const account = readGlobalConfig().account ?? {};
+  if ('email' in fields && fields.email !== account.email) {
+    delete account.emailValidated;
+    delete account.emailNeedsValidation;
+    account.email = fields.email;
   }
+  Object.assign(account, fields);
   writeGlobalConfigPartial({ account });
 }
 
@@ -76,9 +78,7 @@ export function setUserEmail(email: string) {
 }
 
 export function clearUserEmail() {
-  const account = readGlobalConfig()?.account ?? {};
-  delete account.email;
-  writeGlobalConfigPartial({ account });
+  updateAccount({ email: undefined });
 }
 
 export function getUserEmailValidated(): boolean {
@@ -181,13 +181,16 @@ export async function checkEmailStatus(options?: {
       error?: string;
     };
 
-    if (options?.validate) {
+    if (!Object.values(EmailValidationStatus).includes(data.status)) {
+      throw new Error('Invalid email status response');
+    }
+    if (options?.validate && getUserEmail() === userEmail) {
       if (data.status === EmailValidationStatus.EMAIL_VERIFICATION_REQUIRED) {
         updateAccount({ emailValidated: false, emailNeedsValidation: true });
       } else if (isRejectedEmail(data.status)) {
         await telemetry.saveConsent(userEmail, { source: 'filteredInvalidEmail' });
-      } else {
-        updateAccount({ emailValidated: true });
+      } else if (resp.ok && data.status === EmailValidationStatus.OK) {
+        updateAccount({ emailValidated: true, emailNeedsValidation: false });
         // Track the validated email via telemetry
         await telemetry.saveConsent(userEmail, {
           source: 'promptForEmailValidated',
@@ -215,10 +218,9 @@ export async function checkEmailStatus(options?: {
 
 async function promptForEmailIfNeeded(): Promise<boolean> {
   const { default: telemetry } = await import('../telemetry');
-  const ciMode = isCI();
-  const account = readGlobalConfig()?.account;
-  if (ciMode || account?.email) {
-    return !ciMode && !!account?.emailNeedsValidation && !account.emailValidated;
+  const account = readGlobalConfig().account;
+  if (account?.email) {
+    return !!account.emailNeedsValidation && !account.emailValidated;
   }
 
   let email: string;
@@ -263,11 +265,14 @@ async function promptForEmailIfNeeded(): Promise<boolean> {
 
 /** Retry rejected addresses here. Callers handle recoverable errors at the process boundary. */
 export async function ensureEmailForRemoteGeneration(): Promise<void> {
+  if (isCI()) {
+    return;
+  }
   while (true) {
     const validate = await promptForEmailIfNeeded();
     const result = await checkEmailStatus({ validate });
-    if (isCI()) {
-      return;
+    if (result.email !== getUserEmail()) {
+      continue;
     }
     if (isRejectedEmail(result.status)) {
       logger.error('Please use a valid work email.');

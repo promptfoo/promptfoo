@@ -12,8 +12,8 @@ const privateApp = 'https://reports.example';
 const cutoff = '2026-03-09T00:00:00.000Z';
 const beforeCutoff = '2026-03-08T23:59:59.999Z';
 const identity = {
-  user: { id: 'user-1', createdAt: cutoff },
-  organization: { id: 'org-1' },
+  user: { id: 'user-1', name: 'User', email: 'user@example.com', createdAt: cutoff },
+  organization: { id: 'org-1', name: 'Organization' },
   app: { url: privateApp },
 };
 
@@ -108,7 +108,13 @@ describe('CloudConfig', () => {
     save.mockClear();
     await cloudConfig.validateAndSetApiToken('next', privateApi);
     expect(save).toHaveBeenCalledExactlyOnceWith({
-      cloud: expect.objectContaining({ apiKey: 'next', apiHost: privateApi, appUrl: privateApp }),
+      cloud: expect.objectContaining({
+        apiKey: 'next',
+        apiHost: privateApi,
+        appUrl: privateApp,
+        currentOrganizationId: identity.organization.id,
+      }),
+      account: expect.objectContaining({ email: identity.user.email }),
     });
   });
 

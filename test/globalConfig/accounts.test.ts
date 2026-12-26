@@ -254,3 +254,22 @@ it('allows a scan to proceed after a failed request without marking the account 
   expect(getUserEmailValidated()).toBe(false);
   expect(requests()).toEqual([['GET', host + query + '&validate=true']]);
 });
+
+it('does not verify an address replaced while a status request is in flight', async () => {
+  writeGlobalConfig({ account: { email, emailValidated: true } });
+  send.mockImplementationOnce(async () => {
+    setUserEmail('replacement@example.com');
+    return Response.json({ status: 'ok' });
+  });
+  await checkEmailStatus({ validate: true });
+  expect(getUserEmail()).toBe('replacement@example.com');
+  expect(getUserEmailValidated()).toBe(false);
+});
+
+it('does not save verification or consent for an error response without a status', async () => {
+  setUserEmail(email);
+  send.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 503 }));
+  await checkEmailStatus({ validate: true });
+  expect(getUserEmailValidated()).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
+});

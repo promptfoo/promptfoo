@@ -63,28 +63,30 @@ function resolveLoginTeams(
   };
 }
 
-async function setupTeamContext(
-  organizationId: string,
-  preflight?: ReturnType<typeof resolveLoginTeams>,
-): Promise<void> {
+async function selectLoginTeam(
+  cmdObj: LoginCommandOptions,
+  apiHost: string,
+  authHeaderName: string,
+  tokenOrganizationId: string,
+) {
   try {
-    let organizationTeams = preflight?.teams;
-    if (!organizationTeams) {
-      const allTeams = await getUserTeams();
-      organizationTeams = allTeams.filter((team) => team.organizationId === organizationId);
-      if (organizationTeams.length === 0 && allTeams.length > 0) {
-        logger.warn(
-          `No accessible teams in organization '${organizationId}'. Log in with an API key for the organization you want to use: 'promptfoo auth login --api-key <apiKey>'.`,
-        );
-      }
+    const teams = await getUserTeams(apiHost, cmdObj.apiKey!, authHeaderName);
+    const {
+      organizationId,
+      teams: organizationTeams,
+      selectedTeam: explicitTeam,
+    } = resolveLoginTeams(teams, cmdObj, tokenOrganizationId);
+    if (!cmdObj.org && !organizationTeams.length && teams.length) {
+      logger.warn(
+        `No accessible teams in organization '${organizationId}'. Log in with an API key for the organization you want to use: 'promptfoo auth login --api-key <apiKey>'.`,
+      );
     }
 
-    cloudConfig.cacheTeams(organizationTeams, organizationId);
-
-    const savedTeamId = cloudConfig.getCurrentTeamId(organizationId);
-    // Each organization remembers its team selection across logins.
-    let selectedTeam =
-      preflight?.selectedTeam ?? organizationTeams.find((team) => team.id === savedTeamId);
+    const savedTeamId =
+      cloudConfig.getApiHost() === apiHost
+        ? cloudConfig.getCurrentTeamId(organizationId)
+        : undefined;
+    let selectedTeam = explicitTeam ?? organizationTeams.find((team) => team.id === savedTeamId);
     let teamLabelSuffix = '';
 
     if (!selectedTeam && organizationTeams.length > 0) {
@@ -129,11 +131,11 @@ async function setupTeamContext(
     }
 
     if (selectedTeam) {
-      cloudConfig.setCurrentTeamId(selectedTeam.id, organizationId);
       logger.info(`Team: ${chalk.cyan(selectedTeam.name)}${teamLabelSuffix}`);
     }
+    return { organizationId, teamId: selectedTeam?.id };
   } catch (teamError) {
-    if (preflight) {
+    if (cmdObj.org || cmdObj.team) {
       throw teamError;
     }
     logger.warn(
@@ -144,47 +146,20 @@ async function setupTeamContext(
 
 async function loginWithApiKey(cmdObj: LoginCommandOptions, apiHost: string): Promise<void> {
   const authHeaderName = cmdObj.authHeaderName || cloudConfig.getAuthHeaderName();
-  const { user, organization, app, hasActiveLicense } = await cloudConfig.validateApiToken(
-    cmdObj.apiKey!,
-    apiHost,
-    authHeaderName,
-  );
-
+  const login = await cloudConfig.validateApiToken(cmdObj.apiKey!, apiHost, authHeaderName);
+  const { user, organization } = login;
+  const selection = await selectLoginTeam(cmdObj, apiHost, authHeaderName, organization.id);
   const existingEmail = getUserEmail();
-  // Resolve explicit selections before saving any credentials.
-  const preflight =
-    cmdObj.org || cmdObj.team
-      ? resolveLoginTeams(
-          await getUserTeams(apiHost, cmdObj.apiKey!, authHeaderName),
-          cmdObj,
-          organization.id,
-        )
-      : undefined;
-  const organizationId = preflight ? preflight.organizationId : organization.id;
-
-  cloudConfig.saveValidatedApiToken(
-    cmdObj.apiKey!,
-    apiHost,
-    user,
-    app,
-    hasActiveLicense,
-    authHeaderName,
-  );
+  cloudConfig.saveValidatedApiToken(cmdObj.apiKey!, apiHost, authHeaderName, login, selection);
   if (existingEmail && existingEmail !== user.email) {
     logger.info(
       chalk.yellow(`Updating local email configuration from ${existingEmail} to ${user.email}`),
     );
   }
-  setUserEmail(user.email);
-  cloudConfig.setCurrentOrganization(organizationId);
-
-  await setupTeamContext(organizationId, preflight);
 
   logger.info(chalk.green.bold('Successfully logged in'));
   logger.info(`User: ${chalk.cyan(user.email)}`);
-  logger.info(
-    `Organization: ${chalk.cyan(getCloudOrganizationLabel(organization, organizationId))}`,
-  );
+  logger.info(`Organization: ${chalk.cyan(getCloudOrganizationLabel(organization))}`);
   logger.info(`App: ${chalk.cyan(cloudConfig.getAppUrl())}`);
 }
 
