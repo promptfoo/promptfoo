@@ -1,0 +1,150 @@
+# Six programming tasks, each graded by running the model's program on OnlineCompiler.io (onlinecompiler_assert.py).
+# vars: language (for the prompt), compiler (the run's compiler id), task, tests (JSON text: a list of
+# {"input", "expected_output"}), and answer, a recorded reply that promptfooconfig.recorded.yaml grades with no model
+# call.
+# The word-count answer has a bug on purpose, so the first run shows what a failure looks like.
+
+- description: Second largest distinct number
+  vars:
+    language: Python
+    compiler: python-3.14
+    task: >-
+      The first line holds n, the second line n integers separated by spaces. Print the second largest distinct
+      value, or NONE when there is no such value.
+    tests: '[{"input": "5\n3 1 4 4 2", "expected_output": "3"}, {"input": "3\n7 7 7", "expected_output": "NONE"}, {"input": "4\n-1 -5 -3 -2", "expected_output": "-2"}]'
+    answer: |
+      ```python
+      input()
+      values = sorted(set(map(int, input().split())), reverse=True)
+      print(values[1] if len(values) > 1 else "NONE")
+      ```
+
+- description: Word count
+  vars:
+    language: JavaScript (Node.js)
+    compiler: nodejs-24
+    task: >-
+      Read one line of text and print how many words it has. Words are separated by one or more spaces, and the line
+      may start or end with spaces.
+    tests: '[{"input": "the quick brown fox", "expected_output": "4"}, {"input": "  spaced   out  ", "expected_output": "2"}, {"input": "one", "expected_output": "1"}]'
+    answer: |
+      ```javascript
+      const line = require("fs").readFileSync(0, "utf8").replace(/\n$/, "");
+      console.log(line.split(" ").length);
+      ```
+
+- description: Balanced brackets
+  vars:
+    language: Java
+    compiler: openjdk-25
+    task: >-
+      Read one line made of the characters ()[]{} and print YES if every bracket is closed in the right order,
+      otherwise NO. Name the class Main.
+    tests: '[{"input": "([]{})", "expected_output": "YES"}, {"input": "([)]", "expected_output": "NO"}, {"input": "((", "expected_output": "NO"}]'
+    answer: |
+      ```java
+      import java.util.ArrayDeque;
+      import java.util.Scanner;
+
+      public class Main {
+          public static void main(String[] args) {
+              String line = new Scanner(System.in).nextLine().trim();
+              ArrayDeque<Character> open = new ArrayDeque<>();
+              for (char c : line.toCharArray()) {
+                  if (c == '(' || c == '[' || c == '{') {
+                      open.push(c);
+                  } else {
+                      char want = c == ')' ? '(' : c == ']' ? '[' : '{';
+                      if (open.isEmpty() || open.pop() != want) {
+                          System.out.println("NO");
+                          return;
+                      }
+                  }
+              }
+              System.out.println(open.isEmpty() ? "YES" : "NO");
+          }
+      }
+      ```
+
+- description: Running maximum
+  vars:
+    language: C++
+    compiler: g++-15
+    task: >-
+      The first line holds n, the second line n integers. Print, separated by single spaces, the largest value seen
+      so far after each number.
+    tests: '[{"input": "5\n2 1 5 3 6", "expected_output": "2 2 5 5 6"}, {"input": "1\n-4", "expected_output": "-4"}, {"input": "3\n3 2 1", "expected_output": "3 3 3"}]'
+    answer: |
+      ```cpp
+      #include <iostream>
+      #include <climits>
+
+      int main() {
+          int n;
+          std::cin >> n;
+          long long best = LLONG_MIN;
+          for (int i = 0; i < n; ++i) {
+              long long x;
+              std::cin >> x;
+              if (x > best) best = x;
+              std::cout << best << (i + 1 < n ? " " : "\n");
+          }
+          return 0;
+      }
+      ```
+
+- description: Reverse each word
+  vars:
+    language: Go
+    compiler: go-1.26
+    task: >-
+      Read one line of words separated by single spaces. Print the line with the letters of each word reversed and
+      the words in their original order.
+    tests: '[{"input": "hello world", "expected_output": "olleh dlrow"}, {"input": "a bc", "expected_output": "a cb"}, {"input": "racecar", "expected_output": "racecar"}]'
+    answer: |
+      ```go
+      package main
+
+      import (
+          "bufio"
+          "fmt"
+          "os"
+          "strings"
+      )
+
+      func main() {
+          line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+          words := strings.Fields(line)
+          for i, w := range words {
+              r := []rune(w)
+              for a, b := 0, len(r)-1; a < b; a, b = a+1, b-1 {
+                  r[a], r[b] = r[b], r[a]
+              }
+              words[i] = string(r)
+          }
+          fmt.Println(strings.Join(words, " "))
+      }
+      ```
+
+- description: Digital root
+  vars:
+    language: Rust
+    compiler: rust-1.93
+    task: >-
+      Read a non-negative integer of up to 18 digits. Add its digits, and repeat on the result until one digit is
+      left. Print that digit.
+    tests: '[{"input": "38", "expected_output": "2"}, {"input": "0", "expected_output": "0"}, {"input": "999999999999", "expected_output": "9"}]'
+    answer: |
+      ```rust
+      use std::io::Read;
+
+      fn main() {
+          let mut s = String::new();
+          std::io::stdin().read_to_string(&mut s).unwrap();
+          let mut n: u64 = s.trim().parse().unwrap();
+          while n >= 10 {
+              n = n.to_string().bytes().map(|b| (b - b'0') as u64).sum();
+          }
+          println!("{}", n);
+      }
+      ```
