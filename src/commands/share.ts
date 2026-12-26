@@ -1,12 +1,10 @@
-import confirm from '@inquirer/confirm';
 import { AbortPromptError, ExitPromptError } from '@inquirer/core';
 import chalk from 'chalk';
-import { isNonInteractive } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import Eval from '../models/eval';
 import ModelAudit from '../models/modelAudit';
-import { ensureShareLogin } from '../node/hostedShare';
+import { confirmOverwrite, ensureShareLogin } from '../node/hostedShare';
 import { notCloudEnabledShareInstructions } from '../node/shareInstructions';
 import {
   createShareableModelAuditUrl,
@@ -80,18 +78,6 @@ export async function getExistingShareUrl(record: Eval | ModelAudit, showAuth: b
       return getShareableModelAuditUrl(record, record.id, showAuth);
     }
   }
-}
-
-async function confirmOverwrite(url: string) {
-  const existing = `Already shared at ${chalk.cyan(url)}`;
-  if (isNonInteractive()) {
-    logger.info(existing);
-    return false;
-  }
-  return confirm({
-    message: `${existing}\nRe-share and overwrite existing data?`,
-    default: false,
-  });
 }
 
 async function findShareRecord(id?: string) {

@@ -1,4 +1,5 @@
 import confirm from '@inquirer/confirm';
+import chalk from 'chalk';
 import { z } from 'zod';
 import { getEnvBool, getEnvString, isNonInteractive, parseEnvBool } from '../envars';
 import { cloudConfig } from '../globalConfig/cloud';
@@ -183,4 +184,16 @@ export async function ensureShareLogin(
   cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
   logger.info('Promptfoo sign-in complete.');
   return project;
+}
+
+export async function confirmOverwrite(url: string) {
+  const existing = `Already shared at ${chalk.cyan(url)}`;
+  if (isNonInteractive()) {
+    logger.info(existing);
+    return false;
+  }
+  return confirm({
+    message: `${existing}\nRe-share and overwrite existing data?`,
+    default: false,
+  });
 }
