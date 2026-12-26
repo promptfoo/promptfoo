@@ -44,8 +44,8 @@ const SEARCH_SPAN_NAME_PATTERN = /(^|[\s._:/-])(search|find|lookup|retriev(?:e|a
 const TOOL_NAME_FALLBACK_KEY_PATTERN = /(?:tool|function)(?:[._]?call)?[._]?name$/i;
 const TOOL_KEY_SUFFIX_PATTERN = /(^|[._])tool$/i;
 const NON_TOOL_ARG_KEY_PATTERN =
-  /result|output|error|status|token|usage|cost|count|mime|type|format|encoding/i;
-const TOOL_ARG_FALLBACK_KEY_PATTERN = /(^|[._])(arguments|args|input)([._]value)?$/i;
+  /result|output|error|status|(^|[._])(tokens?|usage|cost|count|mime(?:type)?|type|format|encoding|schema|length|size|bytes|messages|metadata)($|[._])/i;
+const TOOL_ARG_FALLBACK_KEY_PATTERN = /(^|[._])(arguments|args|input)($|[._])/i;
 
 const MAX_JUDGE_SUMMARY_STEPS = 24;
 const JUDGE_SUMMARY_HEAD_STEPS = 12;
@@ -201,11 +201,9 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (NON_TOOL_ARG_KEY_PATTERN.test(key)) {
-      continue;
-    }
-
-    if (!TOOL_ARG_FALLBACK_KEY_PATTERN.test(key)) {
+    // Keep legacy result/error exclusions. Match telemetry as whole segments so
+    // both account.arguments and input.account can carry the argument payload.
+    if (!TOOL_ARG_FALLBACK_KEY_PATTERN.test(key) || NON_TOOL_ARG_KEY_PATTERN.test(key)) {
       continue;
     }
 

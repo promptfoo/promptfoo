@@ -138,6 +138,7 @@ describe('trajectory:tool-sequence', () => {
         name: 'chat gpt-4o',
         attributes: {
           'gen_ai.operation.name': 'chat',
+          'tool.provider': 'fixture',
           'gen_ai.request.tool_choice': 'auto',
           'gen_ai.tool.type': 'function',
           'gen_ai.tool.call.id': 'call_chat',
@@ -234,6 +235,24 @@ describe('trajectory:tool-args-match', () => {
       const result = await runTraceAssertion({ type, value }, vercel);
       expect(result).toMatchObject(verdict(true, 'tool:search_orders'));
       expect(result.reason).toContain('"include_history":false');
+    },
+  );
+
+  it.each(['account.arguments', 'formatter.input', 'customer_typeahead.args', 'input.account'])(
+    'accepts argument namespaces containing metadata substrings in %s',
+    async (key) => {
+      const trace = createTrace([
+        {
+          name: 'execute_tool',
+          attributes: {
+            'tool.name': 'lookup',
+            'gen_ai.usage.input': 42,
+            [key]: '{"id":7}',
+          },
+        },
+      ]);
+      const value = { name: 'lookup', args: { id: 7 } };
+      expect(await runTraceAssertion({ type, value }, trace)).toMatchObject({ pass: true });
     },
   );
 
