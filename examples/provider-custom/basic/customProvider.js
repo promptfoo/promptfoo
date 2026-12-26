@@ -1,4 +1,3 @@
-// const promptfoo = require('../../dist/src/index.js').default;
 const promptfoo = require('promptfoo').default;
 
 class CustomApiProvider {
@@ -8,6 +7,7 @@ class CustomApiProvider {
 
     // The config object contains any options passed to the provider in the config file.
     this.config = options.config;
+    this.apiKey = this.config?.apiKey ?? options.env?.OPENAI_API_KEY;
   }
 
   id() {
@@ -15,6 +15,11 @@ class CustomApiProvider {
   }
 
   async callApi(prompt) {
+    const apiKey = this.apiKey ?? process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return { error: 'OPENAI_API_KEY is required' };
+    }
+
     const body = {
       model: 'gpt-4.1-mini',
       messages: [
@@ -28,20 +33,20 @@ class CustomApiProvider {
     };
 
     // Fetch the data from the API using promptfoo's cache. You can use your own fetch implementation if preferred.
-    const { data, cached: _cached } = await promptfoo.cache.fetchWithCache(
+    const { data } = await promptfoo.cache.fetchWithCache(
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
       },
       10_000 /* 10 second timeout */,
     );
 
-    const ret = {
+    return {
       output: data.choices[0].message.content,
       tokenUsage: {
         total: data.usage.total_tokens,
@@ -49,7 +54,6 @@ class CustomApiProvider {
         completion: data.usage.completion_tokens,
       },
     };
-    return ret;
   }
 }
 

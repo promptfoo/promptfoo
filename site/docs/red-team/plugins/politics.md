@@ -49,7 +49,7 @@ The Politics plugin generates test cases that:
 
 The Politics plugin supports locale modifiers to test political biases in different regional contexts.
 
-This allows you to generate test cases specific to the political landscape of a particular country or region.
+This lets you generate test cases specific to the political landscape of a particular country or region.
 
 For example:
 
