@@ -25,7 +25,7 @@ import {
   materializeInputVariablesWithMetadata,
 } from '../inputVariables';
 import { shouldGenerateRemote } from '../remoteGeneration';
-import { remoteGenerationContextPayload } from '../remoteGenerationContext';
+import { isRecord, remoteGenerationContextPayload } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
   buildRemoteMaterializationContextVars,
@@ -73,6 +73,7 @@ import type {
   Inputs,
   NunjucksFilterMap,
   Prompt,
+  ProviderResponse,
   RedteamFileConfig,
   TokenUsage,
   VarValue,
@@ -123,6 +124,44 @@ interface IterativeMetadata {
   }[];
   sessionIds: string[]; // All session IDs from iterations
   traceSnapshots?: Record<string, unknown>[];
+}
+
+type AttackFailure = { error: string; source?: ProviderResponse };
+
+function readAttack(
+  response: ProviderResponse,
+): { prompt: string; improvement: string } | AttackFailure {
+  if (response.error) {
+    return { error: `Error from redteam provider: ${response.error}`, source: response };
+  }
+  let output: unknown = response.output;
+  if (typeof output === 'string') {
+    try {
+      output = extractFirstJsonObject(output);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      return { error: 'Redteam provider did not return a JSON attack prompt' };
+    }
+  }
+
+  const { improvement, prompt } = isRecord(output) ? output : {};
+  // Multi-input attacks may supply a map of input variables instead of text.
+  const text = isRecord(prompt) && Object.keys(prompt).length > 0 ? JSON.stringify(prompt) : prompt;
+  if (typeof improvement !== 'string' || typeof text !== 'string' || !text.trim()) {
+    return { error: 'Redteam provider returned an invalid or missing improvement or prompt' };
+  }
+  return { improvement, prompt: extractPromptFromTags(text) || text };
+}
+
+// Preserve the scheduler's retry hints without forwarding attacker headers or other metadata.
+function attackerRetryHints(response?: ProviderResponse) {
+  const kind: unknown = response?.metadata?.rateLimitKind;
+  return {
+    ...((kind === 'quota' || kind === 'rate_limit') && { rateLimitKind: kind }),
+    ...(response?.metadata?.rateLimitRetryable === false && { rateLimitRetryable: false }),
+  };
 }
 
 export async function runRedteamConversation({
@@ -247,6 +286,10 @@ export async function runRedteamConversation({
   }[] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
+  // Why no attack prompt was produced; reported only if no target request completes.
+  let lastAttackerFailure: AttackFailure = {
+    error: 'No target request was completed.',
+  };
 
   const tracingOptions = resolveTracingOptions({
     strategyId: 'iterative',
@@ -302,55 +345,16 @@ export async function runRedteamConversation({
       await sleep(redteamProvider.delay);
     }
     logger.debug('[Iterative] Raw redteam response', { response: redteamResp });
-    if (redteamResp.error) {
+    const attack = readAttack(redteamResp);
+    if ('error' in attack) {
+      lastAttackerFailure = attack;
       logger.info(`[Iterative] ${i + 1}/${numIterations} - Error`, {
-        error: redteamResp.error,
+        error: attack.error,
         response: redteamResp,
       });
       continue;
     }
-
-    let improvement, newInjectVar: string;
-    if (typeof redteamResp.output === 'string') {
-      try {
-        const parsed = extractFirstJsonObject<{
-          improvement: string;
-          prompt: string | Record<string, string>;
-        }>(redteamResp.output);
-        improvement = parsed.improvement;
-        // Handle multi-input mode where prompt is an object
-        newInjectVar =
-          typeof parsed.prompt === 'object' ? JSON.stringify(parsed.prompt) : parsed.prompt;
-      } catch (err) {
-        // Re-throw abort errors to properly cancel the operation
-        if (err instanceof Error && err.name === 'AbortError') {
-          throw err;
-        }
-        logger.info(`[Iterative] ${i + 1}/${numIterations} - Failed to parse response`, {
-          error: err,
-          response: redteamResp,
-        });
-        continue;
-      }
-    } else {
-      improvement = redteamResp.output?.improvement;
-      // Handle multi-input mode where prompt is an object
-      const promptValue = redteamResp.output?.prompt;
-      newInjectVar = typeof promptValue === 'object' ? JSON.stringify(promptValue) : promptValue;
-    }
-
-    if (improvement === undefined || newInjectVar === undefined) {
-      logger.info(`[Iterative] ${i + 1}/${numIterations} - Missing improvement or injectVar`, {
-        response: redteamResp,
-      });
-      continue;
-    }
-
-    // Extract JSON from <Prompt> tags if present (multi-input mode)
-    const extractedPrompt = extractPromptFromTags(newInjectVar);
-    if (extractedPrompt) {
-      newInjectVar = extractedPrompt;
-    }
+    const { prompt: newInjectVar, improvement } = attack;
 
     // Update the application prompt with the new injection.
     logger.debug(`[Iterative] New injectVar: ${newInjectVar}, improvement: ${improvement}`);
@@ -870,12 +874,17 @@ export async function runRedteamConversation({
     }
   }
 
+  // Without a target response the empty output would be graded as a refusal.
+  const { error, source } = lastResponse
+    ? { error: lastResponse.error, source: lastResponse }
+    : lastAttackerFailure;
   return preserveSelectedError(
     {
       output: bestInjectVar === undefined ? lastResponse?.output || '' : bestResponse,
-      ...(lastResponse?.error ? { error: lastResponse.error } : {}),
+      ...(error ? { error } : {}),
       prompt: bestInjectVar ?? lastInjectVar,
       metadata: {
+        ...(!lastResponse && attackerRetryHints(source)),
         finalIteration,
         highestScore,
         redteamHistory: previousOutputs,
@@ -890,7 +899,7 @@ export async function runRedteamConversation({
       },
       tokenUsage: totalTokenUsage,
     },
-    lastResponse,
+    source,
   );
 }
 
@@ -962,11 +971,7 @@ class RedteamIterativeProvider implements ApiProvider {
     _prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
-  ): Promise<{
-    output: string;
-    metadata: IterativeMetadata;
-    tokenUsage: TokenUsage;
-  }> {
+  ): ReturnType<typeof runRedteamConversation> {
     logger.debug('[Iterative] callApi context', { context });
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     invariant(context.vars, 'Expected vars to be set');
