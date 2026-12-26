@@ -774,6 +774,8 @@ tests:
       expected_values: ['option1', 'option2', 'option3']
 ```
 
+Each array item is used as one value, so items can contain commas. This works when the assertion value is only the variable, as in `'{{expected_values}}'`.
+
 ## External Data Sources
 
 ### Google Sheets

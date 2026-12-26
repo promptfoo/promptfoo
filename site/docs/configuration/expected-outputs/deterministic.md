@@ -161,6 +161,22 @@ This checks for the two values `1,000` and `in stock`.
 
 Compact assertion strings in CSV, XLSX, and Google Sheets `__expected` columns use comma-separated values. Quote values containing commas; see [CSV test cases](/docs/configuration/test-cases#csv-with-assertions) for escaping details.
 
+The list can also come from an array variable. When `value` is a single `{{ var }}` that holds an array, each item is checked as one value, so items can contain commas or quotes. A string variable is still split on commas.
+
+```yaml
+defaultTest:
+  options:
+    disableVarExpansion: true
+tests:
+  - vars:
+      cities: ['Paris, France', 'Lyon, France']
+    assert:
+      - type: contains-any
+        value: '{{ cities }}'
+```
+
+Without `disableVarExpansion`, an array variable expands into one test case per item. See [Passing Arrays to Assertions](/docs/configuration/test-cases#passing-arrays-to-assertions).
+
 ### Regex
 
 The `regex` assertion checks if the LLM output matches the provided regular expression.
