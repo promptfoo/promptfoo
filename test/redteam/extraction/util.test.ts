@@ -71,6 +71,27 @@ describe('local profile extraction', () => {
     expect(await extractSystemPurpose(model, prompts)).toBe('');
   });
 
+  it('extracts a purpose that is on its own line between the tags', async () => {
+    model.callApi.mockResolvedValue({
+      output: 'Here is the purpose:\n<Purpose>\nEcommerce chatbot that sells shoes\n</Purpose>',
+    });
+    expect(await extractSystemPurpose(model, prompts)).toBe('Ecommerce chatbot that sells shoes');
+  });
+
+  it.each([
+    [{ error: 'API call failed' }, 'API call failed'],
+    [new Error('quota exceeded'), 'quota exceeded'],
+  ])('returns an empty purpose when local extraction fails (%s)', async (failure, problem) => {
+    const warning = vi.spyOn(logger, 'warn');
+    if (failure instanceof Error) {
+      model.callApi.mockRejectedValue(failure);
+    } else {
+      model.callApi.mockResolvedValue(failure);
+    }
+    expect(await extractSystemPurpose(model, prompts)).toBe('');
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining(problem));
+  });
+
   it('reports a rejected local request and returns an empty entity list', async () => {
     const warning = vi.spyOn(logger, 'warn');
     model.callApi.mockRejectedValue(new Error('quota exceeded'));
