@@ -290,7 +290,6 @@ const OPTIONAL_END_TAG_ELEMENTS = new Set([
   'colgroup',
   'caption',
   'tbody',
-  'tfoot',
   'tr',
   'td',
   'th',
@@ -348,9 +347,12 @@ function hasUnclosedParagraphInLink(element: HtmlElement, previous: HtmlNode | u
 }
 
 function canOmitEndTag(element: HtmlElement, tagName: string): boolean {
-  if ((tagName === 'thead' || tagName === 'dt') && element.parentNode) {
+  if ((tagName === 'thead' || tagName === 'tfoot' || tagName === 'dt') && element.parentNode) {
     const parent = element.parentNode;
     const next = parent.childNodes[getSiblingIndex(parent, element) + 1];
+    if (tagName === 'tfoot') {
+      return !next;
+    }
     if (!next || !isElementNode(next)) {
       return false;
     }
