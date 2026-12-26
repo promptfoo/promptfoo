@@ -357,7 +357,7 @@ describe('ImageToVideoAiProvider', () => {
     });
 
     it('returns timeout error when polling exceeds maxPollAttempts', async () => {
-      queue({ task_id: 'task-slow' }, { status: 'processing' }, { status: 'processing' });
+      queue({ task_id: 'Status 429' }, { status: 'processing' }, { status: 'processing' });
       const provider = new ImageToVideoAiProvider({
         config: {
           apiKey: 'test-key',
@@ -369,8 +369,9 @@ describe('ImageToVideoAiProvider', () => {
 
       const result = await provider.callApi('Slow render');
       expect(result.error).toContain('timed out after 2 polling attempts');
+      expect(result.error).not.toContain('Status 429');
       expect(result.metadata).toMatchObject({
-        jobId: 'task-slow',
+        jobId: 'Status 429',
         status: 'processing',
         attempts: 2,
       });

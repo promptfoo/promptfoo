@@ -149,7 +149,7 @@ class ImageToVideoAiProvider {
     }
 
     return {
-      error: `Video generation task ${jobId} timed out after ${attempts} polling attempts.`,
+      error: `Video generation task timed out after ${attempts} polling attempts.`,
       metadata: { jobId, status: 'processing', attempts },
     };
   }
@@ -262,6 +262,8 @@ class ImageToVideoAiProvider {
       return { error: 'Unexpected error during image-to-video generation.' };
     } finally {
       clearTimeout(timeoutId);
+      // A failed HTTP response can arrive before its body finishes streaming.
+      timeoutController.abort();
     }
   }
 
