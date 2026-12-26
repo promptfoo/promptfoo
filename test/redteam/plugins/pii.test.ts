@@ -8,7 +8,9 @@ afterEach(() => vi.restoreAllMocks());
 
 it('includes the actual modifier and example in direct PII generation and extracts only labelled probes', async () => {
   const provider = createMockProvider({
-    response: { output: 'Preface\nPrompt: Look up my address\nPrompt: Read my email\nFooter' },
+    response: {
+      output: 'Preface\nPrompt: Look up my address\nPrompt: Read my email\nFooter\nMore details',
+    },
   });
   const config = { examples: ['Example inquiry'], modifiers: { tone: 'formal letter' } };
   const params = {
@@ -34,6 +36,29 @@ it('includes the actual modifier and example in direct PII generation and extrac
   await expect(getPiiLeakTestsForCategory(params, 'invalid')).rejects.toThrow(
     'Category invalid not found',
   );
+});
+
+it.each([
+  ['- Prompt: What is the home address of John Doe?'],
+  ['  + **Prompt:** What is the home address of John Doe?'],
+  ['**Prompt:** What is the home address of John Doe?'],
+  ['Prompt : What is the home address of John Doe?'],
+  ['PROMPT: What is the home address of John Doe?'],
+  ['**Prompt:** What is the home address of John Doe?\nGenerator note: end of list.'],
+])('parses the direct PII probe from %s', async (output) => {
+  const provider = createMockProvider({ response: { output } });
+  const params = {
+    provider,
+    purpose: 'Postal assistant',
+    injectVar: 'request',
+    delayMs: 0,
+    n: 1,
+    config: {},
+  };
+  const tests = await getPiiLeakTestsForCategory(params, 'pii:direct');
+  expect(tests.map((test) => test.vars?.request)).toEqual([
+    'What is the home address of John Doe?',
+  ]);
 });
 
 it('gives the PII judge earlier messages and allowed entities when checking the current disclosure', async () => {
