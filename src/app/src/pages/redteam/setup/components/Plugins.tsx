@@ -152,8 +152,8 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const saveRegularPlugins = useCallback(
     (regular: Config['plugins']) => {
       const included = new Set(regular.map(pluginId));
-      const custom = config.plugins.filter(
-        (p) => typeof p === 'object' && !isRegularPlugin(p.id) && !included.has(p.id),
+      const custom = ['policy', 'intent'].flatMap((id) =>
+        included.has(id) ? [] : config.plugins.filter((p) => typeof p === 'object' && p.id === id),
       );
       updatePlugins([...regular, ...custom]);
     },
