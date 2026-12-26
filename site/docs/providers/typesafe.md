@@ -215,7 +215,7 @@ prompts:
   - '{"photo":"kitchen-9fc2"}'
 ```
 
-The provider adds TypeSafe's image opt-in header when you configure assets or a Box question. Read `output.mug.box` for the edges of the bounding rectangle, measured as fractions of the image width and height. Use non-sensitive images since the configuration can be saved with eval results.
+Box questions require an image asset. Promptfoo adds TypeSafe's image opt-in header for asset requests. Read `output.mug.box` for the edges of the bounding rectangle, measured as fractions of the image width and height. Jev returns a box even when the object is absent. If presence is uncertain, add a Noul question to check it before using the coordinates. Use non-sensitive images since the configuration can be saved with eval results.
 
 ## Limitations
 
