@@ -61,17 +61,7 @@ tests:
 promptfoo eval
 ```
 
-You'll see results comparing both models:
-
-```text
-┌─────────────────────────┬──────────┬──────────┐
-│ Prompt                  │ Flash    │ v4       │
-├─────────────────────────┼──────────┼──────────┤
-│ Thank you for calling...│ ✓ Pass   │ ✓ Pass   │
-│ Latency: <3s            │ 847ms    │ 1,234ms  │
-│ Cost: <$0.01            │ $0.004   │ $0.008   │
-└─────────────────────────┴──────────┴──────────┘
-```
+Check whether each model met the latency and cost thresholds. For a fresh latency comparison, run `promptfoo eval --no-cache`.
 
 ### Step 4: View Results
 

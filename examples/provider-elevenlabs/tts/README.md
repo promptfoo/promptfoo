@@ -39,10 +39,7 @@ npx promptfoo@latest view
 
 ## What to look for
 
-1. **Model differences**: Flash v2.5 has lowest latency (~200ms), Multilingual v2 best quality
-2. **Streaming benefits**: First chunk arrives in ~75ms for real-time feel
-3. **Cost tracking**: $0.04 per 1,000 characters for Flash and $0.08 for Multilingual v2 or Eleven v4 at [API list prices](https://elevenlabs.io/pricing/api).
-4. **Audio metadata**: Duration, size, format info in response
+Listen to the same prompt across models. Compare the time to the first streamed chunk with the total latency and check the estimated cost against your budget. Estimates use [model-specific API rates](https://elevenlabs.io/pricing/api).
 
 ## Available voices
 

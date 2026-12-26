@@ -43,7 +43,7 @@ The bundled `audio-path.mjs` variable transform resolves relative `vars.audioFil
 
 ## Configuration
 
-Use `scribe_v3`, `scribe_v2` (default) or `scribe_v2_medical` for file transcription. [ElevenLabs scheduled Scribe v1 for removal on July 9, 2026](https://elevenlabs.io/docs/changelog/2026/6/8). The realtime Scribe model uses a separate API.
+Use `scribe_v3`, `scribe_v2` (default) or `scribe_v2_medical` for file transcription. The realtime Scribe model uses a separate API.
 
 ### Basic Transcription
 
@@ -179,7 +179,7 @@ tests:
 
 ### Cost Threshold
 
-STT cost estimates require an API response with a known audio duration (`audio_duration_secs` or `duration_ms`). When duration is unavailable, the provider omits `cost`, and a `cost` assertion reports an unsupported-provider error. Omit cost assertions for native Scribe responses without duration; missing cost does not mean the transcription was free.
+STT cost estimates require an API response with a known audio duration (`audio_duration_secs` or `duration_ms`). When duration is unavailable, the provider omits `cost`, and a `cost` assertion reports an unsupported-provider error. Only set a cost threshold if the endpoint reports duration and the model has a known rate.
 
 ### Latency Threshold
 

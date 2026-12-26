@@ -273,7 +273,7 @@ providers:
 
 ## Cost Optimization
 
-Flash v2.5 synthesis costs $0.04 per 1,000 characters at [API list prices](https://elevenlabs.io/pricing/api). Other models and operations can have different rates.
+Promptfoo estimates synthesis cost from the character count and the [model’s API rate](https://elevenlabs.io/pricing/api). Additional operations can incur separate charges.
 
 **Cost Tracking**:
 

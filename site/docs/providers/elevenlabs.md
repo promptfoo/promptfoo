@@ -111,7 +111,7 @@ providers:
 
 Transcribe audio with speaker diarization and accuracy metrics. Use `scribe_v3`, `scribe_v2` (default) or `scribe_v2_medical` for batch transcription. [Realtime Scribe and Text to Dialogue](https://elevenlabs.io/docs/overview/models) use separate WebSocket APIs.
 
-[ElevenLabs scheduled Scribe v1 for removal on July 9, 2026](https://elevenlabs.io/docs/changelog/2026/6/8). The legacy `modelId: scribe_v1` remains configurable for compatible endpoints.
+The [legacy](https://elevenlabs.io/docs/changelog/2026/6/8) `modelId: scribe_v1` remains configurable for compatible endpoints.
 
 - `elevenlabs:stt` - Speech-to-text transcription
 
@@ -405,7 +405,7 @@ providers:
 
 Promptfoo reports estimated costs when the provider has enough usage information. Estimates use [ElevenAPI list prices](https://elevenlabs.io/pricing/api). Models without a known rate omit the estimate. Your bill can vary by plan and add-ons.
 
-Batch transcription estimates use [`audio_duration_secs`](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) or a compatible endpoint's `duration_ms`. If the response omits duration, Promptfoo omits `cost`. A `cost` assertion requires a reported cost.
+Batch transcription estimates use [`audio_duration_secs`](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) or a compatible endpoint's `duration_ms`. If the response omits duration, Promptfoo omits `cost`. A `cost` assertion requires a reported cost. Cached TTS and STT results retain the estimate for budget assertions and incur no new charge. Custom `baseUrl` endpoints bypass the shared cache.
 
 For responses that include a cost estimate, apply a budget assertion:
 
@@ -821,11 +821,7 @@ curl -H "xi-api-key: $ELEVENLABS_API_KEY" https://api.elevenlabs.io/v1/voices
 
 **Issue: Cost estimates don't match billing**
 
-Solution: Cost tracking is estimated based on:
-
-- TTS: Character count × model rate
-- STT: Known audio duration × per-minute rate; omitted when duration is unavailable
-- Agents: Conversation duration × LLM rates
+Speech synthesis estimates use character count. Batch transcription estimates use reported duration. Voice isolation approximates duration from file size at 256 kbit/s. Agent estimates use conversation duration and exclude LLM charges.
 
 For exact costs, check your [ElevenLabs billing dashboard](https://elevenlabs.io/app/usage).
 
