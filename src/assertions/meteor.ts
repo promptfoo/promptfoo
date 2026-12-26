@@ -272,9 +272,10 @@ async function calculateMeteorScore(
     throw new Error('Invalid inputs');
   }
 
+  const candidateTokens = tokenize(candidate);
   const scores = await Promise.all(
     references.map((reference) =>
-      calculateSingleMeteorScore(tokenize(reference), tokenize(candidate), alpha, beta, gamma),
+      calculateSingleMeteorScore(tokenize(reference), candidateTokens, alpha, beta, gamma),
     ),
   );
 

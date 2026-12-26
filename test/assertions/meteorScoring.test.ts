@@ -1,14 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { handleMeteorAssertion } from '../../src/assertions/meteor';
+import { runAssertion } from '../../src/assertions';
 
-import type { AssertionParams } from '../../src/types/index';
-
-function score(outputString: string, renderedValue: string | string[]) {
-  return handleMeteorAssertion({
-    assertion: { type: 'meteor' },
-    outputString,
-    renderedValue,
-  } as AssertionParams);
+function score(output: string, value: string | string[]) {
+  return runAssertion({
+    assertion: { type: 'meteor', value },
+    test: {},
+    providerResponse: { output },
+  });
 }
 
 describe('METEOR whitespace tokenization', () => {
