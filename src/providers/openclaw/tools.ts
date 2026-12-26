@@ -46,6 +46,10 @@ export class OpenClawToolInvokeProvider implements ApiProvider {
     this.timeoutMs = this.openclawConfig.timeoutMs ?? getRequestTimeoutMs();
   }
 
+  getFingerprintConfig() {
+    return { ...this.openclawConfig, gateway_url: this.gatewayUrl };
+  }
+
   id(): string {
     return `openclaw:tools:${this.toolName}`;
   }

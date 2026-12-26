@@ -94,6 +94,9 @@ npx promptfoo@latest eval -o report.html
 # JUnit XML for native CI test-report viewers
 npx promptfoo@latest eval -o results.junit.xml
 
+# SARIF for GitHub code scanning
+npx promptfoo@latest eval -o results.sarif
+
 # Multiple formats
 npx promptfoo@latest eval -o results.json -o report.html -o results.junit.xml
 ```

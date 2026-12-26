@@ -132,6 +132,11 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     return getGoogleApiBaseUrl(this.config, this.env);
   }
 
+  getFingerprintConfig() {
+    // The endpoint can come from the environment. Never include the environment itself.
+    return { ...this.config, modelName: this.modelName, apiBaseUrl: this.getApiBaseUrl() };
+  }
+
   /**
    * Get authentication headers for Google AI Studio.
    * API key is passed via x-goog-api-key header for improved security.

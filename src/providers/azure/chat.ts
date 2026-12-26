@@ -57,6 +57,10 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
   private mcpSession?: McpClientSession;
   private functionCallbackHandler: FunctionCallbackHandler;
 
+  protected override getFingerprintOperation() {
+    return 'chat';
+  }
+
   constructor(
     deploymentName: string,
     options: AzureProviderOptions<AzureChatResponsesOptions> = {},

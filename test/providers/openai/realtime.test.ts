@@ -512,6 +512,33 @@ describe('persistent turns', () => {
     expect(next.events('conversation.item.create')[0]).toHaveProperty('previous_item_id', null);
   });
 
+  it('fingerprints stateless turns the same before and after the first call', async () => {
+    const p = provider();
+    const first = p.getFingerprintConfig({});
+    expect(first).toMatchObject({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 })).toMatchObject({ maintainContext: true });
+    await turn(p, context());
+    expect(p.getFingerprintConfig({})).toEqual(first);
+  });
+
+  it('fingerprints the handler that the current row runs', async () => {
+    const configured = async () => 'configured';
+    const current = async () => 'current';
+    const earlier = async () => 'earlier';
+    const p = provider({ functionCallHandler: configured });
+    const row = { promptConfig: { functionCallHandler: current } };
+    const first = p.getFingerprintConfig(row);
+    expect(first.functionCallHandler).toBe(current);
+    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
+    await turn(p, context(undefined, { functionCallHandler: earlier }));
+    expect(p.getFingerprintConfig(row)).toEqual(first);
+    // A row without a handler runs the handler that the earlier row left.
+    const inherited = p.getFingerprintConfig({}).functionCallHandler;
+    expect(inherited).toBe(earlier);
+    await turn(p, context());
+    expect(p.config.functionCallHandler).toBe(inherited);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);

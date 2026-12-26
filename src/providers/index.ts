@@ -153,6 +153,7 @@ function registerProviderDeclaration(
       defaultApiKeyEnvar,
       defaultHeaders,
       scopedApiKey,
+      basePath: typeof config.basePath === 'string' ? config.basePath : undefined,
     });
   } else {
     // Cloud resolution already registered the underlying adapter.

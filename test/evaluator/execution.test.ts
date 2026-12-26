@@ -22,6 +22,7 @@ import {
   type TestCase,
   type TestSuite,
 } from '../../src/types/index';
+import { createSarifLog } from '../../src/util/sarif';
 import { sleepWithAbort } from '../../src/util/time';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createMockProvider } from '../factories/provider';
@@ -266,6 +267,115 @@ describe('evaluator execution control', () => {
       save.mockRestore();
       log.mockRestore();
     }
+  });
+
+  it.each(['interrupted', 'target unavailable'])(
+    'keeps the missing result marker after an early exit (%s)',
+    async (exit) => {
+      const controller = new AbortController();
+      const provider = createMockProvider({ response: { output: 'answer' } });
+      provider.callApi.mockImplementation(async () => {
+        if (exit === 'interrupted') {
+          controller.abort();
+          return { output: 'answer' };
+        }
+        return { error: 'Forbidden', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+      });
+      const suite = { ...singleStep(provider), tests: [{}, {}] };
+      const record = await Eval.create({}, suite.prompts);
+      vi.spyOn(record, 'addResult').mockRejectedValue(new Error('save failed'));
+      const finalSave = vi.spyOn(record, 'save');
+      onTestFinished(() => {
+        vi.restoreAllMocks();
+      });
+
+      await evaluate(suite, record, { abortSignal: controller.signal, maxConcurrency: 1 });
+
+      expect(provider.callApi).toHaveBeenCalledTimes(1);
+      expect(finalSave).toHaveBeenCalledTimes(1);
+      expect(record.hasIncompleteResults).toBe(true);
+      expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(true);
+    },
+  );
+
+  it.each([
+    ['interrupted', true],
+    ['interrupted', false],
+    ['target unavailable', true],
+    ['target unavailable', false],
+  ])(
+    'rejects SARIF for unexecuted tests until a resume (%s, persisted: %s)',
+    async (exit, persisted) => {
+      const controller = new AbortController();
+      const provider = createMockProvider({ response: { output: 'answer' } });
+      provider.callApi.mockImplementationOnce(async () => {
+        if (exit === 'interrupted') {
+          controller.abort();
+          return { output: 'answer' };
+        }
+        return { error: 'Forbidden', metadata: { http: { status: 403, statusText: 'Forbidden' } } };
+      });
+      const suite = { ...singleStep(provider), tests: [{}, {}] };
+      const record = persisted ? await Eval.create({}, suite.prompts) : new Eval({});
+      await evaluate(suite, record, { abortSignal: controller.signal, maxConcurrency: 1 });
+
+      expect(provider.callApi).toHaveBeenCalledTimes(1);
+      expect(record.resultPersistenceFailed).toBe(false);
+      await expect(createSarifLog(record)).rejects.toThrow(/incomplete/i);
+      if (!persisted) {
+        return;
+      }
+      const reopened = (await Eval.findById(record.id))!;
+      await expect(createSarifLog(reopened)).rejects.toThrow(/incomplete/i);
+
+      cliState.resume = true;
+      await evaluate(suite, reopened, { maxConcurrency: 1 });
+      expect(provider.callApi).toHaveBeenCalledTimes(2);
+      expect(reopened.hasIncompleteResults).toBe(false);
+      expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(false);
+    },
+  );
+
+  it('writes SARIF when the last planned row stops the run', async () => {
+    const provider = createMockProvider({
+      response: {
+        error: 'Forbidden',
+        metadata: { http: { status: 403, statusText: 'Forbidden' } },
+      },
+    });
+    const record = await Eval.create({}, [toPrompt('Test prompt')]);
+    await evaluate(singleStep(provider), record, {});
+    const { results } = (await createSarifLog(record)).runs[0];
+    expect(results).toMatchObject([{ ruleId: 'promptfoo/eval-error' }]);
+  });
+
+  it('clears the missing result marker only after a resume saves every row', async () => {
+    const provider = createMockProvider({ response: { output: 'answer' } });
+    const suite = { ...singleStep(provider), tests: [{}, {}, {}] };
+    const record = await Eval.create({}, suite.prompts);
+    const save = vi.spyOn(EvalResult, 'createFromEvaluateResult');
+    save.mockRejectedValueOnce(new Error('save failed'));
+    await evaluate(suite, record, { maxConcurrency: 1 });
+    expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(true);
+
+    async function resume() {
+      const reopened = (await Eval.findById(record.id))!;
+      cliState.resume = true;
+      await evaluate(suite, reopened, { maxConcurrency: 1 });
+      return (await Eval.findById(record.id))!;
+    }
+    save.mockRejectedValueOnce(new Error('save failed again'));
+    expect((await resume()).hasIncompleteResults).toBe(true);
+
+    // An unrelated save cannot certify the rows, and a stale record cannot undo the repair.
+    const stale = (await Eval.findById(record.id))!;
+    await stale.save();
+    expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(true);
+    const repaired = await resume();
+    expect(repaired.hasIncompleteResults).toBe(false);
+    expect((await createSarifLog(repaired)).runs[0].results).toEqual([]);
+    await stale.save();
+    expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(false);
   });
 
   it('counts a provider error with partial output as an error and gives it no credit', async () => {

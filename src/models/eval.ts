@@ -386,6 +386,21 @@ export default class Eval {
   runtimeOptions?: EvalRuntimeOptions;
   _shared: boolean = false;
   resultPersistenceFailed: boolean = false;
+  // Rows are missing because a run stopped early or an earlier run could not save them.
+  // Retry and JSONL recovery use resultPersistenceFailed for the current run only.
+  private resultsIncomplete = false;
+  /** Completeness that this run established and save() has not written yet. */
+  private unsavedCompleteness?: 'complete' | 'incomplete';
+
+  get hasIncompleteResults(): boolean {
+    return this.resultsIncomplete || this.resultPersistenceFailed;
+  }
+
+  setResultsIncomplete(incomplete: boolean) {
+    this.resultsIncomplete = incomplete;
+    this.unsavedCompleteness = incomplete ? 'incomplete' : 'complete';
+  }
+
   /**
    * The first non-transient HTTP status among the rows added in this run. It stands in for
    * the database when that cannot be queried afterwards.
@@ -483,6 +498,7 @@ export default class Eval {
       generationDurationMs,
       evaluationDurationMs,
     });
+    evalInstance.resultsIncomplete = resultsObj?.['incomplete'] === true;
     if (eval_.results && 'table' in eval_.results) {
       evalInstance.oldResults = eval_.results as EvaluateSummaryV2;
     }
@@ -540,6 +556,7 @@ export default class Eval {
       durationMs?: number;
       generationDurationMs?: number;
       evaluationDurationMs?: number;
+      incomplete?: boolean;
     },
   ): Promise<Eval> {
     const createdAt = opts?.createdAt || new Date();
@@ -551,7 +568,8 @@ export default class Eval {
 
     const datasetId = sha256(JSON.stringify(config.tests || []));
 
-    const durationResults = {
+    const runResults = {
+      ...(opts?.incomplete && { incomplete: true }),
       ...(opts?.durationMs !== undefined && { durationMs: opts.durationMs }),
       ...(opts?.generationDurationMs !== undefined && {
         generationDurationMs: opts.generationDurationMs,
@@ -568,7 +586,7 @@ export default class Eval {
         author,
         description: config.description,
         config: sanitizeTracingConfigForPersistence(config),
-        results: durationResults,
+        results: runResults,
         vars: opts?.vars || [],
         runtimeOptions: sanitizeRuntimeOptions(opts?.runtimeOptions),
         prompts: opts?.completedPrompts || [],
@@ -602,7 +620,7 @@ export default class Eval {
 
     invalidateEvaluationCache(evalId);
 
-    return new Eval(config, {
+    const evalInstance = new Eval(config, {
       id: evalId,
       author,
       createdAt,
@@ -612,6 +630,8 @@ export default class Eval {
       generationDurationMs: opts?.generationDurationMs,
       evaluationDurationMs: opts?.evaluationDurationMs,
     });
+    evalInstance.resultsIncomplete = opts?.incomplete === true;
+    return evalInstance;
   }
 
   constructor(
@@ -694,11 +714,13 @@ export default class Eval {
       invariant(this.oldResults, 'Old results not found');
       updateObj.results = this.oldResults;
     } else if (
+      this.resultPersistenceFailed ||
+      this.unsavedCompleteness !== undefined ||
       this.durationMs !== undefined ||
       this.generationDurationMs !== undefined ||
       this.evaluationDurationMs !== undefined
     ) {
-      // For V4 evals, atomically merge duration fields into the results column
+      // For V4 evals, atomically merge run metadata into the results column
       // using json_set so concurrent save() calls don't clobber each other's keys.
       // Guard against malformed or non-object JSON (arrays, strings, null) in legacy rows.
       let expr: SQL = sql`CASE WHEN json_valid(${evalsTable.results}) AND json_type(${evalsTable.results}) = 'object' THEN ${evalsTable.results} ELSE '{}' END`;
@@ -711,9 +733,17 @@ export default class Eval {
       if (this.evaluationDurationMs !== undefined) {
         expr = sql`json_set(${expr}, '$.evaluationDurationMs', ${this.evaluationDurationMs})`;
       }
+      // Clear the marker only after a resume verified every planned row. An unrelated
+      // concurrent save cannot certify that missing rows were restored.
+      if (this.resultPersistenceFailed || this.unsavedCompleteness === 'incomplete') {
+        expr = sql`json_set(${expr}, '$.incomplete', json('true'))`;
+      } else if (this.unsavedCompleteness === 'complete') {
+        expr = sql`json_remove(${expr}, '$.incomplete')`;
+      }
       updateObj.results = expr;
     }
     await db.update(evalsTable).set(updateObj).where(eq(evalsTable.id, this.id)).run();
+    this.unsavedCompleteness = undefined;
     notifyEvaluationChanged(this.id);
     this.persisted = true;
   }
@@ -1576,6 +1606,7 @@ export default class Eval {
       results,
       stats,
       ...(repeatStability && { repeatStability }),
+      ...(this.hasIncompleteResults && { incomplete: true }),
     };
   }
 

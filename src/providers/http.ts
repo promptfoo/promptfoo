@@ -1664,6 +1664,14 @@ async function createHttpsAgent(
 export class HttpProvider implements ApiProvider {
   url: string;
   config: HttpProviderConfig;
+  readonly #fingerprintCallbacks: Record<string, unknown>;
+
+  getFingerprintConfig() {
+    return Object.keys(this.#fingerprintCallbacks).length
+      ? { ...this.config, ...this.#fingerprintCallbacks }
+      : undefined;
+  }
+
   private transformResponse: Promise<
     (data: any, text: string, context?: TransformResponseContext) => ProviderResponse
   >;
@@ -1689,6 +1697,19 @@ export class HttpProvider implements ApiProvider {
 
   constructor(url: string, options: ProviderOptions) {
     this.config = HttpProviderConfigSchema.parse(options.config);
+    // Zod wraps callbacks in identical validation functions. Keep the originals
+    // for fingerprinting only, and execute the validated callbacks as usual.
+    this.#fingerprintCallbacks = Object.fromEntries(
+      Object.entries(this.config)
+        .filter(([, value]) => typeof value === 'function')
+        .map(([key]) => [key, options.config[key]]),
+    );
+    if (typeof this.config.session?.responseParser === 'function') {
+      this.#fingerprintCallbacks.session = {
+        ...this.config.session,
+        responseParser: options.config.session.responseParser,
+      };
+    }
     validateMultipartConfig(this.config);
     if (!this.config.tokenEstimation && cliState.config?.redteam) {
       this.config.tokenEstimation = { enabled: true, multiplier: 1.3 };

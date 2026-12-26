@@ -393,6 +393,7 @@ async function createImportedV3Eval(
     completedPrompts: evalData.results.prompts,
     vars: extractVars(evalData),
     runtimeOptions: evalData.runtimeOptions,
+    incomplete: evalData.results.incomplete === true,
     ...extractDurations(evalData),
   });
   const importedTraceIds = await importTraces(traces, evalRecord.id, context.newId);

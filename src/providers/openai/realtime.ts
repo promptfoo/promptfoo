@@ -168,6 +168,10 @@ type RealtimeUserContent =
       image_url: string;
     };
 
+function hasConversationId(id: unknown): boolean {
+  return typeof id === 'number' || (typeof id === 'string' && id !== '');
+}
+
 export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   static OPENAI_REALTIME_MODELS = OPENAI_REALTIME_MODELS;
 
@@ -477,6 +481,15 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     return 'inf';
   }
 
+  // Requests keep the provider headers that the row does not replace.
+  protected override getRowHeaders(promptConfig?: OpenAiRealtimeOptions) {
+    return { ...this.config.headers, ...promptConfig?.headers };
+  }
+
+  protected override getFingerprintOperation() {
+    return 'realtime';
+  }
+
   constructor(
     modelName: string,
     options: { config?: OpenAiRealtimeOptions; id?: string; env?: EnvOverrides } = {},
@@ -502,6 +515,22 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     if (this.config.maintainContext === undefined) {
       this.config.maintainContext = true;
     }
+  }
+
+  override getFingerprintConfig(context?: {
+    conversationId?: unknown;
+    promptConfig?: OpenAiRealtimeOptions;
+  }) {
+    // Match callApi(): the handler of this row replaces the handler in this.config.
+    // A row without a handler runs the one that is already there.
+    const promptHandler = context?.promptConfig?.functionCallHandler;
+    const config = {
+      ...super.getFingerprintConfig(context),
+      ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
+    };
+    return context && !hasConversationId(context.conversationId)
+      ? { ...config, maintainContext: false }
+      : config;
   }
 
   // Resolve a tool-iteration cap with a sane default and clamp on absurd values.
@@ -770,16 +799,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       this.config.functionCallHandler = context.prompt.config.functionCallHandler;
     }
 
-    // If no conversationId is provided in the metadata, set maintainContext to false
-    const conversationId =
-      context?.test && 'metadata' in context.test
-        ? (context.test.metadata as Record<string, any>)?.conversationId
-        : undefined;
-
-    if (
-      conversationId === '' ||
-      (typeof conversationId !== 'string' && typeof conversationId !== 'number')
-    ) {
+    if (!hasConversationId(context?.test?.metadata?.conversationId)) {
       this.config.maintainContext = false;
     }
 

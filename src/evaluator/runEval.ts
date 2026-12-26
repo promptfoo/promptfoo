@@ -48,6 +48,15 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { transform } from '../util/transform';
+import {
+  hashConsumedRegisters,
+  hashConversationTurn,
+  hashPrivateProviderConfig,
+  hashPromptExport,
+  rememberConversationTurn,
+  rememberRegisterInput,
+  removeIdentityDigests,
+} from './resultProcessing';
 import type winston from 'winston';
 
 import type {
@@ -368,7 +377,10 @@ function attachConversationVar({
     !test.options?.disableConversationVar &&
     usesConversation
   ) {
-    vars._conversation = conversations?.[conversationKey] || [];
+    // Later turns must not change the history used to identify this result.
+    const priorTurns = conversations?.[conversationKey]?.slice() ?? [];
+    vars._conversation = priorTurns;
+    return priorTurns;
   }
 }
 
@@ -941,10 +953,13 @@ function sanitizeResponseMetadata(response: ProviderResponse) {
     return;
   }
   const sanitizedMetadata = safeJsonStringify(response.metadata);
-  response.metadata = sanitizedMetadata ? JSON.parse(sanitizedMetadata) : {};
+  const metadata = sanitizedMetadata ? JSON.parse(sanitizedMetadata) : {};
+  removeIdentityDigests(metadata);
+  response.metadata = metadata;
 }
 
 function updateConversationHistory({
+  inputHash,
   conversationKey,
   conversations,
   renderedJson,
@@ -953,6 +968,7 @@ function updateConversationHistory({
 }: {
   conversationKey: string;
   conversations?: EvalConversations;
+  inputHash?: string;
   renderedJson: unknown;
   renderedPrompt: string;
   response: ProviderResponse;
@@ -963,12 +979,17 @@ function updateConversationHistory({
 
   const conversationLastInput = getConversationLastInput(renderedJson);
   conversations[conversationKey] = conversations[conversationKey] || [];
-  conversations[conversationKey].push({
+  const turn = {
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
     output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
-  });
+  };
+  if (inputHash) {
+    rememberConversationTurn(turn, inputHash);
+  }
+  conversations[conversationKey].push(turn);
+  return turn;
 }
 
 function getConversationLastInput(renderedJson: unknown) {
@@ -1453,13 +1474,22 @@ export async function runEvalInternal(
   );
 
   const state = createRunEvalState({ provider, prompt, promptIndex, test });
-  attachConversationVar({
+  const priorTurns = attachConversationVar({
     conversations,
     conversationKey: state.conversationKey,
     prompt,
     test,
     vars: state.vars,
   });
+  const registerInputsHash = hashConsumedRegisters(registers, prompt, test, [
+    provider.config,
+    isApiProvider(test.provider) && test.provider.config,
+    state.setup.prompt.config,
+  ]);
+  const inputHash =
+    conversations && Array.isArray(state.vars._conversation)
+      ? hashConversationTurn(prompt, test, registerInputsHash)
+      : undefined;
   Object.assign(state.vars, registers);
   Object.assign(
     state.vars,
@@ -1470,6 +1500,22 @@ export async function runEvalInternal(
       testIndex,
     }),
   );
+
+  const promptExportHash = hashPromptExport(prompt);
+  let providerConfigHash = hashPrivateProviderConfig(provider, test, state.setup.prompt.config);
+  function withRowIdentity(metadata: EvaluateResult['metadata']) {
+    return providerConfigHash || promptExportHash || registerInputsHash
+      ? {
+          ...metadata,
+          __promptfoo: {
+            ...metadata?.__promptfoo,
+            ...(providerConfigHash && { providerConfigHash }),
+            ...(promptExportHash && { promptExportHash }),
+            ...(registerInputsHash && { registerInputsHash }),
+          },
+        }
+      : metadata;
+  }
 
   let setup = state.setup;
   let latencyMs = 0;
@@ -1492,6 +1538,8 @@ export async function runEvalInternal(
       vars: state.vars,
     });
     setup = rendered.setup;
+    // A prompt function can return a config that changes the request.
+    providerConfigHash = hashPrivateProviderConfig(provider, test, setup.prompt.config);
     if (!test.providerOutput) {
       const activeProvider = isApiProvider(test.provider) ? test.provider : provider;
       workspace = await createAgentWorkspaceForConfig(
@@ -1551,7 +1599,8 @@ export async function runEvalInternal(
             response.metadata = { ...response.metadata, ...(await stepWorkspace.metadata()) };
           }
 
-          updateConversationHistory({
+          const currentTurn = updateConversationHistory({
+            inputHash,
             conversationKey: state.conversationKey,
             conversations,
             renderedJson: rendered.renderedJson,
@@ -1620,6 +1669,12 @@ export async function runEvalInternal(
               tokenUsage,
             },
           };
+          // Grade through this turn, even if deferred grading runs after later turns.
+          // Keep the prompt inputs in persistedVars unchanged for fingerprinting.
+          const gradingVars =
+            currentTurn && priorTurns && persistedVars._conversation === priorTurns
+              ? { ...persistedVars, _conversation: [...priorTurns, currentTurn] }
+              : persistedVars;
           await applyRunEvalResponseOutcome({
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
@@ -1638,12 +1693,14 @@ export async function runEvalInternal(
             testIdx: testIndex,
             testSuite,
             traceContext: executionTraceContext,
-            vars: persistedVars,
+            vars: gradingVars,
           });
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
-            registers[test.options.storeOutputAs] = ret.response.output;
+            const name = test.options.storeOutputAs;
+            registers[name] = ret.response.output;
+            rememberRegisterInput(registers, name, prompt, test, registerInputsHash);
           }
 
           return [ret];
@@ -1666,6 +1723,9 @@ export async function runEvalInternal(
     if (workspace && deferredGrading) {
       deferredGradingPromises.set(rows[0], deferredGrading.finally(workspace.remove));
       workspace = undefined;
+    }
+    for (const row of rows) {
+      row.metadata = withRowIdentity(row.metadata);
     }
     return rows;
   } catch (err) {
@@ -1706,7 +1766,7 @@ export async function runEvalInternal(
         testIdx: testIndex,
         testCase: test,
         promptId: prompt.id || '',
-        metadata,
+        metadata: withRowIdentity(metadata),
         ...providerAccounting,
         ...getTraceLinkage(traceContext, evalId),
       },

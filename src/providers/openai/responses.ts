@@ -5,7 +5,7 @@ import {
   getScopedCacheKey,
   isCacheEnabled,
 } from '../../cache';
-import { getEnvFloat, getEnvString, getEvalTimeoutMs } from '../../envars';
+import { getEnvFloat, getEnvInt, getEnvString, getEvalTimeoutMs } from '../../envars';
 import logger from '../../logger';
 import { sha256 } from '../../util/createHash';
 import {
@@ -45,6 +45,7 @@ import {
   getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
+  omitConfiguredSettings,
   withResponseCacheMetadata,
 } from '../shared';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
@@ -915,6 +916,43 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
   config: OpenAiResponsesConfig;
   private readonly preserveChatDefaults: boolean;
   private chatFallback?: OpenAiChatCompletionProvider;
+
+  protected override getFingerprintOperation() {
+    return 'responses';
+  }
+
+  // Match getOpenAiBody(). The model decides which environment settings a request uses.
+  protected override getEnvironmentSettings(promptConfig?: OpenAiResponsesConfig) {
+    const config: OpenAiResponsesConfig = { ...this.config, ...promptConfig };
+    const { isGPT6Model, isReasoningModel, supportsTemperature } =
+      this.getDeploymentCapabilities(config);
+    const effort = isReasoningModel
+      ? ((config.reasoning && Reflect.get(config.reasoning, 'effort')) ?? config.reasoning_effort)
+      : undefined;
+    const reasons = effort !== undefined && effort !== 'none';
+    const usesVisibleBudget = !this.preserveChatDefaults || (isGPT6Model && effort === 'none');
+    let outputLimit: number | undefined;
+    if (
+      !this.preserveChatDefaults ||
+      resolveShorthandOutputLimit(this.config, promptConfig) === undefined
+    ) {
+      if (!isReasoningModel) {
+        outputLimit = getEnvInt('OPENAI_MAX_TOKENS');
+      } else if (usesVisibleBudget) {
+        outputLimit = getOpenAIChatOutputLimitFromEnv();
+      } else {
+        outputLimit = getOpenAICompletionTokenLimitFromEnv();
+      }
+    }
+    return omitConfiguredSettings(
+      {
+        max_output_tokens: outputLimit,
+        temperature: supportsTemperature ? getEnvFloat('OPENAI_TEMPERATURE') : undefined,
+        top_p: isGPT6Model || !reasons ? this.getConfiguredTopP({}) : undefined,
+      },
+      config,
+    );
+  }
 
   constructor(
     modelName: string,

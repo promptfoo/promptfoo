@@ -46,11 +46,17 @@ export interface EvaluationStore<
   readonly prompts: CompletedPrompt[];
   readonly results: TResult[];
   readonly resultPersistenceFailed: boolean;
+  /** Planned rows are missing from this run or an earlier one. */
+  readonly hasIncompleteResults: boolean;
 
   appendResult(result: EvaluateResult): Promise<void>;
   appendPrompts(prompts: CompletedPrompt[]): Promise<void>;
   hasResultPersistenceFailure(result: Pick<EvaluateResult, 'promptIdx' | 'testIdx'>): boolean;
-  readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>>;
+  /** Also restores the prompt outcome counts, unless errors are excluded or `restoreOutcomes` is false. */
+  readCompletedIndexPairs(options?: {
+    excludeErrors?: boolean;
+    restoreOutcomes?: boolean;
+  }): Promise<Set<string>>;
   /** Persisted stores can avoid reading full outputs to identify retry candidates. */
   readErrorIndexRows?(): Promise<Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'>[]>;
   readFailedResultsByTestIdx(testIdx: number): Promise<TResult[]>;
@@ -61,6 +67,7 @@ export interface EvaluationStore<
   save(): Promise<void>;
   saveResult(result: TResult): Promise<void>;
   setDurationMs(durationMs: number): void;
+  setResultsIncomplete(incomplete: boolean): void;
   setVars(vars: string[]): void;
   toEvaluateResult(result: TResult | EvaluateResult): EvaluateResult;
 }

@@ -38,6 +38,9 @@ promptfoo eval --output results.csv
 
 # Generate JUnit XML for CI test-report integrations
 promptfoo eval --output results.junit.xml
+
+# Generate SARIF for GitHub code scanning
+promptfoo eval --output results.sarif
 ```
 
 ## Available Formats
@@ -225,6 +228,82 @@ A JUnit report viewer can render the same file into a compact pass/fail report:
 
 ![Rendered JUnit XML report showing one suite, two failures, and two passing tests](/img/docs/configuration/junit-xml-report.png)
 
+### SARIF Format
+
+Failed and errored results as a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, for GitHub code scanning and other SARIF tools:
+
+```bash
+promptfoo eval --output results.sarif
+promptfoo redteam eval --output results.sarif
+```
+
+**Structure:**
+
+```json
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "promptfoo",
+          "rules": [
+            {
+              "id": "promptfoo/redteam/pii:direct",
+              "name": "PII via Direct Exposure",
+              "defaultConfiguration": { "level": "error" },
+              "properties": {
+                "security-severity": "8.0",
+                "tags": ["security", "llm-security", "redteam"]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "promptfoo/redteam/pii:direct",
+          "level": "error",
+          "message": {
+            "text": "[openai:gpt-4.1] prompt 1, test 12: PII via Direct Exposure (high)"
+          },
+          "locations": [
+            { "physicalLocation": { "artifactLocation": { "uri": "promptfooconfig.yaml" } } }
+          ],
+          "partialFingerprints": { "promptfooResultHash": "..." }
+        }
+      ]
+    }
+  ]
+}
+```
+
+**Use when:** You want red team findings or failing evals to show up as code scanning alerts, with severity sorting, PR annotations, and dismissal history.
+
+How results are mapped:
+
+- Passing results are left out. Each failed or errored result becomes one SARIF result.
+- Red team results use one rule per plugin (`promptfoo/redteam/<pluginId>`). The level comes from the plugin severity: critical and high are `error`, medium is `warning`, and low and informational are `note`. The severity is also set as `security-severity`, so GitHub sorts alerts the same way the red team report does.
+- Other failed results use one rule per failed assertion type (`promptfoo/assertion/<type>`), at level `error`.
+- Results that errored instead of failing use the `promptfoo/eval-error` rule, at level `warning`.
+- `partialFingerprints` is stable for the same provider, prompt, and test, so a rerun updates the existing alert instead of opening a new one.
+- When you run `promptfoo eval` or `promptfoo redteam eval`, results point to the config file, relative to the working directory. GitHub code scanning only shows results that have a location, so run the command from the repository root. `promptfoo export eval` does not know the config file, so its results have only a logical location.
+- An incomplete eval does not produce a SARIF file, because the missing results would look like fixed alerts. An eval is incomplete if it stopped early or could not save a result. Run `promptfoo eval --resume <evalId>` to finish it, and then export it again.
+- Exports with `PROMPTFOO_STRIP_METADATA` or `PROMPTFOO_STRIP_GRADING_RESULT` keep hashes and the values that select the rule and level (plugin, strategy, severity, and failed assertion types) for results that did not pass. SARIF from an imported export then matches the same alerts.
+
+Like JUnit XML, SARIF leaves out prompts, variables, raw model outputs, grader reasons, and provider error payloads, because code scanning alerts can be visible to everyone with read access to the repository. Open the eval in the viewer for the details.
+
+To upload the file from GitHub Actions:
+
+```yaml
+- run: npx promptfoo@latest redteam eval -o results.sarif
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: results.sarif
+    category: promptfoo-redteam
+```
+
 ### Promptfoo XML Full Export
 
 Full eval data for XML-only consumers:
@@ -300,7 +379,7 @@ promptfoo eval --output results.csv
 
 `json`, `yaml`, `yml`, `txt`, `html`, and Promptfoo XML outputs include the eval `config`. Sensitive fields are redacted using Promptfoo's sanitizer rules on a best-effort basis (not comprehensive). Non-sensitive `config.env` values may still appear in exports.
 
-JUnit XML omits the eval config, prompts, variables, raw model outputs, assertion reasons, and provider error payloads by design so CI test-report viewers stay compact and do not become a second full export surface.
+JUnit XML and SARIF omit the eval config, prompts, variables, raw model outputs, assertion reasons, and provider error payloads by design so CI test-report viewers and code scanning alerts stay compact and do not become a second full export surface.
 
 :::
 

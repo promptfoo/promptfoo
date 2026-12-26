@@ -403,6 +403,19 @@ export class VertexChatProvider extends GoogleGenericProvider {
     );
   }
 
+  getFingerprintConfig() {
+    // These settings can come from the environment. Never include the environment itself.
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      apiHost: this.getApiHost(),
+      apiVersion: this.getApiVersion(),
+      projectId: GoogleAuthManager.resolveConfiguredProjectId(this.config, this.env),
+      publisher: this.getPublisher(),
+      region: this.getRegion(),
+    };
+  }
+
   /**
    * Get the API endpoint URL for Vertex AI.
    * Note: For Gemini, the actual endpoint is constructed dynamically based on mode.

@@ -1,6 +1,9 @@
+import { hash } from 'node:crypto';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { extractBlobHashesFromValue } from '../blobs/blobRefs';
+import cliState from '../cliState';
 import { type EnvVarKey, getEnvBool, parseEnvBool } from '../envars';
 import logger from '../logger';
 import { PromptfooAttributes } from '../tracing/genaiTracer';
@@ -10,7 +13,24 @@ import {
   isProviderTypeMap,
   providerDeclarations,
 } from '../util/gradingProvider';
-import { safeJsonStringify } from '../util/json';
+import {
+  copyRestoredVars,
+  getAssertionsIdentity,
+  getDeclaredVars,
+  getFailedAssertionLabels,
+  getGraderOptionsIdentity,
+  getPromptAffixes,
+  getPromptExportName,
+  getPromptIdentity,
+  getRedteamGradingIdentity,
+  getTargetDefaults,
+  getTargetOverrides,
+  getTestOptionsIdentity,
+  hashConversationId,
+  removeBasePath,
+  safeJsonStringify,
+  stableStringify,
+} from '../util/json';
 import {
   isSecretField,
   mapTestProviderRefs,
@@ -25,6 +45,7 @@ import type {
   ApiProvider,
   AtomicTestCase,
   EnvOverrides,
+  EvalRegisters,
   EvaluateResult,
   Prompt,
   ProviderOptions,
@@ -122,6 +143,7 @@ export function projectPrompt<T extends Prompt>(prompt: T, stripPromptText: bool
   return stripPromptText
     ? {
         ...prompt,
+        promptIdentity: getPromptIdentity(prompt),
         raw: '[prompt stripped]',
         template: undefined,
         ...(prompt.config?.provider && {
@@ -739,6 +761,565 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+// Preserve nested callbacks only in the hash input, never in stored configuration.
+function serializeForHash(input: unknown) {
+  const serialized = safeJsonStringify(input, false, (value) =>
+    typeof value === 'function'
+      ? { functionSource: Function.prototype.toString.call(value) }
+      : value,
+  );
+  return serialized === undefined ? null : JSON.parse(serialized);
+}
+
+// The test reader resolves file variables against the suite directory. Undo
+// that expansion only in the digest, including for nested objects and arrays.
+function hashResultInput(input: unknown) {
+  const serialized = safeJsonStringify(input, false, (value) => {
+    if (typeof value !== 'string' || !value.startsWith('file://')) {
+      return value;
+    }
+    const file = value.slice('file://'.length);
+    if (!path.isAbsolute(file)) {
+      return value;
+    }
+    const relative = path.relative(cliState.basePath || process.cwd(), file);
+    return `file://${relative.split(path.sep).join('/')}`;
+  });
+  return hash('sha256', stableStringify(serialized === undefined ? null : JSON.parse(serialized)));
+}
+
+// Loading replaces a scorer reference with a function. Python wrappers all have the
+// same source, and JavaScript exports can differ only in values they close over.
+const scorerReferences = new WeakMap<Function, string>();
+
+export function rememberScorerReference(scorer: Function, filePath: string, functionName?: string) {
+  const file = path.resolve(cliState.basePath || process.cwd(), filePath);
+  const name = functionName || (file.endsWith('.py') ? 'func' : '');
+  scorerReferences.set(scorer, `file://${file}${name && `:${name}`}`);
+}
+
+function hashScorer(scorer: NonNullable<AtomicTestCase['assertScoringFunction']>) {
+  const reference = typeof scorer === 'function' ? scorerReferences.get(scorer) : undefined;
+  return reference
+    ? hashResultInput({ reference, source: serializeForHash(scorer) })
+    : hash('sha256', stableStringify(serializeForHash(scorer)));
+}
+
+export function hashPromptExport(prompt: Prompt) {
+  const name = getPromptExportName(prompt);
+  return name && hash('sha256', name);
+}
+
+// Keep the digest separate from variables passed to templates and providers.
+const authoredVarsHashes = new WeakMap<object, string>();
+
+interface AuthoredVars {
+  varHashes: Record<string, string>;
+  transformVars: unknown;
+}
+
+const authoredVarsInputs = new WeakMap<object, AuthoredVars>();
+
+// Capture the variables before the transform runs, because it can change them in place.
+export function captureAuthoredVars(
+  vars: AtomicTestCase['vars'],
+  transformVars: unknown,
+): AuthoredVars {
+  return {
+    varHashes: Object.fromEntries(
+      Object.entries(getDeclaredVars(vars) ?? {}).map(([key, value]) => [
+        key,
+        hashResultInput(value),
+      ]),
+    ),
+    transformVars: serializeForHash(transformVars),
+  };
+}
+
+export function rememberTransformedVars(vars: object, authored: AuthoredVars) {
+  authoredVarsInputs.set(vars, authored);
+  authoredVarsHashes.set(vars, hashResultInput(authored));
+}
+
+export function rememberExpandedVars(
+  vars: AtomicTestCase['vars'],
+  combinations: AtomicTestCase['vars'][],
+) {
+  for (const combination of combinations) {
+    copyRestoredVars(vars, combination);
+  }
+  const authored = vars && authoredVarsInputs.get(vars);
+  if (!authored || !vars) {
+    return;
+  }
+  for (const combination of combinations) {
+    if (!combination) {
+      continue;
+    }
+    const varHashes = { ...authored.varHashes };
+    const transformedChoices: Record<string, string> = {};
+    // Include only expanded choices. Scalar values can contain a fresh session ID.
+    for (const [key, value] of Object.entries(combination)) {
+      if (value === vars[key]) {
+        continue;
+      }
+      // A choice replaces its authored list, so the other choices do not change the row.
+      // A list that the transform made has no authored choice to select.
+      const isAuthoredList = varHashes[key] === hashResultInput(vars[key]);
+      (isAuthoredList ? varHashes : transformedChoices)[key] = hashResultInput(value);
+    }
+    authoredVarsHashes.set(
+      combination,
+      hashResultInput({
+        ...authored,
+        varHashes,
+        ...(Object.keys(transformedChoices).length && { transformedChoices }),
+      }),
+    );
+  }
+}
+
+// Capture the variables before an extension hook runs, because it can change them in place.
+export function captureHookVars(vars: AtomicTestCase['vars']) {
+  const digest = vars && authoredVarsHashes.get(vars);
+  return {
+    vars,
+    digest,
+    varHashes: digest ? captureAuthoredVars(vars, undefined).varHashes : {},
+  };
+}
+
+// A hook can also return the variables as a new object. Keep their authored digest,
+// and add only the variables that the hook changed.
+export function rememberHookedVars(
+  before: ReturnType<typeof captureHookVars>,
+  after: AtomicTestCase['vars'],
+) {
+  const { digest, varHashes, vars } = before;
+  if (!digest || !after) {
+    copyRestoredVars(vars, after);
+    return;
+  }
+  const missing = hashResultInput(undefined);
+  const changes = Object.fromEntries(
+    [...new Set([...Object.keys(varHashes), ...Object.keys(after)])]
+      .map((key) => [key, hashResultInput(after[key])])
+      .filter(([key, value]) => (varHashes[key] ?? missing) !== value),
+  );
+  authoredVarsHashes.set(
+    after,
+    Object.keys(changes).length ? hashResultInput({ digest, changes }) : digest,
+  );
+}
+
+// Keep authored identities out of the history exposed to templates and providers.
+// A rendered turn can contain earlier model answers even in its input field.
+const authoredTurnHashes = new WeakMap<object, string>();
+
+export function hashConversationTurn(
+  prompt: Prompt,
+  test: AtomicTestCase,
+  registerInputs?: string,
+) {
+  const input = {
+    template: prompt.raw,
+    vars: (test.vars && authoredVarsHashes.get(test.vars)) ?? getDeclaredVars(test.vars),
+    affixes: getPromptAffixes(test.options),
+    registerInputs,
+  };
+  return hashResultInput(input);
+}
+
+// storeOutputAs puts a generated answer into the variables of later tests. Keep a digest of
+// the authored input that produced each answer, because the answer itself is not stable.
+const registerInputHashes = new WeakMap<EvalRegisters, Map<string, string>>();
+
+export function rememberRegisterInput(
+  registers: EvalRegisters,
+  name: string,
+  prompt: Prompt,
+  test: AtomicTestCase,
+  registerInputs?: string,
+) {
+  const inputs = registerInputHashes.get(registers) ?? new Map<string, string>();
+  registerInputHashes.set(registers, inputs);
+  inputs.set(
+    name,
+    hashResultInput({
+      turn: hashConversationTurn(prompt, test, registerInputs),
+      options: getTestOptionsIdentity(test.options),
+    }),
+  );
+}
+
+/** Digest of the authored inputs behind the registers that this row mentions. */
+export function hashConsumedRegisters(
+  registers: EvalRegisters | undefined,
+  prompt: Prompt,
+  test: AtomicTestCase,
+  targetConfig: unknown,
+) {
+  const inputs = registers && registerInputHashes.get(registers);
+  if (!inputs) {
+    return undefined;
+  }
+  // Prompt functions, scripts and request templates can all read a register, so look for
+  // its name in the text. An unrelated register must not change the row.
+  const text = stableStringify(
+    serializeForHash([
+      prompt.raw,
+      getPromptAffixes(test.options),
+      test.vars,
+      test.assert,
+      targetConfig,
+    ]),
+  ).replace(/\\[nrt]/g, ' ');
+  const consumed = [...inputs].filter(([name]) => mentionsName(text, name));
+  return consumed.length ? hashResultInput(Object.fromEntries(consumed)) : undefined;
+}
+
+function mentionsName(text: string, name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w$])${escaped}(?![\\w$])`).test(text);
+}
+
+export function rememberConversationTurn(turn: object, inputHash: string) {
+  authoredTurnHashes.set(turn, inputHash);
+}
+
+function getAdapterFingerprintConfig(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = provider.getFingerprintConfig?.({
+    conversationId: test.metadata?.conversationId,
+    promptConfig,
+  });
+  if (config !== undefined) {
+    return config;
+  }
+  // Many adapters keep the model outside their config, and an explicit ID can hide it.
+  const modelName = 'modelName' in provider ? provider.modelName : undefined;
+  return typeof modelName === 'string' ? { ...provider.config, modelName } : undefined;
+}
+
+// The loader adds the suite directory to each config. Keep only a directory that the
+// user wrote, relative to the suite, because it can select a different script.
+function getTargetSettings(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = getTargetDefaults(getAdapterFingerprintConfig(provider, test, promptConfig));
+  const authored = providerDeclarations.get(provider)?.basePath;
+  const basePath =
+    authored && path.relative(cliState.basePath || process.cwd(), path.resolve(authored));
+  return basePath
+    ? {
+        ...asRecord(config ?? getTargetDefaults(provider.config)),
+        basePath: basePath.split(path.sep).join('/'),
+      }
+    : config;
+}
+
+// Some adapters keep settings private. Retain only their digest on the result.
+export function hashPrivateProviderConfig(
+  provider: ApiProvider,
+  test: AtomicTestCase,
+  promptConfig: Prompt['config'],
+) {
+  const config = getTargetSettings(provider, test, promptConfig);
+  if (provider.transform) {
+    return hash(
+      'sha256',
+      stableStringify(
+        serializeForHash({
+          config: config ?? getTargetDefaults(provider.config),
+          transform: provider.transform,
+        }),
+      ),
+    );
+  }
+  return config === undefined
+    ? undefined
+    : hash('sha256', stableStringify(serializeForHash(config)));
+}
+
+function getLiveProviderIdentity(
+  provider: ApiProvider,
+  test: AtomicTestCase = {},
+  promptConfig?: Prompt['config'],
+) {
+  return {
+    id: provider.id(),
+    label: provider.label,
+    config: getTargetSettings(provider, test, promptConfig) ?? getTargetDefaults(provider.config),
+  };
+}
+
+function getGraderIdentity(provider: unknown, onLiveGrader?: () => void): unknown {
+  if (isApiProvider(provider)) {
+    onLiveGrader?.();
+    return { ...getLiveProviderIdentity(provider), transform: provider.transform };
+  }
+  if (Array.isArray(provider)) {
+    return provider.map((entry) => getGraderIdentity(entry, onLiveGrader));
+  }
+  return isProviderTypeMap(provider)
+    ? Object.fromEntries(
+        Object.entries(provider).map(([key, value]) => [
+          key,
+          getGraderIdentity(value, onLiveGrader),
+        ]),
+      )
+    : provider;
+}
+
+function hashGraderOptions(test: AtomicTestCase) {
+  const options = getGraderOptionsIdentity(test);
+  return (
+    options &&
+    hashResultInput(
+      serializeForHash({
+        ...options,
+        provider: removeBasePath(getGraderIdentity(options.provider)),
+      }),
+    )
+  );
+}
+
+// Serialization redacts live graders. Hash their full configuration before that.
+function hashLiveGraderAssertions(assertions: AtomicTestCase['assert']) {
+  let hasLiveGrader = false;
+  const identity = mapTestProviderRefs({ assert: assertions }, (provider) =>
+    getGraderIdentity(provider, () => {
+      hasLiveGrader = true;
+    }),
+  ).assert;
+  return hasLiveGrader
+    ? hash('sha256', stableStringify(serializeForHash(getAssertionsIdentity(identity))))
+    : undefined;
+}
+
+// A row can call a different target from the suite column. Snapshot only its
+// declared identity before provider serialization removes credentials and methods.
+export function serializeResultForStorage(result: EvaluateResult): EvaluateResult {
+  const target = result.testCase?.provider;
+  const testAssertionsHash = hashLiveGraderAssertions(result.testCase?.assert);
+  const rowProviderHash = isApiProvider(target)
+    ? hash(
+        'sha256',
+        stableStringify(
+          serializeForHash(getLiveProviderIdentity(target, result.testCase, result.prompt.config)),
+        ),
+      )
+    : undefined;
+  // An imported row keeps its digests, because its stored settings can be redacted.
+  const stored = asRecord(result.metadata?.[PROMPTFOO_METADATA_KEY]);
+  const graderOptionsHash =
+    stored?.graderOptionsHash ?? (result.testCase && hashGraderOptions(result.testCase));
+  const redteamGrading = getRedteamGradingIdentity(result.testCase?.metadata);
+  const redteamGradingHash =
+    stored?.redteamGradingHash ??
+    (redteamGrading && hashResultInput(serializeForHash(redteamGrading)));
+  if (!testAssertionsHash && !rowProviderHash && !graderOptionsHash && !redteamGradingHash) {
+    return serializeResultProviderRefs(result);
+  }
+  return {
+    ...serializeResultProviderRefs(result),
+    metadata: {
+      ...result.metadata,
+      [PROMPTFOO_METADATA_KEY]: {
+        ...stored,
+        ...(graderOptionsHash !== undefined && { graderOptionsHash }),
+        ...(redteamGradingHash !== undefined && { redteamGradingHash }),
+        ...(rowProviderHash && { rowProviderHash }),
+        ...(testAssertionsHash && { testAssertionsHash }),
+      },
+    },
+  };
+}
+
+const IDENTITY_DIGEST_KEYS = [
+  'providerConfigHash',
+  'promptExportHash',
+  'rowProviderHash',
+  'targetOverridesHash',
+  'conversationInputsHash',
+  'testAssertionsHash',
+  'testScorerHash',
+  'testVarsHash',
+  'testOptionsHash',
+  'providerOutputHash',
+  'registerInputsHash',
+  'graderOptionsHash',
+  'redteamGradingHash',
+  'conversationIdHash',
+];
+
+// Code scanning also classifies a row by these values. They contain no test content.
+const CLASSIFICATION_KEYS = ['pluginId', 'severity', 'strategyId', 'failedAssertions'];
+
+// A stored digest replaces the hash of the row, so the target must not supply one.
+export function removeIdentityDigests(metadata: Record<string, unknown>) {
+  const internal = asRecord(metadata[PROMPTFOO_METADATA_KEY]);
+  for (const key of internal ? [...IDENTITY_DIGEST_KEYS, ...CLASSIFICATION_KEYS] : []) {
+    delete internal![key];
+  }
+}
+
+/**
+ * Metadata of an exported row. Stripping removes the metadata and the grading result, but a
+ * failed row keeps its digests and its classification, so an import still finds its alert.
+ */
+export function projectIdentityMetadata(
+  result: Pick<EvaluateResult, 'gradingResult' | 'metadata' | 'success' | 'testCase'>,
+  exported: EvaluateResult['metadata'],
+  { stripMetadata, stripGradingResult }: { stripMetadata: boolean; stripGradingResult: boolean },
+): EvaluateResult['metadata'] {
+  const kept = stripMetadata ? {} : exported;
+  if (result.success || (!stripMetadata && !stripGradingResult)) {
+    return kept;
+  }
+  const stored = asRecord(result.metadata?.[PROMPTFOO_METADATA_KEY]);
+  const { conversationId, pluginId, severity, strategyId } = result.testCase?.metadata ?? {};
+  const identity = {
+    ...(stripMetadata && {
+      ...Object.fromEntries(
+        [...IDENTITY_DIGEST_KEYS, ...CLASSIFICATION_KEYS].map((key) => [key, stored?.[key]]),
+      ),
+      ...(conversationId && { conversationIdHash: hashConversationId(conversationId) }),
+      ...(pluginId && { pluginId }),
+      ...(severity && { severity }),
+      ...(strategyId && { strategyId }),
+    }),
+    ...(stripGradingResult &&
+      result.gradingResult &&
+      !result.gradingResult.pass && {
+        failedAssertions: getFailedAssertionLabels(result.gradingResult),
+      }),
+  };
+  const entries = Object.entries(identity).filter(([, value]) => value !== undefined);
+  return entries.length === 0
+    ? kept
+    : {
+        ...kept,
+        [PROMPTFOO_METADATA_KEY]: {
+          ...asRecord(kept?.[PROMPTFOO_METADATA_KEY]),
+          ...Object.fromEntries(entries),
+        },
+      };
+}
+
+// Keep digests for inputs that redaction or export can remove.
+export function sanitizeResultInputs({
+  provider,
+  testCase,
+  metadata,
+  prompt,
+  vars,
+}: Pick<EvaluateResult, 'testCase' | 'metadata' | 'prompt' | 'vars'> & {
+  provider: ProviderOptions;
+}) {
+  const sanitizedPrompt = sanitizeForDbWithSecrets(prompt);
+  const sanitizedProvider = provider ? sanitizeProvider(provider) : provider;
+  const sanitized = sanitizeForDbWithSecrets(testCase);
+  const hashes: {
+    providerConfigHash?: string;
+    targetOverridesHash?: string;
+    conversationInputsHash?: string;
+    testAssertionsHash?: string;
+    testScorerHash?: string;
+    testVarsHash?: string;
+    testOptionsHash?: string;
+    providerOutputHash?: string;
+  } = {};
+  const overrides = getTargetOverrides(prompt.config);
+  if (!isDeepStrictEqual(overrides, getTargetOverrides(sanitizedPrompt.config))) {
+    hashes.targetOverridesHash = hash('sha256', stableStringify(serializeForHash(overrides)));
+  }
+  // Runtime history is absent from the stored test case. Keep turn order and
+  // repeated inputs, but exclude generated responses and provider metadata.
+  // An imported row keeps its digest, because its stored history can be redacted.
+  if (
+    typeof metadata?.__promptfoo?.conversationInputsHash !== 'string' &&
+    Array.isArray(vars?._conversation)
+  ) {
+    const inputs = vars._conversation.map((turn) => {
+      const entry = asRecord(turn);
+      // Explicitly supplied histories have no evaluator-side identity.
+      return entry ? (authoredTurnHashes.get(entry) ?? entry.input ?? entry.prompt) : turn;
+    });
+    hashes.conversationInputsHash = hashResultInput(inputs);
+  }
+  // The adapter snapshot can include resolved settings absent from the public config.
+  // JSON export omits even unredacted provider configs.
+  if (typeof metadata?.__promptfoo?.providerConfigHash !== 'string' && provider?.config) {
+    hashes.providerConfigHash = hash(
+      'sha256',
+      stableStringify(serializeForHash(getTargetDefaults(provider.config))),
+    );
+  }
+  if (
+    typeof metadata?.__promptfoo?.testAssertionsHash !== 'string' &&
+    !isDeepStrictEqual(testCase?.assert, sanitized?.assert)
+  ) {
+    hashes.testAssertionsHash = hash(
+      'sha256',
+      stableStringify(serializeForHash(getAssertionsIdentity(testCase.assert))),
+    );
+  }
+  // Storage drops functions, so keep a digest of the custom scorer.
+  if (testCase?.assertScoringFunction) {
+    hashes.testScorerHash = hashScorer(testCase.assertScoringFunction);
+  }
+  // JSON export can strip variables even when sanitization leaves them unchanged.
+  if (
+    typeof metadata?.__promptfoo?.testVarsHash !== 'string' &&
+    testCase?.vars &&
+    (authoredVarsHashes.has(testCase.vars) || Object.keys(testCase.vars).length > 0)
+  ) {
+    const declared = getDeclaredVars(testCase.vars);
+    hashes.testVarsHash =
+      authoredVarsHashes.get(testCase.vars) ??
+      // A test can have only restored variables. Then it has the digest of absent variables.
+      hashResultInput(Object.keys(declared).length > 0 ? declared : null);
+  }
+  if (
+    typeof metadata?.__promptfoo?.providerOutputHash !== 'string' &&
+    testCase?.providerOutput !== undefined
+  ) {
+    hashes.providerOutputHash = hash(
+      'sha256',
+      stableStringify(sanitizeForDb(testCase.providerOutput) ?? null),
+    );
+  }
+  const options = getTestOptionsIdentity(testCase?.options);
+  if (
+    options &&
+    typeof metadata?.__promptfoo?.testOptionsHash !== 'string' &&
+    !isDeepStrictEqual(options, getTestOptionsIdentity(sanitized?.options))
+  ) {
+    hashes.testOptionsHash = hash('sha256', stableStringify(options));
+  }
+  if (Object.keys(hashes).length === 0) {
+    return { prompt: sanitizedPrompt, provider: sanitizedProvider, testCase: sanitized, metadata };
+  }
+  return {
+    prompt: sanitizedPrompt,
+    provider: sanitizedProvider,
+    testCase: sanitized,
+    metadata: {
+      ...metadata,
+      [PROMPTFOO_METADATA_KEY]: {
+        ...asRecord(metadata?.[PROMPTFOO_METADATA_KEY]),
+        ...hashes,
+      },
+    },
+  };
 }
 
 export function persistTraceMetadata(

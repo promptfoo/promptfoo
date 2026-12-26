@@ -3,10 +3,20 @@ import * as fsPromises from 'fs/promises';
 import { XMLBuilder } from 'fast-xml-parser';
 import { ResultFailureReason } from '../types';
 import { sha256 } from './createHash';
+import {
+  getAssertionsIdentity,
+  getFailedAssertionLabels,
+  getPromptIdentity,
+  getTargetDefaults,
+  getTargetOverrides,
+  getTestOptionsIdentity,
+  hashConversationId,
+  stableStringify,
+} from './json';
 
 import type Eval from '../models/eval';
 import type EvalResult from '../models/evalResult';
-import type { EvaluateResult, GradingResult } from '../types';
+import type { EvaluateResult } from '../types';
 
 const MAX_JUNIT_NAME_LENGTH = 512;
 const MAX_JUNIT_DETAIL_LENGTH = 8192;
@@ -14,7 +24,7 @@ const JUNIT_ASSERTION_FAILURE_MESSAGE = 'Assertion failed';
 const JUNIT_EVALUATION_ERROR_MESSAGE = 'Evaluation error';
 const INVALID_XML_CHARACTERS = /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu;
 
-type JunitProjectedResult = ReturnType<typeof projectEvalResult>;
+export type ProjectedEvalResult = ReturnType<typeof projectEvalResult>;
 
 type JunitSuite = {
   displayName: string;
@@ -61,31 +71,13 @@ function getEvaluationTimestamp(evalRecord: Eval): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-function getTestCaseName(result: JunitProjectedResult): string {
+function getTestCaseName(result: ProjectedEvalResult): string {
   const prefix = `test ${result.testIdx + 1}`;
   const description = normalizeInlineText(result.description || result.testCase.description, '');
   return description ? `${prefix}: ${description}` : prefix;
 }
 
-function getFailedComponentResults(
-  gradingResult: GradingResult | null | undefined,
-): GradingResult[] {
-  return gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
-}
-
-function getAssertionLabel(gradingResult: GradingResult): string {
-  return gradingResult.assertion?.type ?? 'assertion';
-}
-
-function getFailedAssertionLabels(gradingResult: GradingResult | null | undefined): string[] {
-  const failedComponents = getFailedComponentResults(gradingResult);
-  if (failedComponents.length > 0) {
-    return failedComponents.map(getAssertionLabel);
-  }
-  return gradingResult ? [getAssertionLabel(gradingResult)] : [];
-}
-
-function getFailureDetails(result: JunitProjectedResult): string {
+function getFailureDetails(result: ProjectedEvalResult): string {
   const lines = [`Score: ${result.score}`, `Reason: ${JUNIT_ASSERTION_FAILURE_MESSAGE}`];
   const failedAssertionLabels = getFailedAssertionLabels(result.gradingResult);
 
@@ -102,7 +94,78 @@ function getFailureDetails(result: JunitProjectedResult): string {
   );
 }
 
-function projectEvalResult(result: EvalResult | EvaluateResult) {
+function getInputHash(stored: unknown, value: unknown): string {
+  return typeof stored === 'string' ? stored : sha256(stableStringify(value));
+}
+
+function getProviderConfigHash(result: EvalResult | EvaluateResult) {
+  const defaults =
+    'config' in result.provider ? getTargetDefaults(result.provider.config) : undefined;
+  const storedHash = result.metadata?.__promptfoo?.providerConfigHash;
+  const overrides = getTargetOverrides(result.prompt.config);
+  const storedOverrides = result.metadata?.__promptfoo?.targetOverridesHash;
+  if (typeof storedOverrides === 'string' || Object.keys(overrides).length > 0) {
+    return sha256(
+      stableStringify([
+        typeof storedHash === 'string' ? storedHash : defaults,
+        typeof storedOverrides === 'string' ? storedOverrides : overrides,
+      ]),
+    );
+  }
+  return typeof storedHash === 'string' || defaults
+    ? getInputHash(storedHash, defaults)
+    : undefined;
+}
+
+// SARIF classifies findings by these fields, so read them before export strips metadata or grading results.
+// An imported row can come from a stripped export, which keeps a copy of them.
+function getClassification(result: EvalResult | EvaluateResult | undefined) {
+  const metadata = result?.testCase?.metadata;
+  const saved = result?.metadata?.__promptfoo;
+  const savedAssertions: string[] =
+    !result?.gradingResult && Array.isArray(saved?.failedAssertions)
+      ? saved.failedAssertions.filter((label: unknown) => typeof label === 'string')
+      : [];
+  return {
+    failedGrade: result?.gradingResult?.pass === false || savedAssertions.length > 0,
+    failedAssertions: [
+      ...new Set([...getFailedAssertionLabels(result?.gradingResult), ...savedAssertions]),
+    ],
+    pluginId: (metadata?.pluginId ?? saved?.pluginId) as unknown,
+    severity: (metadata?.severity ?? saved?.severity) as unknown,
+    strategyId: (metadata?.strategyId ?? saved?.strategyId) as unknown,
+  };
+}
+
+function projectEvalResult(result: EvalResult | EvaluateResult, includeSarifFields: boolean) {
+  // SARIF needs the original identity even when export strips variables or metadata.
+  const stored = result.metadata?.__promptfoo;
+  const needsSarifFields = includeSarifFields && !result.success;
+  const testAssertionsHash =
+    needsSarifFields && result.testCase?.assert
+      ? getInputHash(stored?.testAssertionsHash, getAssertionsIdentity(result.testCase.assert))
+      : undefined;
+  // Version 2 rows have no test case and keep their variables on the result.
+  const vars = result.testCase || !('vars' in result) ? result.testCase?.vars : result.vars;
+  const testVarsHash = needsSarifFields
+    ? // Export can remove an empty object, so it is the same as absent variables.
+      getInputHash(stored?.testVarsHash, vars && Object.keys(vars).length > 0 ? vars : null)
+    : undefined;
+  const options = needsSarifFields ? getTestOptionsIdentity(result.testCase?.options) : undefined;
+  const testOptionsHash =
+    needsSarifFields && (options || typeof stored?.testOptionsHash === 'string')
+      ? getInputHash(stored?.testOptionsHash, options)
+      : undefined;
+  const providerOutputHash =
+    needsSarifFields &&
+    (typeof stored?.providerOutputHash === 'string' ||
+      result.testCase?.providerOutput !== undefined)
+      ? getInputHash(stored?.providerOutputHash, result.testCase?.providerOutput)
+      : undefined;
+  const metadata = needsSarifFields ? result.testCase?.metadata : undefined;
+  const saved = needsSarifFields ? stored : undefined;
+  const classification = getClassification(needsSarifFields ? result : undefined);
+  const providerConfigHash = needsSarifFields ? getProviderConfigHash(result) : undefined;
   const projected = 'toEvaluateResult' in result ? result.toEvaluateResult() : result;
 
   return {
@@ -112,8 +175,26 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
     gradingResult: projected.gradingResult,
     latencyMs: projected.latencyMs,
     prompt: projected.prompt,
+    promptId: projected.promptId,
+    promptHash: needsSarifFields ? getPromptIdentity(result.prompt).hash : undefined,
+    promptExportHash: needsSarifFields ? stored?.promptExportHash : undefined,
+    testAssertionsHash,
+    testScorerHash: needsSarifFields ? stored?.testScorerHash : undefined,
+    testVarsHash,
+    conversationIdHash: metadata?.conversationId
+      ? hashConversationId(metadata.conversationId)
+      : saved?.conversationIdHash,
+    graderOptionsHash: saved?.graderOptionsHash,
+    redteamGradingHash: saved?.redteamGradingHash,
+    registerInputsHash: saved?.registerInputsHash,
+    conversationInputsHash: needsSarifFields ? stored?.conversationInputsHash : undefined,
+    testOptionsHash,
+    providerOutputHash,
+    classification,
     promptIdx: projected.promptIdx,
     provider: projected.provider,
+    providerConfigHash,
+    rowProviderHash: needsSarifFields ? stored?.rowProviderHash : undefined,
     score: projected.score,
     success: projected.success,
     testCase: projected.testCase,
@@ -121,21 +202,22 @@ function projectEvalResult(result: EvalResult | EvaluateResult) {
   };
 }
 
-async function* iterateJunitProjectedResults(
+export async function* iterateProjectedEvalResults(
   evalRecord: Eval,
-): AsyncGenerator<JunitProjectedResult> {
+  { includeSarifFields = false } = {},
+): AsyncGenerator<ProjectedEvalResult> {
   const usesOldResults = evalRecord.useOldResults();
   if (usesOldResults || !evalRecord.persisted) {
     const results = usesOldResults ? await evalRecord.getResults() : evalRecord.results;
     for (const result of results) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeSarifFields);
     }
     return;
   }
 
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
     for (const result of batchResults) {
-      yield projectEvalResult(result);
+      yield projectEvalResult(result, includeSarifFields);
     }
   }
 }
@@ -147,7 +229,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   >();
   const providersByDisplayName = new Map<string, Set<string>>();
 
-  for await (const result of iterateJunitProjectedResults(evalRecord)) {
+  for await (const result of iterateProjectedEvalResults(evalRecord)) {
     const { provider } = result;
     const providerKey = JSON.stringify([provider.id ?? '', provider.label ?? '']);
     const key = JSON.stringify([providerKey, result.promptIdx]);
@@ -208,7 +290,7 @@ async function buildJunitSuites(evalRecord: Eval): Promise<JunitSuite[]> {
   return orderedSuites;
 }
 
-function buildJunitTestCase(result: JunitProjectedResult) {
+function buildJunitTestCase(result: ProjectedEvalResult) {
   const testcase: Record<string, unknown> = {
     '@_name': getTestCaseName(result),
     '@_time': formatDurationSeconds(result.latencyMs),

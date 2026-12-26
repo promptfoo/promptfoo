@@ -1,11 +1,22 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { getEnvBool, getEnvString } from '../envars';
+import { generateIdFromPrompt, promptExportNames } from '../prompts/id';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
+import { sha256 } from './createHash';
+import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
+import { mapTestProviderRefs } from './sanitizer';
 import { loadYaml } from './yamlLoad';
 
-import type { EvaluateResult, ResultFailureReason } from '../types/index';
+import type {
+  AtomicTestCase,
+  EvaluateResult,
+  GradingResult,
+  Prompt,
+  ResultFailureReason,
+  Vars,
+} from '../types/index';
 
 const ajvInstances = new Map<boolean, Ajv>();
 
@@ -99,11 +110,20 @@ function safeJsonStringifyTruncated<T>(value: T, prettyPrint: boolean = false): 
  *
  * @param value - The value to stringify
  * @param prettyPrint - Whether to format the JSON with indentation
+ * @param transform - Optional conversion before checking each value for cycles
  * @returns JSON string representation, or undefined if serialization fails
  */
-export function safeJsonStringify<T>(value: T, prettyPrint: boolean = false): string | undefined {
+export function safeJsonStringify<T>(
+  value: T,
+  prettyPrint: boolean = false,
+  transform?: (value: unknown) => unknown,
+): string | undefined {
   try {
-    return JSON.stringify(value, createCircularReplacer(), prettyPrint ? 2 : undefined);
+    return JSON.stringify(
+      value,
+      createCircularReplacer(undefined, transform),
+      prettyPrint ? 2 : undefined,
+    );
   } catch (error) {
     if (error instanceof RangeError && error.message.includes('Invalid string length')) {
       return safeJsonStringifyTruncated(value, prettyPrint);
@@ -559,4 +579,244 @@ export function summarizeEvaluateResultForLogging(
   }
 
   return summary;
+}
+
+/** Serialize JSON values with a deterministic object key order. */
+export function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+// The variables that restoreRuntimeVars() replaced, by name. A variable that the test did
+// not declare is undefined.
+const replacedVars = new WeakMap<Vars, Partial<Vars>>();
+
+/** Add runtime variables from an earlier result, and remember what the test declared. */
+export function restoreRuntimeVars(vars: Vars | undefined, runtimeVars: Vars): Vars {
+  const restored = { ...vars, ...runtimeVars };
+  replacedVars.set(
+    restored,
+    Object.fromEntries(Object.keys(runtimeVars).map((key) => [key, vars?.[key]])),
+  );
+  return restored;
+}
+
+/** Keep the declared variables of `from` when its values are copied to a new object. */
+export function copyRestoredVars(from: Vars | undefined, to: Vars | undefined) {
+  const replaced = from && replacedVars.get(from);
+  if (replaced && to) {
+    replacedVars.set(to, replaced);
+  }
+}
+
+/** The variables without the values that restoreRuntimeVars() added. */
+export function getDeclaredVars<T extends Vars | undefined>(vars: T): T {
+  const replaced = vars && replacedVars.get(vars);
+  if (!replaced) {
+    return vars;
+  }
+  return Object.fromEntries(
+    Object.entries({ ...vars, ...replaced }).filter(([, value]) => value !== undefined),
+  ) as T;
+}
+
+// Only the prompt affixes belong to the prompt identity. Grading options can
+// contain live provider instances and must not enter the fingerprint.
+export function getPromptAffixes(options: { prefix?: string; suffix?: string } | undefined) {
+  const { prefix, suffix } = options ?? {};
+  return prefix === undefined && suffix === undefined ? undefined : { prefix, suffix };
+}
+
+// Match transformRunEvalResponse: postprocess is the legacy fallback.
+export function getTestOptionsIdentity(options: EvaluateResult['testCase']['options']) {
+  const affixes = getPromptAffixes(options);
+  const transform = options?.transform || options?.postprocess;
+  if (!transform) {
+    return affixes;
+  }
+  return {
+    ...affixes,
+    transform:
+      typeof transform === 'function'
+        ? { functionSourceHash: sha256(Function.prototype.toString.call(transform)) }
+        : transform,
+  };
+}
+
+// Provider loading injects the checkout directory into the top-level config.
+// Preserve nested fields with the same name, which can be part of a request body.
+export function getTargetDefaults(config: unknown) {
+  if (config && typeof config === 'object' && 'basePath' in config) {
+    const { basePath, ...settings } = config;
+    return settings;
+  }
+  return config;
+}
+
+export function removeBasePath(provider: unknown): unknown {
+  if (
+    !provider ||
+    typeof provider !== 'object' ||
+    ('id' in provider && typeof provider.id === 'function')
+  ) {
+    return provider;
+  }
+  if (Array.isArray(provider)) {
+    return provider.map(removeBasePath);
+  }
+  if (isProviderTypeMap(provider)) {
+    return {
+      ...provider,
+      ...Object.fromEntries(
+        GRADING_PROVIDER_TYPE_KEYS.filter((type) => type in provider).map((type) => [
+          type,
+          removeBasePath(provider[type]),
+        ]),
+      ),
+    };
+  }
+  return 'config' in provider
+    ? { ...provider, config: getTargetDefaults(provider.config) }
+    : provider;
+}
+
+/** Remove the checkout directory that provider loading adds to each grader config. */
+export function getAssertionsIdentity(assertions: EvaluateResult['testCase']['assert']) {
+  return mapTestProviderRefs({ assert: assertions }, removeBasePath).assert;
+}
+
+// Graders that read only `options.provider`, and graders that also read `options.rubricPrompt`.
+const PROVIDER_GRADERS = new Set(['classifier', 'moderation', 'similar']);
+const RUBRIC_GRADERS = new Set([
+  'agent-rubric',
+  'answer-relevance',
+  'context-faithfulness',
+  'context-recall',
+  'context-relevance',
+  'conversation-relevance',
+  'factuality',
+  'g-eval',
+  'llm-rubric',
+  'model-graded-closedqa',
+  'model-graded-factuality',
+  'search-rubric',
+  'select-best',
+  'trajectory:goal-success',
+]);
+
+/** The grading options that at least one assertion of the test uses. */
+export function getGraderOptionsIdentity({
+  assert,
+  options,
+}: Pick<AtomicTestCase, 'assert' | 'options'>) {
+  if (!options) {
+    return undefined;
+  }
+  const used: Partial<NonNullable<AtomicTestCase['options']>> = {};
+  for (const assertion of (assert ?? []).flatMap((item) =>
+    item.type === 'assert-set' ? item.assert : item,
+  )) {
+    const type = assertion.type.replace(/^not-/, '');
+    const isRedteam = type.startsWith('promptfoo:redteam:');
+    const usesRubric = isRedteam || RUBRIC_GRADERS.has(type);
+    // The settings of an assertion replace the settings of its test.
+    if (!assertion.provider && (usesRubric || PROVIDER_GRADERS.has(type))) {
+      used.provider = options.provider;
+    }
+    if (!assertion.rubricPrompt && usesRubric) {
+      used.rubricPrompt = options.rubricPrompt;
+    }
+    if (type === 'factuality' || type === 'model-graded-factuality') {
+      used.factuality = options.factuality;
+    }
+    if (isRedteam) {
+      used.redteamGraderExamples = options.redteamGraderExamples;
+    }
+  }
+  return Object.values(used).some((value) => value !== undefined) ? used : undefined;
+}
+
+export function hashConversationId(id: unknown) {
+  // mergeScenarioTest assigns unnamed scenarios an ID based on their position.
+  return /^__scenario_\d+__$/.test(String(id)) ? undefined : sha256(stableStringify(id));
+}
+
+/** The red team metadata that graders read. It can change a verdict for the same response. */
+export function getRedteamGradingIdentity(metadata: AtomicTestCase['metadata']) {
+  if (!metadata?.pluginId) {
+    return undefined;
+  }
+  const { entities, goal, pluginConfig, policy, purpose, strategyConfig } = metadata;
+  const identity = { entities, goal, pluginConfig, policy, purpose, strategyConfig };
+  return Object.values(identity).some((value) => value !== undefined) ? identity : undefined;
+}
+
+/** Assertion types that failed. They contain no output or grader reason. */
+export function getFailedAssertionLabels(
+  gradingResult: GradingResult | null | undefined,
+): string[] {
+  const failed = gradingResult?.componentResults?.filter((component) => !component.pass) ?? [];
+  if (failed.length === 0 && gradingResult) {
+    failed.push(gradingResult);
+  }
+  return failed.map((result) => result.assertion?.type ?? 'assertion');
+}
+
+export function getTargetOverrides(config: EvaluateResult['prompt']['config']) {
+  // runEval merges prompt configuration and per-call options here. Affixes
+  // have their own digest, and grading settings do not identify the target.
+  const {
+    prefix,
+    suffix,
+    rubricPrompt,
+    provider,
+    factuality,
+    postprocess,
+    transform,
+    transformVars,
+    storeOutputAs,
+    disableVarExpansion,
+    disableConversationVar,
+    disableDefaultAsserts,
+    runSerially,
+    repeat,
+    ...overrides
+  } = config ?? {};
+  return overrides;
+}
+
+export function getPromptExportName(prompt: Prompt) {
+  return prompt.function && promptExportNames.get(prompt.function);
+}
+
+// Stripped JSON may pass through multiple exports. Keep both parts of the
+// original identity, since an unlabeled prompt also derives its ID from raw.
+export function getPromptIdentity(prompt: Prompt) {
+  if (prompt.raw === '[prompt stripped]' && 'promptIdentity' in prompt) {
+    const saved = prompt.promptIdentity;
+    if (
+      saved &&
+      typeof saved === 'object' &&
+      'id' in saved &&
+      'hash' in saved &&
+      typeof saved.id === 'string' &&
+      typeof saved.hash === 'string' &&
+      /^[a-f0-9]{64}$/.test(saved.id) &&
+      /^[a-f0-9]{64}$/.test(saved.hash)
+    ) {
+      return { id: saved.id, hash: saved.hash };
+    }
+  }
+  const raw = prompt.template ?? prompt.raw;
+  return { id: generateIdFromPrompt({ ...prompt, raw }), hash: sha256(stableStringify(raw)) };
 }
