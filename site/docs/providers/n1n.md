@@ -1,6 +1,7 @@
 ---
 title: n1n
 description: Connect n1n's OpenAI-compatible chat API to promptfoo using a dedicated API key, explicit endpoint, model selection, and a runnable evaluation example.
+sidebar_position: 60
 ---
 
 Use n1n with the [OpenAI-compatible provider](/docs/providers/openai/):
