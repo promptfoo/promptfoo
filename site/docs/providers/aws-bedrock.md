@@ -191,6 +191,12 @@ When using native InvokeModel profiles, ensure `inferenceModelType` matches the 
 
 :::
 
+For Llama 3 (8B and 70B), Devstral 2, Magistral Small, Ministral 3, Mistral Large 3,
+Voxtral Mini and Small, and GPT OSS Safeguard, use a direct model ID with Converse
+or InvokeModel to estimate Standard inference costs. Promptfoo uses [regional AWS
+prices](https://aws.amazon.com/bedrock/pricing/) and leaves the estimate unset if
+the region has no listed rate, usage is incomplete or the call uses prompt caching.
+
 ## Converse API
 
 The Converse API provides a unified interface across supported Bedrock models with

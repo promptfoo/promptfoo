@@ -12,6 +12,7 @@ import {
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -152,7 +153,7 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // Mistral
   'mistral.mistral-7b': { input: 0.15, output: 0.2 },
   'mistral.mixtral-8x7b': { input: 0.45, output: 0.7 },
-  'mistral.mistral-large': { input: 4, output: 12 },
+  'mistral.mistral-large-24': { input: 4, output: 12 },
   'mistral.mistral-small': { input: 1, output: 3 },
   'mistral.pixtral-large': { input: 2, output: 6 },
   // AI21 Jamba
@@ -586,6 +587,24 @@ export function calculateBedrockCost(
       },
     );
   }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens].some((tokens) => !Number.isSafeInteger(tokens) || tokens < 0)
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
+  }
   const govCloudProfile =
     /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna))$/.exec(
       normalizedModelId,
@@ -754,6 +773,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&

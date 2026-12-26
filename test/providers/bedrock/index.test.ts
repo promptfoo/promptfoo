@@ -925,6 +925,27 @@ describe('Bedrock InvokeModel', () => {
       },
     );
 
+    it('prices standard Mistral Large 3 calls only with verified usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const response = { ...chatResponse('Hi'), usage };
+      const config = { region: 'us-east-1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
+      for (const counters of [cached, { usage: cached }]) {
+        const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
+        expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1);
+        expect(result.cost).toBeUndefined();
+      }
+      for (const overrides of [
+        { service_tier: 'priority' },
+        { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        { usage: { ...usage, cache_write_input_tokens: 1 } },
+        { usage: { completion_tokens: 3 } },
+      ]) {
+        expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
