@@ -52,6 +52,7 @@ import type winston from 'winston';
 
 import type {
   EvalConversations,
+  EvalRegisters,
   RateLimitRegistryRef,
   ScoringFunction,
   Vars,
@@ -403,6 +404,7 @@ async function renderRunEvalPrompt({
   isRedteam,
   provider,
   promptForRender,
+  registers,
   test,
   testSuite,
   vars,
@@ -411,6 +413,7 @@ async function renderRunEvalPrompt({
   isRedteam: boolean;
   provider: ApiProvider;
   promptForRender: Prompt;
+  registers?: EvalRegisters;
   test: AtomicTestCase;
   testSuite?: TestSuite;
   vars: Vars;
@@ -424,6 +427,7 @@ async function renderRunEvalPrompt({
     filters,
     provider,
     skipRenderVars,
+    registers && Object.keys(registers),
   );
   if (isRedteam) {
     throwIfTargetPromptExceedsMaxChars(renderedPrompt, testSuite?.redteam?.maxCharsPerMessage);
@@ -1487,6 +1491,7 @@ export async function runEvalInternal(
       isRedteam,
       provider,
       promptForRender: state.promptForRender,
+      registers,
       test,
       testSuite,
       vars: state.vars,
