@@ -283,11 +283,21 @@ function normalizeForComparison(value: string): string {
 // Match the whole label, even inside a chunk. "1. Alpha" is not "11. Alpha".
 function containsSourceLabel(unit: string, text: string): boolean {
   for (let i = unit.indexOf(text); i !== -1; i = unit.indexOf(text, i + 1)) {
-    if (i === 0 || /[ 。！？\p{Ps}]/u.test(unit[i - 1])) {
+    // Skip matching Markdown delimiters while preserving identifiers like ref_A.
+    let start = i;
+    let end = i + text.length;
+    while (start > 0 && /[*_`~]/.test(unit[start - 1]) && unit[start - 1] === unit[end]) {
+      start--;
+      end++;
+    }
+    if (start === 0 || /[ 。！？\p{Ps}]/u.test(unit[start - 1])) {
       return true;
     }
     // A quote can open a labeled passage. An apostrophe in "John's." cannot.
-    if (/\p{Quotation_Mark}/u.test(unit[i - 1]) && !/[\p{L}\p{N}]['’]$/u.test(unit.slice(0, i))) {
+    if (
+      /\p{Quotation_Mark}/u.test(unit[start - 1]) &&
+      !/[\p{L}\p{N}]['’]$/u.test(unit.slice(0, start))
+    ) {
       return true;
     }
   }
@@ -310,21 +320,20 @@ function selectContextQuotes(
     const normalized = normalizeForComparison(segment);
     const label = normalized.match(LIST_MARKER_PREFIX)?.[0] ?? '';
     const quote = normalized.slice(label.length);
-    const sentences = splitTextIntoSentences(quote);
-    if (!sentences.length) {
-      continue;
-    }
+    // An exact labeled fact like "A) 1991." is already grounded. Splitting
+    // the body would discard "1991." as a bare list marker.
+    const exact = exactUnits.has(normalized);
+    const sentences = exact && label ? [quote] : splitTextIntoSentences(quote);
 
     // A stranded "A." can start "A. B!", but must not match the end of "Canada.".
     const markerOnly = /^[a-z]\.$/.test(quote);
-    const matches =
-      !label && exactUnits.has(quote)
-        ? [quote]
-        : normalizedUnits.filter((unit) =>
-            markerOnly
-              ? containsSourceLabel(unit, quote)
-              : sentences.every((sentence) => unit.includes(sentence)),
-          );
+    const matches = exact
+      ? [normalized]
+      : normalizedUnits.filter((unit) =>
+          markerOnly
+            ? containsSourceLabel(unit, quote)
+            : sentences.every((sentence) => unit.includes(sentence)),
+        );
     // A quotation can also span multiple lines, with no single matching unit.
     if (
       !matches.length &&
@@ -336,17 +345,22 @@ function selectContextQuotes(
     // Resolve a source label before counting. Re-splitting the original text
     // would drop numeric markers like "1." and lose the source identity.
     const labeled = label
-      ? matches.filter((unit) => containsSourceLabel(unit, label + sentences[0]))
+      ? matches.filter((unit) => containsSourceLabel(unit, label + (sentences[0] ?? quote)))
       : [];
+    // A marker alone is never evidence without its source label.
+    if (!sentences.length && !labeled.length) {
+      continue;
+    }
     const key = labeled.length ? normalized : quote;
     if (labeled.length) {
       labeledQuotes.add(quote);
     }
-    if (!quotedSegments.has(key)) {
-      // A cross-line or ambiguous extraction has no unique source unit.
-      const sources = labeled.length ? labeled : matches;
-      quotedSegments.set(key, { segment, source: sources.length === 1 ? sources[0] : key });
+    if (quotedSegments.has(key)) {
+      continue;
     }
+    // A cross-line or ambiguous extraction has no unique source unit.
+    const sources = labeled.length ? labeled : matches;
+    quotedSegments.set(key, { segment, source: sources.length === 1 ? sources[0] : key });
   }
   // A bare repeat of a labeled selection is not another source unit.
   for (const quote of labeledQuotes) {

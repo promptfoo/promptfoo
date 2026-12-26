@@ -144,11 +144,36 @@ describe('matchesContextRelevance', () => {
     ['“', '”'],
     ['「', '」'],
     ['(', ')'],
+    ['**', '**'],
+    ['_', '_'],
+    ['`', '`'],
+    ['~~', '~~'],
   ])('recognizes source labels inside %s%s', async (open, close) => {
     const chunks = ['A', 'B'].map((label) => `Intro: ${open}${label}) Ready.${close}`);
     const output = 'A) Ready.\nB) Ready.';
     expect(await grade(chunks, output, 0.75)).toMatchObject({ pass: true, score: 1 });
     expect((await grade([chunks.join(' '), 'Ready.'], output)).score).toBe(0.5);
+  });
+
+  it('keeps labeled numbers even when their contents look like list markers', async () => {
+    const chunks = ['A) 1991.', 'B) 2000.'];
+    const output = chunks.join('\n');
+    for (const source of [chunks, output, chunks.map((chunk) => `**${chunk}**`)]) {
+      expect(await grade(source, output, 0.75)).toMatchObject({
+        score: 1,
+        pass: true,
+        metadata: { extractedSentences: chunks },
+      });
+    }
+    expect((await grade([chunks.join(' '), 'Other.'], output)).score).toBe(0.5);
+    for (const noise of ['1.', '1991.', 'A) 2000.', 'B) 1991.']) {
+      expect((await grade(chunks, noise)).metadata?.graderError).toBe(true);
+    }
+  });
+
+  it('does not treat an underscore in an identifier as a formatting boundary', async () => {
+    const source = ['ref_A) Ready._', 'ref_B) Ready._'];
+    expect((await grade(source, 'A) Ready.\nB) Ready.')).score).toBe(0.5);
   });
 
   it.each(["John's.", 'Tom’s.'])('keeps an apostrophe inside %s', async (name) => {
