@@ -1,4 +1,4 @@
-import { parse } from 'parse5';
+import { html, parse } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -167,8 +167,6 @@ const OPTIONAL_END_TAG_RULES: Record<
     nextElement === 'th' || nextElement === 'td' || !hasMoreContent,
 };
 
-const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
-
 interface FollowingContext {
   nextElement: string | undefined;
   previous?: HtmlChildNode;
@@ -188,13 +186,13 @@ const followingContextCache = new WeakMap<
 // follows it.
 function getFollowingContext(element: HtmlElement): FollowingContext {
   const parent = element.parentNode;
-  if (!parent || !('childNodes' in parent)) {
+  if (!parent) {
     return { nextElement: undefined, hasMoreContent: false };
   }
-  let parentCache = followingContextCache.get(parent as HtmlParentNode);
+  let parentCache = followingContextCache.get(parent);
   if (!parentCache) {
     parentCache = new WeakMap<HtmlChildNode, FollowingContext>();
-    const siblings = (parent as HtmlParentNode).childNodes as HtmlChildNode[];
+    const siblings = parent.childNodes;
     let nextElement: string | undefined;
     let hasMoreContent = false;
     for (let i = siblings.length - 1; i >= 0; i--) {
@@ -208,11 +206,9 @@ function getFollowingContext(element: HtmlElement): FollowingContext {
         hasMoreContent = true;
       }
     }
-    followingContextCache.set(parent as HtmlParentNode, parentCache);
+    followingContextCache.set(parent, parentCache);
   }
-  return (
-    parentCache.get(element as HtmlChildNode) ?? { nextElement: undefined, hasMoreContent: false }
-  );
+  return parentCache.get(element) ?? { nextElement: undefined, hasMoreContent: false };
 }
 
 // These HTML parents require a closing paragraph tag even at the end of their contents.
@@ -266,11 +262,8 @@ function hasUnclosedParagraphInLink(element: HtmlElement, previous: HtmlNode | u
 // tag here, which matches the HTML spec: the slash is ignored and the element
 // stays open.
 function isUnclosedElement(element: HtmlElement, input: string): boolean {
-  if (!hasSourceCodeLocation(element)) {
-    return false;
-  }
-  const location = element.sourceCodeLocation as NonNullable<HtmlElement['sourceCodeLocation']>;
-  if (!location.startTag || location.endTag) {
+  const location = element.sourceCodeLocation;
+  if (!location?.startTag || location.endTag) {
     return false;
   }
   // A slash after an unquoted attribute value belongs to that value.
@@ -278,7 +271,7 @@ function isUnclosedElement(element: HtmlElement, input: string): boolean {
   const explicitlySelfClosed =
     input[slashOffset] === '/' &&
     Object.values(location.attrs ?? {}).every((attr) => attr.endOffset <= slashOffset);
-  if (element.namespaceURI !== HTML_NAMESPACE) {
+  if (element.namespaceURI !== html.NS.HTML) {
     // Foreign content permits actual self-closing syntax; a missing end tag
     // without it (e.g. `<svg><circle></svg>`) is unclosed.
     return !explicitlySelfClosed;
