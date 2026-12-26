@@ -2,6 +2,7 @@
 title: Rapid-MLX
 sidebar_label: Rapid-MLX
 description: Run a local chat model on Apple silicon with Rapid-MLX. Configure Promptfoo to send requests and grade responses through the same OpenAI-compatible endpoint.
+sidebar_position: 60
 ---
 
 # Rapid-MLX
