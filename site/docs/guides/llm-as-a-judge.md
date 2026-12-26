@@ -722,6 +722,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
   metadata:
     split: golden
     expected_label: fail
+    failure_mode: wrong_fact
   vars:
     question: 'What is the capital of France?'
     answer: 'Lyon is the capital of France.'
@@ -735,6 +736,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
   metadata:
     split: holdout
     expected_label: pass
+    failure_mode: correct_answer
   vars:
     question: 'What is the capital of Japan?'
     answer: 'Tokyo is the capital of Japan.'
@@ -774,7 +776,27 @@ fail    not judged
 
 Here, `failureReason: 2` denotes an execution error ([`ResultFailureReason.ERROR`](https://github.com/promptfoo/promptfoo/blob/6fb013584d2f0e4a2e9b7848feff2e6110420aae/src/types/index.ts#L380-L387)); `metadata.graderError` marks a grader failure. Missing verdicts are also not judged. Exclude these rows from agreement calculations and report their count alongside the number of judged rows. This example uses one rubric assertion per row; with multiple assertions, compare the relevant assertion's verdict rather than the aggregate result.
 
-Refine rubric wording until agreement is >90%.
+Overall agreement can hide a failure mode that the judge misses consistently. Group judged rows by
+`failure_mode` to see the number of matches and the total for each type. This report skips rows
+without a nonblank failure type or a human label of `pass` or `fail`.
+
+```bash
+jq -r '[.results.results[]
+  | select(.failureReason != 2 and (.gradingResult.pass | type) == "boolean"
+      and ([.gradingResult, .gradingResult.componentResults[]?] | any(.metadata.graderError == true) | not))
+  | select(.metadata.expected_label == "pass" or .metadata.expected_label == "fail")
+  | select(.metadata.failure_mode | strings | test("\\S"))
+  | {mode: .metadata.failure_mode,
+     agree: (.gradingResult.pass == (.metadata.expected_label == "pass"))}]
+  | group_by(.mode)[]
+  | [.[0].mode, (map(select(.agree)) | length), length] | @tsv' results.json
+```
+
+Refine the rubric until overall agreement is >90%. For each failure type, read the counts and
+agreement together rather than requiring >90% per type: 10 out of 10 still has a 72% Wilson 95% lower
+bound, and about 35 zero-miss examples are needed for that lower bound to exceed 90%. Focus rubric
+changes on failure modes where the judge consistently disagrees, and add examples for types with too
+few to judge.
 
 ### Step 5: Validate on the holdout set
 
@@ -784,7 +806,7 @@ Run against holdout examples (that you never tuned on) to check for overfitting:
 npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=holdout -o holdout-results.json --no-cache
 ```
 
-Apply the jq command from [Step 4](#step-4-run-and-measure-agreement) to `holdout-results.json` as well. Calculate agreement only among judged rows, and report judged and unjudged counts separately for both the development and holdout sets.
+Apply both jq commands from [Step 4](#step-4-run-and-measure-agreement) to `holdout-results.json` as well. Calculate agreement only among judged rows, and report judged and unjudged counts separately for both the development and holdout sets.
 
 If holdout agreement is significantly lower than development agreement, your rubric is overfit.
 
@@ -797,7 +819,8 @@ If holdout agreement is significantly lower than development agreement, your rub
 
 ## Multi-judge voting
 
-Single judges have variance. Use multiple judges to reduce it.
+Single judges have variance. Use multiple judges to reduce it. Voting reduces random noise, but it
+cannot fix a blind spot shared by all judges. Check agreement per `failure_mode` for the panel too.
 
 The examples below use OpenAI-only judges so they run with one API key. If you have Anthropic or
 Google credentials, you can swap one judge for a different provider to add more model diversity.
