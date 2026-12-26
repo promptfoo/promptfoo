@@ -17,13 +17,14 @@ describe.each([
   it.each([
     ['HTTP 500', () => Response.json({ error: 'Internal Server Error' }, { status: 500 }), [error]],
     ['offline', () => Promise.reject(new Error('offline')), [error]],
+    ['malformed', () => Response.json({ data: {} }), [error]],
     ['empty', () => Response.json({ data: [] }), ['No data found', guidance]],
   ] as const)('shows the appropriate message when %s', async (_, respond, messages) => {
     const fetchResponse = vi.fn(async () => respond());
     mockBrowserProperty(globalThis, 'fetch', fetchResponse);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    render(
+    const { unmount } = render(
       <MemoryRouter initialEntries={[path]}>
         <Page />
       </MemoryRouter>,
@@ -32,6 +33,9 @@ describe.each([
     for (const message of messages) {
       expect(await screen.findByText(message)).toBeVisible();
     }
-    expect(fetchResponse).toHaveBeenCalledWith(`/api${path}`, {});
+    unmount();
+    expect(fetchResponse).toHaveBeenCalledWith(`/api${path}`, {
+      signal: expect.objectContaining({ aborted: true }),
+    });
   });
 });

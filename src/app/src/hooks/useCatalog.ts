@@ -3,33 +3,36 @@ import { useEffect, useState } from 'react';
 import { callApi } from '@app/utils/api';
 
 export function useCatalog<T>(resource: 'datasets' | 'history' | 'prompts') {
-  const [data, setData] = useState<T[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ data: T[]; error: string | null }>();
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setResult(undefined);
     async function load() {
-      setIsLoading(true);
-      setError(null);
       try {
-        const response = await callApi(`/${resource}`);
+        const response = await callApi(`/${resource}`, { signal });
         if (!response.ok) {
           throw new Error(`Server error (${response.status})`);
         }
         const body = await response.json();
-        if (body?.data) {
-          setData(body.data);
+        if (!Array.isArray(body?.data)) {
+          throw new Error('Expected a catalog array');
+        }
+        if (!signal.aborted) {
+          setResult({ data: body.data, error: null });
         }
       } catch (err) {
-        const label = resource === 'history' ? 'history data' : resource;
-        setError(`Failed to load ${label}. Please try again.`);
-        console.error(`Failed to fetch ${resource}:`, err);
-      } finally {
-        setIsLoading(false);
+        if (!signal.aborted) {
+          const label = resource === 'history' ? 'history data' : resource;
+          setResult({ data: [], error: `Failed to load ${label}. Please try again.` });
+          console.error(`Failed to fetch ${resource}:`, err);
+        }
       }
     }
     load();
+    return () => controller.abort();
   }, [resource]);
 
-  return { data, isLoading, error };
+  return { data: result?.data ?? [], isLoading: !result, error: result?.error ?? null };
 }
