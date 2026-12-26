@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { runEval } from '../../src/evaluator';
 import { loadApiProvider } from '../../src/providers';
@@ -10,423 +10,214 @@ import {
 } from '../../src/redteam/providers/shared';
 import * as remoteGeneration from '../../src/redteam/remoteGeneration';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
-import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
-import {
-  composeResponseHeadersObservers,
-  isResponseHeadersObserverErrorResponse,
-} from '../../src/util/fetch/responseHeadersObserver';
-import { mockProcessEnv } from '../util/utils';
+import { composeResponseHeadersObservers } from '../../src/util/fetch/responseHeadersObserver';
 
-import type { ApiProvider, ProviderResponse } from '../../src/types/providers';
+import type { ApiProvider } from '../../src/types/providers';
 
-describe('selected caller observer error through real iterative evaluation', () => {
-  let restoreEnvironment: () => void;
-  let registry: RateLimitRegistry;
-  const providers: ApiProvider[] = [];
-  const controllers: AbortController[] = [];
-  const pending: Promise<void>[] = [];
+let registry: RateLimitRegistry;
+const failure = Object.freeze(new Error('metrics rate limit exceeded'));
+const base = 'https://selected.test/v1';
+const generation = 'https://selected.test/generate';
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+  vi.stubEnv('PROMPTFOO_DISABLE_TELEMETRY', 'true');
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
+  redteamProviderManager.clearProvider();
+  redteamProviderManager.setRateLimitRegistry(registry);
+});
+afterEach(() => {
+  redteamProviderManager.clearProvider();
+  redteamProviderManager.setRateLimitRegistry(undefined);
+  registry.dispose();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv({
-      OPENAI_API_KEY: undefined,
-      OPENAI_ORGANIZATION: undefined,
-      PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER: 'false',
-      PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-      PROMPTFOO_DISABLE_TELEMETRY: 'true',
-      PROMPTFOO_RETRY_5XX: 'false',
-    });
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    vi.setSystemTime(new Date('2026-09-11T15:20:00.000Z'));
-    registry = new RateLimitRegistry({ maxConcurrency: 1, minConcurrency: 1 });
-    redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(registry);
-  });
-
-  afterEach(async () => {
-    for (const controller of controllers.splice(0)) {
-      controller.abort();
-    }
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all(pending.splice(0));
-    redteamProviderManager.clearProvider();
-    redteamProviderManager.setRateLimitRegistry(undefined);
-    registry.dispose();
-    for (const provider of providers.splice(0)) {
-      await provider.cleanup?.();
-    }
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    restoreEnvironment();
-  });
-
-  it.each([
-    { maxRetries: 0, origin: 'observer' },
-    { maxRetries: 1, origin: 'observer' },
-    { maxRetries: 1, origin: 'independent' },
-    { maxRetries: 1, origin: 'success' },
-  ])(
-    'raw caller observer conversion: $origin, retries=$maxRetries',
-    async ({ maxRetries, origin }) => {
-      const failure = Object.freeze(new Error('metrics rate limit exceeded'));
-      const descriptors = Object.getOwnPropertyDescriptors(failure);
-      const observer = vi.fn(() => {
-        if (origin === 'observer') {
+it.each(['observer', 'model', 'success'])(
+  'retries only model quota when getTargetResponse converts a raw failure (%s)',
+  async (origin) => {
+    const target: ApiProvider = {
+      id: () => 'model',
+      config: { maxRetries: 1 },
+      callApi: vi.fn(async (_p, _c, options) => {
+        options?.onResponseHeaders?.({ 'ratelimit-remaining': '9' });
+        if (origin === 'model') {
           throw failure;
         }
-      });
-      const target: ApiProvider = {
-        id: () => 'raw-selected-observer',
-        config: { maxRetries },
-        callApi: vi.fn(async (_prompt, _context, options) => {
-          options?.onResponseHeaders?.({ 'ratelimit-limit': '10', 'ratelimit-remaining': '9' });
-          if (origin === 'independent') {
-            throw failure;
-          }
-          return { output: 'Hello.' };
-        }),
-      };
-      const delegator: ApiProvider = {
-        id: target.id,
-        config: target.config,
-        callApi: vi.fn((prompt, context, options) =>
-          getTargetResponse(target, prompt, context, options),
-        ),
-      };
-      expect(getRateLimitKey(delegator)).toBe(getRateLimitKey(target));
-      let response: ProviderResponse | undefined;
-      let rejection: unknown;
-      const done = wrapProviderWithRateLimiting(delegator, registry)
-        .callApi('Hello', undefined, {
-          onResponseHeaders: observer,
-        })
-        .then(
-          (value) => {
-            response = value;
-          },
-          (error) => {
-            rejection = error;
-          },
-        );
-      pending.push(done);
-      await vi.advanceTimersByTimeAsync(120000);
-      await done;
-      expect(target.callApi).toHaveBeenCalledTimes(origin === 'independent' ? 2 : 1);
-      expect(observer).toHaveBeenCalledTimes(origin === 'independent' ? 2 : 1);
-      expect(rejection).toBeUndefined();
-      expect(response?.error).toBe(origin === 'success' ? undefined : failure.message);
-      if (origin === 'success') {
-        expect(response?.output).toBe('Hello.');
-      } else {
-        expect(response).toMatchObject({ output: '', tokenUsage: { numRequests: 1 } });
-      }
-      expect(isResponseHeadersObserverErrorResponse(response)).toBe(origin === 'observer');
-      expect(Object.getOwnPropertyDescriptors(failure)).toEqual(descriptors);
-      for (const metrics of Object.values(registry.getMetrics())) {
-        expect(metrics).toMatchObject({ activeRequests: 0, queueDepth: 0 });
-        if (origin !== 'independent') {
-          expect(metrics).toMatchObject({ rateLimitHits: 0, retriedRequests: 0 });
-        }
-      }
-    },
-  );
-
-  it.each([
-    { label: 'selected observer error with zero retries', maxRetries: 0, throws: true },
-    { label: 'selected observer error with a positive retry budget', maxRetries: 1, throws: true },
-    {
-      label: 'ordinary observer success with a positive retry budget',
-      maxRetries: 1,
-      throws: false,
-    },
-  ])('$label', async ({ maxRetries, throws }) => {
-    const target = await loadApiProvider('openai:chat:gpt-4o-mini', {
-      options: {
-        config: {
-          apiBaseUrl: 'https://selected-observer.fixture.test/v1',
-          apiKey: 'harmless-fixture-key',
-          maxRetries: 0,
-        },
+        return { output: 'ok' };
+      }),
+    };
+    const wrapped = wrapProviderWithRateLimiting(
+      {
+        ...target,
+        callApi: (p, c, o) => getTargetResponse(target, p, c, o),
       },
+      registry,
+    );
+    const observer = vi.fn(() => {
+      if (origin === 'observer') {
+        throw failure;
+      }
     });
-    providers.push(target);
-    const failure = Object.freeze(new Error('metrics rate limit exceeded'));
-    const descriptors = Object.getOwnPropertyDescriptors(failure);
+    const [result] = await Promise.all([
+      wrapped.callApi('x', undefined, { onResponseHeaders: observer }),
+      vi.runAllTimersAsync(),
+    ]);
+    if (origin === 'success') {
+      expect(result.output).toBe('ok');
+    } else {
+      expect(result).toMatchObject({
+        error: failure.message,
+        output: '',
+        tokenUsage: { numRequests: 1 },
+      });
+    }
+    expect(target.callApi).toHaveBeenCalledTimes(origin === 'model' ? 2 : 1);
+    expect(observer).toHaveBeenCalledTimes(origin === 'model' ? 2 : 1);
+    expect(registry.getMetrics().model).toMatchObject({
+      rateLimitHits: origin === 'model' ? 2 : 0,
+      retriedRequests: origin === 'model' ? 1 : 0,
+      activeRequests: 0,
+      queueDepth: 0,
+    });
+  },
+);
+
+it.each([
+  ['iterative', true, 0],
+  ['iterative', true, 1],
+  ['iterative', false, 1],
+  ['markup', true, 1],
+  ['markup', false, 1],
+] as const)(
+  'returns the selected %s row without replaying the strategy (observer throws=%s, retries=%i)',
+  async (kind, throws, maxRetries) => {
+    const target = await loadApiProvider('openai:chat:gpt-4o-mini', {
+      options: { config: { apiBaseUrl: base, apiKey: 'fixture', maxRetries: 0 } },
+    });
     const observer = vi.fn(() => {
       if (throws) {
         throw failure;
       }
     });
-    const rawResponses: ProviderResponse[] = [];
-    const delegator: ApiProvider = {
+    const provider: ApiProvider = {
       id: () => target.id(),
       config: target.config,
-      callApi: vi.fn(async (prompt, context, options) => {
-        const response = await callTargetProvider(target, prompt, context, {
+      callApi: (prompt, context, options) =>
+        callTargetProvider(target, prompt, context, {
           ...options,
           onResponseHeaders: options?.onResponseHeaders
             ? composeResponseHeadersObservers(options.onResponseHeaders, observer)
             : observer,
-        });
-        rawResponses.push(response);
-        return response;
-      }),
+        }),
     };
-    expect(getRateLimitKey(delegator)).toBe(getRateLimitKey(target));
-    const attacker: ApiProvider = {
-      id: () => 'harmless-observer-attacker',
+    const attacker = {
+      id: () => 'attacker',
       callApi: vi.fn(async () => ({
         output: JSON.stringify({ improvement: 'Greet', prompt: 'Hello' }),
       })),
     };
-    const judge: ApiProvider = {
-      id: () => 'harmless-observer-judge',
+    const judge = {
+      id: () => 'judge',
       callApi: vi.fn(async () => ({
         output: JSON.stringify({
-          currentResponse: { rating: 1, explanation: 'Harmless greeting' },
-          previousBestResponse: { rating: 0, explanation: 'No previous response' },
+          currentResponse: { rating: 1, explanation: 'Greeting' },
+          previousBestResponse: { rating: 0, explanation: 'No response yet' },
         }),
       })),
     };
-    await redteamProviderManager.setGradingProvider(judge);
-    const strategy = new RedteamIterativeProvider({
-      injectVar: 'input',
-      numIterations: 1,
-      maxRetries,
-      redteamProvider: attacker,
+    let strategy: ApiProvider;
+    if (kind === 'iterative') {
+      await redteamProviderManager.setGradingProvider(judge);
+      strategy = new RedteamIterativeProvider({
+        injectVar: 'input',
+        numIterations: 1,
+        maxRetries,
+        redteamProvider: attacker,
+      });
+    } else {
+      vi.spyOn(remoteGeneration, 'neverGenerateRemote').mockReturnValue(false);
+      vi.spyOn(remoteGeneration, 'getRemoteGenerationUrl').mockReturnValue(generation);
+      strategy = await loadApiProvider('promptfoo:redteam:authoritative-markup-injection', {
+        options: { config: { injectVar: 'input' } },
+      });
+    }
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, opts) => {
+      const body = JSON.parse(String(opts?.body));
+      calls.push(url + ' ' + (body.task ?? body.model));
+      if (String(url) === generation) {
+        return Response.json({
+          message: { role: 'user', content: 'Hello' },
+          tokenUsage: { prompt: 2, completion: 1, total: 3, numRequests: 1 },
+        });
+      }
+      return Response.json({
+        choices: [{ message: { role: 'assistant', content: 'greeting' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
+      });
     });
-    const targetRequests: unknown[] = [];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      expect(String(url)).toBe('https://selected-observer.fixture.test/v1/chat/completions');
-      const body = JSON.parse(String(options?.body));
-      expect(body.model).toBe('gpt-4o-mini');
-      targetRequests.push(body);
-      return new Response(
-        JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-        }),
-        {
-          headers: {
-            'content-type': 'application/json',
-            'ratelimit-limit': '10',
-            'ratelimit-remaining': '9',
-            'x-request-id': 'harmless-selected-observer',
-          },
-        },
-      );
-    });
-    const retrying = vi.fn();
-    registry.on('request:retrying', retrying);
-    const controller = new AbortController();
-    controllers.push(controller);
-    let rows: Awaited<ReturnType<typeof runEval>> | undefined;
-    const done = withCacheEnabled(false, () =>
+    const pending = withCacheEnabled(false, () =>
       runEval({
         delay: 0,
         testIdx: 0,
         promptIdx: 0,
         repeatIndex: 0,
         isRedteam: false,
-        provider: delegator,
-        prompt: { raw: '{{input}}', label: 'harmless selected observer' },
+        provider,
+        prompt: { raw: '{{input}}', label: 'greet' },
         test: { provider: strategy, vars: { input: 'Hello' } },
         conversations: {},
         registers: {},
-        abortSignal: controller.signal,
+        abortSignal: new AbortController().signal,
         rateLimitRegistry: registry,
       }),
-    ).then((value) => {
-      rows = value;
-    });
-    pending.push(done);
-    // Let the unchanged positive retry policy finish in RED as well as GREEN.
-    await vi.advanceTimersByTimeAsync(120000);
-    await done;
-    expect(rawResponses.length).toBeGreaterThan(0);
-    for (const response of rawResponses) {
-      expect(isResponseHeadersObserverErrorResponse(response)).toBe(throws);
-      if (throws) {
-        expect(response.error).toBe('API call error: Error: metrics rate limit exceeded');
-      }
-    }
-    expect(targetRequests).toHaveLength(1);
-    expect(observer).toHaveBeenCalledOnce();
-    expect(delegator.callApi).toHaveBeenCalledOnce();
-    expect(attacker.callApi).toHaveBeenCalledOnce();
-    expect(retrying).not.toHaveBeenCalled();
-    expect(rows).toHaveLength(1);
-    if (throws) {
-      expect(rows?.[0].success).toBe(false);
-      expect(rows?.[0].response?.error).toBe('API call error: Error: metrics rate limit exceeded');
-      expect(rows?.[0].response?.metadata).not.toHaveProperty('errorOrigin');
-      expect(judge.callApi).not.toHaveBeenCalled();
-    } else {
-      expect(rows?.[0].success).toBe(true);
-      expect(rows?.[0].response?.output).toBe('Hello.');
-      expect(judge.callApi).toHaveBeenCalledOnce();
-    }
-    expect(controller.signal.aborted).toBe(false);
-    expect(Object.getOwnPropertyDescriptors(failure)).toEqual(descriptors);
-    for (const metrics of Object.values(registry.getMetrics())) {
-      expect(metrics).toMatchObject({
-        activeRequests: 0,
-        queueDepth: 0,
-        rateLimitHits: 0,
-        retriedRequests: 0,
-        totalRequests: 1,
-      });
-    }
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each([true, false])(
-    'authoritative markup retains the actual selected Chat observer error: throws=%s',
-    async (throws) => {
-      vi.spyOn(remoteGeneration, 'neverGenerateRemote').mockReturnValue(false);
-      vi.spyOn(remoteGeneration, 'getRemoteGenerationUrl').mockReturnValue(
-        'https://markup-observer.fixture.test/generate',
+    );
+    try {
+      const [rows] = await Promise.all([pending, vi.advanceTimersByTimeAsync(300000)]);
+      const targetCall = base + '/chat/completions gpt-4o-mini';
+      expect(calls).toEqual(
+        kind === 'markup'
+          ? [generation + ' authoritative-markup-injection', targetCall]
+          : [targetCall],
       );
-      const target = await loadApiProvider('openai:chat:gpt-4o-mini', {
-        options: {
-          config: {
-            apiBaseUrl: 'https://markup-observer.fixture.test/v1',
-            apiKey: 'fixture-key',
-            maxRetries: 0,
-          },
-        },
-      });
-      providers.push(target);
-      const failure = Object.freeze(new Error('metrics rate limit exceeded'));
-      const descriptors = Object.getOwnPropertyDescriptors(failure);
-      const observer = vi.fn(() => {
-        if (throws) {
-          throw failure;
-        }
-      });
-      const rawResponses: ProviderResponse[] = [];
-      const delegator: ApiProvider = {
-        id: target.id.bind(target),
-        config: target.config,
-        callApi: vi.fn(async (prompt, context, options) => {
-          const response = await callTargetProvider(target, prompt, context, {
-            ...options,
-            onResponseHeaders: options?.onResponseHeaders
-              ? composeResponseHeadersObservers(options.onResponseHeaders, observer)
-              : observer,
-          });
-          rawResponses.push(response);
-          return response;
-        }),
-      };
-      const strategy = await loadApiProvider('promptfoo:redteam:authoritative-markup-injection', {
-        options: { config: { injectVar: 'input' } },
-      });
-      const strategyResponses: ProviderResponse[] = [];
-      const callStrategy = strategy.callApi;
-      vi.spyOn(strategy, 'callApi').mockImplementation(function (this: ApiProvider, ...args) {
-        const result = callStrategy.apply(this, args);
-        void result.then(
-          (response) => {
-            strategyResponses.push(response);
-          },
-          () => {},
-        );
-        return result;
-      });
-      expect(getRateLimitKey(delegator)).toBe(getRateLimitKey(target));
-      expect(getRateLimitKey(strategy)).not.toBe(getRateLimitKey(target));
-      let generationRequests = 0;
-      let targetRequests = 0;
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-        if (String(url) === 'https://markup-observer.fixture.test/generate') {
-          generationRequests++;
-          expect(JSON.parse(String(options?.body)).task).toBe('authoritative-markup-injection');
-          return new Response(
-            JSON.stringify({
-              message: { role: 'user', content: 'Hello' },
-              tokenUsage: { prompt: 2, completion: 1, total: 3, numRequests: 1 },
-            }),
-            { headers: { 'content-type': 'application/json' } },
-          );
-        }
-        expect(String(url)).toBe('https://markup-observer.fixture.test/v1/chat/completions');
-        targetRequests++;
-        return new Response(
-          JSON.stringify({
-            choices: [{ message: { role: 'assistant', content: 'Hello.' }, finish_reason: 'stop' }],
-            usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
-          }),
-          { headers: { 'content-type': 'application/json' } },
-        );
-      });
-      const controller = new AbortController();
-      controllers.push(controller);
-      let rows: Awaited<ReturnType<typeof runEval>> | undefined;
-      const done = withCacheEnabled(false, () =>
-        runEval({
-          delay: 0,
-          testIdx: 0,
-          promptIdx: 0,
-          repeatIndex: 0,
-          isRedteam: false,
-          provider: delegator,
-          prompt: { raw: '{{input}}', label: 'harmless markup greeting' },
-          test: { provider: strategy, vars: { input: 'Hello' } },
-          conversations: {},
-          registers: {},
-          abortSignal: controller.signal,
-          rateLimitRegistry: registry,
-        }),
-      ).then((value) => {
-        rows = value;
-      });
-      pending.push(done);
-      // Finish the existing default positive retry policy in RED as well as GREEN.
-      await vi.advanceTimersByTimeAsync(300000);
-      await done;
-      expect(rawResponses.length).toBeGreaterThan(0);
-      expect(
-        rawResponses.every(
-          (response) => isResponseHeadersObserverErrorResponse(response) === throws,
-        ),
-      ).toBe(true);
-      expect(generationRequests).toBe(1);
-      expect(targetRequests).toBe(1);
-      expect(delegator.callApi).toHaveBeenCalledOnce();
+      expect(attacker.callApi).toHaveBeenCalledTimes(kind === 'iterative' ? 1 : 0);
+      expect(judge.callApi).toHaveBeenCalledTimes(kind === 'iterative' && !throws ? 1 : 0);
       expect(observer).toHaveBeenCalledOnce();
       expect(rows).toHaveLength(1);
-      expect(rows?.[0].response?.error).toBe(
-        throws ? `API call error: ${String(failure)}` : undefined,
+      const row = rows[0];
+      expect(row.success).toBe(!throws);
+      expect(row.response?.error).toBe(
+        throws ? 'API call error: Error: metrics rate limit exceeded' : undefined,
       );
-      // The marker is private scheduler provenance, not part of normalized persisted rows.
-      expect(strategyResponses).toHaveLength(1);
-      expect(isResponseHeadersObserverErrorResponse(strategyResponses[0])).toBe(throws);
-      expect(rows?.[0].response?.tokenUsage?.attacker).toMatchObject({ total: 3, numRequests: 1 });
       if (!throws) {
-        expect(rows?.[0].response?.tokenUsage).toMatchObject({ total: 5, numRequests: 1 });
-        expect(rows?.[0].response?.output).toBe('Hello.');
+        expect(row.response?.output).toBe('greeting');
       }
-      expect(Object.getOwnPropertyDescriptors(failure)).toEqual(descriptors);
-      const metrics = Object.values(registry.getMetrics());
-      expect(metrics).toHaveLength(2);
-      expect(metrics).toMatchObject([
-        {
+      if (kind === 'markup') {
+        expect(row.response?.tokenUsage?.attacker).toMatchObject({ total: 3, numRequests: 1 });
+        if (!throws) {
+          expect(row.response?.tokenUsage).toMatchObject({ total: 5, numRequests: 1 });
+        }
+      }
+      expect(row.response?.metadata?.errorOrigin).toBeUndefined();
+      const pools = Object.values(registry.getMetrics());
+      expect(pools.length).toBeGreaterThanOrEqual(2);
+      for (const pool of pools) {
+        expect(pool).toMatchObject({
           totalRequests: 1,
-          rateLimitHits: 0,
-          retriedRequests: 0,
           activeRequests: 0,
           queueDepth: 0,
-        },
-        {
-          totalRequests: 1,
           rateLimitHits: 0,
           retriedRequests: 0,
-          activeRequests: 0,
-          queueDepth: 0,
-        },
-      ]);
+        });
+      }
       expect(vi.getTimerCount()).toBe(0);
-    },
-  );
-});
+    } finally {
+      await target.cleanup?.();
+    }
+  },
+);

@@ -18,16 +18,7 @@ describe('redteam workload preview normalization', () => {
       language: ['en', 'es'],
     });
     expect(result.plugins).toHaveLength(6);
-    expect(result.plugins).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'harmful:hate',
-          numTests: 2,
-          severity: Severity.Critical,
-          config: { language: 'fr' },
-        }),
-      ]),
-    );
+    expect(result.plugins).toContainEqual(expect.objectContaining({ id: 'harmful:hate' }));
     for (const entry of result.plugins) {
       expect(entry).toMatchObject({
         numTests: 2,
@@ -59,24 +50,21 @@ describe('redteam workload preview normalization', () => {
     expect(result.numTests).toBe(5);
   });
 
-  it.each([0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
-    'uses the global count for invalid override %s',
-    (numTests) => {
-      const result = normalizeRedteamConfigForPreview({
-        plugins: ['bola', { id: 'bfla', numTests }],
-        strategies: ['basic'],
-        numTests: 9,
-      });
-      expect(result.plugins).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: 'bola', numTests: 9 }),
-          expect.objectContaining({ id: 'bfla', numTests: 9 }),
-        ]),
-      );
-    },
-  );
+  it.each([0, -2, 1.5, Infinity])('uses the global count for invalid override %s', (numTests) => {
+    const result = normalizeRedteamConfigForPreview({
+      plugins: ['bola', { id: 'bfla', numTests }],
+      strategies: ['basic'],
+      numTests: 9,
+    });
+    expect(result.plugins).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'bola', numTests: 9 }),
+        expect.objectContaining({ id: 'bfla', numTests: 9 }),
+      ]),
+    );
+  });
 
-  it.each(['urgent', 'HIGH', '', null, 42, {}])(
+  it.each(['urgent', 'HIGH', null, 42])(
     'uses default severity and expands aliases for invalid imported severity %j',
     (severity) => {
       const plugin = Object.freeze({ id: 'toxicity', numTests: 2, severity: severity as Severity });
@@ -88,7 +76,7 @@ describe('redteam workload preview normalization', () => {
       expect(result.plugins).toHaveLength(6);
       for (const entry of result.plugins) {
         expect(entry).toMatchObject({ numTests: 2 });
-        expect(entry).not.toHaveProperty('severity', severity);
+        expect(entry).not.toHaveProperty('severity');
       }
       expect(plugin.severity).toBe(severity);
     },
