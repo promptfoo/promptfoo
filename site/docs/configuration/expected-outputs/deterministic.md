@@ -1119,6 +1119,8 @@ tests:
   # ...
 ```
 
+Without a threshold, both assertions pass when the provider returns log probabilities. `perplexity` returns a score of `1`, while `perplexity-score` returns the normalized score. The negated forms, `not-perplexity` and `not-perplexity-score`, require a threshold.
+
 ### Python
 
 See [Python assertions](/docs/configuration/expected-outputs/python).

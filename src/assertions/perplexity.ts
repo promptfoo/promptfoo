@@ -1,6 +1,9 @@
 import type { AssertionParams, GradingResult } from '../types/index';
 
 export function handlePerplexity({ logProbs, assertion, inverse }: AssertionParams): GradingResult {
+  if (inverse && assertion.threshold === undefined) {
+    throw new Error('not-perplexity assertion must have a threshold');
+  }
   if (!logProbs || logProbs.length === 0) {
     throw new Error('Perplexity assertion does not support providers that do not return logProbs');
   }
@@ -27,6 +30,9 @@ export function handlePerplexityScore({
   assertion,
   inverse,
 }: AssertionParams): GradingResult {
+  if (inverse && assertion.threshold === undefined) {
+    throw new Error('not-perplexity-score assertion must have a threshold');
+  }
   if (!logProbs || logProbs.length === 0) {
     throw new Error(
       'perplexity-score assertion does not support providers that do not return logProbs',
