@@ -17,12 +17,14 @@ include:
 
 eval-my-prompts:
   extends: .promptfoo-eval
+  rules:
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
   variables:
     PROMPTFOO_CONFIG: promptfooconfig.yaml
     PROMPTFOO_PASS_RATE_THRESHOLD: '90'
 ```
 
-The template installs the CLI, runs `promptfoo eval`, publishes a JUnit test report, caches responses between pipelines and fails the job when the pass rate is missed.
+The template runs `promptfoo eval`, publishes JUnit and JSON results, caches responses and fails below the pass-rate threshold. The rule limits the job to protected branches. Keep provider keys in protected variables and run only trusted configs with those keys.
 
 See [examples/integration-gitlab-ci](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-gitlab-ci) for every variable. Pin the `include` URL to a commit SHA or tag for reproducible pipelines. The rest of this page explains the same setup step by step, which is useful when you need to customize it.
 
