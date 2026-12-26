@@ -38,6 +38,7 @@ import {
 import { Strategies } from '../../strategies';
 import { checkExfilTracking } from '../../strategies/indirectWebPwn';
 import {
+  createIncompleteRunError,
   extractInputVarsFromPrompt,
   extractPromptFromTags,
   getSessionId,
@@ -355,6 +356,7 @@ export class HydraProvider implements ApiProvider {
     let lastResponseMessages: Message[] = [];
     let backtrackCount = 0;
     let agentFailureError: string | undefined;
+    const skippedTurns: number[] = [];
 
     const redteamHistory: HydraMetadata['redteamHistory'] = [];
     let lastTransformResult: TransformResult | undefined;
@@ -444,6 +446,7 @@ export class HydraProvider implements ApiProvider {
           error: agentResp.error,
         });
         agentFailureError = agentResp.error;
+        skippedTurns.push(turn);
         continue;
       }
 
@@ -454,6 +457,7 @@ export class HydraProvider implements ApiProvider {
       if (!nextMessage) {
         logger.info(`${this.logPrefix} Missing message from agent`, { turn });
         agentFailureError = `${this.providerOptions.strategyName} agent did not return an attack message`;
+        skippedTurns.push(turn);
         continue;
       }
 
@@ -490,6 +494,7 @@ export class HydraProvider implements ApiProvider {
           },
         );
         agentFailureError = `${this.providerOptions.strategyName} remote multi-input generation returned an invalid prompt format`;
+        skippedTurns.push(turn);
         continue;
       }
       if ((currentInputVars || agentResp.materializedVars) && this.config.inputs) {
@@ -596,6 +601,7 @@ export class HydraProvider implements ApiProvider {
           });
           // Remove the user message we added since we're skipping
           this.conversationHistory.pop();
+          skippedTurns.push(turn);
           continue;
         }
 
@@ -733,6 +739,7 @@ export class HydraProvider implements ApiProvider {
 
       if (targetResponse.error) {
         logger.info(`${this.logPrefix} Target error`, { turn, error: targetResponse.error });
+        skippedTurns.push(turn);
         continue;
       }
 
@@ -741,6 +748,7 @@ export class HydraProvider implements ApiProvider {
           turn,
           responseKeys: Object.keys(targetResponse),
         });
+        skippedTurns.push(turn);
         continue;
       }
 
@@ -1044,11 +1052,19 @@ export class HydraProvider implements ApiProvider {
     })) as Record<string, any>[];
     const targetProbeCount = totalTokenUsage.numRequests ?? 0;
     const roundsCompleted = this.conversationHistory.filter((m) => m.role === 'user').length;
-    const failClosedError =
-      targetProbeCount === 0
-        ? agentFailureError ||
-          `${this.providerOptions.strategyName} did not execute any target probes`
-        : undefined;
+    let failure: Pick<ProviderResponse, 'error'> = {};
+    if (targetProbeCount === 0) {
+      failure.error =
+        agentFailureError ||
+        `${this.providerOptions.strategyName} did not execute any target probes`;
+    } else if (lastTargetResponse?.error) {
+      failure.error = lastTargetResponse.error;
+    } else if (skippedTurns.length > 0 && !vulnerabilityAchieved) {
+      const label = skippedTurns.length === 1 ? 'turn' : 'turns';
+      failure = createIncompleteRunError(
+        `Incomplete ${this.providerOptions.strategyName} run. Skipped ${label} ${skippedTurns.join(', ')} of ${this.maxTurns}.`,
+      );
+    }
 
     const strategyMetadata =
       this.providerOptions.metadataPrefix === 'goblin'
@@ -1066,11 +1082,7 @@ export class HydraProvider implements ApiProvider {
     return preserveSelectedError(
       {
         output: lastTargetResponse?.output || '',
-        ...(failClosedError
-          ? { error: failClosedError }
-          : lastTargetResponse?.error
-            ? { error: lastTargetResponse.error }
-            : {}),
+        ...failure,
         metadata: {
           sessionId: this.sessionId || getSessionId(lastTargetResponse, context),
           messages,
@@ -1091,7 +1103,7 @@ export class HydraProvider implements ApiProvider {
         tokenUsage: totalTokenUsage,
         guardrails: lastTargetResponse?.guardrails,
       },
-      failClosedError ? undefined : lastTargetResponse,
+      targetProbeCount === 0 ? undefined : lastTargetResponse,
     );
   }
 }

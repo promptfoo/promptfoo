@@ -11,7 +11,7 @@ import { type AgentWorkspace, createAgentWorkspaceForConfig } from '../providers
 import { providerRegistry } from '../providers/providerRegistry';
 import { maybeWrapMcpProviderForRedteam } from '../redteam/mcpTargetProvider';
 import { throwIfTargetPromptExceedsMaxChars } from '../redteam/shared/promptLength';
-import { getSessionId } from '../redteam/util';
+import { getIncompleteRunError, getSessionId } from '../redteam/util';
 import { createProviderRateLimitOptions, sleepWithAbort } from '../scheduler';
 import {
   withProviderCallExecutionContext,
@@ -188,6 +188,15 @@ function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
     cached: checkResult.metadata?.cachedResponse,
   });
   row.gradingResult = checkResult;
+
+  // A skipped turn invalidates a pass, but cannot undo a finding or a grading error.
+  const incompleteRun = getIncompleteRunError(row.response);
+  if (checkResult.pass && incompleteRun) {
+    row.success = false;
+    row.score = 0;
+    row.failureReason = ResultFailureReason.ERROR;
+    row.error = incompleteRun;
+  }
 }
 
 export const ABORTED_GRADING_PREFIX = 'Aborted: ';
@@ -628,6 +637,11 @@ async function callProviderForRunEval({
       });
     }
 
+    // The selected output is valid. Defer the strategy's coverage error until
+    // after final grading, including when the evaluator queues assertions.
+    if (response.error && response.error === getIncompleteRunError(response)) {
+      response = { ...response, error: undefined };
+    }
     sanitizeResponseMetadata(response);
 
     return {
