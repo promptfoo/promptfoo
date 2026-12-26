@@ -58,101 +58,30 @@ This also enables [model-graded assertions](#model-graded-tests) such as `llm-ru
 
 ## Models
 
-These models currently resolve on the Anthropic Messages API:
-
-| Model ID                                                            | Description       |
-| ------------------------------------------------------------------- | ----------------- |
-| `anthropic:messages:claude-fable-5-2`                               | Claude Fable 5.2  |
-| `anthropic:messages:claude-mythos-5-2`                              | Claude Mythos 5.2 |
-| `anthropic:messages:claude-fable-5-1`                               | Claude Fable 5.1  |
-| `anthropic:messages:claude-mythos-5-1`                              | Claude Mythos 5.1 |
-| `anthropic:messages:claude-fable-5`                                 | Claude Fable 5    |
-| `anthropic:messages:claude-mythos-5`                                | Claude Mythos 5   |
-| `anthropic:messages:claude-haiku-5-5`                               | Claude Haiku 5.5  |
-| `anthropic:messages:claude-opus-5-5`                                | Claude Opus 5.5   |
-| `anthropic:messages:claude-sonnet-5-5`                              | Claude Sonnet 5.5 |
-| `anthropic:messages:claude-opus-5`                                  | Claude Opus 5     |
-| `anthropic:messages:claude-opus-4-8`                                | Claude 4.8 Opus   |
-| `anthropic:messages:claude-opus-4-7`                                | Claude 4.7 Opus   |
-| `anthropic:messages:claude-sonnet-5`                                | Claude Sonnet 5   |
-| `anthropic:messages:claude-sonnet-4-6`                              | Claude 4.6 Sonnet |
-| `anthropic:messages:claude-opus-4-6`                                | Claude 4.6 Opus   |
-| `anthropic:messages:claude-opus-4-5-20251101` (claude-opus-4-5)     | Claude 4.5 Opus   |
-| `anthropic:messages:claude-sonnet-4-5-20250929` (claude-sonnet-4-5) | Claude 4.5 Sonnet |
-| `anthropic:messages:claude-haiku-4-5-20251001` (claude-haiku-4-5)   | Claude 4.5 Haiku  |
-
-The Mythos rows are limited-access models: the ID is correct, but an org without access gets
-the same `not_found_error` a retired model returns.
+Find IDs available to your organization with Anthropic’s [Models API](https://platform.claude.com/docs/en/api/models/list). Some models, including Mythos, require approval. An unavailable model can return the same `not_found_error` as a retired model.
 
 ### Retired on the Anthropic API
 
-These IDs return `404 not_found_error` from Anthropic, so a direct `anthropic:messages:`
-call will fail. Promptfoo still keeps their pricing, because cost attribution on historical
-evals needs it and because partner platforms set their own lifecycle dates.
-
-Availability elsewhere is per-model, not a blanket rule — check the row in
-[Cross-Platform Model Availability](#cross-platform-model-availability) before assuming a
-retired ID still works somewhere. Three of these are withdrawn from Bedrock as well
-(`claude-3-opus-20240229`, `claude-opus-4-20250514`, `claude-3-5-haiku-20241022`) and are
-rejected locally with `Unknown Amazon Bedrock model`.
-
-| Model ID                     | Description            | Suggested replacement |
-| ---------------------------- | ---------------------- | --------------------- |
-| `claude-opus-4-1-20250805`   | Claude 4.1 Opus        | `claude-opus-5-5`     |
-| `claude-opus-4-20250514`     | Claude 4 Opus          | `claude-opus-5-5`     |
-| `claude-sonnet-4-20250514`   | Claude 4 Sonnet        | `claude-sonnet-5`     |
-| `claude-3-7-sonnet-20250219` | Claude 3.7 Sonnet      | `claude-sonnet-5`     |
-| `claude-3-5-sonnet-20241022` | Claude 3.5 Sonnet (v2) | `claude-sonnet-5`     |
-| `claude-3-5-sonnet-20240620` | Claude 3.5 Sonnet (v1) | `claude-sonnet-5`     |
-| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku       | `claude-haiku-5-5`    |
-| `claude-3-opus-20240229`     | Claude 3 Opus          | `claude-opus-5-5`     |
-| `claude-3-haiku-20240307`    | Claude 3 Haiku         | `claude-haiku-5-5`    |
+Check [model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) for retirement dates and replacements. Promptfoo retains prices for historical evaluations. Partner platforms set their own availability dates.
 
 :::note Model aliases
 
-Anthropic does not publish `-latest` aliases — `claude-sonnet-4-5-latest` returns a
-`not_found_error`. Where a shorter alias exists it is the bare family ID shown in
-parentheses above: `claude-sonnet-4-5` resolves to `claude-sonnet-4-5-20250929`.
-Claude 4.6 and newer are already unversioned IDs, so there is nothing to shorten.
-
-Rows without a parenthetical have no alias.
-[Retired on the Anthropic API](#retired-on-the-anthropic-api) lists retirements from the
-direct Anthropic API. Check the platform guides below for availability through other providers.
+Copy the exact ID or alias from the vendor catalog. For example, on the Anthropic API, `claude-sonnet-4-5` resolves to `claude-sonnet-4-5-20250929`. Appending `-latest` can cause a `not_found_error`.
 
 :::
 
 ### Cross-Platform Model Availability
 
-Claude models are available across multiple platforms. Here's how the model names map across different providers:
+Choose an ID for the platform you use. For example, these routes target Claude Sonnet 5.6.
 
-| Model             | Anthropic API                                  | Azure AI Foundry ([docs](/docs/providers/azure/#using-claude-models)) | AWS Bedrock ([docs](/docs/providers/aws-bedrock)) | GCP Vertex AI ([docs](/docs/providers/vertex)) |
-| ----------------- | ---------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------- |
-| Claude Fable 5.2  | claude-fable-5-2                               | claude-fable-5-2                                                      | global.anthropic.claude-fable-5-2                 | claude-fable-5-2                               |
-| Claude Mythos 5.2 | claude-mythos-5-2                              | claude-mythos-5-2 (limited)                                           | global.anthropic.claude-mythos-5-2 (limited)      | claude-mythos-5-2 (limited)                    |
-| Claude Fable 5.1  | claude-fable-5-1                               | claude-fable-5-1                                                      | global.anthropic.claude-fable-5-1                 | claude-fable-5-1                               |
-| Claude Mythos 5.1 | claude-mythos-5-1                              | claude-mythos-5-1 (limited)                                           | global.anthropic.claude-mythos-5-1 (limited)      | claude-mythos-5-1 (limited)                    |
-| Claude Fable 5    | claude-fable-5                                 | claude-fable-5                                                        | anthropic.claude-fable-5                          | claude-fable-5                                 |
-| Claude Mythos 5   | claude-mythos-5                                | Not available                                                         | anthropic.claude-mythos-5 (limited)               | Limited availability; ID not public            |
-| Claude Opus 5.5   | claude-opus-5-5                                | claude-opus-5-5                                                       | anthropic.claude-opus-5-5                         | claude-opus-5-5                                |
-| Claude Sonnet 5.5 | claude-sonnet-5-5                              | claude-sonnet-5-5                                                     | global.anthropic.claude-sonnet-5-5                | claude-sonnet-5-5                              |
-| Claude Haiku 5.5  | claude-haiku-5-5                               | claude-haiku-5-5                                                      | global.anthropic.claude-haiku-5-5                 | claude-haiku-5-5                               |
-| Claude Opus 5     | claude-opus-5                                  | claude-opus-5                                                         | anthropic.claude-opus-5                           | claude-opus-5                                  |
-| Claude 4.8 Opus   | claude-opus-4-8                                | claude-opus-4-8                                                       | anthropic.claude-opus-4-8                         | claude-opus-4-8                                |
-| Claude 4.7 Opus   | claude-opus-4-7                                | claude-opus-4-7                                                       | anthropic.claude-opus-4-7                         | claude-opus-4-7                                |
-| Claude Sonnet 5   | claude-sonnet-5                                | claude-sonnet-5                                                       | anthropic.claude-sonnet-5                         | claude-sonnet-5                                |
-| Claude 4.6 Sonnet | claude-sonnet-4-6                              | claude-sonnet-4-6                                                     | anthropic.claude-sonnet-4-6                       | claude-sonnet-4-6                              |
-| Claude 4.6 Opus   | claude-opus-4-6                                | claude-opus-4-6-20260205                                              | anthropic.claude-opus-4-6-v1                      | claude-opus-4-6                                |
-| Claude 4.5 Opus   | claude-opus-4-5-20251101 (claude-opus-4-5)     | claude-opus-4-5-20251101                                              | anthropic.claude-opus-4-5-20251101-v1:0           | claude-opus-4-5@20251101                       |
-| Claude 4.5 Sonnet | claude-sonnet-4-5-20250929 (claude-sonnet-4-5) | claude-sonnet-4-5-20250929                                            | anthropic.claude-sonnet-4-5-20250929-v1:0         | claude-sonnet-4-5@20250929                     |
-| Claude 4.5 Haiku  | claude-haiku-4-5-20251001 (claude-haiku-4-5)   | claude-haiku-4-5-20251001                                             | anthropic.claude-haiku-4-5-20251001-v1:0          | claude-haiku-4-5@20251001                      |
-| Claude 4.1 Opus   | Retired on the direct API                      | claude-opus-4-1-20250805                                              | anthropic.claude-opus-4-1-20250805-v1:0           | claude-opus-4-1@20250805                       |
-| Claude 4 Opus     | Retired on the direct API                      | claude-opus-4-20250514                                                | Withdrawn from Bedrock                            | claude-opus-4@20250514                         |
-| Claude 4 Sonnet   | Retired on the direct API                      | claude-sonnet-4-20250514                                              | anthropic.claude-sonnet-4-20250514-v1:0           | claude-sonnet-4@20250514                       |
-| Claude 3.7 Sonnet | Retired on the direct API                      | claude-3-7-sonnet-20250219                                            | anthropic.claude-3-7-sonnet-20250219-v1:0         | claude-3-7-sonnet@20250219                     |
-| Claude 3.5 Sonnet | Retired on the direct API                      | claude-3-5-sonnet-20241022                                            | anthropic.claude-3-5-sonnet-20241022-v2:0         | claude-3-5-sonnet-v2@20241022                  |
-| Claude 3.5 Haiku  | Retired on the direct API                      | claude-3-5-haiku-20241022                                             | Withdrawn from Bedrock                            | claude-3-5-haiku@20241022                      |
-| Claude 3 Opus     | Retired on the direct API                      | claude-3-opus-20240229                                                | Withdrawn from Bedrock                            | claude-3-opus@20240229                         |
-| Claude 3 Haiku    | Retired on the direct API                      | claude-3-haiku-20240307                                               | anthropic.claude-3-haiku-20240307-v1:0            | claude-3-haiku@20240307                        |
+| Platform                                                        | Example provider ID                          | Configuration                                      |
+| --------------------------------------------------------------- | -------------------------------------------- | -------------------------------------------------- |
+| Anthropic                                                       | `anthropic:messages:claude-sonnet-5-6`       | Anthropic API key                                  |
+| [Microsoft Foundry](/docs/providers/azure/#using-claude-models) | `anthropic:messages:claude-sonnet-5-6`       | Foundry endpoint, key and matching deployment name |
+| [Amazon Bedrock](/docs/providers/aws-bedrock/)                  | `bedrock:global.anthropic.claude-sonnet-5-6` | Runtime inference profile                          |
+| [Google Cloud](/docs/providers/vertex/#claude-models)           | `vertex:claude-sonnet-5-6`                   | `config.region: global`                            |
+
+Check the provider guide for supported regions and authentication. Use a geographic profile or multi-region endpoint if your data must stay within a specific geography.
 
 ### Supported Parameters
 
@@ -668,7 +597,7 @@ Both models use a 1M-token context window and support up to 128K output tokens. 
 
 Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Check Anthropic’s [data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements) before sending prompts.
 
-Both models always use adaptive thinking. Set `effort: low` to reduce thinking or `thinking: { type: adaptive, display: summarized }` to see progress between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices. Keep the messages preceding each signed thinking block unchanged when replaying a conversation.
+Both models always use adaptive thinking. Set `effort: low` to reduce thinking or `thinking: { type: adaptive, display: summarized }` to see progress between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices. Keep the messages preceding each signed thinking block unchanged when replaying a conversation. If Claude reports [`schema_enforcement_failed`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting#schema-enforcement-failed), Promptfoo returns an error with usage and cost and skips tool execution for that response.
 
 ### Claude Opus 5.5 notes
 

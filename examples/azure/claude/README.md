@@ -1,6 +1,6 @@
 # azure/claude (Compare Claude models on Microsoft Foundry)
 
-This example compares explanations from Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5. Haiku grades all three models with `llm-rubric`, including its own answers. Both generation and grading use the [Foundry Messages endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) and incur inference charges.
+This example compares explanations from Claude Opus 5.6 and Sonnet 5.6. Haiku 5.5 grades both models with `llm-rubric`. Both generation and grading use the [Foundry Messages endpoint](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) and incur inference charges.
 
 ## Setup
 
