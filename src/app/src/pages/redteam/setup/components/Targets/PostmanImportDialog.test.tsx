@@ -51,3 +51,35 @@ it.each(['malformed JSON', 'multiple requests'])(
     });
   },
 );
+
+it.each([
+  undefined,
+  '?search=a%26b',
+  '?search=a%26b&literal={{ value | replace("#", "") }}&search=disabled',
+])('encodes only literal query components when filtering a Postman URL (%s)', async (rawQuery) => {
+  const user = userEvent.setup();
+  const onImport = vi.fn();
+  render(<PostmanImportDialog open onClose={vi.fn()} onImport={onImport} />);
+  const url = {
+    raw: rawQuery && `https://example.test/v1${rawQuery}#result`,
+    host: 'example.test',
+    path: 'v1',
+    hash: 'result',
+    query: [
+      { key: 'search', value: 'a&b' },
+      { key: 'search', value: 'disabled', disabled: true },
+      { key: 'search', value: '#%2f%+' },
+      { key: 'k=&', value: 'é {{ prompt | urlencode }}' },
+      { key: '{{flag}}' },
+      { key: 'empty', value: '' },
+    ],
+  };
+  const file = new File([JSON.stringify({ request: { url } })], 'query.json', {
+    type: 'application/json',
+  });
+  await user.upload(screen.getByLabelText('Upload JSON File'), file);
+  await user.click(await screen.findByRole('button', { name: 'Import Selected Request' }));
+  expect(onImport.mock.lastCall?.[0].url).toBe(
+    'https://example.test/v1?search=a%26b&search=%23%2f%25%2B&k%3D%26=%C3%A9%20{{ prompt | urlencode }}&{{flag}}&empty=#result',
+  );
+});

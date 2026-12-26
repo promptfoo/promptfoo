@@ -37,6 +37,7 @@ interface PostmanRequest {
       | {
           raw?: string;
           protocol?: string;
+          hash?: string;
           host?: string | string[];
           port?: string;
           query?: Array<{ key: string; value?: string; disabled?: boolean }>;
@@ -63,6 +64,16 @@ interface PostmanImportDialogProps {
   }) => void;
 }
 
+// Postman query fields can mix decoded text, percent escapes and template expressions.
+const templateOrEscape = /(\{\{[^{}]*\}\}|\{%[^{}]*%\}|%[\da-f]{2})/gi;
+
+function encodeQueryPart(value: string) {
+  return value
+    .split(templateOrEscape)
+    .map((part, index) => (index % 2 ? part : encodeURIComponent(part)))
+    .join('');
+}
+
 function getPostmanUrl(url: PostmanRequest['request']['url']): string {
   if (!url || typeof url === 'string') {
     return url || '';
@@ -75,12 +86,20 @@ function getPostmanUrl(url: PostmanRequest['request']['url']): string {
   const port = url.port ? `:${url.port}` : '';
   const query = url.query
     ?.filter((item) => !item.disabled)
-    .map(({ key, value }) => (value == null ? key : `${key}=${value}`))
+    .map(
+      ({ key, value }) =>
+        encodeQueryPart(key) + (value == null ? '' : `=${encodeQueryPart(value)}`),
+    )
     .join('&');
-  const base =
-    url.raw?.split(/[?#]/, 1)[0] ??
-    `${url.protocol || 'https'}://${host}${port}/${path.replace(/^\//, '')}`;
-  return query ? `${base}?${query}` : base;
+  const address =
+    url.raw || `${url.protocol || 'https'}://${host}${port}/${path.replace(/^\//, '')}`;
+  // A template may contain '?' or '#' without starting a query or fragment.
+  const literal = address.replace(templateOrEscape, (match) => ' '.repeat(match.length));
+  const end = literal.search(/[?#]/);
+  const base = end < 0 ? address : address.slice(0, end);
+  const fragment = literal.indexOf('#');
+  const hash = fragment >= 0 ? address.slice(fragment) : url.hash ? `#${url.hash}` : '';
+  return base + (query ? `?${query}` : '') + hash;
 }
 
 function getPostmanBody(source: PostmanRequest['request']['body']): string {
