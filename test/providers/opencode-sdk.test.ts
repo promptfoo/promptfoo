@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
 import { checkProviderApiKeys } from '../../src/util/provider';
@@ -873,6 +874,23 @@ describe('environment and credential selection', () => {
     ];
     expect(checkProviderApiKeys(instances).size).toBe(0);
   });
+
+  it.each(['true', 'false', 'typo'])(
+    'checks a templated API key requirement (%s)',
+    async (value) => {
+      mockProcessEnv({ OPENCODE_REQUIRE_KEY: value });
+      const loaded = loadApiProvider('opencode:sdk', {
+        options: {
+          config: { provider_id: 'anthropic', apiKeyRequired: '{{env.OPENCODE_REQUIRE_KEY}}' },
+        },
+      });
+      if (value === 'typo') {
+        await expect(loaded).rejects.toThrow(/apiKeyRequired/);
+        return;
+      }
+      expect(checkProviderApiKeys([await loaded]).has('ANTHROPIC_API_KEY')).toBe(value === 'true');
+    },
+  );
 
   it('still checks the local key when explicitly required', () => {
     const config = { provider_id: 'anthropic', apiKeyRequired: true };

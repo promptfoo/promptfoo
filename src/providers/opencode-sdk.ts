@@ -888,6 +888,17 @@ function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfi
   }
 }
 
+// Provider config templates render as strings. Never silently drop a requested key check.
+function resolveApiKeyRequired(value: unknown = false): boolean {
+  if (value === true || value === 'true') {
+    return true;
+  }
+  if (value === false || value === 'false') {
+    return false;
+  }
+  throw new Error('OpenCode apiKeyRequired must be true or false');
+}
+
 function credentialNames(config: OpenCodeSDKConfig) {
   switch (config.provider_id?.toLowerCase()) {
     case 'anthropic':
@@ -927,13 +938,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
       env?: EnvOverrides;
     } = {},
   ) {
-    const { config, env, id } = options;
+    const { config = {}, env, id } = options;
+    const apiKeyRequired = resolveApiKeyRequired(config.apiKeyRequired);
     // OpenCode can use stored credentials. When preflight is requested, name a
     // credential we actually check instead of suggesting OPENCODE_API_KEY.
     this.config = {
       ...config,
-      apiKeyRequired: config?.apiKeyRequired === true,
-      ...(config?.apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
+      apiKeyRequired,
+      ...(apiKeyRequired && { apiKeyEnvar: credentialNames(config)[0] }),
     };
     this.env = env;
     this.providerId = id ?? this.providerId;
