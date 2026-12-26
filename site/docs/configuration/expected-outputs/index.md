@@ -84,6 +84,8 @@ tests:
 
 In the above example if all assertions of the `assert-set` pass the entire `assert-set` passes.
 
+`select-best` and `max-score` compare the outputs of every prompt and provider in a test, so they cannot go inside an `assert-set`. List them directly under the test's `assert`.
+
 There are cases where you may only need a certain number of assertions to pass. Here you can use `threshold`.
 
 Example - if one of two assertions need to pass or 50%:
