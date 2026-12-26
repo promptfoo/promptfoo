@@ -1,7 +1,11 @@
+import { access } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
 import { AwsBedrockConverseProvider } from '../bedrock/converse';
 import { AwsBedrockCompletionProvider, AwsBedrockEmbeddingProvider } from '../bedrock/index';
 import {
-  getBedrockRuntimeModelError,
+  assertBedrockModelRoute,
   getBedrockTextRoute,
   isBedrockAnthropicMessagesModel,
   isRejectedPrefixedGrokId,
@@ -21,6 +25,57 @@ function isUnsupportedNovaSonicGeoId(modelName: string): boolean {
   return /^[^.]+\.amazon\.nova(?:-sonic-v1:0|-2-sonic-v1:0|-2-5-sonic)$/.test(modelName);
 }
 
+// Smithy merges both files into a profile. Match its home-directory handling,
+// including AWS_CONFIG_FILE=~/... and AWS_SHARED_CREDENTIALS_FILE=~/....
+async function hasSharedProfileFile(): Promise<boolean> {
+  const { HOME, USERPROFILE, HOMEPATH, HOMEDRIVE = `C:${path.sep}` } = process.env;
+  const home = HOME || USERPROFILE || (HOMEPATH ? HOMEDRIVE + HOMEPATH : homedir());
+  for (const file of [
+    process.env.AWS_CONFIG_FILE || '~/.aws/config',
+    process.env.AWS_SHARED_CREDENTIALS_FILE || '~/.aws/credentials',
+  ]) {
+    try {
+      await access(file.startsWith('~/') ? path.join(home, file.slice(2)) : file);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Use the native client's endpoint selector so AWS_PROFILE, services sections and
+// ignore_configured_endpoint_urls have the same precedence as an InvokeModel call.
+// Pin defaults to avoid metadata discovery. No credentials or request are needed.
+async function hasConfiguredRuntimeEndpoint(): Promise<boolean> {
+  if (process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS === 'true') {
+    return false;
+  }
+  // API key users without an AWS profile do not need the optional Runtime SDK.
+  if (!(await hasSharedProfileFile())) {
+    return Boolean(process.env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || process.env.AWS_ENDPOINT_URL);
+  }
+  const unavailable =
+    'Cannot verify the AWS Runtime endpoint for automatic Mantle routing. ' +
+    'Install @aws-sdk/client-bedrock-runtime or select an explicit Bedrock HTTP route.';
+  const { BedrockRuntimeClient } = await import('@aws-sdk/client-bedrock-runtime').catch(() => {
+    throw new Error(unavailable);
+  });
+  const client = new BedrockRuntimeClient({ region: 'us-east-1', defaultsMode: 'standard' });
+  try {
+    // Fail closed if an SDK version does not expose its configured endpoint selector.
+    const resolveEndpoint = client.config.serviceConfiguredEndpoint;
+    if (!resolveEndpoint) {
+      throw new Error(unavailable);
+    }
+    return Boolean(await resolveEndpoint());
+  } finally {
+    client.destroy();
+  }
+}
+
 export const awsProviderFactories: ProviderFactory[] = [
   {
     test: (providerPath: string) => providerPath.startsWith('bedrock:'),
@@ -29,38 +84,44 @@ export const awsProviderFactories: ProviderFactory[] = [
       const modelType = splits[1];
       const modelName = splits.slice(2).join(':');
       const textRoute = getBedrockTextRoute(providerPath);
+      const httpOptions = { ...providerOptions, id: providerOptions.id ?? providerPath };
 
       if (modelType === 'runtime') {
-        const api = splits[2];
-        const runtimeModel = splits.slice(3).join(':');
-        if (!runtimeModel || (api !== 'chat' && api !== 'responses')) {
+        if (!textRoute?.modelId) {
           throw new Error(
             'Use bedrock:runtime:chat:<model-id> or bedrock:runtime:responses:<model-id>.',
           );
         }
-        const effectiveModel = providerOptions.config?.passthrough?.model ?? runtimeModel;
-        const modelError = getBedrockRuntimeModelError(
-          api === 'chat' ? 'runtime-chat' : 'runtime-responses',
-          effectiveModel,
-        );
-        if (modelError) {
-          throw new Error(modelError);
-        }
+        const { apiMode, modelId } = textRoute;
+        assertBedrockModelRoute(apiMode, providerOptions.config?.passthrough?.model ?? modelId);
         const { BedrockRuntimeChatProvider, BedrockRuntimeResponsesProvider } = await import(
           '../bedrock/runtimeOpenai'
         );
         const Provider =
-          api === 'chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
-        return new Provider(runtimeModel, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+          apiMode === 'runtime-chat' ? BedrockRuntimeChatProvider : BedrockRuntimeResponsesProvider;
+        return new Provider(modelId, httpOptions);
       }
 
-      // Mythos 5 requires Mantle's Messages endpoint. Both 5.1 models support
-      // Runtime, including an explicit Messages route with US/global profiles.
+      if (textRoute && !providerOptions.config?.apiBaseUrl) {
+        assertBedrockModelRoute(textRoute.apiMode, textRoute.modelId);
+      }
+
       const isLegacyType = modelType === 'converse' || modelType === 'completion';
       const bareModelName = splits.slice(1).join(':');
+      // These shorthands moved from the native SDK to Mantle. Its HTTP clients
+      // cannot honor an AWS Runtime endpoint configured through the SDK.
+      if (
+        ['anthropic.claude-haiku-4-5', 'openai.gpt-oss-20b', 'openai.gpt-oss-120b'].includes(
+          bareModelName,
+        ) &&
+        !providerOptions.config?.apiBaseUrl &&
+        (await hasConfiguredRuntimeEndpoint())
+      ) {
+        throw new Error(
+          'Automatic Bedrock Mantle routing cannot use the configured AWS Runtime endpoint. ' +
+            'Choose a Runtime model ID or explicitly select a compatible Mantle provider or apiBaseUrl.',
+        );
+      }
       if (textRoute && (bareModelName === 'xai.grok-4.7' || modelName === 'xai.grok-4.7')) {
         throw new Error(
           'Grok 4.7 requires a Bedrock Runtime inference profile. Use ' +
@@ -125,14 +186,9 @@ export const awsProviderFactories: ProviderFactory[] = [
       // Mythos is available only through Bedrock's Anthropic-compatible Messages endpoint.
       // Fable and Opus also support that endpoint when explicitly selected, while their bare
       // forms continue through Bedrock Runtime below.
-      const anthropicModel =
-        modelType === 'messages'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : isLegacyType
-              ? modelName
-              : undefined;
+      const bareOrLegacyModel =
+        splits.length === 2 || isLegacyType ? textRoute?.modelId : undefined;
+      const anthropicModel = modelType === 'messages' ? modelName : bareOrLegacyModel;
       if (anthropicModel && isRejectedPrefixedMythosId(anthropicModel)) {
         throw new Error(
           `Amazon Bedrock model "${anthropicModel}" is not a valid Mythos model ID. ` +
@@ -151,10 +207,7 @@ export const awsProviderFactories: ProviderFactory[] = [
           const { createBedrockAnthropicMessagesProvider } = await import(
             '../bedrock/anthropicMessages'
           );
-          return createBedrockAnthropicMessagesProvider(anthropicModel, {
-            ...providerOptions,
-            id: providerOptions.id ?? providerPath,
-          });
+          return createBedrockAnthropicMessagesProvider(anthropicModel, httpOptions);
         }
       }
       if (modelType === 'messages') {
@@ -164,49 +217,10 @@ export const awsProviderFactories: ProviderFactory[] = [
         );
       }
 
-      // Explicit OpenAI-compatible Responses API route for Bedrock mantle models. Keep this
-      // separate from the legacy bare bedrock:<id> route so existing InvokeModel ids such as
-      // bedrock:openai.gpt-oss-120b-1:0 retain their current behavior, while the mantle id
-      // bedrock:responses:openai.gpt-oss-120b targets /v1/responses.
-      if (modelType === 'responses') {
-        if (!modelName) {
-          throw new Error(
-            'Amazon Bedrock Responses providers require a model id. Use ' +
-              'bedrock:responses:<model-id>, for example ' +
-              'bedrock:responses:openai.gpt-oss-120b.',
-          );
-        }
-        const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
-      }
-
-      // Preserve the established Mantle Responses route for bare frontier model IDs and
-      // their legacy Converse/InvokeModel aliases. Runtime inference profiles are distinct
-      // IDs; an explicit converse: profile reaches the native Converse handler below. Route
-      // bare aliases before the per-type handlers so
-      // `bedrock:openai.gpt-5.6-sol`, `bedrock:xai.grok-4.3`, and the explicit
-      // `bedrock:converse:`/`bedrock:completion:` forms all resolve correctly. Open-weight
-      // gpt-oss models fall through to InvokeModel/Converse below.
-      //
-      // Restrict Responses candidates to the bare id (`bedrock:openai.gpt-5.6-sol`, exactly two
-      // segments) and the explicit `converse:`/`completion:` aliases. Responses ids contain no
-      // colon, so the bare form is always two segments. This prevents sub-typed forms whose id
-      // merely contains the prefix
-      // (`bedrock:kb:...openai...`, `:embeddings:`, `:agents:`, `:video:`, inference-profile
-      // ARNs, ...) from being hijacked here instead of reaching their own handlers below.
-      const candidateResponsesModel =
-        modelType === 'converse' || modelType === 'completion'
-          ? modelName
-          : splits.length === 2
-            ? splits[1]
-            : undefined;
       // Prefixed Grok ids are never mantle ids — the mantle endpoint 404s on them. Most are
       // simply invalid, but supported Grok Runtime profiles use InvokeModel or Converse.
       // An explicit `bedrock:mantle:` request is rejected either way.
-      const routedGrokModel = modelType === 'mantle' ? modelName : candidateResponsesModel;
+      const routedGrokModel = modelType === 'mantle' ? modelName : bareOrLegacyModel;
       if (routedGrokModel && isRejectedPrefixedGrokId(routedGrokModel, modelType === 'mantle')) {
         throw new Error(
           `Amazon Bedrock model "${routedGrokModel}" is not a valid Grok mantle id. Use the bare ` +
@@ -215,25 +229,23 @@ export const awsProviderFactories: ProviderFactory[] = [
             `for Grok models Bedrock serves natively.`,
         );
       }
-      // Gate the (heavy) openaiResponses import behind the lightweight routing predicate so
-      // ordinary bedrock: models do not load the Responses stack at construction. The predicate
-      // also excludes gpt-oss ids, which must fall through to InvokeModel below.
       if (textRoute?.apiMode === 'responses') {
+        if (!textRoute.modelId) {
+          throw new Error(
+            'Amazon Bedrock Responses providers require a model id. Use ' +
+              'bedrock:responses:<model-id>, for example ' +
+              'bedrock:responses:openai.gpt-oss-120b.',
+          );
+        }
         const { createBedrockOpenAiResponsesProvider } = await import('../bedrock/openaiResponses');
-        return createBedrockOpenAiResponsesProvider(textRoute.modelId, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockOpenAiResponsesProvider(textRoute.modelId, httpOptions);
       }
       // Handle the OpenAI-compatible Chat Completions API on the mantle endpoint
       // (`bedrock:mantle:<id>`). Mantle uses its own model namespace, independent of
       // whether Runtime also offers the model through another API.
       if (modelType === 'mantle') {
         const { createBedrockMantleChatProvider } = await import('../bedrock/mantleChat');
-        return createBedrockMantleChatProvider(modelName, {
-          ...providerOptions,
-          id: providerOptions.id ?? providerPath,
-        });
+        return createBedrockMantleChatProvider(modelName, httpOptions);
       }
 
       // Handle Converse API

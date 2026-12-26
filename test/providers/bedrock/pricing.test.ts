@@ -214,3 +214,31 @@ it('reports InvokeModel cost for Claude Sonnet 5 (a Claude 5 model) but not lega
     calculateBedrockInvokeModelCost('anthropic.claude-sonnet-4-6', 100, 200, 0, 0, 'us-east-2'),
   ).toBeUndefined();
 });
+
+describe('Bedrock Ergo profile pricing', () => {
+  const usArn = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile';
+  const globalErgo = (300_000 + 5_000 * 3 + 12_000 * 0.03 + 30_000 * 1.25) / 1e6;
+
+  it.each([
+    ['global.amazon.ergo-1.0', 'default', 30_000, globalErgo],
+    ['global.amazon.ergo-1.0', 'flex', 30_000, globalErgo],
+    ['us.amazon.ergo-1.0', 'default', 30_000, globalErgo * 1.1],
+    ['us.amazon.ergo-1.0', 'flex', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'default', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'flex', 30_000, globalErgo * 1.1],
+  ] as const)('bills %s cache usage at %s rates', (model, type, writes, expected) => {
+    const args = [model, 300_000, 5_000, 12_000, writes, 'us-west-2'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeCloseTo(expected, 12);
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeCloseTo(expected, 12);
+  });
+
+  it.each([
+    ['amazon.ergo-1.0', 'default'],
+    ['global.amazon.ergo-1.0-custom', 'default'],
+    ['global.amazon.ergo-1.0', 'priority'],
+  ] as const)('leaves %s unpriced at %s tier', (model, type) => {
+    const args = [model, 800, 500, 200, 0, 'us-east-1'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeUndefined();
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
+  });
+});

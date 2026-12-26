@@ -30,7 +30,7 @@ import {
   holdCodexDestruction,
 } from './openai/codexFixture';
 import { installTracerSpy } from './openai/tracing';
-import type { CommandExecutionItem, Usage } from '@openai/codex-sdk';
+import type { CommandExecutionItem, ThreadItem, Usage } from '@openai/codex-sdk';
 
 import type { OpenAICodexSDKConfig } from '../../src/providers/openai/codex-sdk';
 import type { CallApiContextParams } from '../../src/types/index';
@@ -180,7 +180,7 @@ describe('OpenAICodexSDKProvider', () => {
         '0.154.0',
         '0.156.0',
         '0.166.0-beta.1',
-        '0.173.0',
+        '0.179.0',
         '1.0.0',
         'invalid',
         null,
@@ -189,9 +189,9 @@ describe('OpenAICodexSDKProvider', () => {
         expect(available()).toBe(false);
         const { error } = await call();
         expect(error).toContain(
-          'requires @openai/codex-sdk@>=0.156.1 <0.173.0 (found ' + (version ?? 'unknown') + ')',
+          'requires @openai/codex-sdk@>=0.156.1 <0.179.0 (found ' + (version ?? 'unknown') + ')',
         );
-        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.173.0"');
+        expect(error).toContain('npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.179.0"');
       }
       expect(fs.existsSync(imported)).toBe(false);
       cliState.basePath = install('malformed', '0.156.1');
@@ -205,6 +205,12 @@ describe('OpenAICodexSDKProvider', () => {
         '0.170.0',
         '0.171.0',
         '0.172.0',
+        '0.173.0',
+        '0.174.0',
+        '0.175.0',
+        '0.176.0',
+        '0.177.4',
+        '0.178.0',
       ]) {
         const name = 'supported-' + version;
         cliState.basePath = install(name, version);
@@ -265,6 +271,7 @@ describe('OpenAICodexSDKProvider', () => {
         'gpt-5.6-luna',
         'gpt-6.1-sol',
         'gpt-6.1-terra',
+        'gpt-6.3-astra',
         'gpt-6.2-astra',
         'gpt-6.2-sol',
         'gpt-6-astra',
@@ -649,6 +656,7 @@ describe('OpenAICodexSDKProvider', () => {
 
   describe('turn configuration', () => {
     it.each([
+      ['gpt-6.3-astra', 'max'],
       ['gpt-6.2-astra', 'ultra'],
       ['gpt-6.2-sol', 'max'],
     ] as const)('forwards %s reasoning effort %s to the CLI', async (model, effort) => {
@@ -1238,6 +1246,251 @@ describe('OpenAICodexSDKProvider', () => {
     const throttle =
       'Rate limit reached for gpt-5.5 on tokens per min (TPM): Limit 36000000, Used 36000000';
 
+    it.each([
+      { label: 'a final agent message', finalText: 'Follow-up response' },
+      { label: 'no final agent message', finalText: undefined },
+    ])('matches buffered SDK results across turns with $label', async ({ finalText }) => {
+      const firstUsage = {
+        input_tokens: 100,
+        cached_input_tokens: 25,
+        cache_write_input_tokens: 10,
+        output_tokens: 40,
+        reasoning_output_tokens: 12,
+      };
+      const secondUsage = {
+        input_tokens: 70,
+        cached_input_tokens: 15,
+        cache_write_input_tokens: 4,
+        output_tokens: 20,
+        reasoning_output_tokens: 8,
+      };
+      const firstMessage = { type: 'agent_message' as const, id: 'first', text: 'First response' };
+      const followUp = command('follow-up', 'printf done', 'done');
+      const finalMessage = {
+        type: 'agent_message' as const,
+        id: 'final',
+        text: finalText ?? '',
+      };
+      const genericItems: ThreadItem[] = [
+        { id: 'tool', type: 'tool_call', tool: 'read_file' },
+        { id: 'supplied-output', type: 'function_call_output', name: 'result' },
+        { id: 'hook', type: 'hook_prompt' },
+        { id: 'subagent', type: 'sub_agent_activity', kind: 'completed' },
+        {
+          id: 'collaboration',
+          type: 'collab_tool_call',
+          tool: 'wait',
+          sender_thread_id: 'parent',
+          receiver_thread_ids: ['worker'],
+          prompt: null,
+          agents_states: { worker: { status: 'completed', message: 'Worker completed' } },
+          status: 'completed',
+        },
+        {
+          id: 'failed-collaboration',
+          type: 'collab_tool_call',
+          tool: 'wait',
+          sender_thread_id: 'parent',
+          receiver_thread_ids: ['failed-worker'],
+          prompt: null,
+          agents_states: { 'failed-worker': { status: 'errored', message: 'Worker failed' } },
+          status: 'failed',
+        },
+      ];
+      const items = [
+        firstMessage,
+        followUp,
+        ...genericItems,
+        ...(finalText === undefined ? [] : [finalMessage]),
+      ];
+      // The real SDK accumulates usage in its first event object, so each invocation gets
+      // its own event payloads. Both paths still read the installed SDK's JSONL reader.
+      reply.mockImplementation((): CliEvent[] => [
+        { type: 'turn.started' },
+        { type: 'item.completed', item: firstMessage },
+        { type: 'turn.completed', usage: { ...firstUsage } },
+        { type: 'turn.started' },
+        { type: 'item.completed', item: followUp },
+        ...genericItems.map((item) => ({ type: 'item.completed' as const, item })),
+        ...(finalText === undefined
+          ? []
+          : [{ type: 'item.completed' as const, item: finalMessage }]),
+        { type: 'turn.completed', usage: { ...secondUsage } },
+      ]);
+      const buffered = await createProvider({
+        model: 'gpt-6-astra',
+        enable_streaming: false,
+      }).callApi('Test prompt');
+      const spans = installTracerSpy();
+      const streamed = await createProvider({
+        model: 'gpt-6-astra',
+        enable_streaming: true,
+      }).callApi('Test prompt');
+      const expectedUsage = {
+        input_tokens: 170,
+        cached_input_tokens: 40,
+        cache_write_input_tokens: 14,
+        output_tokens: 60,
+        reasoning_output_tokens: 20,
+      };
+      for (const result of [buffered, streamed]) {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe(finalText ?? '');
+        expect(result.tokenUsage).toEqual({
+          prompt: 170,
+          cached: 40,
+          completion: 60,
+          total: 230,
+          completionDetails: { cacheCreationInputTokens: 14, reasoning: 20 },
+        });
+        expect(JSON.parse(result.raw as string)).toMatchObject({
+          finalResponse: finalText ?? '',
+          usage: expectedUsage,
+        });
+        expect(JSON.parse(result.raw as string).items).toEqual(items);
+      }
+      expect(buffered.cost).toBeGreaterThan(0);
+      expect(streamed.cost).toBe(buffered.cost);
+      for (const item of genericItems) {
+        expect(spans.find((span) => span.attributes['codex.item.id'] === item.id)).toMatchObject({
+          ended: true,
+          attributes: { 'codex.item.type': item.type, 'gen_ai.turn.index': 2 },
+          status: {
+            code:
+              item.type === 'collab_tool_call' && item.status === 'failed'
+                ? SpanStatusCode.ERROR
+                : SpanStatusCode.OK,
+          },
+        });
+      }
+      expect(spans.filter((span) => span.name.startsWith('gen_ai.turn '))).toMatchObject([
+        {
+          ended: true,
+          attributes: {
+            'gen_ai.turn.index': 1,
+            'gen_ai.usage.input_tokens': 100,
+            'gen_ai.usage.output_tokens': 40,
+            'gen_ai.usage.cache_read.input_tokens': 25,
+            'gen_ai.usage.cache_creation.input_tokens': 10,
+            'gen_ai.usage.reasoning.output_tokens': 12,
+          },
+        },
+        {
+          ended: true,
+          attributes: {
+            'gen_ai.turn.index': 2,
+            'gen_ai.usage.input_tokens': 70,
+            'gen_ai.usage.output_tokens': 20,
+            'gen_ai.usage.cache_read.input_tokens': 15,
+            'gen_ai.usage.cache_creation.input_tokens': 4,
+            'gen_ai.usage.reasoning.output_tokens': 8,
+          },
+        },
+      ]);
+    });
+
+    it.each([
+      { label: 'absent from both turns', first: {}, second: {}, details: undefined },
+      {
+        label: 'reported only in the first turn',
+        first: { cache_write_input_tokens: 10, reasoning_output_tokens: 12 },
+        second: {},
+        details: { cacheCreationInputTokens: 10, reasoning: 12 },
+      },
+      {
+        label: 'reported only in the second turn',
+        first: {},
+        second: { cache_write_input_tokens: 4, reasoning_output_tokens: 8 },
+        details: { cacheCreationInputTokens: 4, reasoning: 8 },
+      },
+    ])('preserves optional usage fields $label', async ({ first, second, details }) => {
+      // Older supported SDKs can omit these fields; bypass only the installed reader's
+      // cache-write normalization, as the existing single-turn compatibility test does.
+      async function* events() {
+        yield { type: 'turn.started' as const };
+        yield {
+          type: 'turn.completed' as const,
+          usage: {
+            input_tokens: 100,
+            cached_input_tokens: 25,
+            output_tokens: 40,
+            ...first,
+          } as Usage,
+        };
+        yield { type: 'turn.started' as const };
+        yield {
+          type: 'turn.completed' as const,
+          usage: {
+            input_tokens: 70,
+            cached_input_tokens: 15,
+            output_tokens: 20,
+            ...second,
+          } as Usage,
+        };
+      }
+      vi.spyOn(Thread.prototype, 'runStreamed').mockResolvedValue({ events: events() });
+      const result = await createProvider({ enable_streaming: true }).callApi('Test prompt');
+      expect(result.error).toBeUndefined();
+      expect(result.tokenUsage).toEqual({
+        prompt: 170,
+        cached: 40,
+        completion: 60,
+        total: 230,
+        ...(details === undefined ? {} : { completionDetails: details }),
+      });
+      expect(JSON.parse(result.raw as string).usage).toEqual({
+        input_tokens: 170,
+        cached_input_tokens: 40,
+        output_tokens: 60,
+        ...(details === undefined
+          ? {}
+          : {
+              cache_write_input_tokens: details.cacheCreationInputTokens,
+              reasoning_output_tokens: details.reasoning,
+            }),
+      });
+    });
+
+    it.each([undefined, 'Follow-up transport disconnected'])(
+      'rejects an unfinished follow-up turn with error %s',
+      async (message) => {
+        const spans = installTracerSpy();
+        const result = await runStream([
+          { type: 'turn.started' },
+          { type: 'error', message: 'Earlier recovered connection error' },
+          { type: 'item.completed', item: { type: 'agent_message', id: 'first', text: 'Done' } },
+          turnCompleted,
+          { type: 'turn.started' },
+          ...(message === undefined ? [] : [{ type: 'error' as const, message }]),
+        ]);
+        expect(result.error).toContain(
+          message === undefined
+            ? 'Codex stream ended before turn completion'
+            : 'Codex stream ended after error: ' + message,
+        );
+        expect(result.error).not.toContain('Earlier recovered connection error');
+        expect(result.output).toBeUndefined();
+        expect(spans.find((span) => span.name === 'gen_ai.turn 2')).toMatchObject({
+          ended: true,
+          status: { code: SpanStatusCode.ERROR },
+        });
+      },
+    );
+
+    it('does not attach a recovered throttle to a failed follow-up turn', async () => {
+      const result = await runStream([
+        { type: 'turn.started' },
+        { type: 'error', message: throttle },
+        turnCompleted,
+        { type: 'turn.started' },
+        { type: 'turn.failed', error: { message: 'Follow-up model failed' } },
+      ]);
+      expect(result.error).toContain('Codex turn failed: Follow-up model failed');
+      expect(result.error).not.toContain(throttle);
+      expect(result.metadata?.rateLimitKind).toBeUndefined();
+      expect(result.metadata?.http).toBeUndefined();
+    });
+
     it('reports the last assistant message and usage after a recoverable error', async () => {
       const result = await runStream([
         { type: 'error', message: 'Reconnecting... 2/5 (' + throttle + ')' },
@@ -1340,6 +1593,49 @@ describe('OpenAICodexSDKProvider', () => {
   });
 
   describe('streamed spans', () => {
+    it.each([
+      { label: 'warning', fields: { severity: 'warning' as const }, status: SpanStatusCode.OK },
+      { label: 'ordinary error', fields: {}, status: SpanStatusCode.ERROR },
+      {
+        label: 'warning with failed status',
+        fields: { severity: 'warning' as const, status: 'failed' },
+        status: SpanStatusCode.ERROR,
+      },
+      {
+        label: 'warning with a separate error',
+        fields: { severity: 'warning' as const, error: { message: 'Nested failure' } },
+        status: SpanStatusCode.ERROR,
+      },
+    ])(
+      'traces $label diagnostics without hiding independent failures',
+      async ({ fields, status }) => {
+        const spans = installTracerSpy();
+        const email = ['user', 'example.com'].join('@');
+        const item = {
+          id: 'diagnostic',
+          type: 'error' as const,
+          message: 'Diagnostic for ' + email,
+          ...fields,
+        };
+        const result = await runStream([
+          { type: 'turn.started' },
+          { type: 'item.completed', item },
+          { type: 'item.completed', item: { id: 'final', type: 'agent_message', text: 'Done' } },
+          turnCompleted,
+        ]);
+        expect(result.error).toBeUndefined();
+        expect(result.output).toBe('Done');
+        expect(JSON.parse(result.raw as string).items[0]).toEqual(item);
+        expect(
+          spans.find((span) => span.attributes['codex.item.id'] === 'diagnostic'),
+        ).toMatchObject({
+          ended: true,
+          status: { code: status },
+          attributes: { 'codex.error': 'Diagnostic for [REDACTED]' },
+        });
+      },
+    );
+
     it('attributes items and usage to one turn when the stream omits turn.started', async () => {
       const spans = installTracerSpy();
       const item = command('ls', 'ls');
@@ -1453,7 +1749,7 @@ describe('OpenAICodexSDKProvider', () => {
         status: 'completed',
         input: '{"password":"secret","query":"quantum computing"}',
       } as const;
-      const plain = { ...completed, id: 'plain', input: email };
+      const plain = { ...completed, id: 'plain', input: email, error: null };
       const fallback = { ...legacy, id: 'fallback', input: email };
       const result = await runStream([
         { type: 'item.started', item: start },
@@ -1461,6 +1757,7 @@ describe('OpenAICodexSDKProvider', () => {
         { type: 'item.started', item: { ...legacy, id: 'legacy' } },
         { type: 'item.completed', item: { ...completed, id: 'legacy' } },
         { type: 'item.started', item: { ...start, id: 'plain' } },
+        // @ts-expect-error The CLI serializes a missing error as null, outside the SDK type.
         { type: 'item.completed', item: plain },
         { type: 'item.started', item: fallback },
         {
@@ -1477,6 +1774,8 @@ describe('OpenAICodexSDKProvider', () => {
       ]);
       expect(result.error).toBeUndefined();
       const tools = spans.filter((s) => s.attributes['codex.item.type'] === 'mcp_tool_call');
+      expect(tools[2].status.code).toBe(SpanStatusCode.OK);
+      expect(tools[3].status.code).toBe(SpanStatusCode.ERROR);
       expect(tools.map((s) => s.attributes)).toMatchObject([
         {
           'codex.status': 'completed',
