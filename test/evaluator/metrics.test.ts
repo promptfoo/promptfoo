@@ -36,6 +36,78 @@ describe('evaluator metrics and scoring', () => {
     expect(provider.callApi).not.toHaveBeenCalled();
   });
 
+  it('applies suite nunjucksFilters to assertion values and named metrics', async () => {
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'HELLO!' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (value: string) => `${value.toUpperCase()}!` },
+      tests: [
+        {
+          vars: { word: 'hello' },
+          assert: [
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'contains',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'direct_{{ word | shout }}',
+            },
+            {
+              type: 'assert-set',
+              metric: 'set_{{ word | shout }}',
+              assert: [
+                {
+                  type: 'equals',
+                  value: '{{ word | shout }}',
+                  metric: 'inner_{{ word | shout }}',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const [result] = await record.fetchResultsByTestIdx(0);
+    const scores = { 'shared_HELLO!': 1, 'set_HELLO!': 1, 'inner_HELLO!': 1, 'direct_HELLO!': 1 };
+    expect(result).toMatchObject({ success: true, namedScores: scores });
+    const reloaded = (await Eval.findById(record.id))!;
+    const totals = { ...scores, 'shared_HELLO!': 2 };
+    expect(reloaded.prompts[0].metrics).toMatchObject({
+      namedScores: totals,
+      namedScoresCount: totals,
+      namedScoreWeights: totals,
+    });
+  });
+
+  it('counts sets and ordinary assertions sharing a filtered metric without recounting children', async () => {
+    const direct = { type: 'equals' as const, metric: 'HI', value: 'ok' };
+    const group = {
+      type: 'assert-set' as const,
+      metric: '{{ name | shout }}',
+      assert: [direct, direct],
+    };
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'ok' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (name: string) => name.toUpperCase() },
+      tests: [{ vars: { name: 'hi' }, assert: [group, group, direct] }],
+    });
+    const totals = { HI: 3 };
+    expect((await Eval.findById(record.id))!.prompts[0].metrics).toMatchObject({
+      namedScores: totals,
+      namedScoresCount: totals,
+      namedScoreWeights: totals,
+    });
+  });
+
   it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {
     const record = await evaluateSuite({
       providers: [createMockProvider()],

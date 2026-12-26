@@ -443,6 +443,8 @@ prompts:
   - 'Dear {{ name | uppercaseFirst }}, {{ message }}'
 ```
 
+These filters are also available when rendering assertion values, metric names, and `select-best` criteria.
+
 ### Prompt Labels and IDs
 
 Organize prompts with labels:

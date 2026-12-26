@@ -31,6 +31,7 @@ import {
   type AtomicTestCase,
   type CallApiContextParams,
   type GradingResult,
+  type NunjucksFilterMap,
   type TraceData,
   type VarValue,
 } from '../types/index';
@@ -323,23 +324,29 @@ const ASSERTION_HANDLERS: Record<
   'word-count': handleWordCount,
 };
 
-const nunjucks = getNunjucksEngine();
+const defaultNunjucks = getNunjucksEngine();
+
+function getAssertionNunjucks(filters?: NunjucksFilterMap) {
+  return filters && Object.keys(filters).length > 0 ? getNunjucksEngine(filters) : defaultNunjucks;
+}
 
 /**
  * Renders a metric name template with test variables.
  * @param metric - The metric name, possibly containing Nunjucks template syntax
  * @param vars - The test variables to use for rendering
+ * @param nunjucksFilters - Optional custom Nunjucks filters
  * @returns The rendered metric name, or the original if rendering fails
  */
 export function renderMetricName(
   metric: string | undefined,
   vars: Record<string, unknown>,
+  nunjucksFilters?: NunjucksFilterMap,
 ): string | undefined {
   if (!metric) {
     return metric;
   }
   try {
-    const rendered = nunjucks.renderString(metric, vars);
+    const rendered = getAssertionNunjucks(nunjucksFilters).renderString(metric, vars);
     if (rendered === '' && metric !== '') {
       logger.debug(`Metric template "${metric}" rendered to empty string`);
     }
@@ -427,6 +434,7 @@ async function runAssertionInternal({
   traceId,
   traceData,
   claimStoredGradingUsage,
+  nunjucksFilters,
 }: {
   prompt?: string;
   provider?: ApiProvider;
@@ -439,9 +447,11 @@ async function runAssertionInternal({
   traceId?: string;
   traceData?: TraceData | null;
   claimStoredGradingUsage?: () => boolean;
+  nunjucksFilters?: NunjucksFilterMap;
 }): Promise<GradingResult> {
   // Use resolved vars if provided, otherwise fall back to test.vars
   const resolvedVars = vars || test.vars || {};
+  const nunjucks = getAssertionNunjucks(nunjucksFilters);
 
   const { cost, logProbs, output: originalOutput } = providerResponse;
   let output = originalOutput;
@@ -623,6 +633,7 @@ async function runAssertionInternal({
         originalProvider: provider,
         prompt: { raw: prompt || '', label: '' },
         vars: resolvedVars,
+        ...(nunjucksFilters && { filters: nunjucksFilters }),
         ...(graderTraceparent && { traceparent: graderTraceparent }),
       }
     : undefined;
@@ -755,6 +766,7 @@ export async function runAssertions({
   test,
   vars,
   traceId,
+  nunjucksFilters,
 }: {
   assertScoringFunction?: ScoringFunction;
   latencyMs?: number;
@@ -764,6 +776,7 @@ export async function runAssertions({
   test: AtomicTestCase;
   vars?: Record<string, VarValue>;
   traceId?: string;
+  nunjucksFilters?: NunjucksFilterMap;
 }): Promise<GradingResult> {
   if (!test.assert || test.assert.length < 1) {
     return AssertionsResult.noAssertsResult();
@@ -863,12 +876,13 @@ export async function runAssertions({
       traceId,
       traceData: preloadedTraceData,
       claimStoredGradingUsage,
+      nunjucksFilters,
     });
 
     assertResult.addResult({
       index,
       result,
-      metric: renderMetricName(assertion.metric, vars || test.vars || {}),
+      metric: renderMetricName(assertion.metric, vars || test.vars || {}, nunjucksFilters),
       weight: assertion.weight,
     });
   };
@@ -899,7 +913,7 @@ export async function runAssertions({
     mainAssertResult.addResult({
       index,
       result,
-      metric: renderMetricName(metric, vars || test.vars || {}),
+      metric: renderMetricName(metric, vars || test.vars || {}, nunjucksFilters),
       weight,
     });
   });
@@ -918,7 +932,10 @@ export async function runCompareAssertion(
   // contain a provider with a circular SDK client, which getFinalTest cannot deep-clone.
   test = getFinalTest({ ...test, assert: undefined }, assertion);
   const resolvedVars = context?.vars ?? test.vars ?? {};
-  const renderedCriteria = nunjucks.renderString(assertion.value, resolvedVars);
+  const renderedCriteria = getAssertionNunjucks(context?.filters).renderString(
+    assertion.value,
+    resolvedVars,
+  );
   const comparisonResults = await matchesSelectBest(
     renderedCriteria,
     outputs,

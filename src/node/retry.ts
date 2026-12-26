@@ -23,7 +23,7 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { NunjucksFilterMap, PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -166,7 +166,10 @@ const RECALCULATE_BATCH_SIZE = 1000;
  * Recalculates prompt metrics based on current results after ERROR results have been deleted.
  * Uses streaming batched iteration to avoid OOM with large evaluations (40K+ results).
  */
-export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> {
+export async function recalculatePromptMetrics(
+  evalRecord: Eval,
+  nunjucksFilters?: NunjucksFilterMap,
+): Promise<void> {
   logger.debug('Recalculating prompt metrics after deleting ERROR results');
 
   const startTime = Date.now();
@@ -216,6 +219,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
             metricValue: value,
             gradingResult: result.gradingResult,
             testVars: result.testCase?.vars || {},
+            nunjucksFilters,
           });
         }
 
@@ -348,6 +352,10 @@ async function retryWithConfig(
     cliState.maxConcurrency = effectiveMaxConcurrency;
   }
 
+  // Keep the post-hook suite so retry cleanup renders saved metric names with the
+  // filters that were actually used during evaluation.
+  let effectiveTestSuite = testSuite;
+
   // Set up evaluation options
   const evaluateOptions: InternalEvaluateOptions = {
     maxConcurrency: effectiveDelay && effectiveDelay > 0 ? 1 : effectiveMaxConcurrency,
@@ -359,6 +367,9 @@ async function retryWithConfig(
     filterRange:
       originalEval.runtimeOptions?.filterRange ?? originalEval.config.evaluateOptions?.filterRange,
     showProgressBar: !cmdObj.verbose, // Show progress bar unless verbose mode
+    onTestSuitePrepared: (suite) => {
+      effectiveTestSuite = suite;
+    },
   };
 
   try {
@@ -375,7 +386,7 @@ async function retryWithConfig(
     try {
       await deleteErrorResults(errorResultIds);
       errorRowsDeleted = true;
-      await recalculatePromptMetrics(retriedEval);
+      await recalculatePromptMetrics(retriedEval, effectiveTestSuite.nunjucksFilters);
     } catch (cleanupError) {
       // Cleanup failure is non-fatal - retry itself succeeded
       logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
