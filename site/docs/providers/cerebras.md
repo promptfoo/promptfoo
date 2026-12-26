@@ -5,7 +5,7 @@ description: Configure Cerebras' high-speed inference models through its OpenAI-
 
 # Cerebras
 
-The Cerebras provider calls its [Inference API](https://docs.cerebras.ai) using the [OpenAI chat format](/docs/providers/openai/). Available models include Llama and DeepSeek.
+The Cerebras provider calls its [Inference API](https://docs.cerebras.ai) using the [OpenAI chat format](/docs/providers/openai/).
 
 ## Setup
 
@@ -32,14 +32,9 @@ The Cerebras provider uses a simple format:
 
 ## Available Models
 
-The [public model catalog](https://inference-docs.cerebras.ai/models/overview) lists these free-trial and pay-as-you-go models:
+Promptfoo estimates [developer-tier prices](https://www.cerebras.ai/pricing) for `gpt-oss-120b`, `qwen-3.8-27b`, and `inkling-2-small`. Check the [model catalog](https://inference-docs.cerebras.ai/models/overview) for account limits and [preview availability](https://inference-docs.cerebras.ai/models/inkling-2-small).
 
-| Model          | ID             | Context (free / paid) |
-| -------------- | -------------- | --------------------- |
-| OpenAI GPT OSS | `gpt-oss-120b` | 65k / 131k            |
-| Qwen 3.8 27B   | `qwen-3.8-27b` | 64k / 128k            |
-
-Availability, rate limits, and pricing depend on the account tier. Additional model families may be available through dedicated endpoints; absence from the public catalog does not establish retirement of a dedicated deployment. Check the linked catalog and [pricing](https://www.cerebras.ai/pricing) before selecting a model.
+For a dedicated deployment, use its exact ID and set `inputCost` and `outputCost` in dollars per token. A [shared model deprecation](https://inference-docs.cerebras.ai/support/deprecation) does not change the ID in a saved configuration.
 
 ## Parameters
 

@@ -104,32 +104,38 @@ describe('Cerebras provider', () => {
   });
 
   it.each([
-    ['gemma-4-31b', {}, { model: 'gpt-oss-120b' }, 'gemma-4-31b', 0.001735],
-    ['gemma-4-31b', { model: 'zai-glm-4.7' }, { model: 'gpt-oss-120b' }, 'zai-glm-4.7', 0.003625],
+    ['qwen-3.8-27b', {}, { model: 'gpt-oss-120b' }, 'qwen-3.8-27b', 0.001735],
     [
-      'gemma-4-31b',
-      { model: 'zai-glm-4.7' },
-      { model: 'gemma-4-31b', passthrough: { model: 'gpt-oss-120b' } },
+      'qwen-3.8-27b',
+      { model: 'inkling-2-small' },
+      { model: 'gpt-oss-120b' },
+      'inkling-2-small',
+      0.00094,
+    ],
+    [
+      'qwen-3.8-27b',
+      { model: 'inkling-2-small' },
+      { model: 'qwen-3.8-27b', passthrough: { model: 'gpt-oss-120b' } },
       'gpt-oss-120b',
       0.000725,
     ],
     [
-      'gemma-4-31b',
-      { model: 'zai-glm-4.7' },
+      'qwen-3.8-27b',
+      { model: 'inkling-2-small' },
       { model: 'gpt-oss-120b', passthrough: {} },
-      'gemma-4-31b',
+      'qwen-3.8-27b',
       0.001735,
     ],
     ['opaque', {}, { model: 'gpt-oss-120b' }, 'opaque', undefined],
     [
-      'gemma-4-31b',
+      'qwen-3.8-27b',
       {},
       { model: 'gpt-oss-120b', passthrough: { model: 'opaque' } },
       'opaque',
       undefined,
     ],
     [
-      'gemma-4-31b',
+      'qwen-3.8-27b',
       { model: 'dedicated', cost: 9e-6, inputCost: 1e-6, outputCost: 2e-6 },
       { inputCost: 3e-6, outputCost: 4e-6 },
       'dedicated',
@@ -161,7 +167,7 @@ describe('Cerebras provider', () => {
 
   it.each([
     ['dedicated-model', { cost: 2e-6 }, 0.003],
-    ['gemma-4-31b', {}, 0.001735],
+    ['qwen-3.8-27b', {}, 0.001735],
   ] as const)('charges once for a reusable %s response', async (model, config, cost) => {
     reply(usage);
     const provider = await loadApiProvider('cerebras:' + model, { options: { config } });
@@ -180,21 +186,23 @@ describe('Cerebras provider', () => {
 
   it.each([
     ['dedicated', undefined, rates, undefined],
-    ['gemma-4-31b', null, rates, undefined],
+    ['gemma-4-31b', complete, {}, undefined],
+    ['zai-glm-4.7', complete, {}, undefined],
+    ['qwen-3.8-27b', null, rates, undefined],
     ['dedicated', 0, rates, undefined],
     ['dedicated', {}, rates, 0],
     ['dedicated', { prompt_tokens: 1000 }, { inputCost: 1e-6 }, 0.001],
     ['dedicated', { completion_tokens: 500 }, { outputCost: 2e-6 }, 0.001],
     ['dedicated', { total_tokens: 1500 }, rates, 0.0015],
-    ['gemma-4-31b', totalOnly, rates, 0.0015],
+    ['qwen-3.8-27b', totalOnly, rates, 0.0015],
     ['dedicated', totalOnly, { outputCost: 2e-6 }, undefined],
-    ['gemma-4-31b', complete, { cost: 0 }, 0],
+    ['qwen-3.8-27b', complete, { cost: 0 }, 0],
     ['dedicated', complete, { cost: 2e-6, inputCost: 0 }, 0.001],
     ['dedicated', complete, { outputCost: 2e-6 }, undefined],
-    ['gemma-4-31b', { prompt_tokens: 1000 }, {}, undefined],
-    ['gemma-4-31b', { completion_tokens: 500 }, {}, undefined],
-    ['gemma-4-31b', complete, { inputCost: 1e-6 }, 0.001745],
-    ['gemma-4-31b', audio, { ...rates, audioInputCost: 3e-6 }, 0.0024],
+    ['qwen-3.8-27b', { prompt_tokens: 1000 }, {}, undefined],
+    ['qwen-3.8-27b', { completion_tokens: 500 }, {}, undefined],
+    ['qwen-3.8-27b', complete, { inputCost: 1e-6 }, 0.001745],
+    ['qwen-3.8-27b', audio, { ...rates, audioInputCost: 3e-6 }, 0.0024],
     ['dedicated', audio, rates, undefined],
     ['dedicated', { ...complete, prompt_tokens: 'unknown' }, rates, 0.001],
   ])('bills normalized usage for %s with %j at %j', async (model, usage, config, cost) => {

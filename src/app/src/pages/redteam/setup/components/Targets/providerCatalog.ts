@@ -436,7 +436,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Fireworks AI',
     description: 'Fast inference for open models',
     tag: 'providers',
-    defaultId: 'fireworks:accounts/fireworks/models/llama-v3p1-70b-instruct',
+    defaultId: 'fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214',
     editor: 'custom',
   },
   {
@@ -444,13 +444,13 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Together AI',
     description: 'Open-source model inference',
     tag: 'providers',
-    defaultId: 'togetherai:meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    defaultId: 'togetherai:Qwen/Qwen3.5-9B',
     editor: 'custom',
   },
   {
     value: 'cerebras',
     label: 'Cerebras',
-    description: 'High-speed Llama inference',
+    description: 'High-speed chat inference',
     tag: 'providers',
     defaultId: 'cerebras:gpt-oss-120b',
     editor: 'foundation',
@@ -476,7 +476,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Hugging Face',
     description: 'Inference API for thousands of models',
     tag: 'providers',
-    defaultId: 'huggingface:chat:meta-llama/Meta-Llama-3-70B-Instruct',
+    defaultId: 'huggingface:chat:meta-llama/Llama-3.3-70B-Instruct',
     editor: 'custom',
   },
   {

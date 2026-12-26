@@ -1,6 +1,6 @@
 # provider-replicate/llama4-scout (Replicate Llama 4 Scout)
 
-You can run this example with:
+This template requires access to a Scout deployment. Replicate does not list the example ID in its [official model collection](https://replicate.com/collections/official). Configure the model ID and version for your deployment before running the comparison.
 
 ```bash
 npx promptfoo@latest init --example provider-replicate/llama4-scout
@@ -11,7 +11,7 @@ This example demonstrates how to use Replicate to run the new **Llama 4 Scout** 
 
 ## About Llama 4 Scout
 
-[Llama 4 Scout](https://replicate.com/meta/llama-4-scout-instruct) is part of the Llama 4 collection of natively multimodal AI models. Key features:
+Llama 4 Scout is part of the Llama 4 collection of natively multimodal AI models. Key features:
 
 - **17 billion parameters** with **16 experts**
 - **Mixture-of-experts architecture** for enhanced performance

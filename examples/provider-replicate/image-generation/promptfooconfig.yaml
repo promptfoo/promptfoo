@@ -33,7 +33,7 @@ providers:
       num_inference_steps: 28
 
   # FLUX Dev Realism - Specialized for photorealistic images
-  - id: replicate:image:xlabs-ai/flux-dev-realism
+  - id: replicate:image:xlabs-ai/flux-dev-realism:39b3434f194f87a900d1bc2b6d4b983e90f0dde1d5022c27b52c143d670758fa
     config:
       width: 1024
       height: 1024

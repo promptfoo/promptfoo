@@ -3,14 +3,9 @@ description: Evaluating Nscale models for reasoning and creative tasks
 prompts:
   - file://prompts.txt
 providers:
-  - id: nscale:openai/gpt-oss-120b
+  - id: nscale:Qwen/Qwen3.8-27B
     config:
-      temperature: 0.7
-      max_tokens: 1024
-  - id: nscale:meta-llama/Llama-3.3-70B-Instruct
-    config:
-      temperature: 0.5
-      max_tokens: 1024
+      max_tokens: 8192
 tests:
   - vars:
       task_type: mathematical reasoning

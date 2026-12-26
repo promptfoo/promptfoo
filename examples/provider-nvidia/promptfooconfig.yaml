@@ -5,13 +5,13 @@ prompts:
   - 'In one sentence, summarise: {{passage}}'
 
 providers:
-  - id: nvidia:meta/llama-3.3-70b-instruct
-    label: 'Llama 3.3 70B'
+  - id: nvidia:google/gemma-3-12b-it
+    label: 'Gemma 3 12B'
     config:
       temperature: 0.2
       max_tokens: 120
-  - id: nvidia:nvidia/nemotron-3-super-120b-a12b
-    label: 'Nemotron 3 Super 120B A12B'
+  - id: nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b
+    label: 'Nemotron 3.5 Super VL 120B A12B'
     config:
       temperature: 1
       top_p: 0.95
@@ -19,11 +19,10 @@ providers:
       passthrough:
         chat_template_kwargs:
           enable_thinking: false
-  - id: nvidia:qwen/qwen2.5-coder-32b-instruct
-    label: 'Qwen 2.5 Coder 32B'
+  - id: nvidia:qwen/qwen4-35b-a3b
+    label: 'Qwen4 35B A3B'
     config:
-      temperature: 0.2
-      max_tokens: 120
+      max_tokens: 8192
 
 tests:
   - vars:

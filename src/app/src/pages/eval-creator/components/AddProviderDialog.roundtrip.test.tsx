@@ -260,7 +260,7 @@ it('applies defaults when changing the card of an unrelated provider', async () 
   await select('Together AI');
   await click('Save Changes');
   expect(draft().providers).toEqual([
-    { id: 'togetherai:meta-llama/Llama-3.3-70B-Instruct-Turbo', label: 'My app', config: {} },
+    { id: 'togetherai:Qwen/Qwen3.5-9B', label: 'My app', config: {} },
   ]);
 });
 

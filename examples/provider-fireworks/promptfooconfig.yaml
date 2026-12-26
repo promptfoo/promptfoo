@@ -11,18 +11,18 @@ prompts:
 # models, so `max_tokens` is set high enough to leave room for the hidden
 # reasoning tokens plus the visible answer.
 providers:
-  - id: fireworks:accounts/fireworks/models/gpt-oss-120b
-    label: 'GPT-OSS 120B'
+  - id: fireworks:accounts/fireworks/models/glm-5p3-flash
+    label: 'GLM 5.3 Flash'
     config:
       temperature: 0.2
       max_tokens: 8192
-  - id: fireworks:accounts/fireworks/models/deepseek-v4p1-flash
-    label: 'DeepSeek V4.1 Flash'
+  - id: fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214
+    label: 'DeepSeek V4.1 Flash 1214'
     config:
       max_tokens: 8192
-      inputCost: 0.00000022
-      cacheReadInputCost: 0.000000007
-      outputCost: 0.00000066
+      inputCost: 0.00000015
+      cacheReadInputCost: 0.000000003
+      outputCost: 0.0000006
   - id: fireworks:accounts/fireworks/models/kimi-k3
     label: 'Kimi K3'
     config:

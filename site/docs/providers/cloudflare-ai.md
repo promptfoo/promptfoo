@@ -88,11 +88,11 @@ Phi-2 was deprecated on May 30, 2026 and should no longer be used for onboarding
 
 ### Embeddings
 
-For generating text embeddings:
+Cloudflare [retired EmbeddingGemma 300M](https://developers.cloudflare.com/changelog/post/2026-11-05-planned-model-deprecations/). When switching to [EmbeddingGemma 2](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/), rebuild existing vectors and recalibrate similarity thresholds on representative inputs.
 
 ```yaml
 providers:
-  - cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
+  - cloudflare-ai:embedding:@cf/google/embeddinggemma-2
   - cloudflare-ai:embedding:@cf/baai/bge-large-en-v1.5
 ```
 
@@ -110,11 +110,10 @@ available through `cloudflare-ai:chat:`.
 
 ```yaml
 providers:
-  - id: cloudflare-ai:chat:@cf/deepseek-ai/deepseek-r1-distill-qwen-32b
+  - id: cloudflare-ai:chat:@cf/deepseek-ai/deepseek-v4.1-flash-1214
     config:
       accountId: your_account_id_here
-      temperature: 0.7
-      max_tokens: 1000
+      max_tokens: 8192
 ```
 
 ### Advanced Configuration with Multiple Models
@@ -141,7 +140,7 @@ providers:
 
 ```yaml
 providers:
-  - id: cloudflare-ai:embedding:@cf/google/embeddinggemma-300m
+  - id: cloudflare-ai:embedding:@cf/google/embeddinggemma-2
     config:
       accountId: your_account_id_here
 ```
