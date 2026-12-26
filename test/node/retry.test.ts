@@ -599,7 +599,9 @@ it.each([false, true])(
     const tests = [{ ...testCase, metadata }, ...(indexed ? [{ vars: { name: 'Other' } }] : [])];
     const record = await create({
       tests,
-      defaultTest: { options: { transformVars: '{ ...vars, conversationId: context.uuid }' } },
+      defaultTest: {
+        options: { transformVars: 'vars.conversationId = context.uuid;\nreturn vars;' },
+      },
     });
     await seed(record, ERROR, 0, 0, {
       metadata,

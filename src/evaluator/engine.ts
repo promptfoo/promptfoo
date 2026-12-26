@@ -1021,19 +1021,19 @@ async function prepareTestVariables(tests: AtomicTestCase[], testSuite: TestSuit
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
     };
-    const authored = testCase.vars;
+    // Transforms may mutate their input. Snapshot keys before invoking them.
+    const authored = cliState.retryMode ? new Set(Object.keys(testCase.vars)) : undefined;
     const uuid = await applyInputTransform(testCase, inputTransformDefault);
-    if (uuid && cliState.retryMode) {
+    const keys = Object.keys(testCase.vars);
+    if (uuid && authored) {
       // Only new fields set to this transform's context.uuid may change on replay.
-      const fields = Object.keys(testCase.vars).filter(
-        (key) => !Object.hasOwn(authored, key) && testCase.vars?.[key] === uuid,
-      );
+      const fields = keys.filter((key) => !authored.has(key) && testCase.vars?.[key] === uuid);
       if (fields.length) {
         generated.set(uuid, fields);
       }
     }
-    for (const varName of Object.keys(testCase.vars)) {
-      varNames.add(varName);
+    for (const key of keys) {
+      varNames.add(key);
     }
   }
 
