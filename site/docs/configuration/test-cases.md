@@ -252,6 +252,8 @@ tests: file://test_cases.xlsx
 
 ### Basic CSV
 
+For semicolon or tab delimiters, see [`PROMPTFOO_CSV_DELIMITER`](/docs/usage/command-line#environment-variables) for shell examples.
+
 ```csv title="test_cases.csv"
 question,expectedAnswer
 "What is 2+2?","4"
