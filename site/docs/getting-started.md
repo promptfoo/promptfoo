@@ -49,6 +49,8 @@ Most providers need authentication. For OpenAI:
 export OPENAI_API_KEY=sk-abc123
 ```
 
+This sets the key for the current shell session. In a new terminal, export it again or [load it from a `.env` file](/docs/usage/command-line/#multiple-environment-files). Keep API keys and `.env` files out of version control.
+
 Then navigate to the example directory, run the eval, and view results:
 
 <Tabs groupId="promptfoo-command">
@@ -97,6 +99,8 @@ To start from scratch, run `promptfoo init` to create a config through an intera
   </TabItem>
 </Tabs>
 
+For Gemini, choose **Google AI Studio** if you have a Gemini API key or **Google Vertex AI** if you use Google Cloud credentials or a Vertex Express Mode key. The wizard writes setup instructions for your choice in `README.md`. [AI Studio setup](./providers/google.md#authentication) · [Vertex AI setup](./providers/vertex.md#setup-and-authentication)
+
 ## Set up via the Web UI
 
 If you prefer a visual interface, run `promptfoo eval setup` to configure your first eval through the web UI:
@@ -121,7 +125,7 @@ If you prefer a visual interface, run `promptfoo eval setup` to configure your f
 
 This opens a browser-based setup flow that walks you through creating prompts, choosing providers, and adding test cases.
 
-<div style={{ textAlign: 'center' }}>   
+<div style={{ textAlign: 'center' }}>
   <img src="/img/docs/eval-setup.png" alt="Promptfoo eval setup Web UI" style={{ width: '80%' }} />
 </div>
 
@@ -295,7 +299,7 @@ You can also output a [spreadsheet](https://docs.google.com/spreadsheets/d/1nano
 
 ### Model quality
 
-In [this next example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-openai-models), we evaluate GPT-6 Luna, Sol, and Astra on 15 riddles, each with an answer check. The full run makes 45 model calls plus grading calls. Cost and latency assertions check completed responses; they do not cap spending or stop slow requests.
+The [model comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-openai-models) checks each model's answers to the same riddles. A full run makes one call per model per riddle, plus grading calls. Cost and latency assertions run after each response. They cannot cap spending or cancel slow requests.
 
 You can quickly set up this example by running:
 
@@ -338,7 +342,7 @@ providers:
       reasoning:
         effort: low
       max_output_tokens: 2048
-  - id: openai:gpt-6-astra
+  - id: openai:gpt-6.3-astra
     config:
       reasoning:
         effort: low
