@@ -520,3 +520,11 @@ describe('trajectory:step-count', () => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
   });
 });
+
+it('counts multiline commands that match a wildcard', async () => {
+  const trace = createTrace([toolSpan('exec_command', JSON.stringify({ cmd: 'echo before\nls' }))]);
+  const value = { type: 'command', pattern: 'echo*ls', min: 1 };
+  expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
+    pass: true,
+  });
+});

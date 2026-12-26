@@ -162,6 +162,9 @@ describe('Bedrock Runtime model compatibility', () => {
   );
 
   it.each([
+    'us.amazon.ergo-1.0',
+    'global.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.ergo-1.0',
     'us.xai.grok-4.7',
     'global.xai.grok-4.7',
     'us.zai.glm-5.3',
@@ -197,6 +200,14 @@ describe('Bedrock Runtime model compatibility', () => {
       expect(() => getHandlerForModel(model)).toThrow(`bedrock:us.${model}`);
     },
   );
+
+  it.each([
+    'amazon.ergo-1.0',
+    'eu.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0',
+  ])('requires a published Ergo inference profile for %s', (model) => {
+    expect(() => getHandlerForModel(model)).toThrow('global.amazon.ergo-1.0');
+  });
 });
 
 it('includes the India Kimi profile in the bare-ID correction', () => {
