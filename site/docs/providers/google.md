@@ -322,6 +322,8 @@ A model ID selects a provider route; it does not enable every operation offered 
 
 Use a [custom provider](/docs/providers/custom-api) when you need an operation or response format outside these routes. `passthrough` adds request fields to an existing route; it does not change the API protocol. Consult the [Gemini API reference](https://ai.google.dev/api) for upstream capabilities.
 
+Promptfoo caches self-contained Interactions text responses by endpoint and request body. Cache reuse is limited to one provider instance. Changing an API key, OAuth token, or request header starts a fresh cache namespace. Cached and shared responses omit the interaction ID. Set `store: true` when you need an ID for follow-ups. To recheck access, Promptfoo skips the cache for tools, remote media and cached content references, custom headers, or credential-bearing values such as signed URLs. Follow-ups (`previousInteractionId`), requests with `store: true`, and Gemini Omni video requests also go directly to the API. Use `--no-cache` to skip the cache for every request.
+
 ### Gemini Decisions API
 
 Use `google:decisions:gemini-decision-1` with a Gemini Developer API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`). Each rendered prompt becomes the shared input for up to 1,000 questions in `config.questions`. Promptfoo returns the answers as an object keyed by question ID, so JavaScript assertions can read each answer directly.
@@ -636,6 +638,8 @@ prompts:
 Without `duration`, Google generates a 10-second video. `resolution` accepts `360p`, `720p` (default), `1080p`, or `4k`. A `passthrough.response_format` replaces the format that Promptfoo builds from `aspectRatio`, so set `aspect_ratio` inside it. Google rejects durations outside the model’s range.
 
 Promptfoo saves the generated video in blob storage. With `--no-write`, Promptfoo returns it as a data URL in `response.video.url` and skips blob storage. For Omni 1.2 on both services, requests default to `store: false`. To edit a video across turns, set `store: true` on both requests and pass the first response’s `metadata.interactionId` as `previousInteractionId` on the second request.
+
+Vertex Omni preview routes require explicit `store: true` when sending a `previousInteractionId`.
 
 On Vertex, `passthrough.response_format` takes an array of formats. For [upscaling](https://docs.cloud.google.com/gemini/platform/models/video/upscale-videos), set `passthrough.generation_config.video_config.task` to `upscale` and specify the target resolution in the video format.
 
