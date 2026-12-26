@@ -2,6 +2,16 @@ import invariant from '../util/invariant';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
+const NAMED_INVOCATIONS = new Set([
+  'function_call',
+  'custom_tool_call',
+  'server_tool_use',
+  'mcp_tool_use',
+  'mcp_call',
+  'tool_call',
+  'server_tool_call',
+]);
+
 type JsonDelimiter = {
   char: '{' | '[' | '}' | ']';
   index: number;
@@ -338,8 +348,12 @@ function extractToolNames(output: unknown): Set<string> {
           continue;
         }
 
-        // Simple format: { name: "..." }
-        if (typeof block.name === 'string') {
+        // Keep simple names and recognized invocations, not named metadata or results.
+        if (
+          (block.type === undefined ||
+            (typeof block.type === 'string' && NAMED_INVOCATIONS.has(block.type))) &&
+          typeof block.name === 'string'
+        ) {
           names.add(block.name);
         }
       }
