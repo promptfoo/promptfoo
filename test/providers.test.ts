@@ -521,7 +521,7 @@ describe('native OpenAI routes', () => {
   ])('rejects a Codex-only model for API route %s', async (route) => {
     const model = route.split(':').at(-1);
     await expect(loadApiProvider('openai:' + route)).rejects.toThrow(
-      `OpenAI model ${model} is only available through openai:codex-sdk`,
+      `OpenAI model ${model} was only available through openai:codex-sdk and has been retired`,
     );
   });
 

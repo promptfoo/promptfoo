@@ -195,6 +195,37 @@ export function clampCachedTokens(cachedTokens: number | undefined, promptTokens
   return Number.isFinite(cachedTokens) ? Math.min(Math.max(cachedTokens!, 0), promptTokens) : 0;
 }
 
+/** Convert prices quoted per million tokens to per-token rates. */
+export function tokenRates(input: number, cachedInput: number, output: number) {
+  return { input: input / 1e6, cachedInput: cachedInput / 1e6, output: output / 1e6 };
+}
+
+/** Price cache reads included in the prompt total. Custom input rates also apply to reads. */
+export function calculateCachedTokenCost(
+  rates: { input: number; output: number; cachedInput?: number } | undefined,
+  config: ProviderConfig & { cacheReadCost?: number },
+  promptTokens = NaN,
+  completionTokens = NaN,
+  cachedTokens?: number,
+): number | undefined {
+  const inputOverride = config.inputCost ?? config.cost;
+  const input = inputOverride ?? rates?.input;
+  const output = config.outputCost ?? config.cost ?? rates?.output;
+  if (
+    input === undefined ||
+    output === undefined ||
+    !Number.isFinite(promptTokens) ||
+    !Number.isFinite(completionTokens) ||
+    promptTokens < 0 ||
+    completionTokens < 0
+  ) {
+    return undefined;
+  }
+  const reads = clampCachedTokens(cachedTokens, promptTokens);
+  const readRate = config.cacheReadCost ?? inputOverride ?? rates?.cachedInput ?? input;
+  return (promptTokens - reads) * input + reads * readRate + completionTokens * output;
+}
+
 /**
  * Checks if a string looks like it's attempting to be JSON.
  * This helps distinguish between actual JSON attempts and plain text that happens to start/end with brackets.

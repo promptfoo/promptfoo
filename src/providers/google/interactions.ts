@@ -8,7 +8,7 @@ import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
-import { isLiveOnlyModel } from './liveModels';
+import { getLiveModelRouteError } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
 import {
@@ -269,13 +269,6 @@ function hasSemanticInteractionInput(value: unknown): boolean {
     );
   }
   return value !== null && value !== undefined;
-}
-
-function getLiveOnlyModelRouteError(modelName: string): string | undefined {
-  if (isLiveOnlyModel(modelName)) {
-    return `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`;
-  }
-  return undefined;
 }
 
 const INTERACTION_GENERATION_FIELDS = new Set([
@@ -856,7 +849,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const effectiveModel = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     // REST model resource names and short SDK names refer to the same catalog entry.
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const routeError = getLiveOnlyModelRouteError(catalogModelName);
+    const routeError = getLiveModelRouteError(catalogModelName);
     if (routeError) {
       return { error: routeError };
     }

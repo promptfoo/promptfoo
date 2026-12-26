@@ -30,6 +30,24 @@ describe('predefinedTargets', () => {
     );
   });
 
+  it.each([
+    'openai:gpt-5.4-nano',
+    'openai:gpt-4o',
+    'google:gemini-3.7-flash',
+    'vertex:gemini-3.6-flash',
+  ])('only displays %s for saved targets', (value) => {
+    expect(predefinedTargets.map((target) => target.value)).not.toContain(value);
+    expect(findPredefinedTarget(value)?.value).toBe(value);
+  });
+
+  it('offers Helium on both Google services and Argon only on Vertex', () => {
+    const values = predefinedTargets.map((target) => target.value);
+    expect(values).toContain('google:gemini-helium');
+    expect(values).toContain('vertex:gemini-helium');
+    expect(values).toContain('vertex:gemini-4-argon');
+    expect(values).not.toContain('google:gemini-4-argon');
+  });
+
   it('resolves saved Vertex Gemini 2.5 Pro targets without offering the retired model', () => {
     expect(predefinedTargets.map((target) => target.value)).not.toContain('vertex:gemini-2.5-pro');
     expect(findPredefinedTarget('vertex:gemini-2.5-pro')?.label).toBe(
@@ -37,17 +55,11 @@ describe('predefinedTargets', () => {
     );
   });
 
-  it('offers the Sonnet 4.5 alias while preserving the dated preset for saved configurations', () => {
-    expect(predefinedTargets).toContainEqual({
-      value: 'claude-sonnet-4-5',
-      label: 'Anthropic Claude 4.5 Sonnet',
-    });
-    expect(predefinedTargets.map((target) => target.value)).not.toContain(
-      'claude-sonnet-4-5-20250929',
-    );
-    expect(findPredefinedTarget('claude-sonnet-4-5-20250929')).toEqual({
-      value: 'claude-sonnet-4-5-20250929',
-      label: 'Anthropic Claude 4.5 Sonnet',
-    });
-  });
+  it.each(['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'])(
+    'resolves saved %s targets without offering the retired model',
+    (value) => {
+      expect(predefinedTargets.map((target) => target.value)).not.toContain(value);
+      expect(findPredefinedTarget(value)).toEqual({ value, label: 'Anthropic Claude 4.5 Sonnet' });
+    },
+  );
 });

@@ -1,10 +1,18 @@
 import {
   GEMINI_4_LIVE_MODEL,
   GEMINI_4_LIVE_TRANSLATE_MODEL,
+  GEMINI_LIVE_1_MODEL,
   GEMINI_LIVE_TRANSLATE_PREVIEW_MODEL,
 } from './liveModels';
+import {
+  GEMINI_DECISION_MODELS,
+  getGeminiTargetModels,
+  LEGACY_GEMINI_FLASH_MODELS,
+} from './modelCatalog';
 import { isGeminiTranscribe1 } from './transcription';
 import { isVertexLlama4Model } from './vertexLlama';
+
+export { getGeminiTargetModels };
 
 /**
  * Interface for Google model cost with optional tiered pricing.
@@ -15,6 +23,7 @@ export interface GoogleModelCost {
   output: number;
   cacheRead?: number;
   cacheReadAudio?: number;
+  cacheReadImage?: number;
   audioInput?: number;
   audioOutput?: number;
   imageInput?: number;
@@ -52,26 +61,20 @@ export interface GoogleModel {
 // global-only availability or global as the broadly available endpoint:
 // https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations#generative_ai_models
 const VERTEX_GLOBAL_DEFAULT_MODELS = new Set([
-  'gemini-4-carbon',
+  ...getGeminiTargetModels('vertex').map(({ id }) => id),
   'gemini-4-carbon-cyber-permissive',
-  'gemini-4-neon',
   'gemini-4-neon-cyber-permissive',
   'gemini-robotics-er-2-preview',
   GEMINI_4_LIVE_TRANSLATE_MODEL,
-  'gemini-4-argon',
   'gemini-4-argon-cyber-permissive',
-  'gemini-4-hydrogen',
   'gemini-3.5-transcribe',
   'gemini-3.5-transcribe-live',
   'gemini-3.8-flash-tts',
   'gemini-3.8-flash-lite-tts',
-  'gemini-3.8-flash',
   'gemini-3.8-flash-cyber',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash',
+  ...LEGACY_GEMINI_FLASH_MODELS.map(({ id }) => id),
   'gemini-flash-latest',
-  'gemini-3.5-flash-lite',
   'gemini-3.1-pro-preview',
   'gemini-3.1-pro-preview-customtools',
   'gemini-3.1-flash-lite',
@@ -90,31 +93,6 @@ export function getVertexModelDefaultRegion(modelName: string): string | undefin
     return 'us-east5';
   }
   return undefined;
-}
-
-export const GEMINI_FLASH_MODELS = [
-  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
-  { id: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash' },
-  { id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash' },
-  { id: 'gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash-Lite' },
-] as const;
-
-export const GEMINI_4_MODELS = [
-  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
-  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-  { id: 'gemini-4-argon', name: 'Gemini 4 Argon' },
-] as const;
-
-// Gemini 4 models that accept the XHIGH thinking level. The others cap at HIGH.
-export const GEMINI_4_XHIGH_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen'] as const;
-
-// Gemini models offered by `promptfoo redteam init`. All use the global Vertex endpoint.
-const GEMINI_TARGET_MODELS = [...GEMINI_4_MODELS, ...GEMINI_FLASH_MODELS] as const;
-
-export function getGeminiTargetModels(provider: string) {
-  // AI Studio redirects Argon to Carbon. Vertex serves both independently.
-  return GEMINI_TARGET_MODELS.filter(({ id }) => provider === 'vertex' || id !== 'gemini-4-argon');
 }
 
 export function getVertexApiHostForRegion(region: string): string {
@@ -148,6 +126,14 @@ export function getVertexGatewayUrl(value: string, kind: 'host' | 'baseUrl'): st
   }
   return url.href.replace(/\/+$/, '');
 }
+
+const GEMINI_LIVE_TOKEN_COST = {
+  input: 0.75 / 1e6,
+  output: 4.5 / 1e6,
+  audioInput: 3.0 / 1e6,
+  audioOutput: 12.0 / 1e6,
+  imageInput: 1.0 / 1e6,
+};
 
 const GEMINI_4_NEON_COST = {
   input: 3 / 1e6,
@@ -236,8 +222,8 @@ export const GOOGLE_MODELS: GoogleModel[] = [
     vertexCost: GEMINI_4_ARGON_COST,
     vertexRegionalPremium: 1.1,
   },
-  {
-    id: 'gemini-4-hydrogen',
+  ...['gemini-4-hydrogen', 'gemini-helium'].map((id) => ({
+    id,
     cost: {
       input: 1.5 / 1e6,
       output: 7.5 / 1e6,
@@ -246,9 +232,9 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       flexMultiplier: 0.5,
     },
     vertexRegionalPremium: 1.1,
-  },
+  })),
   // Gemini Decisions bills only input tokens, including the questions.
-  ...modelsWithCost(['gemini-decision-1'], { input: 0.1 / 1e6, output: 0 }),
+  ...modelsWithCost([...GEMINI_DECISION_MODELS], { input: 0.1 / 1e6, output: 0 }),
 
   // Fairwind allowlisted Vertex model; the Flash introductory discount does not apply.
   {
@@ -421,14 +407,17 @@ export const GOOGLE_MODELS: GoogleModel[] = [
       'gemini-3.1-flash-live-preview',
     ],
     {
-      input: 0.75 / 1e6,
-      output: 4.5 / 1e6,
-      audioInput: 3.0 / 1e6,
-      audioOutput: 12.0 / 1e6,
-      imageInput: 1.0 / 1e6,
-      videoInputPerSecond: 0.000033333333333333335,
+      ...GEMINI_LIVE_TOKEN_COST,
+      videoInputPerSecond: 0.002 / 60,
     },
   ),
+  ...modelsWithCost([GEMINI_LIVE_1_MODEL], {
+    ...GEMINI_LIVE_TOKEN_COST,
+    cacheRead: 0.0375 / 1e6,
+    cacheReadAudio: 0.15 / 1e6,
+    cacheReadImage: 0.05 / 1e6,
+    videoInputPerSecond: 0.015 / 60,
+  }),
   ...modelsWithCost(['gemini-transcribe-live-1'], {
     input: 2.5 / 1e6,
     audioInput: 2.5 / 1e6,

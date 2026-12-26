@@ -4,6 +4,8 @@ import { AnthropicMessagesProvider } from './anthropic/messages';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
 import { serializeProvider } from './serialization';
+import { calculateCachedTokenCost, tokenRates } from './shared';
+import type Anthropic from '@anthropic-ai/sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
 import type { EnvVarKey } from '../envars';
@@ -16,6 +18,7 @@ import type {
   ProviderResponse,
 } from '../types/index';
 import type { AnthropicMessageOptions } from './anthropic/types';
+import type { OpenAiChatCompletionCostData } from './openai/chat';
 import type { OpenAiCompletionOptions } from './openai/types';
 
 const META_API_BASE_URL = 'https://api.meta.ai/v1';
@@ -75,34 +78,19 @@ type MetaMessagesProviderOptions = Omit<ProviderOptions, 'config'> & {
   config?: MetaMessagesConfig;
 };
 
-// Published Meta Model API pricing in USD per token. Reasoning tokens bill at
-// the output rate. Contributor models permit training on prompts and completions
-// and must be selected explicitly. Unknown models use caller pricing overrides.
+// Published Meta Model API pricing, converted from USD per million tokens.
 // https://dev.meta.ai/docs/pricing-rate-limits
-export const META_MODEL_PRICES: Record<
-  string,
-  { input: number; cachedInput: number; output: number }
-> = {
-  'muse-ember-1.1': {
-    input: 0.07 / 1e6,
-    cachedInput: 0.002 / 1e6,
-    output: 0.35 / 1e6,
-  },
-  'muse-spark-1.3': {
-    input: 1.25 / 1e6,
-    cachedInput: 0.15 / 1e6,
-    output: 4.25 / 1e6,
-  },
-  'muse-spark-1.3-contributor': {
-    input: 0.1 / 1e6,
-    cachedInput: 0.002 / 1e6,
-    output: 0.2 / 1e6,
-  },
-  'muse-spark-1.1': {
-    input: 1.25 / 1e6,
-    cachedInput: 0.15 / 1e6,
-    output: 4.25 / 1e6,
-  },
+const sparkRates = tokenRates(1.25, 0.15, 4.25);
+const emberLongContextRates = tokenRates(0.3, 0.012, 1.5);
+export const META_MODEL_PRICES: Record<string, ReturnType<typeof tokenRates>> = {
+  'muse-wonder-1.0': tokenRates(4, 0.2, 20),
+  'muse-ember-1.1': tokenRates(0.07, 0.002, 0.35),
+  'muse-ember-1.0': tokenRates(0.1, 0.004, 0.5),
+  'muse-spark-1.3': sparkRates,
+  'muse-spark-1.2': sparkRates,
+  'muse-spark-1.1': sparkRates,
+  // Historical pricing. Meta retired this API ID in December 2026.
+  'muse-spark-1.3-contributor': tokenRates(0.1, 0.002, 0.2),
 };
 
 // Resolve the key from Meta-specific sources only — unlike the OpenAI base
@@ -287,59 +275,12 @@ export function calculateMetaCost(
   completionTokens?: number,
   cachedTokens?: number,
 ): number | undefined {
-  if (!Number.isFinite(promptTokens) || !Number.isFinite(completionTokens)) {
-    return undefined;
-  }
-
-  const prices = META_MODEL_PRICES[modelName];
-  const inputCost = config.inputCost ?? config.cost ?? prices?.input;
-  const outputCost = config.outputCost ?? config.cost ?? prices?.output;
-  if (inputCost === undefined || outputCost === undefined) {
-    return undefined;
-  }
-
-  const billableCachedTokens = Number.isFinite(cachedTokens)
-    ? Math.min(Math.max(cachedTokens!, 0), promptTokens!)
-    : 0;
-  const uncachedPromptTokens = promptTokens! - billableCachedTokens;
-  const cacheReadCost =
-    config.cacheReadCost ?? config.inputCost ?? config.cost ?? prices?.cachedInput ?? inputCost;
-
-  return (
-    inputCost * uncachedPromptTokens +
-    cacheReadCost * billableCachedTokens +
-    outputCost * completionTokens!
-  );
-}
-
-// Fill in cost for responses the OpenAI/Anthropic billing tables can't price
-// (Muse models are in neither). Both base getTokenUsage helpers surface cache
-// reads as completionDetails.cacheReadInputTokens, so that is the only source
-// needed. Honors prompt-level cost overrides like the base billing paths do.
-function applyMetaCost(
-  response: ProviderResponse,
-  modelName: string,
-  providerConfig: MetaCostConfig,
-  context?: CallApiContextParams,
-): ProviderResponse {
-  if (!response || response.cached || response.cost !== undefined || !response.tokenUsage) {
-    return response;
-  }
-  const config: MetaCostConfig = {
-    ...providerConfig,
-    ...(context?.prompt?.config as Partial<MetaCostConfig> | undefined),
-  };
-  const cost = calculateMetaCost(
-    modelName,
-    config,
-    response.tokenUsage.prompt,
-    response.tokenUsage.completion,
-    response.tokenUsage.completionDetails?.cacheReadInputTokens ?? 0,
-  );
-  if (cost !== undefined) {
-    response.cost = cost;
-  }
-  return response;
+  // Ember 1.0 prices the whole request at the higher tier, including cache reads.
+  const rates =
+    modelName === 'muse-ember-1.0' && (promptTokens ?? 0) > 200_000
+      ? emberLongContextRates
+      : META_MODEL_PRICES[modelName];
+  return calculateCachedTokenCost(rates, config, promptTokens, completionTokens, cachedTokens);
 }
 
 function resolveMetaProviderOptions(providerOptions: MetaProviderOptions) {
@@ -436,23 +377,21 @@ class MetaProvider extends OpenAiChatCompletionProvider {
     return result;
   }
 
-  override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    callApiOptions?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    const response = await super.callApi(prompt, context, callApiOptions);
-    if (
-      !response ||
-      (response.error && (response.metadata?.errorOrigin !== 'tool' || !response.tokenUsage))
-    ) {
-      return response;
-    }
-    const modelName = this.getBillingModelName({
-      ...this.config,
-      ...context?.prompt?.config,
-    });
-    return applyMetaCost(response, modelName, this.config, context);
+  protected override calculateResponseCost(
+    data: OpenAiChatCompletionCostData,
+    config: MetaConfig,
+    cached: boolean,
+  ): number | undefined {
+    const usage = data.usage;
+    const cost = calculateMetaCost(
+      this.getBillingModelName(config),
+      config,
+      usage?.prompt_tokens,
+      usage?.completion_tokens,
+      usage?.prompt_tokens_details?.cached_tokens,
+    );
+    // A passthrough model may have a known price in the base provider.
+    return cost ?? super.calculateResponseCost(data, config, cached);
   }
 }
 
@@ -543,10 +482,6 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
     config: OpenAiCompletionOptions,
     cached: boolean,
   ): ProviderResponse {
-    const billed = super.applyBilling(result, data, config, cached);
-    if (cached || billed.cost !== undefined) {
-      return billed;
-    }
     const usage = data?.usage;
     const cost = calculateMetaCost(
       this.getBillingModelName(config),
@@ -555,7 +490,9 @@ export class MetaResponsesProvider extends OpenAiResponsesProvider {
       usage?.output_tokens,
       usage?.input_tokens_details?.cached_tokens,
     );
-    return cost === undefined ? billed : { ...billed, cost };
+    return cost === undefined
+      ? super.applyBilling(result, data, config, cached)
+      : { ...result, cost };
   }
 }
 
@@ -661,19 +598,35 @@ export class MetaMessagesProvider extends AnthropicMessagesProvider {
     return metaToJSON('meta:messages', this.modelName, this.config as MetaMessagesConfig);
   }
 
-  override async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-  ): Promise<ProviderResponse> {
+  protected override validateAuthentication(): void {
     if (!this.apiKey) {
       throw new Error(missingMetaApiKeyMessage(this.config as MetaMessagesConfig));
     }
+  }
 
-    const response = await super.callApi(prompt, context);
-
-    // The base class bills usage-bearing errors (e.g. an MCP loop that
-    // exceeded max_tool_calls), so preserve that completed work's cost.
-    return applyMetaCost(response, this.modelName, this.config as MetaMessagesConfig, context);
+  // Each request in a tool loop has its own long-context threshold.
+  protected override calculateMessageCost(
+    config: MetaMessagesConfig,
+    message: Pick<Anthropic.Messages.Message, 'stop_details' | 'stop_reason' | 'usage'>,
+  ): number | undefined {
+    const model =
+      typeof config.extra_body?.model === 'string' ? config.extra_body.model : this.modelName;
+    const usage = message.usage;
+    if (usage?.input_tokens == null) {
+      return undefined;
+    }
+    const cacheReads = usage.cache_read_input_tokens ?? 0;
+    const cost = calculateMetaCost(
+      model,
+      config,
+      usage.input_tokens + cacheReads + (usage.cache_creation_input_tokens ?? 0),
+      usage.output_tokens,
+      cacheReads,
+    );
+    if (cost === undefined && model.startsWith('claude-')) {
+      return super.calculateMessageCost(config, message, model);
+    }
+    return cost;
   }
 }
 
@@ -689,10 +642,10 @@ export function createMetaProvider(
   const rest = providerPath.split(':').slice(1);
 
   // Fail fast instead of silently treating an unsupported sub-type as a model
-  // name — the Meta Model API only exposes chat, Responses, and Messages.
+  // name — this provider only implements chat, Responses, and Messages.
   if (UNSUPPORTED_META_SUBTYPES.has(rest[0])) {
     throw new Error(
-      `The Meta Model API does not expose an ${rest[0]} endpoint; "${providerPath}" cannot be resolved. ` +
+      `The promptfoo Meta provider does not expose the ${rest[0]} endpoint in "${providerPath}". ` +
         'Use meta:<model>, meta:chat:<model>, meta:responses:<model>, or meta:messages:<model> instead.',
     );
   }

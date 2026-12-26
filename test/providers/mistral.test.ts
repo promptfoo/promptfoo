@@ -136,7 +136,6 @@ describe('Mistral chat', () => {
   });
 
   async function quote(model: string, prompt = 400, completion = 600, rates = {}) {
-    const warnings = vi.spyOn(logger, 'warn');
     reply(createChatCompletion('ok', prompt + completion, prompt, completion));
     const provider = await loadApiProvider('mistral:' + model);
     const result = await withCacheEnabled(false, () =>
@@ -147,11 +146,20 @@ describe('Mistral chat', () => {
     );
     expect(result.cached).toBe(false);
     expect((await request().json()).model).toBe(model);
-    expect(warnings).not.toHaveBeenCalled();
     return result.cost;
   }
 
   it.each<[string, number, number?, number?]>([
+    ['mistral-5-nano', 0.000222],
+    ['mistral-5-0-nano', 0.000222],
+    ['mistral-5-flash', 0.000444],
+    ['mistral-5-0-flash', 0.000444],
+    ['mistral-large-4-0', 0.00154],
+    ['mistral-large-4', 0.00154],
+    ['mistral-large', 0.00154],
+    ['zai-glm-5-4', 0.0032],
+    ['zai-glm-5-3-flash', 0.00036],
+    ['deepseek-v4-1-flash-1017', 0.00084],
     ['magistral-medium-latest', 0.0038],
     ['ministral-14b-latest', 0.0002],
     ['pixtral-12b', 0.0003, 800, 1200],
@@ -171,33 +179,84 @@ describe('Mistral chat', () => {
     // Leanstral 1.5 is free during its public preview.
     ['labs-leanstral-1-5', 0],
     // Voxtral Small token pricing excludes its separate per-audio-minute charge.
-    ['voxtral-small-2507', 0.00028],
+    ['voxtral-small-2507', 0.00022],
+    ['voxtral-small-latest', 0.00022],
     // Mistral Code product aliases resolve to Codestral: $0.30/$0.90
     ['mistral-code-latest', 0.00066],
     // Devstral 2 agent alias: $0.40/$2.00
     ['mistral-code-agent-latest', 0.00136],
     // Z.ai GLM 5.3 hosted by Mistral: $1.40/$4.40
     ['zai-glm-5-3', 0.0032],
+    ['zai-glm-5', 0.0032],
+    ['zai-glm-latest', 0.0032],
   ])('tracks catalog pricing for %s', async (model, expected, prompt, completion) => {
+    const warnings = vi.spyOn(logger, 'warn');
     expect(await quote(model, prompt, completion)).toBeCloseTo(expected, 9);
+    expect(warnings).not.toHaveBeenCalled();
   });
 
-  it('keeps a local price override out of subsequent catalog charges for both Large aliases', async () => {
+  it('keeps a local price override out of subsequent catalog charges for latest and pinned Large models', async () => {
     const latest = 'mistral-large-latest';
     expect(await quote(latest, 400, 600, { inputCost: 0, outputCost: 0.00001 })).toBeCloseTo(
       0.006,
       9,
     );
     expect(await quote('mistral-large-2512')).toBeCloseTo(0.0011, 9);
-    expect(await quote(latest)).toBeCloseTo(0.0011, 9);
+    expect(await quote(latest)).toBeCloseTo(0.00154, 9);
+  });
+
+  it.each([
+    { cached: 200, rates: {}, expected: 0.000407 },
+    { cached: 200, rates: { inputCost: 1e-6 }, expected: 0.00076 },
+    { cached: 200, rates: { cost: 1e-6, cacheReadCost: 0 }, expected: 0.0008 },
+    { cached: 500, rates: {}, expected: 0.00037 },
+  ])(
+    'prices Mistral prompt-cache hits separately from local replays ($expected)',
+    async ({ cached, rates, expected }) => {
+      reply({
+        choices: [{ message: { content: 'ok' } }],
+        usage: {
+          prompt_tokens: 400,
+          completion_tokens: 600,
+          total_tokens: 1000,
+          prompt_tokens_details: { cached_tokens: cached },
+        },
+      });
+      const provider = new MistralChatCompletionProvider('mistral-5-0-flash', {
+        config: { ...rates, reasoning_effort: 'low' },
+      });
+      const result = await provider.callApi('quote');
+      expect(result).toMatchObject({
+        cached: false,
+        tokenUsage: {
+          prompt: 400,
+          completionDetails: { cacheReadInputTokens: Math.min(400, cached) },
+        },
+        cost: expect.closeTo(expected, 9),
+      });
+      expect(await request().json()).toMatchObject({ reasoning_effort: 'low' });
+      expect(await provider.callApi('quote')).toMatchObject({ cached: true, cost: result.cost });
+      const replay = await new MistralChatCompletionProvider('mistral-5-0-flash', {
+        config: { reasoning_effort: 'low', cost: 0, cacheReadCost: 1e-6 },
+      }).callApi('quote');
+      expect(replay.cost).toBeCloseTo(Math.min(400, cached) * 1e-6, 10);
+      expect(http).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('accepts unlisted model IDs and uses explicit rates when provided', async () => {
+    expect(await quote('future-model')).toBeUndefined();
+    expect(
+      await quote('future-model', 400, 600, { inputCost: 1e-6, outputCost: 2e-6 }),
+    ).toBeCloseTo(0.0016, 9);
   });
 
   it.each<[string, number | undefined, number?]>([
-    ['60', 0.00426],
+    ['60', 0.00422],
     ['60', 0.004, 0],
-    ['7.5', 0.00076],
-    ['0', 0.00026],
-    ['null', 0.00026],
+    ['7.5', 0.00072],
+    ['0', 0.00022],
+    ['null', 0.00022],
     ['-1', undefined],
     ['1e999', undefined],
     ['"60"', undefined],
@@ -271,7 +330,7 @@ describe('Mistral chat', () => {
       output: 'First response',
       finishReason: 'length',
       metadata: { choices },
-      cost: expect.closeTo(0.000035, 10),
+      cost: expect.closeTo(0.000049, 10),
     };
     expect(await call(2)).toMatchObject({ ...expected, cached: false });
     expect(await request().json()).toMatchObject({
@@ -300,7 +359,7 @@ describe('Mistral chat', () => {
     expect(await new Reloaded('mistral-tiny', options).callApi(secret)).toEqual({
       ...stored,
       cached: true,
-      tokenUsage: { ...stored.tokenUsage, cached: 10 },
+      tokenUsage: { ...stored.tokenUsage, cached: 10, numRequests: 0, incurredTokenUsage: {} },
     });
     expect(http).toHaveBeenCalledOnce();
   });
@@ -339,7 +398,7 @@ describe('Mistral chat', () => {
     expect(fresh).toEqual({
       output: 'Generated secret response',
       tokenUsage: { total: 10, prompt: 3, completion: 7, numRequests: 1 },
-      cost: expect.closeTo(0.000012, 12),
+      cost: expect.closeTo(0.0000168, 12),
       cached: false,
     });
     await expectDefaultRequest('/chat/completions', {
@@ -418,10 +477,13 @@ describe('Mistral embeddings', () => {
     const plural = await loadApiProvider('mistral:embeddings:mistral-embed');
     expect(plural.id()).toBe('mistral:embedding:mistral-embed');
     const cached = await plural.callEmbeddingApi!(secret);
-    expect(cached.tokenUsage).toEqual({ total: 5, cached: 5, completion: 0, numRequests: 1 });
-    expect(cached).toMatchObject({ embedding, cached: true });
-    expect(cached.cost).toBeGreaterThanOrEqual(0);
-    expect(cached.cost).toBeLessThanOrEqual(fresh.cost!);
+    expect(cached.tokenUsage).toEqual({
+      ...fresh.tokenUsage,
+      cached: 5,
+      numRequests: 0,
+      incurredTokenUsage: {},
+    });
+    expect(cached).toMatchObject({ embedding, cached: true, cost: fresh.cost });
     expect(await provider.callApi(secret)).toEqual({
       output: JSON.stringify(embedding),
       tokenUsage: cached.tokenUsage,
@@ -486,6 +548,13 @@ describe.each([
     reply(response([2]));
     await provider.callApi(secret);
     const fresh = await withCacheEnabled(false, () => provider.callApi(secret));
+    reply(response([3]));
+    const forced = await provider.callApi(secret, {
+      bustCache: true,
+      vars: {},
+      prompt: { raw: '', label: '' },
+    });
+    expect(forced.output).toBe('[3]');
     expect(fresh.output).toBe('[2]');
     expect(fresh.cached).toBeFalsy();
     expect(await provider.callApi(secret)).toMatchObject({ cached: true, output: '[1]' });

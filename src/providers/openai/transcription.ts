@@ -4,6 +4,11 @@ import path from 'path';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getAbortError, isAbortError } from '../../util/fetch/errors';
+import {
+  calculateOpenRouterResponseCost,
+  getOpenRouterBillingMetadata,
+  isOpenRouterEndpoint,
+} from '../openrouterBilling';
 import { getRequestTimeoutMs } from '../shared';
 import { OpenAiGenericProvider } from './';
 import {
@@ -130,6 +135,9 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       ...this.config,
       ...promptConfig,
     } as OpenAiTranscriptionOptions;
+    const apiUrl = this.getApiUrl();
+    const isOpenRouter = isOpenRouterEndpoint(apiUrl);
+    const isDiarizationModel = !isOpenRouter && this.modelName.includes('diarize');
     const isGptTranscribe = this.modelName === 'gpt-transcribe';
     if (isGptTranscribe) {
       const hasOption = (
@@ -235,18 +243,17 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
       for (const keyword of config.keywords || []) {
         formData.append('keywords[]', keyword.trim());
       }
-      if (config.prompt && !this.modelName.includes('diarize')) {
+      if (config.prompt && !isDiarizationModel) {
         formData.append('prompt', config.prompt);
       }
       if (config.temperature !== undefined) {
         formData.append('temperature', config.temperature.toString());
       }
       const timestampGranularities =
-        this.modelName === 'whisper-1' ? config.timestamp_granularities : undefined;
+        isOpenRouter || this.modelName === 'whisper-1' ? config.timestamp_granularities : undefined;
       for (const granularity of timestampGranularities || []) {
         formData.append('timestamp_granularities[]', granularity);
       }
-      const isDiarizationModel = this.modelName.includes('diarize');
       const chunkingStrategy =
         config.chunking_strategy ?? (isDiarizationModel ? 'auto' : undefined);
       if (typeof chunkingStrategy === 'string') {
@@ -268,10 +275,12 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         for (const reference of config.known_speaker_references || []) {
           formData.append('known_speaker_references[]', reference);
         }
-      } else if (!isGptTranscribe) {
-        // Use json for gpt-4o models (verbose_json not supported), verbose_json for others
-        const responseFormat = this.modelName.startsWith('gpt-4o-') ? 'json' : 'verbose_json';
-        formData.append('response_format', responseFormat);
+      } else if (isOpenRouter || !isGptTranscribe) {
+        // OpenRouter only needs verbose output for timestamps. Native GPT-4o only accepts JSON.
+        const verbose = isOpenRouter
+          ? timestampGranularities?.length
+          : !this.modelName.startsWith('gpt-4o-');
+        formData.append('response_format', verbose ? 'verbose_json' : 'json');
       }
 
       const customHeaders = this.getOpenAiRequestHeaders(config.headers);
@@ -293,7 +302,7 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
 
       try {
         ({ data, cached, status, statusText } = await fetchWithCache(
-          appendOpenAiApiPath(this.getApiUrl(), 'audio/transcriptions'),
+          appendOpenAiApiPath(apiUrl, 'audio/transcriptions'),
           {
             method: 'POST',
             headers,
@@ -330,22 +339,28 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         };
       }
 
-      // Prefer the billed duration ledger when the API returns both values.
+      // OpenRouter can report both seconds and tokens without a usage type.
+      const { usage } = data;
+      const seconds = isOpenRouter || usage?.type === 'duration' ? usage?.seconds : undefined;
       const durationSeconds =
-        data.usage?.type === 'duration' && typeof data.usage.seconds === 'number'
-          ? data.usage.seconds
+        typeof seconds === 'number'
+          ? seconds
           : typeof data.duration === 'number'
             ? data.duration
             : undefined;
-      const cost = cached ? 0 : this.calculateTranscriptionCost(durationSeconds, data.usage);
+      const cost = isOpenRouter
+        ? calculateOpenRouterResponseCost(data, config, 'responses')
+        : cached
+          ? 0
+          : this.calculateTranscriptionCost(durationSeconds, usage);
       const tokenUsage =
-        data.usage?.type === 'tokens'
+        usage?.type === 'tokens' || (isOpenRouter && typeof usage?.total_tokens === 'number')
           ? getTokenUsage(
               {
                 usage: {
-                  total_tokens: data.usage.total_tokens,
-                  prompt_tokens: data.usage.input_tokens,
-                  completion_tokens: data.usage.output_tokens,
+                  total_tokens: usage.total_tokens,
+                  prompt_tokens: usage.input_tokens,
+                  completion_tokens: usage.output_tokens,
                 },
               },
               cached,
@@ -368,7 +383,7 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
 
       // Format output based on response format
       let output: string;
-      if (this.modelName.includes('diarize') && data.segments) {
+      if (isDiarizationModel && data.segments) {
         // Format diarized output with speaker labels
         output = data.segments
           .map((segment: any) => {
@@ -394,6 +409,7 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
         cost,
         ...(tokenUsage ? { tokenUsage } : {}),
         metadata: {
+          ...(isOpenRouter && getOpenRouterBillingMetadata(data)),
           task: data.task,
           ...(durationSeconds === undefined ? {} : { duration: durationSeconds }),
           language: data.language,
@@ -416,9 +432,7 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
           ...(avgLogprob === undefined ? {} : { avgLogprob }),
           ...(avgCompressionRatio === undefined ? {} : { avgCompressionRatio }),
           ...(avgNoSpeechProb === undefined ? {} : { avgNoSpeechProb }),
-          ...(this.modelName.includes('diarize') && data.speakers
-            ? { speakers: data.speakers }
-            : {}),
+          ...(isDiarizationModel && data.speakers ? { speakers: data.speakers } : {}),
         },
       };
     } catch (err) {

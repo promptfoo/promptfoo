@@ -50,8 +50,8 @@ const usage = {
   total_tokens: 150,
 };
 
-function provider(config: Record<string, unknown> = {}) {
-  return new GoogleDecisionsProvider(model, {
+function provider(config: Record<string, unknown> = {}, modelName = model) {
+  return new GoogleDecisionsProvider(modelName, {
     config: { apiKey: 'test-key', questions, ...config },
   });
 }
@@ -70,6 +70,17 @@ describe('GoogleDecisionsProvider', () => {
   afterEach(() => {
     mockFetch.mockReset();
     restoreEnv();
+  });
+
+  it.each([0, 1])('accepts a yes probability of %s only on Decision 2', async (noul) => {
+    const decision2 = 'gemini-decision-2';
+    const output = { ...answers, damaged: { ...answers.damaged, noul } };
+    mockFetch.mockResolvedValue({ ...ok, data: { answers: output, usage } });
+    const result = await provider({}, decision2).callApi('test');
+    expect(result.output).toEqual(output);
+    expect(result.cost).toBeCloseTo(0.000015, 12);
+    expect(JSON.parse(mockFetch.mock.calls[0][1]?.body as string).model).toBe(decision2);
+    expect((await provider().callApi('test')).error).toContain('Invalid Gemini Decisions');
   });
 
   it('sends a single native request for all question types and exposes the answers by key', async () => {

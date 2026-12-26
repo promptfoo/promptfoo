@@ -30,14 +30,8 @@ import {
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
-import {
-  GEMINI_4_MODELS,
-  GEMINI_4_XHIGH_MODELS,
-  GEMINI_FLASH_MODELS,
-  GOOGLE_MODELS,
-  type GoogleModel,
-  type GoogleModelCost,
-} from './shared';
+import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
+import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
@@ -431,12 +425,15 @@ export function getGeminiThinkingError(
     return undefined;
   }
   const supportsXhigh = GEMINI_4_XHIGH_MODELS.some((id) => modelName.startsWith(id));
-  const levels = supportsXhigh ? 'LOW, MEDIUM, HIGH, or XHIGH' : 'LOW, MEDIUM, or HIGH';
+  const supportsMinimal = modelName === 'gemini-helium';
+  const levels = supportsXhigh
+    ? `${supportsMinimal ? 'MINIMAL, ' : ''}LOW, MEDIUM, HIGH, or XHIGH`
+    : 'LOW, MEDIUM, or HIGH';
   if (hasBudget) {
     return `${requestedModelName} does not support thinkingBudget. Use thinkingLevel (${levels}).`;
   }
   const level = typeof thinkingLevel === 'string' ? thinkingLevel.toUpperCase() : undefined;
-  if (level === 'MINIMAL' || (level === 'XHIGH' && !supportsXhigh)) {
+  if ((level === 'MINIMAL' && !supportsMinimal) || (level === 'XHIGH' && !supportsXhigh)) {
     return `${requestedModelName} does not support ${level} thinking. Use ${levels}.`;
   }
   return undefined;
@@ -645,6 +642,7 @@ function applyGoogleRegionalPremium(
     output: modelCost.output * multiplier,
     cacheRead: scale(modelCost.cacheRead),
     cacheReadAudio: scale(modelCost.cacheReadAudio),
+    cacheReadImage: scale(modelCost.cacheReadImage),
     audioInput: scale(modelCost.audioInput),
     audioOutput: scale(modelCost.audioOutput),
     imageInput: scale(modelCost.imageInput),
@@ -797,7 +795,7 @@ export function calculateGoogleCost(
     serviceTier,
     catalogCacheRead ?? catalogInputCost,
     applyCatalogMultiplier(modelCost.cacheReadAudio) ?? catalogCacheRead ?? catalogAudioInputCost,
-    catalogCacheRead ?? catalogImageInputCost,
+    applyCatalogMultiplier(modelCost.cacheReadImage) ?? catalogCacheRead ?? catalogImageInputCost,
     catalogAudioInputCost,
   );
   const multiplier = tierCosts.serviceTierMultiplier;
@@ -880,19 +878,25 @@ export function calculateGoogleCost(
   );
 }
 
-export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number => {
+export function getReportedGoogleModalityTokenCount(
+  details: unknown,
+  modalities: string[],
+): number | undefined {
   if (!Array.isArray(details)) {
-    return 0;
+    return undefined;
   }
-  return details.reduce((total, detail) => {
-    const tokenCount = detail?.tokenCount ?? detail?.token_count;
-    return modalities.includes(detail?.modality) &&
-      typeof tokenCount === 'number' &&
-      Number.isFinite(tokenCount)
-      ? total + Math.max(tokenCount, 0)
-      : total;
-  }, 0);
-};
+  let total: number | undefined;
+  for (const detail of details) {
+    const count = detail?.tokenCount ?? detail?.token_count;
+    if (modalities.includes(detail?.modality) && Number.isFinite(count)) {
+      total = (total ?? 0) + Math.max(count, 0);
+    }
+  }
+  return total;
+}
+
+export const getGoogleModalityTokenCount = (details: unknown, modalities: string[]): number =>
+  getReportedGoogleModalityTokenCount(details, modalities) ?? 0;
 
 export function calculateGoogleCostFromUsage(
   modelName: string,

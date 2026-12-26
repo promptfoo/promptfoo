@@ -128,6 +128,17 @@ describe('model lifecycle', () => {
     }
   });
 
+  it.each(['6.3-astra', '6.2-astra', '6.2-sol', '6-astra', '6.1-sol', '6.1-terra', '6-luna'])(
+    'lists GPT-%s Healthcare for Responses with its base price',
+    (variant) => {
+      const base = `gpt-${variant}`;
+      const model = `${base}-healthcare`;
+      expect(OPENAI_RESPONSES_ONLY_MODELS.map(({ id }) => id)).toContain(model);
+      expect(chat).not.toContain(model);
+      expect(getModelPricing('openai', model)).toEqual(getModelPricing('openai', base));
+    },
+  );
+
   it('keeps current and announced models in the Chat catalog until shutdown', () => {
     expect(chat).toEqual(
       expect.arrayContaining([
@@ -225,7 +236,10 @@ describe('catalog prices available to custom providers', () => {
     [2, 12, 4, 18, ['gpt-5.6-terra']],
     [0.2, 1.2, 0.4, 1.8, ['gpt-5.6-luna']],
     [2, 10, 4, 15, ['gpt-6.1-sol', 'gpt-6.2-sol']],
-    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare']],
+    [8, 40, 16, 60, ['gpt-6.2-astra', 'gpt-6.3-astra']],
+    [10, 50, 20, 75, ['gpt-6-astra']],
+    [1, 5, 2, 7.5, ['gpt-6.1-terra']],
+    [0.1, 0.5, 0.2, 0.75, ['gpt-6-luna']],
   ] as const)(
     'returns %s/%s and %s/%s above 272K for %j',
     (input, output, longInput, longOutput, models) => {

@@ -56,6 +56,7 @@ import {
   isOpenAiJsonSchemaFormat,
   prepareOpenAiFunctions,
   prepareOpenAiReasoning,
+  prepareOpenAiReasoningEffort,
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
 } from './prepare';
@@ -509,7 +510,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       capabilityModelName.includes('/o3') ||
       capabilityModelName.includes('/o4');
     const isGPT6Model = isGpt6Model(capabilityModelName);
-    const isOpenRouterGpt6 = isGPT6Model && this.usesOpenRouter();
+    const isOpenRouter = this.usesOpenRouter();
     const isReasoningModel = usesConfiguredCapabilities
       ? this.isReasoningModel()
       : this.isReasoningCapabilityModel(capabilityModelName);
@@ -555,10 +556,14 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     } else if (
       !isGPT6Model &&
+      !isOpenRouter &&
       config.reasoning_effort &&
       (isReasoningModel || capabilityModelName.includes('gpt-oss'))
     ) {
-      overrides.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
+      overrides.reasoning_effort = prepareOpenAiReasoningEffort(
+        config.reasoning_effort,
+        context?.vars,
+      );
     }
     if (!translateShorthand && config.reasoning && isOSeriesModel) {
       overrides.reasoning = prepareOpenAiReasoning(config.reasoning, context?.vars);
@@ -653,7 +658,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
     // Whether a native GPT-6 request reasons decides which environment limit applies to it.
     const gpt6Effort =
-      isGPT6Model && !isOpenRouterGpt6
+      isGPT6Model && !isOpenRouter
         ? getGpt6ChatReasoningEffort(this.config, context?.prompt?.config, (value) =>
             renderVarsInObject(value, context?.vars ?? {}),
           )
@@ -662,7 +667,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       const outputCap = resolveGpt6ChatOutputCap(
         this.config,
         context?.prompt?.config,
-        isOpenRouterGpt6,
+        isOpenRouter,
         {
           maxCompletionTokens: getEnvInt('OPENAI_MAX_COMPLETION_TOKENS'),
           // OPENAI_MAX_TOKENS limits the visible output of non-reasoning requests. As a GPT-6
@@ -670,7 +675,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           // requests, so it applies only when reasoning is turned off. OpenRouter requests,
           // which have always honored it, keep falling back to it.
           maxTokens:
-            isOpenRouterGpt6 || gpt6Effort === 'none' ? getEnvInt('OPENAI_MAX_TOKENS') : undefined,
+            isOpenRouter || gpt6Effort === 'none' ? getEnvInt('OPENAI_MAX_TOKENS') : undefined,
         },
       );
       if (outputCap === undefined) {
@@ -679,7 +684,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         body.max_completion_tokens = outputCap;
       }
     }
-    if (isOpenRouterGpt6) {
+    if (isOpenRouter) {
+      // These controls belong to the gateway, including for newly listed model IDs.
       reconcileOpenRouterReasoning(body, this.config, context?.prompt?.config, context?.vars);
     } else if (isGPT6Model) {
       if (config.reasoning != null) {
@@ -694,7 +700,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     }
     applyGpt6RequestRules(body, capabilityModelName, 'chat', {
-      isOpenRouter: isOpenRouterGpt6,
+      isOpenRouter,
       isAzure:
         isGPT6Model && usesAzureOpenAiBilling(config, this.getApiUrl(), this.getGenAISystem()),
       bridgesGptChatTools: this.bridgesGptChatTools,

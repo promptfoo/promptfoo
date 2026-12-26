@@ -53,7 +53,7 @@ DeepSeek lists `deepseek-flash` and `deepseek-v4-pro` in its [model catalog](htt
 
 ### deepseek-flash
 
-Use `deepseek:deepseek-flash` for V4.1 Flash, which supports text and image inputs. The older `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` IDs route to the same model. It supports a 1M-token context window and up to 384K output tokens.
+Use `deepseek:deepseek-flash` for the [V4.1 Flash 1214 update](https://api-docs.deepseek.com/updates/). DeepSeek updates this alias in place. Use `--no-cache` to avoid replaying answers from the previous version. The older `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` IDs route to the same model. It supports text and image inputs, a 1M-token context window, and up to 384K output tokens.
 
 ### deepseek-v4-pro
 
@@ -123,4 +123,4 @@ With `showThinking: false`, assertions see only the final answer. This option do
 ## See Also
 
 - [OpenAI Provider](/docs/providers/openai/) - Compatible configuration options
-- [Historical MMLU comparison](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-deepseek-r1-vs-openai-o1) - Replace its retired provider IDs with the current IDs shown above before running it.
+- [MMLU comparison](https://github.com/promptfoo/promptfoo/tree/main/examples/compare-deepseek-r1-vs-openai-o1) - The directory name is historical. The config compares DeepSeek Flash and GPT-5.6.

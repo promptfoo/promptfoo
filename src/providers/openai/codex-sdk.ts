@@ -152,7 +152,6 @@ export type ApprovalPolicy = 'never' | 'on-request' | 'on-failure' | 'untrusted'
  * - gpt-5.5-pro: 'medium', 'high', 'xhigh'
  * - gpt-5.4-pro: 'medium', 'high', 'xhigh'
  * - gpt-5.3-codex: 'low', 'medium', 'high', 'xhigh'
- * - gpt-5.3-codex-spark: 'low', 'medium', 'high'
  * - gpt-5.2: 'low', 'medium', 'high', 'xhigh'
  *
  * Values:
@@ -702,7 +701,6 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     'gpt-5.4-mini',
     // GPT-5.3 Codex models
     'gpt-5.3-codex',
-    'gpt-5.3-codex-spark',
     // GPT-5.2 models
     // Note: gpt-5.2-pro is not currently supported via Codex SDK.
     'gpt-5.2',

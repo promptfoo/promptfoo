@@ -249,6 +249,7 @@ describe('OpenAICodexSDKProvider', () => {
       ['gpt-5.1-codex-max', undefined],
       ['gpt-5.1-codex-mini', undefined],
       ['gpt-5.2-codex', undefined],
+      ['gpt-5.3-codex-spark', undefined],
     ])('warns for an unknown or retired model %s', (model, model_provider) => {
       const warn = vi.spyOn(logger, 'warn');
       createProvider({ model, model_provider });
@@ -260,7 +261,6 @@ describe('OpenAICodexSDKProvider', () => {
       for (const model of [
         'gpt-5.2',
         'gpt-5.3-codex',
-        'gpt-5.3-codex-spark',
         'gpt-5.4',
         'gpt-5.4-mini',
         'gpt-5.4-pro',

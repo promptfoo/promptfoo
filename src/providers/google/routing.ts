@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { GEMINI_4_MODELS } from './shared';
+import { GEMINI_4_MODELS } from './modelCatalog';
 
 import type { GoogleProviderConfig } from './types';
 

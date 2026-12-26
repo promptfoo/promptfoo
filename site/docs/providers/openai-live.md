@@ -5,7 +5,9 @@ description: Test GPT-Live voice conversations with paced audio input, timestamp
 
 # OpenAI GPT-Live
 
-Use `openai:live:gpt-live-1` to evaluate [OpenAI's GPT-Live API](https://developers.openai.com/api/docs/guides/live). It connects to `/v1/live/sessions` and supports full-duplex audio, where the model can listen and speak simultaneously. `openai:gpt-live-1` and `openai:live` select the same provider, as do dated `openai:gpt-live-1-YYYY-MM-DD` snapshots. The official OpenAI endpoint requires a `gpt-live-*` model; compatible gateways can use custom model names. The transcription-only `gpt-live-transcribe` model requires a separate transcription session and is not supported here.
+Use `openai:gpt-live-1.2` or `openai:live:gpt-live-1.2` to evaluate [GPT-Live-1.2](https://developers.openai.com/api/docs/models/gpt-live-1.2) over WebSocket. Send text or recorded audio to `/v1/live/sessions` and capture replies and transcripts as the model listens and speaks. This provider does not support live video, which requires WebRTC.
+
+Both ID formats also work for `gpt-live-1.1`, `gpt-live-1`, and dated snapshots when available. `openai:live` defaults to `gpt-live-1.2` on OpenAI and defaults to `gpt-live-1` on compatible gateways. A prompt-level endpoint override changes this default. To pin the model across endpoints, include it in the provider ID. OpenAI [retires `gpt-live-1`](https://developers.openai.com/api/docs/deprecations) on June 1, 2027. For a compatible gateway with custom model names, use `openai:live:<model>`. The transcription-only `gpt-live-transcribe` model requires a separate transcription session.
 
 Set `OPENAI_API_KEY` to an OpenAI project key with Live access. For a compatible gateway, set `apiBaseUrl` and authenticate with `apiKey`, a credential header in `headers` (such as `Authorization` or `api-key`), or userinfo in `apiBaseUrl`, which is sent as a Basic `Authorization` header. When a gateway uses its own credential header or URL userinfo, an `OPENAI_API_KEY` from the environment is not sent to it unless the provider or prompt config sets `apiKey` or `apiKeyEnvar`. A prompt's `config` can set its own `apiBaseUrl`, `apiHost`, `organization`, and credentials; each session uses the merged endpoint, default headers, and credentials together. For gateways that authenticate with an opaque header name such as `X-Session-Access`, set `apiKeyRequired: false`; the header value is still redacted from diagnostics.
 
@@ -19,7 +21,7 @@ description: GPT-Live spoken answers
 prompts:
   - 'What is the capital of France? Answer in one sentence.'
 providers:
-  - id: openai:live:gpt-live-1
+  - id: openai:live:gpt-live-1.2
     config:
       instructions: Keep answers short. Delegate questions needing research to the backend.
       audio:
@@ -72,6 +74,8 @@ Raw base64 audio accepts `pcm16`, `g711_ulaw`, or `g711_alaw` in `input_audio.fo
 | `{type: audio/pcmu, rate: 8000}` | `g711_ulaw`               |
 | `{type: audio/pcma, rate: 8000}` | `g711_alaw`               |
 
+To test how soon the assistant replies during pauses, set `speech_eagerness` to `low` for longer pauses, `medium` (default), or `high` for earlier replies. Set `audio.output.voice` to a [supported voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
+
 Audio is accepted only in the final user message. Supply prior history as text messages. System messages map to Live's developer role; user text stays user content. Images are not accepted by the Live voice frontend.
 
 ## Capture duration
@@ -87,6 +91,8 @@ Output audio is capped by the configured format and capture duration, with a max
 ## Backend delegation
 
 For managed Responses delegation, set `delegation.type: responses` and `delegation.responses.model` to a nonempty string of at most 256 UTF-8 bytes. The backend can use `function` and `web_search` tools. It has its own instructions, token limit, reasoning settings, and service tier. Follow [OpenAI's delegation configuration](https://developers.openai.com/api/docs/guides/live-delegation) for supported settings.
+
+To send up to 15 seconds of audio from the end of the latest caller turn alongside the transcript, set `delegation.responses.include_input_audio: true` and choose an audio-capable backend such as `gpt-6.3-astra`. The default is `false`.
 
 For custom functions, set `functionCallHandler: file://tools.js`. Export an async function `(name, args, signal) => string`, where `args` is the JSON argument string. Promptfoo checks the function name against configured tools, collects completed calls, returns every result, and then continues the backend response. Handlers must enforce permissions for actions they execute.
 
@@ -140,6 +146,6 @@ Safety interventions are graded as refusals rather than errors. A moderation err
 
 `metadata.voiceSeconds` is the latest valid cumulative usage snapshot. Usage must be finite, nonnegative, and no greater than `REQUEST_TIMEOUT_MS` rounded up to seconds. `metadata.finalUsageConfirmed` is true only when `session.closed` supplies valid final usage. A dropped connection preserves partial output and observed usage, and reports an error. Numeric overflow in voice, backend, or total cost reports an error and omits the affected cost.
 
-Set `costPerMinute` to override the voice cost estimate for `gpt-live-1` and its snapshots or to price another model. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
+For the models listed above, voice cost uses the reported seconds and the [active audio rate](https://developers.openai.com/api/docs/pricing#live-session-duration). Set `costPerMinute` to override that rate or price another model. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
 
 See the [runnable example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-live) and [OpenAI's Live session guide](https://developers.openai.com/api/docs/guides/live-conversations).

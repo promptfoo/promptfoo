@@ -5,6 +5,7 @@ import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
   getOpenAICacheWriteInputTokens,
+  HEALTHCARE_BASE_MODELS,
   isAzureOpenAiEndpoint,
   isOpenAiFirstPartyApiUrl,
   OPENAI_BILLING_MODELS,
@@ -940,6 +941,10 @@ function getBedrockTextRates(
   if (!endpoint && !hasBedrockBillingMarker && options.provider !== 'bedrock') {
     return undefined;
   }
+  // First-party Healthcare rates don't apply to AWS endpoints, including namespaced wire IDs.
+  if (modelName.endsWith('-healthcare')) {
+    return null;
+  }
   const modelId = modelName.replace(/^bedrock:/, '');
   // Generic OpenAI clients send Bedrock's wire model ID. Only interpret its
   // namespace and inference profile on the corresponding AWS service endpoint.
@@ -1093,7 +1098,8 @@ export function calculateOpenAIUsageCostFromTokenUsage(
     modelName.startsWith('openai.') &&
     (['gpt-6-astra', 'gpt-6.1-sol'].includes(billingModelName) ||
       GPT_6_3_ASTRA_MODELS.has(billingModelName) ||
-      GPT_6_2_MODELS.has(billingModelName))
+      GPT_6_2_MODELS.has(billingModelName) ||
+      HEALTHCARE_BASE_MODELS.has(billingModelName))
   ) {
     return undefined;
   }
@@ -1618,6 +1624,7 @@ export function calculateOpenAIUsageCost(
   const usageParts = getOpenAIUsageParts(rawUsage);
   const usage = extractOpenAIBillingUsage(rawUsage);
   const gpt6Variant = getGpt6Variant(modelName);
+  const healthcareBase = HEALTHCARE_BASE_MODELS.get(modelName);
   // AWS publishes Terra Standard rates matching the Global OpenAI rates, with the
   // existing 1.1 regional multiplier for In-Region/Geo. Other tiers are not published.
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html
@@ -1630,7 +1637,7 @@ export function calculateOpenAIUsageCost(
   }
   if (
     gpt6Variant !== undefined &&
-    gpt6Variant !== 'astra' &&
+    (gpt6Variant !== 'astra' || healthcareBase) &&
     usesAzureOpenAiBilling(config, options.apiUrl, options.provider)
   ) {
     const inputRate = config.inputCost ?? config.cost;
@@ -1646,21 +1653,20 @@ export function calculateOpenAIUsageCost(
       ? 0
       : usage.totalInputTokens * (inputRate ?? 0) + usage.totalOutputTokens * (outputRate ?? 0);
   }
-  if (
-    modelName === 'chat-latest' &&
-    options.serviceTier != null &&
-    !['default', 'standard', 'auto'].includes(options.serviceTier)
-  ) {
+  const standardTier = ['default', 'standard', 'auto'].includes(options.serviceTier ?? 'default');
+  if (modelName === 'chat-latest' && !standardTier) {
     return options.cachedResponse ? 0 : calculateCustomUsageCost(usage, config, false);
   }
   const tier = normalizeServiceTier(options.serviceTier);
   const inputOverride = config.inputCost ?? config.cost;
-  // Healthcare lists Standard and Fast prices, but only Standard has cache-write rates.
+  // Fast and the two older Standard Healthcare configurations have no cache-write rates.
   // https://developers.openai.com/api/docs/pricing#healthcare-model-configurations
+  const unpricedHealthcareWrites =
+    healthcareBase !== undefined &&
+    (tier === 'fast' || healthcareBase === 'gpt-6-astra' || healthcareBase === 'gpt-6.1-sol');
   if (
-    modelName === 'gpt-6.3-astra-healthcare' &&
-    (tier === 'batch' ||
-      (tier === 'fast' && usage.cacheWriteInputTokens > 0 && inputOverride === undefined))
+    (healthcareBase && !standardTier && tier !== 'fast') ||
+    (unpricedHealthcareWrites && usage.cacheWriteInputTokens > 0 && inputOverride === undefined)
   ) {
     return calculateCustomUsageCost(usage, config, options.cachedResponse);
   }
@@ -1672,7 +1678,7 @@ export function calculateOpenAIUsageCost(
     ? { text: bedrockTextRates }
     : TRUSTED_ACCESS_MODELS.has(modelName)
       ? getTrustedAccessModelRates(modelName, usage.totalInputTokens, options)
-      : getModelRates(modelName, tier, usage.totalInputTokens, options.createdAt);
+      : getModelRates(healthcareBase ?? modelName, tier, usage.totalInputTokens, options.createdAt);
   const explicitTextRates = getCompleteTextCostOverrides(config);
   const explicitAudioRates = getCompleteAudioCostOverrides(config, usage);
   // Complete explicit rates are authoritative when no catalog entry applies, including for
@@ -1724,6 +1730,7 @@ export function calculateOpenAIUsageCost(
   if (
     cacheWriteInputCost !== textInputCost &&
     !isBedrockDaybreakChat &&
+    !unpricedHealthcareWrites &&
     getOpenAICacheWriteInputTokens(usageParts.usage) === undefined
   ) {
     return undefined;
