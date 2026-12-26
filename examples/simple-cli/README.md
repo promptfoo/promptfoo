@@ -15,8 +15,8 @@ This example is pre-configured in `promptfooconfig.yaml`. That means you can jus
 promptfoo eval
 ```
 
-To override prompts, providers, output, etc. you can run:
+Pass a model ID and an output file to override the provider and export results.
 
 ```bash
-promptfoo eval --prompts prompts.txt --providers openai:chat --output output.json
+promptfoo eval --providers openai:gpt-5.4 --output output.json
 ```
