@@ -53,6 +53,12 @@ FROM base AS production-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor/rimraf-compat ./vendor/rimraf-compat
+ARG INCLUDE_OPENCODE_SDK=false
+RUN case "$INCLUDE_OPENCODE_SDK" in \
+      false) ;; \
+      true) npm pkg delete peerDependenciesMeta.@opencode-ai/sdk ;; \
+      *) echo "INCLUDE_OPENCODE_SDK must be true or false" >&2; exit 1 ;; \
+    esac
 # Removing dev declarations keeps optional SDKs under --omit=dev. Require the
 # locked feature peers here because the runtime image ships without npm.
 # The final image receives the unmodified manifest from the builder.

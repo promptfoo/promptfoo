@@ -17,7 +17,7 @@ When you omit `provider_id` and `model`, OpenCode selects the model using its ow
 
 ## Installation
 
-Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. If you previously relied on the bundled SDK, add it to your project or custom image.
+Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. For Docker or Helm, [build a custom image](/docs/usage/self-hosting#2-build-the-docker-image) with `--build-arg INCLUDE_OPENCODE_SDK=true`.
 
 ### 1. Install OpenCode CLI
 

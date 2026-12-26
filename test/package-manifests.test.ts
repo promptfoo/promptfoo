@@ -202,6 +202,9 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
+        if (args.join(' ') === 'delete peerDependenciesMeta.@opencode-ai/sdk') {
+          return false;
+        }
         return (
           args.join(' ') !==
           'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
