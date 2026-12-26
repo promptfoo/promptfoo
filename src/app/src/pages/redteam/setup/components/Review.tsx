@@ -72,6 +72,12 @@ interface JobStatusResponse {
   jobId?: string;
 }
 
+function stoppedScanMessage(job: Job) {
+  return job.logs?.length
+    ? 'Scan stopped. See the run log for details.'
+    : 'Scan stopped without a report.';
+}
+
 const getRunTargetValidationError = (
   targetConfigError: string | null,
   confirmedTarget: ProviderOptions,
@@ -310,9 +316,8 @@ export default function Review({
             } else if (job.status === 'complete' && job.evalId) {
               setEvalId(job.evalId);
               clearJob();
-            } else if (job.status === 'error') {
-              setLogs(job.logs || []);
-              showToast('Previous job failed. Check logs for details.', 'error');
+            } else {
+              showToast(stoppedScanMessage(job), 'error');
               clearJob();
             }
           } else {
@@ -337,8 +342,8 @@ export default function Review({
             if (job.status === 'complete' && job.evalId) {
               setEvalId(job.evalId);
               showToast('Your evaluation completed!', 'success');
-            } else if (job.status === 'error') {
-              showToast('Previous job failed. Check logs for details.', 'error');
+            } else if (job.status !== 'in-progress') {
+              showToast(stoppedScanMessage(job), 'error');
             }
           }
         } catch {
@@ -528,17 +533,8 @@ export default function Review({
                 source: 'webui',
                 evalId: status.evalId,
               });
-            } else if (status.status === 'complete') {
-              console.warn('No evaluation result was generated');
-              showToast(
-                'The evaluation completed but no results were generated. Please check the logs for details.',
-                'warning',
-              );
             } else {
-              showToast(
-                'An error occurred during evaluation. Please check the logs for details.',
-                'error',
-              );
+              showToast(stoppedScanMessage(status), 'error');
             }
           }
         } catch (error) {

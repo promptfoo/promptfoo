@@ -554,6 +554,40 @@ describe('job recovery', () => {
     },
   );
 
+  it('keeps the exact cause in the run log when a scan stops during generation', async () => {
+    const timers = useTestTimers();
+    onTestFinished(() => timers.restore());
+    const path = '/eval/job/server-job';
+    const cause = 'The suite contains no tests for aegis (0/5 tests).';
+    mockCallApiRoutes([
+      serverJob,
+      { path, response: { status: 'in-progress' } },
+      { path, response: { status: 'error', logs: [cause] } },
+    ]);
+    render(review());
+    await act(async () => {
+      await timers.advanceByAsync(2000);
+    });
+    expect(showToast).toHaveBeenCalledWith('Scan stopped. See the run log for details.', 'error');
+    expect(screen.getByText(cause)).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'View Report' })).toBeNull();
+    expect(jobStore().jobId).toBeNull();
+  });
+
+  it('clears a recovered empty scan without pointing to unavailable logs', async () => {
+    jobStore().setJob('saved-job');
+    mockCallApiRoutes([
+      noJob,
+      { path: '/eval/job/saved-job', response: { status: 'complete', evalId: null, logs: [] } },
+    ]);
+    render(review());
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('Scan stopped without a report.', 'error'),
+    );
+    expect(jobStore().jobId).toBeNull();
+    expect(button('Run Now')).toBeEnabled();
+  });
+
   it('forgets stale job IDs when the server job is gone', async () => {
     jobStore().setJob('server-job');
     mockCallApiRoutes([serverJob, { path: '/eval/job/server-job', status: 404 }]);

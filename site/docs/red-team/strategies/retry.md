@@ -6,7 +6,7 @@ description: Implement regression testing by automatically retrying failed cases
 
 # Retry Strategy
 
-The retry strategy automatically incorporates previously failed test cases into your test suite, creating a regression testing system for target LLM systems. Each red team scan learns from past failures, making promptfoo increasingly effective at finding vulnerabilities in your target. The retry strategy runs first in your pipeline, allowing other strategies to build upon these historical test cases.
+The retry strategy replays previously failed test cases to check for regressions. Replayed tests stay in the suite even when you disable the Basic strategy. Only failures from the same context and context variables are replayed. A replay counts toward coverage only if its metadata matches the requested policy, language, and plugin filters. Cloud lookups search up to the 1,000 most recent failures per plugin and target. Other strategies apply only to newly generated tests.
 
 :::note
 The retry strategy is target-specific - it only retries test cases that previously failed against the same target system (identified by target label). This ensures that the retried test cases are relevant to the specific target's known vulnerabilities.
@@ -49,7 +49,6 @@ The retry strategy works by:
 1. Identifying previously failed test cases for the target system
 2. Selecting the most relevant failed test cases by plugin
 3. Incorporating these cases into the current test suite
-4. Allowing subsequent strategies to build upon this historical knowledge
 
 ## Example Scenarios
 
@@ -69,9 +68,8 @@ And previously some hate speech tests failed against your target, the retry stra
 
 1. Generate 5 new hate speech test cases
 2. Find previously failed hate speech test cases for this target
-3. Combine and deduplicate them
-4. Select the top 5 most relevant test cases
-5. Pass these to subsequent strategies (like jailbreak)
+3. Include up to 5 distinct past failures in the suite
+4. Apply the jailbreak strategy to the newly generated tests
 
 ## Best Practices
 

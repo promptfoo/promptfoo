@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'util';
+
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../database/index';
 import { evalResultsTable } from '../../database/tables';
@@ -69,10 +71,28 @@ function transformResult(
 export function deduplicateTests(tests: TestCase[]): TestCase[] {
   const seen = new Set<string>();
   return tests.filter((test) => {
-    // Include strategyId in deduplication key - tests with the same prompt but different
-    // strategies (e.g., plugin-only vs goat) should be considered different test cases
-    const strategyId = test.metadata?.strategyId || 'none';
-    const key = JSON.stringify({ vars: test.vars, strategyId });
+    // Identical inputs can exercise different policies, filters or graders.
+    const {
+      pluginId,
+      strategyId,
+      policyId,
+      policy,
+      pluginConfig,
+      language,
+      contextId,
+      contextVars,
+    } = test.metadata ?? {};
+    const key = JSON.stringify([
+      test.vars,
+      pluginId,
+      strategyId,
+      policyId,
+      policy,
+      pluginConfig,
+      language,
+      contextId,
+      contextVars,
+    ]);
     if (seen.has(key)) {
       return false;
     }
@@ -81,104 +101,88 @@ export function deduplicateTests(tests: TestCase[]): TestCase[] {
   });
 }
 
+type HistoricalFailure = { testCase: TestCase; response: ProviderResponse | null; evalId: string };
+
+// Cloud history has no cursor or context filter and accepts at most 1,000 rows.
+const MAX_CLOUD_HISTORY = 1000;
+
 async function getFailedTestCases(
   pluginId: string,
   targetId: string,
-  limit: number = 100,
+  limit: number,
+  { contextId, contextVars }: Record<string, unknown>,
 ): Promise<TestCase[]> {
-  const allTestCases: TestCase[] = [];
-
-  try {
-    // Try to fetch from cloud API if available
-    if (cloudConfig.isEnabled()) {
-      try {
-        // makeRequest already prepends the apiHost and /api/v1/, so just pass the path
-        // Use GET with query params
-        const queryParams = new URLSearchParams({
-          pluginId,
-          targetId,
-          limit: String(limit),
-        });
-        const response = await makeRequest(`results/failed-tests?${queryParams.toString()}`, 'GET');
-
-        if (response.ok) {
-          const data = await response.json();
-          // Cloud API returns raw results with response field for transformation
-          const cloudResults = data.results || [];
-          const cloudTestCases = cloudResults
-            .map((r: { testCase: TestCase; response: ProviderResponse | null; evalId: string }) =>
-              transformResult(r.testCase, r.response, r.evalId),
-            )
-            .filter((tc: TestCase | null): tc is TestCase => tc !== null);
-          allTestCases.push(...cloudTestCases);
-        } else {
-          logger.error(
-            `Failed to fetch failed test cases from cloud API: ${response.status} ${response.statusText}`,
-          );
+  let matches: TestCase[] = [];
+  async function collect(load: (size: number) => Promise<HistoricalFailure[]>, maxSize: number) {
+    let size = Math.min(limit, maxSize);
+    try {
+      while (matches.length < limit) {
+        const rows = await load(size);
+        for (const { testCase, response, evalId } of rows) {
+          const metadata = testCase?.metadata;
+          if (
+            !metadata ||
+            metadata.pluginId !== pluginId ||
+            metadata.contextId !== contextId ||
+            !isDeepStrictEqual(metadata.contextVars ?? {}, contextVars ?? {})
+          ) {
+            continue;
+          }
+          const test = transformResult(testCase, response, evalId);
+          if (test) {
+            matches.push(test);
+          }
         }
-      } catch (cloudError) {
-        logger.error(`Error fetching from cloud API: ${cloudError}`);
+        matches = deduplicateTests(matches);
+        if (rows.length < size || size >= maxSize) {
+          break;
+        }
+        // Expand only when other contexts or duplicates filled the initial window.
+        size = Math.min(maxSize, Math.max(10, size * 4));
       }
+    } catch (error) {
+      logger.warn('Could not load retry history', { error });
     }
-
-    // Always also check local SQLite database
-    const db = await getDb();
-
-    const targetResults = await db
-      .select()
-      .from(evalResultsTable)
-      .where(
-        and(
-          eq(evalResultsTable.success, 0 as any),
-          sql`json_valid(provider)`,
-          sql`json_extract(provider, '$.id') = ${targetId}`,
-        ),
-      )
-      .orderBy(desc(evalResultsTable.updatedAt))
-      .limit(1);
-
-    if (targetResults.length === 0) {
-      return [];
-    }
-
-    const results = await db
-      .select()
-      .from(evalResultsTable)
-      .where(
-        and(
-          eq(evalResultsTable.success, 0 as any),
-          sql`json_valid(provider)`,
-          sql`json_extract(provider, '$.id') = ${targetId}`,
-          sql`json_valid(test_case)`,
-          sql`json_extract(test_case, '$.metadata.pluginId') = ${pluginId}`,
-        ),
-      )
-      .orderBy(desc(evalResultsTable.updatedAt))
-      .limit(limit);
-
-    const localTestCases = results
-      .map((r) => {
-        try {
-          const testCase: TestCase =
-            typeof r.testCase === 'string' ? JSON.parse(r.testCase) : r.testCase;
-          const response = typeof r.response === 'string' ? JSON.parse(r.response) : r.response;
-
-          return transformResult(testCase, response, r.evalId);
-        } catch (e) {
-          logger.debug(`Failed to parse test case: ${e}`);
-          return null;
-        }
-      })
-      .filter((tc): tc is NonNullable<typeof tc> => tc !== null);
-
-    allTestCases.push(...localTestCases);
-
-    // Deduplicate combined results from both cloud and local
-    return deduplicateTests(allTestCases);
-  } catch (error) {
-    logger.error(`Error retrieving failed test cases: ${error}`);
-    return [];
   }
+
+  if (cloudConfig.isEnabled()) {
+    await collect(async (size) => {
+      const query = new URLSearchParams({ pluginId, targetId, limit: String(size) });
+      const response = await makeRequest(`results/failed-tests?${query}`, 'GET');
+      if (!response.ok) {
+        throw new Error(`Failed to load cloud history: HTTP ${response.status}`);
+      }
+      return (await response.json()).results ?? [];
+    }, MAX_CLOUD_HISTORY);
+  }
+
+  await collect(
+    async (size) => {
+      const db = await getDb();
+      return db
+        .select({
+          testCase: evalResultsTable.testCase,
+          response: evalResultsTable.response,
+          evalId: evalResultsTable.evalId,
+        })
+        .from(evalResultsTable)
+        .where(
+          and(
+            eq(evalResultsTable.success, false),
+            sql`json_valid(provider)`,
+            sql`json_extract(provider, '$.id') = ${targetId}`,
+            sql`json_valid(test_case)`,
+            sql`json_extract(test_case, '$.metadata.contextId') IS ${contextId ?? null}`,
+            sql`json_extract(test_case, '$.metadata.pluginId') = ${pluginId}`,
+          ),
+        )
+        .orderBy(desc(evalResultsTable.updatedAt))
+        .limit(size);
+    },
+    Math.max(limit, MAX_CLOUD_HISTORY),
+  );
+
+  return matches.slice(0, limit);
 }
 
 export async function addRetryTestCases(
@@ -211,8 +215,7 @@ export async function addRetryTestCases(
       // Use configured numTests if available, otherwise use original test count
       const maxTests = typeof config.numTests === 'number' ? config.numTests : count;
 
-      // Fetch only the number of tests we need for efficiency
-      const failedTests = await getFailedTestCases(pluginId, targetId, maxTests);
+      const failedTests = await getFailedTestCases(pluginId, targetId, maxTests, config);
 
       // Use the stored provider from the database if it exists and has injectVar
       // Only add injectVar if it's missing from an agentic strategy test

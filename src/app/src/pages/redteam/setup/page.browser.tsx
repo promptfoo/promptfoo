@@ -113,3 +113,34 @@ it('switches the plugin and replaces its cached prompts in a phone strategy prev
   await dialog.getByRole('button', { name: 'Regenerate' }).click();
   await expect.element(dialog.getByText('New cached')).toBeVisible();
 });
+
+it('lets a user retry an empty strategy preview on a phone', async () => {
+  await page.viewport(320, 640);
+  resetWizard();
+  settings().setFullConfig({
+    ...settings().config,
+    target: { id: '', config: {} },
+    plugins: ['contracts'],
+    strategies: ['jailbreak:meta'],
+  });
+  let previews = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (path) => {
+    if (String(path).endsWith('/redteam/generate-test')) {
+      previews++;
+      return Response.json(
+        previews === 1 ? { testCases: [], count: 0 } : { prompt: 'A valid preview' },
+      );
+    }
+    return Response.json({ status: 'OK', configs: [] });
+  });
+  openStep(4);
+  const preview = page.getByRole('button', {
+    name: /Generate an example test case using the Meta Agent/,
+  });
+  await preview.click();
+  await expect.element(page.getByRole('alert').getByText(/contracts.*no tests/)).toBeVisible();
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+  await preview.click();
+  await expect.element(page.getByRole('dialog').getByText('A valid preview')).toBeVisible();
+  expect(previews).toBe(2);
+});

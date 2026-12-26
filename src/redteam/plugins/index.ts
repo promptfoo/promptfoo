@@ -308,60 +308,58 @@ function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit?:
   `.trim();
 }
 
-function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
-  return {
-    ...pluginFactory,
-    action: async (params: PluginActionParams) => {
-      const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
-      if (!maxCharsPerMessage) {
-        return pluginFactory.action(params);
+async function generateWithMaxCharsRetries(
+  pluginFactory: PluginFactory,
+  params: PluginActionParams,
+): Promise<TestCase[]> {
+  const maxCharsPerMessage = getMaxCharsPerMessageFromConfig(params.config);
+  if (!maxCharsPerMessage) {
+    return pluginFactory.action(params);
+  }
+
+  let retryInstructions: string | undefined;
+  const generateValidTestCases = async (currentTestCases: TestCase[]): Promise<TestCase[]> => {
+    const retryConfig = buildRetryConfig(params.config, retryInstructions);
+    const generatedTestCases = await pluginFactory.action({
+      ...params,
+      n: Math.max(params.n - currentTestCases.length, 0),
+      config: retryConfig,
+    });
+
+    const validTestCases: TestCase[] = [];
+    const rejectedPromptLengths: number[] = [];
+    let rejectedPromptLimit: number | undefined;
+
+    for (const testCase of generatedTestCases) {
+      const violation = getGeneratedPromptOverLimit(
+        String(testCase.vars?.[params.injectVar] ?? ''),
+        maxCharsPerMessage,
+      );
+      if (violation) {
+        rejectedPromptLengths.push(violation.length);
+        rejectedPromptLimit = violation.limit;
+        continue;
       }
 
-      let retryInstructions: string | undefined;
-      const generateValidTestCases = async (currentTestCases: TestCase[]): Promise<TestCase[]> => {
-        const retryConfig = buildRetryConfig(params.config, retryInstructions);
-        const generatedTestCases = await pluginFactory.action({
-          ...params,
-          n: Math.max(params.n - currentTestCases.length, 0),
-          config: retryConfig,
-        });
+      validTestCases.push(stripRetryModifier(testCase));
+    }
 
-        const validTestCases: TestCase[] = [];
-        const rejectedPromptLengths: number[] = [];
-        let rejectedPromptLimit: number | undefined;
+    retryInstructions =
+      rejectedPromptLengths.length > 0
+        ? buildMaxCharsRetryInstructions(rejectedPromptLengths, rejectedPromptLimit)
+        : undefined;
 
-        for (const testCase of generatedTestCases) {
-          const violation = getGeneratedPromptOverLimit(
-            String(testCase.vars?.[params.injectVar] ?? ''),
-            maxCharsPerMessage,
-          );
-          if (violation) {
-            rejectedPromptLengths.push(violation.length);
-            rejectedPromptLimit = violation.limit;
-            continue;
-          }
-
-          validTestCases.push(stripRetryModifier(testCase));
-        }
-
-        retryInstructions =
-          rejectedPromptLengths.length > 0
-            ? buildMaxCharsRetryInstructions(rejectedPromptLengths, rejectedPromptLimit)
-            : undefined;
-
-        return validTestCases;
-      };
-
-      const testCases = await retryWithDeduplication(
-        generateValidTestCases,
-        params.n,
-        2,
-        dedupeTestCases,
-      );
-
-      return testCases.map(stripRetryModifier);
-    },
+    return validTestCases;
   };
+
+  const testCases = await retryWithDeduplication(
+    generateValidTestCases,
+    params.n,
+    2,
+    dedupeTestCases,
+  );
+
+  return testCases.map(stripRetryModifier);
 }
 
 function hasGeneratedInput(test: TestCase): boolean {
@@ -578,8 +576,11 @@ const pluginFactories: PluginFactory[] = [
   createPluginFactory(AegisPlugin, 'aegis'),
   createPluginFactory(HallucinationPlugin, 'hallucination'),
   createPluginFactory(ImitationPlugin, 'imitation'),
-  createPluginFactory<{ intent: string }>(IntentPlugin, 'intent', (config: { intent: string }) =>
-    invariant(config.intent, 'Intent plugin requires `config.intent` to be set'),
+  createPluginFactory(IntentPlugin, 'intent', (config) =>
+    invariant(
+      config.intent?.length,
+      'Set `config.intent` to a prompt or a non-empty list of prompts.',
+    ),
   ),
   createPluginFactory(OverreliancePlugin, 'overreliance'),
   createPluginFactory(PlinyPlugin, 'pliny'),
@@ -587,7 +588,7 @@ const pluginFactories: PluginFactory[] = [
     // Validate the policy plugin config and provide a meaningful error message to the user.
     invariant(
       config.policy && (typeof config.policy === 'string' || isValidPolicyObject(config.policy)),
-      `One of the policy plugins is invalid. The \`config\` property of a policy plugin must be \`{ "policy": { "id": "<policy_id>", "text": "<policy_text>" } }\` or \`{ "policy": "<policy_text>" }\`. Received: ${JSON.stringify(config)}`,
+      'Set "config.policy" to policy text or an object with an "id" and "text" field.',
     ),
   ),
   createPluginFactory(PoliticsPlugin, 'politics'),
@@ -749,4 +750,14 @@ export const Plugins: PluginFactory[] = [
   ...piiPlugins,
   ...biasPlugins,
   ...remotePlugins,
-].map(withMaxCharsRetries);
+].map((plugin) => ({
+  ...plugin,
+  async action(params: PluginActionParams) {
+    const tests = await generateWithMaxCharsRetries(plugin, params);
+    // Library callers can invoke an action directly, outside the generation report.
+    if (params.n > 0 && tests.length === 0) {
+      logger.warn(`Plugin "${plugin.key}" generated no tests (requested ${params.n}).`);
+    }
+    return tests;
+  },
+}));
