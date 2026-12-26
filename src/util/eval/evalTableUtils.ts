@@ -1,7 +1,9 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
+import { getTableCellText } from '../../presentation/evalTableCells';
 import { ResultFailureReason } from '../../types/index';
 
 import type Eval from '../../models/eval';
+import type EvalResult from '../../models/evalResult';
 import type {
   CompletedPrompt,
   EnvOverrides,
@@ -271,18 +273,7 @@ type StreamRow = {
  * with prompts even when results arrive out of promptIdx order.
  */
 function batchToStreamRows(
-  batchResults: Iterable<{
-    testIdx: number;
-    promptIdx: number;
-    testCase?: { vars?: Record<string, unknown>; description?: string };
-    response?: { output?: unknown };
-    success: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  }>,
+  batchResults: Iterable<EvalResult>,
   varNames: string[],
   numPrompts: number,
 ): StreamRow[] {
@@ -300,9 +291,8 @@ function batchToStreamRows(
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
-    const output = result.response?.output ?? '';
     row.outputs[result.promptIdx] = {
-      text: typeof output === 'object' ? JSON.stringify(output) : String(output),
+      text: getTableCellText(result),
       pass: result.success,
       score: result.score,
       namedScores: result.namedScores,
@@ -500,7 +490,7 @@ export function escapeCsvFormula(value: string): string {
  * Generates CSV data from evaluation table data.
  *
  * Column structure per prompt:
- * - Output: Pure LLM output text (no pass/fail prefix)
+ * - Output: LLM output text or error, chosen by `getTableCellText` (no pass/fail prefix)
  * - Status: PASS | FAIL | ERROR
  * - Score: Numeric score (e.g., "1.00")
  * - Named Scores: JSON object with per-assertion scores (e.g., {"clarity": 0.90, "accuracy": 0.85})

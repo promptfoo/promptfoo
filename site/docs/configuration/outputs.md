@@ -120,7 +120,7 @@ Each test case gets one row, with its prompt and provider results in separate co
 
 - Test variables
 - Prompt used
-- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`
+- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`. A result without output shows its error, or the reason an assertion failed. A result with an error but no assertion list, as in imported OpenAI Evals, shows the error instead of its output.
 - Pass/fail status
 - Latency
 - Token usage
