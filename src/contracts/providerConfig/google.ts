@@ -253,7 +253,7 @@ const Options = z.strictObject({
   env: ProviderEnvOverridesSchema.catchall(z.string()).optional(),
 });
 // Live models use a separate WebSocket setup instead of GenerateContent options.
-const GenerateContentModel = `(?!gemini-(?:live-(?:duplex-)?1|transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
+const GenerateContentModel = `(?!gemini-(?:live-duplex-1|transcribe-live-1|4-live(?:-translate)?)$)${Model}`;
 export const GoogleAiStudioProviderOptionsInputSchema = Options.extend({
   // These IDs route to Interactions here but stay on GenerateContent for Vertex.
   id: z

@@ -21,7 +21,7 @@ const HOST = 'generativelanguage.googleapis.com';
 const PATH = '/v1beta/interactions/live';
 const INPUT_TYPE = 'audio/pcm;rate=16000';
 const FRAME_MS = 100;
-const FRAME_BYTES = 3200;
+const FRAME_BYTES = FRAME_MS * 32; // 16 samples/ms, two bytes per sample.
 const SILENCE = Buffer.alloc(FRAME_BYTES).toString('base64');
 const MAX_SESSION_MS = 300_000;
 
@@ -172,7 +172,7 @@ class Capture {
     }
   }
 
-  result({ status, usage }: Record<string, unknown>): ProviderResponse {
+  result(status: unknown): ProviderResponse {
     // A terminal acknowledgement can report a failed RPC. Never expose its free-form message.
     if (!successStatus.safeParse(status).success) {
       return { error: 'Gemini Duplex completed with an unsuccessful status.' };
@@ -181,10 +181,9 @@ class Capture {
     if (!text) {
       return {
         error: 'No final model transcript. Check the recording or increase responseWindowMs.',
-        metadata: { usage },
       };
     }
-    const result: ProviderResponse = { output: { text }, metadata: { usage }, cached: false };
+    const result: ProviderResponse = { output: { text }, cached: false };
     if (this.audio.length) {
       result.audio = {
         format: 'wav',
@@ -223,6 +222,7 @@ function runSession(
     let end: NodeJS.Timeout | undefined;
     let offset = 0;
     let receivedBytes = 0;
+    let usage: unknown;
 
     const timeout = setTimeout(() => fail('Gemini Duplex session timed out.'), timeoutMs);
     const abort = () => fail('Gemini Duplex session aborted.');
@@ -231,6 +231,9 @@ function runSession(
         return;
       }
       phase = 'done';
+      if (usage) {
+        result.metadata = { usage };
+      }
       socket.off('message', onMessage);
       clearInterval(frame);
       clearTimeout(end);
@@ -281,6 +284,10 @@ function runSession(
       if (typeof event?.event_type !== 'string') {
         throw new Error('Missing event type');
       }
+      // Status and terminal events report cumulative usage, even on failed sessions.
+      if (event.event_type.startsWith('interaction.')) {
+        usage = event.usage ?? usage;
+      }
       switch (event.event_type) {
         case 'interaction.created':
           if (phase !== 'setup') {
@@ -294,7 +301,7 @@ function runSession(
           if (phase !== 'closing') {
             return fail('Gemini Duplex ended before the capture finished.');
           }
-          return finish(capture.result(event));
+          return finish(capture.result(event.status));
         case 'interaction.status_update':
           // Idle and audio.stop can occur between backchannels and the final answer.
           if (typeof event.status === 'string' && failureStates.has(event.status)) {

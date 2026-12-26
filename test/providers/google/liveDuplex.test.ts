@@ -104,7 +104,7 @@ describe('Gemini Live Duplex 1', () => {
     expect(peer.sent.slice(1)).toEqual([
       { event_type: 'input.audio.append', data: chunk.toString('base64') },
     ]);
-    peer.event('output.transcript.start', { transcript_id: 'm', source: 'model' });
+    peer.event('output.transcript.start', { transcript_id: 'm' });
     peer.event('output.transcript.start', { transcript_id: 'u', source: 'model' });
     peer.event('output.transcript.start', { transcript_id: 'u', source: 'user' });
     peer.event('output.transcript.delta', { transcript_id: 'u', text: 'Question' });
@@ -116,26 +116,22 @@ describe('Gemini Live Duplex 1', () => {
     peer.event('output.audio.start', { mime_type: 'audio/pcm;rate=24000' });
     peer.event('output.audio.append', { data: 'AwQ=' });
     peer.event('output.audio.stop');
-    peer.event('interaction.status_update', { status: 'idle' });
+    peer.event('interaction.status_update', { status: 'idle', usage: { total_audio_seconds: 1 } });
     vi.advanceTimersByTime(101);
     expect(peer.sent.slice(2)).toEqual([
       { event_type: 'input.audio.append', data: 'AQI=' },
       { event_type: 'input.audio.append', data: Buffer.alloc(3200).toString('base64') },
     ]);
     vi.advanceTimersByTime(300);
+    expect(peer.sent.filter((event) => event.event_type === 'input.audio.append')).toHaveLength(5);
     expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.complete' });
     expect(peer.readyState).toBe(1);
-    peer.event('output.transcript.delta', {
-      transcript_id: 'm',
-      transcription_type: 'final',
-      text: 'Five.',
-    });
+    peer.event('output.transcript.delta', { transcript_id: 'm', text: 'Five.' });
     const events = [
       { event_type: 'output.transcript.stop', transcript_id: 'm' },
       {
         event_type: 'interaction.completed',
         status: { code: 0 },
-        usage: { total_audio_seconds: 1 },
       },
     ];
     peer.emit('message', Buffer.from(JSON.stringify({ events })));
@@ -239,9 +235,14 @@ describe('Gemini Live Duplex 1', () => {
     peer.event('output.transcript.start', { transcript_id: 'm', source: 'model' });
     peer.event('output.transcript.delta', { transcript_id: 'm', text: 'Partial' });
     vi.advanceTimersByTime(400);
-    peer.event('interaction.completed', { status: { code: 13, message: 'scoped-key' } });
+    peer.event('interaction.status_update', { status: 'idle', usage: { total_audio_seconds: 1 } });
+    peer.event('interaction.completed', {
+      status: { code: 13, message: 'scoped-key' },
+      usage: { total_audio_seconds: 2 },
+    });
     expect(await pending).toEqual({
       error: 'Gemini Duplex completed with an unsuccessful status.',
+      metadata: { usage: { total_audio_seconds: 2 } },
     });
   });
 
