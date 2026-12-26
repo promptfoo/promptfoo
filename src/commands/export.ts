@@ -106,7 +106,9 @@ export function exportCommand(program: Command) {
 
   exportCmd
     .command('eval <evalId>')
-    .description('Export a saved eval as JSON, HTML, CSV, or another supported format')
+    .description(
+      'Export a saved eval as JSON, HTML, CSV, or another supported format. Use JSON for legacy imports because CSV can be empty.',
+    )
     .option(
       '-o, --output [outputPath]',
       'Output path; extension selects format (console output by default)',
