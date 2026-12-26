@@ -746,7 +746,10 @@ async function applyStrategies(
           isDeepStrictEqual(metadata?.contextVars ?? {}, contextVars ?? {}),
       );
       newTestCases.push(
-        ...resultTestCases.map((test) => ({ ...test, metadata: test.metadata ?? {} })),
+        ...resultTestCases.map((test) => ({
+          ...test,
+          metadata: { ...test.metadata, pluginId: test.metadata?.pluginId },
+        })),
       );
       strategyResults.retry = {
         requested: applicableTestCases.length,
@@ -774,7 +777,8 @@ async function applyStrategies(
             ...t,
             vars,
             metadata: {
-              ...(t?.metadata || {}),
+              ...t.metadata,
+              pluginId: t.metadata?.pluginId,
               strategyId: t.metadata?.strategyId || strategy.id,
               ...(inputMaterialization && {
                 inputMaterialization,
