@@ -96,6 +96,7 @@ describe('runAssertion', () => {
 
     const atCutoff = { logProbs: [-Math.log(5)] };
     const certain = { logProbs: [0, 0] };
+    const justAboveFive = { logProbs: [-Math.log(5.004)] };
     it.each([
       ['latency', 0, { latencyMs: 1 }, 'Latency 1ms is greater than threshold 0ms'],
       [
@@ -115,11 +116,43 @@ describe('runAssertion', () => {
       ['cost', 0, { cost: 0.002 }, 'Cost 0.0020 is greater than threshold 0'],
       ['not-cost', 0.01, { cost: 0.01 }, 'Cost 0.010 is less than or equal to threshold 0.01'],
       ['not-perplexity', 5, atCutoff, 'Perplexity 5.00 is less than or equal to threshold 5'],
+      // Rounding must not print a value just past the threshold as the threshold itself.
+      ['cost', 0.002, { cost: 0.00203 }, 'Cost 0.00203 is greater than threshold 0.002'],
+      // ...or on the other side of a threshold that has more digits than the reason shows.
+      ['cost', 0.002045, { cost: 0.002049 }, 'Cost 0.00205 is greater than threshold 0.002045'],
+      [
+        'not-cost',
+        0.01,
+        { cost: 0.0099999 },
+        'Cost 0.0099999 is less than or equal to threshold 0.01',
+      ],
+      ['perplexity', 5, justAboveFive, 'Perplexity 5.004 is greater than threshold 5'],
     ] as const)('%s threshold %s rejects %j', async (type, threshold, sample, reason) => {
       expect(await measure({ type, threshold }, sample)).toMatchObject({
         pass: false,
         score: 0,
         reason,
+      });
+    });
+
+    it('reports an exact inverse cutoff even when fixed decimals cannot express it', async () => {
+      const threshold = 0.049266006084026655;
+      const result = await measure(
+        { type: 'not-perplexity-score', threshold },
+        { logProbs: [-2.96] },
+      );
+      expect(result).toMatchObject({
+        pass: false,
+        reason: `Perplexity score ${threshold} is greater than or equal to threshold ${threshold}`,
+      });
+    });
+
+    it('does not round a perplexity score just below the threshold up to it', async () => {
+      // Perplexity 1.004 gives a normalized score of 0.499, which rounds to 0.50 at two decimals.
+      const sample = { logProbs: [-Math.log(1.004)] };
+      expect(await measure({ type: 'perplexity-score', threshold: 0.5 }, sample)).toMatchObject({
+        pass: false,
+        reason: 'Perplexity score 0.499 is less than threshold 0.5',
       });
     });
 
