@@ -113,6 +113,8 @@ describe('Bedrock Rerank', () => {
       { guardrailIdentifier: 'guard' },
       { guardrailVersion: '1' },
       { apiKey: 'private' },
+      { accessKeyId: 'incomplete' },
+      { sessionToken: 'orphan' },
     ]) {
       const p = await loadApiProvider('bedrock:rerank:amazon.rerank-v1:0', { options: { config } });
       expect((await p.callApi(prompt)).error).toContain('Bedrock Rerank');
