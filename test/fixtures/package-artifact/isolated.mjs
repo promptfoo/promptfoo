@@ -62,11 +62,15 @@ class CancellationError extends Error {
   }
 }
 
-function processTable() {
+function processTable(deadline = Infinity) {
+  const timeout = Math.min(1_000, Math.ceil(deadline - performance.now()));
+  if (timeout <= 0) {
+    throw new Error('Fixture descendants did not exit after termination');
+  }
   return execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'stat='], {
     encoding: 'utf8',
     env: platformEnv,
-    timeout: 1_000,
+    timeout,
   })
     .trim()
     .split('\n')
@@ -139,20 +143,22 @@ async function terminateTree(pid) {
       );
     }
   }
-  if (process.platform !== 'win32') {
-    const deadline = Date.now() + 2_000;
+  if (process.platform === 'win32') {
+    return;
+  }
+  const deadline = performance.now() + 2_000;
+  while (true) {
     try {
-      while (
-        processTable().some((entry) => owned.includes(entry.pid) && !entry.state.startsWith('Z'))
-      ) {
-        if (Date.now() >= deadline) {
-          throw new Error('Fixture descendants did not exit after termination');
-        }
-        await delay(20);
+      const table = processTable(deadline);
+      if (!table.some((entry) => owned.includes(entry.pid) && !entry.state.startsWith('Z'))) {
+        return;
       }
     } catch (error) {
-      throw new TerminationError(pid, error);
+      if (error.code !== 'ETIMEDOUT' || performance.now() >= deadline) {
+        throw new TerminationError(pid, error);
+      }
     }
+    await delay(20);
   }
 }
 

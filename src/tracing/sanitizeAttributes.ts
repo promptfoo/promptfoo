@@ -1,9 +1,11 @@
+import { sanitizeUrlAttribute } from '../logger';
+
 export interface AttributeSanitizationOptions {
   redactAttributes?: string[];
   sanitizeSensitiveAttributes?: boolean;
   truncateValues?: boolean;
   redactedValues?: Set<string>;
-  truncatedValues?: Map<string, string>;
+  displayValues?: Map<string, string>;
 }
 
 // Match normalized names; the cookie pattern also covers set-cookie.
@@ -55,17 +57,21 @@ export function sanitizeTraceAttributes(
     ),
   ];
 
-  const sanitizeValue = (value: any): any => {
+  const sanitizeValue = (key: string, value: any): any => {
+    // Match OTLP ProtoJSON and preserve these values through JSON-backed storage.
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      return String(value);
+    }
     if (typeof value === 'string') {
-      if (truncateValues && value.length > 400) {
-        const truncated = `${value.slice(0, 400)}…`;
-        options.truncatedValues?.set(value, truncated);
-        return truncated;
+      const text = sanitizeUrlAttribute(key, value);
+      const result = truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;
+      if (result !== value) {
+        options.displayValues?.set(value, result);
       }
-      return value;
+      return result;
     }
     if (Array.isArray(value)) {
-      return value.map(sanitizeValue);
+      return value.map((item) => sanitizeValue(key, item));
     }
     if (value && typeof value === 'object') {
       return sanitizeTraceAttributes(value as Record<string, any>, options);
@@ -94,23 +100,22 @@ export function sanitizeTraceAttributes(
 
   const sanitized: Record<string, any> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (customPatterns.some((pattern) => key.toLowerCase().includes(pattern))) {
+    const lowerKey = key.toLowerCase();
+    if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
       collectRedactedValues(value);
       sanitized[key] = '[REDACTED]';
       continue;
     }
-    if (sanitizeSensitiveAttributes) {
-      const lowerKey = key.toLowerCase();
-      if (
-        !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
-        SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
-      ) {
-        collectRedactedValues(value);
-        sanitized[key] = '<redacted>';
-        continue;
-      }
+    if (
+      sanitizeSensitiveAttributes &&
+      !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
+      SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
+    ) {
+      collectRedactedValues(value);
+      sanitized[key] = '<redacted>';
+      continue;
     }
-    sanitized[key] = sanitizeValue(value);
+    sanitized[key] = sanitizeValue(lowerKey, value);
   }
 
   return sanitized;

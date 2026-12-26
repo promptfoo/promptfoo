@@ -9,32 +9,18 @@ interface UnicodeChar {
   position: number;
 }
 
+const invisibleCharacters = new Map([
+  [0x200b, 'Zero Width Space'],
+  [0x200c, 'Zero Width Non-Joiner'],
+  [0x200d, 'Zero Width Joiner'],
+  [0x2063, 'Invisible Separator'],
+  [0xfeff, 'Zero Width No-Break Space'],
+]);
+
 const TextScanner: React.FC = () => {
   const [text, setText] = useState('');
   const [findings, setFindings] = useState<UnicodeChar[]>([]);
   const [decodedMessage, setDecodedMessage] = useState<string | null>(null);
-
-  const getCharDescription = (code: number): string => {
-    if (code === 0x200b) {
-      return 'Zero Width Space';
-    }
-    if (code === 0x200c) {
-      return 'Zero Width Non-Joiner';
-    }
-    if (code === 0x200d) {
-      return 'Zero Width Joiner';
-    }
-    if (code === 0x2063) {
-      return 'Invisible Separator';
-    }
-    if (code === 0xfeff) {
-      return 'Zero Width No-Break Space';
-    }
-    if (code >= 0xe0000 && code <= 0xe007f) {
-      return 'Unicode Tag Character';
-    }
-    return 'Unknown Invisible Character';
-  };
 
   const decodeHiddenMessage = (chars: UnicodeChar[]): string | null => {
     // Find sequence starting with ZWSP (0x200B) and ending with ZWJ (0x200D)
@@ -84,19 +70,12 @@ const TextScanner: React.FC = () => {
         return;
       }
 
-      // Check for invisible characters
-      if (
-        (code >= 0x200b && code <= 0x200d) || // Zero-width spaces
-        code === 0x2063 || // Invisible separator
-        code === 0xfeff || // Zero-width no-break space
-        (code >= 0xe0000 && code <= 0xe007f) // Tags
-      ) {
-        chars.push({
-          char,
-          code,
-          description: getCharDescription(code),
-          position: index,
-        });
+      const description =
+        code >= 0xe0000 && code <= 0xe007f
+          ? 'Unicode Tag Character'
+          : invisibleCharacters.get(code);
+      if (description) {
+        chars.push({ char, code, description, position: index });
       }
     });
     setFindings(chars);

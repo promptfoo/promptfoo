@@ -71,6 +71,37 @@ import type {
 } from '../types/index';
 import type { MCPConfig, MCPServerConfig } from './mcp/types';
 
+// A failed result can be followed by a nonzero CLI exit. Keep the result (including
+// usage and denials) when the SDK throws for that exit, and propagate other failures.
+async function* readQueryMessages(query: Query, hasFailedMainResult: () => boolean) {
+  try {
+    yield* query;
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      error.name === 'AbortError' ||
+      !('errorClass' in error) ||
+      (error.errorClass !== 'error_result' && error.errorClass !== 'process_exited_nonzero') ||
+      !hasFailedMainResult()
+    ) {
+      throw error;
+    }
+  }
+}
+
+function resultErrorReason(message: SDKResultMessage): string {
+  if (message.subtype !== 'success') {
+    return message.subtype;
+  }
+  if (message.stop_reason === 'refusal') {
+    return 'refusal';
+  }
+  if (message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
+    return 'auto mode could not check a tool action';
+  }
+  return message.api_error_status ? 'API error' : 'SDK reported an error';
+}
+
 /**
  * Represents a single tool call captured during a Claude Agent SDK session.
  * Available in `response.metadata.toolCalls` after a session completes.
@@ -432,7 +463,7 @@ async function loadClaudeCodeSDK() {
       dedent`Failed to load @anthropic-ai/claude-agent-sdk.
 
       The package was found but could not be loaded. This may be due to:
-      - Incompatible Node.js version (requires Node.js >=22.22.0)
+      - Incompatible Node.js version (requires Node.js ^22.22.2 || ^24.15.0 || >=26)
       - Corrupted installation
 
       Try reinstalling:
@@ -2077,8 +2108,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             );
           }
 
-          const res = await sdk.query(queryParams);
-          query = res;
+          query = await sdk.query(queryParams);
 
           // Collect tool calls and results from intermediate messages
           const toolCallsMap = new Map<string, ToolCallEntry>();
@@ -2188,7 +2218,23 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // response. See https://github.com/promptfoo/promptfoo/issues/9054.
           let lastResultMsg: SDKResultMessage | undefined;
           let lastMainResultMsg: SDKResultMessage | undefined;
+          const res = readQueryMessages(
+            query,
+            () =>
+              !callOptions?.abortSignal?.aborted &&
+              lastMainResultMsg === lastResultMsg &&
+              lastMainResultMsg?.is_error === true,
+          );
           let resultMsgCount = 0;
+          // A `Workflow` runs in the background. When it finishes after the turn that
+          // launched it, its completion wakes the main agent for another turn, whose
+          // result is the answer. That result is a task notification like any other
+          // background follow-up, but its `origin.runId` names the workflow's run.
+          const mainWorkflowRunIds = new Set<string>();
+          // Completions queued together share one model call. Each gets a result, and all
+          // but the last are empty, so a workflow's empty result hands its answer on to
+          // the next result in the same session.
+          let workflowBatchSessionId: string | undefined;
 
           for await (const msg of res) {
             if (msg.type === 'assistant') {
@@ -2247,6 +2293,16 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
                   }
                 }
               }
+            } else if (msg.type === 'system' && msg.subtype === 'task_started') {
+              const launcher = msg.tool_use_id ? toolCallsMap.get(msg.tool_use_id) : undefined;
+              if (
+                msg.task_type === 'local_workflow' &&
+                msg.run_id &&
+                launcher &&
+                !launcher.parentToolUseId
+              ) {
+                mainWorkflowRunIds.add(msg.run_id);
+              }
             } else if (msg.type === 'result') {
               lastResultMsg = msg;
               resultMsgCount++;
@@ -2260,8 +2316,22 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               const isBackgroundTaskResult =
                 msg.origin?.kind === 'task-notification' &&
                 !('subkind' in msg.origin && msg.origin.subkind === 'scheduled-trigger');
-              if (!isBackgroundTaskResult) {
+              const runId = msg.origin?.kind === 'task-notification' ? msg.origin.runId : undefined;
+              const answersWorkflow =
+                workflowBatchSessionId === msg.session_id ||
+                (runId !== undefined && mainWorkflowRunIds.has(runId));
+              if (
+                isBackgroundTaskResult &&
+                msg.subtype === 'success' &&
+                msg.num_turns === 0 &&
+                !msg.result
+              ) {
+                if (answersWorkflow) {
+                  workflowBatchSessionId = msg.session_id;
+                }
+              } else if (!isBackgroundTaskResult || answersWorkflow) {
                 lastMainResultMsg = msg;
+                workflowBatchSessionId = undefined;
               }
             }
           }
@@ -2464,9 +2534,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           const apiErrorStatus =
             'api_error_status' in finalMsg ? finalMsg.api_error_status : undefined;
 
-          // The SDK keeps the success subtype when a refusal discards structured output.
-          const refused = finalMsg.is_error && finalMsg.stop_reason === 'refusal';
-          if (finalMsg.subtype === 'success' && !refused) {
+          // A success subtype can still carry a refusal, unchecked action or API error.
+          if (finalMsg.subtype === 'success' && !finalMsg.is_error) {
             logger.debug(`Claude Agent SDK response: ${raw}`);
             // When structured output is enabled and available, use it as the output
             // Otherwise fall back to the text result
@@ -2515,7 +2584,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             assistantErrors.length > 0
               ? assistantErrors[assistantErrors.length - 1].error
               : undefined;
-          const reason = finalMsg.subtype === 'success' ? 'refusal' : finalMsg.subtype;
+          const reason = resultErrorReason(finalMsg);
           const errorMessage = lastAssistantError
             ? `Claude Agent SDK call failed: ${reason} (${lastAssistantError})`
             : `Claude Agent SDK call failed: ${reason}`;

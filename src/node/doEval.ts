@@ -46,10 +46,12 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests } from '../util/eval/filterTests';
+import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
 import {
+  getJsonlOutputPaths,
   printBorder,
   setupEnv,
   warnOnDegradedJsonlRecovery,
@@ -90,6 +92,11 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
 }).partial();
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
+
+export function getFailedTestExitCode(): number {
+  const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
+  return Number.isSafeInteger(code) ? code : 100;
+}
 
 function runtimeTagsForEval(
   cmdObj: Partial<CommandLineOptions & Command>,
@@ -133,6 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -302,11 +310,19 @@ export async function doEval(
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
+  useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
   setupEnv(cmdObj.envPath, { processEnv: envFileOverrides });
   return cliState.withEnvFileOverrides(envFileOverrides, () =>
-    doEvalWithEnv(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions, envFileOverrides),
+    doEvalWithEnv(
+      cmdObj,
+      defaultConfig,
+      defaultConfigPath,
+      evaluateOptions,
+      envFileOverrides,
+      useEnvironmentDelay,
+    ),
   );
 }
 
@@ -316,6 +332,7 @@ async function doEvalWithEnv(
   defaultConfigPath: string | undefined,
   evaluateOptions: InternalEvaluateOptions,
   envFileOverrides: EnvOverrides | undefined,
+  useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
   const inputCommand = cmdObj;
@@ -516,9 +533,7 @@ async function doEvalWithEnv(
 
       logger.info(`Found ${retryErrorResultIds.length} ERROR results to retry`);
 
-      // NOTE (v0.121.0): ERROR results are deleted AFTER successful retry, not before.
-      // Previously, deletion happened before evaluate(), causing data loss if retry failed.
-      // Now we delete AFTER successful retry to preserve ERROR results for re-retry on failure.
+      // Keep each old error until its replacement is saved.
       logger.info(
         `🔄 Running evaluation with resume mode to retry ${retryErrorResultIds.length} test cases...`,
       );
@@ -545,6 +560,12 @@ async function doEvalWithEnv(
 
     // Clean up the providers this run loaded once no evaluation is using them.
     await providerRegistry.cleanupWhenIdle(testSuite.providers, evaluateOptions.abortSignal);
+    if (!resumeEval && isCliInvocation && cmdObj.write === undefined) {
+      cmdObj.write = commandLineOptions?.write ?? true;
+      if (cmdObj.write) {
+        await runDbMigrations();
+      }
+    }
     // Fill the active scope in place; replacing runEnv would leave it empty.
     Object.assign(runEnv, testSuite.env);
     cliState.basePath = _basePath;
@@ -570,13 +591,6 @@ async function doEvalWithEnv(
         `Stored provider filter "${persistedProviderFilter}" matched no providers while ${describeReplayAction(retryErrors)} evaluation ${resumeEval.id}. The evaluation was not changed.`,
         isCliInvocation,
       );
-    }
-    if (resumeEval) {
-      cliState.resume = true;
-      if (retryErrorResultIds) {
-        cliState.retryMode = true;
-        cliState._retryErrorResultIds = retryErrorResultIds;
-      }
     }
 
     // Phase 2: Load environment from config files if not already set via CLI
@@ -645,7 +659,12 @@ async function doEvalWithEnv(
         commandLineOptions?.maxConcurrency ??
         evaluateOptions.maxConcurrency ??
         DEFAULT_MAX_CONCURRENCY;
-      delay = cmdObj.delay ?? commandLineOptions?.delay ?? evaluateOptions.delay ?? 0;
+      // Read the CLI default after the selected config and env files are in scope.
+      delay =
+        cmdObj.delay ??
+        commandLineOptions?.delay ??
+        evaluateOptions.delay ??
+        (useEnvironmentDelay ? getEnvInt('PROMPTFOO_DELAY_MS', 0) : 0);
     }
 
     if (cache === false) {
@@ -695,6 +714,7 @@ async function doEvalWithEnv(
     const filterRange = resumeEval
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
+    const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -702,7 +722,7 @@ async function doEvalWithEnv(
       cmdObj.filterFailing !== undefined ||
       cmdObj.filterFailingOnly !== undefined ||
       cmdObj.filterErrorsOnly !== undefined ||
-      cmdObj.filterFirstN !== undefined ||
+      filterFirstN !== undefined ||
       cmdObj.filterMetadata !== undefined ||
       cmdObj.filterPattern !== undefined ||
       filterSample !== undefined;
@@ -720,7 +740,7 @@ async function doEvalWithEnv(
         failing: cmdObj.filterFailing,
         failingOnly: cmdObj.filterFailingOnly,
         errorsOnly: cmdObj.filterErrorsOnly,
-        firstN: cmdObj.filterFirstN,
+        firstN: filterFirstN,
         metadata: cmdObj.filterMetadata,
         pattern: cmdObj.filterPattern,
         range: hasScenarios ? undefined : filterRange,
@@ -833,6 +853,14 @@ async function doEvalWithEnv(
       }
       testSuite.defaultTest = testSuite.defaultTest || {};
       testSuite.defaultTest.vars = { ...testSuite.defaultTest.vars, ...cmdObj.var };
+
+      // Resume resolves the test suite again from the saved config.
+      const savedDefaultTest =
+        typeof config.defaultTest === 'object' ? config.defaultTest : undefined;
+      config.defaultTest = {
+        ...savedDefaultTest,
+        vars: { ...savedDefaultTest?.vars, ...cmdObj.var },
+      };
     }
     const runtimeTags = resumeEval ? undefined : runtimeTagsForEval(cmdObj, commandLineOptions);
     if (runtimeTags) {
@@ -858,7 +886,10 @@ async function doEvalWithEnv(
 
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
+      filterFirstN,
+      filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
+      providerSelectorMode: 'runtime-first',
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {
@@ -944,6 +975,11 @@ async function doEvalWithEnv(
 
     // Run the evaluation!!!!!!
     let ret;
+    if (resumeEval) {
+      cliState.resume = true;
+      cliState.retryMode = Boolean(retryErrorResultIds);
+      cliState._retryErrorResultIds = retryErrorResultIds;
+    }
     try {
       if (resumeRaw && !evalRecord.useOldResults()) {
         // Older evals lack this counter. Recover it without recalculating other metrics.
@@ -977,35 +1013,23 @@ async function doEvalWithEnv(
         isRedteam: Boolean(config.redteam),
       });
 
-      // Post-evaluation cleanup for retry-errors mode
-      // SUCCESS: Now it's safe to delete the old ERROR results and recalculate metrics
-      // Skip if evaluation was paused - no point cleaning up incomplete retry
+      // Paused retries still need their original error rows.
       if (retryErrors && cliState._retryErrorResultIds && !paused) {
-        const errorResultIds = cliState._retryErrorResultIds;
         try {
-          await deleteErrorResults(errorResultIds);
+          await deleteErrorResults(cliState._retryErrorResultIds, ret);
           await recalculatePromptMetrics(ret);
-          logger.debug(
-            `Cleaned up ${errorResultIds.length} old ERROR results after successful retry`,
-          );
         } catch (cleanupError) {
-          // Cleanup failure is non-fatal - retry itself succeeded
-          logger.warn('Post-retry cleanup had issues. Retry results are saved.', {
-            error: cleanupError,
-          });
-        } finally {
-          // Clear the stored error result IDs
-          delete cliState._retryErrorResultIds;
-          // Clear retry mode flags
-          cliState.retryMode = false;
+          logger.warn('Could not finish retry cleanup', { error: cleanupError });
         }
       }
     } finally {
       cleanupHandler(); // Always cleanup, even if evaluate() throws
+      if (resumeEval) {
+        delete cliState._retryErrorResultIds;
+        cliState.retryMode = false;
+        cliState.resume = false;
+      }
     }
-
-    // Clear resume flag after run completes
-    cliState.resume = false;
 
     // If paused, print minimal guidance and skip the rest of the reporting
     if (paused && cmdObj.write !== false) {
@@ -1075,14 +1099,13 @@ async function doEvalWithEnv(
       logger.info('Skipping table output because there are more than 500 tests.');
     }
 
-    const { outputPath } = config;
-
-    // JSONL rows are streamed (already redacted) during evaluation, then the file is
-    // rewritten from the completed eval so rows that were never streamed — timeout rows
-    // and deferred max-score/select-best grading — are reflected on disk.
-    const paths = (Array.isArray(outputPath) ? outputPath : [outputPath]).filter(
-      (p): p is string => typeof p === 'string' && p.length > 0,
-    );
+    // Replay can redirect reports, but existing JSONL streams also need final grading.
+    const requested = resumeEval ? cmdObj.output?.filter(Boolean) : undefined;
+    const paths = requested?.length
+      ? [...new Set([...getJsonlOutputPaths(config.outputPath), ...requested])]
+      : [config.outputPath]
+          .flat()
+          .filter((p): p is string => typeof p === 'string' && p.length > 0);
 
     const isRedteam = Boolean(config.redteam);
     const duration = Math.round((Date.now() - startTime) / 1000);
@@ -1272,7 +1295,6 @@ async function doEvalWithEnv(
       }
     } else {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
-      const failedTestExitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
 
       const belowThreshold =
         passRate < (Number.isFinite(passRateThreshold) ? passRateThreshold : 100);
@@ -1286,7 +1308,7 @@ async function doEvalWithEnv(
             ),
           );
         }
-        process.exitCode = Number.isSafeInteger(failedTestExitCode) ? failedTestExitCode : 100;
+        process.exitCode = getFailedTestExitCode();
         // A run that failed its tests returns here, as it always has. A run stopped by its
         // target goes on to clean up its providers, as it did when it still exited with 0.
         if (targetErrorStatus == null) {
@@ -1337,6 +1359,12 @@ async function doEvalWithEnv(
             ),
           ),
       );
+    } catch (error) {
+      // Scenario filters run during config resolution, before ordinary test filters.
+      if (error instanceof InvalidResultsFileError) {
+        throw new ConfigResolutionError(error.message);
+      }
+      throw error;
     } finally {
       removeSigtermHandler?.();
     }

@@ -76,28 +76,48 @@ function normalizeEvents(events: unknown): TraceSpanEvent[] | undefined {
   });
 }
 
+type StoredSpan = typeof spansTable.$inferSelect | SpanData;
+
+interface MemoryTrace {
+  trace: StoreTraceData;
+  spans: Map<string, SpanData>;
+}
+
+function serializeMemoryTrace({ trace, spans }: MemoryTrace, sanitize: boolean): TraceData {
+  return {
+    ...trace,
+    spans: Array.from(spans.values(), (span) => serializeSpan(span, sanitize ? 'display' : 'raw')),
+  };
+}
+
 function serializeSpan(
-  span: typeof spansTable.$inferSelect,
-  shouldSanitizeAttributes = true,
+  span: StoredSpan,
+  mode: 'display' | 'storage' | 'raw',
   rawAttributes = span.attributes || undefined,
 ): SpanData {
   const redactedValues = new Set<string>();
-  const truncatedValues = new Map<string, string>();
-  const sanitization = { redactedValues, truncatedValues };
+  const displayValues = new Map<string, string>();
+  // Storage always scrubs URL credentials and normalizes non-finite numbers.
+  // Only display reads mask sensitive keys and shorten long assertion inputs.
+  const sanitization = {
+    redactedValues,
+    displayValues,
+    sanitizeSensitiveAttributes: mode === 'display',
+    truncateValues: mode === 'display',
+  };
   const attributes =
-    rawAttributes && shouldSanitizeAttributes
+    rawAttributes && mode !== 'raw'
       ? sanitizeTraceAttributes(rawAttributes, sanitization)
       : rawAttributes;
   const events = normalizeEvents(span.events)?.map((event) => ({
     ...event,
-    attributes: shouldSanitizeAttributes
-      ? sanitizeTraceAttributes(event.attributes, sanitization)
-      : event.attributes,
+    attributes:
+      mode === 'raw' ? event.attributes : sanitizeTraceAttributes(event.attributes, sanitization),
   }));
   // Keep exact echoes aligned with their attributes for later export/custom redaction.
   const scrubEcho = <T extends string | null | undefined>(value: T): T =>
     typeof value === 'string'
-      ? ((redactedValues.has(value) ? '<redacted>' : (truncatedValues.get(value) ?? value)) as T)
+      ? ((redactedValues.has(value) ? '<redacted>' : (displayValues.get(value) ?? value)) as T)
       : value;
 
   return {
@@ -120,22 +140,57 @@ function computeDepth(
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
 ): number {
-  if (depthCache.has(span.spanId)) {
-    return depthCache.get(span.spanId)!;
+  const ancestors: string[] = [];
+  let current: SpanData | undefined = span;
+  let depth = -1;
+
+  while (current) {
+    const cachedDepth = depthCache.get(current.spanId);
+    if (cachedDepth !== undefined) {
+      depth = cachedDepth;
+      break;
+    }
+    // Revisiting a span before unwinding means this path has no finite root depth.
+    depthCache.set(current.spanId, Infinity);
+    ancestors.push(current.spanId);
+    current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
   }
 
-  if (!span.parentSpanId || !spanMap.has(span.parentSpanId)) {
-    depthCache.set(span.spanId, 0);
-    return 0;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    depthCache.set(ancestors[i], ++depth);
   }
-
-  const currentDepth = computeDepth(spanMap.get(span.parentSpanId)!, spanMap, depthCache) + 1;
-  depthCache.set(span.spanId, currentDepth);
-  return currentDepth;
+  return depth;
 }
 
 export class TraceStore {
   private db: Awaited<ReturnType<typeof getDb>> | null = null;
+
+  // Exporters and OTLP requests carry IDs, not the evaluator's async context. Route
+  // those IDs only until the last flush. Afterwards only the owning eval can read
+  // the traces and releasing that object also releases its private data.
+  private readonly memoryByOwner = new WeakMap<object, Map<string, MemoryTrace>>();
+  private readonly activeEvaluations = new Map<string, Map<string, MemoryTrace>>();
+  private readonly activeTraces = new Map<string, MemoryTrace>();
+
+  beginInMemoryEvaluation(evaluation: { id: string }): () => void {
+    const { id } = evaluation;
+    if (this.activeEvaluations.has(id)) {
+      throw new Error('An in-memory evaluation with this ID is already tracing');
+    }
+    const traces = new Map<string, MemoryTrace>();
+    this.memoryByOwner.set(evaluation, traces);
+    this.activeEvaluations.set(id, traces);
+    return () => {
+      this.activeEvaluations.delete(id);
+      for (const traceId of traces.keys()) {
+        this.activeTraces.delete(traceId);
+      }
+    };
+  }
+
+  isInMemoryEvaluation(id: string): boolean {
+    return this.activeEvaluations.has(id);
+  }
 
   private async getDatabase() {
     if (!this.db) {
@@ -146,6 +201,16 @@ export class TraceStore {
   }
 
   async createTrace(trace: StoreTraceData): Promise<void> {
+    if (this.activeTraces.has(trace.traceId)) {
+      return;
+    }
+    const memory = this.activeEvaluations.get(trace.evaluationId);
+    if (memory) {
+      const entry = { trace, spans: new Map<string, SpanData>() };
+      memory.set(trace.traceId, entry);
+      this.activeTraces.set(trace.traceId, entry);
+      return;
+    }
     try {
       logger.debug(
         `[TraceStore] Creating trace ${trace.traceId} for evaluation ${trace.evaluationId}`,
@@ -163,9 +228,9 @@ export class TraceStore {
         .onConflictDoNothing({ target: tracesTable.traceId })
         .run();
       logger.debug(`[TraceStore] Successfully created or found existing trace ${trace.traceId}`);
-    } catch (error) {
-      logger.error(`[TraceStore] Failed to create trace: ${error}`);
-      throw error;
+    } catch {
+      // Drizzle includes bound parameters (including test variables) in its error.
+      throw new Error('Failed to create trace');
     }
   }
 
@@ -174,6 +239,15 @@ export class TraceStore {
     spans: SpanData[],
     options?: AddSpansOptions,
   ): Promise<{ stored: boolean; reason?: string }> {
+    const memory = this.activeTraces.get(traceId);
+    if (memory) {
+      for (const span of spans) {
+        if (!memory.spans.has(span.spanId)) {
+          memory.spans.set(span.spanId, serializeSpan(span, 'storage'));
+        }
+      }
+      return { stored: true };
+    }
     try {
       logger.debug(`[TraceStore] Adding ${spans.length} spans to trace ${traceId}`);
       const db = await this.getDatabase();
@@ -203,48 +277,60 @@ export class TraceStore {
         logger.debug(`[TraceStore] Trace ${traceId} found, proceeding with span insertion`);
       }
 
-      const spanRecords = spans.map((span) => {
-        logger.debug(`[TraceStore] Preparing span ${span.spanId} (${span.name}) for insertion`);
-        return {
-          id: crypto.randomUUID(),
-          traceId,
-          spanId: span.spanId,
-          parentSpanId: span.parentSpanId,
-          name: span.name,
-          startTime: span.startTime,
-          endTime: span.endTime,
-          attributes: span.attributes,
-          events: normalizeEvents(span.events),
-          statusCode: span.statusCode,
-          statusMessage: span.statusMessage,
-        };
-      });
+      const spanRecords = spans.map((span) => ({
+        id: crypto.randomUUID(),
+        traceId,
+        ...serializeSpan(span, 'storage'),
+      }));
 
       if (spanRecords.length === 0) {
         return { stored: true };
       }
 
-      await db
-        .insert(spansTable)
-        .values(spanRecords)
-        .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] })
-        .run();
+      // Eleven parameters per span must fit SQLite's portable limit of 999 per statement.
+      const batchSize = 90;
+      const insert = (offset: number) =>
+        db
+          .insert(spansTable)
+          .values(spanRecords.slice(offset, offset + batchSize))
+          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
+
+      if (spanRecords.length <= batchSize) {
+        await insert(0).run();
+      } else {
+        // libSQL batches are atomic and retain the connection's lock retry policy.
+        const rest = [];
+        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+          rest.push(insert(offset));
+        }
+        await db.batch([insert(0), ...rest]);
+      }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );
       return { stored: true };
     } catch (error) {
-      logger.error(`[TraceStore] Failed to add spans: ${error}`);
-      throw error;
+      // Preserve the orphan-span signal for the local exporter without its SQL payload.
+      if (error instanceof Error && error.message.includes('FOREIGN KEY')) {
+        throw new Error('FOREIGN KEY constraint failed');
+      }
+      throw new Error('Failed to add spans');
     }
   }
 
   async getTracesByEvaluation(
-    evaluationId: string,
+    evaluation: string | { id: string; persisted: boolean },
     options: TraceAttributeSanitizationOptions = {},
   ): Promise<TraceData[]> {
     const { sanitizeAttributes: shouldSanitize = true } = options;
 
+    if (typeof evaluation !== 'string' && !evaluation.persisted) {
+      const traces = this.memoryByOwner.get(evaluation);
+      return traces
+        ? Array.from(traces.values(), (t) => serializeMemoryTrace(t, shouldSanitize))
+        : [];
+    }
+    const evaluationId = typeof evaluation === 'string' ? evaluation : evaluation.id;
     try {
       logger.debug(`[TraceStore] Fetching traces for evaluation ${evaluationId}`);
       const db = (this.db ??= await getDbIfExists());
@@ -252,35 +338,35 @@ export class TraceStore {
         return [];
       }
 
-      // Get all traces for the evaluation
       const traces = await db
         .select()
         .from(tracesTable)
         .where(eq(tracesTable.evaluationId, evaluationId));
-      logger.debug(`[TraceStore] Found ${traces.length} traces for evaluation ${evaluationId}`);
 
-      // Get spans for each trace
-      const tracesWithSpans = await Promise.all(
-        traces.map(async (trace) => {
-          logger.debug(`[TraceStore] Fetching spans for trace ${trace.traceId}`);
-          const spans = await db
-            .select()
-            .from(spansTable)
-            .where(eq(spansTable.traceId, trace.traceId));
-          logger.debug(`[TraceStore] Found ${spans.length} spans for trace ${trace.traceId}`);
+      if (!traces.length) {
+        return [];
+      }
 
-          return {
-            traceId: trace.traceId,
-            evaluationId: trace.evaluationId,
-            testCaseId: trace.testCaseId,
-            metadata: trace.metadata ?? undefined,
-            spans: spans.map((span) => serializeSpan(span, shouldSanitize)),
-          };
-        }),
-      );
-
-      logger.debug(`[TraceStore] Returning ${tracesWithSpans.length} traces with spans`);
-      return tracesWithSpans;
+      // Keep traces with no spans and avoid repeating trace metadata for every span.
+      const byId = new Map<string, TraceData>();
+      for (const { traceId, testCaseId, metadata } of traces) {
+        byId.set(traceId, {
+          traceId,
+          evaluationId,
+          testCaseId,
+          metadata: metadata ?? undefined,
+          spans: [],
+        });
+      }
+      const spans = await db
+        .select({ span: spansTable })
+        .from(spansTable)
+        .innerJoin(tracesTable, eq(tracesTable.traceId, spansTable.traceId))
+        .where(eq(tracesTable.evaluationId, evaluationId));
+      for (const { span } of spans) {
+        byId.get(span.traceId)?.spans.push(serializeSpan(span, shouldSanitize ? 'display' : 'raw'));
+      }
+      return Array.from(byId.values());
     } catch (error) {
       logger.error(`[TraceStore] Failed to get traces for evaluation: ${error}`);
       throw error;
@@ -293,6 +379,10 @@ export class TraceStore {
   ): Promise<TraceData | null> {
     const { sanitizeAttributes: shouldSanitize = true } = options;
 
+    const memory = this.activeTraces.get(traceId);
+    if (memory) {
+      return serializeMemoryTrace(memory, shouldSanitize);
+    }
     try {
       logger.debug(`[TraceStore] Fetching trace ${traceId}`);
       const db = await this.getDatabase();
@@ -318,7 +408,7 @@ export class TraceStore {
         evaluationId: trace.evaluationId,
         testCaseId: trace.testCaseId,
         metadata: trace.metadata ?? undefined,
-        spans: spans.map((span) => serializeSpan(span, shouldSanitize)),
+        spans: spans.map((span) => serializeSpan(span, shouldSanitize ? 'display' : 'raw')),
       };
     } catch (error) {
       logger.error(`[TraceStore] Failed to get trace: ${error}`);
@@ -327,6 +417,10 @@ export class TraceStore {
   }
 
   async getTraceMetadata(traceId: string): Promise<Record<string, any> | undefined> {
+    const memory = this.activeTraces.get(traceId);
+    if (memory) {
+      return memory.trace.metadata ?? {};
+    }
     try {
       logger.debug(`[TraceStore] Fetching metadata for trace ${traceId}`);
       const traces = await (await this.getDatabase())
@@ -397,13 +491,19 @@ export class TraceStore {
       sanitizeAttributes: shouldSanitize = true,
     } = options;
 
+    const mode = shouldSanitize ? 'display' : 'raw';
     try {
       logger.debug(`[TraceStore] Fetching spans for trace ${traceId}`);
-      const rows = await (await this.getDatabase())
-        .select()
-        .from(spansTable)
-        .where(eq(spansTable.traceId, traceId))
-        .orderBy(asc(spansTable.startTime), asc(spansTable.spanId));
+      const memory = this.activeTraces.get(traceId);
+      const rows: StoredSpan[] = memory
+        ? Array.from(memory.spans.values()).sort(
+            (a, b) => a.startTime - b.startTime || a.spanId.localeCompare(b.spanId),
+          )
+        : await (await this.getDatabase())
+            .select()
+            .from(spansTable)
+            .where(eq(spansTable.traceId, traceId))
+            .orderBy(asc(spansTable.startTime), asc(spansTable.spanId));
 
       const rowsBySpanId = new Map(rows.map((row) => [row.spanId, row]));
       const graderOwnedSpanIds = new Map<string, boolean>();
@@ -418,7 +518,7 @@ export class TraceStore {
         const rawAttributes = row.attributes ?? {};
 
         if (!includeInternalSpans) {
-          let ancestor: typeof spansTable.$inferSelect | undefined = row;
+          let ancestor: StoredSpan | undefined = row;
           const visitedSpanIds = new Set<string>();
           let belongsToGrader = false;
 
@@ -461,7 +561,7 @@ export class TraceStore {
           continue;
         }
 
-        spanMap.set(row.spanId, serializeSpan(row, shouldSanitize, rawAttributes));
+        spanMap.set(row.spanId, serializeSpan(row, mode, rawAttributes));
       }
 
       let spans = Array.from(spanMap.values());

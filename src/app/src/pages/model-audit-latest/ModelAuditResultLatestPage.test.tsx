@@ -1,223 +1,78 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { callApi } from '@app/utils/api';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useModelAuditConfigStore } from '../model-audit/stores';
-import ModelAuditResultLatestPage from './ModelAuditResultLatestPage';
+import { mockCallApiRoutes } from '@app/tests/apiMocks';
+import {
+  expectEmptySetup,
+  installation,
+  listQuery,
+  openViewer,
+  resetViewer,
+  savedScan,
+  setDraft,
+} from '@app/tests/modelAudit';
+import { screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('@app/utils/api');
-vi.mock('../model-audit/stores');
+afterEach(resetViewer);
+const latest = '/model-audit';
+function latestRequest(url: string) {
+  const query = listQuery(url);
+  return (
+    query?.limit === 1 && query.offset === 0 && query.sort === 'createdAt' && query.order === 'desc'
+  );
+}
 
-// Mock the child components
-vi.mock('../model-audit/components/ResultsTab', () => ({
-  default: ({ scanResults }: { scanResults: unknown }) => (
-    <div data-testid="results-tab">
-      <span>Results: {scanResults ? 'present' : 'none'}</span>
-    </div>
-  ),
-}));
-
-vi.mock('../model-audit/components/ScannedFilesDialog', () => ({
-  default: () => <div data-testid="files-dialog" />,
-}));
-
-vi.mock('../model-audit/components/ModelAuditSkeleton', () => ({
-  LatestScanSkeleton: () => <div data-testid="loading-skeleton" />,
-}));
-
-const createMockScan = (id: string, name: string) => ({
-  id,
-  createdAt: Date.now(),
-  updatedAt: Date.now(),
-  name,
-  modelPath: '/test/model.bin',
-  hasErrors: false,
-  results: {
-    path: '/test',
-    success: true,
-    issues: [],
-  },
-  totalChecks: 5,
-  passedChecks: 5,
-  failedChecks: 0,
-  metadata: {
-    originalPaths: ['/test/model.bin'],
-  },
+it('retries the newest-scan request and shows the saved checks and original input paths', async () => {
+  const scan = savedScan({
+    name: null,
+    totalChecks: 3,
+    passedChecks: 2,
+    failedChecks: 1,
+    metadata: { originalPaths: ['/inputs/', 'tokenizer.json'] },
+    results: {
+      ...savedScan().results,
+      checks: [{ name: 'Pickle', status: 'failed', message: 'Disallowed opcode' }],
+    },
+  });
+  mockCallApiRoutes([
+    { path: latestRequest, status: 503 },
+    { path: latestRequest, response: { scans: [scan] } },
+  ]);
+  const { user } = openViewer(latest);
+  expect(screen.queryByText('No Model Scans Yet')).not.toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch latest scan');
+  expect(screen.getByRole('link', { name: 'View History' })).toHaveAttribute(
+    'href',
+    '/model-audits',
+  );
+  await user.click(screen.getByRole('button', { name: 'Try Again' }));
+  expect(await screen.findByRole('heading', { name: 'Latest Scan Results' })).toBeVisible();
+  for (const text of [
+    '/models/weights.npz',
+    'Total: 3',
+    'Passed: 2',
+    'Failed: 1',
+    'Disallowed opcode',
+    'No issue rows returned',
+  ]) {
+    expect(screen.getByText(text)).toBeVisible();
+  }
+  expect(screen.getByRole('link', { name: 'History' })).toHaveAttribute('href', '/model-audits');
+  await user.click(screen.getByRole('button', { name: 'Files' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Scanned Files' }));
+  expect(dialog.getByText('/inputs/').parentElement).toHaveTextContent('directory');
+  expect(dialog.getByText('tokenizer.json').parentElement).toHaveTextContent('file');
 });
 
-describe('ModelAuditResultLatestPage', () => {
-  const mockCallApi = vi.mocked(callApi);
-  const mockUseConfigStore = vi.mocked(useModelAuditConfigStore);
-  const mockStartNewScan = vi.fn();
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockUseConfigStore.mockImplementation((selector: any) =>
-      selector({ startNewScan: mockStartNewScan }),
-    );
-  });
-
-  const renderComponent = () => {
-    return render(
-      <TooltipProvider delayDuration={0}>
-        <MemoryRouter>
-          <ModelAuditResultLatestPage />
-        </MemoryRouter>
-      </TooltipProvider>,
-    );
-  };
-
-  it('should show loading state initially', () => {
-    mockCallApi.mockImplementation(() => new Promise(() => {})); // Never resolves
-
-    renderComponent();
-
-    expect(screen.getByTestId('loading-skeleton')).toBeInTheDocument();
-  });
-
-  it('should show empty state when no scans exist', async () => {
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [], total: 0 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByText('No Model Scans Yet')).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('Run Your First Scan')).toBeInTheDocument();
-  });
-
-  it('should display latest scan when available', async () => {
-    const mockScan = createMockScan('latest-scan', 'Latest Security Scan');
-
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [mockScan], total: 1 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      // The scan name is rendered in a heading by ScanResultHeader
-      expect(screen.getByRole('heading', { name: /Latest Security Scan/i })).toBeInTheDocument();
-    });
-
-    expect(screen.getByTestId('results-tab')).toBeInTheDocument();
-  });
-
-  it('should have navigation buttons', async () => {
-    const mockScan = createMockScan('latest-scan', 'Test Scan');
-
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [mockScan], total: 1 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByText('New Scan')).toBeInTheDocument();
-      // Button shows "History" not "View History" in normal state
-      expect(screen.getByText('History')).toBeInTheDocument();
-    });
-  });
-
-  it('should reset the draft before starting a new scan', async () => {
-    const user = userEvent.setup();
-    const mockScan = createMockScan('latest-scan', 'Test Scan');
-
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [mockScan], total: 1 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByText('New Scan')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByText('New Scan'));
-
-    expect(mockStartNewScan).toHaveBeenCalledTimes(1);
-  });
-
-  it('should show error state on fetch failure', async () => {
-    mockCallApi.mockResolvedValueOnce({
-      ok: false,
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByText('Failed to fetch latest scan')).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('Unable to load latest scan')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
-  });
-
-  it('should retry loading the latest scan from the error state', async () => {
-    const user = userEvent.setup();
-
-    mockCallApi
-      .mockResolvedValueOnce({
-        ok: false,
-      } as Response)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ scans: [], total: 0 }),
-      } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Try Again' }));
-
-    await waitFor(() => {
-      expect(screen.getByText('No Model Scans Yet')).toBeInTheDocument();
-    });
-    expect(mockCallApi).toHaveBeenCalledTimes(2);
-  });
-
-  it('should link to setup page from empty state', async () => {
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [], total: 0 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      expect(screen.getByText('Run Your First Scan')).toBeInTheDocument();
-    });
-
-    const setupLink = screen.getByText('Run Your First Scan').closest('a');
-    expect(setupLink).toHaveAttribute('href', '/model-audit/setup');
-  });
-
-  it('should display scan name or default title', async () => {
-    const mockScan = createMockScan('latest-scan', '');
-    (mockScan as { name: string | null }).name = null;
-
-    mockCallApi.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ scans: [mockScan], total: 1 }),
-    } as Response);
-
-    renderComponent();
-
-    await waitFor(() => {
-      // Default title "Latest Scan Results" is used when name is null
-      expect(screen.getByRole('heading', { name: /Latest Scan Results/i })).toBeInTheDocument();
-    });
-  });
+it.each([
+  { response: { scans: [savedScan()] }, title: 'Weights', action: 'New Scan' },
+  { response: { scans: [] }, title: 'No Model Scans Yet', action: 'Run Your First Scan' },
+  { status: 500, title: 'Unable to load latest scan', action: 'Go to Setup' },
+])('starts with an empty draft through $action', async ({ title, action, ...route }) => {
+  setDraft();
+  mockCallApiRoutes([{ path: latestRequest, ...route }, installation]);
+  const { user, router } = openViewer(latest);
+  expect(await screen.findByRole('heading', { name: title })).toBeVisible();
+  await user.click(screen.getByRole('link', { name: action }));
+  await expectEmptySetup();
+  expect(router.state.location.pathname).toBe('/model-audit/setup');
 });

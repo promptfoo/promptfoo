@@ -294,10 +294,12 @@ function redactSpan(
   sanitizeSensitiveAttributes = false,
 ): SpanData {
   const redactedValues = new Set<string>();
+  const displayValues = new Map<string, string>();
   const options = {
+    displayValues,
     redactAttributes,
     sanitizeSensitiveAttributes,
-    truncateValues: false,
+    truncateValues: sanitizeSensitiveAttributes,
     redactedValues,
   };
   const sanitizedAttributes = sanitizeTraceAttributes(span.attributes, options);
@@ -319,7 +321,7 @@ function redactSpan(
       sanitizedValue = sanitizedValue.split(redactedValue).join('[REDACTED]');
     }
 
-    return sanitizedValue as T;
+    return (sanitizedValue === value ? (displayValues.get(value) ?? value) : sanitizedValue) as T;
   };
 
   return {
@@ -502,7 +504,12 @@ async function fetchFromLocalStore(
       throw createTraceAbortError(abortSignal);
     }
     try {
-      const spans = await traceStore.getSpans(traceId, spanOptions);
+      // Match configured values before shortening them. The same pass applies
+      // the requested display protections before any spans enter trace context.
+      const spans = await traceStore.getSpans(
+        traceId,
+        redactAttributes?.length ? { ...spanOptions, sanitizeAttributes: false } : spanOptions,
+      );
 
       if (spans.length === 0) {
         if (attempt === maxRetries) {
