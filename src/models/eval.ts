@@ -41,7 +41,7 @@ import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
-import { convertTestResultsToTableRow } from '../util/exportToFile/index';
+import { buildTableRows, hasSessionMetadata } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
 import invariant from '../util/invariant';
 import {
@@ -1391,36 +1391,15 @@ export default class Eval {
     // Fetch all results for these test indices in a single query
     const allResults = await EvalResult.findManyByEvalIdAndTestIndices(this.id, testIndices);
 
-    // Check if any result has metadata.sessionId or metadata.sessionIds and add to vars header if not present
-    // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
-    // Single-turn strategies store a single sessionId in metadata.sessionId
-    const hasSessionIdInMetadata = allResults.some((result) => {
-      const hasSessionIds =
-        Array.isArray(result.metadata?.sessionIds) && result.metadata.sessionIds.length > 0;
-      const hasSessionId = Boolean(result.metadata?.sessionId);
-      const notInVars = !result.testCase?.vars?.sessionId;
-      return (hasSessionIds || hasSessionId) && notInVars;
-    });
-    if (hasSessionIdInMetadata && !vars.includes('sessionId')) {
-      // Append sessionId instead of re-sorting so we preserve the variable
-      // order the user defined in their config. See #244, #1320.
+    if (!vars.includes('sessionId') && allResults.some(hasSessionMetadata)) {
       vars.push('sessionId');
     }
 
-    // Group results by test index
-    const resultsByTestIdx = new Map<number, EvalResult[]>();
-    for (const result of allResults) {
-      if (!resultsByTestIdx.has(result.testIdx)) {
-        resultsByTestIdx.set(result.testIdx, []);
-      }
-      resultsByTestIdx.get(result.testIdx)!.push(result);
-    }
-
-    // Create table rows in the same order as the original query
+    const rows = buildTableRows(allResults, vars, this.prompts.length);
     for (const testIdx of testIndices) {
-      const results = resultsByTestIdx.get(testIdx) || [];
-      if (results.length > 0) {
-        body.push(convertTestResultsToTableRow(results, vars));
+      const row = rows.get(testIdx);
+      if (row) {
+        body.push(row);
       }
     }
 

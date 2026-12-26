@@ -17,39 +17,49 @@ export function convertEvalResultToTableCell(result: EvalResult): EvaluateTableO
   };
 }
 
-export function formatTableVariables(
-  result: { testCase?: { vars?: Record<string, unknown> }; metadata?: Record<string, unknown> },
-  names: string[],
-): string[] {
+export function hasSessionMetadata(result: { metadata?: Record<string, unknown> }): boolean {
+  const ids = result.metadata?.sessionIds;
+  return Boolean(result.metadata?.sessionId || (Array.isArray(ids) && ids.length));
+}
+
+function formatTableVariables(row: EvaluateTableRow, names: string[]): string[] {
   return names.map((name) => {
-    let value = result.testCase?.vars?.[name];
+    let value: unknown = row.test.vars?.[name];
     if (name === 'sessionId' && (value == null || value === '')) {
       // Multi-turn strategies can store one session ID per turn.
-      const ids = result.metadata?.sessionIds;
+      const metadata = row.outputs.find((cell) => cell && hasSessionMetadata(cell))?.metadata;
+      const ids = metadata?.sessionIds;
       if (Array.isArray(ids) && ids.length) {
         return ids.filter((id) => id != null && id !== '').join('\n');
       }
-      value = result.metadata?.sessionId;
+      value = metadata?.sessionId;
     }
     return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value);
   });
 }
 
-export function convertTestResultsToTableRow(
+export function buildTableRows(
   results: EvalResult[],
-  varsForHeader: string[],
-): EvaluateTableRow {
-  const row = {
-    description: results[0].description || undefined,
-    outputs: [] as EvaluateTableRow['outputs'],
-    vars: formatTableVariables(results[0], varsForHeader),
-    test: results[0].testCase,
-    testIdx: results[0].testIdx,
-  };
-
+  vars: string[],
+  promptCount: number,
+): Map<number, EvaluateTableRow> {
+  const rows = new Map<number, EvaluateTableRow>();
   for (const result of results) {
+    let row = rows.get(result.testIdx);
+    if (!row) {
+      row = {
+        description: result.description || undefined,
+        outputs: new Array(promptCount),
+        vars: [],
+        test: result.testCase,
+        testIdx: result.testIdx,
+      };
+      rows.set(result.testIdx, row);
+    }
     row.outputs[result.promptIdx] = convertEvalResultToTableCell(result);
   }
-
-  return row;
+  for (const row of rows.values()) {
+    row.vars = formatTableVariables(row, vars);
+  }
+  return rows;
 }

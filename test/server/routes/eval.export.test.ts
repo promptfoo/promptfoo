@@ -388,6 +388,8 @@ it('leaves room for a missing first or last prompt and its metric columns in bot
     ...columns('[echo] first', 'Metric: one', 'Metric: two'),
     ...columns('second', 'Metric: three'),
   ]);
+  const json = await table(record.id).query({ format: 'json' }).expect(200);
+  expect(json.body.body[0].outputs).toMatchObject([{ text: 'left' }, null]);
   expect(left[0]).toBe('left');
   expect(left.slice(8)).toEqual(Array(7).fill(''));
   expect(right.slice(0, 8)).toEqual(Array(8).fill(''));
@@ -416,7 +418,7 @@ it('preserves structured variables in both exports', async () => {
         metadata: { sessionIds: ['a', 'b'], strategyId: 'test' },
       },
     ],
-    ['input', 'sessionId'],
+    ['input'],
     { redteam: {} },
   );
   for (const [, row] of await bothExports(record)) {
@@ -425,10 +427,11 @@ it('preserves structured variables in both exports', async () => {
   }
 });
 
-it('writes the CSV header as soon as descriptions and metric columns are known', async () => {
+it('writes the CSV header as soon as all columns are known', async () => {
   const record = await save(
     [first],
     [{ testCase: { description: 'first row' } }, { testIdx: 150, response: { output: 'last' } }],
+    ['sessionId'],
   );
   const batches = record.fetchResultsBatched.bind(record);
   let read = 0;
@@ -538,4 +541,18 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
   for (const [, ...rows] of await bothExports(record)) {
     expect(rows.map(([value]) => value)).toEqual(['false', 'true', '0', '', '{"count":0}']);
   }
+});
+
+it('keeps provider errors and session IDs that first appear in a later batch', async () => {
+  const record = await save(
+    [first, second],
+    [
+      { testCase: { description: 'first' } },
+      { testIdx: 250, success: false, response: {}, error: 'Timed out' },
+      { testIdx: 250, promptIdx: 1, metadata: { sessionId: 'visit' } },
+    ],
+  );
+  const [web, cli] = await bothExports(record);
+  expect(web).toEqual(cli);
+  expect(cli[2].slice(0, 3)).toEqual(['', 'visit', 'Timed out']);
 });
