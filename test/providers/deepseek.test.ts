@@ -337,7 +337,8 @@ describe('completed model callback billing', () => {
   const cases = [
     { route: 'deepseek:deepseek-chat', cost: 1.12e-6, cached: 0, config: {} },
     { route: 'hyperbolic:deepseek-ai/DeepSeek-R1', cost: 7.54e-6, cached: undefined, config: {} },
-    { route: 'meta:chat:muse-spark-1.3', cost: 15.25e-6, cached: undefined, config: {} },
+    // Meta keeps the logical cost. The evaluator uses cached: true to record zero incurred cost.
+    { route: 'meta:chat:muse-spark-1.3', cost: 15.25e-6, cached: 15.25e-6, config: {} },
     {
       route: 'fireworks:accounts/fireworks/models/llama-v3p3-70b-instruct',
       cost: 13e-6,
