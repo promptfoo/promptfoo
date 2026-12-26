@@ -8,6 +8,7 @@ import {
   fetchWithCache,
   getCache,
   getHeadersForCacheKey,
+  hasSensitiveCacheValue,
   withCacheEnabled,
   withCacheNamespace,
 } from '../src/cache';
@@ -40,6 +41,34 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('bypasses oversized form candidates without blocking long plain text', () => {
+  const prefix = 'a '.repeat(64_000);
+  expect(hasSensitiveCacheValue(prefix)).toBe(false);
+  expect(hasSensitiveCacheValue(`${prefix}=x`)).toBe(true);
+  expect(hasSensitiveCacheValue(`${prefix}sub scription key=x`)).toBe(true);
+});
+
+it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', () => {
+  expect(hasSensitiveCacheValue('{"temperature":1.0}')).toBe(false);
+  expect(hasSensitiveCacheValue('  { "name": "\\u0041lice" }  ')).toBe(false);
+  expect(hasSensitiveCacheValue('[1.0, 2e3, {"enabled": true}]')).toBe(false);
+  expect(hasSensitiveCacheValue('{"apiKey":"opaque","apiKey":""}')).toBe(true);
+  expect(hasSensitiveCacheValue('{"apiKey":"ok","\\u0061piKey":"opaque"}')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('[{"reference":"ghp_' + 'a'.repeat(36) + '","reference":"ok"}]'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ apiKey: 'opaque' })))).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ temperature: 1.0 })))).toBe(false);
+  expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('data=%7B%22nested%22%3A%7B%22password%22%3A%22opaque%22%7D%7D'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('data=%7B%22temperature%22%3A1.0%7D')).toBe(false);
+  expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%ZZ%22%7D')).toBe(true);
+  expect(hasSensitiveCacheValue('headers%5BX-Honeycomb-Team%5D=opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('note=50%25+off')).toBe(false);
 });
 
 describe('request identity and replay', () => {

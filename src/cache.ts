@@ -24,8 +24,15 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import {
+  isNonCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrlForLogging,
+} from './util/sanitizer';
 import { sleep } from './util/time';
+import { isUuid } from './util/uuid';
 import type { Cache } from 'cache-manager';
 
 import type { CacheOptions } from './types/cache';
@@ -393,6 +400,202 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
     );
   }
   return false;
+}
+
+function decodeFormComponent(component: string): string {
+  try {
+    return decodeURIComponent(component.replace(/\+/g, ' '));
+  } catch {
+    // Match URLSearchParams: decode valid escapes and keep malformed ones literal.
+    return new URLSearchParams(`value=${component}`).get('value') ?? component;
+  }
+}
+
+function hasSensitiveFormValue(text: string, fieldName: string, depth: number): boolean {
+  // Form bodies can carry URL-encoded JSON whose credential fields are invisible
+  // to the raw-text checks. Oversized form-like candidates already bypass the cache.
+  if (!text.includes('=') || text.length > 16_384) {
+    return false;
+  }
+  for (const segment of text.split(/[?&;#]/)) {
+    const equalsIndex = segment.indexOf('=');
+    if (equalsIndex <= 0) {
+      continue;
+    }
+    const rawKey = segment.slice(0, equalsIndex);
+    const rawValue = segment.slice(equalsIndex + 1);
+    if (!rawValue) {
+      continue;
+    }
+    const key = decodeFormComponent(rawKey);
+    const value = decodeFormComponent(rawValue);
+    if (hasSensitiveCacheValue(key, '', depth + 1)) {
+      return true;
+    }
+    // Apply decoded field-name context even when the value spelling is unchanged,
+    // but do not re-parse unchanged plain text as another form body.
+    if (hasSensitiveCacheValue(value, key || fieldName, depth + 1, value === rawValue)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSensitiveCacheText(
+  text: string,
+  fieldName: string,
+  depth: number,
+  skipForm: boolean,
+): boolean {
+  // Form and query keys in arbitrary text can make URL sanitization costly.
+  // Skip the cache instead of partially scanning an oversized candidate.
+  if (
+    text.length > 16_384 &&
+    (text.includes('=') || (text.includes('?') && (text.startsWith('/') || URL.canParse(text))))
+  ) {
+    return true;
+  }
+  if (!skipForm && hasSensitiveFormValue(text, fieldName, depth)) {
+    return true;
+  }
+  if (
+    looksLikeSecret(text) ||
+    text.includes('PRIVATE KEY-----') ||
+    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
+  ) {
+    return true;
+  }
+  // Short Basic credentials still encode "user:password". Check the
+  // separator to avoid classifying phrases like "basic math" as credentials.
+  for (const [, token] of text.matchAll(/\bbasic\s+(?=([\w+/=-]{1,19}))/gi)) {
+    if (Buffer.from(token, 'base64').includes(':')) {
+      return true;
+    }
+  }
+  // Scan whole words once. Key assignments and HTTP headers can carry
+  // short credentials that don't look like tokens on their own.
+  for (const [, word, assignment] of text.matchAll(/([\w-]+)(["']?\s*[:=])?/g)) {
+    if (looksLikeSecret(word) || (assignment && isSecretEnvVarName(word.replace(/-/g, '_')))) {
+      return true;
+    }
+  }
+  // Apply the identifier exception per match, including script extensions.
+  for (const [token] of text.matchAll(/\b[a-z][a-z0-9]{1,15}_[\w.-]{20,}/gi)) {
+    if (!/^[a-z]{1,19}(?:_[a-z]{1,19})+(?:\.[a-z]{1,5})?\.?$/.test(token)) {
+      return true;
+    }
+  }
+  // Logging masks UUID path segments. A bare UUID under a non-secret ID
+  // field isn't a URL. Retain the stricter checks for paths and JWTs.
+  return !(/id$/i.test(fieldName) && isUuid(text)) && sanitizeUrlForLogging(text) !== text;
+}
+
+const JSON_TOKEN_RE =
+  /"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * JSON.parse keeps only the last duplicate property, dropping earlier values before
+ * callers can inspect them. Walk the already-valid JSON once to catch duplicate keys.
+ */
+function hasDuplicateJsonKeys(text: string): boolean {
+  type Frame = { type: 'object'; keys: Set<string>; expectKey: boolean } | { type: 'array' };
+  const stack: Frame[] = [];
+  for (const [token] of text.matchAll(JSON_TOKEN_RE)) {
+    const top = stack[stack.length - 1];
+    if (token === '{') {
+      stack.push({ type: 'object', keys: new Set(), expectKey: true });
+    } else if (token === '[') {
+      stack.push({ type: 'array' });
+    } else if (token === '}' || token === ']') {
+      stack.pop();
+    } else if (token === ',') {
+      if (top?.type === 'object') {
+        top.expectKey = true;
+      }
+    } else if (token === ':') {
+      if (top?.type === 'object') {
+        top.expectKey = false;
+      }
+    } else if (token.startsWith('"') && top?.type === 'object' && top.expectKey) {
+      const key = JSON.parse(token) as string;
+      if (top.keys.has(key)) {
+        return true;
+      }
+      top.keys.add(key);
+      top.expectKey = false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
+ * Expects JSON-like input without circular references.
+ */
+export function hasSensitiveCacheValue(
+  value: unknown,
+  fieldName = '',
+  depth = 0,
+  skipForm = false,
+): boolean {
+  if (value == null || value === '') {
+    return false;
+  }
+  // Check each path component as well as compound env var names.
+  const fields = fieldName.replace(/-/g, '_').split(/[.\[\]"'\s]+/);
+  if (depth > 16 || fields.some(isSecretEnvVarName)) {
+    return true;
+  }
+
+  const headers = fields.some((field) => field.toLowerCase() === 'headers');
+  if (headers && fields.length > 1) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const isStructured = text.startsWith('{') || text.startsWith('[');
+    if (isStructured || text.startsWith('"')) {
+      try {
+        const parsed = JSON.parse(text);
+        // Duplicate properties can hide credentials from the recursive check.
+        // Non-secret JSON keeps caching regardless of its original spelling.
+        if (isStructured && hasDuplicateJsonKeys(text)) {
+          return true;
+        }
+        return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
+      } catch {
+        // A bracketed role marker can start plain text. Keep malformed
+        // structured payloads out of the cache.
+        if (isStructured && !/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
+          return true;
+        }
+      }
+    }
+    return headers || hasSensitiveCacheText(text, fieldName, depth, skipForm);
+  }
+  if (typeof value !== 'object') {
+    return false;
+  }
+
+  if (!headers && Array.isArray(value)) {
+    return value.some((item) => hasSensitiveCacheValue(item, '', depth + 1));
+  }
+
+  // Headers can be a record or an array of [name, value] pairs.
+  const entries = headers && Array.isArray(value) ? value : Object.entries(value);
+  return entries.some((entry) => {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      return true;
+    }
+    const [key, nested] = entry;
+    return (
+      typeof key !== 'string' ||
+      (headers && !isNonCredentialHeader(key)) ||
+      // Map keys are hashed verbatim too, even when the value is null.
+      hasSensitiveCacheValue(key, '', depth + 1) ||
+      hasSensitiveCacheValue(nested, key, depth + 1)
+    );
+  });
 }
 
 function getJsonValueForFetchCacheKey(value: unknown, fieldName?: string): unknown {

@@ -2,12 +2,13 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 
-import { getCache, isCacheEnabled } from '../cache';
+import { getCache, hasSensitiveCacheValue, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { sanitizeScriptContext } from './scriptContext';
+import { shouldBustProviderCache } from './shared';
 
 import type {
   ApiProvider,
@@ -50,6 +51,25 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
+/**
+ * Scripts receive vars in their context argument, so vars must be part of the cache key.
+ * The evaluator's runtime vars identify the run and the step, not the input. Keeping them
+ * would prevent cache reuse between runs. Repeats are already separated by cache namespace.
+ * Key order is preserved because scripts can observe it.
+ */
+function cacheableVars(vars: unknown): unknown {
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    return vars;
+  }
+  const {
+    __evalId: _evalId,
+    __evalStepId: _evalStepId,
+    __repeatIndex: _repeatIndex,
+    ...inputs
+  } = vars as Record<string, unknown>;
+  return inputs;
+}
+
 export class ScriptCompletionProvider implements ApiProvider {
   constructor(
     private scriptPath: string,
@@ -68,29 +88,37 @@ export class ScriptCompletionProvider implements ApiProvider {
       logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
     }
 
-    const { value, usesCustomSerialization } = sanitizeScriptContext(
+    const { value, vars, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
-        : undefined;
+    const optionsJson = safeJsonStringify(this.options || {}) as string;
+    let cacheKey: string | undefined;
+    if (
+      fileHashes.length &&
+      !usesCustomSerialization &&
+      isCacheEnabled() &&
+      !shouldBustProviderCache(context)
+    ) {
+      const inputs = [this.scriptPath, prompt, optionsJson, cacheableVars(vars)];
+      if (!hasSensitiveCacheValue(inputs)) {
+        const digest = crypto
+          .createHash('sha256')
+          .update(safeJsonStringify([fileHashes, ...inputs]) as string)
+          .digest('hex');
+        cacheKey = `exec:${digest}`;
+      }
+    }
 
-    let cachedResult;
-    if (cacheKey !== undefined && isCacheEnabled()) {
+    if (cacheKey !== undefined) {
       const cache = await getCache();
-      cachedResult = await cache.get(cacheKey);
+      const cachedResult = await cache.get(cacheKey);
 
       if (cachedResult) {
         logger.debug(`Returning cached result for script ${this.scriptPath}: ${cachedResult}`);
         return { ...JSON.parse(cachedResult as string), cached: true };
       }
-    } else if (fileHashes.length === 0 && isCacheEnabled()) {
-      logger.warn(
-        `Could not hash any files for command ${this.scriptPath}, caching will not be used`,
-      );
     }
 
     return new Promise<ProviderResponse>((resolve, reject) => {
@@ -98,7 +126,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
         prompt,
-        safeJsonStringify(this.options || {}) as string,
+        optionsJson,
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
