@@ -350,6 +350,7 @@ it('saves a colon-qualified Vertex Responses model imported from YAML', async ()
 
 it.each([
   ['openai:responses:gpt-6.2-astra', 'openai'],
+  ['openai:codex-sdk:gpt-6.2-sol', 'codex-sdk'],
   ['openai:gpt-6.3-astra-healthcare', 'openai'],
   ['openrouter:openai/gpt-6.3-astra', 'openrouter'],
   ['vercel:openai/gpt-6.3-astra', 'vercel'],
@@ -363,7 +364,7 @@ it.each([
 });
 
 it.each([
-  ['openai:codex-sdk:gpt-6.2-sol', 'openai'],
+  ['openai:codex-sdk:gpt-6.2-sol', 'codex-sdk'],
   ['litellm:openai/gpt-6.2-sol', 'litellm'],
 ])('round-trips the model target %s through YAML import and Run Now', async (id, type) => {
   const user = await upload(id, { purpose: 'Answer questions' });
