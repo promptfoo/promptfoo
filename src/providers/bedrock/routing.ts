@@ -79,7 +79,10 @@ export function getBedrockModelRouteError(
   ) {
     return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
   }
-  const gpt = /^(?:[^:/]+\.)?(gpt-[^:/]+)$/.exec(profileModel)?.[1];
+  // Leave opaque ARNs alone. Without a prefix, slice(0) keeps the bare ID.
+  const gpt = /[:/]/.test(profileModel)
+    ? undefined
+    : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
   if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
     return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
   }
