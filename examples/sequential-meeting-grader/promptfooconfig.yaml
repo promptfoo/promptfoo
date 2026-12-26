@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Sequential meeting summary grading phases
+prompts:
+  - '{{summary}}'
+providers:
+  - echo
+defaultTest:
+  options:
+    provider: openai:gpt-6-sol
+  vars:
+    transcript: Alice will send the revised budget on Tuesday. Bob will review it on Thursday.
+  assert:
+    - type: javascript
+      value: file://grader.mjs
+tests:
+  - description: Faithful summary
+    vars:
+      summary: Alice sends the revised budget Tuesday; Bob reviews it Thursday.
+  - description: Incorrect owner and deadline
+    vars:
+      summary: Bob sends the revised budget Wednesday; Alice reviews it Friday.
