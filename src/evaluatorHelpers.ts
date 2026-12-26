@@ -57,18 +57,26 @@ export async function extractTextFromPDF(pdfPath: string): Promise<string> {
 // strings themselves do not count toward this budget.
 const MAX_VARIABLE_EXPANSION = 8 * 1024 * 1024;
 
-function getVariableDependencies(
-  value: string,
-  ordinaryVars: Set<string>,
-  regex: RegExp,
-): Set<string> {
+function getVariableDependencies(value: string, regex: RegExp): Set<string> {
   const references = new Set<string>();
   for (const [, name] of value.matchAll(regex)) {
-    if (ordinaryVars.has(name)) {
-      references.add(name);
-    }
+    references.add(name);
   }
   return references;
+}
+
+function buildVariableDependencies(
+  variables: Record<string, VarValue>,
+  regex: RegExp,
+  isSkipped: (key: string) => boolean,
+): Map<string, Set<string>> {
+  const dependencies = new Map<string, Set<string>>();
+  for (const [key, value] of Object.entries(variables)) {
+    if (typeof value === 'string' && !isSkipped(key)) {
+      dependencies.set(key, getVariableDependencies(value, regex));
+    }
+  }
+  return dependencies;
 }
 
 function findCyclicVariables(dependencies: Map<string, Set<string>>): Set<string> {
@@ -76,14 +84,20 @@ function findCyclicVariables(dependencies: Map<string, Set<string>>): Set<string
   const remainingReferences = new Map<string, number>();
   const ready: string[] = [];
   for (const [key, references] of dependencies) {
-    remainingReferences.set(key, references.size);
-    if (references.size === 0) {
-      ready.push(key);
-    }
+    let count = 0;
     for (const name of references) {
+      // Only ordinary string variables are vertices. Other names cannot form cycles.
+      if (!dependencies.has(name)) {
+        continue;
+      }
+      count++;
       const parents = dependents.get(name) ?? [];
       parents.push(key);
       dependents.set(name, parents);
+    }
+    remainingReferences.set(key, count);
+    if (count === 0) {
+      ready.push(key);
     }
   }
 
@@ -111,18 +125,8 @@ export function resolveVariables(
   const regex = /\{\{\s*(\w+)\s*\}\}/g; // Matches {{variableName}}, {{ variableName }}, etc.
   const skippedVars = new Set(skipResolveVars);
   const resolvedFromSkipped = varsResolvedFromSkipped ?? new Set<string>();
-  const ordinaryVars = new Set(
-    Object.keys(variables).filter(
-      (key) =>
-        typeof variables[key] === 'string' &&
-        !skippedVars.has(key) &&
-        !resolvedFromSkipped.has(key),
-    ),
-  );
-  const dependencies = new Map<string, Set<string>>();
-  for (const key of ordinaryVars) {
-    dependencies.set(key, getVariableDependencies(variables[key] as string, ordinaryVars, regex));
-  }
+  const isSkipped = (key: string) => skippedVars.has(key) || resolvedFromSkipped.has(key);
+  const dependencies = buildVariableDependencies(variables, regex, isSkipped);
   let cyclicVars = findCyclicVariables(dependencies);
   let remainingExpansion = MAX_VARIABLE_EXPANSION;
 
@@ -142,28 +146,28 @@ export function resolveVariables(
     let iterations = 0;
     do {
       resolved = true;
-      for (const key of ordinaryVars) {
-        const value = variables[key] as string;
-        if (resolvedFromSkipped.has(key) || !value.includes('{{')) {
+      for (const [key, previousReferences] of dependencies) {
+        const value = variables[key];
+        if (typeof value !== 'string' || resolvedFromSkipped.has(key) || !value.includes('{{')) {
           continue;
         }
-        const inheritedDependencies = new Set(dependencies.get(key));
+        const inheritedDependencies = new Set(previousReferences);
         let referencesSkipped = false;
         // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
         const newValue = value.replace(regex, (placeholder: string, varName: string) => {
           const replacement = Object.prototype.hasOwnProperty.call(variables, varName)
             ? variables[varName]
             : undefined;
-          const isSkipped = skippedVars.has(varName) || resolvedFromSkipped.has(varName);
+          const opaque = isSkipped(varName);
           if (
             replacement === undefined ||
-            isSkipped !== resolveSkipped ||
-            (!isSkipped && cyclicVars.has(varName))
+            opaque !== resolveSkipped ||
+            (!opaque && cyclicVars.has(varName))
           ) {
             return placeholder;
           }
-          referencesSkipped ||= isSkipped;
-          if (!isSkipped) {
+          referencesSkipped ||= opaque;
+          if (!opaque) {
             dependencies.get(varName)?.forEach((name) => inheritedDependencies.add(name));
           }
           const text = String(replacement);
@@ -183,11 +187,13 @@ export function resolveVariables(
         if (resolveSkipped) {
           continue;
         }
-        const references = getVariableDependencies(newValue, ordinaryVars, regex);
+        const references = getVariableDependencies(newValue, regex);
         dependencies.set(key, references);
         // Inlining an acyclic dependency can only carry over existing
         // paths. A newly assembled reference can introduce a cycle.
-        if ([...references].some((name) => !inheritedDependencies.has(name))) {
+        if (
+          [...references].some((name) => dependencies.has(name) && !inheritedDependencies.has(name))
+        ) {
           cyclicVars = findCyclicVariables(dependencies);
         }
       }
