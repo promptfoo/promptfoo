@@ -1049,7 +1049,9 @@ The binary GPT-4o mini TTS response does not provide token usage, so Promptfoo l
 <Link id="transcription-configuration-options" />
 <Link id="diarization-example" />
 
-Use `openai:transcription:gpt-transcribe` for recorded audio. Set the prompt to an absolute audio file path or one relative to the configuration directory. Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
+Use `openai:transcription:gpt-transcribe` for recorded audio. Set the prompt to an absolute audio file path or one relative to the config base directory. This defaults to the directory of the first config file. If you previously supplied a path from your working directory, update it before running the eval. For example, with `fixtures/promptfooconfig.yaml` and `fixtures/sample.wav`, use `sample.wav`.
+
+Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
 
 ```yaml
 providers:
