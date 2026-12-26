@@ -50,6 +50,9 @@ server.on('upgrade', (request, socket, head) => {
     const send = (event) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event));
     };
+    const controller = new AbortController();
+    ws.once('close', () => controller.abort());
+    const options = { signal: controller.signal };
     const streaming = route === '/ws-stream';
     if (streaming) send({ type: 'ready' });
 
@@ -62,13 +65,13 @@ server.on('upgrade', (request, socket, head) => {
         }
         let response;
         if (streaming) {
-          const stream = openai.responses.stream({ model, input });
+          const stream = openai.responses.stream({ model, input }, options);
           stream.on('response.output_text.delta', ({ delta }) =>
             send({ type: 'delta', message: delta }),
           );
           response = await stream.finalResponse();
         } else {
-          response = await openai.responses.create({ model, input });
+          response = await openai.responses.create({ model, input }, options);
         }
         if (response.status !== 'completed' || !response.output_text?.trim()) {
           throw new Error('No completed text response');
