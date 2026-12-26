@@ -15,14 +15,7 @@ import { sha256 } from '../util/createHash';
 import { sanitizeTracingConfigForPersistence } from '../util/sanitizer';
 import type { Command } from 'commander';
 
-import type {
-  EvaluateResult,
-  EvaluateSummaryV2,
-  EvaluateSummaryV3,
-  ExportedBlobAsset,
-  TraceData,
-  TraceSpan,
-} from '../types';
+import type { EvaluateResult, ExportedBlobAsset, TraceData, TraceSpan } from '../types';
 
 function extractEvalId(evalData: any): string | undefined {
   return evalData.evalId || evalData.id;
@@ -99,29 +92,6 @@ const MAX_EXPORTED_BLOB_BASE64_LENGTH = Math.ceil(BLOB_MAX_SIZE / 3) * 4 + 4;
 // Portable exports are untrusted input; imported blobs must not become active same-origin content.
 const IMPORTED_BLOB_MIME_TYPE_FALLBACK = 'application/octet-stream';
 
-function isImportableV3Results(results: unknown): results is EvaluateSummaryV3 {
-  const candidate = results as Partial<EvaluateSummaryV3>;
-  return (
-    results !== null &&
-    typeof results === 'object' &&
-    candidate.version === 3 &&
-    Array.isArray(candidate.prompts) &&
-    Array.isArray(candidate.results)
-  );
-}
-
-function isImportableLegacyResults(results: unknown): results is EvaluateSummaryV2 {
-  const candidate = results as Partial<EvaluateSummaryV2>;
-  return (
-    results !== null &&
-    typeof results === 'object' &&
-    candidate.version !== 3 &&
-    Array.isArray(candidate.results) &&
-    candidate.table !== null &&
-    typeof candidate.table === 'object'
-  );
-}
-
 function isImportableBlobAsset(asset: unknown): asset is ExportedBlobAsset {
   const candidate = asset as Partial<ExportedBlobAsset>;
   return (
@@ -173,13 +143,9 @@ interface PreparedBlobAsset {
 }
 
 function prepareBlobAssets(
-  blobAssets: unknown,
+  blobAssets: unknown[],
   referencedBlobHashes: ReadonlySet<string>,
 ): PreparedBlobAsset[] {
-  if (!Array.isArray(blobAssets)) {
-    return [];
-  }
-
   const preparedAssets: PreparedBlobAsset[] = [];
   for (const asset of blobAssets) {
     if (!isImportableBlobAsset(asset)) {
@@ -355,13 +321,20 @@ interface ImportedEvalContext {
   importAuthor: string | undefined;
 }
 
-function prepareImportArtifacts(
-  evalData: any,
-  importV3: boolean,
-): {
-  traces: TraceData[];
-  blobAssets: PreparedBlobAsset[];
-} {
+function prepareImportArtifacts(evalData: any) {
+  const { results } = evalData;
+  const importV3 = results?.version === 3;
+  if (
+    !results ||
+    typeof results !== 'object' ||
+    !Array.isArray(results.results) ||
+    (importV3
+      ? !Array.isArray(results.prompts)
+      : results.table === null || typeof results.table !== 'object')
+  ) {
+    throw new Error('Unsupported eval export results format');
+  }
+
   const traces = importV3 ? prepareTraces(evalData.traces) : [];
   const blobAssets =
     importV3 && Array.isArray(evalData.blobAssets) && evalData.blobAssets.length > 0
@@ -376,7 +349,7 @@ function prepareImportArtifacts(
         )
       : [];
 
-  return { traces, blobAssets };
+  return { importV3, traces, blobAssets };
 }
 
 async function createImportedV3Eval(
@@ -440,45 +413,19 @@ export function importCommand(program: Command) {
         const importId = extractEvalId(evalData);
         const importCreatedAt = extractCreatedAt(evalData);
         const importAuthor = extractAuthor(evalData);
-        let existingEval: Eval | undefined;
-
-        let importV3 = false;
-        let artifacts: ReturnType<typeof prepareImportArtifacts> | undefined;
-        const prepareArtifacts = () => {
-          if (!artifacts) {
-            importV3 = isImportableV3Results(evalData.results);
-            const importLegacy = isImportableLegacyResults(evalData.results);
-            if (!importV3 && !importLegacy) {
-              throw new Error('Unsupported eval export results format');
-            }
-            artifacts = prepareImportArtifacts(evalData, importV3);
-          }
-          return artifacts;
-        };
-
-        // Validate replacement artifacts before consulting the database. A
-        // transient lock on the eval row should not mask a corrupt import file,
-        // and this preflight has no filesystem or database side effects.
-        if (cmdObj.force) {
-          prepareArtifacts();
+        // A corrupt --force replacement must fail before a database lock can mask it.
+        // Ordinary imports report an ID collision before validating the artifacts.
+        const preflight = cmdObj.force ? prepareImportArtifacts(evalData) : undefined;
+        const existingEval = importId && !cmdObj.newId ? await Eval.findById(importId) : undefined;
+        if (existingEval && !cmdObj.force) {
+          logger.error(
+            `Eval ${importId} already exists. Use --new-id to import with a new ID, or --force to replace it.`,
+          );
+          process.exitCode = 1;
+          return;
         }
 
-        if (importId && !cmdObj.newId) {
-          const existing = await Eval.findById(importId);
-          if (existing) {
-            if (cmdObj.force) {
-              existingEval = existing;
-            } else {
-              logger.error(
-                `Eval ${importId} already exists. Use --new-id to import with a new ID, or --force to replace it.`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-          }
-        }
-
-        const { traces, blobAssets } = prepareArtifacts();
+        const { importV3, traces, blobAssets } = preflight ?? prepareImportArtifacts(evalData);
 
         // Restore embedded media before the destructive replace so a corrupt
         // artifact cannot delete the existing eval. blobAssets is empty for v2.

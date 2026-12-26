@@ -12,7 +12,7 @@ import { getOutputFileFormat, SUPPORTED_OUTPUT_FILE_FORMATS } from '../util/outp
 import { promptfooCommand } from '../util/promptfooCommand';
 import type { Command } from 'commander';
 
-import type { CommandLineOptions, UnifiedConfig } from '../types/index';
+import type { UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export function evalCommand(
@@ -181,11 +181,9 @@ export function evalCommand(
     .option('--no-progress-bar', 'Do not show progress bar')
     .action(async (opts: EvalCommandOptions, command: Command) => {
       const ordinaryEval = !program.parent;
-      let validatedOpts: z.infer<typeof EvalCommandSchema>;
+      let validatedOpts: EvalCommandOptions;
       try {
-        const optsWithAliases = normalizeTagOption(
-          opts as EvalCommandOptions & { tag?: Record<string, string> },
-        );
+        const optsWithAliases = normalizeTagOption(opts);
         if (ordinaryEval) {
           // Commander may consume common options on the parent command.
           optsWithAliases.envPath = command.optsWithGlobals().envPath;
@@ -257,7 +255,7 @@ export function evalCommand(
         );
       }
       await doEval(
-        validatedOpts as Partial<CommandLineOptions & Command>,
+        validatedOpts,
         defaultConfig,
         defaultConfigPath,
         { ...evaluateOptions, eventSource: 'cli' },

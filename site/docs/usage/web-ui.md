@@ -29,8 +29,10 @@ See [`promptfoo view`](/docs/usage/command-line#promptfoo-view) for CLI options.
 
 - **Eval selector** - Switch between evals
 - **Display mode** - Filter: All, Failures, Passes, Errors, Different, Highlights
-- **Search** - Text or regex
+- **Search** - Text, with regex highlighting in output cells
 - **Filters** - By metrics, metadata, pass/fail. Operators: `=`, `contains`, `>`, `<`
+
+Search checks responses, grading reasons, comments, named scores, variables, and metadata. A matching result brings the whole row into view, but filtered metrics count only matching results across all pages. Above 50,000 matches, the column summaries show totals for the full eval. Narrow the filters to see filtered metrics.
 
 ![Display mode dropdown](/img/docs/web-ui-display-mode.png)
 

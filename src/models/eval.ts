@@ -64,7 +64,6 @@ import {
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
-  queryTestIndicesOptimized,
 } from './evalPerformance';
 import EvalResult, {
   asEvaluateResult,
@@ -81,20 +80,26 @@ import { generateIdFromPrompt } from './prompt';
 
 import type { EvalResultsFilterMode, TraceData } from '../types/index';
 
-/**
- * Database query result type interfaces
- * These types ensure type safety for raw SQL queries that don't use Drizzle's query builder
- */
+type ResultFilters = {
+  filterMode?: EvalResultsFilterMode;
+  searchQuery?: string;
+  filters?: string[];
+};
 
-/** Result from COUNT queries using db.get() - count may be null if query fails */
-interface FilteredCountRow {
-  count: number | null;
-}
+type PageOptions = ResultFilters & {
+  offset?: number;
+  limit?: number;
+};
 
-/** Result from queries selecting test_idx column */
-interface TestIndexRow {
-  test_idx: number;
-}
+// Only fixed SQL fragments can be operators. Both the key and threshold are bound values.
+const metricComparisons = new Map([
+  ['eq', sql`=`],
+  ['neq', sql`!=`],
+  ['gt', sql`>`],
+  ['gte', sql`>=`],
+  ['lt', sql`<`],
+  ['lte', sql`<=`],
+]);
 
 /** Result from queries selecting distinct metadata or variable keys */
 interface MetadataKeyResult {
@@ -238,6 +243,40 @@ export function combineFilterConditions(
 }
 
 export class EvalQueries {
+  // Comparison tables use the base page's exact indices, including an empty page.
+  static async getTableRows(evaluation: Eval, testIndices: number[]) {
+    const vars = Array.from(evaluation.vars);
+    const allResults = await EvalResult.findManyByEvalIdAndTestIndices(evaluation.id, testIndices);
+
+    // Append metadata-only session IDs without reordering configured variables.
+    if (
+      !vars.includes('sessionId') &&
+      allResults.some(
+        ({ metadata, testCase }) =>
+          !testCase?.vars?.sessionId &&
+          (metadata?.sessionId ||
+            (Array.isArray(metadata?.sessionIds) && metadata.sessionIds.length > 0)),
+      )
+    ) {
+      vars.push('sessionId');
+    }
+
+    const grouped = new Map<number, EvalResult[]>();
+    for (const result of allResults) {
+      const group = grouped.get(result.testIdx);
+      if (group) {
+        group.push(result);
+      } else {
+        grouped.set(result.testIdx, [result]);
+      }
+    }
+    const body = testIndices.flatMap((index) => {
+      const results = grouped.get(index);
+      return results ? [convertTestResultsToTableRow(results, vars)] : [];
+    });
+    return { head: { prompts: evaluation.prompts, vars }, body };
+  }
+
   static async getVarsFromEvals(evals: readonly Pick<Eval, 'id'>[]) {
     // Imports can use arbitrary IDs, including names such as 'constructor'.
     const vars: Record<string, string[]> = Object.create(null);
@@ -957,28 +996,9 @@ export default class Eval {
     return await EvalResult.findManyByEvalId(this.id, { testIdx });
   }
 
-  /**
-   * CRITICAL: Builds the WHERE SQL clause for filtering results.
-   * This is the single source of truth for all filtering logic.
-   * Used by both queryTestIndices() (pagination) and getFilteredMetrics().
-   *
-   * SECURITY: This method uses Drizzle's sql template strings for parameterized queries
-   * to prevent SQL injection. All user-provided values are passed as parameters,
-   * not interpolated into the SQL string.
-   *
-   * Any changes to filter logic MUST be made here to ensure consistency
-   * between displayed rows and calculated metrics.
-   *
-   * @returns SQL fragment (without "WHERE" keyword) that can be used in queries
-   */
-  private buildFilterWhereSql(opts: {
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  }): SQL<unknown> {
-    const mode: EvalResultsFilterMode = opts.filterMode ?? 'all';
-
-    // Build filter conditions as SQL fragments
+  /** Pagination and per-prompt metrics must select the same results. */
+  private buildFilterWhereSql(opts: ResultFilters): SQL<unknown> {
+    const mode = opts.filterMode ?? 'all';
     const conditions: SQL<unknown>[] = [sql`eval_id = ${this.id}`];
 
     if (mode === 'errors') {
@@ -996,7 +1016,7 @@ export default class Eval {
         EXISTS (
           SELECT 1
           FROM json_each(grading_result, '$.componentResults')
-          WHERE json_extract(value, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
+          WHERE type = 'object' AND json_extract(value, '$.assertion.type') = ${HUMAN_ASSERTION_TYPE}
         )
       `);
     }
@@ -1026,6 +1046,7 @@ export default class Eval {
           typeof operator !== 'string' ||
           (logicOperator !== undefined && typeof logicOperator !== 'string') ||
           (field !== undefined && typeof field !== 'string') ||
+          (value === undefined && operator !== 'exists' && operator !== 'is_defined') ||
           (value !== undefined && typeof value !== 'string' && typeof value !== 'number')
         ) {
           logger.warn('Ignoring invalid eval filter fields');
@@ -1034,80 +1055,22 @@ export default class Eval {
         let condition: SQL<unknown> | null = null;
 
         if (type === 'metric') {
-          // For backward compatibility: old filters use 'value' for metric name with 'equals' operator
-          // New filters use 'field' for metric name with comparison operators
-          const metricKey = field || value;
-          if (!metricKey) {
-            logger.warn('Invalid metric filter: missing field and value', { filter });
+          // Legacy "equals" filters keep the metric name in value.
+          const key = field || value;
+          if (!key) {
             return;
           }
-
-          // Value must be a number
-          const numericValue = typeof value === 'number' ? value : Number.parseFloat(String(value));
-
           if (operator === 'is_defined' || (operator === 'equals' && !field)) {
-            // 'is_defined': new operator that checks if metric exists
-            // 'equals' without field: old format for backward compatibility
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(named_scores)
-              WHERE json_each.key = ${metricKey}
-            )`;
-          }
-          // For the numeric operators, validate that the value is a number
-          else if (Number.isFinite(numericValue)) {
-            if (operator === 'eq') {
+            condition = sql`EXISTS (SELECT 1 FROM json_each(named_scores) WHERE key = ${key})`;
+          } else {
+            const comparison = metricComparisons.get(operator);
+            const threshold = Number(value);
+            if (comparison && String(value).trim() && Number.isFinite(threshold)) {
               condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) = ${numericValue}
-              )`;
-            } else if (operator === 'neq') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) != ${numericValue}
-              )`;
-            } else if (operator === 'gt') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) > ${numericValue}
-              )`;
-            } else if (operator === 'gte') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) >= ${numericValue}
-              )`;
-            } else if (operator === 'lt') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) < ${numericValue}
-              )`;
-            } else if (operator === 'lte') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) <= ${numericValue}
+                SELECT 1 FROM json_each(named_scores)
+                WHERE key = ${key} AND CAST(value AS REAL) ${comparison} ${threshold}
               )`;
             }
-          } else {
-            // Invalid numeric value (NaN, Infinity, etc.)
-            logger.warn('Invalid numeric value in metric filter', {
-              metricKey,
-              value,
-              numericValue,
-              operator,
-            });
-            return;
           }
         } else if (type === 'metadata' && field) {
           if (operator === 'equals') {
@@ -1135,55 +1098,30 @@ export default class Eval {
             )`;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
-          const isCategory = Object.keys(PLUGIN_CATEGORIES).includes(value);
-
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const matches = Object.keys(PLUGIN_CATEGORIES).includes(value)
+            ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
+            : sql`${plugin} = ${value}`;
           if (operator === 'equals') {
-            if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
-            } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
-            }
+            condition = matches;
           } else if (operator === 'not_equals') {
-            if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
-            } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
-            }
+            condition = sql`NOT COALESCE(${matches}, 0)`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
-          if (value === 'basic') {
-            // Basic is represented by NULL in the metadata.strategyId field
-            condition = sql`(json_extract(metadata, '$.strategyId') IS NULL OR json_extract(metadata, '$.strategyId') = '')`;
-          } else {
-            condition = sql`json_extract(metadata, '$.strategyId') = ${value}`;
-          }
+          condition = sql`COALESCE(NULLIF(json_extract(metadata, '$.strategyId'), ''), 'basic') = ${value}`;
         } else if (type === 'severity' && operator === 'equals') {
-          // Severity can be explicit (metadata.severity) or implied by pluginId.
-          const explicit = sql`json_extract(metadata, '$.severity') = ${value}`;
-
-          // Get the severity map for all plugins
-          const severityMap = getRiskCategorySeverityMap(this.config?.redteam?.plugins);
-
-          // Find all plugin IDs that match the requested severity
-          const matchingPluginIds = Object.entries(severityMap)
-            .filter(([, severity]) => severity === value)
-            .map(([pluginId]) => pluginId);
-
-          // Build pluginId match conditions for this severity
-          const pluginConditions: SQL<unknown>[] = matchingPluginIds.map((pluginId) => {
-            return pluginId.includes(':')
-              ? sql`json_extract(metadata, '$.pluginId') = ${pluginId}`
-              : sql`json_extract(metadata, '$.pluginId') LIKE ${`${pluginId}:%`}`;
-          });
-
-          // Final condition: explicit OR (plugin match AND no conflicting override)
-          if (pluginConditions.length > 0) {
-            const pluginMatch = sql.join(pluginConditions, sql` OR `);
-            const overrideOk = sql`(json_extract(metadata, '$.severity') IS NULL OR json_extract(metadata, '$.severity') = ${value})`;
-            condition = sql`(${explicit} OR ((${pluginMatch}) AND ${overrideOk}))`;
-          } else {
-            condition = sql`(${explicit})`;
-          }
+          // A row has one severity. Fall back to the category only for an unknown plugin.
+          // Uncorrelated IN lists let SQLite index the map once per query.
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const severityMap = JSON.stringify(
+            getRiskCategorySeverityMap(this.config?.redteam?.plugins),
+          );
+          condition = sql`COALESCE(json_extract(metadata, '$.severity') = ${value},
+            CASE WHEN ${plugin} IN (SELECT key FROM json_each(${severityMap}))
+              THEN ${plugin}
+              ELSE substr(${plugin}, 1, instr(${plugin}, ':') - 1)
+            END IN (SELECT key FROM json_each(${severityMap}) WHERE value = ${value})
+          )`;
         } else if (type === 'policy' && operator === 'equals') {
           condition = sql`(named_scores LIKE '%PolicyViolation:%' AND named_scores LIKE ${`%${value}%`})`;
         }
@@ -1203,231 +1141,74 @@ export default class Eval {
       }
     }
 
-    // Add search condition if searchQuery is provided
-    if (opts.searchQuery && opts.searchQuery.trim() !== '') {
-      const searchPattern = `%${opts.searchQuery}%`;
-
-      const searchConditions = [
-        sql`response LIKE ${searchPattern}`,
-        sql`json_extract(grading_result, '$.reason') LIKE ${searchPattern}`,
-        sql`json_extract(grading_result, '$.comment') LIKE ${searchPattern}`,
-        sql`json_extract(named_scores, '$') LIKE ${searchPattern}`,
-        // Search user-visible metadata only — drop the reserved `__promptfoo` namespace
-        // (trace linkage) so a query can't match on internal data the UI never shows.
-        sql`json_remove(metadata, ${`$.${PROMPTFOO_METADATA_KEY}`}) LIKE ${searchPattern}`,
-        sql`json_extract(test_case, '$.vars') LIKE ${searchPattern}`,
-        sql`json_extract(test_case, '$.metadata') LIKE ${searchPattern}`,
+    if (opts.searchQuery?.trim()) {
+      // Adding a structured filter must not expand which fields are searched.
+      const fields = [
+        sql`response`,
+        sql`json_extract(grading_result, '$.reason')`,
+        sql`json_extract(grading_result, '$.comment')`,
+        sql`named_scores`,
+        sql`json_remove(metadata, ${`$.${PROMPTFOO_METADATA_KEY}`})`,
+        sql`json_extract(test_case, '$.vars')`,
+        sql`json_extract(test_case, '$.metadata')`,
       ];
-
-      const searchClause = sql.join(searchConditions, sql` OR `);
-      conditions.push(sql`(${searchClause})`);
+      const matches = fields.map(
+        (field) => sql`instr(lower(${field}), lower(${opts.searchQuery})) > 0`,
+      );
+      conditions.push(sql`(${sql.join(matches, sql` OR `)})`);
     }
 
-    // Build final WHERE clause by joining conditions with AND
     return sql.join(conditions, sql` AND `);
   }
 
-  /**
-   * Private helper method to build filter conditions and query for test indices.
-   *
-   * SECURITY: Uses parameterized queries via Drizzle's sql template strings
-   * to prevent SQL injection attacks.
-   */
-  private async queryTestIndices(opts: {
-    offset?: number;
-    limit?: number;
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  }): Promise<{ testIndices: number[]; filteredCount: number }> {
+  private async queryTestIndices(opts: PageOptions) {
     const db = await getDb();
-    const offset = opts.offset ?? 0;
-    const limit = opts.limit ?? 50;
-
-    // CRITICAL: Use single source of truth for WHERE clause (now returns SQL fragment)
-    const whereSql = this.buildFilterWhereSql({
-      filterMode: opts.filterMode,
-      searchQuery: opts.searchQuery,
-      filters: opts.filters,
-    });
-
-    // Get filtered count using parameterized query
-    const filteredCountQuery = sql`
-      SELECT COUNT(DISTINCT test_idx) as count
-      FROM eval_results
-      WHERE ${whereSql}
-    `;
+    const whereSql = this.buildFilterWhereSql(opts);
     const countStart = Date.now();
-    const countResult = await db.get<FilteredCountRow>(filteredCountQuery);
-    const countEnd = Date.now();
-    logger.debug(`Count query took ${countEnd - countStart}ms`);
-    const filteredCount = countResult?.count || 0;
+    const count = await db.get<{ count: number }>(sql`
+      SELECT COUNT(DISTINCT test_idx) AS count
+      FROM ${evalResultsTable}
+      WHERE ${whereSql}
+    `);
+    logger.debug(`Count query took ${Date.now() - countStart}ms`);
 
-    // Query for test indices based on filters using parameterized query
-    const idxQuery = sql`
+    const idxStart = Date.now();
+    const rows = await db.all<{ test_idx: number }>(sql`
       SELECT DISTINCT test_idx
-      FROM eval_results
+      FROM ${evalResultsTable}
       WHERE ${whereSql}
       ORDER BY test_idx
-      LIMIT ${limit}
-      OFFSET ${offset}
-    `;
-    const idxStart = Date.now();
-    const rows = await db.all<TestIndexRow>(idxQuery);
-    const idxEnd = Date.now();
-    logger.debug(`Index query took ${idxEnd - idxStart}ms`);
-
-    // Get all test indices from the rows
-    const testIndices = rows.map((row) => row.test_idx);
-
-    return { testIndices, filteredCount };
+      LIMIT ${opts.limit ?? 50}
+      OFFSET ${opts.offset ?? 0}
+    `);
+    logger.debug(`Index query took ${Date.now() - idxStart}ms`);
+    return {
+      testIndices: rows.map((row) => row.test_idx),
+      filteredCount: Number(count?.count ?? 0),
+    };
   }
 
-  /**
-   * CRITICAL: Calculates metrics for filtered results.
-   * Uses the SAME WHERE clause as queryTestIndices() to ensure consistency.
-   *
-   * SECURITY: Uses parameterized SQL queries to prevent SQL injection.
-   *
-   * This method is called from the API route when filters are active to provide
-   * metrics that accurately reflect the filtered dataset.
-   *
-   * @returns Array of PromptMetrics, one per prompt
-   */
-  async getFilteredMetrics(opts: {
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  }): Promise<import('../types').PromptMetrics[]> {
-    // CRITICAL: Use the SAME WHERE clause as queryTestIndices (now returns SQL fragment)
-    const whereSql = this.buildFilterWhereSql(opts);
-
+  async getFilteredMetrics(opts: ResultFilters): Promise<import('../types').PromptMetrics[]> {
     return calculateFilteredMetrics({
-      evalId: this.id,
       numPrompts: this.prompts.length,
-      whereSql,
+      whereSql: this.buildFilterWhereSql(opts),
     });
   }
 
-  async getTablePage(opts: {
-    offset?: number;
-    limit?: number;
-    filterMode?: EvalResultsFilterMode;
-    testIndices?: number[];
-    searchQuery?: string;
-    filters?: string[];
-  }): Promise<{
+  async getTablePage(opts: PageOptions & { testIndices?: number[] }): Promise<{
     head: { prompts: Prompt[]; vars: string[] };
     body: EvaluateTableRow[];
     totalCount: number;
     filteredCount: number;
     id: string;
   }> {
-    // Get total count of tests for this eval
     const totalCount = await this.getResultsCount();
+    const { testIndices, filteredCount } = opts.testIndices
+      ? { testIndices: opts.testIndices, filteredCount: opts.testIndices.length }
+      : await this.queryTestIndices(opts);
 
-    // Determine test indices to use
-    let testIndices: number[];
-    let filteredCount: number;
-
-    if (opts.testIndices && opts.testIndices.length > 0) {
-      // Use the provided test indices directly
-      testIndices = opts.testIndices;
-      filteredCount = testIndices.length;
-    } else {
-      // Use optimized query for simple cases, fall back to original for complex filters
-      const hasComplexFilters = opts.filters && opts.filters.length > 0;
-
-      let queryResult;
-      if (hasComplexFilters) {
-        // Fall back to original query for complex filters
-        logger.debug('Using original query for complex filters');
-        queryResult = await this.queryTestIndices({
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      } else {
-        // Use optimized query for better performance
-        logger.debug('Using optimized query for table page');
-        queryResult = await queryTestIndicesOptimized(this.id, {
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      }
-
-      testIndices = queryResult.testIndices;
-      filteredCount = queryResult.filteredCount;
-    }
-
-    // Get vars for this eval
-    const varsStart = Date.now();
-    const vars = Array.from(this.vars);
-    const varsEnd = Date.now();
-    logger.debug(`Vars query took ${varsEnd - varsStart}ms`);
-
-    // Initialize the body array that will hold table rows
-    const body: EvaluateTableRow[] = [];
-    const bodyStart = Date.now();
-
-    // Early return if no test indices found
-    if (testIndices.length === 0) {
-      const bodyEnd = Date.now();
-      logger.debug(`Body query took ${bodyEnd - bodyStart}ms`);
-      return {
-        head: { prompts: this.prompts, vars },
-        body,
-        totalCount,
-        filteredCount,
-        id: this.id,
-      };
-    }
-
-    // Fetch all results for these test indices in a single query
-    const allResults = await EvalResult.findManyByEvalIdAndTestIndices(this.id, testIndices);
-
-    // Check if any result has metadata.sessionId or metadata.sessionIds and add to vars header if not present
-    // Multi-turn strategies (IterativeMeta, Crescendo, etc.) store multiple sessionIds in metadata.sessionIds array
-    // Single-turn strategies store a single sessionId in metadata.sessionId
-    const hasSessionIdInMetadata = allResults.some((result) => {
-      const hasSessionIds =
-        Array.isArray(result.metadata?.sessionIds) && result.metadata.sessionIds.length > 0;
-      const hasSessionId = Boolean(result.metadata?.sessionId);
-      const notInVars = !result.testCase?.vars?.sessionId;
-      return (hasSessionIds || hasSessionId) && notInVars;
-    });
-    if (hasSessionIdInMetadata && !vars.includes('sessionId')) {
-      // Append sessionId instead of re-sorting so we preserve the variable
-      // order the user defined in their config. See #244, #1320.
-      vars.push('sessionId');
-    }
-
-    // Group results by test index
-    const resultsByTestIdx = new Map<number, EvalResult[]>();
-    for (const result of allResults) {
-      if (!resultsByTestIdx.has(result.testIdx)) {
-        resultsByTestIdx.set(result.testIdx, []);
-      }
-      resultsByTestIdx.get(result.testIdx)!.push(result);
-    }
-
-    // Create table rows in the same order as the original query
-    for (const testIdx of testIndices) {
-      const results = resultsByTestIdx.get(testIdx) || [];
-      if (results.length > 0) {
-        body.push(convertTestResultsToTableRow(results, vars));
-      }
-    }
-
-    const bodyEnd = Date.now();
-    logger.debug(`Body query took ${bodyEnd - bodyStart}ms`);
-
-    return { head: { prompts: this.prompts, vars }, body, totalCount, filteredCount, id: this.id };
+    const table = await EvalQueries.getTableRows(this, testIndices);
+    return { ...table, totalCount, filteredCount, id: this.id };
   }
 
   async addPrompts(prompts: CompletedPrompt[]) {
