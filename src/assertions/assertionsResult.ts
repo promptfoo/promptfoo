@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { addCompletionDetails } from '../contracts/completionDetails';
 import { getEnvBool } from '../envars';
-import { asGradingResult } from './scriptResultNormalization';
+import { asGradingResultWithSources } from './scriptResultNormalization';
 
 import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
@@ -115,6 +115,1812 @@ function cloneAssertionTokenUsage(
       completionDetails: { ...assertionUsage.completionDetails },
     }),
   };
+}
+
+// Flattened copies this module creates, mapped to the entry each copy
+// stands for. Flattening can nest: an assert-set result already holds
+// a copy of a grader child, and the outer flattening copies that copy
+// again. Following the chain resolves every copy to the original
+// evaluation, so copy roles survive a scorer removing the wrapper
+// that held the immediate parent. Weak keys keep the registry from
+// retaining results.
+const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
+
+// Maps an entry in the list a scoring function leaves behind to the
+// entry it stands for. Identity for most entries; the legacy result
+// conversion clones a component that omits a field and its ancestors,
+// and those clones resolve to the received entries they came from, so
+// copy provenance survives the conversion.
+type ResolveIdentity = (entry: GradingResult) => GradingResult;
+
+const identityResolve: ResolveIdentity = (entry) => entry;
+
+function canonicalFlattenedEntry(
+  entry: GradingResult,
+  resolveIdentity: ResolveIdentity = identityResolve,
+): GradingResult {
+  let current = resolveIdentity(entry);
+  const seen = new Set<GradingResult>();
+  let original = flattenedCopyOriginals.get(current);
+  while (original && !seen.has(current)) {
+    seen.add(current);
+    current = original;
+    original = flattenedCopyOriginals.get(current);
+  }
+  return current;
+}
+
+// Snapshot of every nested component list reachable from the flattened
+// entries, taken before a scoring function runs. A scorer can leave
+// every root entry in place and still change what summaries should
+// count by appending to, or removing from, a group's own list; quota
+// inference from the mutated group would then assume a flattened copy
+// was emitted for a child the scorer added. Comparing each list after
+// the scorer runs detects that change so copy roles can be recorded
+// explicitly instead.
+function snapshotNestedComponentLists(
+  roots: GradingResult[],
+): Map<GradingResult, GradingResult[] | undefined> {
+  const snapshot = new Map<GradingResult, GradingResult[] | undefined>();
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || snapshot.has(node)) {
+      continue;
+    }
+    const children = Array.isArray(node.componentResults) ? node.componentResults : undefined;
+    snapshot.set(node, children ? [...children] : undefined);
+    if (children) {
+      // Push individually: spreading a wide component list into a call
+      // exceeds the argument limit and rejects the aggregation.
+      for (const child of children) {
+        stack.push(child);
+      }
+    }
+  }
+  return snapshot;
+}
+
+// Owners whose component list changed while the scorer ran, found by
+// comparing each returned list, resolved to the entries it stands
+// for, against the snapshot. Re-reading only the original entries
+// misses a serialized scorer: it mutates the clones it received and
+// leaves every original list untouched, so an appended classifier
+// beneath a group inside an assert-set went undetected and quota
+// inference discarded an independent identical sibling. An in-process
+// mutation is the same comparison, since the returned entries then
+// resolve to themselves.
+function changedNestedComponentListOwners(
+  snapshot: Map<GradingResult, GradingResult[] | undefined>,
+  scoringComponents: GradingResult[],
+  resolveIdentity: ResolveIdentity,
+): Set<GradingResult> {
+  const changed = new Set<GradingResult>();
+  const visited = new Set<GradingResult>();
+  const stack = [...scoringComponents];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      continue;
+    }
+    visited.add(node);
+    const resolved = resolveIdentity(node);
+    const after = Array.isArray(node.componentResults) ? node.componentResults : undefined;
+    if (snapshot.has(resolved)) {
+      const before = snapshot.get(resolved);
+      if (!before || !after) {
+        if (before !== after) {
+          changed.add(resolved);
+        }
+      } else if (
+        after.length !== before.length ||
+        after.some((component, index) => {
+          const resolvedComponent =
+            component && typeof component === 'object' ? resolveIdentity(component) : component;
+          return resolvedComponent !== before[index];
+        })
+      ) {
+        changed.add(resolved);
+      }
+    }
+    if (after) {
+      for (const child of after) {
+        stack.push(child);
+      }
+    }
+  }
+  return changed;
+}
+
+// Settles copy candidates from their occurrence roots: a decision
+// settles the copies whose occurrences sat under the decided entry,
+// a genuine decision making its dependents redundant and a skipped
+// decision leaving a dependent genuine once every root it occurred
+// under is skipped. Copies already settled redundant by an
+// occurrence under a genuine entry keep that verdict whatever order
+// the other copies decide in, which a reordered list makes
+// arbitrary. Copies left undecided occur only under each other;
+// skipping any of them would lose the evaluation, so they all count
+// as genuine.
+function resolveCopyDecisions(
+  candidateIndexes: number[],
+  undecidedRoots: Map<number, Set<number>>,
+  dependents: Map<number, number[]>,
+  settledSkipped: Set<number>,
+  decisionQueue: { index: number; skipped: boolean }[],
+): number[] {
+  const skipped = new Set<number>();
+  const decided = new Set<number>();
+  while (decisionQueue.length > 0) {
+    const { index, skipped: isSkipped } = decisionQueue.pop()!;
+    if (decided.has(index)) {
+      continue;
+    }
+    decided.add(index);
+    if (isSkipped) {
+      skipped.add(index);
+    }
+    for (const dependent of dependents.get(index) ?? []) {
+      if (decided.has(dependent) || settledSkipped.has(dependent)) {
+        continue;
+      }
+      if (!isSkipped) {
+        // The occurrence under this genuine entry settles the
+        // dependent copy as redundant.
+        decisionQueue.push({ index: dependent, skipped: true });
+        continue;
+      }
+      const roots = undecidedRoots.get(dependent)!;
+      roots.delete(index);
+      if (roots.size === 0) {
+        // Every occurrence sat under a skipped entry, so this copy
+        // is the surviving occurrence and counts as genuine.
+        decisionQueue.push({ index: dependent, skipped: false });
+      }
+    }
+  }
+  return candidateIndexes.filter((index) => skipped.has(index));
+}
+
+// Retained flattened copies in one list that summaries may skip. A
+// copy is redundant only while the evaluation it stands for still
+// occurs inside an entry the traversal actually reaches: an
+// occurrence inside another skipped copy does not count, because
+// that subtree is skipped with it. A scorer that empties the
+// original group inside an assert-set and removes the flattened
+// leaf from the set list leaves the root group copy redundant, its
+// original group surviving in the set, while the root classifier
+// copy beside it is the only classifier occurrence left outside
+// that skipped subtree and counts as genuine. Roles are therefore
+// resolved against the canonical tree: a copy with an occurrence
+// under a genuine entry is skipped, a copy with no occurrence
+// outside itself is genuine, and each decision settles the copies
+// whose occurrences sat under it. An entry that is itself a
+// flattened copy does not count as an occurrence of the evaluation
+// it stands for; only its nested entries do. Occurrence roots are
+// found by walking parent edges from every occurrence of a copy's
+// evaluation, so a shared subtree is mapped once however many lists
+// reference it.
+function retainedCopyEntryIndexes(
+  components: GradingResult[],
+  isCopyEntry: (entry: GradingResult) => boolean,
+  resolveIdentity: ResolveIdentity = identityResolve,
+  excludedEntries: Set<GradingResult> = new Set(),
+): number[] {
+  const allCandidateIndexes = components.flatMap((component, index) =>
+    component && typeof component === 'object' && isCopyEntry(resolveIdentity(component))
+      ? [index]
+      : [],
+  );
+  if (allCandidateIndexes.length === 0) {
+    return [];
+  }
+  // A copy object was emitted into this list once. A scorer that
+  // repeats that same entry, as in [...components, components[1]],
+  // adds a genuine evaluation at each repeat, the same addition a
+  // serialized duplicate makes when it resolves past the provenance
+  // allowance. Only the first occurrence can be the redundant copy,
+  // and a repeat does not support skipping it: with the original
+  // group removed, the first occurrence is the surviving evaluation
+  // and the repeat counts beside it.
+  const candidateIndexes: number[] = [];
+  const repeatIndexes = new Set<number>();
+  const seenCandidates = new Set<GradingResult>();
+  for (const index of allCandidateIndexes) {
+    const resolved = resolveIdentity(components[index]);
+    if (seenCandidates.has(resolved)) {
+      repeatIndexes.add(index);
+    } else {
+      seenCandidates.add(resolved);
+      candidateIndexes.push(index);
+    }
+  }
+  const candidateSet = new Set(candidateIndexes);
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const occurrenceNodes = new Map<GradingResult, Set<GradingResult>>();
+  const rootIndexes = new Map<GradingResult, number[]>();
+  components.forEach((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return;
+    }
+    const resolved = resolveIdentity(component);
+    let indexes = rootIndexes.get(resolved);
+    if (!indexes) {
+      indexes = [];
+      rootIndexes.set(resolved, indexes);
+    }
+    indexes.push(index);
+  });
+  const visited = new Set<GradingResult>();
+  const stack = [...components];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (!node || typeof node !== 'object' || visited.has(node)) {
+      continue;
+    }
+    const resolvedNode = resolveIdentity(node);
+    if (excludedEntries.has(resolvedNode)) {
+      // A nested copy summaries skip holds no supporting occurrence
+      // for a root copy. The entry is not marked visited: the same
+      // entry reached outside the skipped subtree still counts.
+      continue;
+    }
+    visited.add(node);
+    const canonical = canonicalFlattenedEntry(node, resolveIdentity);
+    let occurrences = occurrenceNodes.get(canonical);
+    if (!occurrences) {
+      occurrences = new Set();
+      occurrenceNodes.set(canonical, occurrences);
+    }
+    occurrences.add(resolvedNode);
+    if (Array.isArray(node.componentResults)) {
+      for (const child of node.componentResults) {
+        if (!child || typeof child !== 'object') {
+          continue;
+        }
+        const resolvedChild = resolveIdentity(child);
+        if (!excludedEntries.has(resolvedChild)) {
+          let childParents = parents.get(resolvedChild);
+          if (!childParents) {
+            childParents = new Set();
+            parents.set(resolvedChild, childParents);
+          }
+          childParents.add(resolvedNode);
+        }
+        stack.push(child);
+      }
+    }
+  }
+  // Entry indexes whose subtree holds an occurrence of the given
+  // evaluation, nested occurrences counting under any entry and a
+  // root entry counting only when it is not itself a flattened copy.
+  function occurrenceRoots(canonical: GradingResult): Set<number> {
+    const roots = new Set<number>();
+    const seen = new Set<GradingResult>();
+    const queue: GradingResult[] = [];
+    for (const occurrence of occurrenceNodes.get(canonical) ?? []) {
+      for (const index of rootIndexes.get(occurrence) ?? []) {
+        if (!candidateSet.has(index) && !repeatIndexes.has(index)) {
+          roots.add(index);
+        }
+      }
+      if (!seen.has(occurrence)) {
+        seen.add(occurrence);
+        queue.push(occurrence);
+      }
+    }
+    while (queue.length > 0) {
+      const node = queue.pop()!;
+      for (const parent of parents.get(node) ?? []) {
+        for (const index of rootIndexes.get(parent) ?? []) {
+          if (!repeatIndexes.has(index)) {
+            roots.add(index);
+          }
+        }
+        if (!seen.has(parent)) {
+          seen.add(parent);
+          queue.push(parent);
+        }
+      }
+    }
+    return roots;
+  }
+  // Occurrence roots are computed once per canonical identity: a
+  // grader that reuses one child object throughout its component
+  // list emits a copy per alias, every copy resolves to that same
+  // canonical child, and rescanning all of its occurrences per copy
+  // is quadratic in the alias count. The cached candidate roots are
+  // copied per candidate, since each candidate's undecided set is
+  // mutated as decisions land; a genuine root is never the candidate
+  // itself, so it needs no per-candidate adjustment.
+  const occurrenceRootsCache = new Map<
+    GradingResult,
+    { candidateRoots: Set<number>; hasGenuineRoot: boolean }
+  >();
+  function cachedOccurrenceRoots(canonical: GradingResult): {
+    candidateRoots: Set<number>;
+    hasGenuineRoot: boolean;
+  } {
+    let cached = occurrenceRootsCache.get(canonical);
+    if (!cached) {
+      const roots = occurrenceRoots(canonical);
+      cached = {
+        candidateRoots: new Set([...roots].filter((root) => candidateSet.has(root))),
+        hasGenuineRoot: [...roots].some((root) => !candidateSet.has(root)),
+      };
+      occurrenceRootsCache.set(canonical, cached);
+    }
+    return cached;
+  }
+  const undecidedRoots = new Map<number, Set<number>>();
+  const dependents = new Map<number, number[]>();
+  const decisionQueue: { index: number; skipped: boolean }[] = [];
+  const settledSkipped = new Set<number>();
+  for (const index of candidateIndexes) {
+    const cached = cachedOccurrenceRoots(
+      canonicalFlattenedEntry(components[index], resolveIdentity),
+    );
+    if (cached.hasGenuineRoot) {
+      // An occurrence under a genuine entry settles this copy as
+      // redundant whatever the other copies decide. Settle it before
+      // copying its candidate roots: when many groups share one
+      // child, that root set holds every group copy, and copying it
+      // for each already settled leaf copy is quadratic.
+      settledSkipped.add(index);
+      decisionQueue.push({ index, skipped: true });
+      continue;
+    }
+    const candidateRoots = new Set(cached.candidateRoots);
+    candidateRoots.delete(index);
+    undecidedRoots.set(index, candidateRoots);
+    for (const root of candidateRoots) {
+      let list = dependents.get(root);
+      if (!list) {
+        list = [];
+        dependents.set(root, list);
+      }
+      list.push(index);
+    }
+    if (candidateRoots.size === 0) {
+      decisionQueue.push({ index, skipped: false });
+    }
+  }
+  return resolveCopyDecisions(
+    candidateIndexes,
+    undecidedRoots,
+    dependents,
+    settledSkipped,
+    decisionQueue,
+  );
+}
+
+// Copy roles for the flattened lists inside retained entries, keyed
+// by the entry's index path from the root list (for example "0" for
+// the first root entry and "0.2" for its third component). Recording
+// only the root roles leaves each nested list to copy quotas inferred
+// from its retained groups, or to a raw reading when the list sits
+// under a group summaries treat as never flattened: a scorer that
+// adds a classifier beneath a group inside an assert-set, edits an
+// original or a copy in place, or returns a fresh wrapper holding
+// the flattened list it received breaks the content match those
+// quotas rely on, or hides the copies from them entirely, and an
+// independent identical sibling is discarded or a copy is scored
+// again. Roles are recorded for any list this module emitted copies
+// into, which the copy registry recognizes wherever the scorer
+// relocated that list, and for an assert-set list when a component
+// list in its subtree changed while the scorer ran. A set list with
+// neither keeps the quota reading, which covers a set result
+// assembled outside this module, whose copies the registry cannot
+// recognize. The walk follows the entries summaries visit: retained
+// copies are not descended into, and a shared entry is recorded at
+// every retained path that reaches it, because persistence expands
+// each occurrence into its own object with its own index path. A
+// cycle back to an ancestor is not descended into again, and a
+// subtree holding no recordable list is pruned by identity, so a
+// shared raw subtree is not rewalked at every occurrence.
+// Every entry whose subtree holds a changed component list, found by
+// propagating the changed owners up the reachable parent edges.
+function changedSubtreeOwners(
+  scoringComponents: GradingResult[],
+  changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): Set<GradingResult> {
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const reachable = new Set<GradingResult>();
+  const graphStack = [...scoringComponents];
+  while (graphStack.length > 0) {
+    const node = graphStack.pop()!;
+    if (!node || typeof node !== 'object') {
+      continue;
+    }
+    const resolvedNode = resolveIdentity(node);
+    if (reachable.has(resolvedNode)) {
+      continue;
+    }
+    reachable.add(resolvedNode);
+    if (Array.isArray(node.componentResults)) {
+      for (const child of node.componentResults) {
+        if (!child || typeof child !== 'object') {
+          continue;
+        }
+        const resolvedChild = resolveIdentity(child);
+        let childParents = parents.get(resolvedChild);
+        if (!childParents) {
+          childParents = new Set();
+          parents.set(resolvedChild, childParents);
+        }
+        childParents.add(resolvedNode);
+        graphStack.push(child);
+      }
+    }
+  }
+  const subtreeChanged = new Set<GradingResult>();
+  const changedStack = [...changedListOwners].filter((node) => reachable.has(node));
+  while (changedStack.length > 0) {
+    const node = changedStack.pop()!;
+    if (subtreeChanged.has(node)) {
+      continue;
+    }
+    subtreeChanged.add(node);
+    const nodeParents = parents.get(node);
+    if (nodeParents) {
+      for (const parent of nodeParents) {
+        changedStack.push(parent);
+      }
+    }
+  }
+
+  return subtreeChanged;
+}
+
+// Nested copies the list-local lookup left canonical, resolved
+// against surviving aliases outside their own list: a scorer can
+// remove a group from an assert-set while retaining the root list,
+// leaving the root group copy canonical, and the classifier copy
+// remaining inside the set is still a copy of the classifier that
+// group holds. A flattened copy entry itself is not an occurrence of
+// the evaluation it stands for, and occurrences under a recorded
+// root copy do not count, since summaries skip that entry. A shared
+// subtree is expanded once per candidate ancestor set that no
+// earlier expansion dominates: an occurrence under fewer candidate
+// ancestors supports a copy at least as strongly, so a dominated
+// expansion records nothing new, while a genuine path reached after
+// paths beneath skipped candidates still records its support.
+interface NestedCopyCandidate {
+  canonical: GradingResult;
+  entryPath: string;
+  setPath: string;
+  index: number;
+  resolved: boolean;
+}
+
+// Supporting occurrences of each candidate: for every occurrence of
+// the candidate's evaluation outside the candidate's own subtree,
+// the candidates whose subtrees hold that occurrence. An occurrence
+// counts only where calibration will actually traverse: an entry
+// recorded as a copy in its parent list, at the root or nested under
+// a wrapper a scorer returned, is skipped with its whole subtree, so
+// a classifier surviving only inside such a skipped group copy does
+// not make the copy outside it redundant. A candidate resolved as a
+// copy is likewise skipped, which can withdraw the only occurrence
+// supporting another candidate, so the ancestor candidates are
+// recorded with each occurrence and settled by dependency
+// resolution below rather than by rescanning the tree.
+function recordCandidateOccurrence(
+  group: number[],
+  candidates: NestedCopyCandidate[],
+  occurrences: number[][][],
+  seenOccurrences: Set<string>[],
+  path: string,
+  ancestors: number[],
+): void {
+  for (const candidateIndex of group) {
+    const candidate = candidates[candidateIndex];
+    if (path === candidate.entryPath || path.startsWith(`${candidate.entryPath}.`)) {
+      continue;
+    }
+    const key = ancestors.join(',');
+    if (!seenOccurrences[candidateIndex].has(key)) {
+      seenOccurrences[candidateIndex].add(key);
+      occurrences[candidateIndex].push(ancestors);
+    }
+  }
+}
+
+function candidateOccurrenceAncestors(
+  scoringComponents: GradingResult[],
+  rootCopies: Set<number> | undefined,
+  nestedCopies: Map<string, Set<number>>,
+  candidates: NestedCopyCandidate[],
+  resolveIdentity: ResolveIdentity,
+): number[][][] {
+  const byCanonical = new Map<GradingResult, number[]>();
+  const candidateIndexByPath = new Map<string, number>();
+  candidates.forEach((candidate, index) => {
+    let group = byCanonical.get(candidate.canonical);
+    if (!group) {
+      group = [];
+      byCanonical.set(candidate.canonical, group);
+    }
+    group.push(index);
+    candidateIndexByPath.set(candidate.entryPath, index);
+  });
+  const occurrences: number[][][] = candidates.map(() => []);
+  const seenOccurrences: Set<string>[] = candidates.map(() => new Set());
+  const expandedUnder = new Map<GradingResult, Set<number>[]>();
+  const stack: { node: GradingResult; path: string; ancestors: number[] }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      stack.push({ node: scoringComponents[index], path: `${index}`, ancestors: [] });
+    }
+  }
+  while (stack.length > 0) {
+    const { node, path, ancestors } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
+      continue;
+    }
+    const resolvedNode = resolveIdentity(node);
+    if (!flattenedCopyOriginals.has(resolvedNode)) {
+      const group = byCanonical.get(canonicalFlattenedEntry(node, resolveIdentity));
+      if (group) {
+        recordCandidateOccurrence(group, candidates, occurrences, seenOccurrences, path, ancestors);
+      }
+    }
+    const ancestorSet = new Set(ancestors);
+    const expansions = expandedUnder.get(resolvedNode) ?? [];
+    if (expansions.some((prior) => [...prior].every((ancestor) => ancestorSet.has(ancestor)))) {
+      continue;
+    }
+    expandedUnder.set(resolvedNode, [
+      ...expansions.filter((prior) => ![...ancestorSet].every((ancestor) => prior.has(ancestor))),
+      ancestorSet,
+    ]);
+    if (Array.isArray(node.componentResults)) {
+      const skippedIndexes = nestedCopies.get(path);
+      for (let index = node.componentResults.length - 1; index >= 0; index--) {
+        if (!skippedIndexes?.has(index)) {
+          const childPath = `${path}.${index}`;
+          const childCandidate = candidateIndexByPath.get(childPath);
+          stack.push({
+            node: node.componentResults[index],
+            path: childPath,
+            ancestors:
+              childCandidate === undefined || ancestors.includes(childCandidate)
+                ? ancestors
+                : [...ancestors, childCandidate],
+          });
+        }
+      }
+    }
+  }
+  return occurrences;
+}
+
+// Candidates caught in a dependency cycle among the undecided: each
+// depends on a candidate holding one of its supporting occurrences,
+// so no member's support settles first. Found as strongly connected
+// components of more than one candidate in that dependency graph.
+function reverseCandidateDependencies(
+  undecided: number[],
+  undecidedSet: Set<number>,
+  dependencies: Map<number, number[]>,
+): Map<number, number[]> {
+  const reverse = new Map<number, number[]>();
+  for (const index of undecided) {
+    for (const dependency of dependencies.get(index) ?? []) {
+      if (!undecidedSet.has(dependency)) {
+        continue;
+      }
+      let list = reverse.get(dependency);
+      if (!list) {
+        list = [];
+        reverse.set(dependency, list);
+      }
+      list.push(index);
+    }
+  }
+  return reverse;
+}
+
+function candidateDependencyFinishOrder(
+  undecided: number[],
+  undecidedSet: Set<number>,
+  dependencies: Map<number, number[]>,
+): number[] {
+  const visited = new Set<number>();
+  const finishOrder: number[] = [];
+  for (const start of undecided) {
+    if (visited.has(start)) {
+      continue;
+    }
+    const stack: { index: number; expanded: boolean }[] = [{ index: start, expanded: false }];
+    while (stack.length > 0) {
+      const { index, expanded } = stack.pop()!;
+      if (expanded) {
+        finishOrder.push(index);
+        continue;
+      }
+      if (visited.has(index)) {
+        continue;
+      }
+      visited.add(index);
+      stack.push({ index, expanded: true });
+      for (const dependency of dependencies.get(index) ?? []) {
+        if (undecidedSet.has(dependency) && !visited.has(dependency)) {
+          stack.push({ index: dependency, expanded: false });
+        }
+      }
+    }
+  }
+  return finishOrder;
+}
+
+function sinkCyclicCandidateIndexes(
+  undecided: number[],
+  dependencies: Map<number, number[]>,
+): number[] {
+  const undecidedSet = new Set(undecided);
+  const reverse = reverseCandidateDependencies(undecided, undecidedSet, dependencies);
+  const finishOrder = candidateDependencyFinishOrder(undecided, undecidedSet, dependencies);
+  const assigned = new Set<number>();
+  const components: number[][] = [];
+  for (let i = finishOrder.length - 1; i >= 0; i--) {
+    const start = finishOrder[i];
+    if (assigned.has(start)) {
+      continue;
+    }
+    const component: number[] = [];
+    const stack = [start];
+    assigned.add(start);
+    while (stack.length > 0) {
+      const index = stack.pop()!;
+      component.push(index);
+      for (const dependent of reverse.get(index) ?? []) {
+        if (!assigned.has(dependent)) {
+          assigned.add(dependent);
+          stack.push(dependent);
+        }
+      }
+    }
+    components.push(component);
+  }
+  // Sink components first: a cycle that depends on another undecided
+  // component must not settle genuine before that component does,
+  // since the downstream decision can make it a copy instead.
+  const sink: number[] = [];
+  for (const component of components) {
+    if (component.length <= 1) {
+      continue;
+    }
+    const members = new Set(component);
+    const dependsOutside = component.some((index) =>
+      (dependencies.get(index) ?? []).some(
+        (dependency) => undecidedSet.has(dependency) && !members.has(dependency),
+      ),
+    );
+    if (!dependsOutside) {
+      sink.push(...component);
+    }
+  }
+  return sink;
+}
+
+function resolveNestedCopyCandidates(
+  scoringComponents: GradingResult[],
+  rootCopyEntryIndexes: number[] | undefined,
+  candidates: NestedCopyCandidate[],
+  resolveIdentity: ResolveIdentity,
+  nestedCopyEntries: Record<string, number[]>,
+): void {
+  if (candidates.length === 0) {
+    return;
+  }
+  const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
+  const nestedCopies = new Map(
+    Object.entries(nestedCopyEntries).map(([path, indexes]) => [path, new Set(indexes)]),
+  );
+  const occurrences = candidateOccurrenceAncestors(
+    scoringComponents,
+    rootCopies,
+    nestedCopies,
+    candidates,
+    resolveIdentity,
+  );
+  // A candidate is skipped as a copy when a supporting occurrence
+  // sits under no skipped candidate, and genuine when every
+  // supporting occurrence sits under a skipped candidate or there is
+  // none. Decisions propagate until they stall. Candidates left
+  // undecided then depend on each other in a cycle: each is
+  // redundant only because of an occurrence beneath another, so
+  // skipping them would lose the evaluations and they all count as
+  // genuine, as in resolveCopyDecisions. Settling the cycle lets
+  // candidates depending on it decide in turn, and every round
+  // settles at least one candidate, so resolution terminates where
+  // rescanning for a stable resolved set oscillated between the
+  // empty set and the mutually dependent pair.
+  const skipped: (boolean | undefined)[] = candidates.map(() => undefined);
+  function propagate(): void {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      candidates.forEach((_candidate, index) => {
+        if (skipped[index] !== undefined) {
+          return;
+        }
+        const supporting = occurrences[index];
+        if (
+          supporting.some((ancestors) => ancestors.every((ancestor) => skipped[ancestor] === false))
+        ) {
+          skipped[index] = true;
+          changed = true;
+        } else if (
+          supporting.every((ancestors) => ancestors.some((ancestor) => skipped[ancestor] === true))
+        ) {
+          skipped[index] = false;
+          changed = true;
+        }
+      });
+    }
+  }
+  propagate();
+  for (;;) {
+    const undecided = candidates.flatMap((_candidate, index) =>
+      skipped[index] === undefined ? [index] : [],
+    );
+    if (undecided.length === 0) {
+      break;
+    }
+    const dependencies = new Map<number, number[]>();
+    for (const index of undecided) {
+      const dependsOn = new Set<number>();
+      for (const ancestors of occurrences[index]) {
+        if (ancestors.some((ancestor) => skipped[ancestor] === true)) {
+          continue;
+        }
+        for (const ancestor of ancestors) {
+          if (skipped[ancestor] === undefined) {
+            dependsOn.add(ancestor);
+          }
+        }
+      }
+      dependencies.set(index, [...dependsOn]);
+    }
+    const cyclic = sinkCyclicCandidateIndexes(undecided, dependencies);
+    // An undecided candidate always depends on another undecided
+    // candidate, so a cycle exists; settling every undecided
+    // candidate as genuine is the terminating fallback regardless.
+    for (const index of cyclic.length > 0 ? cyclic : undecided) {
+      skipped[index] = false;
+    }
+    propagate();
+  }
+  candidates.forEach((candidate, index) => {
+    candidate.resolved = skipped[index] === true;
+  });
+}
+
+// Which distinct entries hold a recordable list in their subtree,
+// following only the children the recording walk descends into, so a
+// shared raw subtree is pruned by identity instead of rewalked at
+// every occurrence. Copy indexes are cached per entry, since a
+// shared wrapper holds the same list at every occurrence.
+function recordableSubtrees(
+  scoringComponents: GradingResult[],
+  rootCopies: Set<number> | undefined,
+  subtreeChanged: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): {
+  recordable: Set<GradingResult>;
+  hasRecordable: Set<GradingResult>;
+  copyEntryIndexesFor: (node: GradingResult, components: GradingResult[]) => number[];
+} {
+  // Which distinct entries hold a recordable list in their subtree,
+  // following only the children the recording walk descends into.
+  // Copy indexes are cached per entry, since a shared wrapper holds
+  // the same list at every occurrence.
+  const recordable = new Set<GradingResult>();
+  const copyIndexesCache = new Map<GradingResult, number[]>();
+  const copyEntryIndexesFor = (node: GradingResult, components: GradingResult[]): number[] => {
+    let indexes = copyIndexesCache.get(node);
+    if (!indexes) {
+      indexes = retainedCopyEntryIndexes(
+        components,
+        (entry) => flattenedCopyOriginals.has(entry),
+        resolveIdentity,
+      );
+      copyIndexesCache.set(node, indexes);
+    }
+    return indexes;
+  };
+  const parents = new Map<GradingResult, Set<GradingResult>>();
+  const graphSeen = new Set<GradingResult>();
+  const graphStack: GradingResult[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    if (!rootCopies?.has(index)) {
+      graphStack.push(scoringComponents[index]);
+    }
+  }
+  while (graphStack.length > 0) {
+    const node = graphStack.pop()!;
+    if (!node || typeof node !== 'object' || graphSeen.has(node)) {
+      continue;
+    }
+    graphSeen.add(node);
+    const components = node.componentResults;
+    if (!Array.isArray(components)) {
+      continue;
+    }
+    const recognizedCopy = components.some(
+      (component) =>
+        component &&
+        typeof component === 'object' &&
+        flattenedCopyOriginals.has(resolveIdentity(component)),
+    );
+    const isRecordable =
+      recognizedCopy ||
+      (node.metadata?.assertionSet != null && subtreeChanged.has(resolveIdentity(node)));
+    let indexes = components.map((_component, index) => index);
+    if (isRecordable) {
+      recordable.add(node);
+      const copies = new Set(copyEntryIndexesFor(node, components));
+      indexes = indexes.filter((index) => !copies.has(index));
+    }
+    const descended = new Set(indexes);
+    components.forEach((child, index) => {
+      if (!child || typeof child !== 'object') {
+        return;
+      }
+      if (descended.has(index)) {
+        let childParents = parents.get(child);
+        if (!childParents) {
+          childParents = new Set();
+          parents.set(child, childParents);
+        }
+        childParents.add(node);
+      }
+      // Evaluate every distinct entry, including one inside a copy
+      // this list skips: a repeated occurrence of that copy elsewhere
+      // is a genuine addition summaries descend into, and its nested
+      // lists need their roles recorded there. Parent edges above
+      // still follow only the children the walk descends into, so a
+      // shared raw subtree stays pruned by identity.
+      graphStack.push(child);
+    });
+  }
+  const hasRecordable = new Set(recordable);
+  const recordableStack = [...recordable];
+  while (recordableStack.length > 0) {
+    const node = recordableStack.pop()!;
+    for (const parent of parents.get(node) ?? []) {
+      if (!hasRecordable.has(parent)) {
+        hasRecordable.add(parent);
+        recordableStack.push(parent);
+      }
+    }
+  }
+  return { recordable, hasRecordable, copyEntryIndexesFor };
+}
+
+function nestedCopyEntryIndexes(
+  scoringComponents: GradingResult[],
+  rootCopyEntryIndexes: number[] | undefined,
+  changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): Record<string, number[]> {
+  const subtreeChanged = changedSubtreeOwners(
+    scoringComponents,
+    changedListOwners,
+    resolveIdentity,
+  );
+
+  const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
+  const { recordable, hasRecordable, copyEntryIndexesFor } = recordableSubtrees(
+    scoringComponents,
+    rootCopies,
+    subtreeChanged,
+    resolveIdentity,
+  );
+  // Candidates resolved as skipped whose subtree claimed a copy
+  // allowance during the walk: summaries never descend into them,
+  // so that claim must not turn a later occurrence into a repeat.
+  // The walk reruns with those candidates pruned, each rerun
+  // pruning at least one more candidate.
+  const prunedCandidatePaths = new Set<string>();
+  for (;;) {
+    const nested: Record<string, number[]> = {};
+    const candidates: NestedCopyCandidate[] = [];
+    const ancestors = new Set<GradingResult>();
+    const taintedCandidatePaths = new Set<string>();
+    // One retained-copy allowance across the nested lists of the
+    // returned tree: a copy entry was emitted once, so its first
+    // occurrence in any nested list can be the redundant copy and
+    // every repeat in another list is a genuine addition summaries
+    // descend into. The same list object retained at two paths is
+    // one list occurrence expanded by persistence, so its copies
+    // keep their roles at each path instead of becoming repeats.
+    const seenCopies = new Map<GradingResult, { list: GradingResult[]; index: number }>();
+    const rootSeenCopies = new Set<GradingResult>();
+    const rootRepeatIndexes = new Set<number>();
+    scoringComponents.forEach((component, index) => {
+      if (
+        component &&
+        typeof component === 'object' &&
+        flattenedCopyOriginals.has(resolveIdentity(component))
+      ) {
+        const resolved = resolveIdentity(component);
+        if (rootSeenCopies.has(resolved)) {
+          rootRepeatIndexes.add(index);
+        }
+        rootSeenCopies.add(resolved);
+      }
+    });
+    const stack: {
+      node: GradingResult;
+      path: string;
+      exit?: boolean;
+      force?: boolean;
+      candidateAncestors?: string[];
+    }[] = [];
+    for (let index = scoringComponents.length - 1; index >= 0; index--) {
+      if (!rootCopies?.has(index)) {
+        stack.push({
+          node: scoringComponents[index],
+          path: `${index}`,
+          force: rootRepeatIndexes.has(index),
+        });
+      }
+    }
+    while (stack.length > 0) {
+      const { node, path, exit, force, candidateAncestors } = stack.pop()!;
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      if (exit) {
+        ancestors.delete(node);
+        continue;
+      }
+      if (ancestors.has(node) || (!force && !hasRecordable.has(node))) {
+        continue;
+      }
+      ancestors.add(node);
+      stack.push({ node, path, exit: true });
+      const components = node.componentResults;
+      if (!Array.isArray(components)) {
+        continue;
+      }
+      let canonicalIndexes: number[] | undefined;
+      const repeatIndexes = new Set<number>();
+      const candidateIndexesInList = new Set<number>();
+      // A recognized copy needs its roles recorded wherever the list
+      // now sits, including under a fresh wrapper a scorer returned
+      // around the flattened list, which summaries would otherwise
+      // read as a raw group. With no recognized copy, only an
+      // assert-set list whose subtree changed needs recording: its
+      // recorded roles replace the copy quotas summaries would infer
+      // there. Any other list keeps its existing reading, so the
+      // recording walk is skipped entirely.
+      if (recordable.has(node)) {
+        const copyEntryIndexes = copyEntryIndexesFor(node, components);
+        // A copy the list-local lookup left canonical may still be a
+        // copy of an evaluation surviving outside this list; those
+        // candidates are resolved against the whole retained tree
+        // after the walk.
+        const recorded = new Set(copyEntryIndexes);
+        // A repeated copy entry is a genuine addition, as at the root:
+        // only its first occurrence in the whole tree can resolve as a
+        // copy against an occurrence surviving outside the list.
+        const prunedIndexes: number[] = [];
+        components.forEach((component, index) => {
+          if (
+            component &&
+            typeof component === 'object' &&
+            flattenedCopyOriginals.has(resolveIdentity(component))
+          ) {
+            const resolved = resolveIdentity(component);
+            const seen = seenCopies.get(resolved);
+            const repeat = seen !== undefined && (seen.list !== components || seen.index !== index);
+            if (!seen) {
+              seenCopies.set(resolved, { list: components, index });
+            }
+            for (const candidateAncestor of candidateAncestors ?? []) {
+              taintedCandidatePaths.add(candidateAncestor);
+            }
+            if (repeat) {
+              repeatIndexes.add(index);
+            }
+            const entryPath = `${path}.${index}`;
+            if (prunedCandidatePaths.has(entryPath)) {
+              prunedIndexes.push(index);
+            } else if (!recorded.has(index) && !repeat) {
+              candidateIndexesInList.add(index);
+              candidates.push({
+                canonical: canonicalFlattenedEntry(component, resolveIdentity),
+                entryPath,
+                setPath: path,
+                index,
+                resolved: false,
+              });
+            }
+          }
+        });
+        nested[path] = [
+          ...copyEntryIndexes.filter((index) => !repeatIndexes.has(index)),
+          ...prunedIndexes,
+        ];
+        const copies = new Set(nested[path]);
+        canonicalIndexes = components.flatMap((_component, index) =>
+          copies.has(index) ? [] : [index],
+        );
+      }
+      const indexes = canonicalIndexes ?? components.map((_component, index) => index);
+      for (let i = indexes.length - 1; i >= 0; i--) {
+        const index = indexes[i];
+        stack.push({
+          node: components[index],
+          path: `${path}.${index}`,
+          force: force || repeatIndexes.has(index),
+          candidateAncestors: candidateIndexesInList.has(index)
+            ? [...(candidateAncestors ?? []), `${path}.${index}`]
+            : candidateAncestors,
+        });
+      }
+    }
+    resolveNestedCopyCandidates(
+      scoringComponents,
+      rootCopyEntryIndexes,
+      candidates,
+      resolveIdentity,
+      nested,
+    );
+    const resolvedTainted = candidates.filter(
+      (candidate) =>
+        candidate.resolved &&
+        taintedCandidatePaths.has(candidate.entryPath) &&
+        !prunedCandidatePaths.has(candidate.entryPath),
+    );
+    if (resolvedTainted.length > 0) {
+      for (const candidate of resolvedTainted) {
+        prunedCandidatePaths.add(candidate.entryPath);
+      }
+      continue;
+    }
+    for (const candidate of candidates) {
+      if (candidate.resolved) {
+        nested[candidate.setPath].push(candidate.index);
+      }
+    }
+    for (const indexes of Object.values(nested)) {
+      indexes.sort((a, b) => a - b);
+    }
+    return nested;
+  }
+}
+
+// Root and nested copy decisions against the same final tree. The
+// root lookup alone treats an occurrence beneath a nested copy as
+// genuine support, but summaries skip that nested copy with its
+// whole subtree, so a root copy supported only there is the
+// surviving occurrence and counts. Recompute the root roles with
+// nested-skipped subtrees excluded, then the nested roles under
+// the revised root roles, until neither changes: excluding support
+// only drops root copies, and dropping a root copy only exposes
+// more nested lists, so each round settles at least one root copy
+// or stops.
+function resolveCopyRoles(
+  scoringComponents: GradingResult[],
+  isRootCopyEntry: (entry: GradingResult) => boolean,
+  changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+): { copyEntryIndexes: number[]; nestedCopyEntries: Record<string, number[]> } {
+  let copyEntryIndexes = retainedCopyEntryIndexes(
+    scoringComponents,
+    isRootCopyEntry,
+    resolveIdentity,
+  );
+  let nestedCopyEntries = nestedCopyEntryIndexes(
+    scoringComponents,
+    copyEntryIndexes,
+    changedListOwners,
+    resolveIdentity,
+  );
+  for (;;) {
+    const nestedSkippedPaths = new Set<string>();
+    for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
+      for (const index of indexes) {
+        nestedSkippedPaths.add(`${path}.${index}`);
+      }
+    }
+    if (copyEntryIndexes.length === 0 || nestedSkippedPaths.size === 0) {
+      break;
+    }
+    // Entries occurring only inside nested-skipped subtrees hold no
+    // supporting occurrence for a root copy. An entry also reached
+    // outside those subtrees still supports through that path.
+    const genuineEntries = new Set<GradingResult>();
+    const excludedEntries = new Set<GradingResult>();
+    const visited = new Map<GradingResult, boolean>();
+    const stack: { node: GradingResult; path: string; excluded: boolean }[] = [];
+    for (let index = scoringComponents.length - 1; index >= 0; index--) {
+      stack.push({ node: scoringComponents[index], path: `${index}`, excluded: false });
+    }
+    while (stack.length > 0) {
+      const { node, path, excluded } = stack.pop()!;
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      const priorExcluded = visited.get(node);
+      if (priorExcluded !== undefined && (priorExcluded === false || excluded)) {
+        continue;
+      }
+      visited.set(node, excluded);
+      const resolved = resolveIdentity(node);
+      if (excluded) {
+        excludedEntries.add(resolved);
+      } else {
+        genuineEntries.add(resolved);
+      }
+      if (Array.isArray(node.componentResults)) {
+        for (let index = node.componentResults.length - 1; index >= 0; index--) {
+          const childPath = `${path}.${index}`;
+          stack.push({
+            node: node.componentResults[index],
+            path: childPath,
+            excluded: excluded || nestedSkippedPaths.has(childPath),
+          });
+        }
+      }
+    }
+    for (const entry of genuineEntries) {
+      excludedEntries.delete(entry);
+    }
+    const revised = retainedCopyEntryIndexes(
+      scoringComponents,
+      isRootCopyEntry,
+      resolveIdentity,
+      excludedEntries,
+    );
+    if (
+      revised.length === copyEntryIndexes.length &&
+      revised.every((index, position) => index === copyEntryIndexes[position])
+    ) {
+      break;
+    }
+    copyEntryIndexes = revised;
+    nestedCopyEntries = nestedCopyEntryIndexes(
+      scoringComponents,
+      copyEntryIndexes,
+      changedListOwners,
+      resolveIdentity,
+    );
+  }
+  return { copyEntryIndexes, nestedCopyEntries };
+}
+
+// Serializable provenance for the entries a scoring function receives.
+// A Python scoring function gets context.componentResults as JSON and
+// returns it as JSON, so the entries it hands back are clones and
+// object identity alone reads the unchanged flattened list as a raw
+// list of its own, counting flattened copies as independent
+// assertions. Each reachable entry is therefore stamped with a
+// one-call provenance id in its metadata before the scorer runs; a
+// returned clone carrying an issued id resolves to the entry it came
+// from, exactly as the identical object would. An id resolves for
+// as many returned entries as the received tree held occurrences of
+// that entry: serialization duplicates a descendant shared by a
+// canonical group and its flattened alias, and whichever occurrence
+// a reordered list reaches first, both are the received entry, not
+// scorer additions. A retained stamped entry claims its allowance
+// ahead of any clone, so a clone prepended to the retained list is
+// the scorer addition, not a second copy. A returned entry beyond that count is a scorer
+// duplicate and adds a genuine evaluation, as does an entry with no
+// issued id. Concurrent aggregations can share a nested entry, so an
+// entry carries every active call's stamp at once and each call
+// removes only its own: no call overwrites or restores away another
+// call's stamp while that call is still in flight. The stamps are
+// stripped from every returned and retained entry before the result
+// is stored, restoring any value the key held before, so provenance
+// never reaches a stored result. Cleanup retires every issued id
+// on every path, including a throw while stamping, while reading
+// the returned tree, or while walking it to strip: a clone cleanup
+// removes only this call's id from the clone metadata and never
+// retires the id itself, because the stamped entry it came from
+// may still carry another call's stamp, and the final sweep over
+// the stamped entries retires each id exactly once.
+const COMPONENT_RESULT_PROVENANCE_KEY = 'componentResultProvenance';
+
+// Stamps currently active on an entry, across every aggregation in
+// flight that received it, with the value the provenance key held
+// before the first of them stamped it. Weak keys keep the registry
+// from retaining results.
+const activeProvenanceIds = new Set<string>();
+const activeProvenanceStamps = new WeakMap<GradingResult, ActiveProvenanceStamp>();
+
+interface ComponentProvenance {
+  // Builds the clone resolution map from the tree the scorer left
+  // behind and returns the identity resolver for it.
+  resolverFor(roots: GradingResult[]): ResolveIdentity;
+  // Removes every stamp from the given trees and from the stamped
+  // entries themselves.
+  strip(roots: GradingResult[]): void;
+}
+
+// Occurrences of each entry in the received tree, propagated over
+// the distinct-entry graph from the roots so a shared subtree is
+// counted once however many lists reference it. Counts saturate: a
+// returned tree holds finitely many entries, so an exact count past
+// that size decides nothing. Entries in or below a reference cycle
+// occur without bound; serialization rejects such a tree outright
+// and identity resolves an in-process scorer, so no finite
+// allowance is the honest count for them.
+function receivedOccurrences(
+  rootOccurrences: Map<GradingResult, number>,
+  childOccurrences: Map<GradingResult, Map<GradingResult, number>>,
+  entries: Iterable<GradingResult>,
+): Map<GradingResult, number> {
+  const occurrences = new Map<GradingResult, number>(rootOccurrences);
+  const parentCounts = new Map<GradingResult, number>();
+  for (const children of childOccurrences.values()) {
+    for (const child of children.keys()) {
+      parentCounts.set(child, (parentCounts.get(child) ?? 0) + 1);
+    }
+  }
+  const entryList = [...entries];
+  const ready = entryList.filter((node) => !parentCounts.has(node));
+  const settled = new Set<GradingResult>();
+  while (ready.length > 0) {
+    const node = ready.pop()!;
+    settled.add(node);
+    const count = occurrences.get(node) ?? 0;
+    for (const [child, perParent] of childOccurrences.get(node) ?? []) {
+      const added =
+        count > Number.MAX_SAFE_INTEGER / perParent ? Number.MAX_SAFE_INTEGER : count * perParent;
+      occurrences.set(
+        child,
+        Math.min(Number.MAX_SAFE_INTEGER, (occurrences.get(child) ?? 0) + added),
+      );
+      const remaining = (parentCounts.get(child) ?? 1) - 1;
+      parentCounts.set(child, remaining);
+      if (remaining === 0) {
+        ready.push(child);
+      }
+    }
+  }
+  for (const node of entryList) {
+    if (!settled.has(node)) {
+      occurrences.set(node, Number.MAX_SAFE_INTEGER);
+    }
+  }
+  return occurrences;
+}
+
+type ProvenanceOriginal = {
+  hadMetadata: boolean;
+  hadKey: boolean;
+  originalValue: unknown;
+  // Stamp ids another in-flight call had placed in the value this
+  // entry inherited, so restoring a mixed genuine value does not
+  // resurrect a stamp that has since retired.
+  inheritedIds: string[];
+};
+
+type ActiveProvenanceStamp = ProvenanceOriginal & {
+  ids: Set<string>;
+};
+
+function provenanceIdsInValue(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return [value];
+  }
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
+// Only a plain metadata object can carry a stamp without changing
+// shape: spreading an array, a function, or a class instance into a
+// plain object would hand the scorer a different container than the
+// grader returned. Such entries stay unstamped, exactly like
+// primitive metadata; identity still resolves them for an
+// in-process scorer, and a serialized clone reads as the scorer's
+// own entry.
+function hasStampableMetadata(node: GradingResult): boolean {
+  if (node.metadata == null) {
+    return true;
+  }
+  if (typeof node.metadata !== 'object' || Array.isArray(node.metadata)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(node.metadata);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function setProvenanceStampValue(node: GradingResult, ids: Set<string>): void {
+  node.metadata = {
+    ...node.metadata,
+    [COMPONENT_RESULT_PROVENANCE_KEY]: ids.size === 1 ? [...ids][0] : [...ids],
+  };
+}
+
+// The value the provenance key held before stamping. A fresh copy of
+// an entry another in-flight call already stamped inherits that stamp
+// through the shared metadata object; it is not a pre-stamp value to
+// restore later.
+function captureProvenanceOriginal(node: GradingResult): ActiveProvenanceStamp {
+  const hadMetadata = node.metadata != null;
+  const present = hadMetadata && COMPONENT_RESULT_PROVENANCE_KEY in node.metadata!;
+  const presentValue = present ? node.metadata![COMPONENT_RESULT_PROVENANCE_KEY] : undefined;
+  const inheritedIds = provenanceIdsInValue(presentValue).filter((entry) =>
+    activeProvenanceIds.has(entry),
+  );
+  const onlyInherited =
+    inheritedIds.length > 0 &&
+    (typeof presentValue === 'string' ||
+      (Array.isArray(presentValue) && inheritedIds.length === presentValue.length));
+  const hadKey = present && !onlyInherited;
+  return {
+    hadMetadata,
+    hadKey,
+    originalValue: hadKey ? presentValue : undefined,
+    inheritedIds,
+    ids: new Set(),
+  };
+}
+
+// The stamp ids a metadata value carries, or none when reading the
+// metadata itself throws: cleanup must still retire the issued ids
+// even when one entry cannot be read.
+function provenanceValueIds(node: GradingResult): { ids: string[]; wasArray: boolean } {
+  try {
+    const value = node?.metadata?.[COMPONENT_RESULT_PROVENANCE_KEY];
+    return { ids: provenanceIdsInValue(value), wasArray: Array.isArray(value) };
+  } catch {
+    return { ids: [], wasArray: false };
+  }
+}
+
+// Writes the provenance key on an entry: the given value, or no key
+// at all when desired is undefined, dropping a metadata object the
+// stamp itself created once it is empty again. The metadata object
+// is rewritten in place first, so a shallow clone sharing it is
+// cleaned with the entry; a frozen metadata object falls back to
+// replacing the entry metadata, and an entry that allows neither
+// keeps its stamp, whose id is meaningless outside this call.
+function applyProvenanceValue(
+  node: GradingResult,
+  desired: { value: unknown } | undefined,
+  original: ProvenanceOriginal,
+): void {
+  let metadata: GradingResult['metadata'];
+  try {
+    metadata = node.metadata;
+  } catch {
+    return;
+  }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return;
+  }
+  try {
+    if (desired) {
+      metadata[COMPONENT_RESULT_PROVENANCE_KEY] = desired.value;
+    } else {
+      delete metadata[COMPONENT_RESULT_PROVENANCE_KEY];
+      if (Object.keys(metadata).length === 0 && !original.hadMetadata) {
+        delete node.metadata;
+      }
+    }
+    return;
+  } catch {
+    // Fall through to replacing the metadata object.
+  }
+  try {
+    if (desired) {
+      node.metadata = { ...metadata, [COMPONENT_RESULT_PROVENANCE_KEY]: desired.value };
+    } else {
+      const { [COMPONENT_RESULT_PROVENANCE_KEY]: _removed, ...rest } = metadata;
+      if (Object.keys(rest).length === 0 && !original.hadMetadata) {
+        delete node.metadata;
+      } else {
+        node.metadata = rest;
+      }
+    }
+  } catch {
+    // A frozen returned entry keeps its stamp; it cannot be
+    // rewritten here, and the id is meaningless outside this call.
+  }
+}
+
+// Restores the value the provenance key held before stamping, with
+// any inherited stamp ids filtered out of a mixed genuine value so
+// a retired stamp never reappears in a stored result.
+function restoreProvenanceOriginalValue(node: GradingResult, original: ProvenanceOriginal): void {
+  if (!original.hadKey) {
+    applyProvenanceValue(node, undefined, original);
+    return;
+  }
+  const value = original.originalValue;
+  if (Array.isArray(value) && original.inheritedIds.length > 0) {
+    const genuine = value.filter(
+      (entry) => !(typeof entry === 'string' && original.inheritedIds.includes(entry)),
+    );
+    applyProvenanceValue(node, genuine.length > 0 ? { value: genuine } : undefined, original);
+    return;
+  }
+  applyProvenanceValue(node, { value }, original);
+}
+
+function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
+  const token =
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const issued = new Map<string, GradingResult>();
+  const stamped = new Map<GradingResult, ProvenanceOriginal & { id?: string }>();
+  // Issued ids not yet retired. Every id leaves this set exactly
+  // once, through retireStamp, on the stamped entry itself or in
+  // the final sweep, so no path can leave an id registered as
+  // still active after this call is done.
+  const pending = new Set<string>();
+  let stripCompleted = false;
+
+  // Retires one issued id: removes it from the active registry and
+  // from its stamped entry, leaving any other in-flight call stamp
+  // on that entry in place, with the pre-stamp value returning when
+  // the last stamp on the entry retires.
+  function retireStamp(id: string): void {
+    if (!pending.delete(id)) {
+      return;
+    }
+    activeProvenanceIds.delete(id);
+    const node = issued.get(id)!;
+    const active = activeProvenanceStamps.get(node);
+    if (active) {
+      active.ids.delete(id);
+      if (active.ids.size > 0) {
+        applyProvenanceValue(
+          node,
+          { value: active.ids.size === 1 ? [...active.ids][0] : [...active.ids] },
+          active,
+        );
+        return;
+      }
+      activeProvenanceStamps.delete(node);
+      restoreProvenanceOriginalValue(node, active);
+      return;
+    }
+    const original = stamped.get(node);
+    if (original) {
+      restoreProvenanceOriginalValue(node, original);
+    }
+  }
+
+  function sweepPendingStamps(): void {
+    for (const id of [...pending]) {
+      try {
+        retireStamp(id);
+      } catch {
+        pending.delete(id);
+        activeProvenanceIds.delete(id);
+      }
+    }
+  }
+
+  const rootOccurrences = new Map<GradingResult, number>();
+  for (const root of roots) {
+    if (root && typeof root === 'object') {
+      rootOccurrences.set(root, (rootOccurrences.get(root) ?? 0) + 1);
+    }
+  }
+  const childOccurrences = new Map<GradingResult, Map<GradingResult, number>>();
+  let occurrences: Map<GradingResult, number>;
+  try {
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (!node || typeof node !== 'object' || stamped.has(node)) {
+        continue;
+      }
+      const id = `${token}:${issued.size}`;
+      let active: ActiveProvenanceStamp | undefined;
+      try {
+        if (!hasStampableMetadata(node)) {
+          throw new TypeError('metadata container cannot carry a provenance stamp');
+        }
+        active = activeProvenanceStamps.get(node);
+        if (!active) {
+          active = captureProvenanceOriginal(node);
+          activeProvenanceStamps.set(node, active);
+        }
+        active.ids.add(id);
+        activeProvenanceIds.add(id);
+        setProvenanceStampValue(node, active.ids);
+        stamped.set(node, { ...active, id });
+        issued.set(id, node);
+        pending.add(id);
+      } catch {
+        if (active) {
+          active.ids.delete(id);
+          activeProvenanceIds.delete(id);
+          // The stamp assignment is atomic, so a failed stamp left
+          // the prior value in place and needs no restore. Only a
+          // stamp that was written before a later step failed is
+          // rewritten here, to the remaining stamps or the
+          // pre-stamp value.
+          if (provenanceValueIds(node).ids.includes(id)) {
+            if (active.ids.size > 0) {
+              applyProvenanceValue(
+                node,
+                { value: active.ids.size === 1 ? [...active.ids][0] : [...active.ids] },
+                active,
+              );
+            } else {
+              restoreProvenanceOriginalValue(node, active);
+            }
+          }
+          if (active.ids.size === 0) {
+            activeProvenanceStamps.delete(node);
+          }
+        }
+        // A frozen entry cannot be stamped; identity still resolves it
+        // for an in-process scorer, and a serialized clone of it reads
+        // as the scorer's own entry.
+        stamped.set(node, {
+          hadMetadata: false,
+          hadKey: false,
+          originalValue: undefined,
+          inheritedIds: [],
+        });
+      }
+      if (Array.isArray(node.componentResults)) {
+        const children = new Map<GradingResult, number>();
+        for (const child of node.componentResults) {
+          if (child && typeof child === 'object') {
+            children.set(child, (children.get(child) ?? 0) + 1);
+          }
+          stack.push(child);
+        }
+        childOccurrences.set(node, children);
+      }
+    }
+    occurrences = receivedOccurrences(rootOccurrences, childOccurrences, stamped.keys());
+  } catch (err) {
+    // Stamping itself threw, for example reading a component list:
+    // retire every stamp already placed before the error escapes,
+    // so no entry keeps a stamp and no id stays registered active.
+    stripCompleted = true;
+    sweepPendingStamps();
+    throw err;
+  }
+
+  function provenanceId(node: GradingResult): string | undefined {
+    return provenanceValueIds(node).ids.find((id) => issued.has(id));
+  }
+
+  // A returned clone, or an entry this call could not stamp that
+  // inherited a stamp through shared metadata, is cleaned through
+  // the issued id it carries. Only this call's id leaves the clone
+  // metadata value: the id itself is retired on the stamped entry
+  // it came from, never here, because that entry may still carry
+  // another in-flight call's stamp. Stamps placed on this exact
+  // entry by other calls stay; an inherited
+  // stamp from the original entry does not stay on the clone,
+  // because the other call will not strip this clone and the
+  // stored clone would keep it. When the clone shares the original
+  // entry metadata object, the other call stamp stays in that
+  // shared value until that call retires it on the original.
+  function restoreCloneStamp(
+    node: GradingResult,
+    own: (ProvenanceOriginal & { id?: string }) | undefined,
+  ): void {
+    const { ids: valueIds, wasArray } = provenanceValueIds(node);
+    const ourIds = valueIds.filter((id) => issued.has(id));
+    if (ourIds.length === 0) {
+      return;
+    }
+    const original = own ?? stamped.get(issued.get(ourIds[0])!);
+    if (!original) {
+      return;
+    }
+    const active = activeProvenanceStamps.get(node);
+    let sharedMetadata = false;
+    try {
+      sharedMetadata = ourIds.some((id) => {
+        const source = issued.get(id);
+        return source?.metadata != null && source.metadata === node.metadata;
+      });
+    } catch {
+      sharedMetadata = false;
+    }
+    const remaining = valueIds.filter(
+      (id) =>
+        !issued.has(id) && (active?.ids.has(id) || (sharedMetadata && activeProvenanceIds.has(id))),
+    );
+    if (remaining.length > 0) {
+      applyProvenanceValue(
+        node,
+        { value: remaining.length === 1 && !wasArray ? remaining[0] : remaining },
+        original,
+      );
+    } else {
+      restoreProvenanceOriginalValue(node, original);
+    }
+  }
+
+  // A stamped entry itself is restored whatever the scorer did to
+  // its stamp value, by retiring its id. A clone is cleaned
+  // through the issued id it carries, without retiring it.
+  function restoreStamp(node: GradingResult): void {
+    const own = stamped.get(node);
+    if (own?.id !== undefined) {
+      retireStamp(own.id);
+      return;
+    }
+    restoreCloneStamp(node, own);
+  }
+
+  return {
+    resolverFor(returnedRoots) {
+      const clones = new Map<GradingResult, GradingResult>();
+      const claimed = new Map<string, number>();
+      const visited = new Set<GradingResult>();
+      const returned: GradingResult[] = [];
+      const walk = [...returnedRoots].reverse();
+      while (walk.length > 0) {
+        const node = walk.pop()!;
+        if (!node || typeof node !== 'object' || visited.has(node)) {
+          continue;
+        }
+        visited.add(node);
+        returned.push(node);
+        if (Array.isArray(node.componentResults)) {
+          for (let index = node.componentResults.length - 1; index >= 0; index--) {
+            walk.push(node.componentResults[index]);
+          }
+        }
+      }
+      // Retained stamped entries claim their allowance first, wherever
+      // they sit in the returned tree: a clone the scorer prepended
+      // ahead of the retained list must not consume the claim and
+      // leave both entries marked as copies. Only the allowance left
+      // over goes to clones, in returned order.
+      for (const retainedFirst of [true, false]) {
+        for (const node of returned) {
+          if (stamped.has(node) !== retainedFirst) {
+            continue;
+          }
+          const id = provenanceId(node);
+          if (id !== undefined) {
+            const claims = claimed.get(id) ?? 0;
+            if (claims < (occurrences.get(issued.get(id)!) ?? 1)) {
+              claimed.set(id, claims + 1);
+              if (!stamped.has(node)) {
+                clones.set(node, issued.get(id)!);
+              }
+            }
+          }
+        }
+      }
+      return (entry) => clones.get(entry) ?? entry;
+    },
+    strip(returnedRoots) {
+      if (stripCompleted) {
+        return;
+      }
+      stripCompleted = true;
+      try {
+        const visited = new Set<GradingResult>();
+        const walk = [...returnedRoots, ...stamped.keys()];
+        while (walk.length > 0) {
+          const node = walk.pop()!;
+          if (!node || typeof node !== 'object' || visited.has(node)) {
+            continue;
+          }
+          visited.add(node);
+          // One unreadable entry must not stop cleanup of the
+          // rest: restore and child reads are isolated per entry,
+          // and the sweep below retires any stamp this walk could
+          // not reach.
+          try {
+            restoreStamp(node);
+          } catch {
+            // The sweep still retires this entry stamp.
+          }
+          try {
+            if (Array.isArray(node.componentResults)) {
+              for (const child of node.componentResults) {
+                walk.push(child);
+              }
+            }
+          } catch {
+            // Children behind an unreadable list cannot be reached;
+            // their stamped originals are still swept below.
+          }
+        }
+      } finally {
+        sweepPendingStamps();
+      }
+    },
+  };
+}
+
+// Provenance of the component lists a scoring function leaves behind.
+// A returned root list of its own entries is raw and holds no
+// flattened copies. Any other root list has the roles of its entries
+// recorded by index, scorer-added entries as genuine evaluations and
+// retained flattened copies as the only entries summaries may skip,
+// whether or not the list itself changed: a scorer can leave every
+// entry in place and still break the content match copy quotas rely
+// on by editing a copy's reason, score, or pass in place, and the
+// edited copy would then be scored as a separate evaluation.
+// Inferring copies from the retained groups instead would also
+// consume an independent identical sibling when the scorer filtered
+// the copy itself out. A retained copy counts as a copy only while
+// the evaluation it stands for still occurs inside another retained
+// entry, resolved through surviving aliases: removing an assert-set
+// wrapper leaves the grader group copy holding the classifier, so
+// the classifier copy beside it is still a copy, while a copy whose
+// group and original the scorer removed is the only occurrence left
+// and counts as genuine. Nested lists inside the retained entries
+// get the same treatment by index path (see nestedCopyEntryIndexes),
+// including a flattened list a scorer relocated under a fresh
+// wrapper and a set the scorer mutated under a raw root list.
+// Identity, resolved through the provenance stamps for clones that
+// crossed a serialization boundary, is the provenance signal here: a
+// list of unstamped clones of the flattened entries is the scorer's
+// own and reads as raw. An entry the scorer received nested inside
+// another entry is still a received entry, not a scorer addition: a
+// scorer that promotes an embedded aggregate's already flattened
+// list to the root retains its copies, which the copy registry
+// recognizes wherever they now sit, so that list records copy roles
+// instead of reading as raw and scoring each copy again.
+function scoringComponentProvenance(
+  scoringResult: GradingResult,
+  flattenedComponentResults: GradingResult[],
+  flattenedEntries: Set<GradingResult>,
+  flattenedCopyOrigins: Map<GradingResult, { parent: GradingResult; original: GradingResult }>,
+  nestedSnapshot: Map<GradingResult, GradingResult[] | undefined>,
+  resolveIdentity: ResolveIdentity,
+): {
+  rawComponentList: boolean;
+  rawEntryIndexes: number[];
+  copyEntryIndexes: number[] | undefined;
+  nestedCopyEntries: Record<string, number[]>;
+} {
+  const scoringComponents =
+    'componentResults' in scoringResult
+      ? scoringResult.componentResults
+      : flattenedComponentResults;
+  if (!Array.isArray(scoringComponents)) {
+    return {
+      rawComponentList: false,
+      rawEntryIndexes: [],
+      copyEntryIndexes: undefined,
+      nestedCopyEntries: {},
+    };
+  }
+  const rawEntryIndexes = scoringComponents.flatMap((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return [index];
+    }
+    const resolved = resolveIdentity(component);
+    return flattenedEntries.has(resolved) || nestedSnapshot.has(resolved) ? [] : [index];
+  });
+  const rawComponentList =
+    scoringComponents.length > 0 && rawEntryIndexes.length === scoringComponents.length;
+  if (rawComponentList) {
+    const nestedCopyEntries = nestedCopyEntryIndexes(
+      scoringComponents,
+      undefined,
+      changedNestedComponentListOwners(nestedSnapshot, scoringComponents, resolveIdentity),
+      resolveIdentity,
+    );
+    return { rawComponentList, rawEntryIndexes, copyEntryIndexes: undefined, nestedCopyEntries };
+  }
+  const { copyEntryIndexes, nestedCopyEntries } = resolveCopyRoles(
+    scoringComponents,
+    (entry) => flattenedCopyOrigins.has(entry) || flattenedCopyOriginals.has(entry),
+    changedNestedComponentListOwners(nestedSnapshot, scoringComponents, resolveIdentity),
+    resolveIdentity,
+  );
+  return { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries };
 }
 
 function mergeScoringMetadata(
@@ -340,14 +2146,26 @@ export class AssertionsResult {
     }
 
     // Flatten nested component results, and copy the assertion into the child results.
+    // Remember which flattened entries are copies, and of which child of
+    // which retained group, so a scoring function that changes the list
+    // can have the surviving copy roles recorded exactly.
+    const flattenedCopyOrigins = new Map<
+      GradingResult,
+      { parent: GradingResult; original: GradingResult }
+    >();
     const flattenedComponentResults = this.componentResults.flatMap((result) => {
       if (result.componentResults) {
         return [
           result,
-          ...result.componentResults.map((subResult) => ({
-            ...subResult,
-            assertion: subResult.assertion || result.assertion,
-          })),
+          ...result.componentResults.map((subResult) => {
+            const copy = {
+              ...subResult,
+              assertion: subResult.assertion || result.assertion,
+            };
+            flattenedCopyOrigins.set(copy, { parent: result, original: subResult });
+            flattenedCopyOriginals.set(copy, subResult);
+            return copy;
+          }),
         ];
       } else {
         return result;
@@ -385,34 +2203,199 @@ export class AssertionsResult {
     };
 
     if (scoringFunction) {
+      // Snapshot the flattened entries before the scorer runs: it
+      // receives that list, and entries it adds in place are new ones,
+      // not flattened copies.
+      const flattenedEntries = new Set<GradingResult>(flattenedComponentResults);
+      const nestedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
+      // Stamp serializable provenance on every entry the scorer
+      // receives, so a scorer across a serialization boundary (a
+      // Python assertScoringFunction returning the received list as
+      // JSON) hands back clones that still resolve to the entries
+      // they came from instead of reading as a raw list.
+      const provenance = stampComponentProvenance(flattenedComponentResults);
+      // Whatever the scorer hands back is kept for cleanup, so a
+      // throw while validating or reading the returned tree still
+      // strips the stamps from its clones, not only from the
+      // retained flattened list.
+      let scoringReturn: unknown;
       try {
-        const scoringResult = asGradingResult(
-          await scoringFunction(normalizedNamedScores, {
-            threshold: this.threshold,
-            parentAssertionSet: this._parentAssertionSet,
-            componentResults: flattenedComponentResults,
-            tokensUsed: this.tokensUsed,
-          }),
-        );
-        if (!scoringResult) {
+        scoringReturn = await scoringFunction(normalizedNamedScores, {
+          threshold: this.threshold,
+          parentAssertionSet: this._parentAssertionSet,
+          componentResults: flattenedComponentResults,
+          tokensUsed: this.tokensUsed,
+        });
+        const normalized = asGradingResultWithSources(scoringReturn);
+        if (!normalized) {
           throw new Error('assertion scoring function must return a GradingResult');
         }
+        const scoringResult = normalized.gradingResult;
+        // The legacy conversion clones a component that omits a field
+        // and its ancestors; resolving each clone to the received
+        // entry it came from keeps copy provenance intact through it.
+        // A clone from across a serialization boundary carries its
+        // provenance stamp through that conversion, so the clone
+        // itself is the key its stamp resolved under; the conversion
+        // source is the fallback for a clone of an entry the scorer
+        // received in process, which resolves by identity.
+        // A scorer that returns no component list leaves the received
+        // list in place, including clones it spliced into that list
+        // in place. That retained list is then the effective list:
+        // resolve and strip through it, or those clones read as raw
+        // entries and keep their provenance stamps. When the scorer
+        // returns a list of its own, only that list resolves, so
+        // retained originals cannot claim the provenance allowance
+        // ahead of the returned clones.
+        const retained: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: '',
+          componentResults: flattenedComponentResults,
+        };
+        const resolveProvenance = provenance.resolverFor(
+          'componentResults' in scoringResult ? [scoringResult] : [scoringResult, retained],
+        );
+        const resolveIdentity: ResolveIdentity = (entry) => {
+          const direct = resolveProvenance(entry);
+          if (direct !== entry) {
+            return direct;
+          }
+          const source = normalized.sources.get(entry) as GradingResult | undefined;
+          return source ? resolveProvenance(source) : entry;
+        };
+        // Record the provenance of the list the scorer leaves behind,
+        // so summaries that deduplicate flattened copies neither apply
+        // copy quotas to a raw list nor consume a genuine sibling.
+        const { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries } =
+          scoringComponentProvenance(
+            scoringResult,
+            flattenedComponentResults,
+            flattenedEntries,
+            flattenedCopyOrigins,
+            nestedSnapshot,
+            resolveIdentity,
+          );
+        // The stamps have done their work; none reaches the stored
+        // result, whether on a returned clone or a retained entry.
+        provenance.strip([scoringResult, retained]);
+        // The markers are provenance this method records, never values
+        // the scoring function supplies.
+        const {
+          componentResultsFlattened: _suppliedMarker,
+          componentResultsRawEntries: _suppliedRawEntries,
+          componentResultsCopyEntries: _suppliedCopyEntries,
+          componentResultsNestedCopyEntries: _suppliedNestedCopyEntries,
+          ...mergedMetadata
+        } = mergeScoringMetadata(this.result.metadata, scoringResult, this.result.tokensUsed) ?? {};
+        const hasProvenance = rawComponentList || copyEntryIndexes !== undefined;
         this.result = {
           ...this.result,
           ...scoringResult,
           tokensUsed: mergeScoringTokenUsage(this.result.tokensUsed, scoringResult),
-          ...((this.result.metadata || scoringResult.metadata) && {
-            metadata: mergeScoringMetadata(
-              this.result.metadata,
-              scoringResult,
-              this.result.tokensUsed,
-            ),
+          ...((this.result.metadata || scoringResult.metadata || hasProvenance) && {
+            metadata:
+              Object.keys(mergedMetadata).length > 0 || hasProvenance
+                ? {
+                    ...mergedMetadata,
+                    ...(rawComponentList && { componentResultsFlattened: false }),
+                    ...(copyEntryIndexes !== undefined && {
+                      componentResultsCopyEntries: copyEntryIndexes,
+                      ...(rawEntryIndexes.length > 0 && {
+                        componentResultsRawEntries: rawEntryIndexes,
+                      }),
+                    }),
+                    ...(Object.keys(nestedCopyEntries).length > 0 && {
+                      componentResultsNestedCopyEntries: nestedCopyEntries,
+                    }),
+                  }
+                : undefined,
           }),
         };
       } catch (err) {
+        // The retained flattened list stands, with whatever edits the
+        // scorer made in place before it threw. Record its copy roles
+        // the same way a successful callback does: an edited copy no
+        // longer matches its original by content, so leaving the list
+        // to copy quotas scores the copy again beside the group that
+        // holds the original. A list that cannot be read here keeps
+        // the quota reading rather than masking the scorer error.
+        const retained: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: '',
+          componentResults: flattenedComponentResults,
+        };
+        try {
+          const { rawComponentList, rawEntryIndexes, copyEntryIndexes, nestedCopyEntries } =
+            scoringComponentProvenance(
+              retained,
+              flattenedComponentResults,
+              flattenedEntries,
+              flattenedCopyOrigins,
+              nestedSnapshot,
+              provenance.resolverFor([retained]),
+            );
+          if (rawComponentList || copyEntryIndexes !== undefined) {
+            this.result = {
+              ...this.result,
+              metadata: {
+                ...this.result.metadata,
+                ...(rawComponentList && { componentResultsFlattened: false }),
+                ...(copyEntryIndexes !== undefined && {
+                  componentResultsCopyEntries: copyEntryIndexes,
+                  ...(rawEntryIndexes.length > 0 && {
+                    componentResultsRawEntries: rawEntryIndexes,
+                  }),
+                }),
+                ...(Object.keys(nestedCopyEntries).length > 0 && {
+                  componentResultsNestedCopyEntries: nestedCopyEntries,
+                }),
+              },
+            };
+          }
+        } catch {
+          // Copy roles stay unrecorded; cleanup below still runs.
+        }
+        provenance.strip([
+          retained,
+          ...(scoringReturn && typeof scoringReturn === 'object'
+            ? [scoringReturn as GradingResult]
+            : []),
+        ]);
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;
+      }
+    } else if (flattenedCopyOrigins.size > 0) {
+      // No scoring function ran, so the flattened list stands as
+      // emitted. Record its copy roles anyway: this result can be
+      // embedded as a component of an outer aggregation, as when a
+      // JS grader returns a runAssertions result containing an
+      // assert-set, and without recorded roles summaries cannot
+      // tell this already flattened list from a raw list a custom
+      // grader returned, so they score both a nested classifier and
+      // its flattened sibling. A result that emitted no copies
+      // holds no duplicate occurrence and records nothing, keeping
+      // its metadata as it was. Nested lists inside the retained
+      // entries get the same recording a scorer run would leave.
+      const { copyEntryIndexes, nestedCopyEntries } = resolveCopyRoles(
+        flattenedComponentResults,
+        (entry) => flattenedCopyOrigins.has(entry),
+        new Set(),
+        identityResolve,
+      );
+      if (copyEntryIndexes.length > 0 || Object.keys(nestedCopyEntries).length > 0) {
+        this.result = {
+          ...this.result,
+          metadata: {
+            ...this.result.metadata,
+            componentResultsCopyEntries: copyEntryIndexes,
+            ...(Object.keys(nestedCopyEntries).length > 0 && {
+              componentResultsNestedCopyEntries: nestedCopyEntries,
+            }),
+          },
+        };
       }
     }
 

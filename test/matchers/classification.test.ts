@@ -40,6 +40,7 @@ it('resolves a rendered label, preserves the fractional score and uses the maxim
   expect(result).toMatchObject({
     pass: true,
     score: 0.25,
+    metadata: { classification: scores },
     reason: expect.stringMatching(/low.*0\.25.*>=/),
   });
   expect(result.tokensUsed).toBeUndefined();
@@ -47,22 +48,46 @@ it('resolves a rendered label, preserves the fractional score and uses the maxim
   expect(await grade(provider, { type: 'classifier', threshold: 0.625 })).toMatchObject({
     pass: true,
     score: 0.625,
+    metadata: { classification: scores },
   });
   expect(await grade(provider, { type: 'classifier' })).toMatchObject({
     pass: false,
     score: 0.625,
+    metadata: { classification: scores },
     reason: expect.stringMatching(/Maximum.*0\.63.*</),
   });
   expect(await grade(provider, { type: 'not-classifier', value: 'low' })).toMatchObject({
     pass: true,
     score: 0.75,
+    metadata: { classification: scores },
   });
   expect(
     await grade(provider, { type: 'not-classifier', value: 'absent', threshold: 0 }),
-  ).toMatchObject({ pass: false, score: 1 });
+  ).toMatchObject({ pass: false, score: 1, metadata: { classification: scores } });
   expect(await grade(provider, { type: 'not-classifier', value: 'absent' })).toMatchObject({
     pass: true,
     score: 1,
+    metadata: { classification: scores },
+  });
+});
+
+it('retains the full classification distribution in metadata, merged with the cached flag', async () => {
+  const response: ProviderClassificationResponse = {
+    classification: { safe: 0.875, unsafe: 0.125 },
+    cached: true,
+  };
+  const provider = createMockProvider({
+    callClassificationApi: vi.fn().mockResolvedValue(response),
+  });
+
+  await expect(matchesClassification('safe', 'Sample output', 0.5, { provider })).resolves.toEqual({
+    pass: true,
+    score: 0.875,
+    reason: 'Classification safe has score 0.88 >= 0.5',
+    metadata: {
+      classification: { safe: 0.875, unsafe: 0.125 },
+      cachedResponse: true,
+    },
   });
 });
 
@@ -78,6 +103,7 @@ it('preserves reasoning and incurred usage on a fractional grade', async () => {
   expect(await grade(provider, { type: 'classifier', value: 'high' })).toMatchObject({
     pass: false,
     score: 0.625,
+    metadata: { classification: scores },
     tokensUsed: { ...usage, total: 16, cached: 0 },
   });
   const cached = classifier({
@@ -135,7 +161,7 @@ it('selects the configured HuggingFace classifier over the test provider', async
       threshold: 0.5,
       provider: { id: 'hf:text-classification:foobar' },
     }),
-  ).toMatchObject({ pass: true, score: 0.75 });
+  ).toMatchObject({ pass: true, score: 0.75, metadata: { classification: { low: 0.75 } } });
   expect(spy).toHaveBeenCalledWith('classify me');
   expect(other.callClassificationApi).not.toHaveBeenCalled();
 });
