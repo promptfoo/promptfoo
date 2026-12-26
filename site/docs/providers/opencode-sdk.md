@@ -25,6 +25,8 @@ If Promptfoo starts a local server, [install the OpenCode CLI](https://opencode.
 
 ### 2. Install SDK Package
 
+Skip this step for images built with `INCLUDE_OPENCODE_SDK=true`. The image already includes the locked client and dependency overrides.
+
 The SDK pins an older cross-spawn release. Add this scoped override to your project's root `package.json` before installing to keep that dependency on a patched, compatible version:
 
 ```json
