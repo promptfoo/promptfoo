@@ -16,8 +16,7 @@ npm install promptfoo
 
 :::note
 
-promptfoo requires Node.js `22.22.0` or newer. Node.js 24 LTS is recommended. See the
-[runtime support guide](/docs/installation#nodejs-runtime-support).
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). We recommend the latest Node.js 24 LTS release.
 
 :::
 
@@ -58,11 +57,14 @@ import { loadApiProvider } from 'promptfoo';
 // Load a provider with default options
 const provider = await loadApiProvider('openai:o3-mini');
 
-// Load a provider with custom options
-const providerWithOptions = await loadApiProvider('azure:chat:test', {
+// Set AZURE_OPENAI_API_KEY and use your Azure resource and deployment names.
+const providerWithOptions = await loadApiProvider('azure:responses:my-deployment', {
   options: {
-    apiHost: 'test-host',
-    apiKey: 'test-key',
+    config: {
+      apiBaseUrl: 'https://my-resource.openai.azure.com/openai/v1',
+      store: false,
+      omitDefaults: true,
+    },
   },
 });
 ```

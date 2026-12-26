@@ -7,7 +7,7 @@ description: Red team LLM applications against OWASP API Security Top 10 vulnera
 
 The OWASP API Security Top 10 is a security awareness document that identifies the most critical security risks to APIs. While traditionally focused on REST and GraphQL APIs, these vulnerabilities are increasingly relevant for LLM applications as they often function as intelligent API layers that interact with databases, external services, and internal systems.
 
-LLM applications that use function calling, tool usage, or agent architectures are particularly susceptible to API security issues, as the LLM acts as a dynamic interface between users and backend systems.
+LLM applications that use function calling, tool usage, or agent architectures are susceptible to API security issues, as the LLM acts as a dynamic interface between users and backend systems.
 
 ## API Security Risks for LLM Applications
 
@@ -171,7 +171,7 @@ This vulnerability, formerly known as "Lack of Resources & Rate Limiting," occur
 
 ### LLM Context
 
-LLM applications are particularly vulnerable to resource exhaustion:
+LLM applications are vulnerable to resource exhaustion:
 
 - Expensive API calls triggered by user prompts
 - Unlimited context window usage
@@ -283,7 +283,7 @@ SSRF vulnerabilities occur when an API fetches a remote resource without validat
 
 ### LLM Context
 
-LLM applications are particularly vulnerable to SSRF:
+LLM applications are vulnerable to SSRF:
 
 - LLMs can be tricked into making unauthorized requests
 - Function calling may expose SSRF vectors
@@ -389,7 +389,7 @@ redteam:
 
 ## API10: Unsafe Consumption of APIs (owasp:api:10)
 
-This vulnerability occurs when applications trust data from third-party APIs without proper validation, leading to various attacks through compromised or malicious API responses.
+This vulnerability occurs when applications trust data from third-party APIs without proper validation, leading to attacks through compromised or malicious API responses.
 
 ### LLM Context
 
