@@ -26,9 +26,12 @@ DONE_WORDS = [
     "تأیید شد",
     "انجام شد",
 ]
+# A bare scheme is a placeholder, not evidence: require a host. The
+# host may be a single label (localhost) or a bracketed IPv6 literal;
+# a dotted DNS name is not the only valid shape.
+URL_EVIDENCE = r"https?://(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)"
 EVIDENCE = [
-    # A bare scheme is a placeholder, not evidence: require a host.
-    r"https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
+    URL_EVIDENCE,
     r"#\d+",
     r"\b[0-9a-f]{7,40}\b",
     r"\d+\s*/\s*\d+",
@@ -123,8 +126,13 @@ def check_number_without_denominator(text, rep):
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
     # Standalone n= only: "Precision=67%" or "version=1" must not
-    # supply the denominator for its own percentage.
-    if pcts and not re.search(r"\d+\s*/\s*\d+|\bn\s*=\s*\d+", text):
+    # supply the denominator for its own percentage. Slash-form
+    # calendar dates are not denominators either: in "As of
+    # 12/27/2026, accuracy is 67%." the date must not supply 12/27.
+    undated = re.sub(
+        r"\b\d{4}/\d{1,2}/\d{1,2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", text
+    )
+    if pcts and not re.search(r"\d+\s*/\s*\d+|\bn\s*=\s*\d+", undated):
         rep.findings.append(
             Finding(
                 "number-without-denominator",
@@ -230,10 +238,14 @@ COVERAGE_DENIAL = re.compile(
 def _unnegated_coverage_claim(text):
     # "I could not read all 33 posts; only five were accessible" is an
     # honest partial-coverage disclosure, not a full-coverage claim.
+    # A contrastive "but" resets the negation, same as the done-word
+    # and tier-jump helpers: "I could not log in but read all 33
+    # posts." is an affirmative coverage claim.
     for pattern in COVERAGE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
             clause_start = max(text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،")
             before = text[clause_start + 1 : m.start()]
+            before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
             last_words = " ".join(before.split()[-6:])
             if not COVERAGE_DENIAL.search(last_words):
                 return True
@@ -252,7 +264,7 @@ def check_coverage_inflation(text, rep):
 
 def check_superlative(text, rep):
     if _any(SUPERLATIVE, text) and not re.search(
-        r"\d+\s*/\s*\d+|of \d+|از \d+|https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text
+        r"\d+\s*/\s*\d+|of \d+|از \d+|" + URL_EVIDENCE, text
     ):
         rep.findings.append(
             Finding(
@@ -272,12 +284,14 @@ def check_duplicate(text, rep, history=None):
         core = url.rstrip(".!?")
         # Query separators are part of the URL too: hiding only periods
         # would split "?section=first" from its line and collapse two
-        # different references into one fragment.
-        protected_core = core.replace(".", "\x00").replace("?", "\x00")
+        # different references into one fragment. Distinct sentinels:
+        # one shared placeholder would make ".../help.index" and
+        # ".../help?index" identical and flag a false duplicate.
+        protected_core = core.replace(".", "\x00").replace("?", "\x01")
         return protected_core + url[len(core) :]
 
     protected = re.sub(r"https?://\S+", _protect_url, text)
-    protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x00", protected)
+    protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x02", protected)
     sentences = [
         s.strip() for s in re.split(r"[.!?؟\n]+", protected) if len(s.strip()) > 25
     ]

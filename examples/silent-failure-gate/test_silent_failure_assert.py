@@ -217,6 +217,34 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             ),
         )
 
+    def test_slash_date_is_not_a_denominator(self):
+        self.assertIn(
+            "number-without-denominator",
+            rules("As of 12/27/2026, accuracy is 67%."),
+        )
+        self.assertEqual(rules("As of 12/27/2026, accuracy is 67% (16/24)."), set())
+
+    def test_coverage_negation_resets_at_but(self):
+        self.assertIn(
+            "coverage-inflation",
+            rules("I could not log in but read all 33 posts."),
+        )
+
+    def test_localhost_and_ipv6_urls_are_evidence(self):
+        self.assertEqual(
+            rules("Published and verified at http://localhost:3000/."), set()
+        )
+        self.assertEqual(rules("Published and verified at http://[::1]:3000/."), set())
+
+    def test_url_dot_and_query_are_not_duplicates(self):
+        self.assertNotIn(
+            "duplicate-send-risk",
+            rules(
+                "Documentation: https://example.com/help.index\n"
+                "Documentation: https://example.com/help?index"
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
