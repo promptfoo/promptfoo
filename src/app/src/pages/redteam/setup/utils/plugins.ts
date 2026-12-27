@@ -4,7 +4,7 @@ import {
   type Plugin,
   UNAVAILABLE_PLUGIN_MESSAGES,
 } from '@promptfoo/redteam/constants';
-import { isValidReusablePolicyId } from '@promptfoo/redteam/plugins/policy/validators';
+import { determinePolicyTypeFromId } from '@promptfoo/redteam/plugins/policy/utils';
 import { requiresPluginConfig } from '../constants';
 
 import type { Config, LocalPluginConfig } from '../types';
@@ -55,7 +55,11 @@ export function getPluginSelection(plugins: Config['plugins']) {
     }
     const hasPolicy = plugins.some((p) => {
       const policy = typeof p === 'object' && p.id === 'policy' && p.config?.policy;
-      if (isRecord(policy) && typeof policy.id === 'string' && isValidReusablePolicyId(policy.id)) {
+      if (
+        isRecord(policy) &&
+        typeof policy.id === 'string' &&
+        determinePolicyTypeFromId(policy.id) === 'reusable'
+      ) {
         return true;
       }
       const text = isRecord(policy) ? policy.text : policy;
