@@ -102,6 +102,8 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Request: https://example.test/docs')).toBe(false);
   expect(hasSensitiveCacheValue('=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);
   expect(hasSensitiveCacheValue('=%7B%22temperature%22%3A1.0%7D')).toBe(false);
+  expect(hasSensitiveCacheValue('%7B%22apiKey%22%3A%22opaque%22%7D=')).toBe(true);
+  expect(hasSensitiveCacheValue('data=')).toBe(false);
   expect(hasSensitiveCacheValue({ 'X-Honeycomb-Team': 'opaque' })).toBe(true);
   expect(hasSensitiveCacheValue({ 'x-session-id': 'opaque' })).toBe(true);
   expect(hasSensitiveCacheValue({ author: 'Ada', maxTokens: 5 })).toBe(false);

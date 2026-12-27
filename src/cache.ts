@@ -426,14 +426,14 @@ function hasSensitiveFormValue(text: string, fieldName: string, depth: number): 
     }
     const rawKey = segment.slice(0, equalsIndex);
     const rawValue = segment.slice(equalsIndex + 1);
-    if (!rawValue) {
-      continue;
-    }
     const key = decodeFormComponent(rawKey);
-    const value = decodeFormComponent(rawValue);
     if (hasSensitiveCacheValue(key, '', depth + 1)) {
       return true;
     }
+    if (!rawValue) {
+      continue;
+    }
+    const value = decodeFormComponent(rawValue);
     // Apply decoded field-name context even when the value spelling is unchanged,
     // but do not re-parse unchanged plain text as another form body.
     if (hasSensitiveCacheValue(value, key || fieldName, depth + 1, value === rawValue)) {

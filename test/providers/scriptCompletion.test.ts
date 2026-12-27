@@ -146,6 +146,7 @@ it.each<CallApiContextParams['vars']>([
   },
   { request: 'Request: https://user:pass@example.test/docs' },
   { body: '=%7B%22apiKey%22%3A%22opaque%22%7D' },
+  { body: '%7B%22apiKey%22%3A%22opaque%22%7D=' },
   { 'X-Honeycomb-Team': 'opaque' },
   { 'x-session-id': 'opaque' },
   { message: 'See https://example.test/docs and https://user:pass@example.test/docs' },
