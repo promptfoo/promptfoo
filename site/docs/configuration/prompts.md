@@ -74,8 +74,6 @@ Customer query: {{query}}
 Please provide a helpful and professional response.
 ```
 
-Missing `file://` prompt paths are skipped by default. Set `PROMPTFOO_STRICT_FILES=true` to raise an error when a referenced prompt file does not exist. The flag also applies to script-based provider paths.
-
 ### Supported File Formats
 
 #### Text Files (.txt)
