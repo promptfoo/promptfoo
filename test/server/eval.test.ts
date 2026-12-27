@@ -52,6 +52,8 @@ afterEach(async () => {
 });
 
 it.each([
+  ['config', { results: [] }],
+  ['results', { config: {} }],
   ['table', { data: { config: {}, results: {} } }],
   ['head', { data: { config: {}, results: { table: {} } } }],
   ['prompts', { data: { config: {}, results: { table: { head: {} } } } }],
@@ -62,7 +64,17 @@ it.each([
   ['createdAt', { config: {}, results: [], createdAt: 'not a date' }],
   ['prompts[0]', { config: {}, results: [], prompts: [{}] }],
   ['results[0].promptIdx', { config: {}, results: Array(500).fill({}) }],
-  ...[{ testIdx: -1 }, { promptIdx: 0.5 }, { testIdx: '0' }, { promptIdx: null }].map(
+  ...[
+    { testIdx: -1 },
+    { promptIdx: 0.5 },
+    { testIdx: '0' },
+    { promptIdx: null },
+    { success: 'false' },
+    { score: 'bad' },
+    { testCase: null },
+    { prompt: null },
+    { provider: null },
+  ].map(
     (indices) =>
       [
         `results[1].${Object.keys(indices)[0]}`,
@@ -160,6 +172,36 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   const { body: second } = await share('xyz').expect(200);
   expect(readSignalEvalId()).toBe(second.id);
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
+});
+
+it('preserves unused chunk IDs without aliasing results across uploads', async () => {
+  const row = {
+    ...createEvaluateResult(),
+    provider: { id: 'echo', config: { apiKey: 'private-key' } },
+    id: 'source-id',
+  };
+  const source = await Eval.create({}, []);
+  await api
+    .post('/api/eval/' + source.id + '/results')
+    .send([row])
+    .expect(204);
+  const {
+    body: { id },
+  } = await api
+    .post('/api/eval')
+    .send({ config: {}, results: [row] })
+    .expect(200);
+  await api
+    .post('/api/eval/' + id + '/results')
+    .send([row, { ...row, id: 'next' }, { ...row, id: 'next' }])
+    .expect(204);
+  const rows = await (await getDb()).all<{ id: string; provider: string }>(
+    'SELECT id, provider FROM eval_results',
+  );
+  expect(new Set(rows.map((r) => r.id)).size).toBe(5);
+  expect((await EvalResult.findById('source-id'))?.evalId).toBe(source.id);
+  expect((await EvalResult.findById('next'))?.evalId).toBe(id);
+  expect(JSON.stringify(rows)).not.toContain('private-key');
 });
 
 it('saves large uploads atomically and assigns IDs to appended rows without one', async () => {

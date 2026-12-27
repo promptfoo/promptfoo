@@ -231,14 +231,31 @@ function uploadArray<T extends z.ZodType>(row: T) {
   }, z.array(row));
 }
 
-// Initial saves accept historical rows without a score or success flag.
-const resultIndex = z.looseObject({
+// The reader hashes label, then id, then raw (including structured prompts).
+const uploadPrompt = z
+  .looseObject({
+    label: z.string().nullish(),
+    id: z.string().nullish(),
+    raw: z.unknown().optional(),
+  })
+  .refine(
+    (p) =>
+      Boolean(p.label || p.id) ||
+      typeof p.raw === 'string' ||
+      (p.raw != null && typeof p.raw === 'object'),
+    'Expected a label, ID or raw prompt',
+  );
+const uploadResult = z.looseObject({
+  id: z.string().min(1).nullish(),
   promptIdx: z.number().int().nonnegative(),
   testIdx: z.number().int().nonnegative(),
+  prompt: uploadPrompt,
+  testCase: z.looseObject({}),
+  provider: z.looseObject({}),
+  success: z.boolean(),
+  score: z.number(),
 });
-export const AddResultsRequestSchema = uploadArray(
-  resultIndex.extend({ success: z.boolean(), score: z.number() }),
-);
+export const AddResultsRequestSchema = uploadArray(uploadResult);
 
 export type AddResultsParams = z.infer<typeof AddResultsParamsSchema>;
 export type AddResultsRequest = z.infer<typeof AddResultsRequestSchema>;
@@ -301,14 +318,10 @@ export type SubmitRatingResponse = z.infer<typeof SubmitRatingResponseSchema>;
 
 // Prompt relations need a text label and a hashable identity (see insertEvalPrompts).
 const prompts = uploadArray(
-  EvaluateTableSchema.shape.head.shape.prompts.element.refine((prompt) => {
-    const text = prompt.label || prompt.display || prompt.raw;
-    const id = prompt.label || prompt.id || prompt.raw;
-    return (
-      typeof text === 'string' &&
-      (typeof id === 'string' || (!prompt.id && typeof prompt.raw === 'object'))
-    );
-  }, 'Expected prompt text and an identifier or raw prompt'),
+  uploadPrompt.refine(
+    (prompt) => typeof (prompt.label || prompt.display || prompt.raw) === 'string',
+    'Expected prompt text',
+  ),
 );
 const LegacySaveResultsSchema = z.looseObject({
   table: z.looseObject({ head: z.looseObject({ prompts }) }),
@@ -326,7 +339,8 @@ export const SaveEvalRequestSchema = z
     // Alternative v4 format fields
     config: z.record(z.string(), z.unknown()).optional(),
     prompts: prompts.optional(),
-    results: uploadArray(resultIndex).optional(),
+    // Older initial saves may omit grading fields.
+    results: uploadArray(uploadResult.partial({ success: true, score: true })).optional(),
     author: z.string().nullable().optional(),
     // createdAt can be string (ISO date) or number (Unix timestamp)
     createdAt: z
