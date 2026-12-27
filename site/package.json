@@ -52,6 +52,7 @@
     "gray-matter": "^4.0.3",
     "jsdom": "^31.0.0",
     "lucide-react": "^1.0.0",
+    "mermaid": "^13.0.0",
     "monaco-editor": "0.58.0",
     "motion": "^12.34.3",
     "prism-react-renderer": "^2.4.1",
