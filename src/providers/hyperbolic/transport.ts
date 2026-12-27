@@ -32,13 +32,18 @@ type JsonResult<T> =
 // Model validation, media parsing, and pricing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
   url: string,
-  apiKey: string,
+  apiKey: string | undefined,
   body: Record<string, unknown>,
   context?: CallApiContextParams,
   signal?: AbortSignal,
   invalidPayloadError = 'Invalid JSON response from API',
 ): Promise<JsonResult<T>> {
   signal?.throwIfAborted();
+  if (!apiKey) {
+    throw new Error(
+      'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.',
+    );
+  }
   try {
     const { data, cached, status, statusText, latencyMs } = await fetchWithCache<unknown>(
       url,

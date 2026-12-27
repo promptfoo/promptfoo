@@ -45,13 +45,15 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     return url.href === API_BASE_URL;
   }
 
+  private keyVariable(config: OpenAiSharedOptions): string | undefined {
+    // Reject retired hosts even with explicit credentials. Never fall back from a named key.
+    const useDefault = this.isHosted(config) && config.useDefaultApiKey !== false;
+    return config.apiKeyEnvar ?? (useDefault ? 'HYPERBOLIC_API_KEY' : undefined);
+  }
+
   override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
-    const hosted = this.isHosted(config);
-    // Choose the ambient key only for the hosted API. An explicit variable that
-    // fails to resolve must never fall through to another vendor or credential.
-    const apiKeyEnvar = config.apiKeyEnvar ?? (hosted ? 'HYPERBOLIC_API_KEY' : undefined);
     return resolveConfiguredApiKey({
-      config: { apiKey: config.apiKey, apiKeyEnvar },
+      config: { apiKey: config.apiKey, apiKeyEnvar: this.keyVariable(config) },
       env: this.env,
     });
   }
@@ -59,13 +61,10 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
   protected override getMissingApiKeyErrorMessage(
     config: OpenAiSharedOptions = this.config,
   ): string {
-    if (config.apiKeyEnvar || this.isHosted(config)) {
-      return super.getMissingApiKeyErrorMessage({
-        ...config,
-        apiKeyEnvar: config.apiKeyEnvar || 'HYPERBOLIC_API_KEY',
-      });
-    }
-    return 'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.';
+    const apiKeyEnvar = this.keyVariable(config);
+    return apiKeyEnvar
+      ? super.getMissingApiKeyErrorMessage({ ...config, apiKeyEnvar })
+      : 'API key is not set. Set config.apiKey or config.apiKeyEnvar.';
   }
 
   id(): string {
@@ -94,8 +93,7 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     }
     const { usage } = report;
     const cacheHits = usage.prompt_tokens_details.cached_tokens ?? 0;
-    const model = (config.passthrough as { model?: string } | undefined)?.model ?? this.modelName;
-    const rate = this.isHosted() ? rates.get(model) : undefined;
+    const rate = this.isHosted() ? rates.get(this.getBillingModelName(config)) : undefined;
     const inputOverride = config.inputCost ?? config.cost;
     const input = inputOverride ?? (rate && rate[0] / 1e6);
     const output = config.outputCost ?? config.cost ?? (rate && rate[2] / 1e6);

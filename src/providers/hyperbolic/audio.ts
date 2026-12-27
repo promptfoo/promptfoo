@@ -66,13 +66,6 @@ export class HyperbolicAudioProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
     const url = this.getApiUrl('/audio/generation');
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.',
-      );
-    }
-
     const config = {
       ...this.config,
       ...context?.prompt?.config,
@@ -99,7 +92,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
 
     const result = await requestHyperbolicJson<{ audio?: string }>(
       url,
-      apiKey,
+      this.getApiKey(),
       body,
       context,
       callApiOptions?.abortSignal,

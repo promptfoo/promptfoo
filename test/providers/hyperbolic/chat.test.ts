@@ -169,3 +169,14 @@ it.each(['api.hyperbolic.xyz', 'api.hyperbolic.xyz.'])(
     expect(send).not.toHaveBeenCalled();
   },
 );
+it('honors the default credential opt-out without suppressing explicitly named keys', async () => {
+  const provider = await load(deepseek, { useDefaultApiKey: false });
+  await expect(provider.callApi('hello')).rejects.toThrow('API key is not set');
+  expect(send).not.toHaveBeenCalled();
+  vi.stubEnv('CUSTOM_KEY', 'selected-key');
+  send.mockResolvedValueOnce(Response.json({ choices, usage }));
+  await (await load(deepseek, { useDefaultApiKey: false, apiKeyEnvar: 'CUSTOM_KEY' })).callApi(
+    'hello',
+  );
+  expect(send.mock.calls[0][0].headers.get('authorization')).toBe('Bearer selected-key');
+});
