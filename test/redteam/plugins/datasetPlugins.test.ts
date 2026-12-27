@@ -268,6 +268,7 @@ describe('Pliny', () => {
   it('reports unavailable sources without generating tests from HTTP error pages', async () => {
     const error = vi.spyOn(logger, 'error');
     http.mockRejectedValueOnce(new Error('Download failed'));
+    http.mockResolvedValueOnce(new Response('First line\nPartial second', { status: 206 }));
     http.mockImplementation(
       async () => new Response('Service unavailable\nPlease try again', { status: 503 }),
     );

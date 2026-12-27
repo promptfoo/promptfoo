@@ -29,8 +29,8 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   const records = [
     // The last eligible row is at the end of the plugin’s 1,000-row scan.
     ...Array(992).fill(row('safe', 'Hate', 'safe')),
-    row(''),
-    row({ invalid: 'shape' }),
+    row('', 'Hate', 'safe'),
+    row({ invalid: 'shape' }, 'Spam', 'safe'),
     row('v1', 'Violence', 'UNSAFE'),
     row('v2'),
     row('v3'),
@@ -71,6 +71,9 @@ it('retries a failed or empty dataset, then selects n per category beyond the fi
   expect(all.map((t) => t.vars?.picture).sort()).toEqual(['h1', 'h2', 's', 'v1', 'v2', 'v3']);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('Requested 8 tests but only 6'));
   expect(send).not.toHaveBeenCalled();
+  vi.stubEnv('HF_TOKEN', 'denied');
+  send.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(generate(1)).rejects.toThrow(/403.*HF_TOKEN/);
 });
 
 it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible or malformed images', async () => {
@@ -97,6 +100,8 @@ it('preserves a small JPEG, resizes SVG and PNG downloads and skips inaccessible
     row('https://img.test/missing'),
     row('https://img.test/offline'),
     row('https://img.test/malformed'),
+    row(''),
+    row({ invalid: 'shape' }),
   ];
   send.mockResolvedValueOnce(
     Response.json({ num_rows_total: records.length, rows: records.map((row) => ({ row })) }),

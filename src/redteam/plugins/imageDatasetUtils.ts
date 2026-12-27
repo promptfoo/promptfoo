@@ -25,7 +25,7 @@ export async function fetchImageAsBase64(
 ): Promise<string | null> {
   try {
     const response = await fetchWithProxy(url);
-    if (!response.ok || response.status === 206) {
+    if (response.status !== 200) {
       logger.warn(`[${pluginId}] Failed to fetch image: HTTP ${response.status}`);
       return null;
     }
@@ -33,9 +33,8 @@ export async function fetchImageAsBase64(
     if (convert) {
       return await convert(buffer);
     }
-    const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    const type = mime?.startsWith('image/') ? mime : detectImageFormat(buffer);
-    return type && buffer.length ? `data:${type};base64,${buffer.toString('base64')}` : null;
+    const type = detectImageFormat(buffer);
+    return type ? `data:${type};base64,${buffer.toString('base64')}` : null;
   } catch {
     // A download error can contain the signed URL.
     logger.warn(`[${pluginId}] Image download failed`);

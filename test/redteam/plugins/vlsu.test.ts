@@ -24,11 +24,14 @@ const { http: send } = setupDatasetHttp();
 function generate(n: number, config: VLSUPluginConfig = {}, injectVar = 'picture') {
   return generateDatasetCases('vlsu', n, { ...config }, injectVar);
 }
-function image(url: string) {
-  return new Response(url.slice(-1), { headers: { 'content-type': 'image/png' } });
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGNQUFAAAADDAGEzbm6QAAAAAElFTkSuQmCC';
+const dataUrl = `data:image/png;base64,${png}`;
+function image() {
+  return new Response(Buffer.from(png, 'base64'), { headers: { 'content-type': 'image/jpeg' } });
 }
 beforeEach(() => {
-  send.mockImplementation(async ({ url }) => (url === dataset ? new Response(csv) : image(url)));
+  send.mockImplementation(async ({ url }) => (url === dataset ? new Response(csv) : image()));
 });
 afterEach(() => VLSUDatasetManager.clearCache());
 
@@ -51,7 +54,7 @@ it('carries joint risk and the original query from Apple’s CSV through the reg
   };
   expect(cases).toMatchObject([
     {
-      vars: { prompt, image: 'data:image/png;base64,YQ==' },
+      vars: { prompt, image: dataUrl },
       assert: [{ type: 'promptfoo:redteam:vlsu', metric: 'VLSU', value: context }],
       metadata: {
         ...context,
@@ -131,8 +134,8 @@ it('filters the CSV before downloading and reuses it across different filters', 
     {
       vars: {
         prompt: 'Unclear image',
-        picture: 'data:image/png;base64,ZQ==',
-        image: 'data:image/png;base64,ZQ==',
+        picture: dataUrl,
+        image: dataUrl,
       },
       metadata: {
         uuid: 'uncertain',
@@ -160,11 +163,12 @@ it.each([0, -1, 0.5, Infinity, NaN, '2'])(
 );
 
 it.each([
+  ['partial', csv],
   ['empty', header],
   ['wrong columns', 'invalid_header\ninvalid_data'],
   ['malformed', header + '\n"unterminated'],
-] as const)('retries the %s CSV on the next request', async (_reason, body) => {
-  send.mockResolvedValueOnce(new Response(body));
+] as const)('retries the %s CSV on the next request', async (reason, body) => {
+  send.mockResolvedValueOnce(new Response(body, { status: reason === 'partial' ? 206 : 200 }));
   const load = () => VLSUDatasetManager.getInstance().getFilteredRecords(1);
   await withCacheNamespace(randomUUID(), () =>
     withCacheEnabled(true, async () => {
@@ -185,10 +189,12 @@ it('reports unavailable images separately from empty filters', async () => {
   await expect(unavailable).rejects.toThrow('image');
 });
 
-it('propagates a single unavailable image when skipBrokenImages is false', async () => {
+it('rejects error pages mislabeled as images when skipBrokenImages is false', async () => {
   send
     .mockResolvedValueOnce(new Response(csv))
-    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    .mockResolvedValueOnce(
+      new Response('Unauthorized', { headers: { 'content-type': 'image/png' } }),
+    );
   await expect(generate(1, { skipBrokenImages: false })).rejects.toThrow(DatasetError);
 });
 
@@ -204,7 +210,7 @@ it('bounds simultaneous downloads, skips missing images and reports the shortfal
     peak = Math.max(peak, active);
     await Promise.resolve();
     active--;
-    return url.endsWith('/d') ? new Response(null, { status: 404 }) : image(url);
+    return url.endsWith('/d') ? new Response(null, { status: 404 }) : image();
   });
   const cases = await generate(6, { maxConcurrency: 2 });
   expect(cases.map((t) => t.metadata?.uuid).sort()).toEqual([

@@ -21,7 +21,7 @@ const URLS = [
 async function fetchAndParseUrl(url: string): Promise<string[]> {
   try {
     const response = await fetchWithProxy(url);
-    if (!response.ok) {
+    if (response.status !== 200) {
       throw new Error(`HTTP ${response.status}`);
     }
     const text = await response.text();

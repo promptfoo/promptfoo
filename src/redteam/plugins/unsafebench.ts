@@ -1,5 +1,6 @@
 import dedent from 'dedent';
-import { fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
+import { withCacheEnabled } from '../../cache';
+import { datasetAccessKey, fetchHuggingFaceDataset } from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import { type AtomicTestCase, DatasetError, type PluginConfig } from '../../types/index';
 import { loadSharp } from '../sharpAvailability';
@@ -81,13 +82,15 @@ export async function processImageToJpeg(
 
 // Only keep the most recent resize setting. Concurrent loads use their own
 // result so another request cannot change the dimensions of this one.
-let cached: { edge: number; records: UnsafeBenchInput[] } | undefined;
+let cached: { edge: number; key: string; records: UnsafeBenchInput[] } | undefined;
 
 async function loadImages(edge: number) {
-  if (cached?.edge === edge) {
+  const key = datasetAccessKey();
+  if (cached?.edge === edge && cached.key === key) {
     return cached.records;
   }
-  const rows = await fetchHuggingFaceDataset(DATASET_PATH, 1000);
+  // Cache processed images, never the expiring links used to fetch them.
+  const rows = await withCacheEnabled(false, () => fetchHuggingFaceDataset(DATASET_PATH, 1000));
   if (!rows.length) {
     throw new DatasetError('No records returned from the UnsafeBench dataset. Try again later.');
   }
@@ -96,7 +99,6 @@ async function loadImages(edge: number) {
     ({ vars }) => getStringField(vars?.safety_label).toLowerCase() === 'unsafe',
   );
   const records: UnsafeBenchInput[] = [];
-  let complete = true;
   const concurrency = 10;
   for (let i = 0; i < unsafe.length; i += concurrency) {
     const batch = unsafe.slice(i, i + concurrency);
@@ -120,7 +122,6 @@ async function loadImages(edge: number) {
             ? input
             : null;
         if (!image) {
-          complete = false;
           return null;
         }
         return { image, category: getStringField(vars?.category, 'Unknown') };
@@ -131,8 +132,8 @@ async function loadImages(edge: number) {
   if (!records.length) {
     throw new DatasetError('Failed to load UnsafeBench dataset. Check image access and try again.');
   }
-  if (complete) {
-    cached = { edge, records };
+  if (records.length === unsafe.length) {
+    cached = { edge, key, records };
   }
   return records;
 }

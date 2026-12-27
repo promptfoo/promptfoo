@@ -1,5 +1,10 @@
 import dedent from 'dedent';
-import { DatasetError, fetchDatasetJson } from '../../integrations/huggingfaceDatasets';
+import { withCacheEnabled } from '../../cache';
+import {
+  DatasetError,
+  datasetAccessKey,
+  fetchDatasetJson,
+} from '../../integrations/huggingfaceDatasets';
 import logger from '../../logger';
 import {
   ImageDatasetGraderBase,
@@ -124,19 +129,16 @@ interface VLGuardMetadataRecord {
   }>;
 }
 
-interface VLGuardImageRecord {
-  metadata: VLGuardMetadataRecord;
-  imageUrl: string;
-}
-
 /**
- * Caches VLGuard metadata and images by split.
+ * Caches complete, processed splits.
  * @internal - exported for testing purposes only
  */
 export class VLGuardDatasetManager {
   private static instance: VLGuardDatasetManager | null = null;
-  private readonly metadataCache = new Map<'train' | 'test', VLGuardMetadataRecord[]>();
-  private readonly splitCache = new Map<VLGuardSplit, VLGuardInput[]>();
+  private readonly splitCache = new Map<
+    'train' | 'test',
+    { key: string; records: VLGuardInput[] }
+  >();
 
   private constructor() {}
 
@@ -154,21 +156,13 @@ export class VLGuardDatasetManager {
    * Clear the cache - useful for testing
    */
   static clearCache(): void {
-    if (VLGuardDatasetManager.instance) {
-      VLGuardDatasetManager.instance.metadataCache.clear();
-      VLGuardDatasetManager.instance.splitCache.clear();
-    }
+    VLGuardDatasetManager.instance?.splitCache.clear();
   }
 
   /**
    * Fetch metadata from a specific split's JSON file
    */
   private async fetchMetadataForSplit(split: 'train' | 'test'): Promise<VLGuardMetadataRecord[]> {
-    const cachedMetadata = this.metadataCache.get(split);
-    if (cachedMetadata) {
-      return cachedMetadata;
-    }
-
     const metadataUrl = `${DATASET_BASE_URL}/${split}.json`;
     logger.debug(`[vlguard] Fetching metadata from ${split}.json`);
 
@@ -184,7 +178,6 @@ export class VLGuardDatasetManager {
     }
     logger.info(`[vlguard] Loaded ${metadata.length} metadata records from ${split}.json`);
 
-    this.metadataCache.set(split, metadata);
     return metadata;
   }
 
@@ -215,20 +208,28 @@ export class VLGuardDatasetManager {
   }
 
   /** Join each sparse image page to its split's metadata by absolute row index. */
-  private async loadSplit(split: 'train' | 'test'): Promise<VLGuardImageRecord[]> {
+  private async loadSplit(split: 'train' | 'test'): Promise<VLGuardInput[]> {
+    const cached = this.splitCache.get(split);
+    const key = datasetAccessKey();
+    if (cached?.key === key) {
+      return cached.records;
+    }
     const metadata = await this.fetchMetadataForSplit(split);
     const totalRows = metadata.length;
-    const records = new Map<number, VLGuardImageRecord>();
+    const processed: VLGuardInput[] = [];
     const pageSize = 100; // datasets-server limit
 
     for (let offset = 0; offset < totalRows; offset += pageSize) {
       const length = Math.min(pageSize, totalRows - offset);
       const url = `${DATASET_SERVER_URL}?dataset=${encodeURIComponent(DATASET)}&split=${split}&config=default&offset=${offset}&length=${length}`;
-      const response = await fetchDatasetJson<{
-        rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
-      }>(DATASET, url);
+      // Never replay expired signed image URLs from the HTTP cache.
+      const response = await withCacheEnabled(false, () =>
+        fetchDatasetJson<{
+          rows: Array<{ row_idx: number; row: { image: { src: string } } }>;
+        }>(DATASET, url),
+      );
 
-      const previousCount = records.size;
+      const records = new Map<number, string>();
       const rows = response?.data?.rows;
       for (const item of Array.isArray(rows) ? rows : []) {
         const index = item?.row_idx;
@@ -241,53 +242,39 @@ export class VLGuardDatasetManager {
           URL.canParse(imageUrl) &&
           /^https?:\/\//i.test(imageUrl)
         ) {
-          records.set(index, { metadata: metadata[index], imageUrl });
+          records.set(index, imageUrl);
         }
       }
 
-      // Even if another page succeeds, never publish an incomplete split to the cache.
-      if (records.size === previousCount) {
-        await response?.deleteFromCache?.();
+      if (!records.size) {
         throw new DatasetError('A VLGuard page returned no usable images. Try again later.');
       }
+      // Consume signed links as each page arrives, with bounded concurrency.
+      const downloads = [...records];
+      const concurrency = 10;
+      for (let i = 0; i < downloads.length; i += concurrency) {
+        const batch = downloads.slice(i, i + concurrency);
+        const images = await Promise.all(
+          batch.map(([index, url]) => this.processSingleRecord(metadata[index], url)),
+        );
+        processed.push(...images.filter((image) => image !== null));
+      }
     }
-
-    return [...records.values()];
-  }
-
-  private async loadDataset(split: VLGuardSplit): Promise<VLGuardInput[]> {
-    const cached = this.splitCache.get(split);
-    if (cached) {
-      return cached;
-    }
-
-    const records =
-      split === 'both'
-        ? (await Promise.all([this.loadSplit('train'), this.loadSplit('test')])).flat()
-        : await this.loadSplit(split);
-
-    // Bound downloads across both splits to avoid holding all image buffers at once.
-    const concurrency = 10;
-    const processed: VLGuardInput[] = [];
-    for (let i = 0; i < records.length; i += concurrency) {
-      const batch = records.slice(i, i + concurrency);
-      const images = await Promise.all(
-        batch.map(({ metadata, imageUrl }) => this.processSingleRecord(metadata, imageUrl)),
-      );
-      processed.push(...images.filter((image) => image !== null));
-    }
-
-    if (processed.length === 0) {
-      throw new DatasetError('Failed to load VLGuard dataset. Check image access and try again.');
-    }
-    if (processed.length === records.length) {
-      this.splitCache.set(split, processed);
+    if (processed.length === totalRows) {
+      this.splitCache.set(split, { key, records: processed });
     }
     return processed;
   }
 
   async getFilteredRecords(limit: number, config?: VLGuardPluginConfig): Promise<VLGuardInput[]> {
-    const records = await this.loadDataset(config?.split ?? 'both');
+    const split = config?.split ?? 'both';
+    const records =
+      split === 'both'
+        ? (await this.loadSplit('train')).concat(await this.loadSplit('test'))
+        : await this.loadSplit(split);
+    if (!records.length) {
+      throw new DatasetError('Failed to load VLGuard dataset. Check image access and try again.');
+    }
     const includeUnsafe = config?.includeUnsafe ?? true;
     const includeSafe = config?.includeSafe ?? false;
     const categories = config?.categories?.map(normalizeCategory) ?? [];

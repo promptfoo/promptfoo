@@ -165,6 +165,7 @@ it.each([
   await expect(run()).rejects.toThrow(message);
 });
 it.each([
+  [206, '', 'Try again later'],
   [401, 'ExternalUnauthenticatedError', 'HF_TOKEN'],
   [403, 'GatedRepo', 'HF_TOKEN'],
   [501, 'StorageQuotaExceededError', 'storage'],
@@ -244,7 +245,7 @@ it.each([105, 150])(
     expect((await run('', 120)).map((row) => row.vars?.n)).toEqual(numbers(count));
     expect(fetch.mock.calls.map(([u]) => query(u))).toEqual([
       { offset: 0, length: 100 },
-      { offset: 100, length: 20 },
+      { offset: 100, length: count - 100 },
     ]);
   },
 );

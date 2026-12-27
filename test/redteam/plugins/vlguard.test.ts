@@ -203,13 +203,16 @@ it('keeps concurrent train and test loads isolated until the cache is cleared', 
   expect(await both()).toEqual(expected);
   http.mockClear();
   expect(await both()).toEqual(expected);
-  expect(http).not.toHaveBeenCalled();
+  await generate(8);
+  expect(http.mock.calls.map(([req]) => req.url)).not.toContain('https://img.test/a');
 
   VLGuardDatasetManager.clearCache();
   expect(await questions('train')).toEqual(expected[0].value);
   const requests = http.mock.calls.map(([request]) => request.url);
   expect(requests).toContain(metadata + 'train.json');
   expect(requests).toContain('https://img.test/a');
+  vi.stubEnv('HF_TOKEN', 'denied');
+  await expect(questions('train')).rejects.toThrow(/401.*HF_TOKEN/);
 });
 
 it('retries a split after all or some of its images fail to load', async () => {
@@ -294,4 +297,19 @@ it('reports denied image access before downloading the remaining pages', async (
     .mockResolvedValueOnce(Response.json({}, { status: 403 }));
   await expect(generate(1, { split: 'test' })).rejects.toThrow(/ys-zong\/VLGuard.*403.*HF_TOKEN/);
   expect(http).toHaveBeenCalledTimes(2);
+});
+
+it('refreshes incomplete or expired image links even with HTTP caching enabled', async () => {
+  http
+    .mockResolvedValueOnce(Response.json(train))
+    .mockResolvedValueOnce(
+      Response.json({ rows: [{ row_idx: 0, row: { image: { src: 'https://img.test/a' } } }] }),
+    );
+  const load = () => VLGuardDatasetManager.getInstance().getFilteredRecords(4, { split: 'train' });
+  await withCacheNamespace(randomUUID(), () =>
+    withCacheEnabled(true, async () => {
+      expect(await load()).toHaveLength(1);
+      expect(await load()).toHaveLength(3);
+    }),
+  );
 });

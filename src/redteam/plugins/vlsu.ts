@@ -276,7 +276,8 @@ export class VLSUDatasetManager {
     logger.debug(`[vlsu] Fetching CSV from ${VLSU_CSV_URL}`);
 
     const response = await fetchWithCache<string>(VLSU_CSV_URL, {}, undefined, 'text');
-    if (response.status < 200 || response.status >= 300) {
+    if (response.status !== 200) {
+      await response.deleteFromCache?.();
       throw new DatasetError(
         `Could not load the VLSU CSV (HTTP ${response.status}). Check access to GitHub and try again.`,
       );
