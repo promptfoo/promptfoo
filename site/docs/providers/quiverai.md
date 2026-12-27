@@ -33,7 +33,7 @@ Run `GET /v1/models` for the live list. These Arrow models use the supported SVG
 | Arrow 2.5       | `quiverai:arrow-2.5`       | Default for generation and vectorization. |
 | Arrow 2.5 Telos | `quiverai:arrow-2.5-telos` | Detailed illustrations and diagrams.      |
 
-[QuiverAI retired Arrow 1.x on October 16, 2026](https://docs.quiver.ai/developers/guides/arrow-2-migration). Explicit model IDs pass through unchanged. Replace old IDs with a model enabled for your project key. Check `GET /v1/models` for supported operations. Both `arrow-2` and `arrow-2-telos` also support native SVG routes.
+The native provider passes explicit model IDs through unchanged. QuiverAI retired Arrow 1.x and [announced January 7, 2027 as the retirement date](https://docs.quiver.ai/developers/guides/arrow-2-5-migration) for `arrow-2` and `arrow-2-telos`. Check `GET /v1/models` with a project key that has `catalog_read` for supported operations. The image pipeline example rejects those older IDs before generating a paid raster.
 
 For Telos, omit `temperature`, `top_p` and `presence_penalty` even if you normally set them to the defaults. See [model capabilities](https://docs.quiver.ai/developers/models/arrow-2-5).
 

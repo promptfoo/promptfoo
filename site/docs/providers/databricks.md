@@ -32,7 +32,7 @@ export DATABRICKS_TOKEN=your-token-here
 
 ### Unity Gateway model services
 
-Names beginning with `system.ai.` use [Unity Gateway Chat Completions](https://docs.databricks.com/aws/en/machine-learning/model-serving/query-chat-models) at `/ai-gateway/mlflow/v1/chat/completions`. Promptfoo leaves the default token limit and temperature to the model service. Choose a chat service available in your workspace. For GPT reasoning models, set the output limit with `max_completion_tokens`. Unsupported Claude sampling options are omitted for recognized model IDs.
+Names beginning with `system.ai.` use [Unity Gateway Chat Completions](https://docs.databricks.com/aws/en/machine-learning/model-serving/query-chat-models) at `/ai-gateway/mlflow/v1/chat/completions`. Promptfoo leaves the default token limit and temperature to the model service. Choose a chat service available in your workspace. A provider-level `passthrough.model` also selects the endpoint. Use separate providers to switch between Unity Gateway and workspace endpoints across prompts. For GPT reasoning models, set the output limit with `max_completion_tokens`. Unsupported Claude sampling options are omitted for recognized model IDs.
 
 ```yaml
 providers:
