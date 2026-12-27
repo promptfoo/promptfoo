@@ -46,28 +46,30 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
           onInterrupt: () => process.kill(process.pid, 'SIGINT'),
         });
 
+  let temporaryFile: string | undefined;
   try {
-    let configPath: string = options.config ?? 'promptfooconfig.yaml';
-
+    let configPath = options.config ?? 'promptfooconfig.yaml';
     const suiteOutput =
       options.output && /\.ya?ml$/i.test(options.output) ? options.output : undefined;
-    let redteamPath = options.output || path.join(path.dirname(configPath), 'redteam.yaml');
-
-    if (options.liveRedteamConfig) {
-      // Write liveRedteamConfig to a temporary file
-      const filename = `redteam-${randomUUID()}.yaml`;
-      const tmpDir = options.loadedFromCloud ? '' : os.tmpdir();
-      const tmpFile = path.join(tmpDir, filename);
-      await fs.mkdir(path.dirname(tmpFile), { recursive: true });
-      await fs.writeFile(tmpFile, yaml.dump(options.liveRedteamConfig), {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      redteamPath = suiteOutput ?? tmpFile;
-      // Do not use default config.
-      configPath = tmpFile;
-      logger.debug(`Using live config from ${tmpFile}`);
+    const live = options.liveRedteamConfig;
+    // Keep a report destination untouched until evaluation. Resolve file
+    // references from the input directory, even if the report lives elsewhere.
+    if (live || (options.output && !suiteOutput)) {
+      const directory = live
+        ? options.loadedFromCloud
+          ? '.'
+          : os.tmpdir()
+        : path.dirname(configPath);
+      const file = path.join(directory, `redteam-${randomUUID()}.yaml`);
+      await fs.writeFile(file, live ? yaml.dump(live) : '', { flag: 'wx', mode: 0o600 });
+      temporaryFile = file;
+      if (live) {
+        configPath = file;
+        logger.debug(`Using live config from ${file}`);
+      }
     }
+    const redteamPath =
+      suiteOutput ?? temporaryFile ?? path.join(path.dirname(configPath), 'redteam.yaml');
 
     // Generate new test cases
     logger.info('Generating test cases...');
@@ -176,8 +178,9 @@ export async function doRedteamRun(options: RedteamRunOptions): Promise<Eval | u
     return evalResult;
   } finally {
     clearLogCallbackIfOwned(options.logCallback ?? null);
-    if (verboseToggleCleanup) {
-      verboseToggleCleanup();
+    verboseToggleCleanup?.();
+    if (temporaryFile) {
+      await fs.rm(temporaryFile, { force: true });
     }
   }
 }

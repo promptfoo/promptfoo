@@ -403,6 +403,18 @@ describe('scans of generated configurations', () => {
     });
   });
 
+  it('keeps a previous JSON report and removes the temporary suite if evaluation fails', async () => {
+    writeConfig({ prompts: ['Desk {{prompt}}'] });
+    fs.writeFileSync('output.json', '{"previous":true}');
+    const evaluation = await import('../../../src/node/doEval');
+    vi.spyOn(evaluation, 'doEval').mockRejectedValueOnce(new Error('evaluation failed'));
+    await expect(doRedteamRun({ config: files.config, output: 'output.json' })).rejects.toThrow(
+      'evaluation failed',
+    );
+    expect(JSON.parse(fs.readFileSync('output.json', 'utf8'))).toEqual({ previous: true });
+    expect(fs.readdirSync('.').filter((name) => name.startsWith('redteam-'))).toEqual([]);
+  });
+
   it('exports the successful probes as JSON even when another plugin failed', async () => {
     synthesize.mockResolvedValue({
       ...synthesisResult(),
@@ -443,7 +455,7 @@ describe('scans of generated configurations', () => {
       const [{ config, output }] = generate.mock.calls[0];
       expect(output).toBe(config);
       expect(path.resolve(path.dirname(config!))).toBe(path.resolve(loadedFromCloud ? '.' : 'tmp'));
-      expect(readConfig(config!)).toEqual(liveRedteamConfig);
+      expect(fs.existsSync(config!)).toBe(false);
       expect(write).toHaveBeenCalledWith(config, expect.any(String), { flag: 'wx', mode: 0o600 });
       expect(debug).toHaveBeenCalledWith(expect.stringContaining(config!));
       for (const level of ['debug', 'info', 'warn', 'error'] as const) {
@@ -1425,9 +1437,9 @@ it('exclusively creates separate private cloud configs even in the same millisec
   const files = write.mock.calls.filter(([file]) => String(file).startsWith('redteam-generate-'));
   expect(files).toHaveLength(2);
   expect(files[0][0]).not.toBe(files[1][0]);
-  for (const [file, contents, options] of files) {
+  for (const [file, , options] of files) {
     expect(path.dirname(String(file))).toBe('.');
-    expect(fs.readFileSync(String(file), 'utf8')).toBe(contents);
+    expect(fs.existsSync(String(file))).toBe(false);
     expect(options).toEqual({ flag: 'wx', mode: 0o600 });
   }
 });

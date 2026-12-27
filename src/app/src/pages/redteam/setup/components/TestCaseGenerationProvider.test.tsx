@@ -190,6 +190,12 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
       'Failed to generate test case',
     ],
     ['API', { status: 400, response: { error: 'Invalid configuration' } }, 'Invalid configuration'],
+    [
+      'bad status',
+      { status: 500, response: { prompt: 'ignored' } },
+      'Failed to generate test case',
+    ],
+    ['blank prompt', { response: { prompt: ' ' } }, 'generated no tests'],
   ] as const)('reports %s through the real context and toast', async (_, failure, expected) => {
     mockCallApiRoutes([{ ...generate, ...failure }]);
     const onError = vi.fn();

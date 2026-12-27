@@ -228,7 +228,25 @@ export async function doGenerateRedteam(
     logger.info('Cache is disabled');
   }
 
-  return withCacheEnabled(cacheOverride, () => doGenerateRedteamInternal(options));
+  return withCacheEnabled(cacheOverride, async () => {
+    if (!options.configFromCloud) {
+      return doGenerateRedteamInternal(options);
+    }
+    // Resolve cloud references relative to the project. Keep this private
+    // file only when --write made it the actual suite.
+    const config = `redteam-generate-${randomUUID()}.yaml`;
+    await fs.writeFile(config, yaml.dump(options.configFromCloud), { flag: 'wx', mode: 0o600 });
+    let keep = false;
+    try {
+      const result = await doGenerateRedteamInternal({ ...options, config });
+      keep = Boolean(options.write && !options.output);
+      return result;
+    } finally {
+      if (!keep) {
+        await fs.rm(config, { force: true });
+      }
+    }
+  });
 }
 
 async function doGenerateRedteamInternal(
@@ -253,25 +271,11 @@ async function doGenerateRedteamInternal(
 
   let testSuite: TestSuite;
   let redteamConfig: RedteamFileConfig | undefined;
-  let configPath = options.config || options.defaultConfigPath;
+  const configPath = options.config || options.defaultConfigPath;
   const outputPath = options.output || 'redteam.yaml';
   let commandLineOptions: Record<string, any> | undefined;
   let resolvedConfig: Partial<UnifiedConfig> | undefined;
   let selectedProviderConfigs: Partial<UnifiedConfig>['providers'];
-
-  // Write a remote config to a temporary file
-  if (options.configFromCloud) {
-    // Write configFromCloud to a temporary file
-    const filename = `redteam-generate-${randomUUID()}.yaml`;
-    const tmpFile = path.join('', filename);
-    await fs.mkdir(path.dirname(tmpFile), { recursive: true });
-    await fs.writeFile(tmpFile, yaml.dump(options.configFromCloud), {
-      flag: 'wx',
-      mode: 0o600,
-    });
-    configPath = tmpFile;
-    logger.debug(`Using Promptfoo Cloud-originated config at ${tmpFile}`);
-  }
 
   // Skip generation when a YAML output already matches the current config hash.
   if (

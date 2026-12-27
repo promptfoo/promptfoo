@@ -157,12 +157,15 @@ async function callTestGenerationApi(
   });
 
   const data = await response.json();
-  if (data.error) {
-    throw new Error(data.details ?? data.error);
+  if (!response.ok || data.error) {
+    throw new Error(data.details ?? data.error ?? 'Failed to generate test case');
   }
   // Older servers return an empty batch for unsupported multi-input previews.
-  const tests = Array.isArray(data.testCases) ? data.testCases : [data];
-  if (!tests.length) {
+  const tests: GeneratedTestCase[] = Array.isArray(data.testCases) ? data.testCases : [data];
+  if (
+    !tests.length ||
+    tests.some((test) => typeof test?.prompt !== 'string' || !test.prompt.trim())
+  ) {
     const hint = plugin.config.inputs
       ? 'Choose a plugin that supports multiple inputs.'
       : 'Check the plugin settings or choose a different plugin.';
