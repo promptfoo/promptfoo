@@ -153,12 +153,9 @@ it('exports all findings with normalized paths and quoted multiline fields, incl
   await filter('Info only');
   await user.click(screen.getByRole('button', { name: 'CSV' }));
   expect(downloads).toHaveLength(1);
-  const { url, name, blob } = downloads[0];
+  const { name, blob } = downloads[0];
   expect(name).toMatch(/\.csv$/);
-  const text = url.startsWith('blob:')
-    ? await blob!.text()
-    : decodeURIComponent(url.slice(url.indexOf(',') + 1));
-  expect(parse(text, { columns: true })).toEqual([
+  expect(parse(await blob!.text(), { columns: true })).toEqual([
     { Severity: 'critical', Message: message, Why: why, Location: "'" + location },
     { Severity: 'warning', Message: 'Warning', Why: '', Location: 'details.pkl' },
     { Severity: 'info', Message: 'Metadata', Why: '', Location: '/first.npz' },

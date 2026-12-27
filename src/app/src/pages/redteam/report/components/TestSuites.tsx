@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useCustomPoliciesMap } from '@app/hooks/useCustomPoliciesMap';
 import { stringifyCsv } from '@app/utils/csv';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { formatASRForDisplay } from '@app/utils/redteam';
 import { getRiskCategorySeverityMap } from '@promptfoo/presentation/redteamConfig';
 import { calculateAttackSuccessRate } from '@promptfoo/presentation/redteamMetrics';
@@ -271,15 +272,8 @@ const TestSuites = ({
 
     // Create and trigger download
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    link.setAttribute('download', `vulnerability-report-${evalId || 'export'}-${timestamp}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadBlob(blob, `vulnerability-report-${evalId || 'export'}-${timestamp}.csv`);
   }, [rows, sortModel, evalId]);
 
   // Define columns for DataTable

@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react';
 
+import { resolveObjectURL } from 'node:buffer';
 import { MIMEType } from 'node:util';
 
 import { captureDownloads } from '@app/tests/downloads';
@@ -131,6 +132,7 @@ describe('report exports', () => {
     ]);
     await download('JSON');
     expect(JSON.parse(await files[1].blob!.text())).toEqual(original);
+    expect(files.every(({ url }) => !resolveObjectURL(url))).toBe(true);
   });
 
   it('exports only configured frameworks, including their categories and threshold status', async () => {

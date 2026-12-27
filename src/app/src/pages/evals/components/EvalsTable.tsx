@@ -17,6 +17,7 @@ import { cn } from '@app/lib/utils';
 import { callApi } from '@app/utils/api';
 import { stringifyCsv } from '@app/utils/csv';
 import { formatDataGridDate } from '@app/utils/date';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import invariant from '@promptfoo/util/invariant';
 import { Link, useLocation } from 'react-router';
 import type { EvalSummary } from '@promptfoo/types';
@@ -163,12 +164,7 @@ export default function EvalsTable({
       ]),
     ]);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `evals-${new Date().toISOString().split('T')[0]}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, `evals-${new Date().toISOString().slice(0, 10)}.csv`);
   }, [rows]);
 
   // Column definitions

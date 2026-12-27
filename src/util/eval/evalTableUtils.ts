@@ -436,33 +436,15 @@ export function tableRowToCsvValues(
   return rowValues;
 }
 
-/**
- * Escape every cell of a CSV row matrix (headers + body) against spreadsheet
- * formula injection (CWE-1236), unless disabled via
- * `PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING`. Numbers and booleans pass through
- * untouched; only string cells are inspected. Applied at the `csvStringify`
- * boundary so `buildCsvHeaders`/`tableRowToCsvValues` stay pure and re-importable
- * CSVs are never produced from un-escaped data.
- */
-function escapeCsvRowsForFormulaInjection(
-  rows: (string | number | boolean)[][],
-  env?: EnvOverrides,
-): (string | number | boolean)[][] {
-  // Resolve the persisted evaluation config before process.env, matching the
-  // environment precedence used by the rest of promptfoo without importing the
-  // legacy runtime environment module into this node-layer export path.
+// Resolve the eval override once so streamed headers and rows use the same policy.
+function csvOptions(env?: EnvOverrides) {
   const configuredValue =
     env?.PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING ??
     process.env.PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING;
   const disableEscaping = ['1', 'true', 'yes', 'yup', 'yeppers'].includes(
     configuredValue?.toLowerCase() ?? '',
   );
-  if (disableEscaping) {
-    return rows;
-  }
-  return rows.map((row) =>
-    row.map((cell) => (typeof cell === 'string' ? escapeCsvFormula(cell) : cell)),
-  );
+  return { cast: { boolean: String, string: disableEscaping ? String : escapeCsvFormula } };
 }
 
 /**
@@ -499,7 +481,7 @@ export function evalTableToCsv(
   const headers = buildCsvHeaders(table.head.vars, table.head.prompts, columnOptions);
   const csvRows = [headers, ...table.body.map((row) => tableRowToCsvValues(row, columnOptions))];
 
-  return csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env));
+  return csvStringify(csvRows, csvOptions(env));
 }
 
 /**
@@ -758,7 +740,8 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
     isRedteam,
     namedScoreNamesByPrompt,
   });
-  await write(csvStringify(escapeCsvRowsForFormulaInjection([headers], env)));
+  const format = csvOptions(env);
+  await write(csvStringify([headers], format));
 
   for await (const batchResults of eval_.fetchResultsBatched(100, { groupByTest: true })) {
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
@@ -771,7 +754,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
     );
 
     if (csvRows.length > 0) {
-      await write(csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env)));
+      await write(csvStringify(csvRows, format));
     }
   }
 }

@@ -16,6 +16,7 @@ import {
 } from '@app/components/ui/dialog';
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
 import { stringifyCsv } from '@app/utils/csv';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { Link } from 'react-router';
 import type { StandaloneEval } from '@promptfoo/types/standaloneEval';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -60,15 +61,7 @@ export default function History({
 
     const json = JSON.stringify(jsonData, null, 2);
     const blob = new Blob([json], { type: 'text/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'promptfoo-eval-history.json';
-    a.click();
-
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    });
+    downloadBlob(blob, 'promptfoo-eval-history.json');
   };
 
   const handleExportCSV = () => {
@@ -102,15 +95,7 @@ export default function History({
     const csvContent = stringifyCsv([headers, ...rows]);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'promptfoo-eval-history.csv';
-    a.click();
-
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    });
+    downloadBlob(blob, 'promptfoo-eval-history.csv');
   };
 
   const columns: ColumnDef<StandaloneEval>[] = useMemo(

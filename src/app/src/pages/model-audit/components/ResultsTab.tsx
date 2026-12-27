@@ -23,6 +23,7 @@ import { Separator } from '@app/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { cn } from '@app/lib/utils';
 import { stringifyCsv } from '@app/utils/csv';
+import { downloadBlob } from '@app/utils/downloadBlob';
 import { getCheckSummary, getIssueFilePath, getSeverityLabel, isCriticalSeverity } from '../utils';
 import ChecksSection from './ChecksSection';
 
@@ -200,13 +201,10 @@ export default function ResultsTab({
         getIssueFilePath(issue),
       ]),
     ]);
-    const dataUri = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csvContent);
-    const exportFileDefaultName = `model-audit-${new Date().toISOString().split('T')[0]}.csv`;
-
-    const linkElement = document.createElement('a');
-    linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
-    linkElement.click();
+    downloadBlob(
+      new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
+      `model-audit-${new Date().toISOString().slice(0, 10)}.csv`,
+    );
   };
 
   return (
