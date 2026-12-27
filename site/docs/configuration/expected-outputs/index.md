@@ -274,7 +274,7 @@ A `threshold` of `0` passes only when the combined score is nonnegative; negativ
 Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 :::
 
-To mark an individual (top-level) assertion that must never be overridden by a test `threshold` or custom scoring function, set `critical: true`:
+To mark an assertion (including inside an `assert-set`) that must never be overridden by a test `threshold` or custom scoring function, set `critical: true`:
 
 ```yaml
 tests:

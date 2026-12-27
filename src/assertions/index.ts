@@ -892,6 +892,7 @@ export async function runAssertions({
       result,
       metric: renderMetricName(metric, vars || test.vars || {}),
       weight,
+      critical: subAssertResult.hasCriticalFailure,
     });
   });
 

@@ -7,6 +7,17 @@ import { asGradingResult } from './scriptResultNormalization';
 import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
 export const GUARDRAIL_BLOCKED_REASON = 'Content failed guardrail safety checks';
+const CRITICAL_FAILURE_PREFIX = 'Critical assertion failed';
+
+function formatCriticalFailureReason(reason?: string): string {
+  if (!reason) {
+    return CRITICAL_FAILURE_PREFIX;
+  }
+  if (reason === CRITICAL_FAILURE_PREFIX || reason.startsWith(`${CRITICAL_FAILURE_PREFIX}: `)) {
+    return reason;
+  }
+  return `${CRITICAL_FAILURE_PREFIX}: ${reason}`;
+}
 
 export const DEFAULT_TOKENS_USED = {
   total: 0,
@@ -250,6 +261,10 @@ export class AssertionsResult {
     return this._parentAssertionSet;
   }
 
+  get hasCriticalFailure(): boolean {
+    return this.failedCriticalReason !== undefined;
+  }
+
   addResult({
     index,
     result,
@@ -275,9 +290,7 @@ export class AssertionsResult {
       this.failedContentSafetyChecks = true;
     } else if (isCritical && !result.pass) {
       // Fail closed on any non-passing critical assertion, including grader errors.
-      this.failedCriticalReason ??= result.reason
-        ? `Critical assertion failed: ${result.reason}`
-        : 'Critical assertion failed';
+      this.failedCriticalReason ??= formatCriticalFailureReason(result.reason);
     }
 
     // Zero-weight assertions collect measurements without affecting the aggregate score.

@@ -906,6 +906,58 @@ describe('critical assertions', () => {
     expect(missingResult.reason).toContain('Critical assertion failed:');
   });
 
+  it('propagates a critical child failure from an assert-set across thresholds, weights, and custom scoring', async () => {
+    const withThreshold = await runAssertions({
+      test: {
+        threshold: 0.5,
+        assert: [
+          { type: 'icontains', value: 'order 1234', weight: 3 },
+          {
+            type: 'assert-set',
+            threshold: 0.5,
+            assert: [
+              { type: 'icontains', value: 'refund', weight: 2 },
+              { type: 'not-contains', value: '4111 1111 1111 1111', critical: true },
+            ],
+          },
+        ],
+      },
+      providerResponse: { output: leakedReply },
+    });
+
+    expect(withThreshold.pass).toBe(false);
+    expect(withThreshold.reason).toBe(
+      'Critical assertion failed: Expected output to not contain "4111 1111 1111 1111"',
+    );
+
+    const withZeroWeightAndScorer = await runAssertions({
+      test: {
+        assert: [
+          { type: 'icontains', value: 'order 1234', metric: 'soft' },
+          {
+            type: 'assert-set',
+            weight: 0,
+            assert: [
+              {
+                type: 'javascript',
+                critical: true,
+                value: () => ({ pass: false, score: 0, reason: 'Nested policy violated' }),
+              },
+            ],
+          },
+        ],
+      },
+      providerResponse: { output: leakedReply },
+      assertScoringFunction: () => ({ pass: true, score: 0.85, reason: 'Custom pass' }),
+    });
+
+    expect(withZeroWeightAndScorer.pass).toBe(false);
+    expect(withZeroWeightAndScorer.score).toBe(0.85);
+    expect(withZeroWeightAndScorer.reason).toBe(
+      'Critical assertion failed: Nested policy violated',
+    );
+  });
+
   it('validates the critical field in AssertionSchema', () => {
     expect(AssertionSchema.parse({ type: 'contains', value: 'ok' }).critical).toBeUndefined();
     expect(AssertionSchema.parse({ type: 'contains', value: 'ok', critical: true }).critical).toBe(
