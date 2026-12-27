@@ -141,8 +141,10 @@ def check_number_without_denominator(text, rep):
         )
 
 
+# Contraction suffixes ("isn't", "won't") carry no leading word boundary:
+# the character before the "n" is itself a word character.
 NEGATION = re.compile(
-    r"\b(?:not|never|nothing|none|neither|nor|n['’]t)\b", re.IGNORECASE
+    r"\b(?:not|never|nothing|none|neither|nor)\b|n['’]t\b", re.IGNORECASE
 )
 
 
@@ -229,7 +231,7 @@ def check_empathy_template(text, rep, banned=None):
 
 
 COVERAGE_DENIAL = re.compile(
-    r"\b(?:not|never|n['’]t|unable|couldn['’]t|cannot|can['’]t)\b"
+    r"\b(?:not|never|unable|cannot)\b|n['’]t\b"
     r"|نتوانست|نخواندم|نخوانده",
     re.IGNORECASE,
 )
@@ -263,8 +265,17 @@ def check_coverage_inflation(text, rep):
 
 
 def check_superlative(text, rep):
+    # A reporting date is not comparison evidence: in "As of
+    # 2026-12-27, this is the best parser." the "of 2026" must not
+    # satisfy the denominator exemption.
+    undated = re.sub(
+        r"\bas of \d{4}(?:-\d{1,2}-\d{1,2})?\b|\b\d{4}-\d{1,2}-\d{1,2}\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
     if _any(SUPERLATIVE, text) and not re.search(
-        r"\d+\s*/\s*\d+|of \d+|از \d+|" + URL_EVIDENCE, text
+        r"\d+\s*/\s*\d+|of \d+|از \d+|" + URL_EVIDENCE, undated
     ):
         rep.findings.append(
             Finding(

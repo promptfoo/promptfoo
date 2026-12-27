@@ -245,6 +245,18 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             ),
         )
 
+    def test_contracted_negations_are_disclaimers(self):
+        self.assertEqual(rules("The change isn't published or verified."), set())
+        self.assertEqual(rules("This proof won't guarantee income."), set())
+        self.assertEqual(rules("I didn't read all 33 posts."), set())
+
+    def test_reporting_date_is_not_superlative_evidence(self):
+        self.assertIn(
+            "unverified-superlative",
+            rules("As of 2026-12-27, this is the best parser."),
+        )
+        self.assertEqual(rules("The best parser of 24 tested."), set())
+
 
 if __name__ == "__main__":
     unittest.main()
