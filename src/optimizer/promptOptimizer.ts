@@ -759,16 +759,60 @@ function stripTestRepeat<T extends { options?: TestCase['options'] }>(test: T): 
   return { ...test, options: { ...test.options, repeat: 1 } };
 }
 
+function hasComparativeAssertion(assertions: unknown): boolean {
+  if (!Array.isArray(assertions)) {
+    return false;
+  }
+  return assertions.some(
+    (item) =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      ((item as { type?: string }).type === 'select-best' ||
+        (item as { type?: string }).type === 'max-score' ||
+        hasComparativeAssertion((item as { assert?: unknown }).assert)),
+  );
+}
+
+function hasArrayVariables(vars: unknown): boolean {
+  if (!vars || typeof vars !== 'object') {
+    return false;
+  }
+  return Object.values(vars).some(Array.isArray);
+}
+
+function isSingleRowAtomicTest(test: unknown, defaultHasArrayVars: boolean): test is TestCase {
+  if (!test || typeof test !== 'object' || Array.isArray(test)) {
+    return false;
+  }
+  const tc = test as TestCase;
+  if (
+    tc.options?.storeOutputAs ||
+    tc.options?.transformVars ||
+    (tc.options?.repeat !== undefined && tc.options.repeat > 1)
+  ) {
+    return false;
+  }
+  if (tc.options?.disableVarExpansion === true) {
+    return true;
+  }
+  return !defaultHasArrayVars && !hasArrayVariables(tc.vars);
+}
+
 function canReplayKnockoutProbes(
+  config: Partial<UnifiedConfig>,
   searchTestSuite: TestSuite,
   currentPromptSource: Prompt,
   allPromptRows: EvaluateResult[],
   probes: EvaluateResult[],
 ): searchTestSuite is TestSuite & { tests: TestCase[] } {
+  const evalOpts = config.evaluateOptions;
+  const tests = searchTestSuite.tests;
   if (
     searchTestSuite.scenarios?.length ||
     searchTestSuite.extensions?.length ||
-    !Array.isArray(searchTestSuite.tests) ||
+    !Array.isArray(tests) ||
+    (evalOpts?.repeat !== undefined && evalOpts.repeat > 1) ||
+    Boolean(evalOpts?.filterRange) ||
     promptUsesConversationVariable(currentPromptSource) ||
     searchTestSuite.providers.some(
       (p) => p.id() === 'browser-provider' && p.config?.persistSession === true,
@@ -780,28 +824,32 @@ function canReplayKnockoutProbes(
     searchTestSuite.defaultTest && typeof searchTestSuite.defaultTest === 'object'
       ? searchTestSuite.defaultTest
       : undefined;
-  if (defaultObj?.options?.storeOutputAs || defaultObj?.metadata?.conversationId) {
+  const defaultHasArrayVars = hasArrayVariables(defaultObj?.vars);
+  if (
+    defaultObj?.options?.storeOutputAs ||
+    defaultObj?.options?.transformVars ||
+    (defaultObj?.options?.repeat !== undefined && defaultObj.options.repeat > 1) ||
+    defaultObj?.metadata?.conversationId
+  ) {
     return false;
   }
   const distinctTests = new Set(allPromptRows.map((row) => row.testIdx));
   if (
-    distinctTests.size !== searchTestSuite.tests.length ||
-    searchTestSuite.tests.some(
-      (t) => !t || typeof t !== 'object' || Boolean((t as TestCase).options?.storeOutputAs),
-    )
+    distinctTests.size !== tests.length ||
+    !tests.every((t) => isSingleRowAtomicTest(t, defaultHasArrayVars))
   ) {
     return false;
   }
+  const defaultComparative = hasComparativeAssertion(defaultObj?.assert);
   return probes.every((probe) => {
-    const source = searchTestSuite.tests?.[probe.testIdx] as TestCase | undefined;
-    if (!source || typeof source !== 'object' || source.metadata?.conversationId) {
+    const source = tests[probe.testIdx] as TestCase | undefined;
+    if (!source || source.metadata?.conversationId || hasComparativeAssertion(source.assert)) {
       return false;
     }
-    const vars = source.vars;
-    if (!vars || typeof vars !== 'object') {
-      return true;
+    if (defaultComparative && source.options?.disableDefaultAsserts !== true) {
+      return false;
     }
-    return !('_conversation' in vars) && !Object.values(vars).some(Array.isArray);
+    return !source.vars || typeof source.vars !== 'object' || !('_conversation' in source.vars);
   });
 }
 
@@ -923,7 +971,13 @@ async function selectProtectedPromptFeedback(params: {
     (params.mode === 'always' || passRate >= COUNTERFACTUAL_CLAMPS_THRESHOLD) &&
     failures.length > 0 &&
     probedLines.length >= 2 &&
-    canReplayKnockoutProbes(params.searchTestSuite, params.currentPromptSource, rows, probes);
+    canReplayKnockoutProbes(
+      params.config,
+      params.searchTestSuite,
+      params.currentPromptSource,
+      rows,
+      probes,
+    );
 
   const selected = shouldProbe
     ? await evaluateKnockoutClamps({

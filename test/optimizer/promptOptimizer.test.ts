@@ -641,4 +641,51 @@ it('skips knockouts on implicit _conversation prompts and ignores graderError as
   // Confirm both knockout probes ran (graderCalls >= 3), yet metadata.graderError was excluded from Flipped PASS -> FAIL
   expect(graderCalls).toBeGreaterThanOrEqual(3);
   expect(evidence(1).successes[0].clampReason).toBe('Nearest passing guard (TF-IDF)');
+
+  // Skip knockouts when unselected array-var expansion cancels out an excluded test or when select-best is used
+  const shiftProvider = echo();
+  const multiLineSeed = 'Rule 1: Emit ALPHA.\nRule 2: Emit BETA.\nItem: {{item}}';
+  suggestions.callApi.mockResolvedValue(candidates(multiLineSeed));
+
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [shiftProvider],
+        prompts: [{ raw: multiLineSeed, label: 'A' }],
+        defaultTest: undefined,
+        tests: [
+          { vars: { item: ['exp-1', 'exp-2'] }, assert: [{ type: 'contains', value: 'MISS' }] },
+          { vars: { item: 'ok' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { item: 'fail' }, assert: [{ type: 'contains', value: 'MISS' }] },
+          {
+            vars: { item: 'excluded' },
+            prompts: ['other'],
+            assert: [{ type: 'contains', value: 'ALPHA' }],
+          },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  // Baseline evaluated 4 rows (2 expanded + 1 ok + 1 fail + 0 excluded) and ran 0 knockout probes
+  expect(shiftProvider.callApi).toHaveBeenCalledTimes(4);
+
+  const selectBestProvider = echo();
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [selectBestProvider],
+        prompts: [{ raw: multiLineSeed, label: 'A' }],
+        defaultTest: { assert: [{ type: 'select-best', value: 'pick clearest' }] },
+        tests: [
+          { vars: { item: 'ok' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { item: 'fail' }, assert: [{ type: 'contains', value: 'MISS' }] },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  expect(selectBestProvider.callApi).toHaveBeenCalledTimes(2);
 });
