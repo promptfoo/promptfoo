@@ -484,6 +484,11 @@ describe.each([
     },
   );
 
+  it('does not price impossible GLM cache counts', async () => {
+    serveUsage({ read: 700, write: 400 });
+    expect((await call('us.zai.glm-5.4')).cost).toBeUndefined();
+  });
+
   it.each([
     ['us', { inputCost: 0.01 }, 10.005808],
     ['global', { inputCost: 0.01 }, 10.00528],

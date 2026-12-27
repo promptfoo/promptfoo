@@ -2678,7 +2678,7 @@ function getBillableInvokeTokens(
   if (model === BEDROCK_MODEL.CLAUDE_MESSAGES) {
     prompt = coerceStrToNum(usage?.input_tokens ?? usage?.prompt_tokens);
   } else if (openAiCache && prompt !== undefined) {
-    prompt = Math.max(prompt - (cacheReadInputTokens ?? 0) - (cacheWriteInputTokens ?? 0), 0);
+    prompt -= (cacheReadInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
   }
   return { prompt, cacheReadInputTokens, cacheWriteInputTokens };
 }

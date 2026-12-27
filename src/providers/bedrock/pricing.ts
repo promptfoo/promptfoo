@@ -1,3 +1,4 @@
+import { isSafeTokenCount } from '../../util/numeric';
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
@@ -530,12 +531,12 @@ export function calculateBedrockCost(
   serviceTier?: BedrockServiceTier,
   cacheWrite1hTokens = 0,
 ): number | undefined {
-  if (promptTokens === undefined || completionTokens === undefined) {
+  if (!isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
     return undefined;
   }
   // Reserved throughput is billed as fixed monthly capacity per reserved TPM, not per token.
   // The token-only response shape cannot represent that contract without inventing a rate.
-  if (serviceTier?.type === 'reserved') {
+  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
     return undefined;
   }
 
@@ -618,24 +619,25 @@ export function calculateBedrockCost(
   const profileCost = (
     rates: { input: number; output: number; read: number; write: number },
     multiplier = geographicMultiplier * serviceTierMultiplier,
-  ) =>
-    ((promptTokens * rates.input +
-      completionTokens * rates.output +
-      cacheReadTokens * rates.read +
-      cacheWriteTokens * rates.write) /
-      1_000_000) *
-    multiplier;
+  ) => {
+    // None of these profile rate cards lists a one-hour cache-write price.
+    if (cacheWrite1hTokens !== 0 || ![cacheReadTokens, cacheWriteTokens].every(isSafeTokenCount)) {
+      return undefined;
+    }
+    return (
+      ((promptTokens * rates.input +
+        completionTokens * rates.output +
+        cacheReadTokens * rates.read +
+        cacheWriteTokens * rates.write) /
+        1_000_000) *
+      multiplier
+    );
+  };
 
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
-    if (
-      (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
-      cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
-    ) {
+    if (serviceTier?.type === 'priority') {
       return undefined;
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
@@ -745,9 +747,6 @@ export function calculateBedrockInvokeModelCost(
   serviceTier?: BedrockServiceTier,
 ): number | undefined {
   const normalizedModelId = modelId.toLowerCase();
-  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
-    return undefined;
-  }
   // These new models expose OpenAI cache counters on InvokeModel. Until those
   // counters are normalized here, do not reuse the Converse cost calculation.
   if (

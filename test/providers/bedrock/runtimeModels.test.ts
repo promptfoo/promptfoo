@@ -289,6 +289,13 @@ describe('Bedrock Runtime pricing', () => {
     expect(provider.id()).toBe(`bedrock:converse:${arn}`);
   });
 
+  it('does not price unlisted GLM cache durations or invalid meters', () => {
+    const id = 'global.zai.glm-5.4';
+    expect(calculateBedrockCost(id, 100, 100, 0, 10, undefined, undefined, 10)).toBeUndefined();
+    expect(calculateBedrockCost(id, 100, -1)).toBeUndefined();
+    expect(calculateBedrockCost(id, 100, 100, 0.5)).toBeUndefined();
+  });
+
   it.each(['zai.glm-5.3', 'zai.glm-5.4', 'zai.glm-5.future'])(
     'does not reuse GLM 5 pricing for %s',
     (id) => {

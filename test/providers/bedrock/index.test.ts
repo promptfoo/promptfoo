@@ -1134,6 +1134,19 @@ describe('Bedrock InvokeModel', () => {
     );
   });
 
+  it('keeps an answer without pricing impossible GLM cache counts', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      openaiResponse({
+        prompt_tokens: 1000,
+        completion_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 700, cache_write_tokens: 400 },
+      }),
+    );
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
   it('prices GLM 5.4 InvokeModel cache usage at the served tier', async () => {
     const result = await invoke(
       'global.zai.glm-5.4',
