@@ -30,7 +30,22 @@ If you are using the Python `openai-agents` SDK, use the [OpenAI Agents Python S
 - Set `OPENAI_API_KEY` environment variable
 - Agent definition (inline or in a TypeScript/JavaScript file)
 
-Promptfoo supports SDK versions `^0.21.0` and `^0.14.1` as optional peers. Use the project-local `npx promptfoo` command for file-exported agents so Promptfoo and the agent share the same SDK installation. An incompatible SDK in your project does not prevent ordinary Promptfoo evals; selecting `openai:agents:*` checks compatibility.
+Promptfoo supports SDK versions `^0.23.0`, `^0.22.0`, `^0.21.0`, and `^0.14.1` as optional peers. For Promptfoo 0.127.0, use `^0.21.0` or `^0.14.1`. Use the project-local `npx promptfoo` command for file-exported agents so Promptfoo and the agent share the same SDK installation. Promptfoo checks SDK compatibility when you select `openai:agents:*`.
+
+SDK 0.22.0, 0.23.0, and 0.23.1 pin `tar` 7.5.22 through `@openai/agents-core`. SDK 0.23.2 pins `tar` 8.0.4. For these releases, add a [scoped override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) to your project's root `package.json` before installing. npm ignores overrides declared by dependencies.
+
+```json
+{
+  "overrides": {
+    "@openai/agents-core": {
+      "tar@7.5.22": "^8.1.2",
+      "tar@8.0.4": "^8.1.2"
+    }
+  }
+}
+```
+
+Put the version on `tar`, not on `@openai/agents-core`. A range on `@openai/agents-core` can cause npm to install a different version than the SDK requires.
 
 For inline agents, a global installation is also supported:
 
@@ -52,7 +67,7 @@ providers:
     config:
       agent:
         name: Customer Support Agent
-        model: gpt-6-luna
+        model: gpt-6.2-sol
         instructions: You are a helpful customer support agent.
       maxTurns: 10
 ```
@@ -360,7 +375,9 @@ providers:
 
 Use `type: unix-local` for the SDK's local sandbox client or `type: docker` for the Docker client. You can also pass a full SDK `SandboxRunConfig`, a file export, or a factory if you need custom sessions, snapshots, manifests, or clients.
 
-With SDK 0.21, `unix-local` also requires a trusted Python 3 interpreter on the host with descriptor-relative filesystem support for protected file operations. If the SDK cannot discover it, set `OPENAI_AGENTS_PYTHON` to the interpreter's absolute path. The SDK fails closed when this prerequisite is missing; disabling file protection is unsupported. Docker sandbox images need `/bin/sh` and standard GNU filesystem utilities, including `realpath`.
+With SDK 0.21, 0.22, or 0.23, `unix-local` requires a trusted Python 3 interpreter on the host with descriptor-relative filesystem support for protected file operations. If the SDK cannot discover it, set `OPENAI_AGENTS_PYTHON` to the interpreter's absolute path. The SDK fails closed when this prerequisite is missing.
+
+Docker sandbox images need `/bin/sh` and standard GNU filesystem utilities, including `realpath`. For agents that load skills into a running Docker sandbox, use SDK 0.22 or 0.23 with a Promptfoo release that supports it. Both versions copy resources as the sandbox user using GNU tar at `/usr/bin/tar` inside the container.
 
 Inline agent definitions can opt into the sandbox runtime with `type: sandbox`, but file-exported SDK agents are the better fit once you need custom capability objects such as `skills()` or non-default manifests.
 

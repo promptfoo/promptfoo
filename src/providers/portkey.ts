@@ -1,3 +1,4 @@
+import { getProviderEnvString } from '../envars';
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { hasHeaderOverride } from './openai/index';
@@ -137,6 +138,9 @@ export class PortkeyChatCompletionProvider extends OpenAiChatCompletionProvider 
   constructor(modelName: string, providerOptions: PortkeyProviderOptions) {
     const config = providerOptions.config ?? {};
     const portkeyApiKey = resolvePortkeyApiKey(config, providerOptions.env);
+    // A re-supplied key must still go to the original scoped gateway on replay.
+    const portkeyApiBaseUrl =
+      config.portkeyApiBaseUrl || getProviderEnvString(providerOptions.env, 'PORTKEY_API_BASE_URL');
     super(modelName, {
       ...providerOptions,
       config: {
@@ -150,8 +154,9 @@ export class PortkeyChatCompletionProvider extends OpenAiChatCompletionProvider 
         apiKeyRequired:
           config.apiKeyRequired ??
           !(portkeyApiKey || hasHeaderOverride(config.headers, 'x-portkey-api-key')),
+        ...(portkeyApiBaseUrl && { portkeyApiBaseUrl }),
         apiBaseUrl:
-          config.portkeyApiBaseUrl ||
+          portkeyApiBaseUrl ||
           resolveProviderEnv(providerOptions.env, ['PORTKEY_API_BASE_URL'])?.value ||
           'https://api.portkey.ai/v1',
         headers: getPortkeyHeaders(config, portkeyApiKey),

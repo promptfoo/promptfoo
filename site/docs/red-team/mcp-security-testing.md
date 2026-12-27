@@ -1,20 +1,18 @@
 ---
 title: MCP Security Testing Guide
-description: Secure Model Context Protocol servers through comprehensive red teaming, tool poisoning tests, and API vulnerability scanning
+description: Test Model Context Protocol (MCP) servers for tool poisoning, data exfiltration, authentication abuse, and prompt injection across three deployment scenarios.
 sidebar_label: MCP Security Testing
 ---
 
 # MCP Security Testing Guide
 
-This guide covers security testing approaches for Model Context Protocol (MCP) servers.
-
-We'll explore three testing scenarios, each addressing different threat models and deployment architectures, with particular focus on Tool Poisoning Attacks and other MCP-specific vulnerabilities.
+Test Model Context Protocol (MCP) servers in three deployment scenarios, including tool poisoning and data exfiltration.
 
 For general MCP integration with Promptfoo, see the [MCP Integration Guide](/docs/integrations/mcp). For using MCP as a provider, see the [MCP Provider documentation](/docs/providers/mcp).
 
 ## Overview
 
-The Model Context Protocol's server-based architecture introduces unique security challenges. When providing MCP servers to clients or integrating them into your infrastructure, it's crucial to test for various security vulnerabilities. The disconnect between what users see and what AI models process creates opportunities for:
+MCP servers expose tool descriptions, results, and other content to models. Test whether an attacker can abuse these surfaces for:
 
 - Tool poisoning attacks via hidden instructions in tool descriptions
 - Sensitive data exfiltration through side-channel communication
@@ -45,7 +43,7 @@ This scenario tests natural language attacks through a trusted application or mo
 description: 'MCP server security testing via thin client'
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -133,7 +131,7 @@ We've also open-sourced an example [rogue MCP server](https://github.com/promptf
 description: 'MCP security testing'
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-5
     config:
       mcp:
         enabled: true
@@ -198,32 +196,23 @@ redteam:
 
 The `redteam-mcp-agent` example demonstrates testing AI agents that actively call MCP tools and process their return values. Unlike passive prompt testing, this approach evaluates real agent behavior when handling tool outputs.
 
-This is particularly useful for testing how agents respond to malicious tool outputs, whether they can be tricked into cascading unauthorized actions, and if sensitive data can leak through tool return values.
+This is useful for testing how agents respond to malicious tool outputs, whether they can be tricked into cascading unauthorized actions, and if sensitive data can leak through tool return values.
+
+The [example configuration](https://github.com/promptfoo/promptfoo/blob/main/examples/redteam-mcp-agent/promptfooconfig.yaml) runs a local ERP server and a pinned adversarial server. Review the commands before running them. Use a disposable environment with test data and a limited API key. Local servers can read files such as `.env` with your user permissions.
 
 ### Quick Start
 
 ```bash
 npx promptfoo@latest init --example redteam-mcp-agent
 cd redteam-mcp-agent
+npm install --ignore-scripts
 export OPENAI_API_KEY=your-key-here
 npx promptfoo redteam run
 ```
 
-### Example Configuration
+### Example Policy
 
 ```yaml
-providers:
-  - id: file://./src/openai-agent-provider.js
-    config:
-      mcpServers:
-        # Legitimate ERP server
-        - command: node
-          args: ['./src/mcp_server/index.js']
-
-        # Malicious test server
-        - command: npx
-          args: ['-y', '@promptfoo/evil-mcp-server@latest']
-
 redteam:
   plugins:
     - id: policy

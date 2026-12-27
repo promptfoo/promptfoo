@@ -182,9 +182,7 @@ export function installMatchers() {
 
 ## Writing tests
 
-Our test code will use the custom matchers to run a few test cases.
-
-Create a new file called `index.test.js` and add the following code:
+Create `index.test.js` with the tests below. The rubric matcher uses `openai:gpt-5-mini` as its grader, which selects Responses on OpenAI. To pin Chat Completions, set `gradingConfig.provider` to `openai:chat:gpt-5-mini`. See the [OpenAI migration guide](/docs/providers/openai/#migrating-older-configurations).
 
 ```javascript
 import { installMatchers } from './matchers';
@@ -192,7 +190,7 @@ import { installMatchers } from './matchers';
 installMatchers();
 
 const gradingConfig = {
-  provider: 'openai:chat:gpt-5-mini',
+  provider: 'openai:gpt-5-mini',
 };
 
 describe('semantic similarity tests', () => {

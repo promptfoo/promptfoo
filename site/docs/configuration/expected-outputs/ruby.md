@@ -1,14 +1,14 @@
 ---
 sidebar_position: 52
 sidebar_label: Ruby
-description: Create advanced Ruby validation scripts with complex logic, external APIs, and custom libraries for sophisticated output grading
+description: Write Ruby assertions to grade LLM outputs using custom logic, external APIs, or Ruby libraries. Configure scripts and return pass/fail results or scores.
 ---
 
 # Ruby assertions
 
 The `ruby` assertion allows you to provide a custom Ruby method to validate the LLM output.
 
-A variable named `output` is injected into the context. The method should return `true` if the output passes the assertion, and `false` otherwise. If the method returns a number, it will be treated as a score.
+A variable named `output` is injected into the context. The method should return `true` if the output passes the assertion, and `false` otherwise. If the method returns a number, it will be treated as a score. Scores must be finite. A string score must contain a complete decimal number, such as `0.75` or `7.5e-1`. Values like `0.75 points` and `Infinity` fail the assertion.
 
 Example:
 
@@ -310,7 +310,7 @@ To override the Ruby binary, set the `PROMPTFOO_RUBY` environment variable. You 
 
 ## Negation
 
-Use `not-ruby` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted:
+Use `not-ruby` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted. If the script returns a `{pass, score, reason}` object, a custom `reason` is kept when inversion turns a pass into a fail (empty reasons and the default `Assertion passed` text fall back to `Ruby code returned true`).
 
 ```yaml
 assert:

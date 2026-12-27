@@ -1,14 +1,14 @@
-import fs from 'fs';
+import fs from 'node:fs';
 
 import * as yaml from 'js-yaml';
-import logger from '../../logger';
-import { UnifiedConfig } from '../../types/index';
 import { orderKeys } from '../json';
+
+import type { UnifiedConfig } from '../../types/index';
 
 export function writePromptfooConfig(
   config: Partial<UnifiedConfig>,
   outputPath: string,
-  headerComments?: string[],
+  headerComments: readonly string[] = [],
 ): Partial<UnifiedConfig> {
   const orderedConfig = orderKeys(config, [
     'description',
@@ -20,17 +20,9 @@ export function writePromptfooConfig(
     'tests',
     'scenarios',
   ]);
-  const yamlContent = yaml.dump(orderedConfig, { skipInvalid: true });
-  if (!yamlContent) {
-    logger.warn('Warning: config is empty, skipping write');
-    return orderedConfig;
-  }
-
-  const schemaComment = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json`;
-  const headerCommentLines = headerComments
-    ? headerComments.map((comment) => `# ${comment}`).join('\n') + '\n'
-    : '';
-
-  fs.writeFileSync(outputPath, `${schemaComment}\n${headerCommentLines}${yamlContent}`);
+  const schema = '# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json';
+  const comments = headerComments.map((comment) => `# ${comment}`);
+  const content = yaml.dump(orderedConfig, { skipInvalid: true });
+  fs.writeFileSync(outputPath, [schema, ...comments, content].join('\n'));
   return orderedConfig;
 }
