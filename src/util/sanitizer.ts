@@ -22,12 +22,13 @@ function authorityHasUserinfo(value: string, authorityStart: number): boolean {
   for (let i = authorityStart; i < value.length; i++) {
     const char = value[i];
     const code = char.charCodeAt(0);
-    // WHATWG URL parsing strips ASCII tab and newline characters before
-    // parsing, so they can appear inside a credential-bearing authority.
+    // WHATWG URL parsing strips ASCII tab and newline characters, while
+    // spaces and C0 controls before `@` are percent-encoded into userinfo.
+    // None of them terminate a credential-bearing authority.
     if (code === 0x09 || code === 0x0a || code === 0x0d) {
       continue;
     }
-    if (char === '/' || char === '?' || char === '#' || code <= 0x20 || code === 0x7f) {
+    if (char === '/' || char === '?' || char === '#') {
       break;
     }
     if (char === '@') {

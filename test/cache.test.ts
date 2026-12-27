@@ -104,6 +104,7 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Request: //user:pass@example.test/run')).toBe(true);
   expect(hasSensitiveCacheValue('//example.test/run')).toBe(false);
   expect(hasSensitiveCacheValue('See https://user:\tpass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('See https://user: pass@example.test/run')).toBe(true);
   expect(hasSensitiveCacheValue('Basic math facts for elementary students')).toBe(false);
   expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNz')).toBe(true);
   expect(hasSensitiveCacheValue('=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);

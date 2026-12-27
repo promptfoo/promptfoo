@@ -794,6 +794,16 @@ describe('sanitizeUrl', () => {
       expect(sanitizeUrl('https://example.test/run')).toBe('https://example.test/run');
     });
 
+    it('redacts userinfo spaces percent-encoded by URL parsing', () => {
+      expect(sanitizeUrl('See https://user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('See https://user:pa ss@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('//user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeObject({ url: 'See https://user: pass@example.test/run' })).toEqual({
+        url: '[REDACTED]',
+      });
+    });
+
     it('detects Basic credentials without Node Buffer globals', () => {
       vi.stubGlobal('Buffer', undefined);
       try {
