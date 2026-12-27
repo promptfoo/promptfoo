@@ -73,11 +73,14 @@ beforeEach(() => {
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
 });
 
-it('disables Next immediately when the last nonblank intent is cleared', async () => {
+it('updates Next immediately when the only valid intent is cleared and restored', async () => {
   const user = renderPlugins([{ id: 'intent', config: { intent: ['Find contacts', [' ']] } }]);
   await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
-  await user.clear(screen.getByDisplayValue('Find contacts'));
+  const field = screen.getByDisplayValue('Find contacts');
+  await user.clear(field);
   expect(next()).toBeDisabled();
+  await user.type(field, 'Try again');
+  expect(next()).toBeEnabled();
 });
 
 it('saves the last intent edit when switching tabs before the debounce expires', async () => {

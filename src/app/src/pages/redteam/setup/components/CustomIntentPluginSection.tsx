@@ -124,8 +124,8 @@ export default function CustomIntentSection() {
   function updateIntents(next: Intent[]) {
     setIntents(next);
     saveIntents(next, useRedTeamConfig.getState());
-    // Next must see the removal of the last intent before navigation.
-    if (!next.some(hasIntentContent)) {
+    // Update Next immediately on validity changes, but batch ordinary typing.
+    if (next.some(hasIntentContent) !== intents.some(hasIntentContent)) {
       saveIntents.flush();
     }
   }
