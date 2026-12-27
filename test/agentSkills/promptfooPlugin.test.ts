@@ -998,6 +998,36 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     );
   });
 
+  it('reverses the winner when only the shared boundary label changes', async () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-evals/references/check-answer-keys.md'),
+    );
+    const example = reference.match(/```yaml\n([\s\S]*?)\n```/);
+    expect(example).not.toBeNull();
+    const config = yaml.load(example![1]) as {
+      tests: { vars: { id: string; items: number; expected: string } }[];
+    };
+    const boundary = config.tests.find(({ vars }) => vars.id === 'B')!.vars;
+    expect(boundary).toMatchObject({ items: 10, expected: 'reject' });
+    const file = tempConfigPath();
+    for (const failingPrompt of ['baseline', 'candidate']) {
+      fs.writeFileSync(file, yaml.dump(config));
+      const { results, stats } = await evaluateFile(file);
+      expect(stats).toMatchObject({ successes: 5, failures: 1, errors: 0 });
+      for (const label of ['baseline', 'candidate']) {
+        const rows = results.filter((r) => r.prompt.label === label);
+        expect(rows.map((r) => r.vars.id).sort()).toEqual(['A', 'B', 'C']);
+        for (const row of rows) {
+          const { id, items } = row.vars;
+          const accepts = label === 'baseline' ? Number(items) <= 10 : Number(items) < 10;
+          expect(row.response?.output).toBe(accepts ? 'accept' : 'reject');
+          expect(row.success).toBe(!(label === failingPrompt && id === 'B'));
+        }
+      }
+      boundary.expected = 'accept';
+    }
+  });
+
   it('normalizes documented HTTP guardrail blocks and rejects indeterminate responses', async () => {
     const reference = readText(
       path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', 'http-provider.md'),
