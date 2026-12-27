@@ -17,7 +17,7 @@ import {
   isNativeXAIEndpoint,
   normalizeXAIConfig,
   omitUnsupportedXAISampling,
-  XAI_CHAT_MODELS,
+  XAI_MODELS_BY_NAME,
 } from './chat';
 import { resolveXAIReasoning } from './responses';
 
@@ -30,17 +30,11 @@ import type {
 import type { OpenAiChatCompletionProvider } from '../openai/chat';
 import type { OpenAiBillingConfig } from '../openai/config';
 
-const responsesModels = new Set(
-  XAI_CHAT_MODELS.filter((model) => model.responses).flatMap((model) => [
-    model.id,
-    ...(model.aliases ?? []),
-  ]),
-);
 const chatOptions = [...sharedChatOnlyOptions, 'search_parameters', 'top_logprobs', 'organization'];
 
 function canUseResponses(modelName: string, config: Record<string, any>) {
   return (
-    responsesModels.has(modelName) &&
+    XAI_MODELS_BY_NAME.get(modelName)?.responses === true &&
     isNativeXAIEndpoint(config.apiBaseUrl ?? 'https://api.x.ai/v1') &&
     !config.mcp?.enabled &&
     config.apiKeyRequired !== false &&

@@ -7,7 +7,6 @@ import {
   renderVarsInObject,
 } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
-import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
 import { getOpenAiEffectiveServiceTier } from '../openai/util';
@@ -28,6 +27,7 @@ import {
   XAIRequestConfigError,
   type XAIServiceTier,
 } from './chat';
+import { getXAIBaseUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -294,17 +294,7 @@ export class XAIResponsesProvider implements ApiProvider {
   }
 
   protected getApiUrl(): string {
-    if (this.config.apiBaseUrl) {
-      return this.config.apiBaseUrl;
-    }
-    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
-    if (envApiBaseUrl) {
-      return envApiBaseUrl;
-    }
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return 'https://api.x.ai/v1';
+    return getXAIBaseUrl(this.config, this.env);
   }
 
   async getRequestBody(

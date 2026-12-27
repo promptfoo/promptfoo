@@ -13,6 +13,7 @@ import {
   resolveDirectTestVariable,
   throwIfAborted,
 } from '../shared';
+import { getXAIRegionalUrl } from './endpoint';
 
 import type { CallApiContextParams, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
@@ -364,21 +365,23 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
   ),
 ];
 
-// Derive capabilities from the same aliases as pricing and Responses routing.
+// Share the same canonical entry across routing, model capabilities and billing.
+export const XAI_MODELS_BY_NAME: ReadonlyMap<string, XAIModel> = new Map(
+  XAI_CHAT_MODELS.flatMap((model) =>
+    [model.id, ...(model.aliases ?? [])].map((name) => [name, model] as const),
+  ),
+);
+
 function withAliases(...ids: string[]): string[] {
-  return XAI_CHAT_MODELS.filter((m) => ids.includes(m.id)).flatMap((m) => [
-    m.id,
-    ...(m.aliases ?? []),
-  ]);
+  return ids.flatMap((id) => [id, ...(XAI_MODELS_BY_NAME.get(id)?.aliases ?? [])]);
 }
 
-const GROK_47_MODELS = withAliases('grok-4.7');
-const GROK_XHIGH_MODELS = [...GROK_47_MODELS, ...withAliases('grok-4.6')];
+const GROK_XHIGH_MODELS = withAliases('grok-4.7', 'grok-4.6');
 const GROK_43_MODELS = withAliases('grok-4.3');
 const GROK_BUILD_CHAT_MODELS = new Set(withAliases('grok-build-0.1'));
 
 export function isGrok47(model: string): boolean {
-  return GROK_47_MODELS.includes(model);
+  return XAI_MODELS_BY_NAME.get(model)?.id === 'grok-4.7';
 }
 
 // xAI redirects these retired models and bills them at Grok 4.3 rates.
@@ -460,11 +463,9 @@ export function validateXAIReasoningEffort(
       ? ['none', 'low', 'medium', 'high']
       : ['low', 'medium', 'high'];
   if (typeof effort !== 'string' || !allowed.includes(effort)) {
-    const choices = supportsXHigh
-      ? '"low", "medium", "high", or "xhigh"'
-      : supportsNone
-        ? '"none", "low", "medium", or "high"'
-        : '"low", "medium", or "high"';
+    const choices = new Intl.ListFormat('en-US', { type: 'disjunction' }).format(
+      allowed.map((value) => `"${value}"`),
+    );
     const guidance = supportsNone
       ? `Use ${choices}, or omit ${parameter}.`
       : `Use ${choices}, or omit ${parameter} to use the default "high".`;
@@ -534,11 +535,9 @@ export function calculateXAICost(
     return undefined;
   }
 
-  const model = GROK_43_REDIRECTED_CHAT_MODELS.has(modelName)
-    ? XAI_CHAT_MODELS.find((m) => m.id === 'grok-4.3')
-    : XAI_CHAT_MODELS.find(
-        (m) => m.id === modelName || (m.aliases && m.aliases.includes(modelName)),
-      );
+  const model = XAI_MODELS_BY_NAME.get(
+    GROK_43_REDIRECTED_CHAT_MODELS.has(modelName) ? 'grok-4.3' : modelName,
+  );
   const inputCostOverride = config.inputCost ?? config.cost;
   // xAI's language-model REST schema defines long_context_threshold as the token
   // count "at or above" which long-context prices apply.
@@ -643,10 +642,7 @@ export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUr
   if (config?.apiHost) {
     return `https://${config.apiHost}/v1`;
   }
-  return (
-    config?.apiBaseUrl ??
-    (config?.region ? `https://${config.region}.api.x.ai/v1` : 'https://api.x.ai/v1')
-  );
+  return config?.apiBaseUrl ?? getXAIRegionalUrl(config?.region);
 }
 
 export function isNativeXAIEndpoint(baseUrl: string) {

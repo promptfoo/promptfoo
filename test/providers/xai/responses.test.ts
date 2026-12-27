@@ -678,6 +678,14 @@ describe('current Grok shorthand', () => {
     },
   );
 
+  it('rejects a region that would send the API key to another host', () => {
+    expect(() =>
+      createXAITextProvider('grok-4.7-latest', {
+        config: { region: 'other.example/path' },
+      }),
+    ).toThrow('Invalid xAI region');
+  });
+
   it.each(['https://api.x.ai/v1', 'https://api.grok.com/v1', 'https://us.api.grok.com/v1'])(
     'keeps the Grok 4.7 alias on Responses at %s',
     async (apiBaseUrl) => {

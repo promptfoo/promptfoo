@@ -13,8 +13,8 @@ import WebSocket from 'ws';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
-import { resolveProviderEnv } from '../env';
 import { convertG711ToPcm16, convertPcm16ToWav } from '../openai/audio';
+import { getXAIBaseUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -28,7 +28,7 @@ import type {
 // Constants
 // ============================================================================
 
-export const XAI_VOICE_DEFAULT_API_URL = 'https://api.x.ai/v1';
+export { XAI_DEFAULT_API_URL as XAI_VOICE_DEFAULT_API_URL } from './endpoint';
 export const XAI_VOICE_DEFAULT_WS_URL = 'wss://api.x.ai/v1/realtime';
 export const XAI_VOICE_DEFAULT_MODEL = 'grok-voice-3.0';
 
@@ -234,17 +234,7 @@ export class XAIVoiceProvider implements ApiProvider {
     if (this.config.apiHost) {
       return `https://${this.config.apiHost}/v1`;
     }
-    if (this.config.apiBaseUrl) {
-      return this.config.apiBaseUrl;
-    }
-    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
-    if (envApiBaseUrl) {
-      return envApiBaseUrl;
-    }
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return XAI_VOICE_DEFAULT_API_URL;
+    return getXAIBaseUrl(this.config, this.env);
   }
 
   /**

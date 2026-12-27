@@ -10,6 +10,7 @@ import {
 import { resolveOpenAiApiUrl } from '../openai/index';
 import { getRequestTimeoutMs } from '../shared';
 import { getXAICostInUsd } from './chat';
+import { getXAIRegionalUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -71,10 +72,7 @@ export class XAIImageProvider extends OpenAiImageProvider {
   }
 
   getApiUrlDefault(): string {
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return 'https://api.x.ai/v1';
+    return getXAIRegionalUrl(this.config.region);
   }
 
   id(): string {

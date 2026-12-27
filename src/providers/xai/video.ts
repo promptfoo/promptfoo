@@ -15,7 +15,6 @@ import { fetchWithProxy } from '../../util/fetch/index';
 import { isSecretField, looksLikeSecret } from '../../util/sanitizer';
 import { sleep } from '../../util/time';
 import { resolveProviderApiKey } from '../credentials';
-import { resolveProviderEnv } from '../env';
 import {
   buildStorageRefUrl,
   checkVideoCache,
@@ -30,6 +29,7 @@ import {
   storeVideoContent,
 } from '../video';
 import { getXAICostInUsd } from './chat';
+import { getXAIBaseUrl } from './endpoint';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -150,7 +150,6 @@ export interface XaiVideoOptions {
 
 const PROVIDER_NAME = 'xAI Video';
 const DEFAULT_MODEL: XaiVideoModel = 'grok-imagine-video';
-const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 
 /** Valid aspect ratios for Grok Imagine */
 const VALID_ASPECT_RATIOS: readonly XaiVideoAspectRatio[] = [
@@ -343,17 +342,7 @@ export class XAIVideoProvider implements ApiProvider {
    * Precedence: apiBaseUrl > XAI_API_BASE_URL env > region > default.
    */
   getApiUrl(): string {
-    if (this.config.apiBaseUrl) {
-      return this.config.apiBaseUrl;
-    }
-    const envApiBaseUrl = resolveProviderEnv(this.env, ['XAI_API_BASE_URL'])?.value;
-    if (envApiBaseUrl) {
-      return envApiBaseUrl;
-    }
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return DEFAULT_API_BASE_URL;
+    return getXAIBaseUrl(this.config, this.env);
   }
 
   private getPersistentCacheScope(): Record<string, string> | undefined {
