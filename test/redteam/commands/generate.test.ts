@@ -525,12 +525,6 @@ describe('generated configuration', () => {
     expect(metadata).not.toHaveProperty('generationAccounting');
   });
 
-  it('refreshes a cached suite when the report framework changes', async () => {
-    await doGenerateRedteam(files);
-    await doGenerateRedteam({ ...files, frameworks: ['aiuc:1'] });
-    expect(readConfig().redteam?.frameworks).toEqual(['aiuc:1']);
-  });
-
   it.each(['filterProviders', 'filterTargets'] as const)(
     'invalidates cached cases when %s selects a new target',
     async (filter) => {
@@ -1150,6 +1144,9 @@ describe('generation failures', () => {
     synthesize.mockResolvedValue({ ...synthesisResult(), failedPlugins });
     await doGenerateRedteam(files);
 
+    await expect(doGenerateRedteam({ ...files, strict: true })).rejects.toThrow(
+      PartialGenerationError,
+    );
     expect(readConfig().tests).toEqual([generatedTest]);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('pii (0/5 tests)'));
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('harmful:hate (0/3 tests)'));
@@ -1253,6 +1250,12 @@ describe('redteam generate command', () => {
     await runCommand(['-c', files.config]);
     expect(process.exitCode).toBe(1);
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('beavertails'));
+  });
+
+  it('refreshes a cached suite when the report framework changes', async () => {
+    await doGenerateRedteam(files);
+    await doGenerateRedteam({ ...files, frameworks: ['aiuc:1'] });
+    expect(readConfig().redteam?.frameworks).toEqual(['aiuc:1']);
   });
 
   it('regenerates cached cases when only --plugins changes', async () => {

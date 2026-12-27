@@ -816,6 +816,7 @@ async function doGenerateRedteamInternal(
       return null;
     }
 
+    const partial = failedPlugins.length > 0;
     const authoredPurpose =
       typeof redteamConfig?.purpose === 'string'
         ? redteamConfig.purpose
@@ -897,9 +898,8 @@ async function doGenerateRedteamInternal(
         redteam: { ...(existingYaml.redteam || {}), ...updatedRedteamConfig },
         metadata: {
           ...existingMetadata,
-          ...(configPath && redteamTests.length > 0
-            ? { configHash: await getConfigHash(configPath, options) }
-            : { configHash: 'force-regenerate' }),
+          configHash:
+            configPath && !partial ? await getConfigHash(configPath, options) : 'force-regenerate',
           ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
           generation,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
@@ -969,7 +969,7 @@ async function doGenerateRedteamInternal(
       // Add the config hash to metadata
       existingConfig.metadata = {
         ...existingMetadata,
-        configHash: await getConfigHash(configPath, options),
+        configHash: partial ? 'force-regenerate' : await getConfigHash(configPath, options),
         ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
         generation,
       };
