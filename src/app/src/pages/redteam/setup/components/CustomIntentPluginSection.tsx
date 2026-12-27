@@ -211,7 +211,7 @@ export default function CustomIntentSection() {
   };
 
   const applyUploadedIntents = (newIntents: Intent[]) => {
-    const existing = intents.filter((intent) => typeof intent !== 'string' || intent.trim());
+    const existing = intents.filter(hasIntentContent);
     updateIntents([...existing, ...newIntents]);
     setCurrentPage(1);
     setPreviewDialog(null);

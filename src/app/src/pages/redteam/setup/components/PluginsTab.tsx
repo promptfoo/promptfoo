@@ -197,7 +197,13 @@ export default function PluginsTab({
   // Internal state
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | undefined>();
-  const [selectedConfigPlugin, setSelectedConfigPlugin] = useState<Plugin | null>(null);
+  // The editable instance can change on import, even when its ID is unchanged.
+  const [editing, setEditing] = useState<{ id: Plugin; source: LocalPluginConfig }>();
+  const selectedConfigPlugin = editing?.source === pluginConfig ? editing.id : null;
+  const openConfig = useCallback(
+    (id: Plugin) => setEditing({ id, source: pluginConfig }),
+    [pluginConfig],
+  );
   const [presetsExpanded, setPresetsExpanded] = useState(true);
 
   const {
@@ -312,7 +318,7 @@ export default function PluginsTab({
   const handleGenerateTestCase = useCallback(
     async (plugin: Plugin) => {
       if (needsPluginConfiguration(plugin, pluginConfig)) {
-        setSelectedConfigPlugin(plugin);
+        openConfig(plugin);
       } else {
         await generateTestCase(
           { id: plugin, config: pluginConfig[plugin] ?? {}, isStatic: false },
@@ -320,7 +326,7 @@ export default function PluginsTab({
         );
       }
     },
-    [pluginConfig, generateTestCase],
+    [pluginConfig, generateTestCase, openConfig],
   );
 
   return (
@@ -459,7 +465,7 @@ export default function PluginsTab({
                   selectedPlugins={selectedPlugins}
                   onPluginToggle={handlePluginToggle}
                   setSelectedPlugins={setSelectedPlugins}
-                  onConfigClick={setSelectedConfigPlugin}
+                  onConfigClick={openConfig}
                   onGenerateTestCase={handleGenerateTestCase}
                   isPluginConfigured={(plugin) => !needsPluginConfiguration(plugin, pluginConfig)}
                   isPluginDisabled={isPluginDisabled}
@@ -575,7 +581,7 @@ export default function PluginsTab({
                               )}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedConfigPlugin(plugin);
+                                openConfig(plugin);
                               }}
                             >
                               <Settings className="size-4" />
@@ -623,7 +629,7 @@ export default function PluginsTab({
 
           {/* Plugin config dialog */}
           <PluginConfigDialog
-            onClose={() => setSelectedConfigPlugin(null)}
+            onClose={() => setEditing(undefined)}
             plugin={selectedConfigPlugin}
             config={selectedConfigPlugin === null ? undefined : pluginConfig[selectedConfigPlugin]}
             onSave={updatePluginConfig}
@@ -662,7 +668,7 @@ export default function PluginsTab({
                         <div
                           key={plugin}
                           data-testid={`selected-plugin-needs-config-${plugin}`}
-                          onClick={() => setSelectedConfigPlugin(plugin)}
+                          onClick={() => openConfig(plugin)}
                           className={cn(
                             'flex cursor-pointer items-center rounded-lg border-2 border-destructive bg-destructive/10 p-3 transition-colors',
                             'hover:bg-destructive/20',
@@ -682,7 +688,7 @@ export default function PluginsTab({
                               className="size-6 text-destructive hover:text-destructive"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedConfigPlugin(plugin);
+                                openConfig(plugin);
                               }}
                             >
                               <Settings className="size-4" />

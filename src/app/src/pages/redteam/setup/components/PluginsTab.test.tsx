@@ -322,6 +322,23 @@ describe('editing plugin selections', () => {
     expect(useRecentlyUsedPlugins.getState().plugins).toEqual(['indirect-prompt-injection']);
   });
 
+  it('discards an open draft if a replacement list would redirect it to another instance', async () => {
+    const id = 'indirect-prompt-injection';
+    const user = renderPlugins([
+      { id, numTests: 2 },
+      { id, numTests: 5 },
+    ]);
+    await user.click(
+      within(row(id)!).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+    );
+    await user.type(screen.getByLabelText('Indirect Injection Variable'), 'draft');
+    const replacement = [{ id, numTests: 5 }];
+    act(() => useRedTeamConfig.getState().updateConfig('plugins', replacement));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(selected()).toEqual(replacement);
+    expect(next()).toBeDisabled();
+  });
+
   it.each([undefined, { indirectInjectionVar: 'old', systemPrompt: 'retained' }])(
     'preserves plugin options when editing config %j',
     async (config) => {
