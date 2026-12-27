@@ -124,38 +124,32 @@ function createRequest(config: z.infer<typeof optionsSchema>, context?: CallApiC
 
 // Duplex has overlapping user/model streams. Never grade an interim or user transcript.
 class Capture {
-  private modelStreams = new Set<string>();
+  private modelStreams = new Map<string, string[]>();
   private text: string[] = [];
   private audio: Buffer[] = [];
 
   append(event: Record<string, unknown>) {
-    const { transcript_id: id, source = 'model', transcription_type = 'final' } = event;
+    const { transcript_id: id, source = 'model', transcription_type = 'final', text } = event;
+    if (typeof id === 'string') {
+      const stream = this.modelStreams.get(id);
+      if (event.event_type === 'output.transcript.start') {
+        this.modelStreams.delete(id);
+        if (source === 'model') {
+          this.modelStreams.set(id, []);
+        }
+      } else if (event.event_type === 'output.transcript.stop' && stream) {
+        this.text.push(stream.join(''));
+        this.modelStreams.delete(id);
+      } else if (
+        event.event_type === 'output.transcript.delta' &&
+        source === 'model' &&
+        transcription_type === 'final' &&
+        typeof text === 'string'
+      ) {
+        stream?.push(text);
+      }
+    }
     switch (event.event_type) {
-      case 'output.transcript.start':
-        if (typeof id === 'string') {
-          if (source === 'model') {
-            this.modelStreams.add(id);
-          } else {
-            this.modelStreams.delete(id);
-          }
-        }
-        break;
-      case 'output.transcript.delta':
-        if (
-          typeof id === 'string' &&
-          this.modelStreams.has(id) &&
-          source === 'model' &&
-          transcription_type === 'final' &&
-          typeof event.text === 'string'
-        ) {
-          this.text.push(event.text);
-        }
-        break;
-      case 'output.transcript.stop':
-        if (typeof id === 'string' && this.modelStreams.delete(id)) {
-          this.text.push('\n');
-        }
-        break;
       case 'output.audio.start':
         if (event.mime_type !== undefined && event.mime_type !== 'audio/pcm;rate=24000') {
           throw new Error('Unexpected audio format');
@@ -177,7 +171,10 @@ class Capture {
     if (!successStatus.safeParse(status).success) {
       return { error: 'Gemini Duplex completed with an unsuccessful status.' };
     }
-    const text = this.text.join('').trim();
+    if (this.modelStreams.size) {
+      return { error: 'Unfinished model transcript. Increase responseWindowMs.' };
+    }
+    const text = this.text.join('\n').trim();
     if (!text) {
       return {
         error: 'No final model transcript. Check the recording or increase responseWindowMs.',

@@ -229,6 +229,33 @@ describe('Gemini Live Duplex 1', () => {
     peer.expectClosed();
   });
 
+  it.each([false, true])(
+    'groups final deltas by transcript and rejects unfinished speech (closed=%s)',
+    async (closed) => {
+      const pending = provider().callApi(prompt);
+      peer.start();
+      const event = (type: string, transcript_id: string, text?: string) =>
+        peer.event('output.transcript.' + type, { transcript_id, text });
+      event('start', 'm');
+      event('delta', 'm', 'One');
+      event('start', 'n');
+      event('delta', 'n', 'Two.');
+      event('delta', 'm', '.');
+      event('stop', 'm');
+      if (closed) {
+        event('stop', 'n');
+      }
+      vi.advanceTimersByTime(400);
+      peer.event('interaction.completed');
+      expect(await pending).toMatchObject(
+        closed
+          ? { output: { text: 'One.\nTwo.' } }
+          : { error: expect.stringContaining('responseWindowMs') },
+      );
+      peer.expectClosed();
+    },
+  );
+
   it('rejects a failed terminal status after a partial answer', async () => {
     const pending = provider().callApi(prompt);
     peer.start();

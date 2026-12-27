@@ -1350,7 +1350,7 @@ tests:
 
 The provider's `config` also accepts `systemInstruction`, `generationConfig.thinkingConfig.thinkingLevel` (`LOW`, `MEDIUM`, or `HIGH`), and `generationConfig.speechConfig.voiceConfig.voice` (such as `Fola`).
 
-`output.text` contains the final model transcript. Any captured speech is returned in `audio` as a 24 kHz WAV. A missing transcript or unconfirmed completion is an error. Promptfoo reports usage in `metadata.usage` when available and leaves cost unset. [Google bills session time, including silence, and thinking tokens.](https://aistudio.google.com/docs/models/gemini-live-duplex-1#duplex-billing)
+`output.text` contains the final model transcript. Any captured speech is returned in `audio` as a 24 kHz WAV. A missing or unfinished model transcript or an unconfirmed session completion is an error. Promptfoo reports usage in `metadata.usage` when available and leaves cost unset. [Google bills session time, including silence, and thinking tokens.](https://aistudio.google.com/docs/models/gemini-live-duplex-1#duplex-billing)
 
 ### Gemini Robotics ER 2 Streaming
 
