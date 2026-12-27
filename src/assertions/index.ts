@@ -355,9 +355,13 @@ export function getAssertionBaseType(assertion: Assertion): AssertionType {
   return inverse ? (assertion.type.slice(4) as AssertionType) : (assertion.type as AssertionType);
 }
 
-// Zero-weight assertions record their scores without failing the test.
-function applyAssertionWeight(result: GradingResult, weight: number | undefined): GradingResult {
-  return weight === 0 ? { ...result, pass: true } : result;
+// Zero-weight assertions record their scores without failing the test, unless marked critical.
+function applyAssertionWeight(
+  result: GradingResult,
+  weight: number | undefined,
+  critical?: boolean,
+): GradingResult {
+  return weight === 0 && !critical ? { ...result, pass: true } : result;
 }
 
 /**
@@ -479,7 +483,11 @@ async function runAssertionInternal({
     return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
   };
   const scriptFailure = (reason: string): GradingResult =>
-    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
+    applyAssertionWeight(
+      { pass: false, score: 0, reason, assertion },
+      assertion.weight,
+      assertion.critical,
+    );
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
@@ -653,7 +661,7 @@ async function runAssertionInternal({
       result.metadata.renderedAssertionValue = renderedValue;
     }
 
-    return applyAssertionWeight(result, assertion.weight);
+    return applyAssertionWeight(result, assertion.weight, assertion.critical);
   }
 
   throw new Error(`Unknown assertion type: ${assertion.type}`);
@@ -852,6 +860,7 @@ export async function runAssertions({
       result,
       metric: renderMetricName(assertion.metric, vars || test.vars || {}),
       weight: assertion.weight,
+      critical: assertion.critical,
     });
   };
 

@@ -828,6 +828,10 @@ export const AssertionSchema = z.object({
 
   // Opt-in string normalization for equals/contains; true selects NFC.
   normalizeUnicode: z.union([z.boolean(), z.enum(['NFC', 'NFD', 'NFKC', 'NFKD'])]).optional(),
+
+  // If true, a failing verdict on this assertion (including grader errors) forces the test
+  // to fail even if a test threshold or custom scoring function would otherwise pass.
+  critical: z.boolean().optional(),
 });
 
 export type Assertion = z.infer<typeof AssertionSchema>;

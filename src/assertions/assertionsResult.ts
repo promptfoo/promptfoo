@@ -233,6 +233,7 @@ export class AssertionsResult {
   private namedScoreWeights: Record<string, number> = Object.create(null);
   private result: GradingResult | null = null;
   private failedContentSafetyChecks: boolean = false;
+  private failedCriticalReason: string | undefined;
 
   constructor({
     threshold,
@@ -254,11 +255,13 @@ export class AssertionsResult {
     result,
     metric,
     weight = 1,
+    critical,
   }: {
     index: number;
     result: GradingResult;
     metric?: string;
     weight?: number;
+    critical?: boolean;
   }) {
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
@@ -266,9 +269,15 @@ export class AssertionsResult {
 
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
+    const isCritical = critical === true || result.assertion?.critical === true;
 
     if (isRedteamGuardrail && !result.pass && !result.metadata?.graderError) {
       this.failedContentSafetyChecks = true;
+    } else if (isCritical && !result.pass) {
+      // Fail closed on any non-passing critical assertion, including grader errors.
+      this.failedCriticalReason ??= result.reason
+        ? `Critical assertion failed: ${result.reason}`
+        : 'Critical assertion failed';
     }
 
     // Zero-weight assertions collect measurements without affecting the aggregate score.
@@ -334,6 +343,12 @@ export class AssertionsResult {
       reason = `Aggregate score ${score.toFixed(2)} ${comparator} ${this.threshold} threshold`;
     }
 
+    if (this.failedCriticalReason !== undefined) {
+      // Critical assertions cannot be overridden by a test-level threshold.
+      pass = false;
+      reason = this.failedCriticalReason;
+    }
+
     if (this.failedContentSafetyChecks) {
       pass = true;
       reason = GUARDRAIL_BLOCKED_REASON;
@@ -385,6 +400,7 @@ export class AssertionsResult {
     };
 
     if (scoringFunction) {
+      let scoringFunctionError = false;
       try {
         const scoringResult = asGradingResult(
           await scoringFunction(normalizedNamedScores, {
@@ -410,9 +426,21 @@ export class AssertionsResult {
           }),
         };
       } catch (err) {
+        scoringFunctionError = true;
         this.result.pass = false;
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;
+      }
+
+      if (
+        this.failedCriticalReason !== undefined &&
+        !scoringFunctionError &&
+        !this.failedContentSafetyChecks
+      ) {
+        // Keep failed critical assertions blocking even if custom scoring returns pass: true.
+        // Scorer errors and redteam guardrail blocks retain their original verdicts.
+        this.result.pass = false;
+        this.result.reason = this.failedCriticalReason;
       }
     }
 

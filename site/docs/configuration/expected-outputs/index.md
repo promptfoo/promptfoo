@@ -61,6 +61,7 @@ tests:
 | transform        | string \| Function | No       | Process the output before running the assertion. Accepts a string expression, `file://` reference, or a [function](/docs/usage/node-package#transform-functions) when using the Node.js package. See [Transformations](/docs/configuration/guide#transforming-outputs)                                                                             |
 | metric           | string             | No       | Tag that appears in the web UI as a named metric                                                                                                                                                                                                                                                                                                   |
 | contextTransform | string \| Function | No       | Javascript expression or [function](/docs/usage/node-package#transform-functions) to dynamically construct context for [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based). See [Context Transform](/docs/configuration/expected-outputs/model-graded#dynamically-via-context-transform) for more details. |
+| critical         | boolean            | No       | If `true`, failing this assertion (including grader errors) forces the test case to fail even if a test `threshold` or custom scoring function would otherwise pass. Defaults to `false`.                                                                                                                                                          |
 
 ## Grouping assertions via Assertion Sets
 
@@ -272,6 +273,22 @@ A `threshold` of `0` passes only when the combined score is nonnegative; negativ
 :::info
 Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 :::
+
+To mark an individual (top-level) assertion that must never be overridden by a test `threshold` or custom scoring function, set `critical: true`:
+
+```yaml
+tests:
+  - threshold: 0.5
+    assert:
+      - type: icontains
+        value: 'order 1234'
+        weight: 2
+      - type: not-contains
+        value: '4111 1111 1111 1111'
+        critical: true
+```
+
+If a `critical: true` assertion fails (including grader errors), the test case fails while keeping the weighted score unchanged.
 
 ### Custom assertion scoring
 
