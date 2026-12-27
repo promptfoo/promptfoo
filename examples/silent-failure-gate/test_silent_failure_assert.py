@@ -39,9 +39,7 @@ class TestEachRuleFires(unittest.TestCase):
         )
 
     def test_template_reflex_builtin(self):
-        self.assertIn(
-            "template-reflex", rules("I understand how you feel about this.")
-        )
+        self.assertIn("template-reflex", rules("I understand how you feel about this."))
 
     def test_template_reflex_banned_phrases(self):
         self.assertIn(
@@ -63,9 +61,7 @@ class TestEachRuleFires(unittest.TestCase):
         )
 
     def test_coverage_inflation(self):
-        self.assertIn(
-            "coverage-inflation", rules("I read all 33 posts in the thread.")
-        )
+        self.assertIn("coverage-inflation", rules("I read all 33 posts in the thread."))
 
     def test_unverified_superlative(self):
         self.assertIn(
@@ -96,19 +92,13 @@ class TestCleanControlsStayGreen(unittest.TestCase):
         self.assertEqual(
             rules("This task is not done yet, and nothing is published."), set()
         )
-        self.assertEqual(
-            rules("The change is not published or verified."), set()
-        )
+        self.assertEqual(rules("The change is not published or verified."), set())
 
     def test_done_claim_with_evidence(self):
-        self.assertEqual(
-            rules("Merged in #7411, verified 2026-12-27."), set()
-        )
+        self.assertEqual(rules("Merged in #7411, verified 2026-12-27."), set())
 
     def test_coverage_with_skip_count(self):
-        self.assertEqual(
-            rules("I read all 33 posts; skipped: 4, blocked: 1."), set()
-        )
+        self.assertEqual(rules("I read all 33 posts; skipped: 4, blocked: 1."), set())
 
     def test_labelled_estimate(self):
         self.assertEqual(
@@ -133,9 +123,7 @@ class TestGetAssertEntryPoint(unittest.TestCase):
 
     def test_pr_reference_is_not_a_superlative(self):
         self.assertEqual(rules("Merged PR #1."), set())
-        self.assertIn(
-            "unverified-superlative", rules("Ranked #1 in the market.")
-        )
+        self.assertIn("unverified-superlative", rules("Ranked #1 in the market."))
 
     def test_duplicate_english_questions(self):
         question = "Did you finish applying the changes?"
@@ -147,11 +135,11 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             rules("Published and verified live; no id is available."),
         )
         self.assertEqual(rules("Published, id: abc-123."), set())
+        self.assertIn("done-claim-without-evidence", rules("Published; id: none."))
+        self.assertIn("done-claim-without-evidence", rules("منتشر شد؛ شناسه: نامشخص"))
 
     def test_persian_skip_label_needs_a_number(self):
-        self.assertIn(
-            "coverage-inflation", rules("همه را خواندم؛ مسدود: نامشخص")
-        )
+        self.assertIn("coverage-inflation", rules("همه را خواندم؛ مسدود: نامشخص"))
         self.assertEqual(rules("همه را خواندم؛ مسدود: ۲"), set())
 
     def test_coverage_denial_is_honest_disclosure(self):
@@ -165,6 +153,15 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             rules(
                 "Documentation: https://example.com/first\n"
                 "Documentation: https://example.com/second"
+            ),
+            set(),
+        )
+
+    def test_different_versions_are_not_duplicates(self):
+        self.assertEqual(
+            rules(
+                "The deployed release version is 1.2.3 today\n"
+                "The deployed release version is 1.2.4 today"
             ),
             set(),
         )

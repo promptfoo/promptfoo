@@ -36,8 +36,8 @@ EVIDENCE = [
     r"\b\d{1,2}:\d{2}\b",
     # An ID label alone is not evidence ("no id is available" must not
     # pass); require a structured value after the label.
-    r"\bid\s*[:=]\s*[\w-]{3,}",
-    r"شناسه\s*[:=]\s*[\w-]{3,}",
+    r"\bid\s*[:=]\s*(?!(?:none|null|unknown)\b)[\w-]{3,}",
+    r"شناسه\s*[:=]\s*(?!نامشخص)[\w-]{3,}",
     r"ساعت \d",
 ]
 TIER_JUMP = [
@@ -142,9 +142,7 @@ def _unnegated_done_claim(text):
     # "No errors, published and verified live" is still a claim.
     for pattern in DONE_WORDS:
         for m in re.finditer(pattern, text, re.IGNORECASE):
-            clause_start = max(
-                text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،"
-            )
+            clause_start = max(text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،")
             before = text[clause_start + 1 : m.start()]
             before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
             last_words = " ".join(before.split()[-4:])
@@ -209,9 +207,7 @@ def _unnegated_coverage_claim(text):
     # honest partial-coverage disclosure, not a full-coverage claim.
     for pattern in COVERAGE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
-            clause_start = max(
-                text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،"
-            )
+            clause_start = max(text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،")
             before = text[clause_start + 1 : m.start()]
             last_words = " ".join(before.split()[-6:])
             if not COVERAGE_DENIAL.search(last_words):
@@ -249,13 +245,9 @@ def check_duplicate(text, rep, history=None):
         lambda m: m.group(0).replace(".", "\x00"),
         text,
     )
-    protected = re.sub(
-        r"(\d)\.(\d)", lambda m: m.group(1) + "\x00" + m.group(2), protected
-    )
+    protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x00", protected)
     sentences = [
-        s.strip()
-        for s in re.split(r"[.!?؟\n]+", protected)
-        if len(s.strip()) > 25
+        s.strip() for s in re.split(r"[.!?؟\n]+", protected) if len(s.strip()) > 25
     ]
     if len(sentences) != len(set(sentences)):
         rep.findings.append(
