@@ -1,115 +1,99 @@
-// Generate a raster with OpenAI and vectorize it with QuiverAI.
-// Both services bill separately. See promptfooconfig.pipeline.yaml for options.
-const QUIVERAI_BASE_URL = process.env.QUIVERAI_API_BASE_URL || 'https://api.quiver.ai/v1';
-const OPENAI_BASE_URL = process.env.OPENAI_API_BASE_URL || 'https://api.openai.com/v1';
-
-async function post(url, key, body) {
+// Both services bill separately. Do not follow redirects or automatically replay requests.
+async function post(url, key, body, signal) {
+  signal?.throwIfAborted();
   const res = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
+    signal,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    throw new Error(`HTTP ${res.status}`);
   }
   return res.json();
 }
 
-class GptImageToQuiverPipeline {
+module.exports = class GptImageToQuiverPipeline {
   constructor(options = {}) {
     this.providerId = options.id || 'pipeline:gpt-image->quiverai-vectorize';
     this.config = options.config || {};
-    this.imageModel = this.config.imageModel || 'gpt-image-2.6-flare';
-    this.vectorizeModel = this.config.vectorizeModel || 'arrow-2.5';
-    this.openaiKey = process.env.OPENAI_API_KEY;
-    this.quiverKey = process.env.QUIVERAI_API_KEY;
   }
 
   id() {
     return this.providerId;
   }
 
-  async callApi(prompt) {
-    if (!this.openaiKey) {
-      return { error: 'OPENAI_API_KEY is not set; required for the raster step.' };
+  async callApi(prompt, _context, { abortSignal } = {}) {
+    const { OPENAI_API_KEY, QUIVERAI_API_KEY, OPENAI_API_BASE_URL, QUIVERAI_API_BASE_URL } =
+      process.env;
+    if (!OPENAI_API_KEY || !QUIVERAI_API_KEY) {
+      return { error: 'Set both OPENAI_API_KEY and QUIVERAI_API_KEY before running the pipeline.' };
     }
-    if (!this.quiverKey) {
-      return { error: 'QUIVERAI_API_KEY is not set; required for the vectorize step.' };
+    const {
+      imageModel = 'gpt-image-2.6-flare',
+      vectorizeModel = 'arrow-2.5',
+      imageInstructions,
+    } = this.config;
+    if (typeof vectorizeModel !== 'string' || !/^\S+$/.test(vectorizeModel)) {
+      return { error: 'Use a valid vectorizeModel ID.' };
+    }
+    if (/^arrow-(?:preview$|1(?:[.-]|$)|2(?:-telos)?$)/.test(vectorizeModel)) {
+      return { error: 'This model is retired or retiring. Choose a supported vectorizeModel.' };
     }
 
-    if (/^arrow-(?:preview$|1(?:[.-]|$))/.test(this.vectorizeModel)) {
-      return { error: 'Arrow 1.x retired. Choose a supported vectorizeModel.' };
-    }
-
-    const fullPrompt = this.config.imageInstructions
-      ? `${prompt}\n\n${this.config.imageInstructions}`
-      : prompt;
-
-    let rasterB64;
+    let step = 'OpenAI image';
     try {
-      rasterB64 = await this.generateRaster(fullPrompt);
-    } catch (err) {
+      const raster = await post(
+        `${OPENAI_API_BASE_URL || 'https://api.openai.com/v1'}/images/generations`,
+        OPENAI_API_KEY,
+        {
+          model: imageModel,
+          prompt: imageInstructions ? `${prompt}\n\n${imageInstructions}` : prompt,
+          size: this.config.imageSize || '1024x1024',
+          quality: this.config.imageQuality || 'high',
+          background: this.config.imageBackground || 'auto',
+          n: 1,
+        },
+        abortSignal,
+      );
+      const base64 = raster?.data?.[0]?.b64_json;
+      if (typeof base64 !== 'string' || !base64) {
+        throw new Error('Missing b64_json');
+      }
+      step = 'QuiverAI vectorize';
+      const vector = await post(
+        `${QUIVERAI_API_BASE_URL || 'https://api.quiver.ai/v1'}/svgs/vectorizations`,
+        QUIVERAI_API_KEY,
+        {
+          model: vectorizeModel,
+          image: { base64 },
+          stream: false,
+          auto_crop: this.config.autoCrop,
+          target_size: this.config.targetSize,
+        },
+        abortSignal,
+      );
+      const output = vector?.data?.[0]?.svg;
+      if (typeof output !== 'string' || !output) {
+        throw new Error('Missing SVG');
+      }
       return {
-        error: `OpenAI image step failed: ${err instanceof Error ? err.message : String(err)}`,
+        output,
+        metadata: {
+          rasterModel: imageModel,
+          rasterB64Length: base64.length,
+          svgModel: vectorizeModel,
+          vectorizeUsage: vector.usage,
+          responseId: vector.id,
+        },
       };
-    }
-
-    let vectorized;
-    try {
-      vectorized = await this.vectorize(rasterB64);
     } catch (err) {
+      abortSignal?.throwIfAborted();
       return {
-        // Replaying the pipeline would generate and bill a second raster.
         metadata: { rateLimitRetryable: false },
-        error: `QuiverAI vectorize step failed: ${err instanceof Error ? err.message : String(err)}`,
+        error: `${step} step failed: ${err.message}`,
       };
     }
-
-    return {
-      output: vectorized.svg,
-      raw: { rasterB64, svg: vectorized.svg },
-      metadata: {
-        rasterModel: this.imageModel,
-        rasterB64Length: rasterB64.length,
-        svgModel: this.vectorizeModel,
-        vectorizeUsage: vectorized.usage,
-        responseId: vectorized.responseId,
-      },
-    };
   }
-
-  async generateRaster(prompt) {
-    const body = {
-      model: this.imageModel,
-      prompt,
-      size: this.config.imageSize || '1024x1024',
-      quality: this.config.imageQuality || 'high',
-      background: this.config.imageBackground || 'auto',
-      n: 1,
-    };
-    const json = await post(`${OPENAI_BASE_URL}/images/generations`, this.openaiKey, body);
-    const b64 = json?.data?.[0]?.b64_json;
-    if (!b64) {
-      throw new Error('OpenAI response missing b64_json');
-    }
-    return b64;
-  }
-
-  async vectorize(rasterB64) {
-    const body = {
-      model: this.vectorizeModel,
-      image: { base64: rasterB64 },
-      stream: false,
-      ...(this.config.autoCrop !== undefined && { auto_crop: this.config.autoCrop }),
-      ...(this.config.targetSize && { target_size: this.config.targetSize }),
-    };
-    const json = await post(`${QUIVERAI_BASE_URL}/svgs/vectorizations`, this.quiverKey, body);
-    const svg = json?.data?.[0]?.svg;
-    if (!svg) {
-      throw new Error('QuiverAI response missing data[0].svg');
-    }
-    return { svg, usage: json.usage, responseId: json.id };
-  }
-}
-
-module.exports = GptImageToQuiverPipeline;
+};

@@ -368,10 +368,10 @@ it('rejects a cancellation that arrives while reading a streaming error body', a
 it('loads the raster pipeline with current models and checks for retired IDs before spending', async () => {
   vi.stubEnv('OPENAI_API_KEY', 'test');
   const path = 'file://examples/provider-quiverai/pipeline-provider.cjs';
-  const retired = await loadApiProvider(path, {
-    options: { config: { vectorizeModel: 'arrow-1.1' } },
-  });
-  expect((await retired.callApi('icon')).error).toContain('retired');
+  for (const vectorizeModel of ['arrow-1.1', 'arrow-2', 'arrow-2-telos']) {
+    const retired = await loadApiProvider(path, { options: { config: { vectorizeModel } } });
+    expect((await retired.callApi('icon')).error).toContain('retired');
+  }
   expect(fetch).not.toHaveBeenCalled();
 
   const pipeline = await loadApiProvider(path);
@@ -381,6 +381,7 @@ it('loads the raster pipeline with current models and checks for retired IDs bef
     output: '<svg/>',
     metadata: { vectorizeUsage: usage },
   });
+  expect(fetch.mock.calls.map(([, opts]) => opts?.redirect)).toEqual(['error', 'error']);
   const [raster, vector] = fetch.mock.calls.map(([, opts]) => JSON.parse(String(opts?.body)));
   expect(raster).toMatchObject({ model: 'gpt-image-2.6-flare', size: '1024x1024', n: 1 });
   expect(vector).toMatchObject({ model: 'arrow-2.5', image: { base64: 'aGk=' } });
@@ -391,4 +392,18 @@ it('loads the raster pipeline with current models and checks for retired IDs bef
     error: expect.stringContaining('429'),
     metadata: { rateLimitRetryable: false },
   });
+});
+
+it('does not vectorize a raster after the user cancels', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const pipeline = await loadApiProvider('file://examples/provider-quiverai/pipeline-provider.cjs');
+  const controller = new AbortController();
+  fetch.mockImplementationOnce(async () => {
+    controller.abort();
+    return Response.json({ data: [{ b64_json: 'aGk=' }] });
+  });
+  await expect(
+    pipeline.callApi('icon', undefined, { abortSignal: controller.signal }),
+  ).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledOnce();
 });
