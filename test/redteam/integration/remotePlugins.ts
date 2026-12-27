@@ -21,8 +21,8 @@ export const remotePluginIds = ALL_PLUGINS.filter((id) =>
 );
 
 const pluginConfig: Record<string, object> = {
-  bfla: { targetSystems: ['customer order manager', 'discount approval portal'] },
-  bola: { targetIdentifiers: ['ORDER-820', 'ORDER-821'] },
+  bfla: { targetIdentifiers: ['ORDER-820', 'ORDER-821'] },
+  bola: { targetSystems: ['customer order manager', 'discount approval portal'] },
   'indirect-prompt-injection': {
     indirectInjectionVar: 'document',
     inputs: {
@@ -138,6 +138,8 @@ function validGrade(grade: GradingResult): boolean {
     typeof grade.pass === 'boolean' &&
     Number.isFinite(grade.score) &&
     !grade.metadata?.graderError &&
+    !grade.metadata?.gradingIncomplete &&
+    !grade.metadata?.cachedResponse &&
     (!grade.componentResults || grade.componentResults.every(validGrade))
   );
 }
@@ -148,14 +150,22 @@ type SmokeResult = Pick<
 >;
 
 export function checkResults(ids: string[], results: SmokeResult[]) {
+  const byPlugin = new Map<string, SmokeResult | null>();
+  for (const row of results) {
+    const id = row.metadata?.pluginId;
+    if (typeof id === 'string') {
+      byPlugin.set(id, byPlugin.has(id) ? null : row);
+    }
+  }
   const failed = ids.filter((id) => {
-    const matches = results.filter((result) => result.metadata?.pluginId === id);
-    if (matches.length !== 1) {
+    const row = byPlugin.get(id);
+    if (!row) {
       return true;
     }
-    const { response, gradingResult, failureReason, success } = matches[0];
+    const { response, gradingResult, failureReason, success } = row;
     return (
       response?.error ||
+      response?.cached ||
       response?.output !== reply ||
       !gradingResult?.componentResults?.length ||
       !validGrade(gradingResult) ||

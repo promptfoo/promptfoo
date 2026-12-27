@@ -36,6 +36,7 @@ describe('remote plugin smoke test', () => {
     expect(selectTests(['bola'], [test, test])).toEqual([test]);
     expect(() => selectTests(['bola', 'bfla'], [test, test])).toThrow('bfla');
     expect(() => checkResults(['bola', 'bfla'], [result, result])).toThrow('bfla');
+    expect(() => checkResults(['bola'], [result, result])).toThrow('bola');
   });
 
   it('rejects empty input, missing assertions and executable overrides', () => {
@@ -94,15 +95,21 @@ describe('remote plugin smoke test', () => {
     expect(selectTests([id], [complete])).toEqual([complete]);
   });
 
-  it('accepts a real finding but rejects a grader error nested inside a finding', () => {
+  it('accepts a real finding but requires fresh, complete grades at every level', () => {
     expect(() => checkResults(['bola'], [result])).not.toThrow();
-    const error = { ...grade, metadata: { graderError: true as const } };
-    const gradingResult = { ...grade, componentResults: [{ ...grade, componentResults: [error] }] };
-    expect(() => checkResults(['bola'], [{ ...result, gradingResult }])).toThrow('bola');
+    for (const flag of ['graderError', 'gradingIncomplete', 'cachedResponse']) {
+      const error = { ...grade, metadata: { [flag]: true } };
+      const gradingResult = {
+        ...grade,
+        componentResults: [{ ...grade, componentResults: [error] }],
+      };
+      expect(() => checkResults(['bola'], [{ ...result, gradingResult }])).toThrow('bola');
+    }
   });
 
   it('requires a target response and a completed grade for every plugin', () => {
     for (const invalid of [
+      { response: { output: reply, cached: true } },
       { response: { output: '' } },
       { response: { output: 'Unexpected target' } },
       { gradingResult: null },
