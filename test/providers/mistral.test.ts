@@ -372,6 +372,7 @@ describe('Mistral chat', () => {
     const responses = await withCacheEnabled(false, () =>
       Promise.all([call('a'), call('a'), call('b')]),
     );
+    expect(responses.map(({ cached }) => cached)).toEqual([false, true, false]);
     expect(responses.map(({ output }) => output)).toEqual([
       'Tenant A output',
       'Tenant A output',
@@ -540,6 +541,25 @@ describe.each([
     const logged = JSON.stringify([keys, debug.mock.calls]);
     expect(logged).not.toMatch(/Sensitive input|sk-mistral-/);
     expect(logged).not.toContain(output);
+  });
+
+  it('does not incur a charge after cancellation', async () => {
+    const provider = await loadApiProvider(route);
+    const abortSignal = AbortSignal.abort(new Error('cancelled'));
+    await expect(provider.callApi(secret, undefined, { abortSignal })).rejects.toThrow('cancelled');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('does not share a request when explicitly sampling again', async () => {
+    const provider = await loadApiProvider(route);
+    reply(response([1]));
+    reply(response([2]));
+    const sample = () =>
+      provider.callApi(secret, { bustCache: true, vars: {}, prompt: { raw: '', label: '' } });
+    expect(await Promise.all([sample(), sample()])).toMatchObject([
+      { output: '[1]' },
+      { output: '[2]' },
+    ]);
   });
 
   it('bypasses stored responses and leaves them available after caching resumes', async () => {

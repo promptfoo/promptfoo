@@ -306,20 +306,44 @@ function getMistralCacheKey(
   return `${prefix}:${endpointHash}:${authNamespace}:${hashMistralCacheValue(request)}`;
 }
 
-function fetchMistralWithDedupe(
-  cacheKey: string,
-  fetcher: () => Promise<MistralFetchResult>,
-  abortSignal?: AbortSignal,
+async function postMistral(
+  url: string,
+  apiKey: string,
+  body: object,
+  cacheKey: string | undefined,
+  signal?: AbortSignal,
 ): Promise<MistralFetchResult> {
-  const inflightCacheKey = getAbortSignalScopedKey(getScopedCacheKey(cacheKey), abortSignal);
-  let inflightRequest = MISTRAL_INFLIGHT_REQUESTS.get(inflightCacheKey);
-  if (!inflightRequest) {
-    inflightRequest = fetcher().finally(() => {
-      MISTRAL_INFLIGHT_REQUESTS.delete(inflightCacheKey);
-    });
-    MISTRAL_INFLIGHT_REQUESTS.set(inflightCacheKey, inflightRequest);
+  const key = cacheKey && getAbortSignalScopedKey(getScopedCacheKey(cacheKey), signal);
+  const pending = key && MISTRAL_INFLIGHT_REQUESTS.get(key);
+  if (pending) {
+    // Only the first caller incurred a request.
+    return { ...(await pending), cached: true };
   }
-  return inflightRequest;
+  const request = fetchWithCache(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-promptfoo-silent': 'true',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    },
+    getRequestTimeoutMs(),
+    'json',
+    true,
+  );
+  if (!key) {
+    return request;
+  }
+  MISTRAL_INFLIGHT_REQUESTS.set(key, request);
+  try {
+    return await request;
+  } finally {
+    MISTRAL_INFLIGHT_REQUESTS.delete(key);
+  }
 }
 
 function getMistralUrlMetadata(url: string) {
@@ -608,7 +632,11 @@ export class MistralChatCompletionProvider implements ApiProvider {
     return resolveMistralApiKey(this);
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     // Merge configs from the provider and the prompt
     const config = {
       ...this.config,
@@ -632,7 +660,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     return withGenAISpan(
       spanContext,
-      () => this.callApiInternal(prompt, context, config),
+      () => this.callApiInternal(prompt, context, config, options?.abortSignal),
       extractGenAIResponse,
     );
   }
@@ -641,7 +669,9 @@ export class MistralChatCompletionProvider implements ApiProvider {
     prompt: string,
     context?: CallApiContextParams,
     config: MistralChatCompletionOptions = {},
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
+    signal?.throwIfAborted();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -657,7 +687,8 @@ export class MistralChatCompletionProvider implements ApiProvider {
     const params = buildMistralChatParams(this.modelName, messages, config, loadedTools);
 
     const cacheKey = getMistralCacheKey('chat', this.modelName, apiUrl, apiKey, params);
-    const cache = isCacheEnabled() && !shouldBustProviderCache(context) ? getCache() : undefined;
+    const bustCache = shouldBustProviderCache(context);
+    const cache = isCacheEnabled() && !bustCache ? getCache() : undefined;
     const stored = await cache?.get<ProviderResponse & { usage?: MistralUsage }>(cacheKey);
     if (stored) {
       const { usage, ...response } = stored;
@@ -678,24 +709,15 @@ export class MistralChatCompletionProvider implements ApiProvider {
       cached = false;
 
     try {
-      ({ data, cached } = await fetchMistralWithDedupe(cacheKey, async () => {
-        return (await fetchWithCache(
-          url,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-promptfoo-silent': 'true',
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify(params),
-          },
-          getRequestTimeoutMs(),
-          'json',
-          true,
-        )) as unknown as MistralFetchResult;
-      }));
+      ({ data, cached } = await postMistral(
+        url,
+        apiKey,
+        params,
+        bustCache ? undefined : cacheKey,
+        signal,
+      ));
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}`,
       };
@@ -737,7 +759,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
       }),
     };
 
-    if (cache) {
+    if (!cached && cache) {
       try {
         await cache.set(cacheKey, { ...result, usage: data.usage });
       } catch (err) {
@@ -800,16 +822,16 @@ export class MistralEmbeddingProvider implements ApiProvider {
     return resolveMistralApiKey(this);
   }
 
-  async callApi(text: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    text: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     try {
-      const embeddingResponse = await this.callEmbeddingApi(text, context);
-      return {
-        output: JSON.stringify(embeddingResponse.embedding),
-        tokenUsage: embeddingResponse.tokenUsage,
-        cost: embeddingResponse.cost,
-        ...(embeddingResponse.cached ? { cached: true } : {}),
-      };
+      const { embedding, ...result } = await this.callEmbeddingApi(text, context, options);
+      return { ...result, output: JSON.stringify(embedding) };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `Embedding API call error: ${String(err)}`,
       };
@@ -821,6 +843,7 @@ export class MistralEmbeddingProvider implements ApiProvider {
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
+    options?.abortSignal?.throwIfAborted();
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error('Mistral API key must be set for embedding');
@@ -839,7 +862,8 @@ export class MistralEmbeddingProvider implements ApiProvider {
     let cached = false;
     let status: number | undefined;
     let statusText: string | undefined;
-    const cache = isCacheEnabled() && !shouldBustProviderCache(context) ? getCache() : undefined;
+    const bustCache = shouldBustProviderCache(context);
+    const cache = isCacheEnabled() && !bustCache ? getCache() : undefined;
     if (cache) {
       try {
         const cachedData = await cache.get<any>(cacheKey);
@@ -863,26 +887,11 @@ export class MistralEmbeddingProvider implements ApiProvider {
       });
 
       try {
-        ({ data, cached, status, statusText } = await fetchMistralWithDedupe(
-          cacheKey,
-          async () => {
-            return (await fetchWithCache(
-              url,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-promptfoo-silent': 'true',
-                  Authorization: `Bearer ${apiKey}`,
-                },
-                body: JSON.stringify(body),
-                ...(options?.abortSignal && { signal: options.abortSignal }),
-              },
-              getRequestTimeoutMs(),
-              'json',
-              true,
-            )) as unknown as MistralFetchResult;
-          },
+        ({ data, cached, status, statusText } = await postMistral(
+          url,
+          apiKey,
+          body,
+          bustCache ? undefined : cacheKey,
           options?.abortSignal,
         ));
       } catch (err) {

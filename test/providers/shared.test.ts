@@ -104,6 +104,8 @@ describe('calculateCost', () => {
     expect(calculateCost('missing', {}, 10, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, undefined, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, 10, undefined, models)).toBeUndefined();
+    expect(calculateCost('model', {}, -1, 2, models)).toBeUndefined();
+    expect(calculateCost('model', {}, 1.5, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, Number.NaN, 2, models)).toBeUndefined();
     expect(calculateCost('model', {}, 10, Infinity, models)).toBeUndefined();
   });

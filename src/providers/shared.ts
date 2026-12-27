@@ -160,28 +160,13 @@ export function calculateCost(
   completionTokens: number | undefined,
   models: ProviderModel[],
 ): number | undefined {
-  if (
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens) ||
-    typeof promptTokens === 'undefined' ||
-    typeof completionTokens === 'undefined'
-  ) {
+  const cost = models.find((m) => m.id === modelName)?.cost;
+  if (!cost) {
     return undefined;
   }
-
-  const model = models.find((m) => m.id === modelName);
-  if (!model || !model.cost) {
-    return undefined;
-  }
-
-  const longContextCost =
-    model.cost.longContext && promptTokens > model.cost.longContext.threshold
-      ? model.cost.longContext
-      : undefined;
-  const inputCost = config.inputCost ?? config.cost ?? longContextCost?.input ?? model.cost.input;
-  const outputCost =
-    config.outputCost ?? config.cost ?? longContextCost?.output ?? model.cost.output;
-  return inputCost * promptTokens + outputCost * completionTokens;
+  const rates =
+    cost.longContext && (promptTokens ?? 0) > cost.longContext.threshold ? cost.longContext : cost;
+  return calculateCachedTokenCost(rates, config, promptTokens, completionTokens);
 }
 
 /**
@@ -214,8 +199,8 @@ export function calculateCachedTokenCost(
   if (
     input === undefined ||
     output === undefined ||
-    !Number.isFinite(promptTokens) ||
-    !Number.isFinite(completionTokens) ||
+    !Number.isSafeInteger(promptTokens) ||
+    !Number.isSafeInteger(completionTokens) ||
     promptTokens < 0 ||
     completionTokens < 0
   ) {

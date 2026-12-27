@@ -69,9 +69,7 @@ export const googleProviderFactories: ProviderFactory[] = [
       const firstPart = splits[1];
       if (firstPart === 'decisions') {
         const model = GEMINI_DECISION_MODELS.has(splits[2]) ? splits[2] : 'gemini-decision-2';
-        throw new Error(
-          `The Gemini Decisions API requires the native Gemini API. Use google:decisions:${model}.`,
-        );
+        throw new Error(`Use google:decisions:${model} for Gemini Decisions.`);
       }
       if (firstPart === 'live') {
         const modelName = splits.slice(2).join(':');
