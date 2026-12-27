@@ -1230,7 +1230,7 @@ assert:
 
 When [tracing](/docs/tracing/) is enabled, every provider call emits an `invoke_agent` span using the GenAI semantic conventions (`gen_ai.provider.name`, `gen_ai.agent.name`, and `gen_ai.usage.*`) plus a child span per completed tool call (`tool {name}` with `tool.input`, `tool.output`, and `tool.is_error`). The `gen_ai.request.model` attribute is included only when a specific model is configured. These spans join the eval trace, where they can inform assertions, grading, and the trace timeline.
 
-The provider also emits a `gen_ai.turn N` marker span per LLM round-trip (one per `assistant` message from the SDK stream). Each tool span is tagged with the `gen_ai.turn.index` of the assistant message that emitted it. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
+The provider emits a `gen_ai.turn N` marker span per LLM round-trip. The [SDK can split one response across several assistant messages](https://code.claude.com/docs/en/agent-sdk/streaming-output). Messages from the same agent with the same `message.id` share a marker and their tools share its `gen_ai.turn.index`. A message without an ID gets its own marker. This lets you assert on agent batching with [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count):
 
 ```yaml
 assert:
