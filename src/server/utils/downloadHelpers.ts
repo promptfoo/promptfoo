@@ -5,7 +5,6 @@ import type { Request, Response } from 'express';
  * @param res Express response object
  * @param fileName Name of the file being downloaded
  * @param contentType MIME type of the file
- * @param contentLength Optional content length for download progress
  */
 export function setDownloadHeaders(res: Response, fileName: string, contentType: string): void {
   res.setHeader('Content-Type', contentType);
@@ -23,25 +22,22 @@ export function setDownloadHeaders(res: Response, fileName: string, contentType:
 export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): void {
   res.setHeader('Accept-Ranges', 'bytes');
   res.vary('Accept-Encoding');
-  const range = req.get('Range');
-  const match =
-    range && req.method === 'GET' && req.get('If-Range') === undefined
-      ? /^bytes=(\d*)-(\d*)$/i.exec(range.trim())
-      : null;
-  if (!match || (!match[1] && !match[2])) {
-    res.send(data);
+  // Keep byte offsets and avoid Express copying a complete Uint8Array on send.
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const size = bytes.length;
+  const [, first, last] = /^bytes=(\d*)-(\d*)$/i.exec(req.get('Range') ?? '') ?? [];
+  if (req.method !== 'GET' || req.get('If-Range') !== undefined || (!first && !last)) {
+    res.send(bytes);
     return;
   }
 
-  const [, first, last] = match;
-  const size = data.length;
-  // Revalidate using Express's full-response ETag, never a hash of the slice.
-  const etag = req.app.get('etag fn')?.(Buffer.from(data.buffer, data.byteOffset, size));
+  // Match res.send(): use an existing validator, otherwise hash the full body.
+  const etag = res.get('ETag') || req.app.get('etag fn')?.(bytes);
   if (etag) {
     res.setHeader('ETag', etag);
   }
   if (req.fresh || (!size && !first && Number(last) > 0)) {
-    res.send(data);
+    res.send(bytes);
     return;
   }
   const start = first ? Number(first) : Math.max(size - Number(last), 0);
@@ -57,5 +53,5 @@ export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): v
   res.append('Cache-Control', 'no-transform');
   res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
   res.setHeader('Content-Length', end - start + 1);
-  res.status(206).end(data.subarray(start, end + 1));
+  res.status(206).end(bytes.subarray(start, end + 1));
 }

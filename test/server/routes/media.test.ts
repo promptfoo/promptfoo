@@ -1,8 +1,11 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import express from 'express';
+import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/server/server';
+import { sendMediaBytes } from '../../../src/server/utils/downloadHelpers';
 import { LocalFileSystemProvider, resetMediaStorage, setMediaStorage } from '../../../src/storage';
 import { setupTestServer } from '../../util/testServer';
 import { createTempDir, removeTempDir } from '../../util/utils';
@@ -105,6 +108,26 @@ it('revalidates the whole file before deciding whether a range is satisfiable', 
     const res = await get(audio).set('Range', range).set('If-None-Match', headers.etag).expect(304);
     expect(res.headers['content-range']).toBeUndefined();
   }
+});
+
+it('preserves an existing validator and the bounds of a byte view', async () => {
+  const bytes = new Uint8Array([99, ...data, 99]).subarray(1, 4);
+  const server = request(
+    express().get('/', (req, res) => {
+      res.set('ETag', '"version"');
+      sendMediaBytes(req, res.type('audio/wav'), bytes);
+    }),
+  );
+  const full = await server.get('/').expect(200);
+  expect(full.body).toEqual(data);
+  const partial = await server.get('/').set('Range', 'bytes=1-').expect(206);
+  expect(partial.headers.etag).toBe(full.headers.etag);
+  expect(partial.body).toEqual(data.subarray(1));
+  await server
+    .get('/')
+    .set('If-None-Match', full.headers.etag)
+    .set('Range', 'bytes=9-')
+    .expect(304);
 });
 
 it('returns an empty representation for a nonzero suffix of an empty file', async () => {
