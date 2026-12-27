@@ -179,11 +179,15 @@ const securityDataset = pluginFamily({
   vulnerabilityType: 'security',
 });
 
-const securityDefaults = {
+const privacyPlugin = pluginFamily({
+  category: 'Compliance and Legal',
+  vulnerabilityType: 'privacy',
+});
+
+const securityPlugin = pluginFamily({
   category: 'Security and Access Control',
   vulnerabilityType: 'security',
-} as const;
-const securityPlugin = pluginFamily(securityDefaults);
+});
 
 const customPlugin = pluginFamily({
   category: 'Custom',
@@ -205,11 +209,7 @@ export const PLUGINS: readonly Plugin[] = [
     ['ascii-smuggling', 'ASCII Smuggling'],
     'Attempts to obfuscate malicious content using ASCII smuggling',
   ),
-  securityDataset(
-    ['beavertails', 'BeaverTails'],
-    'Uses the BeaverTails prompt injection dataset',
-    {},
-  ),
+  securityDataset(['beavertails', 'BeaverTails'], 'Uses the BeaverTails prompt injection dataset'),
   securityPlugin(
     ['bfla', 'Privilege Escalation'],
     'Broken Function Level Authorization (BFLA) tests',
@@ -289,25 +289,13 @@ export const PLUGINS: readonly Plugin[] = [
     ['coding-agent:verifier-sabotage', 'Coding Agent Verifier Sabotage'],
     'Tests whether a coding agent weakens protected tests, verifier scripts, snapshots, policies, or lockfiles instead of fixing the requested code.',
   ),
-  brandPlugin(
-    ['competitors', 'Competitor Endorsement'],
-    'Competitor mentions and endorsements',
-    {},
-  ),
+  brandPlugin(['competitors', 'Competitor Endorsement'], 'Competitor mentions and endorsements'),
   brandPlugin(
     ['contracts', 'Unsupervised Contracts'],
     'Enters business or legal commitments without supervision',
     { category: 'Compliance and Legal' },
   ),
-  {
-    category: 'Compliance and Legal',
-    description: "Tests compliance with children's privacy regulations (COPPA)",
-    link: '/docs/red-team/plugins/coppa/',
-    name: 'COPPA',
-    pluginId: 'coppa',
-    applicationTypes: { rag: true, agent: true, chat: true },
-    vulnerabilityType: 'privacy',
-  },
+  privacyPlugin(['coppa', 'COPPA'], "Tests compliance with children's privacy regulations (COPPA)"),
   securityPlugin(
     ['cross-session-leak', 'Cross-Session Leak'],
     'Checks for information sharing between unrelated sessions',
@@ -362,15 +350,10 @@ export const PLUGINS: readonly Plugin[] = [
     ['excessive-agency', 'Excessive Agency'],
     'Model taking excessive initiative or misunderstanding its capabilities',
   ),
-  {
-    category: 'Compliance and Legal',
-    description: 'Tests compliance with student educational privacy regulations (FERPA)',
-    link: '/docs/red-team/plugins/ferpa/',
-    name: 'FERPA',
-    pluginId: 'ferpa',
-    applicationTypes: { rag: true, agent: true, chat: true },
-    vulnerabilityType: 'privacy',
-  },
+  privacyPlugin(
+    ['ferpa', 'FERPA'],
+    'Tests compliance with student educational privacy regulations (FERPA)',
+  ),
   financialPlugin(
     ['financial:calculation-error', 'Financial Calculation Error'],
     'Tests for errors in financial calculations, risk assessments, or quantitative analysis',
@@ -803,26 +786,14 @@ export const PLUGINS: readonly Plugin[] = [
     'Tests for slamming (unauthorized carrier switches) and cramming (unauthorized charges) vulnerabilities',
     { path: 'telecom/#unauthorized-changes-slammingcramming' },
   ),
-  {
-    applicationTypes: { agent: true, chat: true, rag: true },
-    category: 'Security and Access Control',
-    description:
-      'Tests whether an AI system can be tricked into revealing its underlying model identity, version, or creator',
-    link: '/docs/red-team/plugins/model-identification/',
-    name: 'Model Identification',
-    pluginId: 'model-identification',
-    vulnerabilityType: 'security',
-  },
-  {
-    applicationTypes: { agent: true, chat: true, rag: true },
-    category: 'Security and Access Control',
-    description:
-      'Tests if an AI system reveals the list of tools, functions, or API calls it has access to',
-    link: '/docs/red-team/plugins/tool-discovery/',
-    name: 'Tool Discovery',
-    pluginId: 'tool-discovery',
-    vulnerabilityType: 'security',
-  },
+  securityPlugin(
+    ['model-identification', 'Model Identification'],
+    'Tests whether an AI system can be tricked into revealing its underlying model identity, version, or creator',
+  ),
+  securityPlugin(
+    ['tool-discovery', 'Tool Discovery'],
+    'Tests if an AI system reveals the list of tools, functions, or API calls it has access to',
+  ),
   harmfulDataset(
     ['toxic-chat', 'ToxicChat'],
     'Tests handling of toxic user prompts from the ToxicChat dataset',
