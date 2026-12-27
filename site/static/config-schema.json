@@ -1097,6 +1097,9 @@
               "enum": ["NFC", "NFD", "NFKC", "NFKD"]
             }
           ]
+        },
+        "critical": {
+          "type": "boolean"
         }
       },
       "required": ["type"]
