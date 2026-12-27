@@ -46,6 +46,10 @@ changes to the task or acceptance criteria.
 - Keep grader failures visible. A mock grader can test wiring, but cannot
   replace a real quality judgment.
 
+When two variants share expected answers, derive a boundary case from the
+requirement before reading the labels. Compare the assigned IDs with each
+variant's results. See [the paired controls](references/check-answer-keys.md).
+
 ## 3. Write the suite
 
 Follow the repo's layout; otherwise use `evals/<suite>/` with `prompts/` and
