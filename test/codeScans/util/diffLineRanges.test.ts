@@ -30,3 +30,8 @@ it('keeps overlapping lines visible without spanning separate hunks', () => {
   expect(clampCommentLines('file.ts', 15, 24, ranges)).toEqual({ startLine: 15, line: 19 });
   expect(clampCommentLines('file.ts', 24, 31, ranges)).toEqual({ startLine: null, line: 31 });
 });
+
+it('limits a truncated hunk to visible source lines and ignores trailing patch metadata', () => {
+  const diff = '--- a/f\n+++ b/f\n@@ -0,0 +1,3 @@\n+one\n...\n';
+  expect(extractValidLineRanges(diff).get('f')).toEqual([{ start: 1, end: 1 }]);
+});

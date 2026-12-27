@@ -163,13 +163,12 @@ function collectRepeatableOption(value: string, previous: string[] = []): string
  */
 function buildCliArgs(paths: string[], options: ScanOptions, persist: boolean): string[] | null {
   const format = persist ? 'json' : options.format || 'text';
-  const output = options.listScanners ? options.output : options.output || undefined;
   try {
     const args = parseModelAuditArgs(paths, {
       ...options,
       format,
-      output: persist ? undefined : output,
-      timeout: !options.listScanners && options.timeout ? parseInt(options.timeout, 10) : undefined,
+      output: persist ? undefined : options.output,
+      timeout: !options.listScanners && options.timeout ? Number(options.timeout) : undefined,
     });
     if (!options.listScanners && (persist || format === 'text')) {
       logger.info(`Running model scan on: ${paths.join(', ')}`);
@@ -363,7 +362,7 @@ async function saveAuditRecord(
     paths,
     options: {
       blacklist: options.blacklist,
-      timeout: options.timeout ? parseInt(options.timeout, 10) : undefined,
+      timeout: options.timeout ? Number(options.timeout) : undefined,
       maxSize: options.maxSize,
       verbose: options.verbose,
       sbom: options.sbom,
@@ -514,16 +513,6 @@ async function processJsonResults(
   return exitCode === 0 && getModelAuditVerdict(results).hasFindings ? 1 : exitCode;
 }
 
-// A failed scanner can leave a partial file. Only read it after a completed scan.
-async function readTempReport(file: string, failed: boolean) {
-  try {
-    return failed ? undefined : (await fs.readFile(file, 'utf-8')).trim();
-  } catch (error) {
-    logger.error(`Failed to read scan results from file: ${error}`);
-    return undefined;
-  }
-}
-
 async function runModelAudit(paths: string[], options: ScanOptions, currentScannerVersion: string) {
   const persist = !options.listScanners && options.write !== false;
   const args = buildCliArgs(paths, options, persist);
@@ -534,37 +523,42 @@ async function runModelAudit(paths: string[], options: ScanOptions, currentScann
   const audit = persist ? await checkExistingScan(paths) : undefined;
   let report: ReturnType<typeof createTempReport> | undefined;
   try {
-    if (audit) {
-      if (supportsCliUiWithOutput(currentScannerVersion)) {
-        // Keep the interactive UI on inherited stdio while receiving JSON separately.
-        report = createTempReport();
-        args.push('--output', report.file);
-      } else {
-        logger.debug('Using stdout capture (modelaudit < 0.2.20)');
-      }
+    if (audit && supportsCliUiWithOutput(currentScannerVersion)) {
+      // Keep the interactive UI on inherited stdio while receiving JSON separately.
+      report = createTempReport();
+      args.push('--output', report.file);
     }
     const result = await spawnModelAudit(args, persist && !report);
     const failure = logProcessError(result);
-    if (!audit) {
-      // Exit 1 means findings for a scan, but is an error when listing scanners.
-      if (options.listScanners && failure === null && result.code === 1) {
-        logger.error('Model scan process exited with code 1');
-      }
-      process.exitCode = failure ?? result.code ?? 0;
-      return;
-    }
-
-    const json = report
-      ? await readTempReport(report.file, failure !== null)
-      : result.stdout.trim();
-    if (failure !== null || !json) {
-      if (failure === null && json === '') {
-        logger.error('No output received from model scan');
-      }
+    if (failure !== null) {
       if (result.stderr) {
         logger.error(result.stderr);
       }
-      process.exitCode = failure ?? 1;
+      process.exitCode = failure;
+      return;
+    }
+    if (!audit) {
+      // Exit 1 means findings for a scan, but is an error when listing scanners.
+      if (options.listScanners && result.code === 1) {
+        logger.error('Model scan process exited with code 1');
+      }
+      process.exitCode = result.code ?? 0;
+      return;
+    }
+
+    const json = (
+      report
+        ? await fs.readFile(report.file, 'utf-8').catch((error) => {
+            throw new Error(`Failed to read scan results from file: ${error}`);
+          })
+        : result.stdout
+    ).trim();
+    if (!json) {
+      logger.error('No output received from model scan');
+      if (result.stderr) {
+        logger.error(result.stderr);
+      }
+      process.exitCode = 1;
       return;
     }
     process.exitCode = await processJsonResults(
@@ -578,9 +572,7 @@ async function runModelAudit(paths: string[], options: ScanOptions, currentScann
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to start modelaudit: ${message}`);
-    logger.info('Make sure modelaudit is installed and available in your PATH.');
-    logger.info('Install it using: pip install modelaudit');
+    logger.error(`Model scan failed: ${message}`);
     process.exitCode = 1;
   } finally {
     report?.close();

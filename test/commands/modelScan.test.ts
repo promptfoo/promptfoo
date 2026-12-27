@@ -142,6 +142,7 @@ it.each([
 it.each([
   ['--format', 'xml'],
   ['--timeout', '0'],
+  ['--timeout', '1m'],
   ['--max-size', '500'],
 ])('rejects %s %s without starting the scanner', async (flag, value) => {
   expect(await scan(filename, '--no-write', flag, value)).toBe(1);

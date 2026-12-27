@@ -9,7 +9,6 @@
  * numbers to ensure comments can be posted successfully.
  */
 
-import { annotateDiffWithLineRanges } from '../git/diffAnnotator';
 import { parseHunkHeader } from './diffHunkParser';
 
 import type { LineRange } from '../../types/codeScan';
@@ -55,52 +54,50 @@ export interface ClampedLines {
 export function extractValidLineRanges(unifiedDiff: string): FileLineRanges {
   const ranges: FileLineRanges = new Map();
 
-  for (const patch of splitFilePatches(unifiedDiff)) {
-    // Only file headers before the first hunk identify the path. Added source
-    // text can itself look like a +++ header, so never search inside a hunk.
-    const lines = patch.split('\n');
-    const hunkStart = lines.findIndex((line) => line.startsWith('@@ '));
-    const headers = hunkStart === -1 ? lines : lines.slice(0, hunkStart);
-    const header = headers.find((line) => line.startsWith('+++ '))?.slice(4);
-    const filePath = header && decodeNewFilePath(header);
-    if (!filePath) {
-      continue;
+  const lines = unifiedDiff.split('\n');
+  let file: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('diff --git ')) {
+      file = null;
+    } else if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+      file = decodeNewFilePath(lines[++i].slice(4));
     }
 
-    const { lineRanges } = annotateDiffWithLineRanges(patch);
-    if (lineRanges.length > 0) {
-      ranges.set(filePath, lineRanges);
+    const hunk = parseHunkHeader(line);
+    if (!hunk) {
+      continue;
+    }
+    // Consume source lines here, including changes that resemble ---/+++ headers.
+    // A truncated diff must not make missing lines available for inline comments.
+    let remaining = hunk.oldCount + hunk.newCount;
+    let visible = 0;
+    while (remaining > 0 && i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (next.startsWith('+') || next.startsWith('-')) {
+        remaining--;
+        if (next.startsWith('+')) {
+          visible++;
+        }
+      } else if (next.startsWith(' ') || (next === '' && i + 2 < lines.length)) {
+        remaining -= 2;
+        visible++;
+      } else if (!next.startsWith('\\')) {
+        break;
+      }
+      i++;
+    }
+    if (file && hunk.newStart > 0 && hunk.newCount && visible) {
+      const hunks = ranges.get(file) ?? [];
+      hunks.push({
+        start: hunk.newStart,
+        end: hunk.newStart + Math.min(visible, hunk.newCount) - 1,
+      });
+      ranges.set(file, hunks);
     }
   }
 
   return ranges;
-}
-
-function* splitFilePatches(diff: string): Generator<string> {
-  const lines = diff.split('\n');
-  let start = 0;
-  let remaining = 0;
-  for (const [index, line] of lines.entries()) {
-    // Unified diffs may omit Git's section markers. Only recognize their
-    // ---/+++ header pair outside a hunk, where it cannot be source content.
-    if (
-      line.startsWith('diff --git ') ||
-      (remaining === 0 && line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ '))
-    ) {
-      if (index > start) {
-        yield `${lines.slice(start, index).join('\n')}\n`;
-      }
-      start = index;
-      remaining = 0;
-    }
-    const hunk = parseHunkHeader(line);
-    if (hunk) {
-      remaining = hunk.oldCount + hunk.newCount;
-    } else if (remaining > 0 && !line.startsWith('\\')) {
-      remaining = Math.max(0, remaining - (line.startsWith('+') || line.startsWith('-') ? 1 : 2));
-    }
-  }
-  yield lines.slice(start).join('\n');
 }
 
 function decodeNewFilePath(rawHeader: string): string | null {
