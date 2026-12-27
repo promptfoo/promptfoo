@@ -10,7 +10,7 @@ type XmlTag =
 
 type OpenXmlTag = { name: string; start: number };
 type XmlCandidate = { start: number; end: number; parentStart?: number };
-type XmlValidationResult = { isValid: boolean; reason: string; isWellFormed: boolean };
+type XmlValidationResult = { isValid: boolean; reason: string };
 
 function getLastOpenTag(stack: OpenXmlTag[]): OpenXmlTag | undefined {
   return stack.length > 0 ? stack[stack.length - 1] : undefined;
@@ -494,28 +494,22 @@ function validateXmlCandidate(xmlString: string, requiredElements?: string[]): X
       return {
         isValid: false,
         reason: `XML is missing required elements: ${missingElements.join(', ')}`,
-        isWellFormed: true,
       };
     }
 
     return {
       isValid: true,
       reason: 'XML is valid and contains all required elements',
-      isWellFormed: true,
     };
   } catch (err) {
     return {
       isValid: false,
       reason: `XML parsing failed: ${(err as Error).message}`,
-      isWellFormed: false,
     };
   }
 }
 
-export function validateXml(
-  xmlString: string,
-  requiredElements?: string[],
-): { isValid: boolean; reason: string } {
+export function validateXml(xmlString: string, requiredElements?: string[]): XmlValidationResult {
   // XMLParser.parse() is a lenient data extractor, so validate the entire
   // document with a well-formedness parser before extracting its values.
   // contains-xml intentionally remains lenient because it accepts fragments
@@ -551,39 +545,26 @@ export function validateXml(
     const message = doctypeParseError ?? (err instanceof Error ? err.message : String(err));
     return { isValid: false, reason: `XML parsing failed: ${message}` };
   }
-  const result = validateXmlCandidate(xmlString, requiredElements);
-  return { isValid: result.isValid, reason: result.reason };
+  return validateXmlCandidate(xmlString, requiredElements);
 }
 
 export function containsXml(
   outputString: string,
   requiredElements?: string[],
-): { isValid: boolean; reason: string } {
+): XmlValidationResult {
   const xmlCandidates = extractXmlCandidates(outputString);
-  const wellFormedContainers: XmlCandidate[] = [];
 
   if (xmlCandidates.length === 0) {
     return { isValid: false, reason: 'No XML content found in the output' };
   }
 
   for (const xmlCandidate of xmlCandidates) {
-    if (
-      wellFormedContainers.some(
-        (container) => xmlCandidate.start >= container.start && xmlCandidate.end <= container.end,
-      )
-    ) {
-      continue;
-    }
-
-    const { isValid, isWellFormed, reason } = validateXmlCandidate(
+    const result = validateXmlCandidate(
       outputString.slice(xmlCandidate.start, xmlCandidate.end),
       requiredElements,
     );
-    if (isValid) {
-      return { isValid: true, reason };
-    }
-    if (isWellFormed) {
-      wellFormedContainers.push(xmlCandidate);
+    if (result.isValid) {
+      return result;
     }
   }
 

@@ -131,6 +131,34 @@ describe('XML fragment extraction', () => {
     expect((await grade('contains-xml', 'result: <item/>', paths)).pass).toBe(false);
   });
 
+  it.each<[string, Assertion['value']]>([
+    ['<thinking>x</thinking>\n<answer>4</answer>', 'thinking,answer'],
+    ['<tool_name>calc</tool_name><arguments>4</arguments>', ['tool_name', 'arguments']],
+    ['<step>one</step><step>two</step>', { requiredElements: ['step.1'] }],
+  ])('matches requirements across siblings in %s', async (output, value) => {
+    expect((await grade('contains-xml', output, value)).pass).toBe(true);
+    expect((await grade('not-contains-xml', output, value)).pass).toBe(false);
+  });
+
+  it.each([
+    ['<book><title/></book> then <book/>', true],
+    ['<book/> then <book><title/></book>', true],
+    ['<book><title/></book> then <book><title/></book>', true],
+    ['<broken></wrong><book/> then <book><title/></book>', true],
+    ['<book/> then <book/>', false],
+    ['<list><book><title/></book><book><title/></book></list>', false],
+  ] as const)('checks individual fragments in %s', async (output, matches) => {
+    const value = { requiredElements: ['book.title'] };
+    expect(await grade('contains-xml', output, value)).toMatchObject({
+      pass: matches,
+      score: Number(matches),
+    });
+    expect(await grade('not-contains-xml', output, value)).toMatchObject({
+      pass: !matches,
+      score: Number(!matches),
+    });
+  });
+
   it('finds a Unicode element and its attribute after an unclosed tag', async () => {
     const input =
       'Text <unclosed><élément label="Crème brûlée 東京">Café 東京 مرحبا</élément> more';

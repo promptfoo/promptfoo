@@ -38,7 +38,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [contains-json](#contains-json)                                 | output contains valid json (optional json schema validation)       |
 | [contains-html](#contains-html)                                 | output contains HTML content                                       |
 | [contains-sql](#contains-sql)                                   | output is valid SQL or contains a valid SQL code block             |
-| [contains-xml](#contains-xml)                                   | output contains valid xml fragment(s)                              |
+| [contains-xml](#contains-xml)                                   | one or more XML fragments satisfy the required paths               |
 | [cost](#cost)                                                   | Inference cost limit or zero-weight cost metric                    |
 | [equals](#equality)                                             | output matches exactly                                             |
 | [finish-reason](#finish-reason)                                 | model stopped for the expected reason                              |
@@ -528,6 +528,8 @@ Note: The `is-xml` assertion requires the entire output to be a supported well-f
 ### Contains-XML
 
 The `contains-xml` assertion checks if the LLM output contains valid XML content, even if it's not the entire output. It uses the same `value.requiredElements` format as `is-xml`; required element paths are checked from the extracted XML fragment's root.
+
+Sibling fragments can satisfy requirements together. For example, `<item/> and <price/>` matches `[item, price]`, and `<step/><step/>` matches `step.1`. If the group doesn't match, each outermost fragment is checked separately, so `<book/><book><title/></book>` matches `book.title`. `not-contains-xml` passes only if neither the group nor any individual fragment matches.
 
 ```xml
 Sure, here is your xml:
