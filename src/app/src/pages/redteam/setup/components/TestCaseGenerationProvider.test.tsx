@@ -195,7 +195,11 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
       { status: 500, response: { prompt: 'ignored' } },
       'Failed to generate test case',
     ],
-    ['blank prompt', { response: { prompt: ' ' } }, 'generated no tests'],
+    [
+      'blank prompt',
+      { response: { prompt: ' ' } },
+      '"harmful:hate" generated no tests. Check the plugin settings or choose a different plugin.',
+    ],
   ] as const)('reports %s through the real context and toast', async (_, failure, expected) => {
     mockCallApiRoutes([{ ...generate, ...failure }]);
     const onError = vi.fn();
