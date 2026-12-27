@@ -293,9 +293,10 @@ it('reports launch failure even if a close event follows', async () => {
   expect(await ModelAudit.count()).toBe(0);
 });
 
-it('forwards a parent interrupt to the running child', async () => {
-  scanner({ interrupt: true, signal: 'SIGINT' });
-  expect(await scan(filename, '--no-write')).toBe(1);
+it('forwards an interrupt and discards the report even if the scanner exits cleanly', async () => {
+  scanner({ interrupt: true, output: clean, exitCode: 0 });
+  expect(await scan(filename)).toBe(1);
+  expect(await ModelAudit.count()).toBe(0);
   expect(vi.mocked(spawn).mock.results[0].value.kill).toHaveBeenCalledWith('SIGINT');
   expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('SIGINT'));
 });
