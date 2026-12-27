@@ -31,9 +31,11 @@ function authorityHasUserinfo(value: string, authorityStart: number): boolean {
     if (char === '/' || char === '?' || char === '#') {
       break;
     }
-    if (char === '@') {
-      return userinfoLength > 0;
+    if (char === '@' && userinfoLength > 0) {
+      return true;
     }
+    // An `@` with no userinfo before it is itself percent-encoded into the
+    // userinfo when a later `@` separates the authority's host.
     userinfoLength++;
   }
   return false;
@@ -545,7 +547,9 @@ export function isCredentialHeader(name: string, value: string): boolean {
     isSecretField(normalizedName) ||
     (!publicKeyRole && normalizedName.endsWith('key')) ||
     /session(?:access|id)?$/.test(normalizedName) ||
-    /(?:api|access|subscription)key|auth|token|password|passwd|secret|credential|cookie|jwt/.test(
+    // `auth` also appears in ordinary words such as `author`/`authority`;
+    // only accept `authoriz*`/`authoris*` after `author`.
+    /(?:api|access|subscription)key|auth(?!or(?!i[sz]))|token|password|passwd|secret|credential|cookie|jwt/.test(
       normalizedName,
     ) ||
     normalizedName === 'xhoneycombteam' ||

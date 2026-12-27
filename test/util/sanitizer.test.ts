@@ -2,6 +2,7 @@ import { format } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isCredentialHeader,
   looksLikeSecret,
   sanitizeBody,
   sanitizeConfigForOutput,
@@ -802,6 +803,25 @@ describe('sanitizeUrl', () => {
       expect(sanitizeObject({ url: 'See https://user: pass@example.test/run' })).toEqual({
         url: '[REDACTED]',
       });
+    });
+
+    it('continues past an empty userinfo separator before credentials', () => {
+      expect(sanitizeUrl('See https://\t@user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://@user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeObject({ url: 'See https://@user:pass@example.test/run' })).toEqual({
+        url: '[REDACTED]',
+      });
+      expect(sanitizeUrl('https://@example.test/run')).toBe('https://@example.test/run');
+    });
+
+    it('distinguishes auth headers from ordinary author labels', () => {
+      expect(isCredentialHeader('Author', 'William Shakespeare')).toBe(false);
+      expect(isCredentialHeader('Authority', 'example.test')).toBe(false);
+      expect(isCredentialHeader('Authorization', 'Bearer token')).toBe(true);
+      expect(isCredentialHeader('X-Custom-Auth', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Proxy-Authorization', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Authentication', 'opaque')).toBe(true);
+      expect(isCredentialHeader('OAuth', 'opaque')).toBe(true);
     });
 
     it('detects Basic credentials without Node Buffer globals', () => {
