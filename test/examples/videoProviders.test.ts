@@ -96,7 +96,9 @@ describe('custom video examples', () => {
     const session = {
       send: vi.fn(),
       cancel: vi.fn().mockRejectedValue(new Error('Socket closed')),
-      detach: vi.fn(),
+      detach: vi.fn(() => {
+        throw new Error('Socket cleanup failed');
+      }),
       async *receive() {
         yield { event_type: 'step.delta', delta: { type: 'video', data: 'AAAA' } };
       },

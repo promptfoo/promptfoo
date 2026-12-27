@@ -70,11 +70,14 @@ export async function capture(interactions, prompt, abortSignal) {
     if (!completed || samples.length !== 2) throw new Error('Incomplete Genie session');
   } finally {
     if (!completed) {
-      // Confirm over HTTP even if the socket has already disconnected.
-      await session?.cancel().catch(() => session.detach());
-      await interactions.cancel(id, {}, options).catch(() => {
+      // A failed or delayed socket close must not prevent server-side cancellation.
+      const [, confirmation] = await Promise.allSettled([
+        session?.cancel().catch(() => session.detach()),
+        interactions.cancel(id, {}, options),
+      ]);
+      if (confirmation.status === 'rejected') {
         throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
-      });
+      }
     }
   }
 
