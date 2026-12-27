@@ -34,7 +34,6 @@ async function getImageBase64(imageUrl) {
  * @param {Object} context - The context object containing provider information and variables
  * @param {Object} context.provider - Information about the AI provider
  * @param {string} context.provider.id - The ID of the AI provider
- * @param {string} context.provider.label - The label of the AI provider
  * @param {Object} context.vars - Variables passed to the function
  * @param {string} context.vars.image_url - The URL of the image to analyze
  * @returns {Promise<Array>} A promise that resolves with the formatted prompt
@@ -81,8 +80,7 @@ async function formatImagePrompt(context) {
       },
     ];
   }
-  // We can use the label if provided in the config.
-  if (context.provider.label === 'OpenAI vision') {
+  if (context.provider.id.startsWith('openai:')) {
     return [
       {
         role: 'system',
@@ -101,7 +99,7 @@ async function formatImagePrompt(context) {
       },
     ];
   }
-  throw new Error(`Unsupported provider: ${JSON.stringify(context.provider)}`);
+  throw new Error(`Unsupported provider: ${context.provider.id}`);
 }
 
 module.exports = { formatImagePrompt };

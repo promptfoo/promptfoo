@@ -16,7 +16,7 @@ This example compares an image analysis task using:
 - claude-sonnet-5 via Anthropic
 - gemini-3.1-flash-image (Nano Banana 2) via Google AI Studio
 
-GPT-6.1 Terra, Claude, and Gemini have different prompt formats. We use custom prompt functions in Python and JavaScript to dynamically format the prompt based on context about the provider. Keep the `OpenAI vision` label when changing the OpenAI model so both prompt functions select the image format. The responses are scored using `llm-rubric` with a vision-capable OpenAI model.
+The Python and JavaScript prompt functions choose an image format from the provider ID. You can change the model or its display label without editing either function. The responses are scored using `llm-rubric` with a vision-capable OpenAI model.
 
 To get started, set your environment variables:
 

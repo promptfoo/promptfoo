@@ -10,7 +10,6 @@ class Vars(typing.TypedDict):
 
 class Provider(typing.TypedDict):
     id: str
-    label: typing.Optional[str]
 
 
 class PromptFunctionContext(typing.TypedDict):
@@ -91,8 +90,7 @@ def format_image_prompt(context: PromptFunctionContext) -> list[dict[str, typing
                 ]
             }
         ]
-    # label might not exist
-    if context["provider"].get("label") == "OpenAI vision":
+    if provider_id.startswith("openai:"):
         return [
             {
                 "role": "system",
@@ -111,4 +109,4 @@ def format_image_prompt(context: PromptFunctionContext) -> list[dict[str, typing
             },
         ]
 
-    raise ValueError(f"Unsupported provider: {context['provider']}")
+    raise ValueError(f"Unsupported provider: {provider_id}")

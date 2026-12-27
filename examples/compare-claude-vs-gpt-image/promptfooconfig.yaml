@@ -3,13 +3,12 @@ description: 'Claude vs GPT Image Analysis'
 
 prompts:
   - file://prompt.py:format_image_prompt
-  - file://prompt.js:formatImagePrompt
+  - file://prompt.cjs:formatImagePrompt
 
 providers:
   - id: bedrock:us.anthropic.claude-sonnet-4-6
   - id: anthropic:claude-sonnet-5
   - id: openai:gpt-6.1-terra
-    label: OpenAI vision
   - id: google:gemini-3.1-flash-image
 
 tests:
