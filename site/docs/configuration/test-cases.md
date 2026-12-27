@@ -238,6 +238,8 @@ tests:
   - file://edge_cases/*.yaml
 ```
 
+Missing `file://` references are skipped by default. Set `PROMPTFOO_STRICT_FILES=true` to raise an error when a referenced file does not exist.
+
 ## CSV Format
 
 CSV or Excel (XLSX) files are ideal for bulk test data:
@@ -260,6 +262,15 @@ question,expectedAnswer
 ```
 
 Variables are automatically mapped from column headers.
+
+CSV parsing can be adjusted with environment variables:
+
+| Environment Variable      | Description                                                                                                                             | Default |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `PROMPTFOO_CSV_DELIMITER` | Field delimiter used when parsing CSV test files                                                                                        | `,`     |
+| `PROMPTFOO_CSV_STRICT`    | Parse CSV test files with strict quote handling. Malformed quoting fails with an error instead of falling back to relaxed quote parsing | `false` |
+
+For example, to load semicolon-delimited files, run `PROMPTFOO_CSV_DELIMITER=';' promptfoo eval ...`.
 
 ### Excel (XLSX/XLS) Support
 
@@ -598,6 +609,8 @@ tests:
       document: file://docs/report.pdf
       data: file://data/config.yaml
 ```
+
+PDF files are extracted to text, and image, video, and audio files are loaded as base64 by default. Set `PROMPTFOO_DISABLE_PDF_AS_TEXT=true` or `PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64=true` to read the raw file contents as text instead.
 
 ### Path Resolution
 

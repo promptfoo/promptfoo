@@ -389,6 +389,8 @@ By default, promptfoo externalizes large binary outputs (for example, images/aud
 
 `PROMPTFOO_MEDIA_PATH` applies only to legacy `storageRef` media, which defaults to `/home/promptfoo/.promptfoo/media`; it does not move the `blobs` directory. Set it before media storage is first used: that location stays fixed for the process.
 
+Promptfoo enables SQLite WAL mode for better concurrent read performance. On filesystems that do not support WAL (for example, some network volumes), it logs a warning and continues with the default journal mode. Set `PROMPTFOO_DISABLE_WAL_MODE=true` to skip the WAL enablement attempt and suppress this warning.
+
 ### Custom Config Directory
 
 You can override the default internal configuration directory (`/home/promptfoo/.promptfoo`) using the `PROMPTFOO_CONFIG_DIR` environment variable. If set, promptfoo uses this path _inside the container_ for both configuration files and the `promptfoo.db` database. You still need to map this custom path to a persistent volume.

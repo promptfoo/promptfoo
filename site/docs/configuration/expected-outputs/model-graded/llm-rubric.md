@@ -65,6 +65,8 @@ assert:
 
 If you set an assertion `transform`, the grader evaluates the transformed output. To include a separate reference image in the grading prompt, use `rubricPrompt`. [Reference image example](./index.md#image-based-rubric-prompts)
 
+Multimodal grading enforces image limits: at most 4 images per grading request (`PROMPTFOO_GRADING_MAX_IMAGES`), 20 MB per image (`PROMPTFOO_GRADING_IMAGE_MAX_BYTES`), and 20 MB across all images (`PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_BYTES`). Requests over the image count fail with an error. Each limit can be adjusted through its environment variable; `PROMPTFOO_GRADING_IMAGE_MAX_RAW_CHARS` and `PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS` bound the corresponding base64-encoded length.
+
 ## Audio output
 
 To evaluate tone, pacing, or pronunciation, choose an audio-capable OpenAI Chat Completions grader. Promptfoo attaches the target provider's `response.audio` to the grading request:

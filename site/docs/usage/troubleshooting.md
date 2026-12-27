@@ -12,6 +12,8 @@ Before troubleshooting specific issues, you can access detailed logs to help dia
 - **View logs directly**: Log files are stored in your config directory at `~/.promptfoo/logs` by default
 - **Custom log directory**: Set the `PROMPTFOO_LOG_DIR` environment variable to write logs to a different directory (e.g., `PROMPTFOO_LOG_DIR=./logs promptfoo eval`)
 - **Export logs for sharing**: Use `promptfoo export logs` to create a compressed archive of your log files for debugging or support
+- **Keep stdout parseable**: Commands that print a machine-readable payload (such as JSON or SARIF) to stdout route log lines to stderr via `PROMPTFOO_LOG_TO_STDERR=true` so log output cannot corrupt that payload
+- **Suppress the `vars.assert` warning**: Set `PROMPTFOO_NO_TESTCASE_ASSERT_WARNING=true` to silence the warning about an `assert` key placed under `vars` instead of at the test case top level
 
 ### Live Debug Toggle
 
