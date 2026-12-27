@@ -465,8 +465,8 @@ export function looksLikeSecret(value: string): boolean {
   // Basic auth: validate only the credential token that follows the scheme so
   // ordinary sentences starting with "Basic" (for example prompts) stay
   // cacheable and are not mistaken for credentials.
-  const basicToken = /^Basic\s+(\S+)/i.exec(value)?.[1];
-  if (basicToken && /^[A-Za-z0-9+/_-]+={0,2}$/.test(basicToken)) {
+  const basicToken = /^Basic\s+([A-Za-z0-9+/_-]+={0,2})(?![A-Za-z0-9+/_=-])/i.exec(value)?.[1];
+  if (basicToken) {
     if (basicToken.length >= 20 || basicTokenContainsSeparator(basicToken)) {
       return true;
     }

@@ -250,6 +250,7 @@ it.each<CallApiContextParams['vars']>([
   },
   { request: 'Request: https://example.test/docs' },
   { body: '=%7B%22temperature%22%3A1.0%7D' },
+  { customerId: '01941e3d-e000-7000-8000-000000000001' },
 ])('caches non-secret var spelling %j', async (vars) => {
   enableCache();
   write('console.log("ran")');

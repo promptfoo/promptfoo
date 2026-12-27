@@ -834,6 +834,17 @@ describe('sanitizeUrl', () => {
       }
     });
 
+    it('redacts Basic credentials followed by punctuation', () => {
+      expect(looksLikeSecret('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
+      expect(sanitizeObject({ note: 'Basic dXNlcjpwYXNzd29yZA==,' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(sanitizeObject({ note: 'Basic dXNlcjpwYXNzd29yZA==.' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('Basic dXNlcjpwYXNz==trailing')).toBe(false);
+    });
+
     it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {
       expect(sanitizeUrl('Request: https://user:pass@example.test/docs')).toBe('[REDACTED]');
       expect(sanitizeUrlForLogging('Request: https://user:pass@example.test/docs')).toBe(

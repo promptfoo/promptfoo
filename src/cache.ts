@@ -34,12 +34,17 @@ import {
   sanitizeUrlForLogging,
 } from './util/sanitizer';
 import { sleep } from './util/time';
-import { isUuid } from './util/uuid';
 import type { Cache } from 'cache-manager';
 
 import type { CacheOptions } from './types/cache';
 import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
+
+const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuidShape(value: string): boolean {
+  return UUID_SHAPE_RE.test(value);
+}
 
 let cacheInstance: Cache | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
@@ -504,8 +509,11 @@ function hasSensitiveCacheText(
     }
   }
   // Logging masks UUID path segments. A bare UUID under a non-secret ID
-  // field isn't a URL. Retain the stricter checks for paths and JWTs.
-  return !(/id$/i.test(fieldName) && isUuid(text)) && sanitizeUrlForLogging(text) !== text;
+  // field isn't a URL. Use the same version-agnostic UUID shape as the log
+  // redactor so UUIDv7 identifiers stay cacheable. Retain the stricter checks
+  // for paths and JWTs.
+  const isIdUuid = /id$/i.test(fieldName) && isUuidShape(text);
+  return !isIdUuid && sanitizeUrlForLogging(text) !== text;
 }
 
 const JSON_TOKEN_RE =
