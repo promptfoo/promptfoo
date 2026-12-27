@@ -180,16 +180,18 @@ lists its assertions separately without the set's weight.
 set -e
 test "${EXPECTED_ROWS:?Set the expected result count}" -gt 0
 result_dir=$(mktemp -d)
+trap 'rm -f "$result_dir/results.json" && rmdir "$result_dir"' EXIT
 npx promptfoo eval -c promptfooconfig.yaml -o "$result_dir/results.json" --no-cache --no-share
 node -e '
   const { stats, results } = require(process.argv[1]).results
   const n = Number(process.argv[2])
   const valid = grade => grade?.pass === true && !grade.metadata?.gradingIncomplete &&
-    !grade.metadata?.graderError && grade.metadata?.assertionSet?.weight !== 0
+    !grade.metadata?.graderError && grade.metadata?.assertionSet?.weight !== 0 &&
+    (grade.componentResults ?? []).every(valid)
   const passed = row => {
     const checks = row.gradingResult?.componentResults
-    return row.success === true && valid(row.gradingResult) && checks?.every(valid) &&
-      checks.some(c => c.assertion?.type && c.assertion.weight !== 0)
+    return row.success === true && !row.error && valid(row.gradingResult) &&
+      checks?.some(c => c.assertion?.type && c.assertion.weight !== 0)
   }
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))

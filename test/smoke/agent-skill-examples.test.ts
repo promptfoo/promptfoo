@@ -413,6 +413,7 @@ paths:
     for (const rows of [
       [],
       [{ ...row, success: false }],
+      [{ ...row, error: 'provider failed' }],
       [{ success: true }],
       [{ ...row, gradingResult: { ...row.gradingResult, metadata: { graderError: true } } }],
       [{ ...row, gradingResult: { ...row.gradingResult, metadata: { gradingIncomplete: true } } }],
@@ -425,6 +426,7 @@ paths:
       [{ pass: true }],
       [{ ...check, assertion: { type: 'equals', weight: 0 } }],
       [set(0), check],
+      [{ ...set(1), componentResults: [{ ...check, pass: false }] }, check],
       [{ ...check, metadata: { gradingIncomplete: true } }],
       [
         check,
