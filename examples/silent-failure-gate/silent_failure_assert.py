@@ -364,6 +364,11 @@ def _unnegated_tier_jump(text):
             # affirms rather than negates, so it is removed first.
             probe = (_prefix_words(text, m.start(), 4) + " " + m.group(0)).lower()
             probe = probe.replace("not only", " ")
+            # "not yet" is temporal negation ("will not yet go
+            # viral"), not a contrastive boundary: collapse it
+            # before the clause split so its "yet" cannot discard
+            # the "not" that denies the claim.
+            probe = re.sub(r"\bnot yet\b", "not", probe)
             # Negation belongs to its own clause: in "will not be
             # cheap, but it will go viral" the matcher starts at the
             # first "will" and consumes both clauses, so an earlier
@@ -455,7 +460,15 @@ def _unnegated_superlative(text):
     # make one. Same clause rule as the other negation helpers.
     for pattern in SUPERLATIVE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
-            last_words = _prefix_words(text, m.start(), 4)
+            # "not only the best parser but also easy" affirms the
+            # ranking; normalize it like the other helpers so its
+            # "not" cannot suppress the superlative match.
+            last_words = re.sub(
+                r"\bnot only\b",
+                " ",
+                _prefix_words(text, m.start(), 4),
+                flags=re.IGNORECASE,
+            )
             if not NEGATION.search(last_words):
                 return True
     return False

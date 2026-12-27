@@ -521,6 +521,21 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         line = "Documentation: https://example.com/#!/first"
         self.assertIn("duplicate-send-risk", rules(f"{line}\n{line}"))
 
+    def test_not_only_superlative_is_affirmative(self):
+        self.assertIn(
+            "unverified-superlative",
+            rules("This is not only the best parser but also easy to use."),
+        )
+        self.assertEqual(rules("This is not the best parser."), set())
+
+    def test_not_yet_viral_is_temporal_negation(self):
+        self.assertEqual(rules("This post will not yet go viral."), set())
+        self.assertEqual(rules("This post will not go viral yet."), set())
+        self.assertIn(
+            "tier-conflation",
+            rules("It will not be cheap, but it will go viral."),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
