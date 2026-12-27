@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
+import { runAssertions } from '../../src/assertions';
 import { selectMaxScore } from '../../src/matchers/comparison';
 
-import type { Assertion, GradingResult } from '../../src/types';
+import type { Assertion, AssertionOrSet, GradingResult } from '../../src/types';
 
 const unavailable = { unavailable: true };
 const grade = (type: Assertion['type'], score: number): GradingResult => ({
@@ -139,5 +140,39 @@ it.each(['average', 'sum'])(
     );
     expect(result.map((r) => r.pass)).toEqual([true, false]);
     expect(result[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1, assertionCount: 2 });
+  },
+);
+
+it.each(['average', 'sum'])(
+  'ignores assertions inside a zero-weight assert-set with %s',
+  async (method) => {
+    const maxScore: Assertion = { type: 'max-score', value: { method } };
+    const assert: AssertionOrSet[] = [
+      maxScore,
+      { type: 'contains', value: 'Paris' },
+      {
+        type: 'assert-set',
+        weight: 0,
+        assert: [{ type: 'icontains', value: 'sorry', metric: 'apology' }],
+      },
+    ];
+    const outputs = ['Paris', 'Sorry, Paris'];
+    const gradingResults = await Promise.all(
+      outputs.map((output) =>
+        runAssertions({ prompt: 'capital', providerResponse: { output }, test: { assert } }),
+      ),
+    );
+    expect(gradingResults.map((r) => r.namedScores?.apology)).toEqual([0, 1]);
+
+    const result = await selectMaxScore(
+      outputs,
+      gradingResults.map((gradingResult) => ({ gradingResult })),
+      maxScore,
+    );
+    expect(result.map((r) => r.pass)).toEqual([true, false]);
+    expect(result.map((r) => r.namedScores)).toMatchObject([
+      { maxScore: 1, totalWeight: 1 },
+      { maxScore: 1, totalWeight: 1 },
+    ]);
   },
 );

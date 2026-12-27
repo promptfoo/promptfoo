@@ -152,13 +152,25 @@ export async function selectMaxScore(
       );
     }
 
+    // An assert-set's children follow its own result, and carry their own assertion without the
+    // set's weight. Children of a zero-weight set are measurements, like zero-weight assertions.
+    const measurements = new Set<GradingResult>();
+    componentResults.forEach((componentResult: GradingResult, i: number) => {
+      if (componentResult.metadata?.assertionSet?.weight === 0) {
+        const childCount = componentResult.componentResults?.length ?? 0;
+        componentResults
+          .slice(i + 1, i + 1 + childCount)
+          .forEach((child) => measurements.add(child));
+      }
+    });
+
     // Calculate weighted scores for each assertion
     let totalWeightedScore = 0;
     let totalWeight = 0;
 
     relevantResults.forEach((componentResult: GradingResult) => {
       // Keep measurements in assertionCount, but never let type weights re-enable them.
-      if (componentResult.assertion?.weight === 0) {
+      if (componentResult.assertion?.weight === 0 || measurements.has(componentResult)) {
         return;
       }
       const assertionType = componentResult.assertion?.type || 'unknown';
