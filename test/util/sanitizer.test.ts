@@ -777,6 +777,16 @@ describe('sanitizeUrl', () => {
       ).toBe('See https://example.test/docs and https://example.test/guide');
     });
 
+    it('redacts protocol-relative URLs with userinfo while preserving public ones', () => {
+      expect(sanitizeUrl('//user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('Request: //user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See //user:pass@example.test/run for details')).toBe(
+        '[REDACTED]',
+      );
+      expect(sanitizeUrl('//example.test/run')).toBe('//example.test/run');
+      expect(sanitizeUrlForLogging('//example.test/run')).toBe('//example.test/run');
+    });
+
     it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {
       expect(sanitizeUrl('Request: https://user:pass@example.test/docs')).toBe('[REDACTED]');
       expect(sanitizeUrlForLogging('Request: https://user:pass@example.test/docs')).toBe(

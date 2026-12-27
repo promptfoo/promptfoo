@@ -17,34 +17,53 @@ export const REDACTED = '[REDACTED]';
 const OPAQUE_CREDENTIAL_PATH_SEGMENT =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}|(?:token|key|secret|credential|auth)[-_][a-z0-9._-]{8,}|eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)$/i;
 
+function authorityHasUserinfo(value: string, authorityStart: number): boolean {
+  let authorityEnd = authorityStart;
+  while (authorityEnd < value.length) {
+    const char = value[authorityEnd];
+    const code = char.charCodeAt(0);
+    if (char === '/' || char === '?' || char === '#' || code <= 0x20 || code === 0x7f) {
+      break;
+    }
+    authorityEnd++;
+  }
+  return value.slice(authorityStart, authorityEnd).indexOf('@') > 0;
+}
+
 /**
- * Whether a `scheme://user@host` username or password is present. Implemented
- * with plain string scans rather than a regex to avoid polynomial backtracking
- * on adversarial input (e.g. `://:::::…`).
+ * Whether a `scheme://user@host` or protocol-relative `//user@host` username or
+ * password is present. Implemented with plain string scans rather than a regex
+ * to avoid polynomial backtracking on adversarial input (e.g. `://:::::…`).
  */
 export function hasUrlUserinfo(url: string): boolean {
   let searchFrom = 0;
   while (true) {
     const schemeIndex = url.indexOf('://', searchFrom);
     if (schemeIndex === -1) {
-      return false;
+      break;
     }
     const authorityStart = schemeIndex + 3;
-    let authorityEnd = url.length;
-    for (let i = authorityStart; i < url.length; i++) {
-      const char = url[i];
-      if (char === '/' || char === '?' || char === '#') {
-        authorityEnd = i;
-        break;
-      }
-    }
-    const authority = url.slice(authorityStart, authorityEnd);
-    if (authority.indexOf('@') > 0) {
+    if (authorityHasUserinfo(url, authorityStart)) {
       return true;
     }
     // Text such as prose can embed more than one URL; inspect every authority.
     searchFrom = authorityStart;
   }
+
+  // Protocol-relative URLs carry the same authority userinfo without a scheme.
+  // Only treat `//` as an authority when it starts the value or follows a
+  // delimiter, so ordinary path segments are not misread as URLs.
+  let doubleSlashIndex = url.indexOf('//');
+  while (doubleSlashIndex !== -1) {
+    const previous = doubleSlashIndex === 0 ? '' : url[doubleSlashIndex - 1];
+    if (doubleSlashIndex === 0 || /[\s"'`([{<,;=]/.test(previous)) {
+      if (authorityHasUserinfo(url, doubleSlashIndex + 2)) {
+        return true;
+      }
+    }
+    doubleSlashIndex = url.indexOf('//', doubleSlashIndex + 2);
+  }
+  return false;
 }
 
 function isSecretParameterName(name: string): boolean {
@@ -396,9 +415,14 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // Basic auth
-  if (/^Basic\s+.{20,}/i.test(value)) {
-    return true;
+  // Basic auth: validate only the credential token that follows the scheme so
+  // ordinary sentences starting with "Basic" (for example prompts) stay
+  // cacheable and are not mistaken for credentials.
+  const basicToken = /^Basic\s+(\S+)/i.exec(value)?.[1];
+  if (basicToken && /^[A-Za-z0-9+/_-]+={0,2}$/.test(basicToken)) {
+    if (basicToken.length >= 20 || Buffer.from(basicToken, 'base64').includes(':')) {
+      return true;
+    }
   }
 
   // AWS-style access keys (AKIA...)

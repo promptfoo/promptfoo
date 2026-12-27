@@ -145,6 +145,7 @@ it.each<CallApiContextParams['vars']>([
       'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',
   },
   { request: 'Request: https://user:pass@example.test/docs' },
+  { request: 'Request: //user:pass@example.test/docs' },
   { body: '=%7B%22apiKey%22%3A%22opaque%22%7D' },
   { body: '%7B%22apiKey%22%3A%22opaque%22%7D=' },
   { 'X-Honeycomb-Team': 'opaque' },
@@ -224,6 +225,7 @@ it.each([
   '{Example} Hello',
   'Please use get_customer_transaction_history.',
   'Teach me basic math',
+  'Basic math facts for elementary students',
 ])('reuses text prompt %s', async (instruction) => {
   enableCache();
   const scriptFile = path.join(dir, 'custom_provider_completion.cjs');
