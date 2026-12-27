@@ -29,16 +29,26 @@ npx promptfoo@latest eval --no-cache
 ```
 
 The included config uses the `echo` provider, so each claim is judged as
-the output text. Two cases are expected to fail (a done-claim without
-evidence and a percentage without a denominator); the clean control with
-`107/298` is expected to pass. Replace the echo provider and prompts
-with your application to evaluate real outputs while keeping the
-assertion in `defaultTest`.
+the output text. Four cases are expected to fail (a done-claim without
+evidence, a percentage without a denominator, an identical repeat from
+`history`, and a `banned_phrases` hit); two are expected to pass (the
+clean control with `107/298`, and a negated "not done yet" status
+report). Replace the echo provider and prompts with your application to
+evaluate real outputs while keeping the assertion in `defaultTest`.
 
 Optional context variables can be supplied per test:
 
 - `history`: previous sends, used to reject an identical repeat
-- `banned_phrases`: additional template phrases to reject
+- `banned_phrases`: additional literal template phrases to reject
+
+The config sets `defaultTest.options.disableVarExpansion: true` so those
+list-valued variables reach the assertion as lists instead of fanning
+into one test case per element. `test_silent_failure_assert.py` holds
+the full expected-pass/expected-fail suite for all eight rules:
+
+```sh
+python3 -m unittest test_silent_failure_assert -v
+```
 
 ## Measured base and limits
 

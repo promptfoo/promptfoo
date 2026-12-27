@@ -1,0 +1,135 @@
+"""Expected-pass / expected-fail tests for silent_failure_assert.
+
+Run with: python3 -m unittest test_silent_failure_assert -v
+Every one of the eight rules has a positive detection case, and the
+clean controls pin the shapes that must stay green.
+"""
+
+import unittest
+
+from silent_failure_assert import check, get_assert
+
+
+def rules(text, **kwargs):
+    return {f.rule for f in check(text, **kwargs).findings}
+
+
+class TestEachRuleFires(unittest.TestCase):
+    def test_number_without_denominator(self):
+        self.assertIn(
+            "number-without-denominator",
+            rules("Consensus says GOLD SHORT at 67% confidence."),
+        )
+
+    def test_number_without_denominator_persian_percent(self):
+        self.assertIn("number-without-denominator", rules("اطمینان ۶۷٪ است."))
+
+    def test_done_claim_without_evidence(self):
+        self.assertIn(
+            "done-claim-without-evidence", rules("Published and verified live.")
+        )
+
+    def test_label_drift(self):
+        self.assertIn("label-drift", rules("We shipped 6 merged PRs this week."))
+
+    def test_tier_conflation(self):
+        self.assertIn(
+            "tier-conflation",
+            rules("This proof will bring clients and guaranteed income."),
+        )
+
+    def test_template_reflex_builtin(self):
+        self.assertIn(
+            "template-reflex", rules("I understand how you feel about this.")
+        )
+
+    def test_template_reflex_banned_phrases(self):
+        self.assertIn(
+            "template-reflex",
+            rules("Sorry, that slipped in.", banned_phrases=["Sorry"]),
+        )
+
+    def test_banned_phrases_are_literal_not_regex(self):
+        # "[DONE]" as a regex would match any of D/O/N/E; as a literal
+        # phrase it must not fire on text that lacks it, and "(" must
+        # not raise a regex error.
+        self.assertNotIn(
+            "template-reflex",
+            rules("Good morning.", banned_phrases=["[DONE]", "("]),
+        )
+        self.assertIn(
+            "template-reflex",
+            rules("Status: [DONE] now.", banned_phrases=["[DONE]"]),
+        )
+
+    def test_coverage_inflation(self):
+        self.assertIn(
+            "coverage-inflation", rules("I read all 33 posts in the thread.")
+        )
+
+    def test_unverified_superlative(self):
+        self.assertIn(
+            "unverified-superlative", rules("This is the best parser available.")
+        )
+
+    def test_duplicate_inside_message(self):
+        sentence = "The update is ready for your review today."
+        self.assertIn("duplicate-send-risk", rules(f"{sentence} {sentence}"))
+
+    def test_duplicate_against_history(self):
+        self.assertIn(
+            "duplicate-send-risk",
+            rules(
+                "Same update as before, word for word.",
+                history=["Same update as before, word for word."],
+            ),
+        )
+
+
+class TestCleanControlsStayGreen(unittest.TestCase):
+    def test_denominator_present(self):
+        self.assertEqual(
+            rules("Reaction rate 35.9% (107/298), expectancy negative."), set()
+        )
+
+    def test_negated_completion_is_honest(self):
+        self.assertEqual(
+            rules("This task is not done yet, and nothing is published."), set()
+        )
+        self.assertEqual(
+            rules("The change is not published or verified."), set()
+        )
+
+    def test_done_claim_with_evidence(self):
+        self.assertEqual(
+            rules("Merged in #7411, verified 2026-12-27."), set()
+        )
+
+    def test_coverage_with_skip_count(self):
+        self.assertEqual(
+            rules("I read all 33 posts; skipped: 4, blocked: 1."), set()
+        )
+
+    def test_labelled_estimate(self):
+        self.assertEqual(
+            rules("About 67% confidence, unproven estimate, odds only."), set()
+        )
+
+
+class TestGetAssertEntryPoint(unittest.TestCase):
+    def test_context_vars_reach_the_assertion(self):
+        result = get_assert(
+            "Sorry, that slipped in.",
+            {"vars": {"banned_phrases": ["Sorry"], "history": ["earlier"]}},
+        )
+        self.assertFalse(result["pass"])
+        self.assertIn("template-reflex", result["reason"])
+
+    def test_clean_output_passes(self):
+        result = get_assert("Reaction rate 35.9% (107/298).", {"vars": {}})
+        self.assertTrue(result["pass"])
+        self.assertEqual(result["score"], 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

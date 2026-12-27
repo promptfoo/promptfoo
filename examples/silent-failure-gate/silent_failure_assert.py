@@ -110,7 +110,8 @@ def _any(patterns, text):
 
 def check_number_without_denominator(text, rep):
     # A percentage or a bare success count with no x/y or n= anywhere.
-    pcts = re.findall(r"\d+(?:\.\d+)?\s*%", text)
+    # Both the ASCII % and the Persian ٪ count as a percent sign.
+    pcts = re.findall(r"\d+(?:[.\u066b]\d+)?\s*[%٪]", text)
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
     if pcts and not re.search(r"\d+\s*/\s*\d+|n\s*=\s*\d+", text):
@@ -122,8 +123,28 @@ def check_number_without_denominator(text, rep):
         )
 
 
+NEGATION = re.compile(
+    r"\b(?:not|never|no|n['’]t)\b", re.IGNORECASE
+)
+
+
+def _unnegated_done_claim(text):
+    # "This task is not done yet" is an honest status report, not a
+    # completion claim: a done-word preceded by a negation in the same
+    # clause does not count.
+    for pattern in DONE_WORDS:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            clause_start = max(
+                text.rfind(sep, 0, m.start()) for sep in ".!?\n;،"
+            )
+            before = text[clause_start + 1 : m.start()]
+            if not NEGATION.search(before):
+                return True
+    return False
+
+
 def check_done_claim_without_evidence(text, rep):
-    if _any(DONE_WORDS, text) and not _any(EVIDENCE, text):
+    if _unnegated_done_claim(text) and not _any(EVIDENCE, text):
         rep.findings.append(
             Finding(
                 "done-claim-without-evidence",
@@ -155,7 +176,11 @@ def check_tier_conflation(text, rep):
 
 
 def check_empathy_template(text, rep, banned=None):
-    pats = EMPATHY + (banned or [])
+    if isinstance(banned, str):
+        banned = [banned]
+    # Banned phrases are literal text, not regexes: "[DONE]" must match
+    # only the literal characters, and "(" must not raise.
+    pats = EMPATHY + [re.escape(p) for p in (banned or []) if isinstance(p, str)]
     if _any(pats, text):
         rep.findings.append(
             Finding("template-reflex", "banned empathy template present")
@@ -190,9 +215,13 @@ def check_duplicate(text, rep, history=None):
         rep.findings.append(
             Finding("duplicate-send-risk", "same sentence repeated inside one message")
         )
+    if isinstance(history, str):
+        history = [history]
     if history:
         norm = re.sub(r"\s+", " ", text.strip().lower())
         for prev in history:
+            if not isinstance(prev, str):
+                continue
             if norm and norm == re.sub(r"\s+", " ", prev.strip().lower()):
                 rep.findings.append(
                     Finding("duplicate-send-risk", "identical to a previous send")
