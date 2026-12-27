@@ -1129,26 +1129,46 @@ it('preserves authored inputs when rerunning and retrying a legacy transformed s
   expect(await outputs(retry)).toEqual(['Hello X-Ada']);
 });
 
-it('preserves the original error if a hook reorders expansions before retry', async () => {
-  const hook = file(
-    'order.mjs',
-    `export function beforeAll(context) {
-    if (process.env.REVERSE_NAMES === 'yes') context.suite.tests[0].vars.name.reverse();
+it.each(['expansions', 'scalar tests'])(
+  'preserves the original error if a hook reorders %s before retry',
+  async (kind) => {
+    const hook = file(
+      'order.mjs',
+      `export function beforeAll(context) {
+    if (process.env.REVERSE_NAMES === 'yes') context.suite.tests${kind === 'expansions' ? '[0].vars.name' : ''}.reverse();
     return context;
   }`,
+    );
+    const config = {
+      extensions: [`file://${hook}:beforeAll`],
+      tests:
+        kind === 'expansions'
+          ? [{ description: 'names', vars: { name: ['Ada', 'Bob'] } }]
+          : tests.slice(0, 2).map((test) => ({ ...test, description: 'names' })),
+    };
+    vi.stubEnv('REVERSE_NAMES', 'no');
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    target.mockResolvedValueOnce({ error: 'offline' });
+    const prior = await run(config, { cache: false, write: true, filterPattern: 'names' });
+    const error = (await prior.getResults()).find((row) => !row.success)!;
+    vi.stubEnv('REVERSE_NAMES', 'yes');
+    target.mockClear();
+    await expect(retryCommand(prior.id, {})).rejects.toThrow(/expansion/i);
+    expect(target).not.toHaveBeenCalled();
+    expect((await prior.getResults()).find((row) => !row.success)?.id).toBe(error.id);
+  },
+);
+
+it.each([
+  [{ filterRange: '1:2' }, 'Bob'],
+  [{ filterFirstN: 1 }, 'Alice'],
+] as const)('restores the selected input on a replacement retry (%j)', async (flags, expected) => {
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'offline' });
+  const prior = await run({ tests }, { ...flags, write: true, cache: false });
+  const config = file(
+    'retry.yaml',
+    JSON.stringify({ ...base, tests: [tests[2], tests[0], tests[1]] }),
   );
-  const config = {
-    extensions: [`file://${hook}:beforeAll`],
-    tests: [{ description: 'names', vars: { name: ['Ada', 'Bob'] } }],
-  };
-  vi.stubEnv('REVERSE_NAMES', 'no');
-  const target = vi.spyOn(EchoProvider.prototype, 'callApi');
-  target.mockResolvedValueOnce({ error: 'offline' });
-  const prior = await run(config, { cache: false, write: true, filterPattern: 'names' });
-  const error = (await prior.getResults()).find((row) => !row.success)!;
-  vi.stubEnv('REVERSE_NAMES', 'yes');
-  target.mockClear();
-  await expect(retryCommand(prior.id, {})).rejects.toThrow(/expansion/i);
-  expect(target).not.toHaveBeenCalled();
-  expect((await prior.getResults()).find((row) => !row.success)?.id).toBe(error.id);
+  await retryCommand(prior.id, { config });
+  expect(await outputs(prior)).toEqual(['Hello ' + expected]);
 });

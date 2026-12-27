@@ -1742,16 +1742,18 @@ async function filterCompletedResumeSteps(
             testIdx: row.testIdx,
             promptIdx: row.promptIdx,
             expansionId: row.testCase.metadata?.__promptfoo?.expansionId,
+            sourceTestIndex: row.testCase.metadata?.__promptfoo?.sourceTestIndex,
+            scenarioIndex: row.testCase.metadata?.__promptfoo?.scenarioIndex,
           }));
     // A prior retry may have saved replacements before cleanup failed.
     const completed = await store.readCompletedIndexPairs({ excludeErrors: true });
-    const errors = new Map<string, string | null | undefined>();
+    const errors = new Map<string, (typeof errorRows)[number]>();
     let selectedRows = 0;
     for (const row of errorRows) {
       if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
         const key = getResultIndexKey(row);
         if (!completed.has(key)) {
-          errors.set(key, row.expansionId);
+          errors.set(key, row);
         }
         selectedRows++;
       }
@@ -1763,10 +1765,15 @@ async function filterCompletedResumeSteps(
     const pending = runEvalOptions.filter((step) => {
       const key = getResultIndexKey(step);
       const saved = errors.get(key);
-      invariant(
-        saved == null || saved === step.test.metadata?.__promptfoo?.expansionId,
-        'Cannot retry because the variable expansion changed. Existing errors were preserved.',
-      );
+      if (saved) {
+        const current = step.test.metadata?.__promptfoo;
+        invariant(
+          (['expansionId', 'sourceTestIndex', 'scenarioIndex'] as const).every(
+            (field) => saved[field] == null || saved[field] === current?.[field],
+          ),
+          'Cannot retry because the test order or variable expansion changed. Existing errors were preserved.',
+        );
+      }
       return errors.delete(key);
     });
     invariant(
@@ -3827,7 +3834,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     // Resume and retry reload all plain tests. Restore their limit before scenarios
     // are appended so an excluded test cannot take a saved scenario's index.
     const firstN = this.store.evaluation.runtimeOptions?.filterFirstN;
-    if (cliState.resume && firstN !== undefined && testSuite.tests) {
+    if (
+      cliState.resume &&
+      !this.store.evaluation.runtimeOptions?.testSelection &&
+      firstN !== undefined &&
+      testSuite.tests
+    ) {
       // The range below precedes first-N only for suites without scenarios.
       const offset =
         !testSuite.scenarios?.length && options.filterRange

@@ -243,6 +243,12 @@ export default class EvalResult {
         id,
         testIdx,
         promptIdx,
+        sourceTestIndex: sql<
+          number | null
+        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.sourceTestIndex')`,
+        scenarioIndex: sql<
+          number | null
+        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.scenarioIndex')`,
         expansionId: sql<
           string | null
         >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.expansionId')`,
