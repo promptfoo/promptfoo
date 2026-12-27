@@ -211,20 +211,20 @@ async function getConfigHash(
   configPath: string,
   options: Partial<RedteamCliGenerateOptions>,
 ): Promise<string> {
-  const content = await fs.readFile(configPath, 'utf8');
-  // An override can select entirely different probes for the same config file.
+  // CLI/MCP overrides can change coverage without changing the file on disk.
   const hashInput = JSON.stringify({
     version: VERSION,
-    content,
+    content: await fs.readFile(configPath, 'utf8'),
     filterProviders: options.filterProviders,
     filterTargets: options.filterTargets,
     plugins: options.plugins,
     strategies: options.strategies,
     numTests: options.numTests,
     language: options.language,
-    injectVar: options.injectVar,
+    frameworks: options.frameworks,
     purpose: options.purpose,
-    provider: typeof options.provider === 'string' ? options.provider : undefined,
+    provider: options.provider,
+    injectVar: options.injectVar,
   });
   return createHash('sha256').update(hashInput).digest('hex');
 }
@@ -345,10 +345,14 @@ async function doGenerateRedteamInternal(
     const redteamContent = loadYaml(
       await fs.readFile(outputPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
-    const storedHash = redteamContent.metadata?.configHash;
+    const storedHash = redteamContent?.metadata?.configHash;
     const currentHash = await getConfigHash(configPath, options);
 
-    if (storedHash === currentHash) {
+    if (
+      storedHash === currentHash &&
+      Array.isArray(redteamContent.tests) &&
+      redteamContent.tests.length > 0
+    ) {
       logger.warn(
         'No changes detected in redteam configuration. Skipping generation (use --force to generate anyway)',
       );

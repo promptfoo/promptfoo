@@ -18,7 +18,7 @@ CATEGORY_DESCRIPTIONS,
 
 Plugins are Promptfoo's modular system for testing a variety of risks and vulnerabilities in LLM models and LLM-powered applications.
 
-Some plugins generate prompts for your application. Others sample existing datasets or use fixed test cases.
+Plugins generate or load test cases that target specific weaknesses.
 
 ![Plugin Flow](/img/docs/plugin-flow.svg)
 

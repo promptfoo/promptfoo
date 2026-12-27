@@ -17,6 +17,7 @@ import {
 } from '@promptfoo/redteam/constants';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Link as RouterLink } from 'react-router';
+import { requiresPluginConfig } from '../constants';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import {
   countSelectedCustomIntents,
@@ -105,7 +106,7 @@ const DESCRIPTIONS_BY_TAB: Record<string, React.ReactNode> = {
 };
 
 export default function Plugins({ onNext, onBack }: PluginsProps) {
-  const { config, updatePlugins } = useRedTeamConfig();
+  const { config, updateConfig, updatePlugins } = useRedTeamConfig();
   const { plugins: recentlyUsedPlugins, addPlugin } = useRecentlyUsedPlugins();
   const { recordEvent } = useTelemetry();
   const {
@@ -114,34 +115,36 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const [recentlyUsedSnapshot] = useState(() =>
     recentlyUsedPlugins.filter((id) => ALL_PLUGINS.includes(id)),
   );
-  const { activePlugins, pluginError, removedId } = useMemo(
+  const { pluginError, removedId } = useMemo(
     () => getPluginSelection(config.plugins),
     [config.plugins],
   );
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
 
-  // Derive selectedPlugins from config.plugins
-  const selectedPlugins = useMemo(() => {
-    return new Set(
-      activePlugins.map(getPluginId).filter((id) => id !== 'policy' && id !== 'intent') as Plugin[],
-    );
-  }, [activePlugins]);
-
-  // Derive pluginConfig from config.plugins (excluding intent/policy).
-  const pluginConfig = useMemo(() => {
-    return activePlugins.reduce<LocalPluginConfig>((configs, plugin) => {
-      if (typeof plugin === 'object' && plugin.config) {
-        // Filter out intent and policy plugins - they don't use this config
-        if (plugin.id !== 'intent' && plugin.id !== 'policy') {
-          configs[plugin.id] = plugin.config;
-        }
+  const { selectedPlugins, pluginConfig, editIndex } = useMemo(() => {
+    const editIndex = new Map<Plugin, number>();
+    const pluginConfig: LocalPluginConfig = Object.create(null);
+    // Edit the first incomplete instance, otherwise the last supplied config.
+    // Store the index because YAML aliases can share the exact same config.
+    config.plugins.forEach((entry, index) => {
+      const id = getPluginId(entry) as Plugin;
+      if (id === 'policy' || id === 'intent' || UNAVAILABLE_PLUGIN_MESSAGES.has(id)) {
+        return;
       }
-      return configs;
-    }, {});
-  }, [activePlugins]);
+      const options = typeof entry === 'object' ? entry.config : undefined;
+      if (
+        editIndex.has(id) &&
+        (!isPluginConfigured(id, pluginConfig) || (!options && !requiresPluginConfig(id)))
+      ) {
+        return;
+      }
+      editIndex.set(id, index);
+      pluginConfig[id] = options ?? {};
+    });
+    return { selectedPlugins: new Set(editIndex.keys()), pluginConfig, editIndex };
+  }, [config.plugins]);
 
-  // Tab state management
   const [activeTab, setActiveTab] = useState<string>('plugins');
 
   const handleTabChange = useCallback(
@@ -192,21 +195,17 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      // Build new plugins array with updated config
-      const newPlugins = config.plugins.map((p) => {
-        if (getPluginId(p) === plugin) {
-          const existingConfig = typeof p === 'object' ? p.config || {} : {};
-          return {
-            id: plugin,
-            config: { ...existingConfig, ...newConfig },
-          };
-        }
-        return p;
-      });
-
-      updatePlugins(newPlugins);
+      const plugins = [...config.plugins];
+      // Preview can open settings before the plugin is selected.
+      const index = editIndex.get(plugin as Plugin) ?? plugins.length;
+      const entry = plugins[index];
+      plugins[index] = {
+        ...(typeof entry === 'object' ? entry : { id: plugin }),
+        config: newConfig,
+      };
+      updateConfig('plugins', plugins);
     },
-    [config.plugins, updatePlugins],
+    [config.plugins, editIndex, updateConfig],
   );
 
   const customIntentsCount = countSelectedCustomIntents(config);

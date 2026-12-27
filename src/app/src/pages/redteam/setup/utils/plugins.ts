@@ -24,16 +24,9 @@ export function isPluginConfigured(id: string, configs: LocalPluginConfig): bool
   if (!requiresPluginConfig(id)) {
     return true;
   }
-  const values = Object.values(configs[id] ?? {});
-  return (
-    values.length > 0 &&
-    values.every((value) => {
-      if (typeof value === 'string') {
-        return value.trim().length > 0;
-      }
-      return !Array.isArray(value) || value.length > 0;
-    })
-  );
+  const field = id === 'prompt-extraction' ? 'systemPrompt' : 'indirectInjectionVar';
+  const value = configs[id]?.[field];
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 /**

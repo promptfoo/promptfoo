@@ -282,34 +282,39 @@ describe('editing plugin selections', () => {
     expect(useRecentlyUsedPlugins.getState().plugins).toEqual(['indirect-prompt-injection']);
   });
 
-  it.each([undefined, { indirectInjectionVar: 'old', systemPrompt: 'retained' }])(
-    'preserves plugin options when editing config %j',
-    async (config) => {
-      const plugin = {
-        id: 'indirect-prompt-injection',
-        numTests: 17,
-        severity: 'critical',
-        ...(config === undefined ? {} : { config }),
-      };
-      const other = { id: 'bola', numTests: 9, severity: 'low' };
-      const user = renderPlugins([plugin, other]);
-      expect(next()).toHaveProperty('disabled', !config);
-      const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
-      await user.click(
-        within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
-      );
-      const dialog = within(screen.getByRole('dialog'));
-      const variable = dialog.getByLabelText('Indirect Injection Variable');
-      await user.clear(variable);
-      await user.type(variable, 'updated');
-      await user.click(dialog.getByRole('button', { name: 'Save' }));
-      expect(selected()).toEqual([
-        { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
-        other,
-      ]);
-      expect(next()).toBeEnabled();
-    },
-  );
+  it.each([
+    undefined,
+    { systemPrompt: 'retained' },
+    { indirectInjectionVar: 'old', systemPrompt: '' },
+  ])('preserves plugin options when editing config %j', async (config) => {
+    const plugin = {
+      id: 'indirect-prompt-injection',
+      numTests: 17,
+      severity: 'critical',
+      ...(config === undefined ? {} : { config }),
+    };
+    const other = {
+      id: plugin.id,
+      numTests: 9,
+      severity: 'low',
+      config: { indirectInjectionVar: 'keep' },
+    };
+    const valid = Boolean(config?.indirectInjectionVar);
+    const user = renderPlugins(valid ? [other, plugin] : [plugin, other]);
+    expect(next()).toHaveProperty('disabled', !valid);
+    const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
+    await user.click(
+      within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+    );
+    const dialog = within(screen.getByRole('dialog'));
+    const variable = dialog.getByLabelText('Indirect Injection Variable');
+    await user.clear(variable);
+    await user.type(variable, 'updated');
+    await user.click(dialog.getByRole('button', { name: 'Save' }));
+    const edited = { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } };
+    expect(selected()).toEqual(valid ? [other, edited] : [edited, other]);
+    expect(next()).toBeEnabled();
+  });
 });
 
 describe('presets', () => {

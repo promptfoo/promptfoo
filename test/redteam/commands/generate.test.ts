@@ -525,6 +525,12 @@ describe('generated configuration', () => {
     expect(metadata).not.toHaveProperty('generationAccounting');
   });
 
+  it('refreshes a cached suite when the report framework changes', async () => {
+    await doGenerateRedteam(files);
+    await doGenerateRedteam({ ...files, frameworks: ['aiuc:1'] });
+    expect(readConfig().redteam?.frameworks).toEqual(['aiuc:1']);
+  });
+
   it.each(['filterProviders', 'filterTargets'] as const)(
     'invalidates cached cases when %s selects a new target',
     async (filter) => {
