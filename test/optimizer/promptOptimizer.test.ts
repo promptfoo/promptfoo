@@ -430,3 +430,122 @@ it('samples ordered examples from the selected prompt', async () => {
   expect(failures.map(output)).toEqual(indices.slice(0, 6).map((index) => 'miss ' + index));
   expect(successes.map(output)).toEqual(indices.slice(0, 3).map((index) => 'better ' + index));
 });
+
+it('uses zero-probe TF-IDF clamps below 85% and filters cross-round Tabu duplicate rewrites', async () => {
+  const provider = echo();
+  suggestions.callApi
+    .mockResolvedValueOnce(candidates('attempt one {{ticket}}'))
+    .mockResolvedValueOnce(candidates('attempt one {{ticket}}', 'better {{ticket}}'))
+    .mockResolvedValue(candidates('better {{ticket}}'));
+
+  const result = await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [provider],
+      prompts: [
+        {
+          raw: 'Rule 1: Answer support tickets.\nRule 2: Keep replies concise.\n{{ticket}}',
+          label: 'A',
+        },
+      ],
+      defaultTest: undefined,
+      tests: [
+        {
+          vars: { ticket: 'unrelated pricing tier quote' },
+          assert: [{ type: 'contains', value: 'pricing' }],
+        },
+        {
+          vars: { ticket: 'unrelated csv export crash' },
+          assert: [{ type: 'contains', value: 'csv' }],
+        },
+        {
+          vars: { ticket: 'unrelated cancel subscription' },
+          assert: [{ type: 'contains', value: 'cancel' }],
+        },
+        {
+          vars: { ticket: 'duplicate invoice refund request' },
+          assert: [{ type: 'contains', value: 'invoice' }],
+        },
+        {
+          vars: { ticket: 'duplicate invoice chargeback dispute' },
+          assert: [{ type: 'contains', value: 'better' }],
+        },
+        {
+          vars: { ticket: 'bank invoice dispute escalation' },
+          assert: [{ type: 'contains', value: 'better' }],
+        },
+      ],
+    }),
+    { protectionClamps: 'auto' },
+  );
+
+  // 4/6 = 66.7% (< 85%) -> Stage 1 TF-IDF with 0 extra probe calls
+  expect(result.protectionClamps).toBe('auto');
+  expect(result.rounds[0].protectionStage).toBe('tfidf');
+  expect(result.rounds[0].clampProbeCount).toBe(0);
+  // Round 2 skipped already-tested 'attempt one {{ticket}}' via Tabu set and adopted 'better {{ticket}}'
+  expect(result.tabuSkippedCount).toBeGreaterThanOrEqual(1);
+  expect(result.rounds[1].candidates.map((c) => c.prompt)).toEqual(['better {{ticket}}']);
+  expect(result.bestPrompt.raw).toBe('better {{ticket}}');
+
+  const firstPayload = evidence(0);
+  expect(firstPayload.protectionClamps.stage).toBe('tfidf');
+  expect(firstPayload.successes[0].mustPreserve).toBe(true);
+  expect(firstPayload.successes[0].vars).toContain('invoice');
+});
+
+it('activates bounded counterfactual clause knockouts at >= 85% pass rate without muting template variables', async () => {
+  const provider = echo();
+  const seedRaw = [
+    'Rule 1: Include token ALPHA for security alerts.',
+    'Rule 2: Include token BETA for billing refunds.',
+    'Rule 3: Include token GAMMA for general tickets.',
+    'Payload: {{item}}',
+  ].join('\n');
+  suggestions.callApi.mockResolvedValueOnce(candidates(`${seedRaw}\nRule 4: Handle EDGE_FIX.`));
+
+  const tests = [
+    ...Array.from({ length: 3 }, (_, i) => ({
+      vars: { item: `sec-${i}` },
+      assert: [{ type: 'contains' as const, value: 'ALPHA' }],
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      vars: { item: `bill-${i}` },
+      assert: [{ type: 'contains' as const, value: 'BETA' }],
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      vars: { item: `gen-${i}` },
+      assert: [{ type: 'contains' as const, value: 'GAMMA' }],
+    })),
+    {
+      vars: { item: 'billing refund edge case' },
+      assert: [{ type: 'contains' as const, value: 'EDGE_FIX' }],
+    },
+  ];
+
+  const result = await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [provider],
+      prompts: [{ raw: seedRaw, label: 'A' }],
+      defaultTest: undefined,
+      tests,
+    }),
+    { protectionClamps: 'auto' },
+  );
+
+  // 9/10 = 90% (>= 85%) -> Stage 2 counterfactual clause knockout (<= 18 probe evals)
+  expect(result.rounds[0].protectionStage).toBe('counterfactual');
+  expect(result.rounds[0].clampProbeCount).toBeGreaterThan(0);
+  expect(result.rounds[0].clampProbeCount).toBeLessThanOrEqual(18);
+  expect(result.bestPrompt.metrics?.score).toBe(10);
+
+  const firstPayload = evidence(0);
+  expect(firstPayload.protectionClamps.stage).toBe('counterfactual');
+  expect(firstPayload.protectionClamps.flippedProbeCount).toBeGreaterThan(0);
+  expect(
+    firstPayload.successes.some((s: { clampReason?: string }) =>
+      s.clampReason?.includes('Flipped PASS -> FAIL'),
+    ),
+  ).toBe(true);
+});

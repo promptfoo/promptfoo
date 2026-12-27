@@ -116,8 +116,22 @@ it.each([
   ['--provider-index', '1.5'],
   ['--validation-split', '0.75'],
   ['--validation-split', '0.2typo'],
+  ['--protection-clamps', 'bogus'],
 ])('rejects malformed selections %s %s', async (flag, value) => {
   await expect(cli(defaultConfig, flag, value)).rejects.toThrow(flag + ' must be');
+});
+
+it('enables two-stage protection clamps when --protection-clamps is passed as a bare flag or mode', async () => {
+  await cli(defaultConfig, '--protection-clamps');
+  expect(process.exitCode).toBeUndefined();
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize - started', protectionClamps: 'auto' }),
+  );
+  expect(telemetry.record).toHaveBeenCalledWith(
+    'command_used',
+    expect.objectContaining({ name: 'optimize', protectionClamps: 'auto' }),
+  );
 });
 
 it('explains how to provide a missing config and fails the command', async () => {

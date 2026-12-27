@@ -7,6 +7,7 @@ import { generateIdFromPrompt } from '../models/prompt';
 import { OPTIMIZE_PROMPT_SYSTEM_MESSAGE } from '../prompts/index';
 import { getDefaultProviders } from '../providers/defaults';
 import {
+  type AtomicTestCase,
   type CompletedPrompt,
   type EvaluateResult,
   type Prompt,
@@ -15,6 +16,24 @@ import {
 import { extractFirstJsonObject, safeJsonStringify } from '../util/json';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import { sanitizeObject } from '../util/sanitizer';
+import {
+  buildMutedClausePrompt,
+  COUNTERFACTUAL_CLAMPS_PASS_RATE_THRESHOLD,
+  MAX_KNOCKOUT_CLAUSES,
+  MAX_KNOCKOUT_PROBES,
+  MAX_PROTECTION_CLAMPS,
+  normalizeProtectionClampsMode,
+  PromptTabuSet,
+  type ProtectionClampsMode,
+  type ProtectionDiagnostics,
+  type ProtectionStage,
+  parsePromptClauses,
+  rankEditableClausesByFailureAffinity,
+  type SelectedProtectionClamp,
+  sampleStratifiedFailures,
+  selectCounterfactualClampsBitwise,
+  selectTfidfNearestPassingClamps,
+} from './protectionClamps';
 
 import type { UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
@@ -40,6 +59,8 @@ interface PromptOptimizationCandidateResponse {
   }>;
 }
 
+export { normalizeProtectionClampsMode, type ProtectionClampsMode } from './protectionClamps';
+
 export interface PromptOptimizationResult {
   baselineEval: Eval;
   candidateEval: Eval;
@@ -51,8 +72,10 @@ export interface PromptOptimizationResult {
   bestValidationPrompt?: CompletedPrompt;
   candidates: PromptOptimizationCandidate[];
   improved: boolean;
+  protectionClamps?: ProtectionClampsMode;
   rounds: PromptOptimizationRound[];
   searchTestCount: number;
+  tabuSkippedCount?: number;
   validationSplit?: number;
   validationTestCount: number;
 }
@@ -64,11 +87,14 @@ export interface PromptOptimizationRound {
   candidates: PromptOptimizationCandidate[];
   chosenPrompt: CompletedPrompt;
   chosenValidationPrompt?: CompletedPrompt;
+  clampProbeCount?: number;
   improved: boolean;
+  protectionStage?: ProtectionStage;
 }
 
 export interface PromptOptimizationOptions {
   promptIndex?: number;
+  protectionClamps?: boolean | ProtectionClampsMode;
   providerIndex?: number;
   validationSplit?: number;
 }
@@ -116,28 +142,49 @@ function formatScore(prompt: CompletedPrompt): string {
   return Number.isFinite(score) ? score.toFixed(4) : 'n/a';
 }
 
-function createOptimizationExamples(results: EvaluateResult[]) {
-  return results.map((result) => ({
-    score: result.score,
-    success: result.success,
-    vars: sanitizeExampleValue(result.vars, 'prompt optimizer vars'),
-    output: sanitizeExampleValue(result.response?.output, 'prompt optimizer output'),
-    error: sanitizeExampleValue(result.error, 'prompt optimizer error'),
-    gradingReason: sanitizeExampleValue(
-      result.gradingResult?.reason,
-      'prompt optimizer grading reason',
-    ),
-    namedScores: sanitizeExampleValue(result.namedScores, 'prompt optimizer named scores'),
-  }));
+function createOptimizationExamples(
+  results: EvaluateResult[],
+  clampMeta?: ReadonlyMap<EvaluateResult, SelectedProtectionClamp>,
+) {
+  return results.map((result) => {
+    const clamp = clampMeta?.get(result);
+    return {
+      score: result.score,
+      success: result.success,
+      vars: sanitizeExampleValue(result.vars, 'prompt optimizer vars'),
+      output: sanitizeExampleValue(result.response?.output, 'prompt optimizer output'),
+      error: sanitizeExampleValue(result.error, 'prompt optimizer error'),
+      gradingReason: sanitizeExampleValue(
+        result.gradingResult?.reason,
+        'prompt optimizer grading reason',
+      ),
+      namedScores: sanitizeExampleValue(result.namedScores, 'prompt optimizer named scores'),
+      ...(clamp && {
+        mustPreserve: true,
+        clampReason: clamp.clampReason,
+      }),
+    };
+  });
 }
 
-function selectPromptFeedback(evalRecord: Eval, promptIndex: number) {
+interface PromptFeedbackSelection {
+  clampMeta?: Map<EvaluateResult, SelectedProtectionClamp>;
+  clampProbeCount: number;
+  failures: EvaluateResult[];
+  protectionDiagnostics?: ProtectionDiagnostics;
+  protectionStage: ProtectionStage;
+  successes: EvaluateResult[];
+}
+
+function selectPromptFeedback(evalRecord: Eval, promptIndex: number): PromptFeedbackSelection {
   const rows = evalRecord.results
     .map((row) => asEvaluateResult(row))
     .filter((row) => row.promptIdx === promptIndex);
   return {
     failures: rows.filter((row) => !row.success).slice(0, MAX_FAILURE_EXAMPLES),
     successes: rows.filter((row) => row.success).slice(0, MAX_SUCCESS_EXAMPLES),
+    protectionStage: 'off',
+    clampProbeCount: 0,
   };
 }
 
@@ -147,6 +194,8 @@ function buildCandidateGenerationPayload(params: {
   successes: EvaluateResult[];
   candidateCount: number;
   history?: PromptOptimizationHistoryItem[];
+  clampMeta?: ReadonlyMap<EvaluateResult, SelectedProtectionClamp>;
+  protectionDiagnostics?: ProtectionDiagnostics;
 }) {
   return JSON.stringify([
     OPTIMIZE_PROMPT_SYSTEM_MESSAGE,
@@ -159,7 +208,10 @@ function buildCandidateGenerationPayload(params: {
             candidateCount: params.candidateCount,
             currentPrompt: params.prompt,
             failures: createOptimizationExamples(params.failures),
-            successes: createOptimizationExamples(params.successes),
+            successes: createOptimizationExamples(params.successes, params.clampMeta),
+            ...(params.protectionDiagnostics && {
+              protectionClamps: params.protectionDiagnostics,
+            }),
             searchHistory: params.history || [],
             responseFormat: {
               candidates: [
@@ -180,10 +232,12 @@ function normalizeCandidates(
   parsed: PromptOptimizationCandidateResponse,
   originalPrompt: string,
   candidateCount: number,
-): PromptOptimizationCandidate[] {
+  seenPrompts?: PromptTabuSet,
+): { candidates: PromptOptimizationCandidate[]; tabuSkipped: number } {
   const deduped = new Set<string>();
   const candidates: PromptOptimizationCandidate[] = [];
   const normalizedOriginalPrompt = originalPrompt.trim();
+  let tabuSkipped = 0;
 
   for (const candidate of parsed.candidates || []) {
     if (typeof candidate.prompt !== 'string') {
@@ -191,6 +245,10 @@ function normalizeCandidates(
     }
     const prompt = candidate.prompt.trim();
     if (!prompt || prompt === normalizedOriginalPrompt || deduped.has(prompt)) {
+      continue;
+    }
+    if (seenPrompts?.has(prompt)) {
+      tabuSkipped += 1;
       continue;
     }
     deduped.add(prompt);
@@ -206,7 +264,7 @@ function normalizeCandidates(
     }
   }
 
-  return candidates;
+  return { candidates, tabuSkipped };
 }
 
 export async function generateOptimizedPromptCandidates(params: {
@@ -215,6 +273,10 @@ export async function generateOptimizedPromptCandidates(params: {
   successes: EvaluateResult[];
   candidateCount?: number;
   history?: PromptOptimizationHistoryItem[];
+  clampMeta?: ReadonlyMap<EvaluateResult, SelectedProtectionClamp>;
+  protectionDiagnostics?: ProtectionDiagnostics;
+  seenPrompts?: PromptTabuSet;
+  onTabuSkip?: (count: number) => void;
 }): Promise<PromptOptimizationCandidate[]> {
   const candidateCount = params.candidateCount ?? DEFAULT_CANDIDATE_COUNT;
   const provider = (await getDefaultProviders()).suggestionsProvider;
@@ -225,6 +287,8 @@ export async function generateOptimizedPromptCandidates(params: {
       successes: params.successes,
       candidateCount,
       history: params.history,
+      clampMeta: params.clampMeta,
+      protectionDiagnostics: params.protectionDiagnostics,
     }),
   );
 
@@ -243,7 +307,15 @@ export async function generateOptimizedPromptCandidates(params: {
     );
   }
 
-  const candidates = normalizeCandidates(parsed, params.prompt, candidateCount);
+  const { candidates, tabuSkipped } = normalizeCandidates(
+    parsed,
+    params.prompt,
+    candidateCount,
+    params.seenPrompts,
+  );
+  if (tabuSkipped > 0) {
+    params.onTabuSkip?.(tabuSkipped);
+  }
   if (candidates.length === 0) {
     throw new Error('Optimizer provider returned no usable prompt candidates.');
   }
@@ -420,6 +492,10 @@ function validateOptimizationOptions(options: PromptOptimizationOptions): void {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
       throw new Error(`${name} must be a non-negative integer.`);
     }
+  }
+
+  if (options.protectionClamps !== undefined) {
+    normalizeProtectionClampsMode(options.protectionClamps);
   }
 
   if (options.validationSplit === undefined) {
@@ -697,6 +773,197 @@ function createEvaluationOptions(config: Partial<UnifiedConfig>): InternalEvalua
   };
 }
 
+function createMutedProbeTestSuite(params: {
+  baseTestSuite: TestSuite;
+  routingPrompt: Prompt;
+  seedPrompt: Prompt;
+  mutedPrompts: string[];
+  probeRows: EvaluateResult[];
+}): TestSuite {
+  const mutedPromptSpecs: Prompt[] = params.mutedPrompts.map((raw, idx) => {
+    const prompt = {
+      ...params.seedPrompt,
+      raw,
+      label: `${params.seedPrompt.label || 'prompt'} [knockout ${idx + 1}]`,
+    };
+    return {
+      ...prompt,
+      id: generateIdFromPrompt(prompt),
+    };
+  });
+  const mutedLabels = mutedPromptSpecs.map((prompt) => prompt.label).filter(Boolean) as string[];
+  const probeTests = params.probeRows.map((row) => {
+    const cloned = cloneTestCaseForOptimization(
+      row.testCase as unknown as Record<string, unknown>,
+    ) as AtomicTestCase;
+    return {
+      ...cloned,
+      prompts: extendPromptFilter(
+        cloned.prompts,
+        params.routingPrompt,
+        params.seedPrompt,
+        mutedLabels,
+      ),
+    };
+  });
+
+  return {
+    ...params.baseTestSuite,
+    prompts: mutedPromptSpecs,
+    providerPromptMap: buildCandidateProviderPromptMap(
+      params.baseTestSuite,
+      params.routingPrompt,
+      params.seedPrompt,
+      mutedLabels,
+    ),
+    defaultTest: undefined,
+    scenarios: undefined,
+    extensions: undefined,
+    tests: probeTests,
+  };
+}
+
+async function selectProtectedPromptFeedback(params: {
+  config: Partial<UnifiedConfig>;
+  optimizationConfig: Partial<UnifiedConfig>;
+  searchTestSuite: TestSuite;
+  routingPrompt: Prompt;
+  currentPromptSource: Prompt;
+  evalRecord: Eval;
+  promptIndex: number;
+  mode: ProtectionClampsMode;
+}): Promise<PromptFeedbackSelection> {
+  if (params.mode === 'off') {
+    return selectPromptFeedback(params.evalRecord, params.promptIndex);
+  }
+
+  const rows = params.evalRecord.results
+    .map((row) => asEvaluateResult(row))
+    .filter((row) => row.promptIdx === params.promptIndex);
+  const allFailures = rows.filter((row) => !row.success);
+  const allSuccesses = rows.filter((row) => row.success);
+  const passRate = rows.length > 0 ? allSuccesses.length / rows.length : 0;
+
+  const failures = sampleStratifiedFailures(allFailures, MAX_FAILURE_EXAMPLES);
+  if (allSuccesses.length === 0) {
+    return {
+      failures,
+      successes: [],
+      protectionStage: 'tfidf',
+      clampProbeCount: 0,
+    };
+  }
+
+  // Deduplicate passing rows by testIdx so `repeat > 1` does not duplicate identical test cases
+  const uniqueSuccesses: EvaluateResult[] = [];
+  const seenTestIndices = new Set<number>();
+  for (const row of allSuccesses) {
+    if (!seenTestIndices.has(row.testIdx)) {
+      seenTestIndices.add(row.testIdx);
+      uniqueSuccesses.push(row);
+    }
+  }
+
+  const clauses = parsePromptClauses(params.currentPromptSource.raw);
+  const rankedClauses = rankEditableClausesByFailureAffinity(
+    clauses,
+    failures,
+    MAX_KNOCKOUT_CLAUSES,
+  );
+  const shouldRunCounterfactual =
+    (params.mode === 'always' || passRate >= COUNTERFACTUAL_CLAMPS_PASS_RATE_THRESHOLD) &&
+    failures.length > 0 &&
+    rankedClauses.length >= 2 &&
+    uniqueSuccesses.length > 0;
+
+  if (!shouldRunCounterfactual) {
+    const selected = selectTfidfNearestPassingClamps(
+      failures,
+      uniqueSuccesses,
+      MAX_PROTECTION_CLAMPS,
+    );
+    const clampMeta = new Map(selected.map((item) => [item.result, item]));
+    return {
+      failures,
+      successes: selected.map((item) => item.result),
+      clampMeta,
+      clampProbeCount: 0,
+      protectionStage: 'tfidf',
+      protectionDiagnostics: {
+        stage: 'tfidf',
+        passRate: Number(passRate.toFixed(4)),
+        probeEvalCount: 0,
+        flippedProbeCount: 0,
+        probedClauses: [],
+        guidance:
+          'Preserve all mustPreserve passing boundary examples in successes while fixing the observed failures.',
+      },
+    };
+  }
+
+  const probeCandidates = selectTfidfNearestPassingClamps(
+    failures,
+    uniqueSuccesses,
+    MAX_KNOCKOUT_PROBES,
+  ).map((item) => item.result);
+  const mutedPrompts = rankedClauses.map((entry) =>
+    buildMutedClausePrompt(clauses, entry.clause.index),
+  );
+  const probeSuite = createMutedProbeTestSuite({
+    baseTestSuite: params.searchTestSuite,
+    routingPrompt: params.routingPrompt,
+    seedPrompt: params.currentPromptSource,
+    mutedPrompts,
+    probeRows: probeCandidates,
+  });
+  const probeEval = await evaluate(
+    cloneOptimizationTestSuite(probeSuite),
+    new Eval(params.optimizationConfig, { persisted: false }),
+    {
+      ...createEvaluationOptions(params.config),
+      repeat: 1,
+    },
+  );
+  const probeRowsOut = probeEval.results.map((row) => asEvaluateResult(row));
+  const knockoutPassMatrix: boolean[][] = rankedClauses.map((_, g) =>
+    probeCandidates.map((baseRow, k) => {
+      const koRow = probeRowsOut.find((r) => r.promptIdx === g && r.testIdx === k);
+      if (!koRow) {
+        return true;
+      }
+      return koRow.success && koRow.score >= baseRow.score;
+    }),
+  );
+
+  const solved = selectCounterfactualClampsBitwise({
+    probedClauses: rankedClauses,
+    probes: probeCandidates,
+    knockoutPassMatrix,
+    maxCount: MAX_PROTECTION_CLAMPS,
+  });
+  const clampMeta = new Map(solved.clamps.map((item) => [item.result, item]));
+  const probeEvalCount = rankedClauses.length * probeCandidates.length;
+
+  return {
+    failures,
+    successes: solved.clamps.map((item) => item.result),
+    clampMeta,
+    clampProbeCount: probeEvalCount,
+    protectionStage: 'counterfactual',
+    protectionDiagnostics: {
+      stage: 'counterfactual',
+      passRate: Number(passRate.toFixed(4)),
+      probeEvalCount,
+      flippedProbeCount: solved.flippedProbeCount,
+      targetClause: solved.targetClause?.label,
+      probedClauses: solved.probedClauseSummaries,
+      guidance: solved.targetClause
+        ? `Primary target clause ${solved.targetClause.label}: make surgical, exception-aware refinements that resolve failures without regressing any mustPreserve passing clamps.`
+        : 'Make surgical refinements that resolve failures without regressing any mustPreserve passing clamps.',
+    },
+  };
+}
+
 function assertOptimizationEvalHasResults(evalRecord: Eval | undefined, scope: string): void {
   if (evalRecord?.results.length === 0) {
     throw new Error(
@@ -756,7 +1023,21 @@ export async function optimizePromptTestSuite(
     throw new Error('Prompt optimization currently supports string prompts only.');
   }
 
-  let feedback = selectPromptFeedback(baselineEval, baselinePromptIndex);
+  const protectionMode = normalizeProtectionClampsMode(options.protectionClamps);
+  const tabuSet = protectionMode === 'off' ? undefined : new PromptTabuSet();
+  let tabuSkippedCount = 0;
+  tabuSet?.add(baselineSourcePrompt.raw);
+
+  let feedback = await selectProtectedPromptFeedback({
+    config,
+    optimizationConfig,
+    searchTestSuite,
+    routingPrompt: baselineSourcePrompt,
+    currentPromptSource: baselineSourcePrompt,
+    evalRecord: baselineEval,
+    promptIndex: baselinePromptIndex,
+    mode: protectionMode,
+  });
   let currentPrompt = baselinePrompt;
   let currentValidationPrompt = baselineValidationPrompt;
   let currentPromptSource = baselineSourcePrompt;
@@ -777,9 +1058,18 @@ export async function optimizePromptTestSuite(
   );
 
   for (let round = 1; round <= DEFAULT_ROUNDS; round += 1) {
+    const roundStage = feedback.protectionStage;
+    const roundProbeCount = feedback.clampProbeCount;
     const candidates = await generateRoundCandidatesOrStop(round, {
       prompt: currentPromptSource.raw,
-      ...feedback,
+      failures: feedback.failures,
+      successes: feedback.successes,
+      clampMeta: feedback.clampMeta,
+      protectionDiagnostics: feedback.protectionDiagnostics,
+      seenPrompts: tabuSet,
+      onTabuSkip: (skipped) => {
+        tabuSkippedCount += skipped;
+      },
       history,
     });
     // Later rounds frequently fail to produce *new* candidates as the prompt
@@ -788,6 +1078,9 @@ export async function optimizePromptTestSuite(
     // prompt found so far (a first-round failure rethrows inside the helper).
     if (candidates === null) {
       break;
+    }
+    for (const candidate of candidates) {
+      tabuSet?.add(candidate.prompt);
     }
     allCandidates = [...allCandidates, ...candidates];
 
@@ -848,7 +1141,16 @@ export async function optimizePromptTestSuite(
         label: roundBestPrompt.label,
       };
       const chosenPromptIndex = findPromptIndex(candidateEval.prompts, roundBestPrompt);
-      feedback = selectPromptFeedback(candidateEval, chosenPromptIndex);
+      feedback = await selectProtectedPromptFeedback({
+        config,
+        optimizationConfig,
+        searchTestSuite,
+        routingPrompt: baselineSourcePrompt,
+        currentPromptSource,
+        evalRecord: candidateEval,
+        promptIndex: chosenPromptIndex,
+        mode: protectionMode,
+      });
     }
 
     history.push({
@@ -864,6 +1166,10 @@ export async function optimizePromptTestSuite(
       chosenPrompt: currentPrompt,
       chosenValidationPrompt: currentValidationPrompt,
       improved: roundImproved,
+      ...(protectionMode !== 'off' && {
+        protectionStage: roundStage,
+        clampProbeCount: roundProbeCount,
+      }),
     });
   }
 
@@ -895,6 +1201,10 @@ export async function optimizePromptTestSuite(
     bestValidationPrompt,
     candidates: allCandidates,
     improved,
+    ...(protectionMode !== 'off' && {
+      protectionClamps: protectionMode,
+      tabuSkippedCount,
+    }),
     rounds,
     searchTestCount,
     validationSplit: validationTestCount > 0 ? options.validationSplit : undefined,

@@ -214,6 +214,7 @@ promptfoo optimize
 promptfoo optimize -c path/to/promptfooconfig.yaml
 promptfoo optimize --prompt-index 1 --provider-index 0
 promptfoo optimize --validation-split 0.2
+promptfoo optimize --protection-clamps
 ```
 
 The default config is loaded implicitly when `-c` is omitted. Optimization
@@ -225,6 +226,7 @@ targets one resolved prompt/provider pair at a time.
 | `--prompt-index <index>`        | Zero-based resolved prompt index to optimize                                                                 | `0`                    |
 | `--provider-index <index>`      | Zero-based resolved provider index to optimize against                                                       | `0`                    |
 | `--validation-split <fraction>` | Hold out up to half of the configured test cases for validation scoring while search uses the remaining set. | none                   |
+| `--protection-clamps [mode]`    | Guard fragile passing tests against regressions (`off`, `auto`, or `always`; bare flag defaults to `auto`).  | `off`                  |
 
 When `--validation-split` is omitted, optimization uses the full eval set and
 may overfit to the configured cases.
