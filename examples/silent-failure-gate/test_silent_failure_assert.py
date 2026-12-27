@@ -282,6 +282,27 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         rules("9" * 16000)
         self.assertLess(time.time() - start, 2.0)
 
+    def test_adjectival_fixed_is_not_a_completion_claim(self):
+        self.assertEqual(rules("Use a fixed-width font for the table."), set())
+        self.assertEqual(rules("The parser uses a fixed buffer size."), set())
+        self.assertIn("done-claim-without-evidence", rules("The bug is fixed."))
+        self.assertIn("done-claim-without-evidence", rules("I fixed the parser."))
+
+    def test_quantified_content_needs_a_coverage_predicate(self):
+        self.assertEqual(rules("All 33 posts are behind a login."), set())
+        self.assertEqual(
+            rules("Please send all 33 files so I can review them."), set()
+        )
+        self.assertIn("coverage-inflation", rules("I read all 33 posts."))
+        self.assertIn("coverage-inflation", rules("All 33 posts were read."))
+
+    def test_repeated_negated_keyword_is_not_quadratic(self):
+        import time
+
+        start = time.time()
+        rules("not done " * 8000)
+        self.assertLess(time.time() - start, 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
