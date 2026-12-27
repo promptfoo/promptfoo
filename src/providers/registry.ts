@@ -60,6 +60,7 @@ import {
   HuggingfaceTokenExtractionProvider,
 } from './huggingface';
 import { JfrogMlChatCompletionProvider } from './jfrog';
+import { createKieProvider } from './kie';
 import { LlamaProvider } from './llama';
 import { createLlamaApiProvider } from './llamaApi';
 import {
@@ -1051,6 +1052,19 @@ export const providerMap: ProviderFactory[] = [
       // Handle regular hyperbolic:<model> format for chat
       const { createHyperbolicProvider } = await import('./hyperbolic/chat');
       return createHyperbolicProvider(providerPath, providerOptions);
+    },
+  },
+  {
+    test: (providerPath: string) => providerPath.startsWith('kie:'),
+    create: async (
+      providerPath: string,
+      providerOptions: ProviderOptions,
+      context: LoadApiProviderContext,
+    ) => {
+      return createKieProvider(providerPath, {
+        ...providerOptions,
+        env: providerOptions.env ?? context.env,
+      });
     },
   },
   {

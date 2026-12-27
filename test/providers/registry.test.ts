@@ -683,6 +683,14 @@ describe('Provider Registry', () => {
     );
 
     it.each([
+      ['kie:gpt-5.4', 'kie:responses:gpt-5.4', 'https://api.kie.ai/openai/v1', 'KIE_API_KEY'],
+      [
+        'kie:claude-sonnet-4-6',
+        'kie:messages:claude-sonnet-4-6',
+        'https://api.kie.ai/anthropic',
+        'KIE_API_KEY',
+      ],
+      ['kie:grok-4-3', 'kie:xai:grok-4-3', 'https://api.kie.ai/xai/v1', 'KIE_API_KEY'],
       [
         'meta:muse-spark-1.3-contributor',
         'meta:responses:muse-spark-1.3-contributor',
@@ -1179,6 +1187,10 @@ describe('Provider Registry', () => {
       ['novita:chat:', 'Novita model name is required'],
       ['novita:', 'Novita model name is required'],
       ['meta:embedding:foo', 'does not expose'],
+      ['kie:', 'Kie AI model name is required'],
+      ['kie:responses:', 'Kie AI model name is required'],
+      ['kie:embedding:foo', 'does not support the "embedding" sub-type'],
+      ['kie:unknown:foo', 'Unknown Kie AI provider sub-type "unknown"'],
     ])('diagnoses invalid route %s', async (path, reason) => {
       await expect(loadApiProvider(path)).rejects.toThrow(reason);
     });

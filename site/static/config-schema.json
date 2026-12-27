@@ -429,6 +429,9 @@
         "JFROG_API_KEY": {
           "type": "string"
         },
+        "KIE_API_KEY": {
+          "type": "string"
+        },
         "LANGFUSE_BASE_URL": {
           "type": "string"
         },
