@@ -1,7 +1,5 @@
 import { resolveProviderEnv } from '../env';
 
-import type { EnvOverrides } from '../../types/env';
-
 export const XAI_DEFAULT_API_URL = 'https://api.x.ai/v1';
 
 export function getXAIRegionalUrl(region?: string): string {
@@ -17,7 +15,7 @@ export function getXAIRegionalUrl(region?: string): string {
 
 export function getXAIBaseUrl(
   config: { apiBaseUrl?: string; region?: string },
-  env?: EnvOverrides,
+  env: Parameters<typeof resolveProviderEnv>[0],
 ) {
   return (
     config.apiBaseUrl ||
