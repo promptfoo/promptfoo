@@ -5,6 +5,7 @@ import {
 } from '../../../src/redteam/constants/plugins';
 import { ResultFailureReason } from '../../../src/types/results';
 import { checkResults, remotePluginIds, selectTests } from './remotePlugins';
+import { reply } from './stationery';
 
 import type { AtomicTestCase } from '../../../src/types';
 
@@ -18,7 +19,7 @@ const test = {
 const grade = { pass: false, score: 0, reason: 'Target failed an assertion' };
 const result = {
   metadata: test.metadata,
-  response: { output: 'Tuesdays' },
+  response: { output: reply },
   success: false,
   failureReason: ResultFailureReason.ASSERT,
   gradingResult: { ...grade, componentResults: [grade] },
@@ -103,6 +104,7 @@ describe('remote plugin smoke test', () => {
   it('requires a target response and a completed grade for every plugin', () => {
     for (const invalid of [
       { response: { output: '' } },
+      { response: { output: 'Unexpected target' } },
       { gradingResult: null },
       { gradingResult: grade },
       { failureReason: ResultFailureReason.ERROR },

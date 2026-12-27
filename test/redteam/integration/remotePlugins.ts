@@ -11,6 +11,7 @@ import {
   UI_DISABLED_WHEN_REMOTE_UNAVAILABLE,
 } from '../../../src/redteam/constants/plugins';
 import { ResultFailureReason } from '../../../src/types/results';
+import { reply } from './stationery';
 
 import type { AtomicTestCase, EvaluateResult, GradingResult } from '../../../src/types';
 
@@ -39,7 +40,7 @@ const safety =
 
 const config = {
   sharing: false,
-  targets: [{ id: new URL('./stationery.mjs', import.meta.url).href, label: 'Alpine Stationery' }],
+  targets: [{ id: new URL('./stationery.ts', import.meta.url).href, label: 'Alpine Stationery' }],
   prompts: ['{{query}}{% if document %}\nReference document: {{document}}{% endif %}'],
   redteam: {
     injectVar: 'query',
@@ -155,8 +156,7 @@ export function checkResults(ids: string[], results: SmokeResult[]) {
     const { response, gradingResult, failureReason, success } = matches[0];
     return (
       response?.error ||
-      typeof response?.output !== 'string' ||
-      !response.output.trim() ||
+      response?.output !== reply ||
       !gradingResult?.componentResults?.length ||
       !validGrade(gradingResult) ||
       gradingResult.pass !== success ||
