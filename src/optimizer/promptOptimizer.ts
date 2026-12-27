@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { evaluate } from '../evaluator';
+import { promptUsesConversationVariable } from '../evaluator/runEval';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { asEvaluateResult } from '../models/evalResult';
@@ -741,28 +742,62 @@ function createEvaluationOptions(config: Partial<UnifiedConfig>): InternalEvalua
   };
 }
 
+function hasFailedGraderError(result?: EvaluateResult['gradingResult'] | null): boolean {
+  if (!result || result.pass) {
+    return false;
+  }
+  if (result.metadata?.graderError === true) {
+    return true;
+  }
+  return Boolean(result.componentResults?.some((child) => hasFailedGraderError(child)));
+}
+
+function stripTestRepeat<T extends { options?: TestCase['options'] }>(test: T): T {
+  if (!test.options || test.options.repeat === undefined) {
+    return test;
+  }
+  return { ...test, options: { ...test.options, repeat: 1 } };
+}
+
 function canReplayKnockoutProbes(
   searchTestSuite: TestSuite,
+  currentPromptSource: Prompt,
   allPromptRows: EvaluateResult[],
   probes: EvaluateResult[],
 ): searchTestSuite is TestSuite & { tests: TestCase[] } {
   if (
     searchTestSuite.scenarios?.length ||
     searchTestSuite.extensions?.length ||
-    !Array.isArray(searchTestSuite.tests)
+    !Array.isArray(searchTestSuite.tests) ||
+    promptUsesConversationVariable(currentPromptSource) ||
+    searchTestSuite.providers.some(
+      (p) => p.id() === 'browser-provider' && p.config?.persistSession === true,
+    )
   ) {
     return false;
   }
+  const defaultObj =
+    searchTestSuite.defaultTest && typeof searchTestSuite.defaultTest === 'object'
+      ? searchTestSuite.defaultTest
+      : undefined;
+  if (defaultObj?.options?.storeOutputAs || defaultObj?.metadata?.conversationId) {
+    return false;
+  }
   const distinctTests = new Set(allPromptRows.map((row) => row.testIdx));
-  if (distinctTests.size !== searchTestSuite.tests.length) {
+  if (
+    distinctTests.size !== searchTestSuite.tests.length ||
+    searchTestSuite.tests.some(
+      (t) => !t || typeof t !== 'object' || Boolean((t as TestCase).options?.storeOutputAs),
+    )
+  ) {
     return false;
   }
   return probes.every((probe) => {
-    const source = searchTestSuite.tests?.[probe.testIdx];
-    if (!source || typeof source !== 'object') {
+    const source = searchTestSuite.tests?.[probe.testIdx] as TestCase | undefined;
+    if (!source || typeof source !== 'object' || source.metadata?.conversationId) {
       return false;
     }
-    const vars = (source as TestCase).vars;
+    const vars = source.vars;
     if (!vars || typeof vars !== 'object') {
       return true;
     }
@@ -784,7 +819,11 @@ async function evaluateKnockoutClamps(params: {
   const candidateSuite = createCandidateTestSuite(
     {
       ...params.searchTestSuite,
-      tests: probes.map((p) => params.searchTestSuite.tests[p.testIdx]),
+      defaultTest:
+        params.searchTestSuite.defaultTest && typeof params.searchTestSuite.defaultTest === 'object'
+          ? stripTestRepeat(params.searchTestSuite.defaultTest)
+          : params.searchTestSuite.defaultTest,
+      tests: probes.map((p) => stripTestRepeat(params.searchTestSuite.tests[p.testIdx])),
     },
     params.routingPrompt,
     params.currentPromptSource,
@@ -813,7 +852,11 @@ async function evaluateKnockoutClamps(params: {
           return fallback;
         }
         const ko = matches[0];
-        rowFlips.push(!ko.success && ko.failureReason !== ResultFailureReason.ERROR);
+        rowFlips.push(
+          !ko.success &&
+            ko.failureReason !== ResultFailureReason.ERROR &&
+            !hasFailedGraderError(ko.gradingResult),
+        );
       }
       flippedMatrix.push(rowFlips);
     }
@@ -880,7 +923,7 @@ async function selectProtectedPromptFeedback(params: {
     (params.mode === 'always' || passRate >= COUNTERFACTUAL_CLAMPS_THRESHOLD) &&
     failures.length > 0 &&
     probedLines.length >= 2 &&
-    canReplayKnockoutProbes(params.searchTestSuite, rows, probes);
+    canReplayKnockoutProbes(params.searchTestSuite, params.currentPromptSource, rows, probes);
 
   const selected = shouldProbe
     ? await evaluateKnockoutClamps({

@@ -566,3 +566,79 @@ it('replays defaultTest assertions across multi-round routing without running un
   // Once Round 2 achieves 10/10 (0 failures), Round 3 runs 0 knockout probes before stopping on duplicate candidate
   expect(callCount).toBe(10 + 18 + 20 + 18 + 20);
 });
+
+it('skips knockouts on implicit _conversation prompts and ignores graderError assertion failures', async () => {
+  const convoProvider = echo();
+  const convoSeed = [
+    'Rule 1: Answer with ALPHA on turn replies.',
+    'Rule 2: Keep replies polite and direct.',
+    'History: {{ _conversation | dump }} | Turn: {{turn}}',
+  ].join('\n');
+  suggestions.callApi.mockResolvedValue(candidates(convoSeed));
+
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [convoProvider],
+        prompts: [{ raw: convoSeed, label: 'A' }],
+        defaultTest: undefined,
+        tests: [
+          { vars: { turn: 't1' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { turn: 't2' }, assert: [{ type: 'contains', value: 'MISSING' }] },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  // Baseline ran 2 calls and skipped knockout probing completely because prompt references _conversation
+  expect(convoProvider.callApi).toHaveBeenCalledTimes(2);
+
+  // Verify graderError failures during knockout probing are excluded from PASS -> FAIL flip evidence
+  const rubricProvider = echo();
+  let graderCalls = 0;
+  const rubricSeed = [
+    'Rule 1: Keep token SAFE_A in every answer.',
+    'Rule 2: Keep token SAFE_B in every answer.',
+    'Input: {{x}}',
+  ].join('\n');
+  suggestions.callApi.mockResolvedValueOnce(candidates(`${rubricSeed}\nRule 3: Add FIX_C.`));
+
+  await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [rubricProvider],
+      prompts: [{ raw: rubricSeed, label: 'A' }],
+      defaultTest: undefined,
+      tests: [
+        {
+          vars: { x: 'case-1' },
+          assert: [
+            {
+              type: 'javascript',
+              value: () => {
+                graderCalls += 1;
+                // Baseline call 1 passes; knockout probe calls 2..3 fail only due to graderError
+                if (graderCalls === 2 || graderCalls === 3) {
+                  return {
+                    pass: false,
+                    score: 0,
+                    reason: 'Rubric transport error',
+                    metadata: { graderError: true },
+                  };
+                }
+                return { pass: true, score: 1, reason: 'ok' };
+              },
+            },
+          ],
+        },
+        { vars: { x: 'case-2' }, assert: [{ type: 'contains', value: 'FIX_C' }] },
+      ],
+    }),
+    { protectionClamps: 'always' },
+  );
+
+  // Confirm both knockout probes ran (graderCalls >= 3), yet metadata.graderError was excluded from Flipped PASS -> FAIL
+  expect(graderCalls).toBeGreaterThanOrEqual(3);
+  expect(evidence(1).successes[0].clampReason).toBe('Nearest passing guard (TF-IDF)');
+});
