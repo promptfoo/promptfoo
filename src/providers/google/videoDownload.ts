@@ -81,12 +81,14 @@ export class UntrustedVideoRedirect extends Error {
 /** Callers choose credentials for the initial URL. Never restore them after an origin change. */
 export async function downloadGoogleVideo(url: URL, request: VideoRequest, maxRedirects = 5) {
   for (let hops = 0; ; hops++) {
+    request.signal?.throwIfAborted();
     const { status, headers, data } = await requestVideo(url, request).catch((err) => {
       request.signal?.throwIfAborted();
       // Transport errors can include signed URLs.
       const code = err?.response?.status;
       throw new Error(typeof code === 'number' ? `HTTP ${code}` : 'Network error');
     });
+    request.signal?.throwIfAborted();
     if (status >= 200 && status < 300 && data) {
       return Buffer.from(data);
     }

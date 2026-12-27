@@ -190,6 +190,13 @@ describe('Veo credentials and routing', () => {
   const credentials = () => JSON.stringify(serviceAccount('owner'));
   const invalidCredentials = JSON.stringify({ client_email: 'missing-key@fixture.invalid' });
 
+  it('rejects a region that would send provider credentials outside Google', async () => {
+    expect((await generate({ ...vertex, region: 'other.example/path' })).error).toContain(
+      'Invalid Vertex region',
+    );
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('authenticates create, poll and download as the provider while the prompt selects the model', async () => {
     const uri = 'https://storage.googleapis.com/provider/video.mp4';
     reply(pending);
@@ -520,6 +527,27 @@ describe.each([
       expect(result.error).toBe(`${kind} file not found: ${path.join(basePath, 'missing')}`);
       expect(http).not.toHaveBeenCalled();
     });
+  });
+
+  it('stores an already completed job without polling again', async () => {
+    reply({ ...completed, name: operationName });
+    await expectOwnedVideo(await generate(config), 'video/mp4');
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('stops polling on caller cancellation and never stores the result', async () => {
+    const controller = new AbortController();
+    const options = { abortSignal: controller.signal };
+    const provider = new GoogleVideoProvider(model, { config });
+    reply(pending);
+    http.mockImplementationOnce(async () => {
+      controller.abort(new Error('Stopped polling'));
+      return Response.json(completed);
+    });
+    await expect(provider.callApi('Draw', context(), options)).rejects.toThrow();
+    await expect(provider.callApi('Draw', context(), options)).rejects.toThrow();
+    expect(http).toHaveBeenCalledTimes(2);
+    await expectNoAssets();
   });
 
   it('waits between polls and starts none at the deadline', async () => {
