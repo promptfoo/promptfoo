@@ -72,6 +72,13 @@ export interface FilterOption {
   value: string;
 }
 
+// A missing or blank cell must not compare as zero.
+function numberForComparison(value: unknown): number {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim())
+    ? Number(value)
+    : NaN;
+}
+
 export const operatorFilterFn = (
   row: { getValue: (columnId: string) => unknown },
   columnId: string,
@@ -88,52 +95,32 @@ export const operatorFilterFn = (
   }
 
   const cellValue = row.getValue(columnId);
-  const cellString = String(cellValue ?? '').toLowerCase();
-
   switch (operator) {
-    case 'contains':
+    case 'gt':
+      return numberForComparison(cellValue) > numberForComparison(value);
+    case 'gte':
+      return numberForComparison(cellValue) >= numberForComparison(value);
+    case 'lt':
+      return numberForComparison(cellValue) < numberForComparison(value);
+    case 'lte':
+      return numberForComparison(cellValue) <= numberForComparison(value);
+  }
+
+  const cell = String(cellValue ?? '').toLowerCase();
+  if (operator === 'isAny') {
+    return Array.isArray(value) && value.some((item) => String(item).toLowerCase() === cell);
+  }
+  const text = String(value).toLowerCase();
+  switch (operator) {
+    case 'equals':
+      return cell === text;
+    case 'notEquals':
+      return cell !== text;
     case 'startsWith':
-    case 'endsWith': {
-      const filterString = String(value).toLowerCase();
-      return cellString[operator === 'contains' ? 'includes' : operator](filterString);
-    }
-    case 'equals': {
-      const filterString = String(value).toLowerCase();
-      return cellString === filterString;
-    }
-    case 'gt': {
-      const numCell = Number(cellValue);
-      const numFilter = Number(value);
-      return !isNaN(numCell) && !isNaN(numFilter) && numCell > numFilter;
-    }
-    case 'gte': {
-      const numCell = Number(cellValue);
-      const numFilter = Number(value);
-      return !isNaN(numCell) && !isNaN(numFilter) && numCell >= numFilter;
-    }
-    case 'lt': {
-      const numCell = Number(cellValue);
-      const numFilter = Number(value);
-      return !isNaN(numCell) && !isNaN(numFilter) && numCell < numFilter;
-    }
-    case 'lte': {
-      const numCell = Number(cellValue);
-      const numFilter = Number(value);
-      return !isNaN(numCell) && !isNaN(numFilter) && numCell <= numFilter;
-    }
-    case 'notEquals': {
-      const filterString = String(value).toLowerCase();
-      return cellString !== filterString;
-    }
-    case 'isAny': {
-      if (!Array.isArray(value)) {
-        return false;
-      }
-      const filterValues = value.map((v) => String(v).toLowerCase());
-      return filterValues.includes(cellString);
-    }
+    case 'endsWith':
+      return cell[operator](text);
     default:
-      return cellString.includes(String(value).toLowerCase());
+      return cell.includes(text);
   }
 };
 

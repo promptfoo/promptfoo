@@ -152,6 +152,43 @@ it('reports a missing pinned evaluation', async () => {
   table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
   await visit();
   expect(screen.getByText('404 Eval not found')).toBeVisible();
+  await go('/eval/next');
+  expectResults('next');
+});
+
+it('ignores a late failure after navigating to a valid evaluation', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await go('/eval/next');
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('next');
+});
+
+it.each([
+  '{',
+  '{}',
+  '[null]',
+  JSON.stringify([{ ...filter, operator: 'gt' }]),
+  '[{"type":"severity","operator":"equals","value":3}]',
+])('loads the evaluation without invalid URL filters (%s)', async (param) => {
+  await visit('/eval/first?filter=' + encodeURIComponent(param));
+  expectResults('first');
+  expect(location.search).toBe('');
+});
+
+it('ignores a pending deletion signal after leaving the deleted evaluation', async () => {
+  await visit();
+  const response = deferred<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(response.promise);
+  const deletion = update({ deletedEvalIds: ['first'] });
+  await go('/eval/next');
+  await act(async () => {
+    response.resolve(Response.json({ data: [] }));
+    await deletion;
+  });
+  expect(url()).toBe('/eval/next');
+  expectResults('next');
 });
 
 it('uses the last requested evaluation when both responses arrive after navigation', async () => {
@@ -166,71 +203,9 @@ it('uses the last requested evaluation when both responses arrive after navigati
   expectResults('next', 'Destination');
 });
 
-it('restores the search for each evaluation on navigation and Back', async () => {
-  await visit('/eval/first?search=weather');
-  const timers = useTestTimers({ shouldAdvanceTime: true });
-  await userEvent.type(screen.getByDisplayValue('weather'), 's');
-  await go('/eval/next?search=rain');
-  expect(screen.getByDisplayValue('rain')).toBeVisible();
-  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
-  await act(() => router.navigate(-1));
-  await act(() => timers.advanceByAsync(350));
-  expect(new URLSearchParams(location.search).get('search')).toBe('weather');
-  expect(screen.getByDisplayValue('weather')).toBeVisible();
-  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
-});
-
-it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
-  const first = deferred<Response>();
-  table.mockReturnValueOnce(first.promise);
-  if (fails) {
-    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
-  }
-  await visit();
-  let pending!: Promise<void>;
-  await act(async () => {
-    pending = update({ evalId: 'first' });
-  });
-  await act(async () => {
-    first.resolve(Response.json({}, { status: 404 }));
-    await pending;
-  });
-  if (fails) {
-    expect(screen.getByText('404 Eval not found')).toBeVisible();
-  } else {
-    expectResults('first');
-  }
-});
-
-it('ignores a stale 404 after navigating to another evaluation', async () => {
-  const first = deferred<Response>();
-  table.mockReturnValueOnce(first.promise);
-  await visit();
-  await go('/eval/next');
-  await act(async () => first.resolve(Response.json({}, { status: 404 })));
-  expectResults('next');
-});
-
-it('does not restore a deleted table when the initial request completes', async () => {
-  const finish = deferTable();
-  await visit();
-  await send(null);
-  await act(async () => finish('Deleted'));
-  expectEmpty();
-});
-
-it.each(['{', '{}', '[null]', '[{"type":"unknown"}]'])(
-  'loads the evaluation despite an invalid filter parameter %s',
-  async (raw) => {
-    await visit('/eval/first?filter=' + encodeURIComponent(raw));
-    expectResults('first');
-    expect(table.mock.calls[0][1].searchParams.has('filter')).toBe(false);
-  },
-);
-
 it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
   recents = null;
-  await visit();
+  await visit('/eval/first?mode=failures');
   expectResults('first');
   await act(async () => {
     await state().fetchEvalData('first', {
@@ -331,6 +306,15 @@ it.each([
   },
 );
 
+it('clears a deleted evaluation on the root even if discovery fails', async () => {
+  await visit('/eval');
+  await init();
+  expectResults('first');
+  recents = null;
+  await send({ deletedEvalIds: ['first'] });
+  expectEmpty();
+});
+
 it('loads the survivor when a bulk delete on the root reports no IDs', async () => {
   await visit('/eval');
   await init();
@@ -375,6 +359,42 @@ it('uses the new filter mode on the same socket and reconnects and refetches aft
   expect(table.mock.lastCall![1].pathname).toBe('/proxy/api/eval/first/table');
   expect(socket.disconnect).toHaveBeenCalledOnce();
   expect(io).toHaveBeenLastCalledWith('', { path: '/proxy/socket.io' });
+});
+
+it('restores the search for each evaluation on navigation and Back', async () => {
+  await visit('/eval/first?search=weather');
+  const timers = useTestTimers({ shouldAdvanceTime: true });
+  await userEvent.type(screen.getByDisplayValue('weather'), 's');
+  await go('/eval/next?search=rain');
+  expect(screen.getByDisplayValue('rain')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('rain');
+  await act(() => router.navigate(-1));
+  await act(() => timers.advanceByAsync(350));
+  expect(new URLSearchParams(location.search).get('search')).toBe('weather');
+  expect(screen.getByDisplayValue('weather')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('weather');
+});
+
+it.each([true, false])('settles a 404 with a queued refresh (refresh fails: %s)', async (fails) => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  if (fails) {
+    table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  }
+  await visit();
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = update({ evalId: 'first' });
+  });
+  await act(async () => {
+    first.resolve(Response.json({}, { status: 404 }));
+    await pending;
+  });
+  if (fails) {
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  } else {
+    expectResults('first');
+  }
 });
 
 it('opens another eval without its predecessor’s row hints and preserves the source URL on Back', async () => {
@@ -427,37 +447,25 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
 });
 
-it('keeps shared search, presence filters and detail hints on first load and refresh', async () => {
+it('applies legacy metric and valueless filters on the initial request without rewriting the URL', async () => {
   const legacy = { value: 'speed', sortIndex: 9, type: 'metric', operator: 'equals', id: 'old' };
   const exists = {
     type: 'metadata',
     field: 'team',
     operator: 'exists',
-    value: '',
     logicOperator: 'or',
   };
-  const defined = { type: 'metric', field: 'accuracy', operator: 'is_defined', value: '' };
-  const filters = [legacy, exists, defined, { ...filter, value: '' }];
-  const source =
-    '/eval/first?search=weather&rowId=51&filter=' +
-    encodeURIComponent(JSON.stringify(filters)) +
-    hash;
-  useResultsViewSettingsStore.getState().setComparisonEvalIds(['previous']);
-  await visit(source);
-  await send({ evalId: 'first' });
-  expect(url()).toBe(source);
-  expect(state().filters.values[0].id).not.toBe(legacy.id);
-  expect(state().filters.appliedCount).toBe(3);
-  expect(table).toHaveBeenCalledTimes(2);
-  for (const [, { searchParams }] of table.mock.calls) {
-    expect(searchParams.has('comparisonEvalIds')).toBe(false);
-    expect(searchParams.get('search')).toBe('weather');
-    expect(searchParams.getAll('filter').map((raw) => JSON.parse(raw))).toMatchObject([
-      { ...defined, field: 'speed', logicOperator: 'and' },
-      exists,
-      defined,
-    ]);
-  }
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
+  const [metric] = state().filters.values;
+  expect(metric.id).not.toBe(legacy.id);
+  expect(state().filters.appliedCount).toBe(2);
+  expect(
+    table.mock.calls[0][1].searchParams.getAll('filter').map((value) => JSON.parse(value)),
+  ).toEqual([
+    { logicOperator: 'and', type: 'metric', operator: 'is_defined', value: '', field: 'speed' },
+    { ...exists, value: '' },
+  ]);
+  expect(new URLSearchParams(location.search).get('filter')).toBe(JSON.stringify([legacy, exists]));
 });
 
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
@@ -485,12 +493,41 @@ it.each([
   async (suffix, expected) => {
     await visit();
     act(() => state().addFilter(filter));
-    await go('/eval/first' + suffix);
+    // Details dialogs can update browser history without a router navigation.
+    window.history.replaceState(history.state, '', '/eval/first' + suffix);
     expect(state().filters.appliedCount).toBe(1);
     act(() => state().resetFilters());
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it('restores filters from same-eval navigation and Back', async () => {
+  await visit();
+  await go('/eval/first?filter=' + encodeURIComponent(JSON.stringify([filter])));
+  expect(state().filters.values[0]).toMatchObject(filter);
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(state().filters.appliedCount).toBe(0));
+});
+
+it('preserves the comparison and unfinished filters when changing the result mode', async () => {
+  await visit();
+  act(() => {
+    useResultsViewSettingsStore.getState().setComparisonEvalIds(['second']);
+    state().addFilter({ ...filter, value: '' });
+  });
+  const draft = state().filters.values[0];
+  await go('/eval/first?mode=failures');
+  expect(useResultsViewSettingsStore.getState().comparisonEvalIds).toEqual(['second']);
+  expect(state().filters.values).toEqual([draft]);
+});
+
+it('does not restore a deleted table when the initial request completes', async () => {
+  const finish = deferTable();
+  await visit();
+  await send(null);
+  await act(async () => finish('Deleted'));
+  expectEmpty();
+});
 
 it('does not retain previous server results when a newer table request fails', async () => {
   await visit();

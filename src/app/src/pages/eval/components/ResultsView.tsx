@@ -62,9 +62,9 @@ const MIN_VIEWPORT_HEIGHT_FOR_CHARTS = 1100;
 
 interface ResultsViewProps {
   recentEvals: ResultLightweightWithLabel[];
+  pickerRef?: React.Ref<HTMLButtonElement>;
   onRecentEvalSelected: (file: string) => void;
   defaultEvalId?: string;
-  requestedEvalId?: string | null;
 }
 
 interface ResultsChartsSectionProps {
@@ -243,9 +243,9 @@ export function ResultsChartsSection({
 
 export default function ResultsView({
   recentEvals,
+  pickerRef,
   onRecentEvalSelected,
   defaultEvalId,
-  requestedEvalId,
 }: ResultsViewProps) {
   const navigate = useNavigate();
   const replaceEvalParam = useReplaceEvalParam();
@@ -289,12 +289,11 @@ export default function ResultsView({
   const updateSearch = (text: string) => replaceEvalParam('search', text || null);
   const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
 
-  // A link owns the committed query. Cancel pending edits even on a quick round trip.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on evaluation navigation
-  React.useLayoutEffect(() => {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: discard pending input on evaluation changes too.
+  React.useEffect(() => {
     setSearchInputValue(debouncedSearchText);
-    return () => debouncedUpdate.cancel();
-  }, [requestedEvalId, evalId, debouncedSearchText, debouncedUpdate]);
+    return debouncedUpdate.cancel;
+  }, [evalId, debouncedSearchText, debouncedUpdate]);
 
   const handleClearSearch = () => {
     setSearchInputValue('');
@@ -302,7 +301,6 @@ export default function ResultsView({
     updateSearch('');
   };
 
-  const switching = requestedEvalId && requestedEvalId !== evalId;
   const viewParam = searchParams.get('view');
   const activeView: ActiveView = viewParam === 'report' ? 'report' : 'results';
   const setActiveView = React.useCallback(
@@ -675,7 +673,6 @@ export default function ResultsView({
     </>
   );
 
-  const actions = activeView === 'report' ? reportActions : config && evalActionsMenuItems;
   return (
     <>
       <div
@@ -686,15 +683,18 @@ export default function ResultsView({
         }}
       >
         <EvalHeader
+          pickerRef={pickerRef}
           recentEvals={recentEvals}
           onRecentEvalSelected={onRecentEvalSelected}
           defaultEvalId={defaultEvalId}
           activeView={activeView}
           onActiveViewChange={setActiveView}
-          actions={switching ? undefined : actions}
+          actions={
+            activeView === 'report' ? reportActions : config ? evalActionsMenuItems : undefined
+          }
           contentClassName={activeView === 'report' ? 'max-w-7xl mx-auto w-full' : undefined}
         >
-          {!switching && activeView === 'results' && (
+          {activeView === 'results' && (
             <ResultsChartsSection
               key={`${currentEvalId}:${isRedteamEval ? 'redteam' : resultsChartsUnavailableReasons.length ? 'ineligible' : 'eligible'}`}
               isRedteamEval={isRedteamEval}
@@ -822,8 +822,7 @@ export default function ResultsView({
             </div>
           )}
         </EvalHeader>
-        {switching && <Spinner className="size-5" />}
-        {!switching && activeView === 'results' && (
+        {activeView === 'results' && (
           <div className="px-4 flex flex-1 min-h-0 flex-col">
             <ResultsTable
               key={currentEvalId}
@@ -837,7 +836,7 @@ export default function ResultsView({
             />
           </div>
         )}
-        {!switching && activeView === 'report' && validEvalId && (
+        {activeView === 'report' && validEvalId && (
           <React.Suspense
             fallback={
               <div className="flex flex-col gap-3 justify-center items-center h-36">

@@ -180,36 +180,65 @@ interface ColumnState {
   columnVisibility: VisibilityState;
 }
 
-export const resultsFilterSchema = z.object({
-  type: z.enum(['metric', 'metadata', 'plugin', 'strategy', 'severity', 'policy']),
-  operator: z.enum([
-    'equals',
-    'not_equals',
-    'contains',
-    'not_contains',
-    'exists',
-    'is_defined',
-    'eq',
-    'neq',
-    'gt',
-    'gte',
-    'lt',
-    'lte',
-  ]),
-  value: z.union([z.string(), z.number()]).default(''),
-  logicOperator: z.enum(['and', 'or']).optional(),
-  field: z.string().optional(),
-});
+const filterOperators = {
+  metric: ['is_defined', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
+  metadata: ['equals', 'contains', 'not_contains', 'exists'],
+  plugin: ['equals', 'not_equals'],
+  strategy: ['equals'],
+  severity: ['equals'],
+  policy: ['equals'],
+} as const;
 
-type FilterInput = z.infer<typeof resultsFilterSchema>;
+const filterSchema = z
+  .object({
+    type: z.enum(Object.keys(filterOperators) as (keyof typeof filterOperators)[]),
+    operator: z.enum(Object.values(filterOperators).flat()),
+    value: z.union([z.string(), z.number()]).default(''),
+    logicOperator: z.enum(['and', 'or']).optional(),
+    field: z.string().optional(),
+  })
+  .refine((filter) => filter.type === 'metadata' || typeof filter.value === 'string');
+
+type FilterInput = z.infer<typeof filterSchema>;
 export type ResultsFilterType = FilterInput['type'];
 export type ResultsFilterOperator = FilterInput['operator'];
-
 export type ResultsFilter = FilterInput & {
-  id: string;
   logicOperator: 'and' | 'or';
+  id: string;
   sortIndex: number;
 };
+
+export function operatorsFor(type: ResultsFilterType): readonly ResultsFilterOperator[] {
+  return filterOperators[type];
+}
+
+export function parseFiltersParam(param: string | null): FilterInput[] | null {
+  if (!param) {
+    return [];
+  }
+  try {
+    const filters = filterSchema
+      .array()
+      .parse(JSON.parse(param))
+      .map((filter) => {
+        // Older metric links used the value as the metric name.
+        if (filter.type === 'metric' && filter.operator === 'equals' && !filter.field) {
+          return {
+            ...filter,
+            operator: 'is_defined' as const,
+            field: String(filter.value),
+            value: '',
+          };
+        }
+        return filter;
+      });
+    return filters.every((filter) => operatorsFor(filter.type).includes(filter.operator))
+      ? filters
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 type MetadataValues =
   | { status: 'loading'; controller: AbortController }
@@ -499,7 +528,7 @@ export const useTableStore = create<TableState>()(
         table,
         highlightedResultsCount: computeHighlightCount(table),
         userRatedResultsCount: computeUserRatedCount(table),
-        filters: prevState.filters,
+        activeEvalQuery: table ? prevState.activeEvalQuery : null,
       }));
     },
 
