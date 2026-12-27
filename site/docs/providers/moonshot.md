@@ -5,7 +5,7 @@ description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi K3 a
 
 # Moonshot (Kimi)
 
-[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for its Kimi models. The Moonshot provider extends the [OpenAI provider](/docs/providers/openai/), so all of its options are supported.
+[Moonshot AI](https://platform.kimi.ai/) provides an OpenAI-compatible API for its Kimi models. It uses the [OpenAI chat provider's configuration options](/docs/providers/openai/). Supported parameters depend on the Moonshot model.
 
 ## Setup
 
@@ -27,7 +27,7 @@ Use the exact model ID from your account's [model list](https://platform.kimi.ai
 
 ## Configuration
 
-K3.2 Flash always reasons. Leave sampling parameters unset. To reduce latency, set `reasoning_effort`. Set `showThinking: false` to grade only the answer.
+K3.2 Flash always reasons. Leave sampling parameters unset. The example reduces reasoning effort from the default `max` to `medium` and grades only the final answer.
 
 ```yaml
 providers:
@@ -35,19 +35,16 @@ providers:
     config:
       reasoning_effort: medium
       showThinking: false
+prompts:
+  - 'Reply with a JSON object containing the sum of 2 and 3.'
+tests:
+  - assert:
+      - type: is-json
 ```
 
-### Configuration Options
+You can configure streaming (`stream`), JSON mode (`response_format`) and tool calling (`tools` and `tool_choice`) for models that support them.
 
-The provider accepts every option the [OpenAI provider](/docs/providers/openai/) supports. Commonly used:
-
-- `temperature`, `max_tokens`, `top_p`, `presence_penalty`, `frequency_penalty`
-- `stream`
-- `response_format` (JSON mode), `tools` / `tool_choice` (function calling)
-- `showThinking` — set to `false` to drop a thinking model's reasoning from the graded output (default `true`)
-- To track costs, set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token. Divide [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. The `cost` option supplies a flat fallback.
-
-Any other parameter supported by the OpenAI provider is forwarded as-is.
+Cost tracking is opt-in. Set `inputCost`, `outputCost` and `cacheReadCost` in USD per token by dividing [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. Use `cost` for a flat fallback rate. Cached tokens use the input rate unless you set `cacheReadCost`.
 
 ## Kimi thinking models
 
