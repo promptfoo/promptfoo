@@ -614,12 +614,10 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
         state: overrides?.state ?? config.state,
         questions: overrides?.questions ?? config.questions,
         assets: overrides?.assets ?? config.assets,
+        reference_date: overrides?.reference_date ?? config.reference_date,
       };
       const input = renderVarsInObject(templates, { ...context?.vars, prompt });
-      return this.ask(
-        { ...input, state: input.state === undefined ? prompt : input.state },
-        options,
-      );
+      return this.ask({ ...input, state: input.state ?? prompt }, options);
     }
     if (context.prompt.label !== 'llm-rubric') {
       return { error: 'OpenRouter Decisions supports llm-rubric and classifier assertions only.' };
@@ -701,14 +699,13 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
   }
 
   private async ask(
-    input: { state: unknown; questions: unknown; assets?: unknown },
+    input: { state: unknown; questions: unknown; assets?: unknown; reference_date?: unknown },
     options?: CallApiOptionsParams,
   ): Promise<DecisionsResult> {
     const signal = options?.abortSignal;
     const parsed = requestSchema.safeParse({
       model: this.modelName,
       ...input,
-      reference_date: this.config.reference_date,
       provider: this.config.provider,
       session_id: this.config.session_id,
       user: this.config.user,

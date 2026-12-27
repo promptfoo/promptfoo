@@ -111,6 +111,20 @@ describe('OpenRouter Decisions', () => {
     expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer scoped-key');
   });
 
+  it('can extract a date from an asset alone using the test reference date', async () => {
+    const assets = { invoice: { format: 'pdf', data_base64: 'dGVzdA==' } };
+    const questions = { due: { type: 'extract_date' } };
+    const answers = { due: { type: 'extract_date', value: '2026-12-31' } };
+    reply({ answers });
+    const target = provider({ assets, questions, reference_date: '{{today}}' });
+    const result = await target.callApi('', {
+      prompt: { raw: '', label: 'invoice' },
+      vars: { today: '2026-12-01' },
+    });
+    expect(body()).toEqual({ model, state: '', questions, assets, reference_date: '2026-12-01' });
+    expect(result.output).toEqual(answers);
+  });
+
   it('does not mistake BYOK charges for total cost and respects explicit rates', async () => {
     reply({ usage: { ...usage, is_byok: true } });
     expect((await provider().callApi('ticket')).cost).toBeUndefined();
@@ -119,7 +133,11 @@ describe('OpenRouter Decisions', () => {
 
   it('grades the output, ignoring direct state and questions, and normalizes scores', async () => {
     reply({ answers: { grade: { type: 'noul', noul: 0.5 } } });
-    const binary = await provider({ state: 'ignored', assets: {} }).callApi('', grading);
+    const binary = await provider({
+      state: 'ignored',
+      assets: {},
+      reference_date: '{{today}}',
+    }).callApi('', grading);
     expect(binary.output).toMatchObject({ pass: true, score: 0.5 });
     expect(body()).toEqual({
       model,
