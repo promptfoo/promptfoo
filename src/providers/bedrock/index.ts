@@ -2498,11 +2498,13 @@ export function getHandlerForModel(
     );
   }
 
-  const defaultType = isBedrockErgoProfile(modelName) ? 'ergo' : undefined;
   if (modelName.includes('arn:') && modelName.includes('inference-profile')) {
-    const inferenceModelType = config?.inferenceModelType || defaultType;
+    const inferenceModelType = config?.inferenceModelType;
     switch (inferenceModelType) {
       case undefined:
+        if (isBedrockErgoProfile(modelName) || getBedrockGlmProfileVersion(modelName)) {
+          return BEDROCK_MODEL.OPENAI_COMPAT;
+        }
         throw new Error(
           'Inference profile requires inferenceModelType to be specified in config. ' +
             'Options: claude, ergo, nova, nova2, llama (defaults to v4), llama2, llama3, llama3.1, llama3.2, llama3.3, llama4, mistral, cohere, ai21, titan, deepseek, openai, qwen, xai, zai, minimax, moonshot, nvidia, writer, gemma',
