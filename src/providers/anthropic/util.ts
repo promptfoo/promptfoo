@@ -542,8 +542,12 @@ export function normalizeAnthropicModelName(modelName: string): string {
 
 /** Shared gateways may use opaque deployment aliases. Only match complete known model IDs. */
 export function isKnownClaudeModelWithDeprecatedSampling(modelId: string): boolean {
+  // Unity Gateway system services are model IDs, so newer Claude versions
+  // can use the same generation fallback as native Anthropic requests.
+  if (modelId.startsWith('system.ai.claude-')) {
+    return isSamplingParamsDeprecatedClaudeModel(modelId.slice('system.ai.'.length));
+  }
   const canonical = normalizeAnthropicModelName(modelId)
-    .replace(/^system\.ai\.(claude-.+?)(?:-pre-efs-zdr)?$/, '$1') // Databricks Unity Gateway
     .replace(/-v\d+:\d+$/, '') // Bedrock revision
     .replace(/(?:[-@]\d{8}|-latest)$/, '') // dated snapshot or model alias
     .replace(/(\d)\.(\d)/, '$1-$2'); // OpenRouter uses dotted versions

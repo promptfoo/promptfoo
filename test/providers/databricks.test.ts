@@ -54,6 +54,23 @@ describe('Databricks chat endpoints', () => {
     },
   );
 
+  it.each([
+    ['private', 'system.ai.claude-sonnet-5-6', '/ai-gateway/mlflow/v1'],
+    ['system.ai.gpt-6-3-astra', 'private', '/serving-endpoints'],
+  ])('uses the effective service when %s is configured as %s', async (name, model, route) => {
+    const provider = await loadApiProvider('databricks:' + name, {
+      options: {
+        env: { ...providerEnv, OPENAI_ORGANIZATION: 'private-org' },
+        config: { apiHost: 'wrong.test', passthrough: { model } },
+      },
+    });
+    await provider.callApi('hello');
+    const [sent] = request.mock.calls[0];
+    expect(sent.headers.has('openai-organization')).toBe(false);
+    expect(sent.url).toBe(`https://provider.test${route}/chat/completions`);
+    expect(await sent.json()).toMatchObject({ model });
+  });
+
   it('applies GPT request rules without changing the service name', async () => {
     const model = 'system.ai.gpt-6-3-astra';
     const provider = await loadApiProvider('databricks:' + model, {
@@ -92,7 +109,7 @@ describe('Databricks chat endpoints', () => {
     },
   );
 
-  it.each(['system.ai.claude-opus-5-5', 'system.ai.claude-fable-5-2-pre-efs-zdr'])(
+  it.each(['system.ai.claude-opus-5-6', 'system.ai.claude-fable-5-2-pre-efs-zdr'])(
     'removes unsupported sampling after a Unity service override to %s',
     async (model) => {
       const provider = await loadApiProvider('databricks:system.ai.gpt-6-3-astra', {

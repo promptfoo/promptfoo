@@ -55,6 +55,10 @@ export type DatabricksMosaicAiProviderOptions = ProviderOptions & {
 export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompletionProvider {
   config: DatabricksMosaicAiCompletionOptions;
 
+  protected override getGenAISystem(): string {
+    return 'databricks';
+  }
+
   // Unity Gateway spells GPT versions with hyphens. Normalize for request rules
   // only, preserving the service name on the wire and for billing.
   protected override normalizeCapabilityModelName(modelName: string): string {
@@ -83,13 +87,15 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
     const cleanWorkspaceUrl = workspaceUrl.replace(/\/$/, '');
 
     // Unity Gateway model services and workspace serving endpoints use different URLs.
-    const unity = modelName.startsWith('system.ai.');
+    const model = (providerOptions.config?.passthrough as { model?: unknown })?.model ?? modelName;
+    const unity = typeof model === 'string' && model.startsWith('system.ai.');
     const apiBaseUrl = `${cleanWorkspaceUrl}/${unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints'}`;
 
     const mergedConfig: DatabricksMosaicAiCompletionOptions = {
       ...(unity && { omitDefaults: true }),
       ...providerOptions.config,
       apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
+      apiHost: undefined,
       apiBaseUrl,
       // The shared OpenAI transport sends additional request fields via passthrough.
       ...(providerOptions.config?.usageContext && {
