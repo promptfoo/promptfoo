@@ -1,4 +1,3 @@
-import { isSafeTokenCount } from '../../util/numeric';
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
@@ -531,7 +530,7 @@ export function calculateBedrockCost(
   serviceTier?: BedrockServiceTier,
   cacheWrite1hTokens = 0,
 ): number | undefined {
-  if (!isSafeTokenCount(promptTokens) || !isSafeTokenCount(completionTokens)) {
+  if (promptTokens === undefined || completionTokens === undefined || promptTokens < 0) {
     return undefined;
   }
   // Reserved throughput is billed as fixed monthly capacity per reserved TPM, not per token.
@@ -621,7 +620,12 @@ export function calculateBedrockCost(
     multiplier = geographicMultiplier * serviceTierMultiplier,
   ) => {
     // None of these profile rate cards lists a one-hour cache-write price.
-    if (cacheWrite1hTokens !== 0 || ![cacheReadTokens, cacheWriteTokens].every(isSafeTokenCount)) {
+    if (
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
+        (count) => !Number.isSafeInteger(count) || count < 0,
+      )
+    ) {
       return undefined;
     }
     return (
