@@ -5,6 +5,7 @@ import {
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
 } from '../tracing/toolAttributes';
+import { sanitizeObject } from '../util/sanitizer';
 import { matchesPattern } from './traceUtils';
 
 import type { TraceData, TraceSpan } from '../types/tracing';
@@ -478,7 +479,10 @@ export function formatTrajectoryArgs(args: unknown): string {
   }
 
   try {
-    const serialized = JSON.stringify(args);
+    // Reasons are saved and exported, so secrets such as an API key in `env` are left out.
+    const serialized = JSON.stringify(
+      sanitizeObject(args, { context: 'trajectory arguments', maxDepth: Infinity }),
+    );
     if (serialized !== undefined) {
       return serialized;
     }

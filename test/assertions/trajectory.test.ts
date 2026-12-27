@@ -474,6 +474,25 @@ describe('shell tool calls', () => {
     }
   });
 
+  it('leaves secrets out of the reason but still matches on them', async () => {
+    const args = { cmd: 'pwd', env: { API_KEY: 'hunter2', LANG: 'C' } };
+    const trace = createTrace([toolSpan('exec_command', JSON.stringify(args))]);
+    const type = 'trajectory:tool-args-match';
+
+    for (const [assertionType, expected, pass] of [
+      [type, { cmd: 'pwd' }, true],
+      [type, { env: args.env }, true],
+      [type, { cmd: 'ls' }, false],
+      [`not-${type}`, { cmd: 'pwd' }, false],
+      [`not-${type}`, { cmd: 'ls' }, true],
+    ] as const) {
+      const value = { name: 'exec_command', args: expected };
+      const result = await runTraceAssertion({ type: assertionType, value } as Assertion, trace);
+      expect(result).toMatchObject(verdict(pass, '"API_KEY":"[REDACTED]","LANG":"C"'));
+      expect(result.reason).not.toContain('hunter2');
+    }
+  });
+
   it('does not match a span named after its command by that command', async () => {
     const trace = createTrace([
       { ...toolSpan('exec_command', '{"cmd":"git status"}'), name: 'git status' },
