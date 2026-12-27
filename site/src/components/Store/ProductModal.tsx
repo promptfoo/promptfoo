@@ -139,7 +139,6 @@ function SingleProductModal({ selectedProduct }: { selectedProduct: FourthwallPr
     setError(null);
     try {
       await addToCart(selectedVariantId);
-      closeProductModal();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to add item. Please try again.');
     }

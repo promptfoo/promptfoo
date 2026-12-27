@@ -134,6 +134,13 @@ export function useProducts(collectionSlug: string = 'all') {
 // Cart operations
 const CART_STORAGE_KEY = 'promptfoo_cart_id';
 
+function addItems(items: FourthwallCartRequestItem[], cartId?: string) {
+  return apiFetch<FourthwallCart>(cartId ? `/carts/${cartId}/add` : '/carts', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
+
 export function useCart() {
   const [cart, setCart] = useState<FourthwallCart | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -154,16 +161,6 @@ export function useCart() {
     }
   }, []);
 
-  const createCart = useCallback(async (items: FourthwallCartRequestItem[]) => {
-    const newCart = await apiFetch<FourthwallCart>('/carts', {
-      method: 'POST',
-      body: JSON.stringify({ items }),
-    });
-    storage.setItem(CART_STORAGE_KEY, newCart.id);
-    setCart(newCart);
-    return newCart;
-  }, []);
-
   const addItemsToCart = useCallback(
     async (items: FourthwallCartRequestItem[]) => {
       for (const item of items) {
@@ -173,20 +170,15 @@ export function useCart() {
       setIsLoading(true);
       setError(null);
       try {
-        if (!cart) {
-          return await createCart(items);
-        }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/add`, {
-          method: 'POST',
-          body: JSON.stringify({ items }),
-        });
+        const updatedCart = await addItems(items, cart?.id);
+        if (!cart) storage.setItem(CART_STORAGE_KEY, updatedCart.id);
         setCart(updatedCart);
         return updatedCart;
       } finally {
         setIsLoading(false);
       }
     },
-    [cart, createCart],
+    [cart],
   );
 
   const addToCart = useCallback(
@@ -232,10 +224,7 @@ export function useCart() {
       // only after every batch succeeds so a failure leaves the original intact.
       let replacement: FourthwallCart | undefined;
       for (const items of batches.values()) {
-        replacement = await apiFetch<FourthwallCart>(
-          replacement ? `/carts/${replacement.id}/add` : '/carts',
-          { method: 'POST', body: JSON.stringify({ items }) },
-        );
+        replacement = await addItems(items, replacement?.id);
       }
       if (replacement) {
         storage.setItem(CART_STORAGE_KEY, replacement.id);

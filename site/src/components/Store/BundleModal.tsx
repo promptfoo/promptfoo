@@ -48,7 +48,6 @@ export function BundleModal({ bundle }: { bundle: FourthwallBundle }) {
         bundle.id,
         bundle.offers.map((offer) => selectedVariants[offer.id]),
       );
-      closeProductModal();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to add bundle. Please try again.');
     }

@@ -27,8 +27,7 @@ const CartContext = createContext<CartContextValue | null>(null);
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const cart = useCart();
 
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  const [selectedProduct, setSelectedProduct] = useState<FourthwallCatalogItem | null>(null);
+  const [panel, setPanel] = useState<'cart' | { product: FourthwallCatalogItem } | null>(null);
   const [couponCode, setCouponCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -81,19 +80,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     storage.removeItem(COUPON_STORAGE_KEY);
   }, []);
 
-  const openCart = useCallback(() => setIsCartOpen(true), []);
-  const closeCart = useCallback(() => setIsCartOpen(false), []);
-
-  const openProductModal = useCallback((product: FourthwallCatalogItem) => {
-    setSelectedProduct(product);
-  }, []);
-
-  const closeProductModal = useCallback(() => {
-    setSelectedProduct(null);
-  }, []);
+  const closePanel = useCallback(() => setPanel(null), []);
 
   function showCart(updated: FourthwallCart) {
-    openCart();
+    // A delayed add should not replace a modal the buyer opened in the meantime.
+    setPanel((current) => (current === panel ? 'cart' : current));
     return updated;
   }
 
@@ -101,12 +92,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     ...cart,
     addToCart: (...args) => cart.addToCart(...args).then(showCart),
     addBundleToCart: (...args) => cart.addBundleToCart(...args).then(showCart),
-    isCartOpen,
-    openCart,
-    closeCart,
-    selectedProduct,
-    openProductModal,
-    closeProductModal,
+    isCartOpen: panel === 'cart',
+    openCart: () => setPanel('cart'),
+    closeCart: closePanel,
+    selectedProduct: panel === 'cart' ? null : (panel?.product ?? null),
+    openProductModal: (product) => setPanel({ product }),
+    closeProductModal: closePanel,
     couponCode,
     clearCoupon,
   };

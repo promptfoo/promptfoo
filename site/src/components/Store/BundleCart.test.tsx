@@ -248,3 +248,17 @@ it('keeps the original cart while a later replacement batch is pending and after
   await userEvent.click(await cartButton(2));
   expect(checkout().searchParams.get('cartId')).toBe('existing-cart');
 });
+
+it('keeps a newly opened bundle visible when an earlier add finishes', async () => {
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  renderStore({ products, replies: [promise] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  await userEvent.click(button('Add to Cart'));
+  await userEvent.click(button('Close'));
+  await userEvent.click(button('View Sticker Pack'));
+  resolve(Response.json(standalone));
+  expect(await screen.findByRole('button', { name: 'Add to Cart' })).toBeEnabled();
+  expect(stickerOption()).toBeVisible();
+  await userEvent.click(button('Close'));
+  expect(await cartButton(1)).toBeVisible();
+});
