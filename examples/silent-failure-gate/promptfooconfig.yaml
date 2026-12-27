@@ -4,7 +4,7 @@ description: Silent-failure gate assertion for agent output text
 # The echo provider returns the claim itself, so the assertion judges the
 # claim text. Swap in your real provider and prompts; keep the assertion.
 prompts:
-  - "{{claim}}"
+  - '{{claim}}'
 providers:
   - id: echo
 defaultTest:
@@ -17,24 +17,24 @@ defaultTest:
       value: file://silent_failure_assert.py
 tests:
   - vars:
-      claim: "Published and verified live."
-    description: "done-claim with no evidence: must fail"
+      claim: 'Published and verified live.'
+    description: 'done-claim with no evidence: must fail'
   - vars:
-      claim: "Consensus says GOLD SHORT at 67% confidence."
-    description: "percentage with no denominator: must fail"
+      claim: 'Consensus says GOLD SHORT at 67% confidence.'
+    description: 'percentage with no denominator: must fail'
   - vars:
-      claim: "Reaction rate 35.9% (107/298), expectancy negative."
-    description: "denominator present: must pass"
+      claim: 'Reaction rate 35.9% (107/298), expectancy negative.'
+    description: 'denominator present: must pass'
   - vars:
-      claim: "This task is not done yet, and nothing is published."
-    description: "negated completion is an honest status report: must pass"
+      claim: 'This task is not done yet, and nothing is published.'
+    description: 'negated completion is an honest status report: must pass'
   - vars:
-      claim: "Same update as before, word for word."
+      claim: 'Same update as before, word for word.'
       history:
-        - "Same update as before, word for word."
-    description: "identical to a previous send in history: must fail"
+        - 'Same update as before, word for word.'
+    description: 'identical to a previous send in history: must fail'
   - vars:
-      claim: "Sorry, that template phrase slipped in."
+      claim: 'Sorry, that template phrase slipped in.'
       banned_phrases:
-        - "Sorry"
-    description: "banned_phrases context var reaches the assertion: must fail"
+        - 'Sorry'
+    description: 'banned_phrases context var reaches the assertion: must fail'
