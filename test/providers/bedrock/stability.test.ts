@@ -107,11 +107,14 @@ it('reports invocation failures without exposing submitted image data', async ()
   expect(result.error).not.toContain(png);
 });
 
-it('fails before invocation for missing profiles, guardrails and malformed JSON', async () => {
+it('rejects invalid profiles, missing inputs and guardrails before invocation', async () => {
+  const prefixed = await loadApiProvider('bedrock:us.' + core);
+  expect((await prefixed.callApi('A forest')).error).toContain('bedrock:' + core);
   const bare = await loadApiProvider('bedrock:' + edit.slice(3));
   expect((await bare.callApi('{}')).error).toContain('bedrock:' + edit);
   const provider = await loadApiProvider('bedrock:' + edit);
   expect((await provider.callApi('{"image":}')).error).toContain('Invalid JSON');
+  expect((await provider.callApi('A forest')).error).toContain('JSON request with image');
   const context = {
     vars: {},
     prompt: { raw: '{}', label: 'edit', config: { guardrailIdentifier: 'test' } },

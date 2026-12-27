@@ -61,26 +61,33 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    if (PRICES.has(`us.${this.modelName}`)) {
-      return { error: `Use bedrock:us.${this.modelName} for this image service.` };
+    const price = PRICES.get(this.modelName);
+    const usProfile = this.modelName.startsWith('us.');
+    const alternate = usProfile ? this.modelName.slice(3) : `us.${this.modelName}`;
+    if (price === undefined && PRICES.has(alternate)) {
+      return { error: `Use bedrock:${alternate} for this image service.` };
     }
     const guardrail = this.getGuardrailSettings(context?.prompt?.config);
     if (guardrail.guardrailIdentifier || guardrail.guardrailVersion) {
       return { error: 'This Stability AI image provider does not support Bedrock guardrails.' };
     }
-    let params: Record<string, unknown> = { prompt };
-    if (prompt.trimStart().startsWith('{')) {
-      try {
-        params = JSON.parse(prompt);
-      } catch {
-        return { error: 'Invalid JSON object in Stability AI request.' };
+    let params: Record<string, unknown>;
+    try {
+      params = prompt.trimStart().startsWith('{') ? JSON.parse(prompt) : { prompt };
+    } catch {
+      return { error: 'Invalid JSON object in Stability AI request.' };
+    }
+    for (const key of ['image', 'mask', 'init_image', 'style_image']) {
+      const input = params[key];
+      if (typeof input === 'string') {
+        params[key] = input.replace(/^data:image\/[^,]+;base64,/i, '');
       }
-      for (const key of ['image', 'mask', 'init_image', 'style_image']) {
-        const input = params[key];
-        if (typeof input === 'string') {
-          params[key] = input.replace(/^data:image\/[^,]+;base64,/i, '');
-        }
-      }
+    }
+
+    if (price !== undefined && usProfile && !params.image && !params.init_image) {
+      return {
+        error: 'Stability AI image services require a JSON request with image or init_image.',
+      };
     }
 
     options?.abortSignal?.throwIfAborted();
@@ -139,11 +146,9 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
       }
       images.push({ data: `data:${mimeType};base64,${value}`, mimeType });
     }
-    const price = PRICES.get(this.modelName);
     const region = getBedrockRuntimeBillingRegion(this.getRegion(), this.config.endpoint);
     const priced =
-      region === 'us-west-2' ||
-      (this.modelName.startsWith('us.') && ['us-east-1', 'us-east-2'].includes(region));
+      region === 'us-west-2' || (usProfile && ['us-east-1', 'us-east-2'].includes(region));
     return {
       output: images[0].data,
       images,
