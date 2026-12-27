@@ -48,6 +48,7 @@ export async function capture(interactions, prompt, abortSignal) {
       await session.send({ event_type: 'world_setup', world_prompt: { text: prompt } });
       let frames = 0;
       for await (const e of session.receive()) {
+        signal.throwIfAborted();
         if (e.event_type === 'error') throw new Error('Genie reported a stream error');
         if (e.event_type === 'interaction.completed') {
           completed = true;
@@ -57,7 +58,13 @@ export async function capture(interactions, prompt, abortSignal) {
         frames++;
         if (frames !== 1 && frames !== 72) continue;
         const image = Buffer.from(e.delta.data, 'base64');
-        if (image[0] !== 0xff || image[1] !== 0xd8) throw new Error('Expected a JPEG frame');
+        if (
+          image.length < 4 ||
+          image.readUInt16BE() !== 0xffd8 ||
+          image.readUInt16BE(image.length - 2) !== 0xffd9
+        ) {
+          throw new Error('Expected a JPEG frame with start and end markers');
+        }
         samples.push(image);
         if (frames === 1) {
           await session.send({ event_type: 'user_action', action: 'key_down', input: 'key_w' });

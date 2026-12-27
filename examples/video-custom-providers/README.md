@@ -19,6 +19,8 @@ ALLOW_VIDEO_CHARGES=yes npx promptfoo@latest eval --no-cache
 
 The provider submits a four-second 720p [OpenRouter video job](https://openrouter.ai/docs/guides/overview/multimodal/video-generation), polls every 30 seconds and downloads the first MP4. It accepts only the default OpenRouter host and the job's own URLs. It returns the filename, job ID and reported cost. Cost is omitted for bring-your-own-key requests, which may incur separate upstream charges. The ten-minute timeout stops polling. The job can continue on OpenRouter.
 
+To recover a lost job ID, set `VIDEO_IDEMPOTENCY_KEY` to a unique value **before** the first run. If submission times out, repeat the same request with the same key and credentials within 24 hours. See OpenRouter’s [idempotency limits](https://openrouter.ai/docs/api_reference/videos#idempotent-retries-and-recovering-a-lost-job-id). A later retry can start a second paid job.
+
 ## Sample a Genie 4 session
 
 Set `GEMINI_API_KEY` for a paid Gemini Developer API project. Only this example requires Google's experimental live Interactions SDK.

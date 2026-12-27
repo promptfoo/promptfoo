@@ -22,9 +22,13 @@ export default class MuseVideo {
     const timeout = AbortSignal.timeout(600_000);
     const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
     async function request(url, body) {
+      const headers = { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
+      if (body && process.env.VIDEO_IDEMPOTENCY_KEY) {
+        headers['Idempotency-Key'] = process.env.VIDEO_IDEMPOTENCY_KEY;
+      }
       const response = await fetch(url, {
         method: body ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+        headers,
         body: body && JSON.stringify(body),
         signal,
         redirect: 'error',

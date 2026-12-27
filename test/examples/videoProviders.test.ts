@@ -59,6 +59,7 @@ describe('custom video examples', () => {
   it.each([200, 429])('retains the charge after a %i Muse download response', async (status) => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test');
     vi.stubEnv('ALLOW_VIDEO_CHARGES', 'yes');
+    vi.stubEnv('VIDEO_IDEMPOTENCY_KEY', 'original-submit');
     const url = 'https://openrouter.ai/api/v1/videos/job';
     const content = url + '/content?index=0';
     const fetch = vi
@@ -76,6 +77,8 @@ describe('custom video examples', () => {
     vi.stubGlobal('fetch', fetch);
     const { default: Muse } = await load('muse-video.mjs');
     const result = await new Muse().callApi('pond');
+    expect(fetch.mock.calls[0][1].headers['Idempotency-Key']).toBe('original-submit');
+    expect(fetch.mock.calls[1][1].headers).not.toHaveProperty('Idempotency-Key');
     if (status === 429) {
       expect(result).toMatchObject({ cost: 0.32, error: expect.stringContaining('HTTP 429') });
       return;
@@ -92,27 +95,39 @@ describe('custom video examples', () => {
       await unlink(result.output);
     }
   });
-  it('cancels immediately if the first Genie sample is unusable', async () => {
-    const session = {
-      send: vi.fn(),
-      cancel: vi.fn().mockRejectedValue(new Error('Socket closed')),
-      detach: vi.fn(() => {
-        throw new Error('Socket cleanup failed');
-      }),
-      async *receive() {
-        yield { event_type: 'step.delta', delta: { type: 'video', data: 'AAAA' } };
-      },
-    };
-    const interactions = {
-      create: async () => ({ id: 'demo' }),
-      connect: async () => session,
-      cancel: vi.fn().mockResolvedValue(undefined),
-    };
-    const { capture } = await load('genie.mjs');
-    await expect(capture(interactions, 'pond')).rejects.toThrow('Expected a JPEG');
-    expect(session.send).toHaveBeenCalledOnce();
-    expect(interactions.cancel).toHaveBeenCalledOnce();
-  });
+  it.each(['corrupt', 'aborted'])(
+    'cancels without steering when the first frame is %s',
+    async (kind) => {
+      const controller = new AbortController();
+      const session = {
+        send: vi.fn(),
+        cancel: vi.fn().mockRejectedValue(new Error('Socket closed')),
+        detach: vi.fn(() => {
+          throw new Error('Socket cleanup failed');
+        }),
+        async *receive() {
+          if (kind === 'aborted') {
+            controller.abort(new Error('stopped'));
+          }
+          yield {
+            event_type: 'step.delta',
+            delta: { type: 'video', data: kind === 'aborted' ? '/9j/2Q==' : '/9g=' },
+          };
+        },
+      };
+      const interactions = {
+        create: async () => ({ id: 'demo' }),
+        connect: async () => session,
+        cancel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { capture } = await load('genie.mjs');
+      await expect(capture(interactions, 'pond', controller.signal)).rejects.toThrow(
+        kind === 'aborted' ? 'stopped' : 'Expected a JPEG',
+      );
+      expect(session.send).toHaveBeenCalledOnce();
+      expect(interactions.cancel).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([true, false])('stops Genie when completion is acknowledged: %s', async (acknowledge) => {
     const session = {
