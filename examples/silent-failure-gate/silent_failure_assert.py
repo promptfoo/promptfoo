@@ -34,8 +34,10 @@ EVIDENCE = [
     r"~/[\w./-]+",
     r"\b\d{4}-\d{2}-\d{2}\b",
     r"\b\d{1,2}:\d{2}\b",
-    r"\bid[:= ]",
-    r"شناسه",
+    # An ID label alone is not evidence ("no id is available" must not
+    # pass); require a structured value after the label.
+    r"\bid\s*[:=]\s*[\w-]{3,}",
+    r"شناسه\s*[:=]\s*[\w-]{3,}",
     r"ساعت \d",
 ]
 TIER_JUMP = [
@@ -59,8 +61,10 @@ SKIP_COUNT = [
     r"\bskipped[: ]*\d+",
     r"\bblocked[: ]*\d+",
     r"\d+ (skipped|blocked)",
-    "ردشده",
-    "مسدود",
+    # Persian labels need a numeric count too: "مسدود: نامشخص"
+    # (blocked: unknown) is not a skipped/blocked count.
+    r"(?:ردشده|مسدود)\s*[:：]?\s*[\d۰-۹٠-٩]+",
+    r"[\d۰-۹٠-٩]+\s*(?:ردشده|مسدود)",
 ]
 SUPERLATIVE = [
     # "#1" only with ranking context: "Merged PR #1" is a reference,
@@ -193,8 +197,30 @@ def check_empathy_template(text, rep, banned=None):
         )
 
 
+COVERAGE_DENIAL = re.compile(
+    r"\b(?:not|never|n['’]t|unable|couldn['’]t|cannot|can['’]t)\b"
+    r"|نتوانست|نخواندم|نخوانده",
+    re.IGNORECASE,
+)
+
+
+def _unnegated_coverage_claim(text):
+    # "I could not read all 33 posts; only five were accessible" is an
+    # honest partial-coverage disclosure, not a full-coverage claim.
+    for pattern in COVERAGE:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            clause_start = max(
+                text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،"
+            )
+            before = text[clause_start + 1 : m.start()]
+            last_words = " ".join(before.split()[-6:])
+            if not COVERAGE_DENIAL.search(last_words):
+                return True
+    return False
+
+
 def check_coverage_inflation(text, rep):
-    if _any(COVERAGE, text) and not _any(SKIP_COUNT, text):
+    if _unnegated_coverage_claim(text) and not _any(SKIP_COUNT, text):
         rep.findings.append(
             Finding(
                 "coverage-inflation",
@@ -216,8 +242,20 @@ def check_superlative(text, rep):
 
 
 def check_duplicate(text, rep, history=None):
+    # Periods inside URLs and decimal numbers are not sentence ends:
+    # two different links must not collapse into one identical fragment.
+    protected = re.sub(
+        r"https?://\S+",
+        lambda m: m.group(0).replace(".", "\x00"),
+        text,
+    )
+    protected = re.sub(
+        r"(\d)\.(\d)", lambda m: m.group(1) + "\x00" + m.group(2), protected
+    )
     sentences = [
-        s.strip() for s in re.split(r"[.!?؟\n]+", text) if len(s.strip()) > 25
+        s.strip()
+        for s in re.split(r"[.!?؟\n]+", protected)
+        if len(s.strip()) > 25
     ]
     if len(sentences) != len(set(sentences)):
         rep.findings.append(
