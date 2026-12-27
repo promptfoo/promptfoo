@@ -18,16 +18,60 @@ const OPAQUE_CREDENTIAL_PATH_SEGMENT =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}|(?:token|key|secret|credential|auth)[-_][a-z0-9._-]{8,}|eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)$/i;
 
 function authorityHasUserinfo(value: string, authorityStart: number): boolean {
-  let authorityEnd = authorityStart;
-  while (authorityEnd < value.length) {
-    const char = value[authorityEnd];
+  let userinfoLength = 0;
+  for (let i = authorityStart; i < value.length; i++) {
+    const char = value[i];
     const code = char.charCodeAt(0);
+    // WHATWG URL parsing strips ASCII tab and newline characters before
+    // parsing, so they can appear inside a credential-bearing authority.
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      continue;
+    }
     if (char === '/' || char === '?' || char === '#' || code <= 0x20 || code === 0x7f) {
       break;
     }
-    authorityEnd++;
+    if (char === '@') {
+      return userinfoLength > 0;
+    }
+    userinfoLength++;
   }
-  return value.slice(authorityStart, authorityEnd).indexOf('@') > 0;
+  return false;
+}
+
+/**
+ * Decode the start of a base64/base64url token without Node's Buffer so this
+ * helper stays usable in browser bundles. Only the presence of the `:` byte
+ * separator in Basic credentials is needed.
+ */
+function basicTokenContainsSeparator(token: string): boolean {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let bits = 0;
+  let bitCount = 0;
+  for (const char of token) {
+    if (char === '=') {
+      break;
+    }
+    let value = alphabet.indexOf(char);
+    if (value === -1) {
+      if (char === '-') {
+        value = 62;
+      } else if (char === '_') {
+        value = 63;
+      } else {
+        continue;
+      }
+    }
+    bits = (bits << 6) | value;
+    bitCount += 6;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      if (((bits >> bitCount) & 0xff) === 0x3a) {
+        return true;
+      }
+      bits &= (1 << bitCount) - 1;
+    }
+  }
+  return false;
 }
 
 /**
@@ -420,7 +464,7 @@ export function looksLikeSecret(value: string): boolean {
   // cacheable and are not mistaken for credentials.
   const basicToken = /^Basic\s+(\S+)/i.exec(value)?.[1];
   if (basicToken && /^[A-Za-z0-9+/_-]+={0,2}$/.test(basicToken)) {
-    if (basicToken.length >= 20 || Buffer.from(basicToken, 'base64').includes(':')) {
+    if (basicToken.length >= 20 || basicTokenContainsSeparator(basicToken)) {
       return true;
     }
   }

@@ -2,6 +2,7 @@ import { format } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  looksLikeSecret,
   sanitizeBody,
   sanitizeConfigForOutput,
   sanitizeHeaders,
@@ -785,6 +786,22 @@ describe('sanitizeUrl', () => {
       );
       expect(sanitizeUrl('//example.test/run')).toBe('//example.test/run');
       expect(sanitizeUrlForLogging('//example.test/run')).toBe('//example.test/run');
+    });
+
+    it('ignores URL-stripped whitespace inside credential-bearing authorities', () => {
+      expect(sanitizeUrl('See https://user:\tpass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://user:\npass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('https://example.test/run')).toBe('https://example.test/run');
+    });
+
+    it('detects Basic credentials without Node Buffer globals', () => {
+      vi.stubGlobal('Buffer', undefined);
+      try {
+        expect(looksLikeSecret('Basic dXNlcjpwYXNz')).toBe(true);
+        expect(looksLikeSecret('Basic math facts for elementary students')).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {
