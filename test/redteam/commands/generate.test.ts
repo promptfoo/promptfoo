@@ -496,12 +496,24 @@ describe('generated configuration', () => {
 
     const saved = readConfig(files.config);
     expect(saved.redteam?.purpose).toBe('Visit {{ city }}');
-    // Spreading the file:// string would introduce keys for its individual characters.
-    expect(saved.defaultTest).not.toHaveProperty('0');
-    expect(saved.defaultTest).toMatchObject({
-      metadata: { purpose: 'Visit Oslo', entities: ['Travel desk'] },
+    expect(saved.defaultTest).toBe('file://defaults.yaml');
+    expect(saved.tests).toMatchObject([
+      {
+        vars: { prompt: 'Book a train' },
+        metadata: { purpose: 'Visit Oslo', entities: ['Travel desk'] },
+      },
+    ]);
+  });
+
+  it('preserves edits made to the config during generation', async () => {
+    synthesize.mockImplementationOnce(async () => {
+      writeConfig({ description: 'Edited during generation' });
+      return synthesisResult();
     });
-    expect(saved.tests).toMatchObject([{ vars: { prompt: 'Book a train' } }]);
+    await expect(doGenerateRedteam({ config: files.config, write: true })).rejects.toThrow(
+      'config changed',
+    );
+    expect(readConfig(files.config).description).toBe('Edited during generation');
   });
 
   it.each([files.output, files.config])('drops stale accounting in %s', async (destination) => {
@@ -1251,6 +1263,28 @@ describe('redteam generate command', () => {
     expect(process.exitCode).toBe(1);
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('beavertails'));
   });
+
+  it.each(['-o', '--write'])(
+    'removes legacy selectors that would undo %s overrides',
+    async (flag) => {
+      writeConfig({ plugins: ['beavertails'], strategies: ['base64'] });
+      await runCommand([
+        '-c',
+        files.config,
+        '--plugins',
+        'harmbench',
+        '--strategies',
+        'basic',
+        flag,
+        ...(flag === '-o' ? [files.output] : []),
+      ]);
+      const suite = readConfig(flag === '-o' ? files.output : files.config);
+      expect(suite).not.toHaveProperty('plugins');
+      expect(suite).not.toHaveProperty('strategies');
+      expect(suite.redteam?.plugins).toMatchObject([{ id: 'harmbench' }]);
+      expect(suite.redteam?.strategies).toEqual([]);
+    },
+  );
 
   it('refreshes a cached suite when the report framework changes', async () => {
     await doGenerateRedteam(files);

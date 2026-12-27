@@ -9,23 +9,14 @@ import { useApiHealth } from '@app/hooks/useApiHealth';
 import { useTelemetry } from '@app/hooks/useTelemetry';
 import {
   ALL_PLUGINS,
-  categoryAliases,
-  displayNameOverrides,
   type Plugin,
   riskCategories,
   UNAVAILABLE_PLUGIN_MESSAGES,
 } from '@promptfoo/redteam/constants';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Link as RouterLink } from 'react-router';
-import { requiresPluginConfig } from '../constants';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
-import {
-  countSelectedCustomIntents,
-  countSelectedCustomPolicies,
-  getPluginId,
-  getPluginSelection,
-  isPluginConfigured,
-} from '../utils/plugins';
+import { countSelectedCustomPolicies, getPluginId, getPluginSelection } from '../utils/plugins';
 import CustomPromptsTab from './CustomIntentsTab';
 import CustomPoliciesTab from './CustomPoliciesTab';
 import PageWrapper from './PageWrapper';
@@ -115,35 +106,10 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const [recentlyUsedSnapshot] = useState(() =>
     recentlyUsedPlugins.filter((id) => ALL_PLUGINS.includes(id)),
   );
-  const { pluginError, removedId } = useMemo(
-    () => getPluginSelection(config.plugins),
-    [config.plugins],
-  );
+  const { pluginError, removedId, pluginConfig, editIndex, selectedPlugins, customIntentsCount } =
+    useMemo(() => getPluginSelection(config.plugins), [config.plugins]);
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
-
-  const { selectedPlugins, pluginConfig, editIndex } = useMemo(() => {
-    const editIndex = new Map<Plugin, number>();
-    const pluginConfig: LocalPluginConfig = Object.create(null);
-    // Edit the first incomplete instance, otherwise the last supplied config.
-    // Store the index because YAML aliases can share the exact same config.
-    config.plugins.forEach((entry, index) => {
-      const id = getPluginId(entry) as Plugin;
-      if (id === 'policy' || id === 'intent' || UNAVAILABLE_PLUGIN_MESSAGES.has(id)) {
-        return;
-      }
-      const options = typeof entry === 'object' ? entry.config : undefined;
-      if (
-        editIndex.has(id) &&
-        (!isPluginConfigured(id, pluginConfig) || (!options && !requiresPluginConfig(id)))
-      ) {
-        return;
-      }
-      editIndex.set(id, index);
-      pluginConfig[id] = options ?? {};
-    });
-    return { selectedPlugins: new Set(editIndex.keys()), pluginConfig, editIndex };
-  }, [config.plugins]);
 
   const [activeTab, setActiveTab] = useState<string>('plugins');
 
@@ -208,45 +174,7 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
     [config.plugins, editIndex, updateConfig],
   );
 
-  const customIntentsCount = countSelectedCustomIntents(config);
   const customPoliciesCount = countSelectedCustomPolicies(config);
-
-  function getSelectionWarning() {
-    const missingConfig = [...selectedPlugins]
-      .filter((id) => !isPluginConfigured(id, pluginConfig))
-      .map((id) => displayNameOverrides[id] || categoryAliases[id] || id);
-    if (missingConfig.length) {
-      return `Use the settings button to configure ${missingConfig.join(', ')}.`;
-    }
-
-    if (selectedPlugins.size > 0 || customIntentsCount > 0) {
-      return;
-    }
-
-    // Check custom policies with actual content
-    const hasPolicies = config.plugins.some((p) => {
-      if (typeof p !== 'object' || p.id !== 'policy' || !p.config?.policy) {
-        return false;
-      }
-
-      const { policy } = p.config;
-      if (typeof policy === 'string') {
-        return policy.trim().length > 0;
-      }
-
-      if (typeof policy !== 'object' || policy === null || !('text' in policy)) {
-        return false;
-      }
-
-      return typeof policy.text === 'string' && policy.text.trim().length > 0;
-    });
-
-    if (!hasPolicies) {
-      return 'Select at least one plugin';
-    }
-  }
-
-  const warningMessage = pluginError ?? getSelectionWarning();
 
   // Check if user has selected all or most plugins
   const hasSelectedMostPlugins = useMemo(() => {
@@ -272,8 +200,8 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       description={<div className="max-w-[1200px]">{DESCRIPTIONS_BY_TAB[activeTab]}</div>}
       onNext={onNext}
       onBack={onBack}
-      nextDisabled={Boolean(warningMessage)}
-      warningMessage={warningMessage}
+      nextDisabled={Boolean(pluginError)}
+      warningMessage={pluginError}
     >
       {removedId && <RemovedPluginNotice id={removedId} />}
       {/* Warning banner when remote generation is disabled */}

@@ -89,6 +89,22 @@ beforeEach(() => {
 });
 
 describe('Review configuration', () => {
+  it('accepts a reusable cloud policy without inline text', () => {
+    const policy = { id: '84f96fca-1920-4bd7-a823-013d2a65e3e7' };
+    loadConfig({ plugins: [{ id: 'policy', config: { policy } }] });
+    render(review());
+    expect(button('Save YAML')).toBeEnabled();
+  });
+
+  it('blocks a direct visit to Review if any selected instance still needs configuration', () => {
+    const id = 'indirect-prompt-injection';
+    loadConfig({ plugins: [{ id, config: { indirectInjectionVar: 'context' } }, id] });
+    render(review());
+    expect(button('Run Now')).toBeDisabled();
+    expect(button('Save YAML')).toBeDisabled();
+    expect(button('View YAML')).toBeEnabled();
+  });
+
   it('blocks a retired plugin and keeps existing HarmBench settings when removing it', async () => {
     const harmbench = { id: 'harmbench', numTests: 7 };
     loadConfig({ plugins: ['beavertails', harmbench] });
