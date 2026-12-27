@@ -1,8 +1,8 @@
 import { aroundEach, describe, expect, it, onTestFinished } from 'vitest';
 import { AzureImageProvider } from '../../../src/providers/azure/image';
-import { mockProcessEnv } from '../../util/utils';
+import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
-import { withCompletedCache } from '../openai/shared';
+import { holdRequest, withCompletedCache } from '../openai/shared';
 
 import type { AzureImageOptions } from '../../../src/providers/azure/types';
 
@@ -76,6 +76,53 @@ describe('Azure MAI images', () => {
       height: 1024,
       seed: 42,
     });
+  });
+
+  it('does not dispatch a cancelled image request', async () => {
+    const reason = new DOMException('Stop generation', 'AbortError');
+    await expect(
+      provider().callApi('cube', undefined, { abortSignal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('cancels one caller while another awaits the same authentication', async () => {
+    const auth = createDeferred<Record<string, string>>();
+    class SlowAuthProvider extends AzureImageProvider {
+      override getAuthHeaders() {
+        return auth.promise;
+      }
+    }
+    const p = new SlowAuthProvider('studio', { config: { apiHost: 'images.example' } });
+    const controller = new AbortController();
+    const cancelled = p.callApi('cube', undefined, { abortSignal: controller.signal });
+    const active = p.callApi('sphere');
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http).not.toHaveBeenCalled();
+
+    http.mockResolvedValueOnce(Response.json(image));
+    auth.resolve({ 'api-key': 'key' });
+    expect(await active).toMatchObject({ output: png });
+    expect(http).toHaveBeenCalledOnce();
+    expect(await http.mock.calls[0][0].json()).toMatchObject({ prompt: 'sphere' });
+  });
+
+  it('aborts an in-flight image request and lets a later call generate the same prompt', async () => {
+    const p = provider();
+    const held = holdRequest(http);
+    const controller = new AbortController();
+    const pending = p.callApi('cube', undefined, { abortSignal: controller.signal });
+    const signal = await held.started;
+    const reason = new Error('Stop generation');
+    controller.abort(reason);
+    held.reply(image);
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+    expect(signal.aborted).toBe(true);
+    http.mockResolvedValueOnce(Response.json(image));
+    expect(await p.callApi('cube')).toMatchObject({ output: png, cached: false });
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
   it('prices legacy top-level usage', async () => {
