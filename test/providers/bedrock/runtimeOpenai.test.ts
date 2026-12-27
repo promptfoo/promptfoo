@@ -268,6 +268,12 @@ describe.each([
     expectCost(result.cost, expected);
   });
 
+  it('does not price a GPT profile ARN outside its source region', async () => {
+    const model = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6-cyber';
+    serveUsage();
+    expect((await call(model, { region: 'us-east-1' })).cost).toBeUndefined();
+  });
+
   it('preserves the GPT-6 Cyber profile with reasoning disabled', async () => {
     const model = 'us.openai.gpt-6-cyber';
     serveUsage();

@@ -1,6 +1,6 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
 import { getOpenAiSearchToolType } from '../nativeSearch';
-import { getGpt6Variant, isGpt6Model, OPENAI_GPT6_CYBER_MODELS } from './gpt6';
+import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
   GPT_LONG_CONTEXT_THRESHOLD,
   getOpenAICacheReadInputTokens,
@@ -9,6 +9,7 @@ import {
   isOpenAiFirstPartyApiUrl,
   OPENAI_BILLING_MODELS,
   OPENAI_DAYBREAK_ALIASES,
+  OPENAI_GPT6_CYBER_MODELS,
 } from './util';
 
 import type { ProviderConfig } from '../shared';
@@ -728,12 +729,13 @@ export function getBedrockBillingEndpoint(
 }
 
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
-export function getBedrockGptInferenceProfile(modelId: string) {
+export function getBedrockGptInferenceProfile(modelId: string, region: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
+    /^(?:arn:[^:]+:bedrock:([^:]+):[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
       modelId,
     );
-  return match && { scope: match[1], model: match[2] };
+  // An ARN identifies its source region, even for global profiles.
+  return match && (!match[1] || match[1] === region) ? { scope: match[2], model: match[3] } : null;
 }
 
 function applyOpenAIProcessingRates(
@@ -954,7 +956,9 @@ function getBedrockTextRates(
   // Generic OpenAI clients send Bedrock's wire model ID. Only interpret its
   // namespace and inference profile on the corresponding AWS service endpoint.
   const runtimeProfile =
-    endpoint?.service === 'runtime' ? getBedrockGptInferenceProfile(modelId) : null;
+    endpoint?.service === 'runtime'
+      ? getBedrockGptInferenceProfile(modelId, endpoint.region)
+      : null;
   const billingModelName =
     runtimeProfile?.model ??
     (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);

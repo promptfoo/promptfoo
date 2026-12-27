@@ -48,7 +48,6 @@ import {
   getGpt6ChatReasoningEffort,
   getShorthandReasoning,
   isGpt6Model,
-  OPENAI_GPT6_CYBER_MODELS,
   resolveGpt6ChatOutputCap,
 } from './gpt6';
 import { OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS, resolveShorthandOutputLimit } from './outputLimit';
@@ -78,6 +77,7 @@ import {
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
+  OPENAI_GPT6_CYBER_MODELS,
   omitDeprecatedClaudeSamplingParams,
   validateFunctionCall,
 } from './util';
