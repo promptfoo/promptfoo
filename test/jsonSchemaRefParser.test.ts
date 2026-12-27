@@ -16,6 +16,8 @@ describe('JSON schema reference parser object inputs', () => {
           '-e',
           `import assert from 'node:assert/strict';
 import Parser from '@apidevtools/json-schema-ref-parser';
+// Node lazily initializes Headers using Buffer; initialize it before modeling browser globals.
+assert.equal(typeof Headers, 'function');
 Reflect.deleteProperty(globalThis, 'Buffer');
 assert.equal(typeof Buffer, 'undefined');
 const schema = {
