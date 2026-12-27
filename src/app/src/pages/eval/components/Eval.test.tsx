@@ -156,14 +156,17 @@ it('ignores a late failure after navigating to a valid evaluation', async () => 
   expectResults('next');
 });
 
-it.each(['{', '{}', '[null]', '[{"type":"severity","operator":"equals","value":3}]'])(
-  'loads the evaluation without invalid URL filters (%s)',
-  async (param) => {
-    await visit('/eval/first?filter=' + encodeURIComponent(param));
-    expectResults('first');
-    expect(location.search).toBe('');
-  },
-);
+it.each([
+  '{',
+  '{}',
+  '[null]',
+  JSON.stringify([{ ...filter, operator: 'gt' }]),
+  '[{"type":"severity","operator":"equals","value":3}]',
+])('loads the evaluation without invalid URL filters (%s)', async (param) => {
+  await visit('/eval/first?filter=' + encodeURIComponent(param));
+  expectResults('first');
+  expect(location.search).toBe('');
+});
 
 it('ignores a pending deletion signal after leaving the deleted evaluation', async () => {
   await visit();
@@ -193,7 +196,7 @@ it('uses the last requested evaluation when both responses arrive after navigati
 
 it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
   recents = null;
-  await visit();
+  await visit('/eval/first?mode=failures');
   expectResults('first');
   await act(async () => {
     await state().fetchEvalData('first', {
@@ -404,7 +407,6 @@ it('applies legacy metric and valueless filters on the initial request without r
     type: 'metadata',
     field: 'team',
     operator: 'exists',
-    value: '',
     logicOperator: 'or',
   };
   await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
@@ -415,7 +417,7 @@ it('applies legacy metric and valueless filters on the initial request without r
     table.mock.calls[0][1].searchParams.getAll('filter').map((value) => JSON.parse(value)),
   ).toEqual([
     { logicOperator: 'and', type: 'metric', operator: 'is_defined', value: '', field: 'speed' },
-    exists,
+    { ...exists, value: '' },
   ]);
   expect(new URLSearchParams(location.search).get('filter')).toBe(JSON.stringify([legacy, exists]));
 });
@@ -445,9 +447,30 @@ it.each([
   async (suffix, expected) => {
     await visit();
     act(() => state().addFilter(filter));
-    await go('/eval/first' + suffix);
+    // Details dialogs can update browser history without a router navigation.
+    window.history.replaceState(history.state, '', '/eval/first' + suffix);
     expect(state().filters.appliedCount).toBe(1);
     act(() => state().resetFilters());
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it('restores filters from same-eval navigation and Back', async () => {
+  await visit();
+  await go('/eval/first?filter=' + encodeURIComponent(JSON.stringify([filter])));
+  expect(state().filters.values[0]).toMatchObject(filter);
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(state().filters.appliedCount).toBe(0));
+});
+
+it('preserves the comparison and unfinished filters when changing the result mode', async () => {
+  await visit();
+  act(() => {
+    useResultsViewSettingsStore.getState().setComparisonEvalIds(['second']);
+    state().addFilter({ ...filter, value: '' });
+  });
+  const draft = state().filters.values[0];
+  await go('/eval/first?mode=failures');
+  expect(useResultsViewSettingsStore.getState().comparisonEvalIds).toEqual(['second']);
+  expect(state().filters.values).toEqual([draft]);
+});

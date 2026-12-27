@@ -180,23 +180,19 @@ interface ColumnState {
   columnVisibility: VisibilityState;
 }
 
+const filterOperators = {
+  metric: ['is_defined', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
+  metadata: ['equals', 'contains', 'not_contains', 'exists'],
+  plugin: ['equals', 'not_equals'],
+  strategy: ['equals'],
+  severity: ['equals'],
+  policy: ['equals'],
+} as const;
+
 const filterSchema = z.object({
-  type: z.enum(['metric', 'metadata', 'plugin', 'strategy', 'severity', 'policy']),
-  operator: z.enum([
-    'equals',
-    'not_equals',
-    'contains',
-    'not_contains',
-    'exists',
-    'is_defined',
-    'eq',
-    'neq',
-    'gt',
-    'gte',
-    'lt',
-    'lte',
-  ]),
-  value: z.string(),
+  type: z.enum(Object.keys(filterOperators) as (keyof typeof filterOperators)[]),
+  operator: z.enum(Object.values(filterOperators).flat()),
+  value: z.string().default(''),
   logicOperator: z.enum(['and', 'or']).optional(),
   field: z.string().optional(),
 });
@@ -210,12 +206,16 @@ export type ResultsFilter = FilterInput & {
   sortIndex: number;
 };
 
+export function operatorsFor(type: ResultsFilterType): readonly ResultsFilterOperator[] {
+  return filterOperators[type];
+}
+
 export function parseFiltersParam(param: string | null): FilterInput[] | null {
   if (!param) {
     return [];
   }
   try {
-    return filterSchema
+    const filters = filterSchema
       .array()
       .parse(JSON.parse(param))
       .map((filter) => {
@@ -225,6 +225,9 @@ export function parseFiltersParam(param: string | null): FilterInput[] | null {
         }
         return filter;
       });
+    return filters.every((filter) => operatorsFor(filter.type).includes(filter.operator))
+      ? filters
+      : null;
   } catch {
     return null;
   }

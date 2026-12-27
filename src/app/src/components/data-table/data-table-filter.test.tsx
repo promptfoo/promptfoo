@@ -24,7 +24,7 @@ it.each([
   ['lt', ['1']],
   ['lte', ['1', '2']],
 ] as const)('compares numeric strings with %s', (operator, accepted) => {
-  const values = ['1', '2', '10', 'unknown'];
+  const values = ['1', '2', '10', 'unknown', '', '  ', null, undefined];
   expect(values.filter((cell) => matches(cell, { operator, value: '2' }))).toEqual(accepted);
 });
 

@@ -17,7 +17,7 @@ import { displayNameOverrides, severityDisplayNames } from '@promptfoo/redteam/c
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
 import { Plus, SlidersHorizontal, X } from 'lucide-react';
 import { useDebounce } from 'use-debounce';
-import { type ResultsFilter, useTableStore } from '../store';
+import { operatorsFor, type ResultsFilter, useTableStore } from '../store';
 
 const TYPE_LABELS: Record<ResultsFilter['type'], string> = {
   metric: 'Metric',
@@ -44,23 +44,6 @@ const OPERATOR_LABELS: Record<ResultsFilter['operator'], string> = {
   lt: '<',
   lte: '≤',
 };
-
-function solelyHasEqualsOperator(type: ResultsFilter['type']): boolean {
-  return ['strategy', 'severity', 'policy'].includes(type);
-}
-
-function operatorsFor(type: ResultsFilter['type']): ResultsFilter['operator'][] {
-  if (type === 'metric') {
-    return ['is_defined', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte'];
-  }
-  if (type === 'plugin') {
-    return ['equals', 'not_equals'];
-  }
-  if (solelyHasEqualsOperator(type)) {
-    return ['equals'];
-  }
-  return ['equals', 'contains', 'not_contains', 'exists'];
-}
 
 function DebouncedInput({
   value,
@@ -207,10 +190,11 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
     (type) => type === 'metadata' || (filters.options[type]?.length ?? 0) > 0,
   );
   const operatorOptions = operatorsFor(filter.type);
+  const selectValue = filter.type !== 'metadata' && filter.type !== 'metric';
 
   // Build value options for select types
   const valueOptions = useMemo(() => {
-    if (filter.type === 'plugin' || solelyHasEqualsOperator(filter.type)) {
+    if (selectValue) {
       return (filters.options[filter.type] ?? [])
         .map((optionValue) => {
           let displayName: string | null = null;
@@ -234,7 +218,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
         .sort((a, b) => a.label.localeCompare(b.label));
     }
     return [];
-  }, [filter.type, filters.options, filters.policyIdToNameMap]);
+  }, [selectValue, filter.type, filters.options, filters.policyIdToNameMap]);
 
   const showValueInput = filter.operator !== 'exists' && filter.operator !== 'is_defined';
 
@@ -305,7 +289,7 @@ function FilterRow({ filter, onRemove }: { filter: ResultsFilter; onRemove: () =
 
       {/* Value input */}
       {showValueInput &&
-        (filter.type === 'plugin' || solelyHasEqualsOperator(filter.type) ? (
+        (selectValue ? (
           <Select value={filter.value} onValueChange={handleValueChange}>
             <SelectTrigger className="h-8 flex-1 min-w-[150px]">
               <SelectValue placeholder={valuePlaceholder}>{currentValueLabel}</SelectValue>

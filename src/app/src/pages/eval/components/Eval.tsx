@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
 import { Spinner } from '@app/components/ui/spinner';
@@ -75,7 +75,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
-  const isHydratingFiltersRef = useRef(false);
+  const filterParam = new URLSearchParams(search).get('filter');
   const routeId = useRef(fetchId);
   routeId.current = fetchId;
 
@@ -106,27 +106,25 @@ export default function Eval({ fetchId }: EvalOptions) {
    * @param {boolean} isBackgroundUpdate - Whether this is a background update (e.g., from socket) that shouldn't show loading state
    * @returns {Boolean} Whether the eval was loaded successfully.
    */
-  const loadEvalById = useCallback(
-    async (id: string, isBackgroundUpdate = false) => {
+  const loadEvalById = useEffectEvent(async (id: string, isBackgroundUpdate = false) => {
+    const { evalId: currentId, filters, activeEvalQuery } = useTableStore.getState();
+    if (currentId !== id) {
       setEvalId(id);
-      const { filters, activeEvalQuery } = useTableStore.getState();
-      const queryOptions =
-        isBackgroundUpdate && activeEvalQuery?.evalId === id
-          ? activeEvalQuery.options
-          : {
-              filterMode,
-              searchText: new URLSearchParams(window.location.search).get('search') ?? '',
-              filters: filters.values.filter(isFilterApplied),
-            };
-
-      const data = await fetchEvalData(id, {
-        ...queryOptions,
-        skipLoadingState: isBackgroundUpdate,
-      });
-      return Boolean(data);
-    },
-    [fetchEvalData, setEvalId, filterMode],
-  );
+    }
+    const queryOptions =
+      isBackgroundUpdate && activeEvalQuery?.evalId === id
+        ? activeEvalQuery.options
+        : {
+            searchText: new URLSearchParams(search).get('search') ?? '',
+            filters: filters.values.filter(isFilterApplied),
+          };
+    const data = await fetchEvalData(id, {
+      ...queryOptions,
+      filterMode,
+      skipLoadingState: isBackgroundUpdate,
+    });
+    return Boolean(data);
+  });
 
   const clearEvalState = useCallback(() => {
     setTable(null);
@@ -136,14 +134,8 @@ export default function Eval({ fetchId }: EvalOptions) {
     setLoaded(true);
   }, [setAuthor, setConfig, setEvalId, setTable]);
 
-  /**
-   * Populates the table store from a websocket signal. Explicit /eval/:id routes stay
-   * pinned (they only reload when their own eval changes), while the root /eval route
-   * follows the latest eval. Held in a ref (below) so the socket effect never has to tear
-   * down and reopen the connection when this handler's dependencies (e.g. filterMode via
-   * loadEvalById, or fetchId on navigation) change.
-   */
-  const handleResultsFile = async (data: EvalRefreshSignal) => {
+  // Explicit routes stay pinned. Only the root route follows the latest eval.
+  const handleResultsFile = useEffectEvent(async (data: EvalRefreshSignal) => {
     if (!data) {
       logger.debug('[Eval] No eval data available', {});
       clearEvalState();
@@ -207,12 +199,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     if (id === displayedEvalId || id === latestEvalId) {
       await reloadInBackground(id);
     }
-  };
-
-  // Keep the latest handler in a ref so the socket effect only depends on the connection
-  // target (apiBaseUrl) plus the stable setIsStreaming setter — never on filterMode/fetchId.
-  const handleResultsFileRef = useRef(handleResultsFile);
-  handleResultsFileRef.current = handleResultsFile;
+  });
 
   // Push a new entry so Back restores the previous evaluation's row and dialog.
   const handleRecentEvalSelection = useCallback(
@@ -226,53 +213,49 @@ export default function Eval({ fetchId }: EvalOptions) {
   // Effects
   // ================================
 
-  /**
-   * Listens for changes to the filters state. Updates the URL query string with the new filters.
-   */
+  const writeFilters = useEffectEvent((param: string | null) => {
+    const params = new URLSearchParams(window.location.search);
+    if (
+      param ||
+      params.has('filter') ||
+      params.has('rowId') ||
+      parseEvalOutputPromptHash(window.location.hash)
+    ) {
+      replaceEvalParam('filter', param);
+    }
+  });
+
   useEffect(() => {
-    const unsubscribe = useTableStore.subscribe(
+    const state = useTableStore.getState();
+    // Hydrate before subscribing so navigation never rewrites a shared link.
+    // An edit echoed by the router should keep row identities and unfinished filters.
+    if (
+      (fetchId && state.evalId !== fetchId) ||
+      serializeAppliedFilters(state.filters.values) !== filterParam
+    ) {
+      const filters = parseFiltersParam(filterParam);
+      state.resetFilters();
+      filters?.forEach(state.addFilter);
+      if (!filters) {
+        showToast('Ignoring invalid filters in the URL', 'error');
+        writeFilters(null);
+      }
+    }
+
+    return useTableStore.subscribe(
       (state) => state.filters.values,
-      (filters, previousFilters) => {
-        if (isHydratingFiltersRef.current) {
-          return;
-        }
-        // Draft rows and UI identities do not change the result set.
-        const serialized = serializeAppliedFilters(filters);
-        if (serialized === serializeAppliedFilters(previousFilters)) {
-          return;
-        }
-        const params = new URLSearchParams(window.location.search);
-        if (
-          serialized ||
-          params.has('filter') ||
-          params.has('rowId') ||
-          parseEvalOutputPromptHash(window.location.hash)
-        ) {
-          replaceEvalParam('filter', serialized);
+      (filters, previous) => {
+        const applied = serializeAppliedFilters(filters);
+        if (applied !== serializeAppliedFilters(previous)) {
+          writeFilters(applied);
         }
       },
     );
-    return () => unsubscribe();
-  }, [replaceEvalParam]);
+  }, [fetchId, filterParam, showToast]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+  // The table owns subsequent page and filter requests.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a route or server change starts a new eval.
   useEffect(() => {
-    const { resetFilters, addFilter } = useTableStore.getState();
-    const filters = parseFiltersParam(new URLSearchParams(window.location.search).get('filter'));
-
-    isHydratingFiltersRef.current = true;
-    try {
-      resetFilters();
-      filters?.forEach(addFilter);
-    } finally {
-      isHydratingFiltersRef.current = false;
-    }
-
-    if (!filters) {
-      showToast('Ignoring invalid filters in the URL', 'error');
-      replaceEvalParam('filter', null);
-    }
-
     setFailed(false);
     setInComparisonMode(false);
     setComparisonEvalIds([]);
@@ -312,20 +295,9 @@ export default function Eval({ fetchId }: EvalOptions) {
     return () => {
       cancelled = true;
     };
-  }, [
-    apiBaseUrl,
-    clearEvalState,
-    fetchId,
-    loadEvalById,
-    setInComparisonMode,
-    setComparisonEvalIds,
-    // Note: resetFilters and addFilter are accessed via getState() to avoid dependency issues
-  ]);
+  }, [apiBaseUrl, fetchId]);
 
-  // The websocket only needs to be rebuilt when its connection target (apiBaseUrl) changes.
-  // The message handler is read from handleResultsFileRef, so filterMode / fetchId / eval
-  // navigation update the handler in place instead of tearing down and reopening the socket
-  // (which would otherwise drop signals during the reconnect gap).
+  // Changing filters or navigating to a different eval must not reconnect the socket.
   useEffect(() => {
     if (!IS_RUNNING_LOCALLY) {
       return;
@@ -371,7 +343,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     let pending: Promise<void> = Promise.resolve();
     const enqueue = (data: EvalRefreshSignal): Promise<void> => {
       pending = pending
-        .then(() => handleResultsFileRef.current(data))
+        .then(() => handleResultsFile(data))
         .catch((error) => {
           logger.error('[Eval] Error handling socket update', { error });
         });
