@@ -104,8 +104,8 @@ export class HyperbolicImageProvider implements ApiProvider {
     return resolveConfiguredApiKey(this);
   }
 
-  getApiUrl(): string {
-    return getHyperbolicMediaUrl(this.config.apiBaseUrl);
+  getApiUrl(path = ''): string {
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl, path);
   }
 
   id(): string {
@@ -122,7 +122,7 @@ export class HyperbolicImageProvider implements ApiProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
-    const baseUrl = this.getApiUrl();
+    const url = this.getApiUrl('/image/generation');
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -136,7 +136,6 @@ export class HyperbolicImageProvider implements ApiProvider {
     } as HyperbolicImageOptions;
 
     const modelName = config.model_name || imageAliases.get(this.modelName) || this.modelName;
-    const endpoint = '/image/generation';
     const responseFormat = config.response_format || 'url';
 
     const body: Record<string, unknown> = {
@@ -169,7 +168,7 @@ export class HyperbolicImageProvider implements ApiProvider {
     }
 
     const result = await requestHyperbolicJson<{ images?: { image: string }[] }>(
-      `${baseUrl}${endpoint}`,
+      url,
       apiKey,
       body,
       context,

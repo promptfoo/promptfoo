@@ -149,11 +149,23 @@ it.each([
   expect(send).not.toHaveBeenCalled();
 });
 
-it('rejects the retired inference host before sending an explicit key', async () => {
+it('recognizes a canonical hosted URL with an explicit default port', async () => {
+  send.mockResolvedValueOnce(Response.json({ choices, usage }));
   const provider = await load(deepseek, {
-    apiBaseUrl: 'https://api.hyperbolic.xyz/v1',
-    apiKey: 'test',
+    apiBaseUrl: 'https://API.HYPERBOLIC.AI:443/inference/v1/',
   });
-  await expect(provider.callApi('hello')).rejects.toThrow('retired');
-  expect(send).not.toHaveBeenCalled();
+  expect((await provider.callApi('hello')).cost).toBeCloseTo(0.0009, 12);
+  expect(send.mock.calls[0][0].headers.get('authorization')).toBe('Bearer provider-key');
 });
+
+it.each(['api.hyperbolic.xyz', 'api.hyperbolic.xyz.'])(
+  'rejects retired %s before sending an explicit key',
+  async (host) => {
+    const provider = await load(deepseek, {
+      apiBaseUrl: `https://${host}/v1`,
+      apiKey: 'test',
+    });
+    await expect(provider.callApi('hello')).rejects.toThrow('retired');
+    expect(send).not.toHaveBeenCalled();
+  },
+);

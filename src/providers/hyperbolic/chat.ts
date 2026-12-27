@@ -3,7 +3,7 @@ import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { getReportedChatUsage } from '../openai/util';
 import { serializeProvider } from '../serialization';
-import { trimTrailingSlashes } from './transport';
+import { parseHyperbolicUrl } from './transport';
 
 import type { ApiProvider, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from '../openai/types';
@@ -36,19 +36,20 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
   }
 
   private isHosted(config: OpenAiSharedOptions = this.config): boolean {
-    return trimTrailingSlashes(this.getApiUrl(config)) === API_BASE_URL;
-  }
-
-  override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
-    if (new URL(this.getApiUrl(config)).hostname === 'api.hyperbolic.xyz') {
+    const url = parseHyperbolicUrl(this.getApiUrl(config));
+    if (/^api\.hyperbolic\.xyz\.?$/.test(url.hostname)) {
       throw new Error(
         'Hyperbolic retired this endpoint. Remove the URL override and use a new sk_live_ key.',
       );
     }
+    return url.href === API_BASE_URL;
+  }
+
+  override getApiKey(config: OpenAiSharedOptions = this.config): string | undefined {
+    const hosted = this.isHosted(config);
     // Choose the ambient key only for the hosted API. An explicit variable that
     // fails to resolve must never fall through to another vendor or credential.
-    const apiKeyEnvar =
-      config.apiKeyEnvar ?? (this.isHosted(config) ? 'HYPERBOLIC_API_KEY' : undefined);
+    const apiKeyEnvar = config.apiKeyEnvar ?? (hosted ? 'HYPERBOLIC_API_KEY' : undefined);
     return resolveConfiguredApiKey({
       config: { apiKey: config.apiKey, apiKeyEnvar },
       env: this.env,

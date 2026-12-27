@@ -47,8 +47,8 @@ export class HyperbolicAudioProvider implements ApiProvider {
     return resolveConfiguredApiKey(this);
   }
 
-  getApiUrl(): string {
-    return getHyperbolicMediaUrl(this.config.apiBaseUrl);
+  getApiUrl(path = ''): string {
+    return getHyperbolicMediaUrl(this.config.apiBaseUrl, path);
   }
 
   id(): string {
@@ -65,7 +65,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     callApiOptions?.abortSignal?.throwIfAborted();
-    const baseUrl = this.getApiUrl();
+    const url = this.getApiUrl('/audio/generation');
     const apiKey = this.getApiKey();
     if (!apiKey) {
       throw new Error(
@@ -77,8 +77,6 @@ export class HyperbolicAudioProvider implements ApiProvider {
       ...this.config,
       ...context?.prompt?.config,
     } as HyperbolicAudioOptions;
-
-    const endpoint = '/audio/generation';
 
     const body: Record<string, unknown> = {
       text: prompt,
@@ -100,7 +98,7 @@ export class HyperbolicAudioProvider implements ApiProvider {
     }
 
     const result = await requestHyperbolicJson<{ audio?: string }>(
-      `${baseUrl}${endpoint}`,
+      url,
       apiKey,
       body,
       context,

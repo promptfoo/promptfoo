@@ -4,24 +4,25 @@ import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 
 import type { CallApiContextParams } from '../../types/providers';
 
-export function trimTrailingSlashes(url: string): string {
-  let end = url.length;
-  while (end > 0 && url[end - 1] === '/') {
+export function parseHyperbolicUrl(baseUrl: string, path = ''): URL {
+  const url = new URL(baseUrl);
+  const base = url.pathname;
+  let end = base.length;
+  while (end > 0 && base[end - 1] === '/') {
     end--;
   }
-  return url.slice(0, end);
+  url.pathname = base.slice(0, end) + path;
+  return url;
 }
 
-export function getHyperbolicMediaUrl(apiBaseUrl?: string): string {
-  if (
-    !apiBaseUrl ||
-    ['api.hyperbolic.xyz', 'api.hyperbolic.ai'].includes(new URL(apiBaseUrl).hostname)
-  ) {
+export function getHyperbolicMediaUrl(baseUrl?: string, path = ''): string {
+  const url = baseUrl && parseHyperbolicUrl(baseUrl, path);
+  if (!url || /^api\.hyperbolic\.(?:xyz|ai)\.?$/.test(url.hostname)) {
     throw new Error(
       'Hyperbolic no longer hosts image generation or text-to-speech. Choose another provider or set config.apiBaseUrl to a compatible custom endpoint.',
     );
   }
-  return trimTrailingSlashes(apiBaseUrl);
+  return url.href;
 }
 
 type JsonResult<T> =
