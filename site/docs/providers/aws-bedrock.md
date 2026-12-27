@@ -1842,15 +1842,22 @@ providers:
     config:
       region: us-west-2
 prompts:
-  - '{"query":"What is the capital of France?","documents":["Tokyo is in Japan.","Paris is the capital of France."],"numberOfResults":1}'
+  - '{{ request | dump }}'
 tests:
-  - assert:
+  - vars:
+      request:
+        query: What is the capital of France?
+        documents:
+          - Tokyo is in Japan.
+          - Paris is the capital of France.
+        numberOfResults: 1
+    assert:
       - type: javascript
         value: output.results[0].index === 1
 ```
 
 Each entry in `output.results` contains the zero-based document `index` and
-`relevanceScore`, in the order returned by AWS. The provider follows pagination.
+`relevanceScore`, in the order returned by AWS. The provider follows pagination. The `dump` filter encodes the request as JSON, including quotes and line breaks in your documents.
 
 AWS bills by search units. The [Rerank API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_Rerank.html)
 doesn't report the billable chunk count, so Promptfoo leaves cost unset. See
