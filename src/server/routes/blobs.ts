@@ -10,7 +10,7 @@ import {
   evalsTable,
 } from '../../database/tables';
 import logger from '../../logger';
-import { BlobsSchemas } from '../../types/api/blobs';
+import { BlobsSchemas, GraderResultSchema } from '../../types/api/blobs';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
@@ -246,12 +246,13 @@ blobsRouter.get('/library', async (req: Request, res: Response): Promise<void> =
         prompt: prompt && typeof prompt === 'object' ? prompt.raw : undefined,
         variables,
         graderResults: Array.isArray(components)
-          ? components.map((component, index) => ({
-              name: component.assertion?.type || `Grader ${index + 1}`,
-              pass: component.pass,
-              score: component.score,
-              reason: component.reason,
-            }))
+          ? components.flatMap((component, index) => {
+              const result = GraderResultSchema.safeParse({
+                ...component,
+                name: component?.assertion?.type || `Grader ${index + 1}`,
+              });
+              return result.success ? [result.data] : [];
+            })
           : undefined,
         latencyMs: item.latencyMs ?? undefined,
         cost: item.cost ?? undefined,

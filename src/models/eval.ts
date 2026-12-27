@@ -19,6 +19,7 @@ import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
 import { PLUGIN_CATEGORIES } from '../redteam/constants';
 import { calculateAttackSuccessRate } from '../redteam/metrics';
+import { POLICY_METRIC_PREFIX } from '../redteam/plugins/policy/constants';
 import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
 import {
@@ -1099,7 +1100,7 @@ export default class Eval {
           }
         } else if (type === 'plugin' && typeof value === 'string') {
           const plugin = sql`json_extract(metadata, '$.pluginId')`;
-          const matches = Object.keys(PLUGIN_CATEGORIES).includes(value)
+          const matches = Object.hasOwn(PLUGIN_CATEGORIES, value)
             ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
             : sql`${plugin} = ${value}`;
           if (operator === 'equals') {
@@ -1122,8 +1123,11 @@ export default class Eval {
               ELSE substr(${plugin}, 1, instr(${plugin}, ':') - 1)
             END IN (SELECT key FROM json_each(${severityMap}) WHERE value = ${value})
           )`;
-        } else if (type === 'policy' && operator === 'equals') {
-          condition = sql`(named_scores LIKE '%PolicyViolation:%' AND named_scores LIKE ${`%${value}%`})`;
+        } else if (type === 'policy' && operator === 'equals' && typeof value === 'string') {
+          // Strategy variants append /strategy to the policy metric.
+          const metric = `${POLICY_METRIC_PREFIX}:${value}/`;
+          condition = sql`EXISTS (SELECT 1 FROM json_each(named_scores)
+            WHERE instr(key || '/', ${metric}) = 1)`;
         }
 
         if (condition) {

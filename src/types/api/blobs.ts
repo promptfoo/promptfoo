@@ -28,7 +28,7 @@ export const MediaLibraryQuerySchema = z.object({
 
 export type MediaLibraryQuery = z.infer<typeof MediaLibraryQuerySchema>;
 
-const GraderResultSchema = z.object({
+export const GraderResultSchema = z.object({
   name: z.string(),
   pass: z.boolean(),
   score: z.number(),

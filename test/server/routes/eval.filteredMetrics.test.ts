@@ -36,11 +36,16 @@ async function createResults() {
       ...failed,
       response: match,
       metadata: { ...source, pluginId: 'harmful:hate', severity: 'low' },
-      namedScores: { accuracy: 0.25 },
+      namedScores: { accuracy: 0.25, 'PolicyViolation:private': 1 },
     },
-    { ...failed, metadata: { ...source, pluginId: 'harmful:hate' } },
     {
       ...failed,
+      metadata: { ...source, pluginId: 'harmful:hate' },
+      namedScores: { 'PolicyViolation:private/retry': 0 },
+    },
+    {
+      ...failed,
+      namedScores: { 'PolicyViolation:private2': 0 },
       response: match,
       gradingResult: {
         ...failed.gradingResult,
@@ -93,6 +98,15 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     { query: { filterMode: 'user-rated' }, indices: [3], failures: 1 },
     { query: { search: 'needle' }, indices: [0, 1, 3], passes: 1, failures: 2 },
     { query: { search: 'absent' }, indices: [] },
+    {
+      query: { filter: JSON.stringify({ type: 'policy', operator: 'equals', value: 'private' }) },
+      indices: [1, 2],
+      failures: 2,
+    },
+    {
+      query: { filter: JSON.stringify({ type: 'policy', operator: 'equals', value: '%' }) },
+      indices: [],
+    },
     { query: { search: 'jailbreak' }, indices: [4], errors: 1 },
     { query: { search: 'unit', filterMode: 'failures' }, indices: [1, 2], failures: 2 },
     { query: { search: 'unit', filter: metadata }, indices: [0, 1, 2], passes: 1, failures: 2 },
