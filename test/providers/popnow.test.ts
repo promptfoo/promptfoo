@@ -3,6 +3,7 @@ import { clearCache } from '../../src/cache';
 import { createPopNowProvider, PopNowProvider } from '../../src/providers/popnow';
 import * as fetchModule from '../../src/util/fetch/index';
 import { mockProcessEnv } from '../util/utils';
+import { withCompletedCache } from './openai/shared';
 
 const POPNOW_API_BASE = 'https://api.popnow.ai/v1';
 
@@ -301,6 +302,34 @@ describe('PopNow', () => {
 
       const result = await provider.callApi('Test prompt');
       expect(result.cost).toBeCloseTo(0.000019, 10);
+    });
+
+    it('should bypass persistent caching to avoid fingerprinting API keys', async () => {
+      const provider = new PopNowProvider('google/gemini-3.7-flash/chat', {});
+      mockedFetchWithRetries
+        .mockResolvedValueOnce(
+          jsonResponse({
+            choices: [{ message: { content: 'First response' }, finish_reason: 'stop' }],
+            usage: { total_tokens: 10, prompt_tokens: 4, completion_tokens: 6 },
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            choices: [{ message: { content: 'Second response' }, finish_reason: 'stop' }],
+            usage: { total_tokens: 10, prompt_tokens: 4, completion_tokens: 6 },
+          }),
+        );
+
+      await withCompletedCache(async () => {
+        const first = await provider.callApi('Repeat prompt');
+        const second = await provider.callApi('Repeat prompt');
+
+        expect(mockedFetchWithRetries).toHaveBeenCalledTimes(2);
+        expect(first.output).toBe('First response');
+        expect(second.output).toBe('Second response');
+        expect(first.cached).not.toBe(true);
+        expect(second.cached).not.toBe(true);
+      });
     });
   });
 

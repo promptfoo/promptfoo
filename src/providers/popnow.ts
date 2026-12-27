@@ -50,6 +50,13 @@ export class PopNowProvider extends OpenAiChatCompletionProvider {
     return this.modelName;
   }
 
+  // The inherited fetch cache includes an HMAC fingerprint of Authorization in its
+  // persistent identity. PopNow exposes no non-secret account identifier for partitioning,
+  // so bypass caching rather than persist a derivative of the PopNow API key.
+  protected override shouldBustCache(): boolean {
+    return true;
+  }
+
   id(): string {
     return `popnow:${this.modelName}`;
   }
