@@ -146,6 +146,29 @@ export async function insertEvalPrompts(tx: EvalInsertDb, evalId: string, prompt
   }
 }
 
+async function insertEvalResults(
+  tx: EvalInsertDb,
+  evalId: string,
+  results: EvalResult[],
+  mode: 'create' | 'append',
+) {
+  // Stay below SQLite's bound parameter limit, in the caller's transaction.
+  const batchSize = 1000;
+  for (let offset = 0; offset < results.length; offset += batchSize) {
+    const rows = results.slice(offset, offset + batchSize).map((row) => ({
+      ...row,
+      evalId,
+      id: (mode === 'append' ? row.id : undefined) ?? crypto.randomUUID(),
+      metadata: persistTraceMetadata(
+        persistRepeatMetadata(row.metadata, row.repeatIndex, row.repeatGroupId),
+        row.traceId,
+        row.evaluationId,
+      ),
+    }));
+    await tx.insert(evalResultsTable).values(rows).run();
+  }
+}
+
 export async function insertEvalDatasetAndTags(
   tx: EvalInsertDb,
   evalId: string,
@@ -578,25 +601,7 @@ export default class Eval {
 
       await insertEvalPrompts(tx, id, renderedPrompts);
 
-      if (opts?.results && opts.results.length > 0) {
-        const res = await tx
-          .insert(evalResultsTable)
-          .values(
-            opts.results?.map((r) => ({
-              ...r,
-              metadata: persistTraceMetadata(
-                persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-                r.traceId,
-                r.evaluationId,
-              ),
-              evalId: id,
-              id: crypto.randomUUID(),
-            })),
-          )
-          .run();
-        logger.debug(`Inserted ${res.rowsAffected} eval results`);
-      }
-
+      await insertEvalResults(tx, id, opts?.results ?? [], 'create');
       await insertEvalDatasetAndTags(tx, id, { id: datasetId, tests: config.tests }, config);
       return id;
     });
@@ -1449,20 +1454,7 @@ export default class Eval {
   async setResults(results: EvalResult[]) {
     if (this.persisted && results.length > 0) {
       const db = await getDb();
-      await db
-        .insert(evalResultsTable)
-        .values(
-          results.map((r) => ({
-            ...r,
-            metadata: persistTraceMetadata(
-              persistRepeatMetadata(r.metadata, r.repeatIndex, r.repeatGroupId),
-              r.traceId,
-              r.evaluationId,
-            ),
-            evalId: this.id,
-          })),
-        )
-        .run();
+      await db.transaction((tx) => insertEvalResults(tx, this.id, results, 'append'));
       notifyEvaluationChanged(this.id);
     }
     if (this.persisted) {

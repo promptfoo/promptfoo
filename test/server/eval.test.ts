@@ -162,6 +162,32 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
 });
 
+it('saves large uploads atomically and assigns IDs to appended rows without one', async () => {
+  const results = Array.from({ length: 4500 }, (_, testIdx) => ({
+    testIdx,
+    promptIdx: 0,
+    score: 1,
+    success: true,
+    prompt: { raw: 'hi' },
+    provider: { id: 'echo' },
+    testCase: {},
+  }));
+  const {
+    body: { id },
+  } = await api.post('/api/eval').send({ config: {}, results }).expect(200);
+  const append = () => api.post('/api/eval/' + id + '/results').send(results);
+  await append().expect(204);
+  isolateSignalFile();
+  await rejectWrites('eval_results', 'NEW.test_idx = 4499');
+  await append().expect(500);
+  expect(existsSync(getDbSignalPath())).toBe(false);
+  expect(
+    await (await getDb()).all(
+      'SELECT count(*) as rows, count(DISTINCT id) as ids FROM eval_results',
+    ),
+  ).toEqual([{ rows: 9000, ids: 9000 }]);
+});
+
 it('keeps v4 trace links and answers across the initial save and two appended chunks', async () => {
   isolateSignalFile();
   const initial = {
