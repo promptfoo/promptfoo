@@ -122,7 +122,9 @@ def check_number_without_denominator(text, rep):
     pcts = re.findall(r"\d+(?:[.\u066b]\d+)?\s*[%٪]", text)
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
-    if pcts and not re.search(r"\d+\s*/\s*\d+|n\s*=\s*\d+", text):
+    # Standalone n= only: "Precision=67%" or "version=1" must not
+    # supply the denominator for its own percentage.
+    if pcts and not re.search(r"\d+\s*/\s*\d+|\bn\s*=\s*\d+", text):
         rep.findings.append(
             Finding(
                 "number-without-denominator",
@@ -163,15 +165,23 @@ def check_done_claim_without_evidence(text, rep):
 
 
 def check_label_drift(text, rep):
-    # "6 merged PRs" style: a merged count with no PR numbers to check.
-    m = re.search(r"\b(\d+)\s+merged\b", text, re.IGNORECASE)
-    if m and int(m.group(1)) > 0 and not re.search(r"#\d+", text):
-        rep.findings.append(
-            Finding(
-                "label-drift",
-                f"'{m.group(0)}' with no PR numbers; merged vs landed unverifiable",
+    # "6 merged PRs" style: a merged PR count with no PR numbers to
+    # check. Every count is checked, so a zero in one repo cannot hide
+    # a positive count in another; non-PR merges (cells, PDFs) are
+    # not PR claims and need no PR references.
+    if re.search(r"#\d+", text):
+        return
+    for m in re.finditer(
+        r"\b(\d+)\s+merged\s+(?:prs?|pull requests?)\b", text, re.IGNORECASE
+    ):
+        if int(m.group(1)) > 0:
+            rep.findings.append(
+                Finding(
+                    "label-drift",
+                    f"'{m.group(0)}' with no PR numbers; merged vs landed unverifiable",
+                )
             )
-        )
+            return
 
 
 def _unnegated_tier_jump(text):
@@ -260,7 +270,11 @@ def check_duplicate(text, rep, history=None):
         # Sentence terminators after a URL are not part of it; hiding
         # them would merge two identical sentences into one.
         core = url.rstrip(".!?")
-        return core.replace(".", "\x00") + url[len(core) :]
+        # Query separators are part of the URL too: hiding only periods
+        # would split "?section=first" from its line and collapse two
+        # different references into one fragment.
+        protected_core = core.replace(".", "\x00").replace("?", "\x00")
+        return protected_core + url[len(core) :]
 
     protected = re.sub(r"https?://\S+", _protect_url, text)
     protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x00", protected)

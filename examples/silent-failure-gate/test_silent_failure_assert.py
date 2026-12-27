@@ -192,6 +192,31 @@ class TestGetAssertEntryPoint(unittest.TestCase):
     def test_negated_guarantee_is_disclaimer(self):
         self.assertEqual(rules("This proof does not guarantee income."), set())
 
+    def test_metric_field_is_not_its_own_denominator(self):
+        self.assertIn("number-without-denominator", rules("Precision=67%."))
+        self.assertEqual(rules("Precision 67% (n=128)."), set())
+
+    def test_zero_merged_count_does_not_hide_positive_count(self):
+        self.assertIn(
+            "label-drift",
+            rules("2026-12-27: 0 merged PRs in A; 6 merged PRs in B."),
+        )
+
+    def test_non_pr_merged_count_needs_no_pr_reference(self):
+        self.assertEqual(
+            rules("2026-12-27: The worksheet contains 6 merged cells."),
+            set(),
+        )
+
+    def test_different_url_queries_are_not_duplicates(self):
+        self.assertNotIn(
+            "duplicate-send-risk",
+            rules(
+                "Documentation: https://example.com/?section=first\n"
+                "Documentation: https://example.com/?section=second"
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
