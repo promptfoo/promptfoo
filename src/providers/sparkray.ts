@@ -68,6 +68,7 @@ export interface SparkRayConfig {
   pollIntervalMs?: number;
   timeoutMs?: number;
   webhookUrl?: string;
+  cacheNamespace?: string;
 }
 
 interface SparkRayOutputFile {
@@ -652,6 +653,49 @@ export class SparkRayTaskProvider implements ApiProvider {
     return normalizeOrigin(raw);
   }
 
+  private getPersistentCacheScope(
+    origin: string,
+    apiKey: string,
+  ): Record<string, string> | undefined {
+    const namespace =
+      typeof this.config.cacheNamespace === 'string'
+        ? this.config.cacheNamespace.trim()
+        : undefined;
+    if (
+      !namespace ||
+      looksLikeSecret(namespace) ||
+      namespace === apiKey ||
+      origin.includes(apiKey) ||
+      !isVideoCacheReferenceUrlSafe(origin) ||
+      looksLikeSecret(origin)
+    ) {
+      return undefined;
+    }
+
+    try {
+      const url = new URL(origin);
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.search ||
+        url.hash ||
+        url.pathname.split('/').some((segment) => {
+          try {
+            const decoded = decodeURIComponent(segment);
+            return isSecretField(decoded) || looksLikeSecret(decoded) || decoded === apiKey;
+          } catch {
+            return true;
+          }
+        })
+      ) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+
+    return { 'api-base-url': origin, 'account-namespace': namespace };
+  }
+
   private resolveRequest(
     prompt: string,
     context?: CallApiContextParams,
@@ -1009,19 +1053,17 @@ export class SparkRayTaskProvider implements ApiProvider {
     }
 
     const started = Date.now();
+    const cacheScope = this.getPersistentCacheScope(request.origin, apiKey);
     const canCache =
       isCacheEnabled() &&
       !shouldBustProviderCache(context) &&
+      cacheScope !== undefined &&
       request.webhookUrl === undefined &&
-      isVideoCacheReferenceUrlSafe(request.origin) &&
-      !looksLikeSecret(request.origin) &&
       !containsPrivateInputReference(request.input);
     const cache = canCache ? getCache() : undefined;
     const cacheKey = canCache
       ? `${this.id()}:${context?.repeatIndex ?? 0}:${sha256(
-          JSON.stringify(
-            canonicalize({ origin: request.origin, model: this.modelName, input: request.input }),
-          ),
+          JSON.stringify(canonicalize({ cacheScope, model: this.modelName, input: request.input })),
         )}`
       : undefined;
 

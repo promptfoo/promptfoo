@@ -71,7 +71,11 @@ it('quotes, creates with Idempotency-Key and expectedCost, polls through review_
     env: { SPARKRAY_API_KEY: 'suite-key' },
     options: {
       env: { SPARKRAY_API_KEY: 'provider-key' },
-      config: { pollIntervalMs: 1, input: { aspect_ratio: '16:9' } },
+      config: {
+        pollIntervalMs: 1,
+        cacheNamespace: 'acct-primary',
+        input: { aspect_ratio: '16:9' },
+      },
     },
   });
 
@@ -305,7 +309,10 @@ it('bypasses cache for bustCache, private/signed inputs, webhookUrl, and expired
   };
 
   // Private sparkray:// asset URI bypasses cache
-  const privateApi = provider(videoModel, { input: { image_url: 'sparkray://a/asset_123' } });
+  const privateApi = provider(videoModel, {
+    cacheNamespace: 'acct-test',
+    input: { image_url: 'sparkray://a/asset_123' },
+  });
   queueFresh('tsk_priv_1');
   queueFresh('tsk_priv_2');
   expect((await privateApi.callApi('Animate')).cached).toBe(false);
@@ -314,6 +321,7 @@ it('bypasses cache for bustCache, private/signed inputs, webhookUrl, and expired
 
   // Signed URL with query string bypasses cache
   const signedApi = provider(videoModel, {
+    cacheNamespace: 'acct-test',
     input: { image_url: 'https://cdn.example.com/img.png?sig=secret' },
   });
   queueFresh('tsk_sig_1');
@@ -323,7 +331,10 @@ it('bypasses cache for bustCache, private/signed inputs, webhookUrl, and expired
   expect(http).toHaveBeenCalledTimes(12);
 
   // Webhook URL bypasses cache
-  const webhookApi = provider(imageModel, { webhookUrl: 'https://hooks.example.com/sparkray' });
+  const webhookApi = provider(imageModel, {
+    cacheNamespace: 'acct-test',
+    webhookUrl: 'https://hooks.example.com/sparkray',
+  });
   queueFresh('tsk_wh_1');
   queueFresh('tsk_wh_2');
   expect((await webhookApi.callApi('Webhook run')).cached).toBe(false);
@@ -331,7 +342,7 @@ it('bypasses cache for bustCache, private/signed inputs, webhookUrl, and expired
   expect(http).toHaveBeenCalledTimes(18);
 
   // bustCache bypasses cache read and write
-  const publicApi = provider();
+  const publicApi = provider(imageModel, { cacheNamespace: 'acct-test' });
   queueFresh('tsk_bust_1');
   queueFresh('tsk_bust_2');
   expect(
@@ -373,7 +384,7 @@ it('bypasses cache for camel-case credential fields and secret values', async ()
     { nested: { customApiKey: 'key_delta_000' } },
   ];
   for (const input of credentialInputs) {
-    const api = provider(imageModel, { input });
+    const api = provider(imageModel, { cacheNamespace: 'acct-test', input });
     queueFresh('tsk_cred_1');
     queueFresh('tsk_cred_2');
     expect((await api.callApi('Credential input test')).cached).toBe(false);
@@ -401,7 +412,10 @@ it('bypasses cache for credentials embedded in URL paths', async () => {
     `https://cdn.example.com/assets/${jwt}/frame.png`,
   ];
   for (const imageUrl of pathCredentialUrls) {
-    const api = provider(videoModel, { input: { image_url: imageUrl } });
+    const api = provider(videoModel, {
+      cacheNamespace: 'acct-test',
+      input: { image_url: imageUrl },
+    });
     queueFresh('tsk_path_1');
     queueFresh('tsk_path_2');
     expect((await api.callApi('Path credential test')).cached).toBe(false);
@@ -664,6 +678,7 @@ it('keeps raw task output out of metadata so response-output stripping removes g
 
 it('bypasses response cache when apiBaseUrl contains credential-bearing path segments', async () => {
   const api = provider(imageModel, {
+    cacheNamespace: 'acct-test',
     apiBaseUrl: 'https://gateway.example.com/token/tenant-credential',
   });
 
@@ -683,4 +698,71 @@ it('bypasses response cache when apiBaseUrl contains credential-bearing path seg
   expect(first.metadata?.taskId).toBe('tsk_cred_1');
   expect(second.metadata?.taskId).toBe('tsk_cred_2');
   expect(http).toHaveBeenCalledTimes(6);
+});
+
+it('bypasses cache without a non-secret cacheNamespace and partitions entries across accounts', async () => {
+  const queueTask = (taskId: string, cost = '0.020000000') => {
+    http
+      .mockResolvedValueOnce(quoteOk('0.02'))
+      .mockResolvedValueOnce(taskCreated(taskId, 'queued', '0.02'))
+      .mockResolvedValueOnce(
+        taskRecord({
+          taskId,
+          cost,
+          output: { images: [{ url: `https://files.sparkray.ai/${taskId}.png` }] },
+        }),
+      );
+  };
+
+  // Without cacheNamespace, two accounts with different API keys never share cached outputs.
+  const accountA = new SparkRayTaskProvider(imageModel, {
+    env: { SPARKRAY_API_KEY: 'acct-a-key' },
+    config: { pollIntervalMs: 1 },
+  });
+  const accountB = new SparkRayTaskProvider(imageModel, {
+    env: { SPARKRAY_API_KEY: 'acct-b-key' },
+    config: { pollIntervalMs: 1 },
+  });
+
+  queueTask('tsk_acct_a', '0.021000000');
+  queueTask('tsk_acct_b', '0.022000000');
+  const resA = await accountA.callApi('Shared prompt');
+  const resB = await accountB.callApi('Shared prompt');
+  expect(resA.cached).toBe(false);
+  expect(resB.cached).toBe(false);
+  expect(resA.metadata?.taskId).toBe('tsk_acct_a');
+  expect(resB.metadata?.taskId).toBe('tsk_acct_b');
+  expect(resB.output).toBe('https://files.sparkray.ai/tsk_acct_b.png');
+
+  // With distinct non-secret cacheNamespace values, each account caches independently.
+  const scopedA = new SparkRayTaskProvider(imageModel, {
+    env: { SPARKRAY_API_KEY: 'acct-a-key' },
+    config: { pollIntervalMs: 1, cacheNamespace: 'workspace-alpha' },
+  });
+  const scopedB = new SparkRayTaskProvider(imageModel, {
+    env: { SPARKRAY_API_KEY: 'acct-b-key' },
+    config: { pollIntervalMs: 1, cacheNamespace: 'workspace-beta' },
+  });
+
+  queueTask('tsk_scoped_a');
+  queueTask('tsk_scoped_b');
+  const firstScopedA = await scopedA.callApi('Scoped prompt');
+  const firstScopedB = await scopedB.callApi('Scoped prompt');
+  const cachedScopedA = await scopedA.callApi('Scoped prompt');
+  expect(firstScopedA.cached).toBe(false);
+  expect(firstScopedB.cached).toBe(false);
+  expect(cachedScopedA.cached).toBe(true);
+  expect(cachedScopedA.metadata?.taskId).toBe('tsk_scoped_a');
+  expect(firstScopedB.metadata?.taskId).toBe('tsk_scoped_b');
+
+  // Secret-like cacheNamespace or one matching the API key bypasses caching.
+  const secretNs = new SparkRayTaskProvider(imageModel, {
+    env: { SPARKRAY_API_KEY: 'acct-c-key' },
+    config: { pollIntervalMs: 1, cacheNamespace: 'acct-c-key' },
+  });
+  queueTask('tsk_secret_ns_1');
+  queueTask('tsk_secret_ns_2');
+  expect((await secretNs.callApi('Secret namespace')).cached).toBe(false);
+  expect((await secretNs.callApi('Secret namespace')).cached).toBe(false);
+  expect(http).toHaveBeenCalledTimes(18);
 });

@@ -77,22 +77,23 @@ By default (`quoteFirst: true`), Promptfoo quotes each task via `POST /api/v1/jo
 
 ## Configuration
 
-| Parameter        | Type             | Default                   | Description                                                                                        |
-| ---------------- | ---------------- | ------------------------- | -------------------------------------------------------------------------------------------------- |
-| `input`          | object           | `{}`                      | Extra model-specific parameters merged into the task `input` object alongside the rendered prompt. |
-| `promptField`    | string           | `'prompt'`                | Field name in `input` that receives the rendered prompt (for example `'text'` for TTS models).     |
-| `quoteFirst`     | boolean          | `true`                    | Request a free price quote before task creation and forward `expectedCost` to `POST /v1/tasks`.    |
-| `maxCostUsd`     | string \| number | —                         | Maximum worst-case USD spend allowed per task. Fails closed before task creation if exceeded.      |
-| `pollIntervalMs` | integer          | `2000`                    | Polling interval in milliseconds for `GET /v1/tasks/{taskId}` (`1`–`60000`).                       |
-| `timeoutMs`      | integer          | `REQUEST_TIMEOUT_MS`      | Overall wait timeout in milliseconds for task completion (defaults to `300000`).                   |
-| `apiBaseUrl`     | string           | `https://api.sparkray.ai` | Override the SparkRay API origin (also configurable via `SPARKRAY_API_BASE_URL`).                  |
-| `apiKey`         | string           | —                         | API key override (prefer `SPARKRAY_API_KEY` or `apiKeyEnvar`).                                     |
-| `apiKeyEnvar`    | string           | `SPARKRAY_API_KEY`        | Environment variable name used to resolve the API key.                                             |
-| `webhookUrl`     | string           | —                         | Optional public HTTPS webhook URL forwarded on task creation (bypasses response caching).          |
+| Parameter        | Type             | Default                   | Description                                                                                         |
+| ---------------- | ---------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
+| `input`          | object           | `{}`                      | Extra model-specific parameters merged into the task `input` object alongside the rendered prompt.  |
+| `promptField`    | string           | `'prompt'`                | Field name in `input` that receives the rendered prompt (for example `'text'` for TTS models).      |
+| `quoteFirst`     | boolean          | `true`                    | Request a free price quote before task creation and forward `expectedCost` to `POST /v1/tasks`.     |
+| `maxCostUsd`     | string \| number | —                         | Maximum worst-case USD spend allowed per task. Fails closed before task creation if exceeded.       |
+| `pollIntervalMs` | integer          | `2000`                    | Polling interval in milliseconds for `GET /v1/tasks/{taskId}` (`1`–`60000`).                        |
+| `timeoutMs`      | integer          | `REQUEST_TIMEOUT_MS`      | Overall wait timeout in milliseconds for task completion (defaults to `300000`).                    |
+| `apiBaseUrl`     | string           | `https://api.sparkray.ai` | Override the SparkRay API origin (also configurable via `SPARKRAY_API_BASE_URL`).                   |
+| `apiKey`         | string           | —                         | API key override (prefer `SPARKRAY_API_KEY` or `apiKeyEnvar`).                                      |
+| `apiKeyEnvar`    | string           | `SPARKRAY_API_KEY`        | Environment variable name used to resolve the API key.                                              |
+| `webhookUrl`     | string           | —                         | Optional public HTTPS webhook URL forwarded on task creation (bypasses response caching).           |
+| `cacheNamespace` | string           | —                         | Optional non-secret account or workspace label to enable and partition persistent response caching. |
 
 ## Caching
 
-Promptfoo caches completed responses for public inputs unless `--no-cache` is passed. Requests that reference account-scoped SparkRay assets (`sparkray://...`), inline `data:` URIs, signed or query-parameterized URLs, credential-bearing URL or `apiBaseUrl` paths, sensitive input keys, or `webhookUrl` bypass the cache. Cached signed output URLs whose `expiresAt` timestamp has passed are automatically refreshed.
+Because SparkRay task outputs include account-scoped task IDs, settled costs, and signed download URLs, persistent response caching is disabled by default unless you set a non-secret `cacheNamespace` (for example `team-prod`). Even with `cacheNamespace` set, requests that reference account-scoped SparkRay assets (`sparkray://...`), inline `data:` URIs, signed or query-parameterized URLs, credential-bearing URL or `apiBaseUrl` paths, sensitive input keys, or `webhookUrl` bypass the cache. Cached signed output URLs whose `expiresAt` timestamp has passed are automatically refreshed.
 
 ## Chat Models (OpenAI-Compatible)
 
