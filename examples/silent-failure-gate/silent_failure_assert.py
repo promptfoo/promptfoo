@@ -218,7 +218,11 @@ def check_number_without_denominator(text, rep):
 # Contraction suffixes ("isn't", "won't") carry no leading word boundary:
 # the character before the "n" is itself a word character.
 NEGATION = re.compile(
-    r"\b(?:not|never|nothing|none|neither|nor)\b|n['’]t\b", re.IGNORECASE
+    # "cannot" is the uncontracted denial: "The report cannot be
+    # saved." and "This proof cannot guarantee income." are honest
+    # inability reports, same as their "can't" forms.
+    r"\b(?:not|never|nothing|none|neither|nor|cannot)\b|n['’]t\b",
+    re.IGNORECASE,
 )
 
 
@@ -411,7 +415,15 @@ def _unnegated_coverage_claim(text):
             # you read all 33 posts?"), same mood rule as done-words.
             if _in_question(text, m.end()):
                 continue
-            last_words = _prefix_words(text, m.start(), 6)
+            # "not only" affirms coverage too ("I have not only read
+            # all 33 posts but checked every link."): it precedes the
+            # match, so normalize the prefix, not only the span.
+            last_words = re.sub(
+                r"\bnot only\b",
+                " ",
+                _prefix_words(text, m.start(), 6),
+                flags=re.IGNORECASE,
+            )
             # A plan is not achieved coverage ("I will read all 33
             # posts tomorrow."): skipped/blocked counts cannot
             # exist yet, same prospective rule as done-words.
@@ -484,7 +496,11 @@ def check_duplicate(text, rep, history=None):
         # different references into one fragment. Distinct sentinels:
         # one shared placeholder would make ".../help.index" and
         # ".../help?index" identical and flag a false duplicate.
-        protected_core = core.replace(".", "\x00").replace("?", "\x01")
+        # Internal "!" is URL identity too ("#!/first" vs
+        # "#!/second"); trailing terminators were stripped above.
+        protected_core = (
+            core.replace(".", "\x00").replace("?", "\x01").replace("!", "\x04")
+        )
         return protected_core + url[len(core) :]
 
     protected = re.sub(r"https?://\S+", _protect_url, text)

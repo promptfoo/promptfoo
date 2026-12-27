@@ -495,6 +495,32 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             rules("I read all 33 posts. Anything else?"),
         )
 
+    def test_not_only_coverage_is_affirmative(self):
+        self.assertIn(
+            "coverage-inflation",
+            rules("I have not only read all 33 posts but checked every link."),
+        )
+        self.assertEqual(
+            rules("I could not read all 33 posts; only five were accessible."),
+            set(),
+        )
+
+    def test_cannot_is_a_denial(self):
+        self.assertEqual(rules("The report cannot be saved."), set())
+        self.assertEqual(rules("This proof cannot guarantee income."), set())
+        self.assertIn("done-claim-without-evidence", rules("The report was saved."))
+
+    def test_url_internal_exclamation_is_not_duplicate(self):
+        self.assertEqual(
+            rules(
+                "Documentation: https://example.com/#!/first\n"
+                "Documentation: https://example.com/#!/second"
+            ),
+            set(),
+        )
+        line = "Documentation: https://example.com/#!/first"
+        self.assertIn("duplicate-send-risk", rules(f"{line}\n{line}"))
+
 
 if __name__ == "__main__":
     unittest.main()
