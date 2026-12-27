@@ -1,11 +1,6 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
-import {
-  type GenAISpanContext,
-  type GenAISpanResult,
-  getSpanTestContext,
-  withGenAISpan,
-} from '../tracing/genaiTracer';
+import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
@@ -178,6 +173,7 @@ abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOp
       context,
     }: { accept?: string; signal?: AbortSignal; context?: CallApiContextParams } = {},
   ) {
+    signal?.throwIfAborted();
     const apiKey = this.getApiKey();
     return fetchWithCache<T>(
       this.inferenceUrl,
@@ -255,10 +251,14 @@ export class HuggingfaceTextGenerationProvider
     return this.chatProvider;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
-      return this.getChatProvider().callApi(prompt, context);
+      return this.getChatProvider().callApi(prompt, context, options);
     }
 
     // Set up tracing context for Inference API
@@ -273,15 +273,10 @@ export class HuggingfaceTextGenerationProvider
       ...getSpanTestContext(context),
     };
 
-    // Result extractor (Huggingface doesn't return token usage by default)
-    const resultExtractor = (_response: ProviderResponse): GenAISpanResult => {
-      return {};
-    };
-
     return withGenAISpan(
       spanContext,
-      () => this.callInferenceApi(prompt, context),
-      resultExtractor,
+      () => this.callInferenceApi(prompt, context, options?.abortSignal),
+      () => ({}),
     );
   }
 
@@ -292,6 +287,7 @@ export class HuggingfaceTextGenerationProvider
   private async callInferenceApi(
     prompt: string,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     const url = this.inferenceUrl;
 
@@ -321,7 +317,7 @@ export class HuggingfaceTextGenerationProvider
 
     let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
     try {
-      response = await this.post(params, { context, accept: 'application/json' });
+      response = await this.post(params, { context, signal, accept: 'application/json' });
 
       logger.debug('Huggingface Inference API response', { data: response.data });
 
@@ -340,6 +336,7 @@ export class HuggingfaceTextGenerationProvider
 
       return withResponseCacheMetadata({ output }, response.cached);
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -359,7 +356,11 @@ export class HuggingfaceTextClassificationProvider
     return `[Huggingface Text Classification Provider ${this.modelName}]`;
   }
 
-  async callClassificationApi(prompt: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    prompt: string,
+    options?: CallApiOptionsParams,
+    context?: CallApiContextParams,
+  ): Promise<ProviderClassificationResponse> {
     const params = {
       inputs: prompt,
       parameters: {},
@@ -367,7 +368,7 @@ export class HuggingfaceTextClassificationProvider
 
     let response: FetchWithCacheResult<unknown> | undefined;
     try {
-      response = await this.post(params);
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -401,14 +402,19 @@ export class HuggingfaceTextClassificationProvider
         cached: response.cached,
       };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options, context));
   }
 }
 
@@ -551,7 +557,11 @@ export class HuggingfaceTokenExtractionProvider
     return `huggingface:token-classification:${this.modelName}`;
   }
 
-  async callClassificationApi(input: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    input: string,
+    options?: CallApiOptionsParams,
+    context?: CallApiContextParams,
+  ): Promise<ProviderClassificationResponse> {
     const params = {
       inputs: input,
       parameters: {
@@ -569,7 +579,7 @@ export class HuggingfaceTokenExtractionProvider
       | Array<{ entity_group?: string | null; entity?: string | null; score: number }>;
     let response: FetchWithCacheResult<TokenClassificationData> | undefined;
     try {
-      response = await this.post(params);
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -592,13 +602,18 @@ export class HuggingfaceTokenExtractionProvider
       }
       return { classification: Object.fromEntries(scores), cached: response.cached };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options, context));
   }
 }

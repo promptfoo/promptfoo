@@ -125,6 +125,31 @@ describe('Hugging Face chat', () => {
   });
 });
 
+it.each(['text-generation', 'text-classification', 'token-classification'])(
+  'does not submit a cancelled %s request',
+  async (task) => {
+    const provider = await loadApiProvider(`huggingface:${task}:fixture/model`);
+    const abortSignal = AbortSignal.abort(new Error('Stopped'));
+    await expect(provider.callApi('hi', undefined, { abortSignal })).rejects.toThrow('Stopped');
+    expect(http).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['text-classification', 'token-classification'])(
+  'honors cache refreshes for %s',
+  async (task) => {
+    const provider = await loadApiProvider(`huggingface:${task}:fixture/model`);
+    const scores = [{ label: 'positive', entity: 'positive', score: 0.8 }];
+    reply(scores);
+    await provider.callApi('hi');
+    expect((await provider.callApi('hi')).cached).toBe(true);
+    reply(scores);
+    const context = { prompt: { raw: 'hi', label: 'hi' }, vars: {}, bustCache: true };
+    expect((await provider.callApi('hi', context)).cached).toBe(false);
+    expect(http).toHaveBeenCalledTimes(2);
+  },
+);
+
 describe('Hugging Face text generation', () => {
   it('detects a chat endpoint and delegates its credentials and parameters', async () => {
     const apiEndpoint = 'https://gateway.example/v1/chat/completions';
