@@ -19,40 +19,6 @@ interface PluginTableProps {
   showApplicationTypes?: boolean;
 }
 
-const styles = {
-  table: { width: '100%', borderCollapse: 'collapse' as const, tableLayout: 'fixed' as const },
-  th: {
-    padding: '12px 8px',
-    textAlign: 'left' as const,
-    whiteSpace: 'nowrap' as const,
-    borderBottom: '2px solid var(--ifm-table-border-color)',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  td: {
-    padding: '8px',
-    borderBottom: '1px solid var(--ifm-table-border-color)',
-    verticalAlign: 'top' as const,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  // Column-specific widths
-  columns: {
-    category: { width: '15%', fontWeight: 'bold' },
-    name: { width: '20%', fontWeight: 'bold' },
-    description: { width: '40%', whiteSpace: 'normal' as const },
-    pluginId: { width: '15%' },
-    indicator: { width: '5%', textAlign: 'center' as const },
-  },
-  code: { whiteSpace: 'nowrap' as const, fontSize: '0.9em' },
-  link: {
-    display: 'block',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap' as const,
-  },
-};
-
 const PluginTable = ({
   vulnerabilityType,
   harmfulSubcategories,
@@ -60,81 +26,74 @@ const PluginTable = ({
 }: PluginTableProps) => {
   const overview = !vulnerabilityType && !harmfulSubcategories;
 
-  const cellStyle = (column: keyof typeof styles.columns) =>
-    overview ? { ...styles.td, ...styles.columns[column] } : styles.td;
-
   const renderRows = (plugins: readonly Plugin[]) =>
     plugins.map((plugin, index) => (
       <tr key={plugin.pluginId}>
         {overview && index === 0 && (
-          <td
+          <th
+            scope="rowgroup"
             rowSpan={plugins.length}
-            style={cellStyle('category')}
             id={getCategoryAnchor(plugin.category).slice(1)}
           >
             {plugin.category}
-          </td>
+          </th>
         )}
-        <td style={cellStyle('name')}>
-          {overview ? (
-            <a href={plugin.link} style={styles.link} title={plugin.name}>
-              {plugin.name}
-            </a>
-          ) : (
-            <a href={plugin.link}>{plugin.name}</a>
-          )}
+        <td>
+          <a href={plugin.link}>{plugin.name}</a>
         </td>
-        <td style={cellStyle('description')}>
+        <td>
           {plugin.description}
           {overview && remotePlugins.has(plugin.pluginId) && (
             <span title="Requires remote generation"> 🌐</span>
           )}
         </td>
-        <td style={cellStyle('pluginId')}>
-          <code style={styles.code}>{plugin.pluginId}</code>
+        <td>
+          <code style={{ overflowWrap: 'anywhere' }}>{plugin.pluginId}</code>
         </td>
         {showApplicationTypes && (
           <>
-            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.rag ? '🚨' : '✅'}</td>
-            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.agent ? '🚨' : '✅'}</td>
-            <td style={cellStyle('indicator')}>{plugin.applicationTypes?.chat ? '🚨' : '✅'}</td>
+            <td>{plugin.applicationTypes.rag ? '🚨' : '✅'}</td>
+            <td>{plugin.applicationTypes.agent ? '🚨' : '✅'}</td>
+            <td>{plugin.applicationTypes.chat ? '🚨' : '✅'}</td>
           </>
         )}
       </tr>
     ));
 
   return (
-    <table style={styles.table}>
+    <table>
       <thead>
         <tr>
-          {overview && <th style={{ ...styles.th, ...styles.columns.category }}>Category</th>}
-          <th style={{ ...styles.th, ...styles.columns.name }}>Plugin Name</th>
-          <th style={{ ...styles.th, ...styles.columns.description }}>Description</th>
-          <th style={{ ...styles.th, ...styles.columns.pluginId }}>Plugin ID</th>
+          {overview && <th scope="col">Category</th>}
+          <th scope="col">Plugin Name</th>
+          <th scope="col">Description</th>
+          <th scope="col">Plugin ID</th>
           {showApplicationTypes && (
             <>
-              <th style={{ ...styles.th, ...styles.columns.indicator }}>RAG</th>
-              <th style={{ ...styles.th, ...styles.columns.indicator }}>Agent</th>
-              <th style={{ ...styles.th, ...styles.columns.indicator }}>Chatbot</th>
+              <th scope="col">RAG</th>
+              <th scope="col">Agent</th>
+              <th scope="col">Chatbot</th>
             </>
           )}
         </tr>
       </thead>
-      <tbody>
-        {overview
-          ? CATEGORY_DESCRIPTIONS.map(({ category }) => (
-              <React.Fragment key={category}>
-                {renderRows(sortedPlugins.filter((plugin) => plugin.category === category))}
-              </React.Fragment>
-            ))
-          : renderRows(
-              sortedPlugins.filter((plugin) =>
-                harmfulSubcategories
-                  ? harmfulPlugins.has(plugin.pluginId)
-                  : plugin.vulnerabilityType === vulnerabilityType,
-              ),
-            )}
-      </tbody>
+      {overview ? (
+        CATEGORY_DESCRIPTIONS.map(({ category }) => (
+          <tbody key={category}>
+            {renderRows(sortedPlugins.filter((plugin) => plugin.category === category))}
+          </tbody>
+        ))
+      ) : (
+        <tbody>
+          {renderRows(
+            sortedPlugins.filter((plugin) =>
+              harmfulSubcategories
+                ? harmfulPlugins.has(plugin.pluginId)
+                : plugin.vulnerabilityType === vulnerabilityType,
+            ),
+          )}
+        </tbody>
+      )}
     </table>
   );
 };

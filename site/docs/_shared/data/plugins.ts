@@ -68,7 +68,7 @@ const agentOnly = { rag: false, agent: true, chat: false };
 const agentAndRag = { rag: true, agent: true, chat: false };
 
 type PluginDefaults = Pick<Plugin, 'category' | 'vulnerabilityType'> & {
-  applicationTypes?: ApplicationTypes;
+  applicationTypes: ApplicationTypes;
 };
 
 // Families link to a shared page, sometimes with a section for each plugin.
