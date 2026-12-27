@@ -7,7 +7,7 @@ import path from 'path';
 import { parseTraceParent } from '@opentelemetry/core';
 import dedent from 'dedent';
 import cliState from '../cliState';
-import { getEnvString, getProcessEnv } from '../envars';
+import { getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
 import {
@@ -963,21 +963,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
       return config.apiKey;
     }
 
-    let env = this.env;
-    if (os.platform() === 'win32' && env) {
-      // Match the alias ordering used when building the spawned server environment.
-      // Preflight must recognize the winning credential before the server starts.
-      const configuredEnv = env;
-      env = {};
-      for (const key of Object.keys(configuredEnv).sort()) {
-        if (configuredEnv[key] !== undefined) {
-          env[key.toUpperCase()] = configuredEnv[key];
-        }
-      }
-    }
-
+    const { serverEnv, envKey } = this.getServerEnvironment();
     for (const name of credentialNames(config)) {
-      const key = env?.[name] || getEnvString(name);
+      const key = serverEnv[envKey(name)];
       if (key) {
         return key;
       }
@@ -1159,11 +1147,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
     });
   }
 
-  /** An undefined value removes a variable while the server starts. */
-  private buildServerEnv(
-    config: OpenCodeSDKConfig,
-    traceparent?: string,
-  ): Record<string, string | undefined> {
+  // Use the same overrides, empty values and Windows aliases for preflight and launch.
+  private getServerEnvironment() {
     const serverEnv: Record<string, string | undefined> = {};
     const processEnv = getProcessEnv();
     const isWindows = os.platform() === 'win32';
@@ -1196,6 +1181,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
     }
 
+    return { serverEnv, envKey };
+  }
+
+  /** An undefined value removes a variable while the server starts. */
+  private buildServerEnv(
+    config: OpenCodeSDKConfig,
+    traceparent?: string,
+  ): Record<string, string | undefined> {
+    const { serverEnv, envKey } = this.getServerEnvironment();
     if (config.log_level?.toUpperCase() === 'DEBUG' || isDebugMode()) {
       const debugKey = envKey('DEBUG');
       serverEnv[debugKey] = serverEnv[debugKey] || 'opencode:*';

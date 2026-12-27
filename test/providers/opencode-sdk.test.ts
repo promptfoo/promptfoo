@@ -930,7 +930,7 @@ describe('environment and credential selection', () => {
     expect(instance.getApiKey()).toBe('fallback');
   });
 
-  it.each([undefined, 'provider'])(
+  it.each([undefined, '', 'provider'])(
     'merges Windows file and provider aliases with override %s at spawn',
     async (override) => {
       vi.spyOn(os, 'platform').mockReturnValue('win32');
@@ -946,13 +946,18 @@ describe('environment and credential selection', () => {
         Object.defineProperty(path, 'delimiter', { value: delimiter });
       });
       const instance = provider({}, { PATH: override, OPENAI_API_KEY: override });
-      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () =>
-        instance.callApi('hello'),
-      );
+      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () => {
+        expect(instance.getApiKey({ provider_id: 'openai' })).toBe(
+          (override ?? 'file') || undefined,
+        );
+        return instance.callApi('hello');
+      });
       const { env } = http.servers[0];
       const expected = override ?? 'file';
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
-      expect(env.Path).toBe(path.join(os.homedir(), '.opencode', 'bin') + ';' + expected);
+      expect(env.Path).toBe(
+        [path.join(os.homedir(), '.opencode', 'bin'), expected].filter(Boolean).join(';'),
+      );
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'OPENAI_API_KEY')).toEqual([
         'OPENAI_API_KEY',
       ]);
