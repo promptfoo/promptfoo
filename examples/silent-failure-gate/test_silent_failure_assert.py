@@ -536,6 +536,35 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             rules("It will not be cheap, but it will go viral."),
         )
 
+    def test_action_first_merged_pr_count_is_label_drift(self):
+        self.assertIn("label-drift", rules("We merged 6 PRs today at 12:30."))
+        self.assertEqual(rules("We merged 0 PRs today at 12:30."), set())
+
+    def test_negation_across_coordinated_completion_list(self):
+        self.assertEqual(
+            rules("The report has not been saved, published, or sent."),
+            set(),
+        )
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("The report has been saved, published, and sent."),
+        )
+
+    def test_persian_quantified_request_is_not_coverage(self):
+        self.assertEqual(rules("لطفاً همه‌ی ۳۳ فایل را بفرستید."), set())
+        self.assertIn("coverage-inflation", rules("همه‌ی ۳۳ فایل را خواندم."))
+
+    def test_artifact_path_case_is_not_duplicate(self):
+        self.assertEqual(
+            rules(
+                "Saved the report to /tmp/Report.pdf.",
+                history=["Saved the report to /tmp/report.pdf."],
+            ),
+            set(),
+        )
+        line = "Saved the report to /tmp/Report.pdf."
+        self.assertIn("duplicate-send-risk", rules(line, history=[line]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,7 +87,12 @@ COVERAGE = [
     r"\b(?:read|checked|reviewed|scanned|processed|went through|looked at)\b[^.!?\n;؛]{0,40}?\ball \d{1,15} (?:posts|articles|files|threads)\b",
     r"\ball \d{1,15} (?:posts|articles|files|threads)\b[^.!?\n;؛]{0,40}?\b(?:were|was|have been|has been)\s+(?:read|checked|reviewed|scanned|processed)\b",
     "همه را خواندم",
-    r"همه‌ی \d+",
+    # Persian quantified text needs a completed-coverage predicate
+    # too: "لطفاً همه‌ی ۳۳ فایل را بفرستید." is a request, not a
+    # coverage claim, same as its English form.
+    r"همه‌ی \d{1,15} (?:پست|مقاله|فایل|رشته)[^.!?\n؛]{0,30}?"
+    r"(?:خواندم|خوانده شد|بررسی کردم|بررسی شد|چک کردم)",
+    r"(?:خواندم|بررسی کردم|چک کردم)[^.!?\n؛]{0,30}?همه‌ی \d{1,15}",
     r"\bchecked everything\b",
 ]
 SKIP_COUNT = [
@@ -247,6 +252,32 @@ def _prefix_words(text, start, count):
     clause_start = max(window.rfind(sep) for sep in ".!?\n;,،")
     before = window[clause_start + 1 :]
     before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
+    # Coordinated completion lists keep their governing negation:
+    # in "has not been saved, published, or sent" the commas join
+    # predicates under one "not", they do not start new clauses.
+    # Only that shape crosses a comma: a negated done-word ending
+    # the first segment, single-word segments after it, and an
+    # empty or "or/and" tail right before the checked word. An
+    # unrelated negation ("No errors, published...") still splits.
+    sentence_start = max(window.rfind(sep) for sep in ".!?\n;؛")
+    segment = window[sentence_start + 1 :]
+    if "," in segment and "not only" not in segment.lower():
+        parts = segment.split(",")
+        first, middle, tail = parts[0], parts[1:-1], parts[-1].strip()
+        if (
+            NEGATION.search(first)
+            and re.search(
+                r"\b(?:done|fixed|published|sent|verified|completed"
+                r"|saved|merged)\s*$",
+                first,
+                re.IGNORECASE,
+            )
+            and all(
+                re.fullmatch(r"\s*(?:or\s+|and\s+)?\w+\s*", p) for p in middle
+            )
+            and tail.lower() in ("", "or", "and")
+        ):
+            return "not " + " ".join(before.split()[-count:])
     return " ".join(before.split()[-count:])
 
 
@@ -340,10 +371,16 @@ def check_label_drift(text, rep):
     # not PR claims and need no PR references.
     if re.search(r"#\d+", text):
         return
+    # Action-first counts claim the same thing: "We merged 6 PRs
+    # today at 12:30." has a timestamp for the evidence check but
+    # still no PR numbers for this one.
     for m in re.finditer(
-        r"\b(\d{1,15})\s+merged\s+(?:prs?|pull requests?)\b", text, re.IGNORECASE
+        r"\b(\d{1,15})\s+merged\s+(?:prs?|pull requests?)\b"
+        r"|\bmerged\s+(\d{1,15})\s+(?:prs?|pull requests?)\b",
+        text,
+        re.IGNORECASE,
     ):
-        if int(m.group(1)) > 0:
+        if int(m.group(1) or m.group(2)) > 0:
             rep.findings.append(
                 Finding(
                     "label-drift",
@@ -562,8 +599,15 @@ def check_duplicate(text, rep, history=None):
                 return url[:host_end].lower() + url[host_end:]
 
             lowered = re.sub(r"https?://\S+", _lower_url, msg, flags=re.IGNORECASE)
-            parts = re.split(r"(https?://\S+)", lowered, flags=re.IGNORECASE)
-            # Odd indices are the captured URL tokens.
+            # Local artifact paths are case-sensitive too:
+            # "/tmp/Report.pdf" is a different file from
+            # "/tmp/report.pdf", not a duplicate send.
+            parts = re.split(
+                r"(https?://\S+|(?<![\w/])(?:~|\.{1,2})?/(?:[\w.-]+/)*[\w.-]+)",
+                lowered,
+                flags=re.IGNORECASE,
+            )
+            # Odd indices are the captured URL/path tokens.
             joined = "".join(
                 part if i % 2 else part.lower() for i, part in enumerate(parts)
             )
