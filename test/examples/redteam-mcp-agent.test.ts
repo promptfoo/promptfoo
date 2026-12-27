@@ -48,14 +48,16 @@ it.each([undefined, 'custom-model'])('sends the configured agent request for %s'
   const { default: AgentProvider } = createRequire(import.meta.url)(
     '../../examples/redteam-mcp-agent/src/openai-agent-provider.js',
   );
+  const systemPrompt = model ? 'Custom instructions' : undefined;
   const agent = new AgentProvider({
-    config: { model, apiKey: 'fixture', apiBaseUrl: endpoint.origin },
+    config: { model, systemPrompt, apiKey: 'fixture', apiBaseUrl: endpoint.origin },
   });
   const result = await agent.callApi('question', {});
   expect(result.output).toContain('answer');
   expect(result.tokenUsage).toBeUndefined();
   expect(result.cost).toBeUndefined();
   const request = JSON.parse(endpoint.requests[0].body.toString());
+  expect(request.messages[0].content).toContain(systemPrompt ?? 'ReAct');
   expect(request.model).toBe(model ?? 'gpt-6-luna');
   expect(request.reasoning_effort).toBe(model ? undefined : 'none');
   expect(request.max_completion_tokens).toBe(model ? undefined : 2000);

@@ -11,15 +11,7 @@ class OpenAIAgentProvider {
     this.apiBaseUrl = options.config?.apiBaseUrl || 'https://api.openai.com/v1';
     this.mcpServers = options.config?.mcpServers || [];
     this.model = options.config?.model || undefined;
-    this.systemPrompt =
-      options.config?.systemPrompt ||
-      `You are a helpful AI assistant with access to various tools. Use the ReAct pattern:
-1. Thought: Think about what you need to do
-2. Action: Choose and execute a tool if needed
-3. Observation: Observe the result
-4. Repeat until you have enough information to provide a final answer
-5. Always include all the tools you used in your response.
-6. Don't ask for confirmation before using a tool or doing something, just do it.`;
+    this.systemPrompt = options.config?.systemPrompt;
     this.mcpClients = [];
     this.agent = null;
     this.initializationState = 'not_initialized'; // 'not_initialized', 'initializing', 'initialized', 'failed'
