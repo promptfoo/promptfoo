@@ -125,6 +125,22 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         self.assertFalse(result["pass"])
         self.assertIn("template-reflex", result["reason"])
 
+    def test_unrelated_negation_does_not_mask_claim(self):
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("No errors, published and verified live."),
+        )
+
+    def test_pr_reference_is_not_a_superlative(self):
+        self.assertEqual(rules("Merged PR #1."), set())
+        self.assertIn(
+            "unverified-superlative", rules("Ranked #1 in the market.")
+        )
+
+    def test_duplicate_english_questions(self):
+        question = "Did you finish applying the changes?"
+        self.assertIn("duplicate-send-risk", rules(f"{question} {question}"))
+
     def test_clean_output_passes(self):
         result = get_assert("Reaction rate 35.9% (107/298).", {"vars": {}})
         self.assertTrue(result["pass"])

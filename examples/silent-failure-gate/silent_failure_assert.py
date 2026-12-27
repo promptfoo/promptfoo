@@ -63,7 +63,10 @@ SKIP_COUNT = [
     "مسدود",
 ]
 SUPERLATIVE = [
-    r"#1\b",
+    # "#1" only with ranking context: "Merged PR #1" is a reference,
+    # not a first-place claim.
+    r"(?:rank(?:ed|ing)?|rated|voted|placed|finished|number)\s+#1\b",
+    r"#1\s+(?:in|on|overall|worldwide)\b",
     r"\bthe best\b",
     r"\bfastest\b",
     r"\bnumber one\b",
@@ -124,21 +127,24 @@ def check_number_without_denominator(text, rep):
 
 
 NEGATION = re.compile(
-    r"\b(?:not|never|no|n['’]t)\b", re.IGNORECASE
+    r"\b(?:not|never|nothing|none|neither|nor|n['’]t)\b", re.IGNORECASE
 )
 
 
 def _unnegated_done_claim(text):
     # "This task is not done yet" is an honest status report, not a
-    # completion claim: a done-word preceded by a negation in the same
-    # clause does not count.
+    # completion claim. Only a negation in the few words immediately
+    # before the done-word, inside the same clause, suppresses it:
+    # "No errors, published and verified live" is still a claim.
     for pattern in DONE_WORDS:
         for m in re.finditer(pattern, text, re.IGNORECASE):
             clause_start = max(
-                text.rfind(sep, 0, m.start()) for sep in ".!?\n;،"
+                text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،"
             )
             before = text[clause_start + 1 : m.start()]
-            if not NEGATION.search(before):
+            before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
+            last_words = " ".join(before.split()[-4:])
+            if not NEGATION.search(last_words):
                 return True
     return False
 
@@ -210,7 +216,9 @@ def check_superlative(text, rep):
 
 
 def check_duplicate(text, rep, history=None):
-    sentences = [s.strip() for s in re.split(r"[.!؟\n]+", text) if len(s.strip()) > 25]
+    sentences = [
+        s.strip() for s in re.split(r"[.!?؟\n]+", text) if len(s.strip()) > 25
+    ]
     if len(sentences) != len(set(sentences)):
         rep.findings.append(
             Finding("duplicate-send-risk", "same sentence repeated inside one message")
