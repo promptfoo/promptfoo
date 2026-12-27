@@ -463,9 +463,9 @@ export function validateXAIReasoningEffort(
       ? ['none', 'low', 'medium', 'high']
       : ['low', 'medium', 'high'];
   if (typeof effort !== 'string' || !allowed.includes(effort)) {
-    const choices = new Intl.ListFormat('en-US', { type: 'disjunction' }).format(
-      allowed.map((value) => `"${value}"`),
-    );
+    const choices = allowed
+      .map((value, i) => `${i === allowed.length - 1 ? 'or ' : ''}"${value}"`)
+      .join(', ');
     const guidance = supportsNone
       ? `Use ${choices}, or omit ${parameter}.`
       : `Use ${choices}, or omit ${parameter} to use the default "high".`;
