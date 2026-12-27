@@ -368,6 +368,34 @@ it('bypasses cache for camel-case credential fields and secret values', async ()
   expect(http).toHaveBeenCalledTimes(24);
 });
 
+it('bypasses cache for credentials embedded in URL paths', async () => {
+  const queueFresh = (taskId: string) => {
+    http
+      .mockResolvedValueOnce(quoteOk('0.02'))
+      .mockResolvedValueOnce(taskCreated(taskId))
+      .mockResolvedValueOnce(
+        taskRecord({
+          taskId,
+          output: { images: [{ url: `https://files.sparkray.ai/${taskId}.png` }] },
+        }),
+      );
+  };
+
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123';
+  const pathCredentialUrls = [
+    'https://cdn.example.com/token/tenant-credential/frame.png',
+    `https://cdn.example.com/assets/${jwt}/frame.png`,
+  ];
+  for (const imageUrl of pathCredentialUrls) {
+    const api = provider(videoModel, { input: { image_url: imageUrl } });
+    queueFresh('tsk_path_1');
+    queueFresh('tsk_path_2');
+    expect((await api.callApi('Path credential test')).cached).toBe(false);
+    expect((await api.callApi('Path credential test')).cached).toBe(false);
+  }
+  expect(http).toHaveBeenCalledTimes(12);
+});
+
 it('reports missing keys before evaluation and respects apiKeyEnvar', async () => {
   const api = await loadApiProvider(imageId);
   expect(checkProviderApiKeys([api]).get('SPARKRAY_API_KEY')).toEqual([imageId]);

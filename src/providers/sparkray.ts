@@ -15,6 +15,7 @@ import {
   throwIfAborted,
   withResponseCacheMetadata,
 } from './shared';
+import { isVideoCacheReferenceUrlSafe } from './video/utils';
 
 import type {
   ApiProvider,
@@ -437,6 +438,9 @@ function hasPrivateOrSignedString(value: string): boolean {
   }
   if (!/^https?:\/\//i.test(trimmed)) {
     return false;
+  }
+  if (!isVideoCacheReferenceUrlSafe(trimmed)) {
+    return true;
   }
   try {
     const url = new URL(trimmed);
