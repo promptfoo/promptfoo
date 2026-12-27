@@ -2218,7 +2218,7 @@ providers:
 
 ## Stability AI images
 
-Under [AWS's Legacy model policy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html), new customers cannot use these models. Existing customers can lose access after 15 days of inactivity. AWS lists May 9, 2027 as the end-of-life date.
+AWS lists these models as [Legacy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) with an end-of-life date of May 9, 2027. Only existing customers can use them, and access may lapse after 15 days of inactivity.
 
 For Stable Image Core, Ultra, or Stable Diffusion 3.5 Large, use the regional ID from the [model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-stability-ai.html) in `us-west-2` (the provider default).
 
@@ -2231,7 +2231,17 @@ prompts:
   - A watercolor of a pine forest.
 ```
 
-For [editing, control, and upscaling](https://docs.aws.amazon.com/bedrock/latest/userguide/stable-image-services.html), use the `us.` inference profile from the model card. Send the native request as a JSON object in the prompt. For example, with `bedrock:us.stability.stable-image-remove-background-v1:0`, use `{"image":"{{image}}"}` and supply base64 image data or an image data URL in the `image` variable.
+For [editing, control, and upscaling](https://docs.aws.amazon.com/bedrock/latest/userguide/stable-image-services.html), use the `us.` inference profile from the model card. Supply the operation's native JSON request with base64 image data or a data URL. This example loads `photo.png` from the configuration directory.
+
+```yaml
+providers:
+  - bedrock:us.stability.stable-image-remove-background-v1:0
+prompts:
+  - '{"image":"{{image}}"}'
+tests:
+  - vars:
+      image: file://photo.png
+```
 
 The provider returns an image data URL. It estimates costs using known per-image rates, which may differ from AWS extended access prices. It does not cache requests or support Bedrock guardrails.
 
