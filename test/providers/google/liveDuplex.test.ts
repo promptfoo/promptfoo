@@ -250,10 +250,19 @@ describe('Gemini Live Duplex 1', () => {
     const target = provider();
     const pending = target.callApi(prompt);
     peer.start();
-    await target.shutdown();
-    expect((await pending).error).toContain('aborted');
+    // Simulate a transport that never confirms the write.
+    vi.spyOn(peer, 'send').mockImplementationOnce((raw) => {
+      peer.sent.push(JSON.parse(raw));
+    });
+    const closed = vi.fn();
+    const shutdown = target.shutdown().then(closed);
     expect(peer.sent.at(-1)).toEqual({ event_type: 'interaction.cancel' });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(closed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await shutdown;
     peer.expectClosed();
+    expect((await pending).error).toContain('aborted');
   });
 
   it('cancels active inference and propagates the caller abort', async () => {

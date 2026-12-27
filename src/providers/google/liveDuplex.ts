@@ -357,7 +357,7 @@ function runSession(
 export class GoogleLiveDuplexProvider implements ApiProvider {
   readonly modelName = GEMINI_LIVE_DUPLEX_MODEL;
   readonly config: Record<string, unknown>;
-  private active = new Set<AbortController>();
+  private readonly active = new Map<AbortController, Promise<ProviderResponse>>();
 
   constructor(private readonly options: ProviderOptions = {}) {
     this.config = options.config ?? {};
@@ -371,15 +371,12 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     return serializeSafeProvider(this, 'google:live');
   }
 
-  cleanup() {
-    for (const controller of this.active) {
+  async shutdown(): Promise<void> {
+    for (const controller of this.active.keys()) {
       controller.abort();
     }
-  }
-
-  async shutdown(): Promise<void> {
-    this.cleanup();
-    providerRegistry.unregister(this);
+    // Let cancellation frames flush before process shutdown. Each session bounds this wait.
+    await Promise.allSettled(this.active.values());
   }
 
   async callApi(
@@ -423,8 +420,6 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
     const request = createRequest(config, context);
     const controller = new AbortController();
     const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal;
-    this.active.add(controller);
-    providerRegistry.register(this);
     let agent: ProxyAgent | undefined;
     try {
       const proxy = getProviderProxyForUrl(`https://${HOST}${PATH}`);
@@ -438,7 +433,10 @@ export class GoogleLiveDuplexProvider implements ApiProvider {
         perMessageDeflate: false,
         maxPayload: 2 * 1024 * 1024,
       });
-      return await runSession(socket, signal, request, pcm, config.responseWindowMs, timeout);
+      const session = runSession(socket, signal, request, pcm, config.responseWindowMs, timeout);
+      this.active.set(controller, session);
+      providerRegistry.register(this);
+      return await session;
     } catch {
       return { error: 'Could not open the Gemini Duplex WebSocket.' };
     } finally {
