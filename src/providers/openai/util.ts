@@ -786,14 +786,19 @@ const OPENAI_FIRST_PARTY_API_HOSTNAMES = new Set([
   'kr.api.openai.com',
   'gb.api.openai.com',
   'ae.api.openai.com',
-  // https://developers.openai.com/api/docs/guides/mutual-tls
-  'mtls.api.openai.com',
-  'mtls-us.api.openai.com',
-  'mtls-eu.api.openai.com',
 ]);
 
-function isOpenAiApiHost(hostname: string): boolean {
+// OpenAI's mTLS endpoints share the model policy and pricing of the corresponding API region.
+// https://developers.openai.com/api/docs/guides/mutual-tls
+export function normalizeOpenAiApiHost(hostname: string): string {
   const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === 'mtls.api.openai.com'
+    ? 'api.openai.com'
+    : host.replace(/^mtls-(us|eu)\.api\.openai\.com$/, '$1.api.openai.com');
+}
+
+function isOpenAiApiHost(hostname: string): boolean {
+  const host = normalizeOpenAiApiHost(hostname);
   // Private Link uses regional names and, for legacy connections, a cluster name.
   // https://developers.openai.com/api/docs/guides/private-link
   return (

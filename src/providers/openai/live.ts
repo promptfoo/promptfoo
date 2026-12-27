@@ -95,17 +95,8 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
         'The OpenAI Live API requires a gpt-live-* model. Use the matching provider or configure a compatible apiBaseUrl.',
       );
     }
-    if (config.delegation && !['client', 'responses'].includes(config.delegation.type)) {
-      throw new Error('GPT-Live delegation.type must be client or responses.');
-    }
     if (config.delegation?.type === 'responses') {
-      const model = config.delegation.responses?.model;
-      if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 256) {
-        throw new Error(
-          'GPT-Live Responses delegation requires a nonempty backend model of at most 256 UTF-8 bytes.',
-        );
-      }
-      assertOpenAiApiModel(model, url.href);
+      assertOpenAiApiModel(config.delegation.responses?.model, url.href);
     }
     // Send URL userinfo as an explicit Basic credential, which diagnostics redact, instead of
     // leaving it in the socket URL.
@@ -225,12 +216,22 @@ export class OpenAiLiveProvider extends OpenAiGenericProvider {
       ) {
         throw new Error('costPerMinute must be a finite nonnegative number.');
       }
-      const connection = this.getConnection(config);
+      if (config.delegation && !['client', 'responses'].includes(config.delegation.type)) {
+        throw new Error('GPT-Live delegation.type must be client or responses.');
+      }
+      if (config.delegation?.type === 'responses') {
+        const model = config.delegation.responses?.model;
+        if (typeof model !== 'string' || !model.trim() || Buffer.byteLength(model) > 256) {
+          throw new Error(
+            'GPT-Live Responses delegation requires a nonempty backend model of at most 256 UTF-8 bytes.',
+          );
+        }
+      }
       const delegationHandler = await resolveHandler(config.delegationHandler);
       const functionCallHandler = await resolveHandler(config.functionCallHandler);
       controller.signal.throwIfAborted();
       const session = new LiveSession({
-        ...connection,
+        ...this.getConnection(config),
         model: this.modelName,
         config,
         format,
