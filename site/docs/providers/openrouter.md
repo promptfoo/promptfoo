@@ -177,11 +177,11 @@ tests:
 
 Supported [question types](https://openrouter.ai/docs/guides/features/decisions) vary by model. Check each answer's `type` for `refusal`. Missing, mismatched or truncated answers produce an error.
 
-For structured input, set `config.state` to an object or array such as `{ ticket: '{{prompt}}', product: '{{product}}' }`. Other provider options include `assets`, `reference_date`, `provider`, `session_id`, `trace` and `user`. Decisions skips the response cache and uses chat's [cost reporting](#cost-reporting).
+For structured input, set `config.state` to an object or array such as `{ ticket: '{{prompt}}', product: '{{product}}' }`. For date extraction, set `config.reference_date` to a date in `YYYY-MM-DD` format or a test variable such as `'{{today}}'`. Other provider options include `assets`, `provider`, `session_id`, `trace` and `user`. Decisions skips the response cache and uses chat's [cost reporting](#cost-reporting).
 
 ### Grade text with Decisions
 
-Assertions build their own questions about the output under test, ignoring `config.state`, `config.assets` and `config.questions`. Refusals produce grading errors.
+Assertions build their own questions about the output under test, ignoring the direct request's state, assets, questions and reference date. Refusals produce grading errors.
 
 ```yaml title="promptfooconfig.yaml"
 providers: [echo]
