@@ -103,6 +103,7 @@ interface NormalizedTaskRecord {
 
 interface CachedTaskResult {
   output: string;
+  raw?: unknown;
   cost?: number;
   metadata: Record<string, unknown>;
   expiresAtMs?: number;
@@ -963,12 +964,12 @@ export class SparkRayTaskProvider implements ApiProvider {
         ? { quotedCostUsd: quoteCheck.amountUsd, worstCaseCostUsd: quoteCheck.worstCaseUsd }
         : {}),
       ...(extracted.files.length > 0 ? { files: extracted.files } : {}),
-      output: terminalTask.output,
     };
 
     const expiresAtMs = earliestOutputExpiryMs(extracted.files);
     const cacheEntry: CachedTaskResult = {
       output: extracted.text,
+      raw: terminalTask.output,
       ...costField,
       metadata,
       ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
@@ -979,6 +980,7 @@ export class SparkRayTaskProvider implements ApiProvider {
       response: withResponseCacheMetadata(
         {
           output: extracted.text,
+          raw: terminalTask.output,
           ...costField,
           latencyMs: Date.now() - started,
           metadata,
@@ -1011,6 +1013,8 @@ export class SparkRayTaskProvider implements ApiProvider {
       isCacheEnabled() &&
       !shouldBustProviderCache(context) &&
       request.webhookUrl === undefined &&
+      isVideoCacheReferenceUrlSafe(request.origin) &&
+      !looksLikeSecret(request.origin) &&
       !containsPrivateInputReference(request.input);
     const cache = canCache ? getCache() : undefined;
     const cacheKey = canCache
@@ -1035,6 +1039,7 @@ export class SparkRayTaskProvider implements ApiProvider {
         return withResponseCacheMetadata(
           {
             output: hit.output,
+            ...(hit.raw === undefined ? {} : { raw: hit.raw }),
             ...(hit.cost === undefined ? {} : { cost: hit.cost }),
             latencyMs: Date.now() - started,
             metadata: hit.metadata,

@@ -1,4 +1,5 @@
 import { aroundEach, expect, it, vi } from 'vitest';
+import { projectProviderResponse } from '../../src/evaluator/resultProcessing';
 import { loadApiProvider } from '../../src/providers';
 import { type SparkRayConfig, SparkRayTaskProvider } from '../../src/providers/sparkray';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
@@ -110,6 +111,17 @@ it('quotes, creates with Idempotency-Key and expectedCost, polls through review_
   expect(result).toMatchObject({
     cached: false,
     output: 'https://files.sparkray.ai/outputs/tsk_123/0.png',
+    raw: {
+      images: [
+        {
+          key: 'outputs/tsk_123/0.png',
+          url: 'https://files.sparkray.ai/outputs/tsk_123/0.png',
+          mime: 'image/png',
+          width: 1024,
+          height: 1024,
+        },
+      ],
+    },
     cost: 0.0245,
     metadata: {
       taskId: 'tsk_001',
@@ -129,6 +141,7 @@ it('quotes, creates with Idempotency-Key and expectedCost, polls through review_
       ],
     },
   });
+  expect(result.metadata).not.toHaveProperty('output');
   expect(result.latencyMs).toBeGreaterThanOrEqual(0);
 
   // Second identical call serves from cache without hitting the API.
@@ -136,6 +149,7 @@ it('quotes, creates with Idempotency-Key and expectedCost, polls through review_
   expect(cached).toMatchObject({
     cached: true,
     output: result.output,
+    raw: result.raw,
     cost: 0.0245,
     metadata: result.metadata,
   });
@@ -619,4 +633,54 @@ it('forwards cancellation during HTTP requests and poll waits', async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps raw task output out of metadata so response-output stripping removes generated text', async () => {
+  const transcript = 'Confidential customer transcript line 42';
+  http
+    .mockResolvedValueOnce(quoteOk('0.01'))
+    .mockResolvedValueOnce(taskCreated('tsk_transcript', 'queued', '0.01'))
+    .mockResolvedValueOnce(
+      taskRecord({
+        taskId: 'tsk_transcript',
+        cost: '0.010000000',
+        output: { text: transcript },
+      }),
+    );
+
+  const result = await provider().callApi('Transcribe clip');
+  expect(result.output).toBe(transcript);
+  expect(result.raw).toEqual({ text: transcript });
+  expect(result.metadata).not.toHaveProperty('output');
+
+  const stripped = projectProviderResponse(result, {
+    stripMetadata: false,
+    stripOutput: true,
+  });
+  expect(stripped?.output).toBe('[output stripped]');
+  expect(stripped?.raw).toBeUndefined();
+  expect(JSON.stringify(stripped)).not.toContain(transcript);
+});
+
+it('bypasses response cache when apiBaseUrl contains credential-bearing path segments', async () => {
+  const api = provider(imageModel, {
+    apiBaseUrl: 'https://gateway.example.com/token/tenant-credential',
+  });
+
+  http
+    .mockResolvedValueOnce(quoteOk('0.02'))
+    .mockResolvedValueOnce(taskCreated('tsk_cred_1', 'queued', '0.02'))
+    .mockResolvedValueOnce(taskRecord({ taskId: 'tsk_cred_1', cost: '0.020000000' }))
+    .mockResolvedValueOnce(quoteOk('0.02'))
+    .mockResolvedValueOnce(taskCreated('tsk_cred_2', 'queued', '0.02'))
+    .mockResolvedValueOnce(taskRecord({ taskId: 'tsk_cred_2', cost: '0.020000000' }));
+
+  const first = await api.callApi('Render glass teapot');
+  const second = await api.callApi('Render glass teapot');
+
+  expect(first.cached).toBe(false);
+  expect(second.cached).toBe(false);
+  expect(first.metadata?.taskId).toBe('tsk_cred_1');
+  expect(second.metadata?.taskId).toBe('tsk_cred_2');
+  expect(http).toHaveBeenCalledTimes(6);
 });

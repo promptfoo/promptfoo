@@ -73,7 +73,7 @@ By default (`quoteFirst: true`), Promptfoo quotes each task via `POST /api/v1/jo
 
 - If `maxCostUsd` is set and the quoted worst-case USD amount (`max(amountUsd, maxAmountUsd)`) exceeds `maxCostUsd`, the call fails closed without creating a task.
 - When the quote passes, Promptfoo sends the quoted `amountUsd` as `expectedCost` on `POST /v1/tasks` together with a unique `Idempotency-Key` header. If pricing increases before reservation, SparkRay rejects the request with HTTP 409 without creating a task.
-- Once the task reaches `succeeded`, Promptfoo returns the extracted output URLs or text in `response.output`, the settled USD charge in `response.cost`, and `{ taskId, model, state, settled, files, output }` in `response.metadata`.
+- Once the task reaches `succeeded`, Promptfoo returns the extracted output URLs or text in `response.output`, the raw task payload in `response.raw`, the settled USD charge in `response.cost`, and `{ taskId, model, state, settled, files }` in `response.metadata`.
 
 ## Configuration
 
@@ -92,7 +92,7 @@ By default (`quoteFirst: true`), Promptfoo quotes each task via `POST /api/v1/jo
 
 ## Caching
 
-Promptfoo caches completed responses for public inputs unless `--no-cache` is passed. Requests that reference account-scoped SparkRay assets (`sparkray://...`), inline `data:` URIs, signed or query-parameterized URLs, sensitive input keys, or `webhookUrl` bypass the cache. Cached signed output URLs whose `expiresAt` timestamp has passed are automatically refreshed.
+Promptfoo caches completed responses for public inputs unless `--no-cache` is passed. Requests that reference account-scoped SparkRay assets (`sparkray://...`), inline `data:` URIs, signed or query-parameterized URLs, credential-bearing URL or `apiBaseUrl` paths, sensitive input keys, or `webhookUrl` bypass the cache. Cached signed output URLs whose `expiresAt` timestamp has passed are automatically refreshed.
 
 ## Chat Models (OpenAI-Compatible)
 
