@@ -7,7 +7,7 @@ import { OpenAiImageProvider } from './openai/image';
 const DEFAULT_BETTERTOKEN_BASE_URL = 'https://bettertoken.ai/v1';
 
 type BetterTokenImageOptions = ConstructorParameters<typeof OpenAiImageProvider>[1];
-type BetterTokenProviderOptions = ConstructorParameters<typeof OpenAiChatCompletionProvider>[1];
+type BetterTokenProviderOptions = ConstructorParameters<typeof OpenAiCompletionProvider>[1];
 
 /**
  * BetterToken Image Provider - extends OpenAI Image Provider for BetterToken's image generation models
