@@ -92,6 +92,27 @@ it('submits chat roles and explicit zeros to a pinned model with scoped credenti
   const input = { prompt: 'why?', system_prompt: 'short', max_length: 36, ...controls };
   expectPost('/predictions', { version: 'release', input }, 'scoped');
 });
+it('preserves chat history and caches each Replicate conversation separately', async () => {
+  const system = { role: 'system', content: 'Answer briefly.' };
+  const turns = [
+    { role: 'user', content: 'Remember 42.' },
+    { role: 'assistant', content: 'OK.' },
+    { role: 'user', content: 'What number?' },
+  ];
+  const first = JSON.stringify([system, ...turns]);
+  const followUp = JSON.stringify([
+    system,
+    ...turns.slice(0, 2),
+    { role: 'user', content: 'Plus one?' },
+  ]);
+  respond(success('42'), success('43'));
+
+  expect((await text.callApi(first)).output).toBe('42');
+  expectPost(path, { input: { system_prompt: system.content, prompt: JSON.stringify(turns) } });
+  expect((await text.callApi(followUp)).output).toBe('43');
+  expect(await text.callApi(first)).toMatchObject({ output: '42', cached: true });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
 it('wraps a plain prompt and resubmits when a generation default changes', async () => {
   vi.stubEnv('REPLICATE_SYSTEM_PROMPT', 'plain');
   const provider = await loadApiProvider('replicate:owner/model', {

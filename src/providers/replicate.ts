@@ -326,11 +326,15 @@ export class ReplicateProvider implements ApiProvider {
     }
 
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
+    const systemMessage = messages.find((message) => message.role === 'system');
     const systemPrompt =
-      messages.find((message) => message.role === 'system')?.content ||
+      systemMessage?.content ||
       this.config.system_prompt ||
       getEnvString('REPLICATE_SYSTEM_PROMPT');
-    const userPrompt = messages.find((message) => message.role === 'user')?.content || prompt;
+    const turns = messages.filter((message) => message !== systemMessage);
+    const userMessage = turns.find((message) => message.role === 'user');
+    const userPrompt =
+      userMessage && turns.length > 1 ? JSON.stringify(turns) : userMessage?.content || prompt;
 
     const inputOptions = {
       max_length: this.config.max_length ?? getEnvInt('REPLICATE_MAX_LENGTH'),
