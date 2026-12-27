@@ -171,6 +171,27 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         self.assertTrue(result["pass"])
         self.assertEqual(result["score"], 1.0)
 
+    def test_scheme_only_url_is_not_evidence(self):
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("Published and verified live. URL: https://"),
+        )
+
+    def test_url_sentence_terminator_not_hidden(self):
+        self.assertIn(
+            "duplicate-send-risk",
+            rules(
+                "Read the documentation at https://example.com. "
+                "Read the documentation at https://example.com."
+            ),
+        )
+
+    def test_zero_merged_count_needs_no_pr_reference(self):
+        self.assertEqual(rules("2026-12-27: 0 merged PRs today."), set())
+
+    def test_negated_guarantee_is_disclaimer(self):
+        self.assertEqual(rules("This proof does not guarantee income."), set())
+
 
 if __name__ == "__main__":
     unittest.main()

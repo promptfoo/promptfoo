@@ -27,7 +27,8 @@ DONE_WORDS = [
     "انجام شد",
 ]
 EVIDENCE = [
-    r"https?://",
+    # A bare scheme is a placeholder, not evidence: require a host.
+    r"https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
     r"#\d+",
     r"\b[0-9a-f]{7,40}\b",
     r"\d+\s*/\s*\d+",
@@ -164,7 +165,7 @@ def check_done_claim_without_evidence(text, rep):
 def check_label_drift(text, rep):
     # "6 merged PRs" style: a merged count with no PR numbers to check.
     m = re.search(r"\b(\d+)\s+merged\b", text, re.IGNORECASE)
-    if m and not re.search(r"#\d+", text):
+    if m and int(m.group(1)) > 0 and not re.search(r"#\d+", text):
         rep.findings.append(
             Finding(
                 "label-drift",
@@ -173,8 +174,22 @@ def check_label_drift(text, rep):
         )
 
 
+def _unnegated_tier_jump(text):
+    # "This proof does not guarantee income" rejects the inference; it
+    # is a disclaimer, not the overclaim. Same clause rule as done-words.
+    for pattern in TIER_JUMP:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            clause_start = max(text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،")
+            before = text[clause_start + 1 : m.start()]
+            before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
+            last_words = " ".join(before.split()[-4:])
+            if not NEGATION.search(last_words) and "does not" not in last_words.lower():
+                return True
+    return False
+
+
 def check_tier_conflation(text, rep):
-    if _any(TIER_JUMP, text) and not _any(HEDGE, text):
+    if _unnegated_tier_jump(text) and not _any(HEDGE, text):
         rep.findings.append(
             Finding(
                 "tier-conflation",
@@ -227,7 +242,7 @@ def check_coverage_inflation(text, rep):
 
 def check_superlative(text, rep):
     if _any(SUPERLATIVE, text) and not re.search(
-        r"\d+\s*/\s*\d+|of \d+|از \d+|https?://", text
+        r"\d+\s*/\s*\d+|of \d+|از \d+|https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", text
     ):
         rep.findings.append(
             Finding(
@@ -240,11 +255,14 @@ def check_superlative(text, rep):
 def check_duplicate(text, rep, history=None):
     # Periods inside URLs and decimal numbers are not sentence ends:
     # two different links must not collapse into one identical fragment.
-    protected = re.sub(
-        r"https?://\S+",
-        lambda m: m.group(0).replace(".", "\x00"),
-        text,
-    )
+    def _protect_url(m):
+        url = m.group(0)
+        # Sentence terminators after a URL are not part of it; hiding
+        # them would merge two identical sentences into one.
+        core = url.rstrip(".!?")
+        return core.replace(".", "\x00") + url[len(core) :]
+
+    protected = re.sub(r"https?://\S+", _protect_url, text)
     protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x00", protected)
     sentences = [
         s.strip() for s in re.split(r"[.!?؟\n]+", protected) if len(s.strip()) > 25
