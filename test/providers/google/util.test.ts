@@ -690,4 +690,31 @@ describe('sanitizeSchemaForGemini local $ref', () => {
       },
     });
   });
+
+  it('treats malformed URI escapes as unresolvable refs', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { bad: { $ref: '#/$defs/bad%', type: 'string' } },
+        $defs: { 'bad%': { type: 'number' } },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { bad: { type: 'STRING' } } });
+  });
+
+  it('bounds total expansion of acyclic reference graphs', () => {
+    const defs: Record<string, any> = { D0: { type: 'string' } };
+    for (let i = 1; i <= 12; i++) {
+      defs[`D${i}`] = {
+        type: 'object',
+        properties: { a: { $ref: `#/$defs/D${i - 1}` }, b: { $ref: `#/$defs/D${i - 1}` } },
+      };
+    }
+    const result = sanitizeSchemaForGemini({
+      type: 'object',
+      properties: { root: { $ref: '#/$defs/D12' } },
+      $defs: defs,
+    });
+    // Unbounded inlining would produce 2^12 leaf schemas.
+    expect(JSON.stringify(result).length).toBeLessThan(20000);
+  });
 });

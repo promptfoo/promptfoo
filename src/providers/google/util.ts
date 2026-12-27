@@ -2435,7 +2435,13 @@ function resolveLocalSchemaRef(
   }
   let node: any = rootSchema;
   for (const part of ref.slice(2).split('/')) {
-    const key = decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~');
+    let key: string;
+    try {
+      key = decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~');
+    } catch {
+      // Malformed URI escape: treat as an unresolvable local reference.
+      return undefined;
+    }
     if (!node || typeof node !== 'object' || !(key in node)) {
       return undefined;
     }
@@ -2448,6 +2454,10 @@ export function sanitizeSchemaForGemini(
   schema: Record<string, any>,
   rootSchema: Record<string, any> = schema,
   seenRefs: ReadonlySet<string> = new Set(),
+  // Shared across the whole tree so an acyclic graph that references its
+  // predecessor twice per level cannot expand exponentially; once the
+  // budget is spent, further refs fall back to their sibling keys.
+  expansionBudget: { remaining: number } = { remaining: 256 },
 ): Record<string, any> {
   if (!schema || typeof schema !== 'object') {
     return schema;
@@ -2459,14 +2469,20 @@ export function sanitizeSchemaForGemini(
   // referenced schema; unresolvable or cyclic refs fall back to siblings.
   if (typeof schema.$ref === 'string') {
     const { $ref, ...siblings } = schema;
-    const referenced = seenRefs.has($ref) ? undefined : resolveLocalSchemaRef($ref, rootSchema);
+    const referenced =
+      seenRefs.has($ref) || expansionBudget.remaining <= 0
+        ? undefined
+        : resolveLocalSchemaRef($ref, rootSchema);
     if (referenced) {
-      return sanitizeSchemaForGemini({ ...referenced, ...siblings }, rootSchema, new Set([
-        ...seenRefs,
-        $ref,
-      ]));
+      expansionBudget.remaining -= 1;
+      return sanitizeSchemaForGemini(
+        { ...referenced, ...siblings },
+        rootSchema,
+        new Set([...seenRefs, $ref]),
+        expansionBudget,
+      );
     }
-    return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs);
+    return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget);
   }
 
   const result: Record<string, any> = {};
@@ -2494,6 +2510,7 @@ export function sanitizeSchemaForGemini(
             propSchema as Record<string, any>,
             rootSchema,
             seenRefs,
+            expansionBudget,
           );
         } else {
           result[key][propName] = propSchema;
@@ -2505,6 +2522,7 @@ export function sanitizeSchemaForGemini(
         value as Record<string, any>,
         rootSchema,
         seenRefs,
+        expansionBudget,
       );
     } else {
       // Pass through allowed primitive values (enum, required, maxItems, etc.)
