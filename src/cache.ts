@@ -477,7 +477,7 @@ function hasSensitiveCacheText(
   }
   // Short Basic credentials still encode "user:password". Check the
   // separator to avoid classifying phrases like "basic math" as credentials.
-  for (const [, token] of text.matchAll(/\bbasic\s+(?=([\w+/=-]{1,19}))/gi)) {
+  for (const [, token] of text.matchAll(/\bbasic\s+["']?([\w+/=-]{1,19})/gi)) {
     if (Buffer.from(token, 'base64').includes(':')) {
       return true;
     }

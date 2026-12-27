@@ -819,6 +819,8 @@ describe('sanitizeUrl', () => {
       expect(isCredentialHeader('Authority', 'example.test')).toBe(false);
       expect(isCredentialHeader('Authorization', 'Bearer token')).toBe(true);
       expect(isCredentialHeader('X-Custom-Auth', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Auth-Origin', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Author', 'opaque')).toBe(true);
       expect(isCredentialHeader('Proxy-Authorization', 'opaque')).toBe(true);
       expect(isCredentialHeader('Authentication', 'opaque')).toBe(true);
       expect(isCredentialHeader('OAuth', 'opaque')).toBe(true);
@@ -843,6 +845,15 @@ describe('sanitizeUrl', () => {
         note: '[REDACTED]',
       });
       expect(looksLikeSecret('Basic dXNlcjpwYXNz==trailing')).toBe(false);
+    });
+
+    it('redacts quoted Basic credentials', () => {
+      expect(looksLikeSecret('Basic "dXNlcjpwYXNzd29yZA=="')).toBe(true);
+      expect(looksLikeSecret("Basic 'dXNlcjpwYXNz'")).toBe(true);
+      expect(sanitizeObject({ note: 'Basic "dXNlcjpwYXNzd29yZA=="' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('Basic "math facts for elementary students"')).toBe(false);
     });
 
     it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {

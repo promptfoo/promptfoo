@@ -465,7 +465,7 @@ export function looksLikeSecret(value: string): boolean {
   // Basic auth: validate only the credential token that follows the scheme so
   // ordinary sentences starting with "Basic" (for example prompts) stay
   // cacheable and are not mistaken for credentials.
-  const basicToken = /^Basic\s+([A-Za-z0-9+/_-]+={0,2})(?![A-Za-z0-9+/_=-])/i.exec(value)?.[1];
+  const basicToken = /^Basic\s+["']?([A-Za-z0-9+/_-]+={0,2})(?![A-Za-z0-9+/_=-])/i.exec(value)?.[1];
   if (basicToken) {
     if (basicToken.length >= 20 || basicTokenContainsSeparator(basicToken)) {
       return true;
@@ -543,15 +543,17 @@ export function isCredentialHeader(name: string, value: string): boolean {
     /^x?(?:(?:idempotency|cache|routing|partition|public)key|secwebsocketkey)$/.test(
       normalizedName,
     );
+  // `author`/`authority` are ordinary labels, but keep `Authorization`,
+  // `Authentication`, and prefixed headers such as `X-Auth-Origin`/`X-Author`.
+  const isAuthHeader = /auth/.test(normalizedName) && !/^author(?!i[sz])/.test(normalizedName);
   return (
     isSecretField(normalizedName) ||
     (!publicKeyRole && normalizedName.endsWith('key')) ||
     /session(?:access|id)?$/.test(normalizedName) ||
-    // `auth` also appears in ordinary words such as `author`/`authority`;
-    // only accept `authoriz*`/`authoris*` after `author`.
-    /(?:api|access|subscription)key|auth(?!or(?!i[sz]))|token|password|passwd|secret|credential|cookie|jwt/.test(
+    /(?:api|access|subscription)key|token|password|passwd|secret|credential|cookie|jwt/.test(
       normalizedName,
     ) ||
+    isAuthHeader ||
     normalizedName === 'xhoneycombteam' ||
     /^(?:bearer|basic|token|api[-_]?key)\s+\S+/i.test(value.trim()) ||
     looksLikeSecret(value.trim())

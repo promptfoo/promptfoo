@@ -111,6 +111,8 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Basic math facts for elementary students')).toBe(false);
   expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNz')).toBe(true);
   expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
+  expect(hasSensitiveCacheValue('See Basic "dXNlcjpwYXNz" here')).toBe(true);
+  expect(hasSensitiveCacheValue('X-Auth-Origin: opaque')).toBe(true);
   expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
     false,
   );
