@@ -194,12 +194,12 @@ describe('Gemini chat history', () => {
     },
   );
 
-  it.each(['null', '{"unknown":"format"}'])(
-    'handles non-array JSON %s while processing media variables (#6580)',
+  it.each(['null', ' 9007199254740993 ', '{"unknown":"format"}', '[1,2]'])(
+    'preserves JSON text %s while processing media variables',
     async (prompt) => {
-      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual(
-        expect.any(Array),
-      );
+      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual([
+        { role: 'user', parts: [{ text: prompt }] },
+      ]);
     },
   );
 

@@ -205,7 +205,11 @@ export function prepareLiveInput(
   prompt: string,
   format: LiveAudioFormat,
 ): { input: LiveInputMessage[]; audio: Buffer } {
-  const messages = parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]);
+  const messages = parseChatPrompt<unknown>(
+    prompt,
+    [{ role: 'user', content: prompt }],
+    'passthrough',
+  );
   if (!Array.isArray(messages) || messages.length === 0 || !prompt.trim()) {
     throw new Error('GPT-Live expects a text prompt or a nonempty array of chat messages.');
   }

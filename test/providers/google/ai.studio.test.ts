@@ -173,6 +173,15 @@ describe('AI Studio chat requests', () => {
     });
   });
 
+  it.each([
+    ['42', [{ content: '42' }]],
+    ['[{"author":"bot","content":"hi"}]', [{ author: 'bot', content: 'hi' }]],
+  ])('sends %s in the PaLM message format', async (prompt, messages) => {
+    reply({ candidates: [{ content: 'legacy' }] });
+    await chat({}, 'chat-bison').callApi(prompt);
+    expect((await body()).prompt).toEqual({ messages });
+  });
+
   it('reports the service error when a PaLM response has no candidates', async () => {
     reply({ error: { message: 'Model not found' } });
     expect((await chat({}, 'palm2').callApi('hi')).error).toContain('Model not found');

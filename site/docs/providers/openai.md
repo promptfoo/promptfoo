@@ -257,6 +257,8 @@ Replace the example ID with your model's ID. Inference availability follows the 
 
 A plain text prompt becomes a user message. For system instructions, conversation history, or multimodal inputs, use a JSON message array in a prompt file. See [chat threads](/docs/configuration/chat).
 
+By default, Chat Completions sends a rendered prompt such as `42`, `null`, or `{"qty": 2}` verbatim as the content of a single user message.
+
 Chat Completions and Responses use different multimodal content blocks. Use the formats in [image inputs](#sending-images-in-prompts) and [audio inputs](#using-audio-inputs) for your endpoint.
 
 ## Parameters {#configuring-parameters}
