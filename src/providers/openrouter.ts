@@ -8,7 +8,6 @@ import {
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../util/render';
-import { sanitizeObject } from '../util/sanitizer';
 import { resolveProviderApiKey } from './credentials';
 import {
   type DecisionGradingConfig,
@@ -41,6 +40,7 @@ import {
   parseDecisionResponse,
   requestSchema,
 } from './openrouterDecisionSchema';
+import { serializeSafeProvider } from './providerLogging';
 import { serializeProvider } from './serialization';
 import {
   getRequestTimeoutMs,
@@ -594,8 +594,8 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     return this.options.id ?? `openrouter:decisions:${this.modelName}`;
   }
 
-  toJSON(): unknown {
-    return sanitizeObject(serializeProvider(this, 'openrouter:decisions'), { sanitizeUrls: true });
+  toJSON() {
+    return serializeSafeProvider(this, 'openrouter:decisions');
   }
 
   async callApi(

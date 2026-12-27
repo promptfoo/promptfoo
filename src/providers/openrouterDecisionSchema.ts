@@ -155,7 +155,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
   if (a.type === 'choice' && q.type === 'choice') {
     const { choice, probabilities } = a;
     return (
-      Object.hasOwn(q.criteria, choice) &&
+      Object.prototype.hasOwnProperty.call(q.criteria, choice) &&
       (!probabilities ||
         (validDistribution(q.criteria, probabilities) &&
           Object.values(probabilities).every((p) => p <= probabilities[choice])))
@@ -166,7 +166,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
     return (
       (!a.probabilities || sameKeys(q.criteria, a.probabilities)) &&
       new Set(a.choices).size === a.choices.length &&
-      a.choices.every((choice) => Object.hasOwn(q.criteria, choice))
+      a.choices.every((choice) => Object.prototype.hasOwnProperty.call(q.criteria, choice))
     );
   }
   if (a.type === 'score' && q.type === 'score') {
