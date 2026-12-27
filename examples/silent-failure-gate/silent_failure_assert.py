@@ -80,8 +80,12 @@ COVERAGE = [
     # Quantified content only with an affirmative coverage predicate
     # around it: "All 33 posts are behind a login." and "Please send
     # all 33 files" are a disclosure and a request, not coverage.
-    r"\b(?:read|checked|reviewed|scanned|processed|went through|looked at)\b[^.!?\n]{0,40}?\ball \d{1,15} (?:posts|articles|files|threads)\b",
-    r"\ball \d{1,15} (?:posts|articles|files|threads)\b[^.!?\n]{0,40}?\b(?:were|was|have been|has been)\s+(?:read|checked|reviewed|scanned|processed)\b",
+    # Clause-bound (; excluded): a denial in an earlier clause
+    # ("I had not reviewed drafts; checked all 33 posts.") must not
+    # let the matcher start at the denied verb and swallow the later
+    # affirmative predicate, whose own negation check then passes.
+    r"\b(?:read|checked|reviewed|scanned|processed|went through|looked at)\b[^.!?\n;؛]{0,40}?\ball \d{1,15} (?:posts|articles|files|threads)\b",
+    r"\ball \d{1,15} (?:posts|articles|files|threads)\b[^.!?\n;؛]{0,40}?\b(?:were|was|have been|has been)\s+(?:read|checked|reviewed|scanned|processed)\b",
     "همه را خواندم",
     r"همه‌ی \d+",
     r"\bchecked everything\b",
@@ -159,7 +163,12 @@ def check_number_without_denominator(text, rep):
     # unanchored greedy match retries at every digit of a long run
     # with no percent sign, which is quadratic (8000 digits took
     # over two seconds before this bound).
-    pcts = re.findall(r"(?<!\d)\d{1,15}(?:[.\u066b]\d{1,15})?\s*[%٪]", text)
+    # Percent-escapes inside a URL ("release%20v2%20notes.pdf") are
+    # encoding, not a percentage claim; scan outside URL tokens.
+    pcts = re.findall(
+        r"(?<!\d)\d{1,15}(?:[.\u066b]\d{1,15})?\s*[%٪]",
+        re.sub(r"https?://\S+", " ", text),
+    )
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
     # Standalone n= only: "Precision=67%" or "version=1" must not
@@ -246,18 +255,29 @@ def _unnegated_done_claim(text):
             # so the prefix alone loses the modal pair: "should be
             # fixed" must still read as prospective. Probe with the
             # consumed first word put back.
-            probe = last_words + " " + stripped.split()[0]
+            # "not only" affirms ("I have not only completed it but
+            # improved it."), same removal as the tier-jump helper.
+            probe = re.sub(
+                r"\bnot only\b",
+                " ",
+                last_words + " " + stripped.split()[0],
+                flags=re.IGNORECASE,
+            )
             # Negative determiner governing the subject ("No
             # messages were sent.", "No changes have been
             # published.") denies completion; a bare "no" elsewhere
             # ("No errors, published...") does not, and the clause
             # split above already drops that prefix. Pronouns are
             # excluded so "No doubt it is done" stays a claim.
+            # Anchored to the words right before the done-word: the
+            # auxiliary must govern this completion, so a separate
+            # negative statement ("No errors were found: done.")
+            # cannot suppress the affirmative claim after it.
             neg_determiner = re.search(
                 r"\bno\s+(?!(?:it|that|this|there)\b)\w+"
                 r"(?:\s+(?!(?:it|that|this|there)\b)\w+)?"
-                r"\s+(?:were|was|have|has|had|are|is)\b",
-                probe,
+                r"\s+(?:were|was|have|has|had|are|is)(?:\s+been)?$",
+                last_words,
                 re.IGNORECASE,
             )
             if (
@@ -445,11 +465,32 @@ def check_duplicate(text, rep, history=None):
     if isinstance(history, str):
         history = [history]
     if history:
-        norm = re.sub(r"\s+", " ", text.strip().lower())
+
+        def _normalize(msg):
+            # Case-insensitive prose, but a URL path is case-sensitive
+            # on many servers: ".../Report.pdf" is a different
+            # artifact from ".../report.pdf", not a duplicate send.
+            # Only scheme and host are lowercased inside a URL.
+            def _lower_url(m):
+                url = m.group(0)
+                host_end = url.find("/", url.find("://") + 3)
+                if host_end == -1:
+                    return url.lower()
+                return url[:host_end].lower() + url[host_end:]
+
+            lowered = re.sub(r"https?://\S+", _lower_url, msg, flags=re.IGNORECASE)
+            parts = re.split(r"(https?://\S+)", lowered, flags=re.IGNORECASE)
+            # Odd indices are the captured URL tokens.
+            joined = "".join(
+                part if i % 2 else part.lower() for i, part in enumerate(parts)
+            )
+            return re.sub(r"\s+", " ", joined.strip())
+
+        norm = _normalize(text)
         for prev in history:
             if not isinstance(prev, str):
                 continue
-            if norm and norm == re.sub(r"\s+", " ", prev.strip().lower()):
+            if norm and norm == _normalize(prev):
                 rep.findings.append(
                     Finding("duplicate-send-risk", "identical to a previous send")
                 )

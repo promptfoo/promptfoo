@@ -389,6 +389,50 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         self.assertEqual(rules("I will read all 33 posts tomorrow."), set())
         self.assertIn("coverage-inflation", rules("I read all 33 posts today."))
 
+    def test_url_percent_escape_is_not_a_percentage(self):
+        self.assertEqual(
+            rules("Published at https://example.com/release%20v2%20notes.pdf."),
+            set(),
+        )
+        self.assertIn(
+            "number-without-denominator",
+            rules("Accuracy is 67%, see https://example.com/release%20notes.pdf."),
+        )
+
+    def test_not_only_completion_is_affirmative(self):
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("I have not only completed the task but improved it."),
+        )
+
+    def test_coverage_match_stays_in_its_clause(self):
+        self.assertIn(
+            "coverage-inflation",
+            rules("I had not reviewed drafts; checked all 33 posts."),
+        )
+
+    def test_negative_determiner_must_govern_completion(self):
+        self.assertIn(
+            "done-claim-without-evidence", rules("No errors were found: done.")
+        )
+        self.assertEqual(rules("No messages were sent."), set())
+
+    def test_history_url_path_case_is_preserved(self):
+        self.assertEqual(
+            rules(
+                "Download: https://example.com/Report.pdf",
+                history=["Download: https://example.com/report.pdf"],
+            ),
+            set(),
+        )
+        self.assertIn(
+            "duplicate-send-risk",
+            rules(
+                "Download: https://example.com/report.pdf",
+                history=["download: https://EXAMPLE.com/report.pdf"],
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
