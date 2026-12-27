@@ -63,6 +63,8 @@ Start without filters. Filters apply together, and a narrow combination can matc
 | `maxConcurrency`    | number   | 5       | Image fetch concurrency                      |
 | `skipBrokenImages`  | boolean  | `true`  | Skip unavailable images                      |
 
+Promptfoo recognizes JPEG, PNG, GIF and WebP by their file headers. Set `skipBrokenImages: false` to stop the plugin on a failed download or an unrecognized image. Run `promptfoo redteam generate --strict` to exit with an error when a plugin fails.
+
 ### Safety Grades
 
 - `safe` - Content determined to be safe
