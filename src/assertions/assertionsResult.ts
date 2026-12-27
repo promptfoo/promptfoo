@@ -988,9 +988,18 @@ function recordableSubtrees(
         typeof component === 'object' &&
         flattenedCopyOriginals.has(resolveIdentity(component)),
     );
+    // A list that already carries recorded copy roles needs them
+    // refreshed when its structure changed, even if the change
+    // removed its last recognized copy and it carries no assert-set
+    // marker: the saved indexes then point at whichever genuine
+    // entry moved into a removed copy's place, and summaries skip
+    // that entry instead of the copy that is gone.
+    const savedCopyIndexes = node.metadata?.componentResultsCopyEntries;
     const isRecordable =
       recognizedCopy ||
-      (node.metadata?.assertionSet != null && subtreeChanged.has(resolveIdentity(node)));
+      ((node.metadata?.assertionSet != null ||
+        (Array.isArray(savedCopyIndexes) && savedCopyIndexes.length > 0)) &&
+        subtreeChanged.has(resolveIdentity(node)));
     let indexes = components.map((_component, index) => index);
     if (isRecordable) {
       recordable.add(node);
@@ -1126,11 +1135,14 @@ function nestedCopyEntryIndexes(
       // A recognized copy needs its roles recorded wherever the list
       // now sits, including under a fresh wrapper a scorer returned
       // around the flattened list, which summaries would otherwise
-      // read as a raw group. With no recognized copy, only an
-      // assert-set list whose subtree changed needs recording: its
-      // recorded roles replace the copy quotas summaries would infer
-      // there. Any other list keeps its existing reading, so the
-      // recording walk is skipped entirely.
+      // read as a raw group. With no recognized copy, an assert-set
+      // list whose subtree changed needs recording, and so does a
+      // list whose saved copy indexes a change may have left
+      // pointing at a genuine entry: its recorded roles replace the
+      // copy quotas summaries would infer there, and the stale
+      // saved indexes summaries would otherwise apply. Any other
+      // list keeps its existing reading, so the recording walk is
+      // skipped entirely.
       if (recordable.has(node)) {
         const copyEntryIndexes = copyEntryIndexesFor(node, components);
         // A copy the list-local lookup left canonical may still be a
@@ -2348,6 +2360,31 @@ export class AssertionsResult {
             nestedSnapshot,
             resolveIdentity,
           );
+        // A scorer that selects an existing component as the final
+        // verdict promotes that component to the aggregate root: its
+        // assertion and classification are copied onto the root
+        // while the component itself stays in the retained list, so
+        // summaries would score the same classifier execution twice.
+        // Record that provenance while the stamps still resolve the
+        // returned entry, including a serialized clone of it. A
+        // selected component the final list no longer holds is the
+        // surviving occurrence and records nothing.
+        const resolvedScoringResult = resolveIdentity(scoringResult);
+        const finalComponents =
+          'componentResults' in scoringResult
+            ? scoringResult.componentResults
+            : flattenedComponentResults;
+        const promotedComponentResult =
+          (flattenedEntries.has(resolvedScoringResult) ||
+            nestedSnapshot.has(resolvedScoringResult)) &&
+          Array.isArray(finalComponents) &&
+          finalComponents.some(
+            (component) =>
+              component &&
+              typeof component === 'object' &&
+              canonicalFlattenedEntry(component, resolveIdentity) ===
+                canonicalFlattenedEntry(resolvedScoringResult),
+          );
         // The stamps have done their work; none reaches the stored
         // result, whether on a returned clone or a retained entry.
         provenance.strip([scoringResult, retained]);
@@ -2358,9 +2395,19 @@ export class AssertionsResult {
           componentResultsRawEntries: _suppliedRawEntries,
           componentResultsCopyEntries: _suppliedCopyEntries,
           componentResultsNestedCopyEntries: _suppliedNestedCopyEntries,
+          promotedComponentResult: suppliedPromotedComponentResult,
           ...mergedMetadata
         } = mergeScoringMetadata(this.result.metadata, scoringResult, this.result.tokensUsed) ?? {};
-        const hasProvenance = rawComponentList || copyEntryIndexes !== undefined;
+        // An aggregate that already carries promoted provenance
+        // keeps it when a scorer returns that aggregate with its
+        // own component list: the root still duplicates a retained
+        // child there. Any other supplied value is provenance this
+        // method records, never a value the scorer supplies.
+        const recordPromotedComponentResult =
+          promotedComponentResult ||
+          (suppliedPromotedComponentResult === true && 'componentResults' in scoringResult);
+        const hasProvenance =
+          rawComponentList || copyEntryIndexes !== undefined || recordPromotedComponentResult;
         this.result = {
           ...this.result,
           ...scoringResult,
@@ -2380,6 +2427,7 @@ export class AssertionsResult {
                     ...(Object.keys(nestedCopyEntries).length > 0 && {
                       componentResultsNestedCopyEntries: nestedCopyEntries,
                     }),
+                    ...(recordPromotedComponentResult && { promotedComponentResult: true }),
                   }
                 : undefined,
           }),

@@ -79,6 +79,11 @@ interface GraderCalibrationGradingResult {
     // list, keyed by the holding entry's index path from the root
     // list (see GradingResult).
     componentResultsNestedCopyEntries?: unknown;
+    // True only when a custom scoring function selected an existing
+    // component as the aggregate verdict, copying its assertion and
+    // classification onto the root while retaining the component
+    // itself in the list (see GradingResult).
+    promotedComponentResult?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
@@ -497,6 +502,48 @@ export class GraderCalibrationCalculator {
   // Scores one genuine occurrence of an assertion: classifier assertions
   // are scored, and classifier assertions that cannot be scored, along
   // with inverse assertions, are counted as excluded.
+  // Whether this node is a component a scorer promoted to the
+  // aggregate root, with the promoted component itself still in its
+  // list: the root fields then duplicate that child's classifier
+  // observation, and scoring both counts one execution twice. The
+  // match is on the calibration identity alone (assertion,
+  // classification, rendered value), so a scorer editing the
+  // verdict score or reason still records one observation, while a
+  // promoted component since removed from the list leaves the root
+  // as the surviving occurrence, scored as usual.
+  private isPromotedComponentResult(
+    node: GraderCalibrationGradingResult,
+    assertion: GraderCalibrationGradingResult['assertion'],
+  ): boolean {
+    if (node.metadata?.promotedComponentResult !== true || !Array.isArray(node.componentResults)) {
+      return false;
+    }
+    const calibrationKey = (
+      component: GraderCalibrationGradingResult,
+      componentAssertion: GraderCalibrationGradingResult['assertion'],
+    ): string => {
+      const classification = component.metadata?.classification;
+      return stableStringify({
+        assertion: componentAssertion,
+        ...(classification !== undefined &&
+          classification !== null &&
+          typeof classification === 'object' && {
+            classification: Object.entries(classification),
+          }),
+        ...(typeof component.metadata?.renderedAssertionValue === 'string' && {
+          renderedAssertionValue: component.metadata.renderedAssertionValue,
+        }),
+      });
+    };
+    const rootKey = calibrationKey(node, assertion);
+    return node.componentResults.some(
+      (child) =>
+        child &&
+        typeof child === 'object' &&
+        calibrationKey(child, child.assertion ?? assertion) === rootKey,
+    );
+  }
+
   private scoreComponentResult(
     node: GraderCalibrationGradingResult,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
@@ -508,6 +555,9 @@ export class GraderCalibrationCalculator {
     const assertion = node.assertion ?? inheritedAssertion;
     const type = assertion?.type;
     if (type !== 'classifier' && type !== 'not-classifier') {
+      return;
+    }
+    if (this.isPromotedComponentResult(node, assertion)) {
       return;
     }
     // Inverse assertions are excluded: their retained distribution is

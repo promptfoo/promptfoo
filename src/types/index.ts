@@ -699,6 +699,16 @@ export interface GradingResult {
     // unscored aggregate root for the same reason as the root roles.
     // Absent when no retained nested list needed recording.
     componentResultsNestedCopyEntries?: Record<string, number[]>;
+    // True only when a custom scoring function selected an existing
+    // component as the final verdict, so AssertionsResult
+    // .testResult() copied that component's assertion and
+    // classification onto the aggregate root while retaining the
+    // component itself in the root list. Summaries score the
+    // retained component and not the root again: selecting a
+    // verdict is not another classifier execution. Absent on every
+    // other result, including a selected component the final list
+    // no longer holds, where the root is the surviving occurrence.
+    promotedComponentResult?: true;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence

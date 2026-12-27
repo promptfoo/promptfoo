@@ -3436,7 +3436,13 @@ describe('calculateGraderCalibration', () => {
       };
     });
     expect(parentResult.metadata?.componentResultsCopyEntries).toEqual([]);
-    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({ '1': [0] });
+    // The embedded aggregate list at path 0 also records its
+    // refreshed empty roles: its saved copy index pointed at the
+    // flattened classifier copy the scorer removed from it.
+    expect(parentResult.metadata?.componentResultsNestedCopyEntries).toEqual({
+      '0': [],
+      '1': [0],
+    });
     for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
       const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
       expect(summary).toBeDefined();
@@ -3745,6 +3751,90 @@ describe('calculateGraderCalibration', () => {
       expect(summary).toBeDefined();
       expect(summary!.scoredAssertions).toBe(2_001);
       expect(summary!.accuracy).toBeCloseTo(2_000 / 2_001);
+    }
+  });
+
+  it('refreshes saved copy indexes after a scorer removes the last nested copy', async () => {
+    // The embedded aggregate recorded copy index 1 for the flattened
+    // copy of the grouped classifier, with the incorrect sibling at
+    // index 2. Removing that last copy moves the sibling into index
+    // 1, so the saved indexes must be refreshed: one correct grouped
+    // classifier and one incorrect sibling score two at 0.5, not one
+    // at 1.
+    const correct: GradingResult = {
+      pass: true,
+      score: 1,
+      reason: 'pass',
+      assertion: { type: 'classifier', value: 'cat' },
+      metadata: { classification: { cat: 0.8, dog: 0.2 } },
+    };
+    const incorrect: GradingResult = {
+      pass: false,
+      score: 0,
+      reason: 'fail',
+      assertion: { type: 'classifier', value: 'dog' },
+      metadata: { classification: { cat: 0.6, dog: 0.4 } },
+    };
+    const inner = new AssertionsResult({});
+    inner.addResult({
+      index: 0,
+      result: { pass: true, score: 1, reason: 'group ok', componentResults: [correct] },
+    });
+    inner.addResult({ index: 1, result: incorrect });
+    const innerResult = await inner.testResult();
+    expect(innerResult.metadata?.componentResultsCopyEntries).toEqual([1]);
+    expect(innerResult.metadata?.assertionSet).toBeUndefined();
+
+    const parent = new AssertionsResult({});
+    parent.addResult({ index: 0, result: innerResult });
+    const parentResult = await parent.testResult(async (_scores, context) => {
+      const embedded = context!.componentResults![0];
+      embedded.componentResults!.splice(1, 1);
+      return { pass: true, score: 1, reason: 'custom scoring' };
+    });
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }
+  });
+
+  it('does not score a selected component again at the aggregate root', async () => {
+    // Selecting an existing classifier result as the final verdict
+    // copies its assertion and classification onto the aggregate
+    // while the original component list is retained. That selection
+    // is not another classifier execution: one correct and one
+    // incorrect assertion score two at 0.5, not three at 1 / 3.
+    const parent = new AssertionsResult({});
+    parent.addResult({
+      index: 0,
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      },
+    });
+    parent.addResult({
+      index: 1,
+      result: {
+        pass: false,
+        score: 0,
+        reason: 'fail',
+        assertion: { type: 'classifier', value: 'dog' },
+        metadata: { classification: { cat: 0.6, dog: 0.4 } },
+      },
+    });
+    const parentResult = await parent.testResult(
+      async (_scores, context) => context!.componentResults![1],
+    );
+    for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+      const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
     }
   });
 });
