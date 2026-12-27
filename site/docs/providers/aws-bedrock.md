@@ -999,8 +999,8 @@ temperatures are preserved; set `temperature: 0` only if that model supports sam
 [Claude Fable 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5-2.html),
 [Claude Mythos 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-2.html),
 and their 5.1 counterparts support InvokeModel, Converse, and the Anthropic-compatible
-Messages API on **Bedrock Runtime**. Use a `us.` or `global.` inference profile; the base model
-ID has no on-demand route:
+Messages API on **Bedrock Runtime**. Use an inference profile. All four support
+`us.` and `global.` profiles. Fable 5.2 and Mythos 5.2 also support `eu.` profiles from the EU source Regions listed in their model cards.
 
 ```yaml
 providers:
@@ -1012,7 +1012,7 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
+Geographic profiles keep requests within their listed destination Regions. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
 
