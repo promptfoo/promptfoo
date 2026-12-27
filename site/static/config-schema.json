@@ -315,6 +315,9 @@
         "CEREBRAS_API_KEY": {
           "type": "string"
         },
+        "BETTERTOKEN_API_KEY": {
+          "type": "string"
+        },
         "COMETAPI_KEY": {
           "type": "string"
         },

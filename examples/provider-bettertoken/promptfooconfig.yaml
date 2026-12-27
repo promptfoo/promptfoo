@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+
+description: Evaluate language models via the BetterToken OpenAI-compatible gateway
+
+prompts:
+  - 'What is the capital of {{country}}? Reply with the city name only.'
+
+providers:
+  - bettertoken:chat:gpt-4o-mini
+
+tests:
+  - vars:
+      country: France
+    assert:
+      - type: icontains
+        value: Paris
+  - vars:
+      country: Germany
+    assert:
+      - type: icontains
+        value: Berlin
+  - vars:
+      country: Japan
+    assert:
+      - type: icontains
+        value: Tokyo

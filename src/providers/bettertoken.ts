@@ -4,8 +4,8 @@ import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 
-import type { EnvOverrides } from '../types/env';
-import type { ApiProvider } from '../types/index';
+import type { EnvOverrides } from '../contracts/env';
+import type { EnvVarKey } from '../envars';
 import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
 
 const DEFAULT_BETTERTOKEN_BASE_URL = 'https://bettertoken.ai/v1';
@@ -29,11 +29,11 @@ export class BetterTokenImageProvider extends OpenAiImageProvider {
   }
 
   getApiKey(): string | undefined {
-    if (this.config?.apiKey) {
+    if (this.config?.apiKey !== undefined) {
       return this.config.apiKey;
     }
-    const apiKeyEnvar = this.config.apiKeyEnvar || 'BETTERTOKEN_API_KEY';
-    return getProviderEnvString(this.env, apiKeyEnvar) || getEnvString(apiKeyEnvar);
+    const apiKeyEnvar = (this.config.apiKeyEnvar || 'BETTERTOKEN_API_KEY') as EnvVarKey;
+    return getProviderEnvString(this.env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
   }
 
   getApiUrlDefault(): string {
@@ -47,7 +47,11 @@ export class BetterTokenImageProvider extends OpenAiImageProvider {
 export function createBetterTokenProvider(
   providerPath: string,
   options: { config?: OpenAiCompletionOptions; id?: string; env?: EnvOverrides } = {},
-): ApiProvider {
+):
+  | OpenAiChatCompletionProvider
+  | OpenAiCompletionProvider
+  | OpenAiEmbeddingProvider
+  | BetterTokenImageProvider {
   const splits = providerPath.split(':');
   const type = splits[1];
   const modelName = splits.slice(2).join(':');
