@@ -368,7 +368,7 @@ const OPENAI_PASSTHROUGH_MODEL_ROUTES = new Set([
   'speech',
   'tts',
 ]);
-const OPENAI_FIXED_MODEL_ROUTES = new Set(['moderation', 'realtime', 'transcription']);
+const OPENAI_FIXED_MODEL_ROUTES = new Set(['decisions', 'moderation', 'realtime', 'transcription']);
 
 function getEffectiveOpenAiApiModel(
   modelType: string,
@@ -381,8 +381,10 @@ function getEffectiveOpenAiApiModel(
     return configuredModel || modelName || modelType;
   }
 
-  const explicitRouteUsesConfiguredModel =
-    OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType) || OPENAI_FIXED_MODEL_ROUTES.has(modelType);
+  if (OPENAI_FIXED_MODEL_ROUTES.has(modelType)) {
+    return modelName || configuredModel || modelType;
+  }
+  const passthroughRoute = OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType);
   const providerOverridesModelFromConfig =
     modelType === 'speech' ||
     modelType === 'tts' ||
@@ -391,11 +393,10 @@ function getEffectiveOpenAiApiModel(
   const selectedModel = providerOverridesModelFromConfig
     ? configuredModel || modelName || modelType
     : modelName ||
-      (explicitRouteUsesConfiguredModel ? configuredModel : undefined) ||
+      (passthroughRoute ? configuredModel : undefined) ||
       (modelType === 'completion' ? LEGACY_OPENAI_COMPLETION_DEFAULT : modelType);
 
   if (
-    OPENAI_FIXED_MODEL_ROUTES.has(modelType) ||
     OpenAiModerationProvider.MODERATION_MODEL_IDS.includes(modelType) ||
     OpenAiRealtimeProvider.OPENAI_REALTIME_MODEL_NAMES.includes(modelType) ||
     retiredRoute === 'realtime' ||
@@ -405,8 +406,7 @@ function getEffectiveOpenAiApiModel(
     return selectedModel;
   }
 
-  const routeUsesPassthrough = OPENAI_PASSTHROUGH_MODEL_ROUTES.has(modelType) || !modelName;
-  return routeUsesPassthrough && typeof passthroughModel === 'string'
+  return (passthroughRoute || !modelName) && typeof passthroughModel === 'string'
     ? passthroughModel
     : selectedModel;
 }

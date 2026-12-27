@@ -350,6 +350,15 @@ describe('OpenAI model lifecycle', () => {
 
 describe('Provider Registry', () => {
   describe('OpenAI Decisions', () => {
+    it('checks the configured Decisions model and ignores unsupported passthrough overrides', async () => {
+      const load = (model: string, override: string) =>
+        loadApiProvider('openai:decisions', {
+          options: { config: { model, passthrough: { model: override } } },
+        });
+      await expect(load('gpt-5', 'gpt-6-luna')).rejects.toThrow(/retired/);
+      await expect(load('gpt-6-luna', 'gpt-5')).resolves.toHaveProperty('modelName', 'gpt-6-luna');
+    });
+
     it('requires an explicit Decisions model', async () => {
       await expect(loadApiProvider('openai:decisions')).rejects.toThrow(/model/i);
     });
