@@ -265,7 +265,7 @@ providers:
       apiBaseUrl: https://us.api.grok.com/v1
 ```
 
-Promptfoo supports both `api.grok.com` and `api.x.ai`. For these models, the US endpoints add 10% to the estimated token cost. `region: us` selects `https://us.api.x.ai/v1`. Check regional availability before choosing a model.
+Promptfoo supports both `api.grok.com` and `api.x.ai`. For these models, the US endpoints add 10% to the estimated token cost. `region: us` selects `https://us.api.x.ai/v1`. Use `apiBaseUrl` for a custom endpoint. A region can contain only letters, digits and hyphens. Check regional availability before choosing a model.
 
 ### Live Search (Beta)
 

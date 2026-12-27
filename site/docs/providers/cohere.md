@@ -43,7 +43,7 @@ September 15, 2025 deprecation announcement; new configurations should use the d
 hosted API offers the model without token charges until the account's rate limit; production use is
 available through Cohere Model Vault, so Promptfoo does not assign a speculative per-token price.
 
-Use [`north-small-translate-1.0`](https://docs.cohere.com/docs/north-small-translate-1.0) for translation through the free Chat v2 API. Specify the target language in the prompt.
+Use [`north-small-translate-1.0`](https://docs.cohere.com/docs/north-small-translate-1.0) for translation through Chat v2 on Cohere's free tier. Specify the target language in the prompt.
 
 [`north-mini-code-1.0`](https://docs.cohere.com/docs/north-mini-code-1.0) is Cohere's agentic coding model. It supports a 256K-token context and up to
 64K output tokens through the v2 Chat API. Cohere also offers it without token charges until the
