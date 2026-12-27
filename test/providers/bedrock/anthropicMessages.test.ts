@@ -124,6 +124,16 @@ describe('Bedrock Messages routes and request bodies', () => {
     [opus55, 'ap-northeast-2', 'https://bedrock-runtime.ap-northeast-2.amazonaws.com/anthropic'],
     [haiku55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
     [sonnet55, 'eu-west-2', 'https://bedrock-runtime.eu-west-2.amazonaws.com/anthropic'],
+    [
+      'eu.anthropic.claude-fable-5-2',
+      'eu-west-1',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic',
+    ],
+    [
+      'eu.anthropic.claude-mythos-5-2',
+      'eu-west-1',
+      'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic',
+    ],
     [`global.${fable51}`, 'us-west-2', runtime],
     [`global.${mythos51}`, 'us-west-2', runtime],
   ])('dispatches %s to its Messages host in %s', async (model, region, base) => {
