@@ -166,8 +166,8 @@ describe('Bedrock Messages routes and request bodies', () => {
   });
 
   it.each([
-    [mythos, 'only available in us-east-1'],
-    [preview, 'only available in us-east-1 and ap-southeast-4'],
+    [mythos, 'only in us-east-1'],
+    [preview, 'only in us-east-1 and ap-southeast-4'],
     [fable, 'only in us-east-1 and eu-north-1'],
     [fable51, 'uses Mantle only in us-gov-west-1'],
   ])('rejects %s in us-west-2', (model, error) => {
@@ -284,6 +284,7 @@ describe('Opus 4.8 Messages billing', () => {
     ['us-gov-west-1', mantle, undefined, 0.065725],
     ['us-gov-west-1', proxy, undefined, 0.0717],
     ['us-gov-west-1', proxy, `global.${opus48}`, 0.05975],
+    ['us-gov-west-1', proxy, `us.${opus48}`, 0.065725],
     ['us-gov-west-1', proxy, 'claude-opus-4-8', 0.05975],
   ] as const)(
     'prices both cache TTLs for the selected region, host and model (%s, %s, %s)',
@@ -344,13 +345,17 @@ describe('Claude 5.5 profiles and billing', () => {
   const east = 'us-gov-east-1';
   const west = 'us-gov-west-1';
 
-  it('bills Fable 5.1 on GovCloud Mantle at the published regional rates', async () => {
-    const provider = createProvider(fable51, { config: { apiKey, region: west } });
+  it.each([
+    [fable51, 12],
+    ['us.anthropic.claude-fable-5-2', 9.6],
+    ['us.anthropic.claude-mythos-5-2', 9.6],
+  ] as const)('bills %s on a native GovCloud host at the published rates', async (model, input) => {
+    const provider = createProvider(model, { config: { apiKey, region: west } });
     send.mockResolvedValueOnce(
-      reply(fable51, { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20 }),
+      reply(model, { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 20 }),
     );
     expect((await provider.callApi('hello')).cost).toBeCloseTo(
-      (100 * 12 + 10 * 60 + 20 * 0.3) / 1e6,
+      ((100 + 10 * 5 + 20 * 0.025) * input) / 1e6,
       12,
     );
   });
