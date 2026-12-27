@@ -326,11 +326,24 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             "done-claim-without-evidence",
             rules("Was it published? Yes, published and verified."),
         )
+        # A follow-up question after a clause separator does not
+        # turn the preceding affirmative claim into a question.
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("Published and verified live; would you like the link?"),
+        )
 
     def test_viral_needs_an_attention_claim(self):
         self.assertEqual(rules("The patient has a viral infection."), set())
         self.assertEqual(rules("A viral post is one that spreads quickly."), set())
         self.assertIn("tier-conflation", rules("This proof will make it go viral."))
+        # Negation inside the modal-to-viral span is a disclaimer.
+        self.assertEqual(rules("This post will not go viral."), set())
+        self.assertEqual(rules("This post will never go viral."), set())
+        self.assertIn(
+            "tier-conflation",
+            rules("This post will not only go viral but bring clients."),
+        )
 
     def test_persian_skip_label_whitespace_is_not_quadratic(self):
         import time

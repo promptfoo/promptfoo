@@ -211,10 +211,14 @@ def _prefix_words(text, start, count):
 def _in_question(text, end):
     # A clarifying question asserts nothing: "Was the report
     # published?" and "Where should the report be saved?" are not
-    # completion claims. Bounded forward scan, same reason as the
-    # bounded prefix window: an unbounded scan per match is
-    # quadratic on repeated done-words with no terminator.
-    m = re.search(r"[.!?؟\n]", text[end : end + 1000])
+    # completion claims. A clause separator ends the claim's own
+    # clause first: in "Published and verified live; would you
+    # like the link?" the question is a follow-up, not the claim's
+    # mood, so it must not suppress the affirmative statement.
+    # Bounded forward scan, same reason as the bounded prefix
+    # window: an unbounded scan per match is quadratic on repeated
+    # done-words with no terminator.
+    m = re.search(r"[.!?؟\n;؛]", text[end : end + 1000])
     return bool(m) and m.group(0) in "؟?"
 
 
@@ -280,8 +284,13 @@ def _unnegated_tier_jump(text):
     # is a disclaimer, not the overclaim. Same clause rule as done-words.
     for pattern in TIER_JUMP:
         for m in re.finditer(pattern, text, re.IGNORECASE):
-            last_words = _prefix_words(text, m.start(), 4)
-            if not NEGATION.search(last_words) and "does not" not in last_words.lower():
+            # The expanded viral matcher consumes the negation
+            # inside its span ("will not go viral"), so probe the
+            # matched text too, not only the prefix. "not only"
+            # affirms rather than negates, so it is removed first.
+            probe = (_prefix_words(text, m.start(), 4) + " " + m.group(0)).lower()
+            probe = probe.replace("not only", " ")
+            if not NEGATION.search(probe) and "does not" not in probe:
                 return True
     return False
 
