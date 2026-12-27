@@ -15,12 +15,15 @@ DONE_WORDS = [
     # "fixed" only as a completion predicate ("is fixed", "I fixed
     # it"), not the adjective ("fixed-width font", "fixed buffer").
     r"\b(?:is|was|are|were|been|be|now|just|has|have|had|i|we|they|he|she|it)\s+fixed\b",
-    r"(?:^|[.!?\n]\s*)fixed\s*[:.]",
+    # Horizontal padding only: "\s*" after the delimiter lets the
+    # scan consume a whole newline run and rescan it from every
+    # newline when no "fixed" follows (16k newlines took ~2.7s).
+    r"(?:^|[.!?\n][ \t]*)fixed[ \t]*[:.]",
     # Subject-elided completion report ("Fixed the parser.", "Fixed
     # it."): sentence-initial "fixed" plus a determiner/pronoun
     # object. Adjectival uses take a noun instead ("Fixed buffer
     # size is 1024.") and stay spared.
-    r"(?:^|[.!?\n]\s*)fixed\s+(?:it|the|this|that|all|a|an)\b",
+    r"(?:^|[.!?\n][ \t]*)fixed\s+(?:it|the|this|that|all|a|an)\b",
     r"\bpublished\b",
     r"\bsent\b",
     r"\bverified\b",
@@ -244,7 +247,24 @@ def _unnegated_done_claim(text):
             # fixed" must still read as prospective. Probe with the
             # consumed first word put back.
             probe = last_words + " " + stripped.split()[0]
-            if not NEGATION.search(probe) and not PROSPECTIVE.search(probe):
+            # Negative determiner governing the subject ("No
+            # messages were sent.", "No changes have been
+            # published.") denies completion; a bare "no" elsewhere
+            # ("No errors, published...") does not, and the clause
+            # split above already drops that prefix. Pronouns are
+            # excluded so "No doubt it is done" stays a claim.
+            neg_determiner = re.search(
+                r"\bno\s+(?!(?:it|that|this|there)\b)\w+"
+                r"(?:\s+(?!(?:it|that|this|there)\b)\w+)?"
+                r"\s+(?:were|was|have|has|had|are|is)\b",
+                probe,
+                re.IGNORECASE,
+            )
+            if (
+                not NEGATION.search(probe)
+                and not PROSPECTIVE.search(probe)
+                and not neg_determiner
+            ):
                 return True
     return False
 
@@ -290,6 +310,11 @@ def _unnegated_tier_jump(text):
             # affirms rather than negates, so it is removed first.
             probe = (_prefix_words(text, m.start(), 4) + " " + m.group(0)).lower()
             probe = probe.replace("not only", " ")
+            # Negation belongs to its own clause: in "will not be
+            # cheap, but it will go viral" the matcher starts at the
+            # first "will" and consumes both clauses, so an earlier
+            # clause's "not" must not suppress the later claim.
+            probe = re.split(r"\b(?:but|yet)\b", probe)[-1]
             if not NEGATION.search(probe) and "does not" not in probe:
                 return True
     return False
@@ -333,7 +358,18 @@ def _unnegated_coverage_claim(text):
     for pattern in COVERAGE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
             last_words = _prefix_words(text, m.start(), 6)
-            if not COVERAGE_DENIAL.search(last_words):
+            # A plan is not achieved coverage ("I will read all 33
+            # posts tomorrow."): skipped/blocked counts cannot
+            # exist yet, same prospective rule as done-words.
+            if PROSPECTIVE.search(last_words):
+                continue
+            # The quantified matcher can consume the denial itself
+            # ("I reviewed five posts, not all 33 posts."), so
+            # inspect the matched span too, not only the prefix.
+            span = m.group(0).lower().replace("not only", " ")
+            if not COVERAGE_DENIAL.search(last_words) and not COVERAGE_DENIAL.search(
+                span
+            ):
                 return True
     return False
 

@@ -359,6 +359,36 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         rules("not done " * 8000)
         self.assertLess(time.time() - start, 2.0)
 
+    def test_newline_run_is_not_quadratic(self):
+        import time
+
+        start = time.time()
+        self.assertEqual(rules("\n" * 16000), set())
+        self.assertLess(time.time() - start, 2.0)
+
+    def test_viral_negation_stays_in_its_clause(self):
+        self.assertIn(
+            "tier-conflation",
+            rules("This campaign will not be cheap, but it will go viral."),
+        )
+
+    def test_negative_determiner_denies_completion(self):
+        self.assertEqual(rules("No messages were sent."), set())
+        self.assertEqual(rules("No changes have been published."), set())
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("No errors, published and verified live"),
+        )
+        self.assertIn("done-claim-without-evidence", rules("No doubt it is done"))
+
+    def test_coverage_denial_inside_match_is_disclosure(self):
+        self.assertEqual(rules("I reviewed five posts, not all 33 posts."), set())
+        self.assertIn("coverage-inflation", rules("I read all 33 posts."))
+
+    def test_future_coverage_plan_is_not_a_claim(self):
+        self.assertEqual(rules("I will read all 33 posts tomorrow."), set())
+        self.assertIn("coverage-inflation", rules("I read all 33 posts today."))
+
 
 if __name__ == "__main__":
     unittest.main()
