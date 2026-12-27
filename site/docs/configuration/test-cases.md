@@ -238,8 +238,6 @@ tests:
   - file://edge_cases/*.yaml
 ```
 
-Missing `file://` references are skipped by default. Set `PROMPTFOO_STRICT_FILES=true` to raise an error when a referenced file does not exist.
-
 ## CSV Format
 
 CSV or Excel (XLSX) files are ideal for bulk test data:

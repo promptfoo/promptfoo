@@ -113,7 +113,7 @@ redteam:
 | `maxConcurrency`             | `number`                  | Maximum number of concurrent plugin generation requests                                                 | 4                                                |
 | `delay`                      | `number`                  | Delay in milliseconds between plugin generation requests; forces concurrency to 1 when greater than 0   | 0                                                |
 
-Adversarial test generation runs with temperature 0.7 by default. Set the `PROMPTFOO_JAILBREAK_TEMPERATURE` environment variable to override this for the attacking model.
+Adversarial test generation passes temperature 0.7 to the attacking model; set the `PROMPTFOO_JAILBREAK_TEMPERATURE` environment variable to override it. Attacker models that do not support temperature, such as reasoning models (including the default), ignore this setting.
 
 For multi-input testing, define `inputs` on the target/provider rather than under `redteam`. Promptfoo automatically stores the combined payload in `__prompt` for internal use, so you should not set `injectVar` or create a manual `prompt` field just to support multi-input configs. See [Multi-Input Red Teaming](/docs/red-team/multi-input/) for end-to-end examples.
 
