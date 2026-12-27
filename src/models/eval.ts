@@ -17,9 +17,8 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import { PLUGIN_CATEGORIES } from '../redteam/constants';
+import { PLUGIN_CATEGORIES, POLICY_METRIC_PREFIX } from '../redteam/constants';
 import { calculateAttackSuccessRate } from '../redteam/metrics';
-import { POLICY_METRIC_PREFIX } from '../redteam/plugins/policy/constants';
 import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
 import {
