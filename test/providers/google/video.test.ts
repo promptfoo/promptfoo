@@ -62,6 +62,14 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it('returns generated video inline without persisting an in-memory evaluation', async () => {
+  const provider = new GoogleVideoProvider(model, { config: native });
+  const response = await provider.callApi('Draw', { ...context(), evaluationPersisted: false });
+  expect(response.output).toBe('[Video: Draw]');
+  expect(response.video?.url).toBe('data:video/mp4;base64,' + bytes.toString('base64'));
+  await expectNoAssets();
+});
+
 it('accepts retired model IDs in typed configurations', () => {
   type Retired = 'veo-3.1-fast-preview' | 'veo-3-generate' | 'veo-3-fast' | 'veo-2-generate';
   expectTypeOf<Retired>().toExtend<GoogleVideoModel>();

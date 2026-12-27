@@ -1,8 +1,7 @@
-import { storeBlob } from '../../blobs';
 import logger from '../../logger';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
-import { sleep, sleepWithAbort } from '../../util/time';
-import { formatVideoLabel } from '../mediaOutput';
+import { sleepWithAbort } from '../../util/time';
+import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import type {
   BedrockRuntimeClient,
   GetAsyncInvokeCommandOutput,
@@ -70,6 +69,8 @@ export async function runBedrockVideoJob(
   signal?.throwIfAborted();
   let client: BedrockRuntimeClient | undefined;
   let invocationArn: string | undefined;
+  const deadline = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
   let phase = 'Failed to start video generation';
   try {
     const { BedrockRuntimeClient, StartAsyncInvokeCommand, GetAsyncInvokeCommand } =
@@ -93,11 +94,13 @@ export async function runBedrockVideoJob(
     logger.info(`[${label}] Job started`, { invocationArn });
     phase = 'Polling error';
     const startTime = Date.now();
-    while (Date.now() - startTime < maxPollTimeMs) {
-      signal?.throwIfAborted();
+    const polling = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+    timer = setTimeout(() => deadline.abort(), maxPollTimeMs);
+    for (;;) {
+      polling.throwIfAborted();
       const invocation = await awaitVideoOperation(
-        client.send(new GetAsyncInvokeCommand({ invocationArn }), { abortSignal: signal }),
-        signal,
+        client.send(new GetAsyncInvokeCommand({ invocationArn }), { abortSignal: polling }),
+        polling,
       );
       logger.debug(`[${label}] Job status: ${invocation.status}`, {
         invocationArn,
@@ -120,18 +123,15 @@ export async function runBedrockVideoJob(
           invocationArn,
         };
       }
-      const delay = Math.max(0, Math.min(pollIntervalMs, maxPollTimeMs - (Date.now() - startTime)));
-      if (signal) {
-        await sleepWithAbort(delay, signal);
-      } else {
-        await sleep(delay);
-      }
+      await sleepWithAbort(pollIntervalMs, polling);
     }
-    return {
-      error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds`,
-      invocationArn,
-    };
   } catch (error) {
+    if (deadline.signal.aborted) {
+      return {
+        error: `Video generation timed out after ${maxPollTimeMs / 1000} seconds`,
+        invocationArn,
+      };
+    }
     if (!invocationArn) {
       signal?.throwIfAborted();
     }
@@ -146,6 +146,7 @@ export async function runBedrockVideoJob(
       invocationArn,
     };
   } finally {
+    clearTimeout(timer);
     client?.destroy();
   }
 }
@@ -157,7 +158,7 @@ export async function storeBedrockVideo(
   s3Uri: string,
   context?: CallApiContextParams,
   signal?: AbortSignal,
-): Promise<{ blobRef?: BlobRef; error?: string }> {
+): Promise<{ blobRef?: BlobRef; url?: string; error?: string }> {
   signal?.throwIfAborted();
   let client: S3Client | undefined;
   try {
@@ -184,19 +185,7 @@ export async function storeBedrockVideo(
       await awaitVideoOperation(response.Body.transformToByteArray(), signal),
     );
     signal?.throwIfAborted();
-    const { ref } = await awaitVideoOperation(
-      storeBlob(buffer, 'video/mp4', {
-        evalId: context?.evaluationId,
-        kind: 'video',
-        location: 'response.video',
-        promptIdx: context?.promptIdx,
-        testIdx: context?.testIdx,
-      }),
-      signal,
-    );
-    signal?.throwIfAborted();
-    logger.debug(`[${label}] Stored video to blob storage`, { uri: ref.uri, hash: ref.hash });
-    return { blobRef: ref };
+    return await awaitVideoOperation(storeGeneratedVideo(buffer, context), signal);
   } catch (error) {
     signal?.throwIfAborted();
     logger.error(`[${label}] S3 download error`, { error, s3Uri });
@@ -255,7 +244,7 @@ export async function generateBedrockVideo(
     metadata.s3OutputUri = outputS3Uri;
     options?.abortSignal?.throwIfAborted();
 
-    const outputUrl = `${outputS3Uri}/output.mp4`;
+    let outputUrl = `${outputS3Uri.replace(/\/$/, '')}/output.mp4`;
     let blobRef: BlobRef | undefined;
     if (job.downloadFromS3 !== false) {
       const download = await storeBedrockVideo(
@@ -270,13 +259,14 @@ export async function generateBedrockVideo(
         logger.warn(`[${label}] Failed to download video: ${download.error}. Using S3 URL.`);
       } else {
         blobRef = download.blobRef;
+        outputUrl = download.url ?? outputUrl;
       }
     }
 
     const latencyMs = Date.now() - startTime;
     const details = job.describe();
     return {
-      output: `${formatVideoLabel(job.prompt)}(${blobRef?.uri || outputUrl})`,
+      output: formatVideoOutput(job.prompt, outputUrl),
       cached: false,
       latencyMs,
       video: {

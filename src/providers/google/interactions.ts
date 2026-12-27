@@ -1,12 +1,10 @@
-import { storeBlob } from '../../blobs';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { toDataUri } from '../../util/dataUrl';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
-import { sanitizePromptForOutput } from '../mediaOutput';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { isLiveOnlyModel } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
@@ -1640,39 +1638,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
         return { error: `Failed to download Gemini interaction video: ${String(err)}` };
       }
     }
-    // An in-memory evaluation has a correlation ID but no row to own a blob.
-    // Keep the video in the result without writing bytes or a database reference.
-    let inlineUrl: string | undefined;
+    let videoUrl = video.uri;
     if (videoBuffer) {
       signal?.throwIfAborted();
-      if (context?.evaluationPersisted === false) {
-        const mime =
-          video.mime_type && /^video\/[\w.+-]+$/i.test(video.mime_type)
-            ? video.mime_type
-            : 'video/mp4';
-        inlineUrl = toDataUri(mime, videoBuffer.toString('base64'));
-      } else {
-        try {
-          ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
-            evalId: context?.evaluationId,
-            kind: 'video',
-            location: 'response.video',
-            promptIdx: context?.promptIdx,
-            testIdx: context?.testIdx,
-          }));
-        } catch (err) {
-          return { error: `Failed to store Gemini interaction video: ${String(err)}` };
-        }
+      try {
+        ({ url: videoUrl, blobRef } = await storeGeneratedVideo(
+          videoBuffer,
+          context,
+          video.mime_type,
+        ));
+      } catch (err) {
+        return { error: `Failed to store Gemini interaction video: ${String(err)}` };
       }
     }
-
-    const videoUrl = inlineUrl ?? blobRef?.uri ?? video.uri;
-    const sanitizedPrompt = sanitizePromptForOutput(prompt).slice(0, 50);
-
+    if (!videoUrl) {
+      return { error: 'No video data in response' };
+    }
     return {
-      output:
-        text ||
-        (inlineUrl ? `[Video: ${sanitizedPrompt}]` : `[Video: ${sanitizedPrompt}](${videoUrl})`),
+      output: text || formatVideoOutput(prompt, videoUrl),
       cached,
       tokenUsage,
       cost,

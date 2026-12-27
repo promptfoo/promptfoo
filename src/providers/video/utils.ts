@@ -8,13 +8,36 @@ import crypto from 'crypto';
 import fsPromises from 'fs/promises';
 import path from 'path';
 
+import { storeBlob } from '../../blobs';
 import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { getConfigDirectoryPath } from '../../util/config/manage';
+import { toDataUri } from '../../util/dataUrl';
 import { isSecretField, looksLikeSecret, REDACTED, sanitizeUrl } from '../../util/sanitizer';
 import { formatVideoLabel } from '../mediaOutput';
 
 import type { MediaMetadata, MediaStorageRef } from '../../storage/types';
+import type { CallApiContextParams } from '../../types/providers';
+
+// A non-persisted evaluation has a correlation ID but no row to own a blob.
+export async function storeGeneratedVideo(
+  buffer: Buffer,
+  context?: CallApiContextParams,
+  mimeType = 'video/mp4',
+) {
+  const mime = /^video\/[\w.+-]+$/i.test(mimeType) ? mimeType : 'video/mp4';
+  if (context?.evaluationPersisted === false) {
+    return { url: toDataUri(mime, buffer.toString('base64')) };
+  }
+  const { ref } = await storeBlob(buffer, mime, {
+    evalId: context?.evaluationId,
+    kind: 'video',
+    location: 'response.video',
+    promptIdx: context?.promptIdx,
+    testIdx: context?.testIdx,
+  });
+  return { url: ref.uri, blobRef: ref };
+}
 
 // =============================================================================
 // Constants
@@ -346,7 +369,8 @@ export async function storeCacheMapping(
 export { sanitizePromptForOutput } from '../mediaOutput';
 
 export function formatVideoOutput(prompt: string, videoUrl: string, maxLength = 50): string {
-  return `${formatVideoLabel(prompt, maxLength)}(${videoUrl})`;
+  const label = formatVideoLabel(prompt, maxLength);
+  return videoUrl.startsWith('data:') ? label : `${label}(${videoUrl})`;
 }
 
 /**

@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 
-import { storeBlob } from '../../blobs';
 import logger from '../../logger';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { sleep, sleepWithAbort } from '../../util/time';
@@ -12,6 +11,7 @@ import {
   DEFAULT_POLL_INTERVAL_MS,
   formatVideoOutput,
   sanitizeVideoSourceUri,
+  storeGeneratedVideo,
 } from '../video/utils';
 import { getVertexApiHostForRegion } from './shared';
 import {
@@ -29,7 +29,6 @@ import {
   STUDIO_ORIGIN,
 } from './videoDownload';
 
-import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -277,18 +276,6 @@ function readMediaFile(
     return { error: `${kind} file not found: ${filePath}` };
   }
   return { data: fs.readFileSync(filePath).toString('base64') };
-}
-
-type StoredVideo = { blobRef: BlobRef } | { error: string };
-
-function storeVideoBlob(buffer: Buffer, context?: CallApiContextParams) {
-  return storeBlob(buffer, 'video/mp4', {
-    evalId: context?.evaluationId,
-    kind: 'video',
-    location: 'response.video',
-    promptIdx: context?.promptIdx,
-    testIdx: context?.testIdx,
-  });
 }
 
 function hasOwnVideoOption(
@@ -670,67 +657,26 @@ export class GoogleVideoProvider implements ApiProvider {
     };
   }
 
-  /**
-   * Download video from URI and store to blob storage
-   */
-  private async downloadVideoToBlob(
-    videoUri: string,
-    config: GoogleVideoOptions,
-    context?: CallApiContextParams,
-    signal?: AbortSignal,
-  ): Promise<StoredVideo> {
+  private async downloadVideo(videoUri: string, config: GoogleVideoOptions, signal?: AbortSignal) {
     const vertex = this.isVertexMode(config);
-    try {
-      const url = resolveVideoUrl(videoUri, vertex);
-      const providerOrigin = vertex
-        ? `https://${getVertexApiHostForRegion(this.getLocation(config))}`
-        : STUDIO_ORIGIN;
-      const fromProvider = url.origin === providerOrigin;
-      if (!fromProvider && !isGoogleMediaUrl(url)) {
-        throw new Error('Untrusted video URL');
-      }
-
-      const buffer = await downloadGoogleVideo(url, {
-        signal,
-        timeoutMs: REQUEST_TIMEOUT_MS,
-        client:
-          vertex && (fromProvider || url.origin === STORAGE_ORIGIN)
-            ? await this.getClientWithCredentials(config)
-            : undefined,
-        headers: !vertex && fromProvider ? this.getAiStudioHeaders(config) : undefined,
-      });
-      signal?.throwIfAborted();
-      const { ref } = await storeVideoBlob(buffer, context);
-      logger.debug(`[Google Video] Stored video to blob storage: ${ref.uri}`);
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Download error: ${error.message || String(err)}`,
-      };
+    const url = resolveVideoUrl(videoUri, vertex);
+    const providerOrigin = vertex
+      ? `https://${getVertexApiHostForRegion(this.getLocation(config))}`
+      : STUDIO_ORIGIN;
+    const fromProvider = url.origin === providerOrigin;
+    if (!fromProvider && !isGoogleMediaUrl(url)) {
+      throw new Error('Untrusted video URL');
     }
-  }
 
-  /**
-   * Store base64 encoded video to blob storage
-   */
-  private async storeBase64VideoToBlob(
-    base64Data: string,
-    context?: CallApiContextParams,
-  ): Promise<StoredVideo> {
-    try {
-      const buffer = Buffer.from(base64Data, 'base64');
-      const { ref, deduplicated } = await storeVideoBlob(buffer, context);
-      logger.debug(
-        `[Google Video] Stored video to blob storage: ${ref.uri} (deduplicated: ${deduplicated})`,
-      );
-      return { blobRef: ref };
-    } catch (err) {
-      const error = err as { message?: string };
-      return {
-        error: `Save error: ${error.message || String(err)}`,
-      };
-    }
+    return downloadGoogleVideo(url, {
+      signal,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      client:
+        vertex && (fromProvider || url.origin === STORAGE_ORIGIN)
+          ? await this.getClientWithCredentials(config)
+          : undefined,
+      headers: !vertex && fromProvider ? this.getAiStudioHeaders(config) : undefined,
+    });
   }
 
   private async resolveBackend(config: GoogleVideoOptions): Promise<GoogleVideoOptions | string> {
@@ -847,35 +793,34 @@ export class GoogleVideoProvider implements ApiProvider {
       return { error };
     }
     const operationName = completedOp.name;
-    let stored: StoredVideo;
+    const video = completedOp.response?.videos?.[0];
+    const data = video?.bytesBase64Encoded;
+    const uri =
+      video?.gcsUri ??
+      completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
+    let stored;
     let sourceVideoUri: string | undefined;
-
-    // Check for base64 encoded video (new format)
-    const generatedVideo = completedOp.response?.videos?.[0];
-    const base64Video = generatedVideo?.bytesBase64Encoded;
-    if (base64Video) {
-      logger.debug(`[Google Video] Storing base64 encoded video to blob storage...`);
-      stored = await this.storeBase64VideoToBlob(base64Video, context);
-    } else {
-      // Vertex storage output or legacy URI format
-      const videoUri =
-        generatedVideo?.gcsUri ??
-        completedOp.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-      if (!videoUri) {
+    try {
+      let bytes: Buffer;
+      if (data) {
+        bytes = Buffer.from(data, 'base64');
+      } else if (uri) {
+        sourceVideoUri = getReusableGeneratedVideoUri(uri, this.isVertexMode(effectiveConfig));
+        bytes = await this.downloadVideo(uri, effectiveConfig, signal);
+      } else {
         return { error: 'No video data in response' };
       }
-      sourceVideoUri = getReusableGeneratedVideoUri(videoUri, this.isVertexMode(effectiveConfig));
-
-      stored = await this.downloadVideoToBlob(videoUri, effectiveConfig, context, signal);
+      signal?.throwIfAborted();
+      stored = await storeGeneratedVideo(bytes, context);
+    } catch (err) {
+      signal?.throwIfAborted();
+      return {
+        error: `${data ? 'Save' : 'Download'} error: ${err instanceof Error ? err.message : String(err)}`,
+      };
     }
-
-    if ('error' in stored) {
-      return stored;
-    }
-    const { blobRef } = stored;
+    const { blobRef, url } = stored;
     const latencyMs = Date.now() - startTime;
-
-    const output = formatVideoOutput(prompt, blobRef.uri);
+    const output = formatVideoOutput(prompt, url);
     const generatedDurationSeconds = isVideoExtension ? 7 : durationSeconds;
 
     return {
@@ -886,7 +831,7 @@ export class GoogleVideoProvider implements ApiProvider {
       video: {
         id: operationName,
         blobRef,
-        url: blobRef.uri, // Expose URI directly for consistent API surface with Sora
+        url,
         format: 'mp4',
         size: resolution,
         ...(isVideoExtension ? {} : { duration: durationSeconds }),
@@ -903,7 +848,7 @@ export class GoogleVideoProvider implements ApiProvider {
         ...(isVideoExtension
           ? { extensionSeconds: generatedDurationSeconds }
           : { durationSeconds }),
-        blobHash: blobRef.hash,
+        ...(blobRef && { blobHash: blobRef.hash }),
         ...(sourceVideoUri ? { sourceVideoUri } : {}),
       },
     };
