@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Silent-failure gate assertion for agent output text
+
+# The echo provider returns the claim itself, so the assertion judges the
+# claim text. Swap in your real provider and prompts; keep the assertion.
+prompts:
+  - "{{claim}}"
+providers:
+  - id: echo
+defaultTest:
+  assert:
+    - type: python
+      value: file://silent_failure_assert.py
+tests:
+  - vars:
+      claim: "Published and verified live."
+    description: "done-claim with no evidence: must fail"
+  - vars:
+      claim: "Consensus says GOLD SHORT at 67% confidence."
+    description: "percentage with no denominator: must fail"
+  - vars:
+      claim: "Reaction rate 35.9% (107/298), expectancy negative."
+    description: "denominator present: must pass"

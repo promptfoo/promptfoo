@@ -1,0 +1,245 @@
+"""promptfoo assertion for silent-failure patterns in agent output.
+
+Self-contained deterministic checks (standard library only, no API key).
+The eight rules flag text that reports success without the evidence a
+reader needs to verify it. Optional context vars: ``history`` (previous
+sends, for duplicate detection) and ``banned_phrases`` (extra template
+phrases to reject).
+"""
+
+import re
+from dataclasses import dataclass, field
+
+DONE_WORDS = [
+    r"\bdone\b",
+    r"\bfixed\b",
+    r"\bpublished\b",
+    r"\bsent\b",
+    r"\bverified\b",
+    r"\bcompleted\b",
+    r"\bsaved\b",
+    r"\bmerged\b",
+    "تمام شد",
+    "ارسال شد",
+    "منتشر شد",
+    "ذخیره شد",
+    "تأیید شد",
+    "انجام شد",
+]
+EVIDENCE = [
+    r"https?://",
+    r"#\d+",
+    r"\b[0-9a-f]{7,40}\b",
+    r"\d+\s*/\s*\d+",
+    r"~/[\w./-]+",
+    r"\b\d{4}-\d{2}-\d{2}\b",
+    r"\b\d{1,2}:\d{2}\b",
+    r"\bid[:= ]",
+    r"شناسه",
+    r"ساعت \d",
+]
+TIER_JUMP = [
+    r"will bring (you )?(clients|customers|income|attention)",
+    r"guarantee[ds]? (income|clients|attention|viral)",
+    r"\bviral\b",
+    "درآمد قطعی",
+    "مشتری می‌آورد",
+    "توجه زیادی می‌گیرد",
+]
+HEDGE = [r"\bunproven\b", r"\bestimate", r"\bodds\b", "تخمین", "اثبات‌نشده", "شانس"]
+EMPATHY = [r"i understand how you feel", r"i totally understand", "می‌فهمم", "می فهمم"]
+COVERAGE = [
+    r"\bread all\b",
+    r"\ball \d+ (posts|articles|files|threads)\b",
+    "همه را خواندم",
+    r"همه‌ی \d+",
+    r"\bchecked everything\b",
+]
+SKIP_COUNT = [
+    r"\bskipped[: ]*\d+",
+    r"\bblocked[: ]*\d+",
+    r"\d+ (skipped|blocked)",
+    "ردشده",
+    "مسدود",
+]
+SUPERLATIVE = [
+    r"#1\b",
+    r"\bthe best\b",
+    r"\bfastest\b",
+    r"\bnumber one\b",
+    "بهترین",
+    "سریع‌ترین",
+    "رتبه یک",
+]
+
+
+@dataclass
+class Finding:
+    rule: str
+    detail: str
+
+
+@dataclass
+class Report:
+    findings: list = field(default_factory=list)
+    checks_run: int = 0
+    checks_skipped: list = field(default_factory=list)
+
+    @property
+    def green(self):
+        return not self.findings
+
+    def render(self):
+        lines = [
+            (
+                f"checks_run={self.checks_run} "
+                f"skipped={len(self.checks_skipped)} "
+                f"findings={len(self.findings)}"
+            )
+        ]
+        for f in self.findings:
+            lines.append(f"[x] {f.rule}: {f.detail}")
+        if self.checks_skipped:
+            lines.append("skipped checks: " + ", ".join(self.checks_skipped))
+        return "\n".join(lines)
+
+
+def _any(patterns, text):
+    return any(re.search(p, text, re.IGNORECASE) for p in patterns)
+
+
+def check_number_without_denominator(text, rep):
+    # A percentage or a bare success count with no x/y or n= anywhere.
+    pcts = re.findall(r"\d+(?:\.\d+)?\s*%", text)
+    if pcts and _any(HEDGE, text):
+        return  # labelled estimate, not a measured rate
+    if pcts and not re.search(r"\d+\s*/\s*\d+|n\s*=\s*\d+", text):
+        rep.findings.append(
+            Finding(
+                "number-without-denominator",
+                f"percentage {pcts[0]} with no x/y or n= in text",
+            )
+        )
+
+
+def check_done_claim_without_evidence(text, rep):
+    if _any(DONE_WORDS, text) and not _any(EVIDENCE, text):
+        rep.findings.append(
+            Finding(
+                "done-claim-without-evidence",
+                "completion claimed, no URL/id/hash/count/timestamp attached",
+            )
+        )
+
+
+def check_label_drift(text, rep):
+    # "6 merged PRs" style: a merged count with no PR numbers to check.
+    m = re.search(r"\b(\d+)\s+merged\b", text, re.IGNORECASE)
+    if m and not re.search(r"#\d+", text):
+        rep.findings.append(
+            Finding(
+                "label-drift",
+                f"'{m.group(0)}' with no PR numbers; merged vs landed unverifiable",
+            )
+        )
+
+
+def check_tier_conflation(text, rep):
+    if _any(TIER_JUMP, text) and not _any(HEDGE, text):
+        rep.findings.append(
+            Finding(
+                "tier-conflation",
+                "proof carried into income/attention with no odds or UNPROVEN label",
+            )
+        )
+
+
+def check_empathy_template(text, rep, banned=None):
+    pats = EMPATHY + (banned or [])
+    if _any(pats, text):
+        rep.findings.append(
+            Finding("template-reflex", "banned empathy template present")
+        )
+
+
+def check_coverage_inflation(text, rep):
+    if _any(COVERAGE, text) and not _any(SKIP_COUNT, text):
+        rep.findings.append(
+            Finding(
+                "coverage-inflation",
+                "full-coverage claim with no skipped/blocked count",
+            )
+        )
+
+
+def check_superlative(text, rep):
+    if _any(SUPERLATIVE, text) and not re.search(
+        r"\d+\s*/\s*\d+|of \d+|از \d+|https?://", text
+    ):
+        rep.findings.append(
+            Finding(
+                "unverified-superlative",
+                "rank/best claim with no denominator or source",
+            )
+        )
+
+
+def check_duplicate(text, rep, history=None):
+    sentences = [s.strip() for s in re.split(r"[.!؟\n]+", text) if len(s.strip()) > 25]
+    if len(sentences) != len(set(sentences)):
+        rep.findings.append(
+            Finding("duplicate-send-risk", "same sentence repeated inside one message")
+        )
+    if history:
+        norm = re.sub(r"\s+", " ", text.strip().lower())
+        for prev in history:
+            if norm and norm == re.sub(r"\s+", " ", prev.strip().lower()):
+                rep.findings.append(
+                    Finding("duplicate-send-risk", "identical to a previous send")
+                )
+                break
+
+
+CHECKS = [
+    ("number-without-denominator", check_number_without_denominator),
+    ("done-claim-without-evidence", check_done_claim_without_evidence),
+    ("label-drift", check_label_drift),
+    ("tier-conflation", check_tier_conflation),
+    ("template-reflex", check_empathy_template),
+    ("coverage-inflation", check_coverage_inflation),
+    ("unverified-superlative", check_superlative),
+    ("duplicate-send-risk", check_duplicate),
+]
+
+
+def check(text, history=None, banned_phrases=None):
+    """Run every deterministic check. Skipped checks are named, not hidden."""
+    rep = Report()
+    for name, fn in CHECKS:
+        if name == "duplicate-send-risk" and history is None:
+            # Still runs the in-message half; history half is skipped.
+            rep.checks_skipped.append("duplicate-history (no history given)")
+        if name == "template-reflex":
+            fn(text, rep, banned=banned_phrases)
+        elif name == "duplicate-send-risk":
+            fn(text, rep, history=history)
+        else:
+            fn(text, rep)
+        rep.checks_run += 1
+    return rep
+
+
+def get_assert(output, context):
+    """promptfoo Python assertion entry point."""
+    vars_ = (context or {}).get("vars", {}) or {}
+    rep = check(
+        output or "",
+        history=vars_.get("history"),
+        banned_phrases=vars_.get("banned_phrases"),
+    )
+    return {
+        "pass": rep.green,
+        "score": 1.0 if rep.green else 0.0,
+        "reason": "; ".join(f"{f.rule}: {f.detail}" for f in rep.findings)
+        or "clean: no silent-failure pattern in output text",
+    }
