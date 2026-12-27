@@ -55,6 +55,7 @@ describe('CloudConfig', () => {
     vi.stubEnv('PROMPTFOO_API_KEY', 'env-key');
     profile.writeGlobalConfig({
       id: 'installation',
+      account: { email: identity.user.email },
       cloud: {
         apiHost: privateApi + '///',
         authHeaderName: 'X-Saved',
@@ -69,9 +70,10 @@ describe('CloudConfig', () => {
     expect(saved.getAuthHeaders()).toEqual({ 'X-Saved': 'Bearer saved-key' });
     expect(saved.getAppUrl()).toBe(privateApp);
     expect(saved.getSharing()).toBe(false);
-    saved.delete();
+    saved.logout();
     const persisted = profile.readGlobalConfig();
     expect(persisted.id).toBe('installation');
+    expect(persisted.account).toBeUndefined();
     expect(persisted.cloud?.apiKey).toBeUndefined();
     expect(saved.getApiHost()).toBe('https://env.example/prefix');
     expect(saved.getAuthHeaders()).toEqual({ 'X-Env': 'Bearer env-key' });

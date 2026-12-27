@@ -239,7 +239,7 @@ export function authCommand(program: Command) {
         return;
       }
 
-      cloudConfig.delete();
+      cloudConfig.logout();
       logger.info(chalk.green('Successfully logged out'));
       return;
     });

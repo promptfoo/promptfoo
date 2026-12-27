@@ -173,6 +173,10 @@ export class CloudConfig {
   }
 
   delete(): void {
+    this.saveConfig({});
+  }
+
+  logout(): void {
     writeGlobalConfigPartial({ cloud: undefined, account: undefined });
     this.configState = null;
   }

@@ -148,7 +148,7 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
 userRouter.post('/logout', async (_req: Request, res: Response): Promise<void> => {
   try {
     // Clear stored email and cloud config (same as CLI logout)
-    cloudConfig.delete();
+    cloudConfig.logout();
 
     logger.info('User logged out successfully');
 
