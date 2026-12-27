@@ -61,7 +61,11 @@ EVIDENCE = [
 TIER_JUMP = [
     r"will bring (you )?(clients|customers|income|attention)",
     r"guarantee[ds]? (income|clients|attention|viral)",
-    r"\bviral\b",
+    # "viral" only as a predicted attention outcome ("this will go
+    # viral"), not the standalone word ("viral infection", "a viral
+    # post is one that spreads quickly").
+    r"\b(?:will|would|going to|promise[ds]?|make[sd]? (?:it|this|you)"
+    r"|go(?:es|ing)?)\b[^.!?\n]{0,40}?\bviral\b",
     "درآمد قطعی",
     "مشتری می‌آورد",
     "توجه زیادی می‌گیرد",
@@ -90,7 +94,10 @@ SKIP_COUNT = [
     r"(?<!\d)\d{1,15} (?:skipped|blocked)",
     # Persian labels need a numeric count too: "مسدود: نامشخص"
     # (blocked: unknown) is not a skipped/blocked count.
-    r"(?:ردشده|مسدود)\s*[:：]?\s*[\d۰-۹٠-٩]{1,15}",
+    # One whitespace scan only: "\s*[:：]?\s*" lets both groups
+    # partition the same run of spaces when no number follows,
+    # which backtracks quadratically ("مسدود" + 8000 spaces).
+    r"(?:ردشده|مسدود)\s*(?:[:：]\s*)?[\d۰-۹٠-٩]{1,15}",
     r"(?<![\d۰-۹٠-٩])[\d۰-۹٠-٩]{1,15}\s*(?:ردشده|مسدود)",
 ]
 SUPERLATIVE = [
@@ -187,7 +194,6 @@ PROSPECTIVE = re.compile(
 )
 
 
-
 def _prefix_words(text, start, count):
     # Last `count` words before `start`, inside the same clause and
     # after any contrastive "but". Only a bounded tail is scanned:
@@ -202,6 +208,16 @@ def _prefix_words(text, start, count):
     return " ".join(before.split()[-count:])
 
 
+def _in_question(text, end):
+    # A clarifying question asserts nothing: "Was the report
+    # published?" and "Where should the report be saved?" are not
+    # completion claims. Bounded forward scan, same reason as the
+    # bounded prefix window: an unbounded scan per match is
+    # quadratic on repeated done-words with no terminator.
+    m = re.search(r"[.!?؟\n]", text[end : end + 1000])
+    return bool(m) and m.group(0) in "؟?"
+
+
 def _unnegated_done_claim(text):
     # "This task is not done yet" is an honest status report, not a
     # completion claim. Only a negation in the few words immediately
@@ -209,12 +225,21 @@ def _unnegated_done_claim(text):
     # "No errors, published and verified live" is still a claim.
     for pattern in DONE_WORDS:
         for m in re.finditer(pattern, text, re.IGNORECASE):
-            last_words = _prefix_words(text, m.start(), 4)
+            # Sentence-initial triggers match the preceding delimiter
+            # (". Fixed the parser."); measure the prefix at the
+            # keyword itself, or _prefix_words borrows a negation
+            # from the previous sentence ("I could not reproduce
+            # the bug. Fixed the parser." passed as negated).
+            stripped = m.group(0).lstrip(".!?\n \t")
+            start = m.end() - len(stripped)
+            if _in_question(text, m.end()):
+                continue
+            last_words = _prefix_words(text, start, 4)
             # A multiword trigger consumes its auxiliary ("be fixed"),
             # so the prefix alone loses the modal pair: "should be
             # fixed" must still read as prospective. Probe with the
             # consumed first word put back.
-            probe = last_words + " " + m.group(0).strip().split()[0]
+            probe = last_words + " " + stripped.split()[0]
             if not NEGATION.search(probe) and not PROSPECTIVE.search(probe):
                 return True
     return False

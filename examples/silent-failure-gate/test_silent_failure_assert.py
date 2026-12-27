@@ -317,6 +317,38 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         )
         self.assertLess(time.time() - start, 2.0)
 
+    def test_negation_does_not_cross_sentence_boundary(self):
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("I could not reproduce the bug. Fixed the parser."),
+        )
+
+    def test_questions_are_not_completion_claims(self):
+        self.assertEqual(rules("Was the report published?"), set())
+        self.assertEqual(rules("Where should the report be saved?"), set())
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("Was it published? Yes, published and verified."),
+        )
+
+    def test_viral_needs_an_attention_claim(self):
+        self.assertEqual(rules("The patient has a viral infection."), set())
+        self.assertEqual(
+            rules("A viral post is one that spreads quickly."), set()
+        )
+        self.assertIn(
+            "tier-conflation", rules("This proof will make it go viral.")
+        )
+
+    def test_persian_skip_label_whitespace_is_not_quadratic(self):
+        import time
+
+        start = time.time()
+        self.assertIn(
+            "coverage-inflation", rules("همه را خواندم؛ مسدود" + " " * 16000)
+        )
+        self.assertLess(time.time() - start, 2.0)
+
     def test_repeated_negated_keyword_is_not_quadratic(self):
         import time
 
