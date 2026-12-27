@@ -290,9 +290,7 @@ class TestGetAssertEntryPoint(unittest.TestCase):
 
     def test_quantified_content_needs_a_coverage_predicate(self):
         self.assertEqual(rules("All 33 posts are behind a login."), set())
-        self.assertEqual(
-            rules("Please send all 33 files so I can review them."), set()
-        )
+        self.assertEqual(rules("Please send all 33 files so I can review them."), set())
         self.assertIn("coverage-inflation", rules("I read all 33 posts."))
         self.assertIn("coverage-inflation", rules("All 33 posts were read."))
 
@@ -303,9 +301,7 @@ class TestGetAssertEntryPoint(unittest.TestCase):
 
     def test_modal_be_fixed_is_not_a_completion_claim(self):
         self.assertEqual(rules("The parser should be fixed tomorrow."), set())
-        self.assertEqual(
-            rules("The parser must be fixed before release."), set()
-        )
+        self.assertEqual(rules("The parser must be fixed before release."), set())
         self.assertIn("done-claim-without-evidence", rules("The parser is fixed."))
 
     def test_long_digit_run_after_coverage_claim_is_not_quadratic(self):
@@ -333,20 +329,14 @@ class TestGetAssertEntryPoint(unittest.TestCase):
 
     def test_viral_needs_an_attention_claim(self):
         self.assertEqual(rules("The patient has a viral infection."), set())
-        self.assertEqual(
-            rules("A viral post is one that spreads quickly."), set()
-        )
-        self.assertIn(
-            "tier-conflation", rules("This proof will make it go viral.")
-        )
+        self.assertEqual(rules("A viral post is one that spreads quickly."), set())
+        self.assertIn("tier-conflation", rules("This proof will make it go viral."))
 
     def test_persian_skip_label_whitespace_is_not_quadratic(self):
         import time
 
         start = time.time()
-        self.assertIn(
-            "coverage-inflation", rules("همه را خواندم؛ مسدود" + " " * 16000)
-        )
+        self.assertIn("coverage-inflation", rules("همه را خواندم؛ مسدود" + " " * 16000))
         self.assertLess(time.time() - start, 2.0)
 
     def test_repeated_negated_keyword_is_not_quadratic(self):
