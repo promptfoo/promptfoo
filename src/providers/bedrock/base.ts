@@ -66,6 +66,15 @@ type ClientOptions = Pick<
   | 'token'
 >;
 
+// Rerank must not sign with a different account when the selected source has partial keys.
+function rejectPartialRerankKeys(kind: ClientKind, ...keys: (string | undefined)[]) {
+  if (kind === 'rerank' && keys.some((key) => key !== undefined)) {
+    throw new Error(
+      'Bedrock Rerank credentials are incomplete. Supply both the AWS access key ID and secret access key.',
+    );
+  }
+}
+
 // The SDK reads environment credentials lazily and then memoizes them. Capture
 // the tuple together with its selector before any asynchronous client setup.
 function readEnvironmentCredentials(
@@ -208,14 +217,16 @@ export abstract class AwsBedrockGenericProvider {
 
   // Pick one auth source before client creation. Keep IAM key pairs and
   // their session token together when lower layers select different accounts.
-  private getRuntimeAuth(): {
+  private getRuntimeAuth(kind: 'runtime' | 'rerank'): {
     apiKey?: string;
     scopedCredentials?: AwsCredentialIdentity;
     profile?: string;
   } {
-    if (this.config.accessKeyId && this.config.secretAccessKey) {
+    const { accessKeyId, secretAccessKey, sessionToken } = this.config;
+    if (accessKeyId && secretAccessKey) {
       return {};
     }
+    rejectPartialRerankKeys(kind, accessKeyId, secretAccessKey, sessionToken);
     if (this.config.apiKey) {
       return { apiKey: this.config.apiKey };
     }
@@ -228,20 +239,29 @@ export abstract class AwsBedrockGenericProvider {
       if (bearer) {
         return { apiKey: bearer };
       }
-      if (!this.config.profile && layer.AWS_PROFILE) {
+      if (this.config.profile) {
+        continue;
+      }
+      if (layer.AWS_PROFILE) {
         return { profile: layer.AWS_PROFILE, apiKey: '' };
       }
       const credentials = readEnvironmentCredentials(layer);
-      if (credentials && !this.config.profile) {
+      if (credentials) {
         return { scopedCredentials: credentials };
       }
+      rejectPartialRerankKeys(
+        kind,
+        layer.AWS_ACCESS_KEY_ID,
+        layer.AWS_SECRET_ACCESS_KEY,
+        layer.AWS_SESSION_TOKEN,
+      );
     }
     return { apiKey: bearer ?? this.getApiKey() };
   }
 
   // The SDK memoizes the credential provider and the profile on a client. Rebuild
   // it when the caller selects another source, even for calls with caching off.
-  private clientSettings(runtime: boolean) {
+  private clientSettings(kind: ClientKind) {
     const { accessKeyId, secretAccessKey, sessionToken, endpoint } = this.config;
     const explicit = accessKeyId && secretAccessKey;
     const region = this.getRegion();
@@ -249,7 +269,9 @@ export abstract class AwsBedrockGenericProvider {
       apiKey,
       scopedCredentials,
       profile = process.env.AWS_PROFILE,
-    } = runtime ? this.getRuntimeAuth() : { apiKey: this.getApiKey() };
+    } = kind === 'runtime' || kind === 'rerank'
+      ? this.getRuntimeAuth(kind)
+      : { apiKey: this.getApiKey() };
     const authContext = fingerprintBedrockIdentity(
       region,
       endpoint,
@@ -282,17 +304,16 @@ export abstract class AwsBedrockGenericProvider {
     return { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials };
   }
 
-  protected isCurrentClient(client: object, runtime = false): boolean {
-    return isCurrentBedrockClient(client, this.clientSettings(runtime).clientScope);
+  protected isCurrentClient(client: object, kind: ClientKind = 'agents'): boolean {
+    return isCurrentBedrockClient(client, this.clientSettings(kind).clientScope);
   }
 
   private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
     kind: ClientKind,
     makeClient: (options: ClientOptions) => Client,
   ): Promise<Client> {
-    const useRuntimeSettings = kind === 'runtime' || kind === 'rerank';
     const { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials } =
-      this.clientSettings(useRuntimeSettings);
+      this.clientSettings(kind);
     if (kind === 'rerank' && apiKey) {
       throw new Error('Bedrock Rerank requires AWS credentials. Remove the Bedrock API key.');
     }
@@ -318,7 +339,7 @@ export abstract class AwsBedrockGenericProvider {
       ...(handler ? { requestHandler: handler } : {}),
       ...(credentials ? { credentials } : {}),
       ...(selectedProfile ? { profile: selectedProfile } : {}),
-      ...(useRuntimeSettings && endpoint ? { endpoint } : {}),
+      ...(endpoint && (kind === 'runtime' || kind === 'rerank') ? { endpoint } : {}),
     };
     if (kind === 'runtime') {
       if (bearer) {
@@ -348,7 +369,7 @@ export abstract class AwsBedrockGenericProvider {
   }
 
   async getBedrockInstance() {
-    if (!this.bedrock || !this.isCurrentClient(this.bedrock, true)) {
+    if (!this.bedrock || !this.isCurrentClient(this.bedrock, 'runtime')) {
       const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
         logger.error('Error loading @aws-sdk/client-bedrock-runtime', { error: err });
         throw new Error(

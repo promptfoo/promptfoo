@@ -16,7 +16,11 @@ function provider(model = 'amazon.rerank-v1:0') {
 describe('Bedrock Rerank', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(['amazon.rerank-v1:0', 'cohere.rerank-v3-5:0'])(
+  it.each(['bedrock:rerank', 'bedrock:rerank:invalid/model'])('rejects %s', async (id) => {
+    await expect(loadApiProvider(id)).rejects.toThrow('bedrock:rerank:');
+  });
+
+  it.each(['amazon.rerank-v1:0', 'cohere.rerank-v3-5:0', 'vendor.new-model-v2:0'])(
     'ranks inline documents with %s',
     async (model) => {
       const p = await provider(model);
@@ -120,6 +124,17 @@ describe('Bedrock Rerank', () => {
       const p = await loadApiProvider('bedrock:rerank:amazon.rerank-v1:0', { options: { config } });
       expect((await p.callApi(prompt)).error).toContain('Bedrock Rerank');
     }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects incomplete provider environment credentials without trying another account', async () => {
+    const send = vi
+      .spyOn(BedrockAgentRuntimeClient.prototype, 'send')
+      .mockResolvedValue({ results: [first, second] } as never);
+    const p = await loadApiProvider('bedrock:rerank:amazon.rerank-v1:0', {
+      options: { env: { AWS_ACCESS_KEY_ID: 'partial' } },
+    });
+    expect((await p.callApi(prompt)).error).toContain('incomplete');
     expect(send).not.toHaveBeenCalled();
   });
 

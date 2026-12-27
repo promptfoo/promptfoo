@@ -40,15 +40,6 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
     if (guardrailIdentifier || guardrailVersion) {
       return { error: 'Bedrock Rerank does not support guardrails.' };
     }
-    const { accessKeyId, secretAccessKey, sessionToken } = this.config;
-    const explicit =
-      accessKeyId !== undefined || secretAccessKey !== undefined || sessionToken !== undefined;
-    if (explicit && !(accessKeyId && secretAccessKey)) {
-      return {
-        error:
-          'Bedrock Rerank requires both accessKeyId and secretAccessKey for explicit credentials.',
-      };
-    }
     let parsed: z.infer<typeof input>;
     try {
       parsed = input.parse(JSON.parse(prompt));
@@ -77,15 +68,11 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
     let client;
     try {
       client = await this.createAgentRuntimeClient('rerank');
-      const { RerankCommand } = await import('@aws-sdk/client-bedrock-agent-runtime');
+      const { paginateRerank } = await import('@aws-sdk/client-bedrock-agent-runtime');
       const results = new Map<number, z.infer<typeof ranking>>();
       const tokens = new Set<string>();
-      let nextToken: string | undefined;
-      do {
-        signal?.throwIfAborted();
-        const response = await client.send(new RerankCommand({ ...request, nextToken }), {
-          abortSignal: signal,
-        });
+      signal?.throwIfAborted();
+      for await (const response of paginateRerank({ client }, request, { abortSignal: signal })) {
         signal?.throwIfAborted();
         const batch = page.safeParse(response);
         if (!batch.success) {
@@ -97,16 +84,19 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
           }
           results.set(result.index, result);
         }
-        nextToken = batch.data.nextToken;
+        const { nextToken } = batch.data;
         if (!nextToken) {
           break;
         }
         if (tokens.has(nextToken)) {
           return { error: 'Bedrock Rerank returned a repeated pagination token.' };
         }
+        if (results.size >= numberOfResults) {
+          return { error: 'Bedrock Rerank returned an extra page.' };
+        }
         tokens.add(nextToken);
-      } while (results.size < numberOfResults);
-      if (nextToken || results.size !== numberOfResults) {
+      }
+      if (results.size !== numberOfResults) {
         return { error: 'Bedrock Rerank returned an unexpected number of results.' };
       }
       return { output: { results: [...results.values()] } };
