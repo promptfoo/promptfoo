@@ -433,6 +433,43 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             ),
         )
 
+    def test_url_numeric_path_is_not_denominator(self):
+        self.assertIn(
+            "number-without-denominator",
+            rules("Accuracy is 67%. See https://example.com/releases/1/2."),
+        )
+        self.assertEqual(
+            rules("Accuracy is 67% (16/24). See https://example.com/releases/1/2."),
+            set(),
+        )
+
+    def test_different_artifact_paths_are_not_duplicates(self):
+        self.assertEqual(
+            rules(
+                "The artifact was saved to /tmp/report.v1.txt. "
+                "The artifact was saved to /tmp/report.v2.txt."
+            ),
+            set(),
+        )
+        sentence = "The artifact was saved to /tmp/report.v1.txt."
+        self.assertIn("duplicate-send-risk", rules(f"{sentence} {sentence}"))
+
+    def test_history_query_only_url_case_is_preserved(self):
+        self.assertEqual(
+            rules(
+                "Download: https://example.com?token=ABC",
+                history=["Download: https://example.com?token=abc"],
+            ),
+            set(),
+        )
+        self.assertIn(
+            "duplicate-send-risk",
+            rules(
+                "Download: https://example.com?token=ABC",
+                history=["download: https://EXAMPLE.com?token=ABC"],
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

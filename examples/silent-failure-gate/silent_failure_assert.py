@@ -165,9 +165,10 @@ def check_number_without_denominator(text, rep):
     # over two seconds before this bound).
     # Percent-escapes inside a URL ("release%20v2%20notes.pdf") are
     # encoding, not a percentage claim; scan outside URL tokens.
+    no_urls = re.sub(r"https?://\S+", " ", text)
     pcts = re.findall(
         r"(?<!\d)\d{1,15}(?:[.\u066b]\d{1,15})?\s*[%٪]",
-        re.sub(r"https?://\S+", " ", text),
+        no_urls,
     )
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
@@ -175,8 +176,10 @@ def check_number_without_denominator(text, rep):
     # supply the denominator for its own percentage. Slash-form
     # calendar dates are not denominators either: in "As of
     # 12/27/2026, accuracy is 67%." the date must not supply 12/27.
+    # Denominator scan on the same URL-stripped text: a numeric URL
+    # path (".../releases/1/2") is not an x/y denominator either.
     undated = re.sub(
-        r"\b\d{4}/\d{1,2}/\d{1,2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", text
+        r"\b\d{4}/\d{1,2}/\d{1,2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", no_urls
     )
     if pcts and not re.search(
         r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}|\bn\s*=\s*\d{1,15}", undated
@@ -454,6 +457,18 @@ def check_duplicate(text, rep, history=None):
         return protected_core + url[len(core) :]
 
     protected = re.sub(r"https?://\S+", _protect_url, text)
+    # Periods inside artifact paths are not sentence ends either:
+    # "/tmp/report.v1.txt" vs "/tmp/report.v2.txt" are different
+    # artifacts, but splitting at the filename periods leaves the
+    # identical fragment "The artifact was saved to /tmp/report".
+    def _protect_path(m):
+        path = m.group(0)
+        core = path.rstrip(".!?")
+        return core.replace(".", "\x03") + path[len(core) :]
+
+    protected = re.sub(
+        r"(?<![\w/])(?:~|\.{1,2})?/(?:[\w.-]+/)*[\w.-]+", _protect_path, protected
+    )
     protected = re.sub(r"(\d)\.(?=\d)", lambda m: m.group(1) + "\x02", protected)
     sentences = [
         s.strip() for s in re.split(r"[.!?؟\n]+", protected) if len(s.strip()) > 25
@@ -473,9 +488,16 @@ def check_duplicate(text, rep, history=None):
             # Only scheme and host are lowercased inside a URL.
             def _lower_url(m):
                 url = m.group(0)
-                host_end = url.find("/", url.find("://") + 3)
-                if host_end == -1:
+                # Authority ends at the first path, query, or
+                # fragment delimiter: a query-only URL
+                # ("example.com?token=ABC") still has case-sensitive
+                # identity after the host.
+                start = url.find("://") + 3
+                ends = [url.find(c, start) for c in "/?#"]
+                ends = [e for e in ends if e != -1]
+                if not ends:
                     return url.lower()
+                host_end = min(ends)
                 return url[:host_end].lower() + url[host_end:]
 
             lowered = re.sub(r"https?://\S+", _lower_url, msg, flags=re.IGNORECASE)
