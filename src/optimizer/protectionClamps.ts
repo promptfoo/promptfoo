@@ -1,75 +1,23 @@
 export type ProtectionClampsMode = 'off' | 'auto' | 'always';
-export type ProtectionStage = 'off' | 'tfidf' | 'counterfactual';
 
-export const COUNTERFACTUAL_CLAMPS_PASS_RATE_THRESHOLD = 0.85;
+export const COUNTERFACTUAL_CLAMPS_THRESHOLD = 0.85;
 export const MAX_PROTECTION_CLAMPS = 4;
-export const MAX_KNOCKOUT_CLAUSES = 3;
+export const MAX_KNOCKOUT_LINES = 3;
 export const MAX_KNOCKOUT_PROBES = 6;
 
-const WORD_TOKEN_REGEX = /[a-z0-9_]+/g;
-const TEMPLATE_TAG_REGEX = /\{\{|\}\}|\{%|%\}/;
-const FNV_OFFSET_BASIS_64 = 0xcbf29ce484222325n;
-const FNV_PRIME_64 = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
+const WORD_REGEX = /[a-z0-9_]+/g;
 
 export interface ClampCandidateRow {
   error?: string | null;
-  gradingResult?: {
-    componentResults?: Array<{
-      assertion?: { type?: string } | null;
-      pass: boolean;
-    }> | null;
-    reason?: string | null;
-  } | null;
+  gradingResult?: { reason?: string | null } | null;
   response?: { output?: unknown } | null;
-  score: number;
-  success: boolean;
   testCase?: { description?: string | null } | null;
-  testIdx: number;
   vars?: Record<string, unknown> | null;
 }
 
-function safeSerialize(value: unknown): string {
-  if (value === undefined || value === null) {
-    return '';
-  }
-  if (typeof value === 'string') {
-    return value;
-  }
-  try {
-    return JSON.stringify(value) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export interface PromptClause {
-  editable: boolean;
-  index: number;
-  label: string;
+export interface EditablePromptLine {
   lineIndex: number;
   text: string;
-}
-
-export interface SelectedProtectionClamp<TRow extends ClampCandidateRow = ClampCandidateRow> {
-  clampReason: string;
-  flippedClauses: string[];
-  result: TRow;
-}
-
-export interface ProtectionDiagnostics {
-  flippedProbeCount: number;
-  guidance: string;
-  passRate: number;
-  probeEvalCount: number;
-  probedClauses: Array<{
-    failAffinity: number;
-    flippedCount: number;
-    label: string;
-    preview: string;
-  }>;
-  stage: Exclude<ProtectionStage, 'off'>;
-  targetClause?: string;
 }
 
 export function normalizeProtectionClampsMode(
@@ -87,139 +35,104 @@ export function normalizeProtectionClampsMode(
   throw new Error('protectionClamps must be one of: off, auto, always.');
 }
 
-function normalizePromptKey(prompt: string): string {
-  return prompt.trim().replace(/\s+/g, ' ');
+export function normalizePromptKey(prompt: string): string {
+  return prompt.replace(/\r\n/g, '\n').trim();
 }
 
-function splitMix64(value: bigint): bigint {
-  let x = (value + 0x9e3779b97f4a7c15n) & MASK_64;
-  x = ((x ^ (x >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK_64;
-  x = ((x ^ (x >> 27n)) * 0x94d049bb133111ebn) & MASK_64;
-  return (x ^ (x >> 31n)) & MASK_64;
-}
-
-export function hashPrompt64(prompt: string): bigint {
-  const normalized = normalizePromptKey(prompt);
-  let hash = FNV_OFFSET_BASIS_64;
-  for (let i = 0; i < normalized.length; i += 1) {
-    hash ^= BigInt(normalized.charCodeAt(i));
-    hash = (hash * FNV_PRIME_64) & MASK_64;
+function asText(value: unknown): string {
+  if (value === undefined || value === null) {
+    return '';
   }
-  const mixed = splitMix64(hash);
-  return mixed === 0n ? 1n : mixed;
-}
-
-export function popcount64(mask: bigint): number {
-  let x = mask & MASK_64;
-  let count = 0;
-  while (x !== 0n) {
-    x &= x - 1n;
-    count += 1;
+  if (typeof value === 'string') {
+    return value;
   }
-  return count;
-}
-
-/**
- * O(1) cross-round Tabu memory preventing `promptfoo optimize` from re-evaluating
- * candidate rewrites that were already tested and rejected in earlier rounds.
- */
-export class PromptTabuSet {
-  private readonly hashes = new Set<bigint>();
-  private readonly keys = new Set<string>();
-
-  add(prompt: string): boolean {
-    const key = normalizePromptKey(prompt);
-    if (!key || this.keys.has(key)) {
-      return false;
-    }
-    this.keys.add(key);
-    this.hashes.add(hashPrompt64(key));
-    return true;
-  }
-
-  has(prompt: string): boolean {
-    const key = normalizePromptKey(prompt);
-    if (!key) {
-      return false;
-    }
-    if (!this.hashes.has(hashPrompt64(key))) {
-      return false;
-    }
-    return this.keys.has(key);
-  }
-
-  get size(): number {
-    return this.keys.size;
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return '';
   }
 }
 
-export function parsePromptClauses(rawPrompt: string): PromptClause[] {
+function rowInputText(row: ClampCandidateRow): string {
+  const desc = typeof row.testCase?.description === 'string' ? row.testCase.description : '';
+  return `${asText(row.vars ?? {})} ${desc}`.trim();
+}
+
+function rowFailureText(row: ClampCandidateRow): string {
+  const reason = row.gradingResult?.reason ?? row.error ?? '';
+  return `${rowInputText(row)} ${asText(row.response?.output ?? '')} ${reason}`.trim();
+}
+
+function isStructuredJsonPrompt(rawPrompt: string): boolean {
+  const trimmed = rawPrompt.trim();
+  return (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  );
+}
+
+export function extractEditablePromptLines(rawPrompt: string): EditablePromptLine[] {
+  if (isStructuredJsonPrompt(rawPrompt)) {
+    return [];
+  }
+  const editable: EditablePromptLine[] = [];
   const lines = rawPrompt.split('\n');
-  const clauses: PromptClause[] = [];
-  let editableOrdinal = 0;
+  let inFence = false;
+  let tagDepth = 0;
+  let blockDepth = 0;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const text = lines[lineIndex];
     const trimmed = text.trim();
-    const isCodeFence = trimmed.startsWith('```') || trimmed === '---';
-    const hasTemplateTag = TEMPLATE_TAG_REGEX.test(trimmed);
-    const alphaNumericLength = trimmed.replace(/[^a-zA-Z0-9]+/g, '').length;
-    const editable = !isCodeFence && !hasTemplateTag && alphaNumericLength >= 10;
-
-    if (editable) {
-      editableOrdinal += 1;
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      continue;
     }
-    clauses.push({
-      index: clauses.length,
-      lineIndex,
-      label: editable ? `L${lineIndex + 1} (#${editableOrdinal})` : `L${lineIndex + 1}`,
-      text,
-      editable,
-    });
-  }
+    const opens = (trimmed.match(/\{\{|\{%/g) ?? []).length;
+    const closes = (trimmed.match(/\}\}|%\}/g) ?? []).length;
+    const blockOpens = (trimmed.match(/\{%-?\s*(?:if|for|block|macro|raw)\b/g) ?? []).length;
+    const blockCloses = (trimmed.match(/\{%-?\s*end(?:if|for|block|macro|raw)\b/g) ?? []).length;
+    const touchesTemplate =
+      tagDepth > 0 || blockDepth > 0 || opens > 0 || closes > 0 || blockOpens > 0;
+    tagDepth = Math.max(0, tagDepth + opens - closes);
+    blockDepth = Math.max(0, blockDepth + blockOpens - blockCloses);
 
-  return clauses;
+    const alphaNumLen = trimmed.replace(/[^a-zA-Z0-9]+/g, '').length;
+    if (!inFence && !touchesTemplate && trimmed !== '---' && alphaNumLen >= 10) {
+      editable.push({ lineIndex, text });
+    }
+  }
+  return editable;
 }
 
-export function buildMutedClausePrompt(clauses: PromptClause[], clauseIndex: number): string {
-  return clauses
-    .filter((clause) => clause.index !== clauseIndex)
-    .map((clause) => clause.text)
+export function mutePromptLine(rawPrompt: string, lineIndex: number): string {
+  return rawPrompt
+    .split('\n')
+    .filter((_, idx) => idx !== lineIndex)
     .join('\n');
 }
 
-function extractFeatures(text: string): Map<string, number> {
-  const words = text.toLowerCase().match(WORD_TOKEN_REGEX) ?? [];
-  const counts = new Map<string, number>();
-  for (let i = 0; i < words.length; i += 1) {
-    const unigram = `w:${words[i]}`;
-    counts.set(unigram, (counts.get(unigram) ?? 0) + 1);
-    if (i + 1 < words.length) {
-      const bigram = `b:${words[i]}_${words[i + 1]}`;
-      counts.set(bigram, (counts.get(bigram) ?? 0) + 1);
-    }
-  }
-  return counts;
-}
-
 function buildTfidfVectors(texts: string[]): Array<Map<string, number>> {
-  const n = texts.length;
-  const rawDocs = texts.map(extractFeatures);
-  const docFreq = new Map<string, number>();
+  const docs = texts.map((text) => {
+    const counts = new Map<string, number>();
+    for (const word of text.toLowerCase().match(WORD_REGEX) ?? []) {
+      counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
+    return counts;
+  });
 
-  for (const doc of rawDocs) {
+  const df = new Map<string, number>();
+  for (const doc of docs) {
     for (const term of doc.keys()) {
-      docFreq.set(term, (docFreq.get(term) ?? 0) + 1);
+      df.set(term, (df.get(term) ?? 0) + 1);
     }
   }
 
-  return rawDocs.map((doc) => {
+  return docs.map((doc) => {
     const vec = new Map<string, number>();
     let normSq = 0;
     for (const [term, count] of doc.entries()) {
-      const df = docFreq.get(term) ?? 1;
-      const idf = Math.log((1 + n) / (1 + df)) + 1;
-      const weight = (1 + Math.log(count)) * idf;
+      const weight = count * (Math.log((1 + texts.length) / (1 + (df.get(term) ?? 1))) + 1);
       vec.set(term, weight);
       normSq += weight * weight;
     }
@@ -231,354 +144,145 @@ function buildTfidfVectors(texts: string[]): Array<Map<string, number>> {
   });
 }
 
-function cosineSimilarity(a: Map<string, number>, b: Map<string, number>): number {
-  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+function cosine(a: Map<string, number>, b: Map<string, number>): number {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
   let sum = 0;
-  for (const [term, weight] of smaller.entries()) {
-    const other = larger.get(term);
-    if (other !== undefined) {
-      sum += weight * other;
-    }
+  for (const [term, weight] of small.entries()) {
+    sum += weight * (large.get(term) ?? 0);
   }
   return sum;
 }
 
-function rowInputText(row: ClampCandidateRow): string {
-  const varsText = safeSerialize(row.vars ?? {});
-  const descText = typeof row.testCase?.description === 'string' ? row.testCase.description : '';
-  return `${varsText} ${descText}`.trim();
-}
-
-function rowFailureText(row: ClampCandidateRow): string {
-  const input = rowInputText(row);
-  const output = safeSerialize(row.response?.output ?? '');
-  const reason = row.gradingResult?.reason ?? row.error ?? '';
-  return `${input} ${output} ${reason}`.trim();
-}
-
-function rowBucketSignature(row: ClampCandidateRow): string {
-  if (!row.success) {
-    const assertionTypes =
-      row.gradingResult?.componentResults
-        ?.filter((comp) => !comp.pass)
-        .map((comp) => comp.assertion?.type ?? 'assert')
-        .join(',') || '';
-    const reasonPrefix = (row.gradingResult?.reason ?? row.error ?? 'fail')
-      .trim()
-      .toLowerCase()
-      .slice(0, 48);
-    return `${assertionTypes}:${reasonPrefix}`;
-  }
-
-  const output = safeSerialize(row.response?.output ?? '')
-    .trim()
-    .slice(0, 48);
-  const desc = typeof row.testCase?.description === 'string' ? row.testCase.description : '';
-  return `${output}|${desc}`;
-}
-
-export function sampleStratifiedFailures<TRow extends ClampCandidateRow>(
-  failures: TRow[],
-  maxCount: number,
-): TRow[] {
-  if (failures.length <= maxCount) {
-    return [...failures];
-  }
-
-  const buckets = new Map<string, TRow[]>();
-  for (const row of failures) {
-    const key = rowBucketSignature(row);
-    const list = buckets.get(key);
-    if (list) {
-      list.push(row);
-    } else {
-      buckets.set(key, [row]);
-    }
-  }
-
-  const selected: TRow[] = [];
-  const queues = Array.from(buckets.values());
-  while (selected.length < maxCount) {
-    let addedInPass = false;
-    for (const queue of queues) {
-      const next = queue.shift();
-      if (next) {
-        selected.push(next);
-        addedInPass = true;
-        if (selected.length >= maxCount) {
-          break;
-        }
-      }
-    }
-    if (!addedInPass) {
-      break;
-    }
-  }
-
-  return selected;
-}
-
-/**
- * Stage 1 (< 85% pass rate): $0 zero-token TF-IDF nearest passing boundary guards
- * with light output-bucket diversity preference.
- */
-export function selectTfidfNearestPassingClamps<TRow extends ClampCandidateRow>(
+export function selectTfidfClamps<TRow extends ClampCandidateRow>(
   failures: ClampCandidateRow[],
   successes: TRow[],
   maxCount: number = MAX_PROTECTION_CLAMPS,
-): Array<SelectedProtectionClamp<TRow>> {
+): Array<{ reason: string; row: TRow }> {
   if (successes.length === 0 || maxCount <= 0) {
     return [];
   }
   if (failures.length === 0) {
-    return successes.slice(0, maxCount).map((result) => ({
-      result,
-      flippedClauses: [],
-      clampReason: 'Passing regression guard',
-    }));
+    return successes
+      .slice(0, maxCount)
+      .map((row) => ({ row, reason: 'Nearest passing guard (TF-IDF)' }));
   }
 
-  const texts = [...failures.map(rowInputText), ...successes.map(rowInputText)];
-  const vectors = buildTfidfVectors(texts);
-  const failVectors = vectors.slice(0, failures.length);
-  const passVectors = vectors.slice(failures.length);
+  const vectors = buildTfidfVectors([
+    ...failures.map(rowInputText),
+    ...successes.map(rowInputText),
+  ]);
+  const failVecs = vectors.slice(0, failures.length);
+  const passVecs = vectors.slice(failures.length);
 
-  const scored = successes.map((row, idx) => {
-    const pVec = passVectors[idx];
-    let maxSim = 0;
-    let sumSim = 0;
-    for (const fVec of failVectors) {
-      const sim = cosineSimilarity(pVec, fVec);
-      if (sim > maxSim) {
-        maxSim = sim;
+  return successes
+    .map((row, idx) => {
+      let maxSim = 0;
+      for (const fVec of failVecs) {
+        const sim = cosine(passVecs[idx], fVec);
+        if (sim > maxSim) {
+          maxSim = sim;
+        }
       }
-      sumSim += sim;
-    }
-    const meanSim = sumSim / failVectors.length;
-    return {
-      row,
-      idx,
-      bucket: rowBucketSignature(row),
-      score: 0.75 * maxSim + 0.25 * meanSim,
-    };
-  });
-
-  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
-
-  const selected: Array<SelectedProtectionClamp<TRow>> = [];
-  const usedBuckets = new Set<string>();
-  const remaining = [...scored];
-
-  while (selected.length < maxCount && remaining.length > 0) {
-    let bestPos = 0;
-    let bestAdjusted = Number.NEGATIVE_INFINITY;
-    const windowLen = Math.min(25, remaining.length);
-    for (let i = 0; i < windowLen; i += 1) {
-      const bonus = usedBuckets.has(remaining[i].bucket) ? 0 : 0.04;
-      const adjusted = remaining[i].score + bonus;
-      if (adjusted > bestAdjusted) {
-        bestAdjusted = adjusted;
-        bestPos = i;
-      }
-    }
-    const [chosen] = remaining.splice(bestPos, 1);
-    usedBuckets.add(chosen.bucket);
-    selected.push({
-      result: chosen.row,
-      flippedClauses: [],
-      clampReason: 'Nearest passing boundary guard (TF-IDF)',
-    });
-  }
-
-  return selected;
+      return { row, idx, maxSim };
+    })
+    .sort((a, b) => b.maxSim - a.maxSim || a.idx - b.idx)
+    .slice(0, maxCount)
+    .map(({ row }) => ({ row, reason: 'Nearest passing guard (TF-IDF)' }));
 }
 
-export function rankEditableClausesByFailureAffinity(
-  clauses: PromptClause[],
+export function rankEditableLines(
+  editableLines: EditablePromptLine[],
   failures: ClampCandidateRow[],
-  maxClauses: number = MAX_KNOCKOUT_CLAUSES,
-): Array<{ affinity: number; clause: PromptClause }> {
-  const editable = clauses.filter((clause) => clause.editable);
-  if (editable.length === 0 || maxClauses <= 0) {
+  maxLines: number = MAX_KNOCKOUT_LINES,
+): EditablePromptLine[] {
+  if (editableLines.length === 0 || maxLines <= 0 || failures.length === 0) {
+    return editableLines.slice(0, Math.max(0, maxLines));
+  }
+  const vectors = buildTfidfVectors([
+    failures.map(rowFailureText).join(' '),
+    ...editableLines.map((line) => line.text),
+  ]);
+  return editableLines
+    .map((line, i) => ({ line, sim: cosine(vectors[0], vectors[i + 1]) }))
+    .sort((a, b) => b.sim - a.sim || a.line.lineIndex - b.line.lineIndex)
+    .slice(0, maxLines)
+    .map((entry) => entry.line);
+}
+
+function countBits(mask: number, bitCount: number): number {
+  let total = 0;
+  for (let g = 0; g < bitCount; g += 1) {
+    if ((mask & (1 << g)) !== 0) {
+      total += 1;
+    }
+  }
+  return total;
+}
+
+export function selectCounterfactualClamps<TRow extends ClampCandidateRow>(params: {
+  flippedMatrix: boolean[][];
+  maxCount?: number;
+  probedLines: EditablePromptLine[];
+  probes: TRow[];
+}): Array<{ reason: string; row: TRow }> {
+  const probes = params.probes.slice(0, 30);
+  const lineCount = Math.min(params.probedLines.length, 30);
+  const limit = Math.min(params.maxCount ?? MAX_PROTECTION_CLAMPS, probes.length);
+  if (limit <= 0) {
     return [];
   }
-  if (failures.length === 0) {
-    return editable.slice(0, maxClauses).map((clause) => ({ clause, affinity: 0 }));
-  }
 
-  const failureBlob = failures.map(rowFailureText).join(' ');
-  const vectors = buildTfidfVectors([failureBlob, ...editable.map((clause) => clause.text)]);
-  const failVec = vectors[0];
-
-  const ranked = editable.map((clause, pos) => {
-    const sim = cosineSimilarity(failVec, vectors[pos + 1]);
-    // Scale into integer affinity points (+F_g >= 1 when non-zero) for signed-valence scoring
-    const affinity = Math.round(sim * 100);
-    return { clause, affinity };
-  });
-
-  ranked.sort((a, b) => b.affinity - a.affinity || a.clause.index - b.clause.index);
-  return ranked.slice(0, maxClauses);
-}
-
-function buildSensitivityBitmasks(
-  knockoutPassMatrix: boolean[][],
-  clauseCount: number,
-  probeCount: number,
-): { probeClauseMasks: bigint[]; sensMasks: bigint[]; unionSens: bigint } {
-  const sensMasks: bigint[] = Array.from({ length: clauseCount }, () => 0n);
-  const probeClauseMasks: bigint[] = Array.from({ length: probeCount }, () => 0n);
-  let unionSens = 0n;
-
-  for (let g = 0; g < clauseCount; g += 1) {
-    const row = knockoutPassMatrix[g] ?? [];
-    for (let k = 0; k < probeCount; k += 1) {
-      if ((row[k] ?? true) === false) {
-        sensMasks[g] |= 1n << BigInt(k);
-        probeClauseMasks[k] |= 1n << BigInt(g);
+  const probeMasks = probes.map((_, k) => {
+    let mask = 0;
+    for (let g = 0; g < lineCount; g += 1) {
+      if (params.flippedMatrix[g]?.[k] === true) {
+        mask |= 1 << g;
       }
     }
-    unionSens |= sensMasks[g];
-  }
+    return mask;
+  });
 
-  return { sensMasks, probeClauseMasks, unionSens };
-}
-
-function greedyMinSetCoverProbes(params: {
-  buckets: string[];
-  maxCount: number;
-  probeClauseMasks: bigint[];
-  probeCount: number;
-  targetSensMask: bigint;
-}): number[] {
-  const pickedIndices: number[] = [];
-  let coveredClauses = 0n;
-  const usedBuckets = new Set<string>();
+  const picked: number[] = [];
   const taken = new Set<number>();
-  const limit = Math.min(params.maxCount, params.probeCount);
+  let covered = 0;
 
-  while (pickedIndices.length < limit) {
+  while (picked.length < limit) {
     let bestK = -1;
-    let bestGain = Number.NEGATIVE_INFINITY;
-
-    for (let k = 0; k < params.probeCount; k += 1) {
+    let bestGain = 0;
+    for (let k = 0; k < probes.length; k += 1) {
       if (taken.has(k)) {
         continue;
       }
-      const pBit = 1n << BigInt(k);
-      const newlyCovered = popcount64(params.probeClauseMasks[k] & ~coveredClauses);
-      const flipsTarget = (params.targetSensMask & pBit) === 0n ? 0 : 1;
-      const fragility = popcount64(params.probeClauseMasks[k]);
-      const unseenBucket = usedBuckets.has(params.buckets[k]) ? 0 : 1;
-
-      const gain =
-        newlyCovered * 100 + flipsTarget * 40 + fragility * 10 + unseenBucket * 5 - k * 0.01;
+      const gain = countBits(probeMasks[k] & ~covered, lineCount);
       if (gain > bestGain) {
         bestGain = gain;
         bestK = k;
       }
     }
-
     if (bestK < 0) {
       break;
     }
     taken.add(bestK);
-    pickedIndices.push(bestK);
-    coveredClauses |= params.probeClauseMasks[bestK];
-    usedBuckets.add(params.buckets[bestK]);
+    picked.push(bestK);
+    covered |= probeMasks[bestK];
   }
 
-  return pickedIndices;
-}
-
-/**
- * Stage 2 (>= 85% pass rate): 64-bit BigInt sensitivity bitmask + greedy bitwise
- * min-set-cover selector over single-clause knockout probe results.
- */
-export function selectCounterfactualClampsBitwise<TRow extends ClampCandidateRow>(params: {
-  knockoutPassMatrix: boolean[][];
-  maxClauses?: number;
-  maxCount?: number;
-  probedClauses: Array<{ affinity: number; clause: PromptClause }>;
-  probes: TRow[];
-}): {
-  clamps: Array<SelectedProtectionClamp<TRow>>;
-  flippedProbeCount: number;
-  probedClauseSummaries: ProtectionDiagnostics['probedClauses'];
-  sensMasks: bigint[];
-  targetClause?: PromptClause;
-} {
-  const maxCount = params.maxCount ?? MAX_PROTECTION_CLAMPS;
-  const probes = params.probes.slice(0, 64);
-  const K = probes.length;
-  const G = params.probedClauses.length;
-
-  if (K === 0 || maxCount <= 0) {
-    return {
-      clamps: [],
-      flippedProbeCount: 0,
-      probedClauseSummaries: [],
-      sensMasks: [],
-    };
-  }
-
-  const { sensMasks, probeClauseMasks, unionSens } = buildSensitivityBitmasks(
-    params.knockoutPassMatrix,
-    G,
-    K,
-  );
-  const passClampCounts = sensMasks.map(popcount64);
-  let targetPos = 0;
-  let bestValence = Number.NEGATIVE_INFINITY;
-  for (let g = 0; g < G; g += 1) {
-    const valence =
-      params.probedClauses[g].affinity -
-      0.5 * passClampCounts[g] +
-      (passClampCounts[g] > 0 ? 5 : 0);
-    if (valence > bestValence) {
-      bestValence = valence;
-      targetPos = g;
+  for (let k = 0; k < probes.length && picked.length < limit; k += 1) {
+    if (!taken.has(k)) {
+      taken.add(k);
+      picked.push(k);
     }
   }
 
-  const targetClause = G > 0 ? params.probedClauses[targetPos].clause : undefined;
-  const pickedIndices = greedyMinSetCoverProbes({
-    buckets: probes.map(rowBucketSignature),
-    maxCount,
-    probeClauseMasks,
-    probeCount: K,
-    targetSensMask: G > 0 ? sensMasks[targetPos] : 0n,
+  return picked.map((k) => {
+    const labels = params.probedLines
+      .slice(0, lineCount)
+      .filter((_, g) => (probeMasks[k] & (1 << g)) !== 0)
+      .map((line) => `L${line.lineIndex + 1}`);
+    const reason =
+      labels.length > 0
+        ? `Flipped PASS -> FAIL when muting ${labels.join(', ')}`
+        : 'Nearest passing guard (TF-IDF)';
+    return { row: probes[k], reason };
   });
-
-  const clamps: Array<SelectedProtectionClamp<TRow>> = pickedIndices.map((k) => {
-    const flippedClauses = params.probedClauses
-      .filter((_, g) => (probeClauseMasks[k] & (1n << BigInt(g))) !== 0n)
-      .map((entry) => entry.clause.label);
-    const clampReason =
-      flippedClauses.length > 0
-        ? `Flipped PASS -> FAIL when muting ${flippedClauses.join(', ')}`
-        : 'Nearest passing boundary guard (TF-IDF)';
-    return {
-      result: probes[k],
-      flippedClauses,
-      clampReason,
-    };
-  });
-
-  const probedClauseSummaries: ProtectionDiagnostics['probedClauses'] = params.probedClauses.map(
-    (entry, g) => ({
-      label: entry.clause.label,
-      preview: entry.clause.text.trim().slice(0, 72),
-      failAffinity: entry.affinity,
-      flippedCount: passClampCounts[g],
-    }),
-  );
-
-  return {
-    clamps,
-    flippedProbeCount: popcount64(unionSens),
-    probedClauseSummaries,
-    sensMasks,
-    targetClause,
-  };
 }

@@ -431,47 +431,39 @@ it('samples ordered examples from the selected prompt', async () => {
   expect(successes.map(output)).toEqual(indices.slice(0, 3).map((index) => 'better ' + index));
 });
 
-it('uses zero-probe TF-IDF clamps below 85% and filters cross-round Tabu duplicate rewrites', async () => {
+it('uses zero-probe TF-IDF clamps below 85% and skips duplicate candidates across rounds', async () => {
   const provider = echo();
   suggestions.callApi
-    .mockResolvedValueOnce(candidates('attempt one {{ticket}}'))
-    .mockResolvedValueOnce(candidates('attempt one {{ticket}}', 'better {{ticket}}'))
+    .mockResolvedValueOnce(candidates('attempt one\r\n{{ticket}}'))
+    .mockResolvedValueOnce(candidates('  attempt one\n{{ticket}}  ', 'better {{ticket}}'))
     .mockResolvedValue(candidates('better {{ticket}}'));
 
   const result = await optimizePromptTestSuite(
     {},
     suite({
       providers: [provider],
-      prompts: [
-        {
-          raw: 'Rule 1: Answer support tickets.\nRule 2: Keep replies concise.\n{{ticket}}',
-          label: 'A',
-        },
-      ],
+      prompts: [{ raw: 'Rule 1: Answer tickets.\nRule 2: Stay concise.\n{{ticket}}', label: 'A' }],
       defaultTest: undefined,
       tests: [
         {
-          vars: { ticket: 'unrelated pricing tier quote' },
+          vars: { ticket: 'pricing tier quote' },
           assert: [{ type: 'contains', value: 'pricing' }],
         },
+        { vars: { ticket: 'csv export crash' }, assert: [{ type: 'contains', value: 'csv' }] },
         {
-          vars: { ticket: 'unrelated csv export crash' },
-          assert: [{ type: 'contains', value: 'csv' }],
-        },
-        {
-          vars: { ticket: 'unrelated cancel subscription' },
+          vars: { ticket: 'cancel subscription' },
           assert: [{ type: 'contains', value: 'cancel' }],
         },
         {
-          vars: { ticket: 'duplicate invoice refund request' },
+          vars: { ticket: 'duplicate invoice refund' },
           assert: [{ type: 'contains', value: 'invoice' }],
         },
         {
-          vars: { ticket: 'duplicate invoice chargeback dispute' },
+          vars: { ticket: 'invoice chargeback dispute' },
           assert: [{ type: 'contains', value: 'better' }],
         },
         {
-          vars: { ticket: 'bank invoice dispute escalation' },
+          vars: { ticket: 'bank invoice escalation' },
           assert: [{ type: 'contains', value: 'better' }],
         },
       ],
@@ -479,73 +471,98 @@ it('uses zero-probe TF-IDF clamps below 85% and filters cross-round Tabu duplica
     { protectionClamps: 'auto' },
   );
 
-  // 4/6 = 66.7% (< 85%) -> Stage 1 TF-IDF with 0 extra probe calls
-  expect(result.protectionClamps).toBe('auto');
-  expect(result.rounds[0].protectionStage).toBe('tfidf');
-  expect(result.rounds[0].clampProbeCount).toBe(0);
-  // Round 2 skipped already-tested 'attempt one {{ticket}}' via Tabu set and adopted 'better {{ticket}}'
-  expect(result.tabuSkippedCount).toBeGreaterThanOrEqual(1);
+  // Baseline (6) + Round 1 ((seed + 1 candidate) * 6 = 12) + Round 2 ((seed + 1 deduped candidate) * 6 = 12) = 30 calls (0 probes, 0 round-3 calls)
+  expect(provider.callApi).toHaveBeenCalledTimes(30);
   expect(result.rounds[1].candidates.map((c) => c.prompt)).toEqual(['better {{ticket}}']);
   expect(result.bestPrompt.raw).toBe('better {{ticket}}');
-
+  const firstMessages = JSON.parse(suggestions.callApi.mock.calls[0][0]);
+  expect(firstMessages[0].content).toContain('"mustPreserve": true');
   const firstPayload = evidence(0);
-  expect(firstPayload.protectionClamps.stage).toBe('tfidf');
   expect(firstPayload.successes[0].mustPreserve).toBe(true);
   expect(firstPayload.successes[0].vars).toContain('invoice');
 });
 
-it('activates bounded counterfactual clause knockouts at >= 85% pass rate without muting template variables', async () => {
-  const provider = echo();
+it('replays defaultTest assertions across multi-round routing without running unused final knockouts or misclassifying errors', async () => {
+  const other = echo(['unused']);
+  const selected = echo(['A']);
   const seedRaw = [
-    'Rule 1: Include token ALPHA for security alerts.',
-    'Rule 2: Include token BETA for billing refunds.',
-    'Rule 3: Include token GAMMA for general tickets.',
+    'Rule 1: Include token SHARED_GUARD on every response.',
+    'Rule 2: Include token ALPHA for security alerts.',
+    'Rule 3: Include token BETA for billing refunds.',
     'Payload: {{item}}',
   ].join('\n');
-  suggestions.callApi.mockResolvedValueOnce(candidates(`${seedRaw}\nRule 4: Handle EDGE_FIX.`));
+  const round1Prompt = `${seedRaw}\nRule 4: Include PARTIAL_FIX.`;
+  const round2Prompt = `${round1Prompt}\nRule 5: Include FINAL_FIX.`;
+  suggestions.callApi
+    .mockResolvedValueOnce(candidates(round1Prompt))
+    .mockResolvedValueOnce(candidates(round2Prompt))
+    .mockResolvedValueOnce(candidates(round2Prompt));
 
   const tests = [
-    ...Array.from({ length: 3 }, (_, i) => ({
+    ...Array.from({ length: 4 }, (_, i) => ({
       vars: { item: `sec-${i}` },
+      prompts: ['A'],
       assert: [{ type: 'contains' as const, value: 'ALPHA' }],
     })),
-    ...Array.from({ length: 3 }, (_, i) => ({
+    ...Array.from({ length: 4 }, (_, i) => ({
       vars: { item: `bill-${i}` },
+      prompts: ['A'],
       assert: [{ type: 'contains' as const, value: 'BETA' }],
     })),
-    ...Array.from({ length: 3 }, (_, i) => ({
-      vars: { item: `gen-${i}` },
-      assert: [{ type: 'contains' as const, value: 'GAMMA' }],
-    })),
     {
-      vars: { item: 'billing refund edge case' },
-      assert: [{ type: 'contains' as const, value: 'EDGE_FIX' }],
+      vars: { item: 'billing partial' },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'PARTIAL_FIX' }],
+    },
+    {
+      vars: { item: 'billing final' },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'FINAL_FIX' }],
     },
   ];
 
+  // Force one transient provider error during Round 1 knockout probing (non-rate-limit message to avoid backoff sleep)
+  let callCount = 0;
+  const origCallApi = EchoProvider.prototype.callApi.bind(selected);
+  vi.spyOn(selected, 'callApi').mockImplementation(async (...args) => {
+    callCount += 1;
+    // Baseline uses 10 calls; call 11 is inside Round 1 knockout probing
+    if (callCount === 11) {
+      return { error: 'upstream fault' };
+    }
+    return origCallApi(...args);
+  });
+
+  // 8/10 = 80% on Round 1 (< 85%, so use 'always' to exercise Round 1 + Round 2 knockout routing & inherited defaultTest.assert)
   const result = await optimizePromptTestSuite(
     {},
     suite({
-      providers: [provider],
-      prompts: [{ raw: seedRaw, label: 'A' }],
-      defaultTest: undefined,
+      providers: [other, selected],
+      prompts: [
+        { raw: 'unused', label: 'unused' },
+        { raw: seedRaw, label: 'A' },
+      ],
+      defaultTest: { assert: [{ type: 'contains', value: 'SHARED_GUARD' }] },
       tests,
     }),
-    { protectionClamps: 'auto' },
+    { promptIndex: 1, providerIndex: 1, protectionClamps: 'always' },
   );
 
-  // 9/10 = 90% (>= 85%) -> Stage 2 counterfactual clause knockout (<= 18 probe evals)
-  expect(result.rounds[0].protectionStage).toBe('counterfactual');
-  expect(result.rounds[0].clampProbeCount).toBeGreaterThan(0);
-  expect(result.rounds[0].clampProbeCount).toBeLessThanOrEqual(18);
+  expect(other.callApi).not.toHaveBeenCalled();
+  expect(result.bestPrompt.raw).toBe(round2Prompt);
   expect(result.bestPrompt.metrics?.score).toBe(10);
 
-  const firstPayload = evidence(0);
-  expect(firstPayload.protectionClamps.stage).toBe('counterfactual');
-  expect(firstPayload.protectionClamps.flippedProbeCount).toBeGreaterThan(0);
+  // Round 1 & Round 2 payloads both find real PASS -> FAIL flips (including inherited defaultTest SHARED_GUARD on L1)
   expect(
-    firstPayload.successes.some((s: { clampReason?: string }) =>
+    evidence(0).successes.some((s: { clampReason?: string }) =>
       s.clampReason?.includes('Flipped PASS -> FAIL'),
     ),
   ).toBe(true);
+  expect(
+    evidence(1).successes.some((s: { clampReason?: string }) =>
+      s.clampReason?.includes('Flipped PASS -> FAIL'),
+    ),
+  ).toBe(true);
+  // Once Round 2 achieves 10/10 (0 failures), Round 3 runs 0 knockout probes before stopping on duplicate candidate
+  expect(callCount).toBe(10 + 18 + 20 + 18 + 20);
 });

@@ -1,201 +1,94 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildMutedClausePrompt,
-  hashPrompt64,
+  extractEditablePromptLines,
+  mutePromptLine,
+  normalizePromptKey,
   normalizeProtectionClampsMode,
-  PromptTabuSet,
-  parsePromptClauses,
-  popcount64,
-  rankEditableClausesByFailureAffinity,
-  sampleStratifiedFailures,
-  selectCounterfactualClampsBitwise,
-  selectTfidfNearestPassingClamps,
+  rankEditableLines,
+  selectCounterfactualClamps,
+  selectTfidfClamps,
 } from '../../src/optimizer/protectionClamps';
 
-import type { EvaluateResult } from '../../src/types/index';
+import type { ClampCandidateRow } from '../../src/optimizer/protectionClamps';
 
-function mockRow(overrides: {
-  description?: string;
-  output?: string;
-  reason?: string;
-  score?: number;
-  success: boolean;
-  testIdx: number;
-  vars?: Record<string, unknown>;
-}): EvaluateResult {
+function row(vars?: Record<string, unknown>, reason?: string): ClampCandidateRow {
   return {
-    id: `row-${overrides.testIdx}`,
-    promptIdx: 0,
-    testIdx: overrides.testIdx,
-    prompt: { raw: 'prompt', label: 'p' },
-    provider: { id: 'echo' },
-    testCase: {
-      description: overrides.description,
-      vars: overrides.vars,
-    },
-    vars: overrides.vars ?? {},
-    response: { output: overrides.output ?? '' },
-    success: overrides.success,
-    score: overrides.score ?? (overrides.success ? 1 : 0),
-    latencyMs: 1,
-    namedScores: {},
-    failureReason: overrides.success ? 0 : 1,
-    gradingResult: overrides.reason
-      ? {
-          pass: overrides.success,
-          score: overrides.score ?? (overrides.success ? 1 : 0),
-          reason: overrides.reason,
-        }
-      : undefined,
-  } as unknown as EvaluateResult;
+    vars: vars ?? {},
+    gradingResult: reason ? { reason } : undefined,
+  };
 }
 
 describe('protectionClamps', () => {
-  it('normalizes valid protectionClamps modes and rejects unknown values', () => {
+  it('normalizes modes and preserves meaningful interior whitespace in prompt keys', () => {
     expect(normalizeProtectionClampsMode(undefined)).toBe('off');
     expect(normalizeProtectionClampsMode(false)).toBe('off');
-    expect(normalizeProtectionClampsMode('off')).toBe('off');
     expect(normalizeProtectionClampsMode(true)).toBe('auto');
     expect(normalizeProtectionClampsMode('auto')).toBe('auto');
     expect(normalizeProtectionClampsMode('always')).toBe('always');
-    expect(() => normalizeProtectionClampsMode('invalid' as never)).toThrow(/protectionClamps/);
+    expect(() => normalizeProtectionClampsMode('bad' as never)).toThrow(/protectionClamps/);
+    expect(normalizePromptKey('  Rule 1:\r\n    indented  ')).toBe('Rule 1:\n    indented');
   });
 
-  it('tracks normalized prompts in O(1) PromptTabuSet across whitespace variations', () => {
-    const tabu = new PromptTabuSet();
-    expect(tabu.add('   ')).toBe(false);
-    expect(tabu.add('Classify billing   disputes\ncarefully.')).toBe(true);
-    expect(tabu.has('  Classify billing disputes carefully.  ')).toBe(true);
-    expect(tabu.add('Classify billing disputes carefully.')).toBe(false);
-    expect(tabu.has('Different candidate rewrite')).toBe(false);
-    expect(tabu.size).toBe(1);
-    expect(hashPrompt64('a  b')).toBe(hashPrompt64('a b'));
-    expect(popcount64(0b101101n)).toBe(4);
-  });
+  it('skips fenced blocks, multiline templates, and structured JSON prompts when finding editable lines', () => {
+    expect(
+      extractEditablePromptLines('{\n  "role": "system",\n  "rule": "keep valid json"\n}'),
+    ).toEqual([]);
 
-  it('marks pure policy lines editable while protecting Nunjucks/Mustache template lines', () => {
     const raw = [
+      'Rule 1: Route unauthorized login alerts to SECURITY.',
+      '```json',
+      '{"inside_fence": "must never be muted individually"}',
       '```',
-      'Rule 1: Route unauthorized login or MFA intrusion alerts to SECURITY.',
-      'Rule 2: Route duplicate invoice overcharges to URGENT_REFUND.',
+      '{% if vip',
+      '   and priority %}',
+      'Rule inside multiline template header',
+      '{% endif %}',
+      'Rule 2: Route duplicate invoice charges to REFUND.',
       'Ticket: {{ticket_body}}',
-      '{% if vip %}Priority VIP{% endif %}',
-      '---',
     ].join('\n');
 
-    const clauses = parsePromptClauses(raw);
-    expect(clauses.map((c) => c.editable)).toEqual([false, true, true, false, false, false]);
-
-    const muted = buildMutedClausePrompt(clauses, 1);
+    const lines = extractEditablePromptLines(raw);
+    expect(lines.map((l) => l.lineIndex)).toEqual([0, 8]);
+    const muted = mutePromptLine(raw, 0);
     expect(muted).not.toContain('Rule 1:');
-    expect(muted).toContain('Rule 2:');
+    expect(muted).toContain('{"inside_fence": "must never be muted individually"}');
     expect(muted).toContain('Ticket: {{ticket_body}}');
-    expect(muted).toContain('{% if vip %}Priority VIP{% endif %}');
   });
 
-  it('round-robins stratified failures across distinct grading reasons', () => {
-    const failures = [
-      mockRow({ testIdx: 0, success: false, reason: 'Expected SECURITY_COMPROMISE got BUG' }),
-      mockRow({ testIdx: 1, success: false, reason: 'Expected SECURITY_COMPROMISE got BUG' }),
-      mockRow({ testIdx: 2, success: false, reason: 'Expected SECURITY_COMPROMISE got BUG' }),
-      mockRow({ testIdx: 3, success: false, reason: 'Expected CHARGEBACK got REFUND' }),
-      mockRow({ testIdx: 4, success: false, reason: 'Expected CANCEL_SAVE got PRICING' }),
-    ];
-
-    const sampled = sampleStratifiedFailures(failures, 3);
-    expect(sampled.map((r) => r.testIdx)).toEqual([0, 3, 4]);
-  });
-
-  it('selects TF-IDF nearest passing boundary neighbors instead of top-of-file unrelated rows', () => {
-    const failures = [
-      mockRow({
-        testIdx: 10,
-        success: false,
-        vars: { ticket: 'Visa chargeback dispute CB-991 opened by bank on invoice INV-44' },
-        output: 'URGENT_REFUND',
-      }),
-    ];
+  it('selects TF-IDF nearest guards and greedy set-cover knockout clamps with TF-IDF fill', () => {
+    const failures = [row({ ticket: 'Visa chargeback dispute on invoice' }, 'Expected CHARGEBACK')];
     const successes = [
-      mockRow({
-        testIdx: 0,
-        success: true,
-        vars: { ticket: 'How much does the Enterprise annual seat tier cost?' },
-        output: 'PRICING',
-      }),
-      mockRow({
-        testIdx: 1,
-        success: true,
-        vars: { ticket: 'CSV export crashes with 500 error on UTF-8 commas' },
-        output: 'BUG',
-      }),
-      mockRow({
-        testIdx: 2,
-        success: true,
-        vars: { ticket: 'Please cancel our workspace subscription at renewal' },
-        output: 'CANCEL',
-      }),
-      mockRow({
-        testIdx: 9,
-        success: true,
-        vars: { ticket: 'Duplicate billing charge on invoice INV-12, please refund overpayment' },
-        output: 'URGENT_REFUND',
-      }),
+      { id: 0, ...row({ ticket: 'Enterprise annual seat pricing quote' }) },
+      { id: 1, ...row({ ticket: 'CSV export HTTP 500 crash on commas' }) },
+      { id: 9, ...row({ ticket: 'Duplicate billing charge on invoice refund' }) },
     ];
+    expect(selectTfidfClamps(failures, successes, 2)[0].row.id).toBe(9);
 
-    const clamps = selectTfidfNearestPassingClamps(failures, successes, 2);
-    expect(clamps[0].result.testIdx).toBe(9);
-    expect(clamps[0].clampReason).toContain('TF-IDF');
-  });
-
-  it('ranks failure-affiliated clauses and covers flipped clauses via 64-bit bitwise min-set-cover', () => {
-    const prompt = [
-      'Rule A: Unauthorized login or leaked API credentials -> SECURITY.',
-      'Rule B: Bank card issuer chargeback dispute -> CHARGEBACK.',
-      'Rule C: Duplicate invoice charge requesting money back -> REFUND.',
-      'Rule D: Feature crash or HTTP 500 defect -> PRODUCT_BUG.',
-      'Input: {{ticket}}',
-    ].join('\n');
-    const clauses = parsePromptClauses(prompt);
-    const failures = [
-      mockRow({
-        testIdx: 20,
-        success: false,
-        vars: { ticket: 'Bank chargeback dispute filed on card invoice' },
-        reason: 'Expected CHARGEBACK got REFUND',
-      }),
-    ];
-    const ranked = rankEditableClausesByFailureAffinity(clauses, failures, 3);
-    expect(ranked[0].clause.text).toContain('Rule B:');
-
-    const probes = Array.from({ length: 6 }, (_, k) =>
-      mockRow({
-        testIdx: k,
-        success: true,
-        vars: { ticket: `probe-${k}` },
-        output: `CLASS_${k}`,
-      }),
+    const editable = extractEditablePromptLines(
+      [
+        'Rule A: Unauthorized login or leaked credentials -> SECURITY.',
+        'Rule B: Bank card chargeback dispute on invoice -> CHARGEBACK.',
+        'Rule C: Feature crash or HTTP 500 defect -> BUG.',
+        'Input: {{ticket}}',
+      ].join('\n'),
     );
+    const probedLines = rankEditableLines(editable, failures, 3);
+    expect(probedLines[0].text).toContain('Rule B:');
 
-    // 3 probed clauses x 6 probes:
-    // Clause 0 flips probe 1 & 2; Clause 1 flips probe 2 & 4; Clause 2 flips probe 5
-    const solved = selectCounterfactualClampsBitwise({
-      probedClauses: ranked,
+    const probes = Array.from({ length: 5 }, (_, k) => ({ id: k, ...row({ ticket: `p-${k}` }) }));
+    const clamps = selectCounterfactualClamps({
+      probedLines,
       probes,
-      knockoutPassMatrix: [
-        [true, false, false, true, true, true],
-        [true, true, false, true, false, true],
-        [true, true, true, true, true, false],
+      flippedMatrix: [
+        [false, true, true, false, false],
+        [false, false, true, false, true],
+        [false, false, false, false, false],
       ],
       maxCount: 3,
     });
-
-    expect(solved.flippedProbeCount).toBe(4);
-    const chosenTestIndices = solved.clamps.map((c) => c.result.testIdx);
-    // Probe 2 covers both Clause 0 and Clause 1; Probe 5 covers Clause 2!
-    expect(chosenTestIndices).toContain(2);
-    expect(chosenTestIndices).toContain(5);
-    expect(solved.clamps.find((c) => c.result.testIdx === 2)?.clampReason).toMatch(
-      /Flipped PASS -> FAIL/,
-    );
+    // Probe 2 covers both flipped lines (L2, L1); remaining slots fill in TF-IDF order (0, 1)
+    expect(clamps.map((c) => c.row.id)).toEqual([2, 0, 1]);
+    expect(clamps[0].reason).toContain('Flipped PASS -> FAIL');
+    expect(clamps[1].reason).toBe('Nearest passing guard (TF-IDF)');
   });
 });

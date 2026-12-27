@@ -87,8 +87,8 @@ When a prompt already passes most of your test suite, fixing the remaining failu
 promptfoo optimize --validation-split 0.2 --protection-clamps
 ```
 
-- **Below `85%` search pass rate (`tfidf` stage):** Selects passing examples closest to the observed failures using zero-token local TF-IDF similarity so early rewrites spend no extra provider calls on probing.
-- **At or above `85%` search pass rate (`counterfactual` stage):** Runs a bounded clause-knockout sweep (up to 3 non-template clauses across up to 6 passing probe tests) and uses bitwise minimum set cover to pin the exact passing cases that flip to failing when a targeted rule is muted. Pass `--protection-clamps always` to force counterfactual probing on multi-clause prompts at any pass rate.
+- **Below `85%` search pass rate:** Selects passing examples closest to the observed failures using zero-token local TF-IDF similarity so early rewrites spend no extra provider calls on probing.
+- **At or above `85%` search pass rate:** Runs a bounded line-knockout sweep (up to 3 non-template lines across up to 6 passing probe tests) and uses bitwise minimum set cover to pin the exact passing cases that flip to failing when a targeted instruction is muted. Pass `--protection-clamps always` to attempt counterfactual probing at any pass rate on eligible explicit `tests` suites.
 
 ## Practical guidance
 
