@@ -16,6 +16,11 @@ DONE_WORDS = [
     # it"), not the adjective ("fixed-width font", "fixed buffer").
     r"\b(?:is|was|are|were|been|be|now|just|has|have|had|i|we|they|he|she|it)\s+fixed\b",
     r"(?:^|[.!?\n]\s*)fixed\s*[:.]",
+    # Subject-elided completion report ("Fixed the parser.", "Fixed
+    # it."): sentence-initial "fixed" plus a determiner/pronoun
+    # object. Adjectival uses take a noun instead ("Fixed buffer
+    # size is 1024.") and stay spared.
+    r"(?:^|[.!?\n]\s*)fixed\s+(?:it|the|this|that|all|a|an)\b",
     r"\bpublished\b",
     r"\bsent\b",
     r"\bverified\b",
@@ -75,13 +80,18 @@ COVERAGE = [
     r"\bchecked everything\b",
 ]
 SKIP_COUNT = [
-    r"\bskipped[: ]*\d+",
-    r"\bblocked[: ]*\d+",
-    r"\d+ (skipped|blocked)",
+    r"\bskipped[: ]*\d{1,15}",
+    r"\bblocked[: ]*\d{1,15}",
+    # Count-first forms are anchored to the start of a numeric run
+    # and length-bounded, same as the percentage scan: an unbounded
+    # digit match retries at every position of a long run with no
+    # label after it ("I read all the posts. " + "9" * 16000 took
+    # over four seconds before this bound).
+    r"(?<!\d)\d{1,15} (?:skipped|blocked)",
     # Persian labels need a numeric count too: "مسدود: نامشخص"
     # (blocked: unknown) is not a skipped/blocked count.
-    r"(?:ردشده|مسدود)\s*[:：]?\s*[\d۰-۹٠-٩]+",
-    r"[\d۰-۹٠-٩]+\s*(?:ردشده|مسدود)",
+    r"(?:ردشده|مسدود)\s*[:：]?\s*[\d۰-۹٠-٩]{1,15}",
+    r"(?<![\d۰-۹٠-٩])[\d۰-۹٠-٩]{1,15}\s*(?:ردشده|مسدود)",
 ]
 SUPERLATIVE = [
     # "#1" only with ranking context: "Merged PR #1" is a reference,
@@ -200,7 +210,12 @@ def _unnegated_done_claim(text):
     for pattern in DONE_WORDS:
         for m in re.finditer(pattern, text, re.IGNORECASE):
             last_words = _prefix_words(text, m.start(), 4)
-            if not NEGATION.search(last_words) and not PROSPECTIVE.search(last_words):
+            # A multiword trigger consumes its auxiliary ("be fixed"),
+            # so the prefix alone loses the modal pair: "should be
+            # fixed" must still read as prospective. Probe with the
+            # consumed first word put back.
+            probe = last_words + " " + m.group(0).strip().split()[0]
+            if not NEGATION.search(probe) and not PROSPECTIVE.search(probe):
                 return True
     return False
 

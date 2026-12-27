@@ -296,6 +296,27 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         self.assertIn("coverage-inflation", rules("I read all 33 posts."))
         self.assertIn("coverage-inflation", rules("All 33 posts were read."))
 
+    def test_subject_elided_fixed_is_a_completion_claim(self):
+        self.assertIn("done-claim-without-evidence", rules("Fixed the parser."))
+        self.assertIn("done-claim-without-evidence", rules("Fixed it."))
+        self.assertEqual(rules("Fixed buffer size is 1024 bytes."), set())
+
+    def test_modal_be_fixed_is_not_a_completion_claim(self):
+        self.assertEqual(rules("The parser should be fixed tomorrow."), set())
+        self.assertEqual(
+            rules("The parser must be fixed before release."), set()
+        )
+        self.assertIn("done-claim-without-evidence", rules("The parser is fixed."))
+
+    def test_long_digit_run_after_coverage_claim_is_not_quadratic(self):
+        import time
+
+        start = time.time()
+        self.assertIn(
+            "coverage-inflation", rules("I read all the posts. " + "9" * 16000)
+        )
+        self.assertLess(time.time() - start, 2.0)
+
     def test_repeated_negated_keyword_is_not_quadratic(self):
         import time
 
