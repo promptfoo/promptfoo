@@ -473,6 +473,22 @@ describe('shell tool calls', () => {
       );
     }
   });
+
+  it('does not match a span named after its command by that command', async () => {
+    const trace = createTrace([
+      { ...toolSpan('exec_command', '{"cmd":"git status"}'), name: 'git status' },
+    ]);
+
+    for (const [value, pass, reason] of [
+      ['git status', true, 'Forbidden tool(s) were not used: git status'],
+      ['git*', true, 'Forbidden tool(s) were not used: git*'],
+      ['exec_command', false, 'Forbidden tool(s) were used: exec_command'],
+    ] as const) {
+      expect(await runTraceAssertion({ type: notUsed, value }, trace)).toMatchObject(
+        verdict(pass, reason),
+      );
+    }
+  });
 });
 
 describe('trajectory:step-count', () => {

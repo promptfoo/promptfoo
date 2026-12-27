@@ -416,7 +416,8 @@ export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
       return [
         {
           ...step,
-          aliases: [step.spanName, step.toolName],
+          // The span can be named after the command, so its name is left out here.
+          aliases: [step.toolName],
           name: step.toolName,
           type: 'tool',
         },
