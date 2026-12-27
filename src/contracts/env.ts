@@ -49,6 +49,7 @@ export const ProviderEnvOverridesSchema = z.object({
   CLOUDFLARE_GATEWAY_ID: z.string().optional(),
   CF_AIG_TOKEN: z.string().optional(),
   CEREBRAS_API_KEY: z.string().optional(),
+  BETTERTOKEN_API_KEY: z.string().optional(),
   COMETAPI_KEY: z.string().optional(),
   COHERE_API_BASE_URL: z.string().optional(),
   COHERE_API_KEY: z.string().optional(),

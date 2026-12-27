@@ -80,6 +80,7 @@ const aliases = [...textRoutes, ['embeddings', embedding], ['default', chat]] as
 const imageRoutes = [...aliases, ['image', image]] as const;
 const imageVendors = [
   ['nscale', 'NSCALE_SERVICE_TOKEN', 'https://inference.api.nscale.com/v1', imageRoutes],
+  ['bettertoken', 'BETTERTOKEN_API_KEY', 'https://bettertoken.ai/v1', imageRoutes],
   [
     'cometapi',
     'COMETAPI_KEY',
