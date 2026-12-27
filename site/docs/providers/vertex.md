@@ -259,9 +259,12 @@ To send an image, use a chat message with an `image_url` content part. See the [
 
 ### Meta Muse and xAI Grok
 
-Enable the models in Model Garden and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Set `apiBaseUrl` for each model because `vertex:responses` defaults to Google's OpenAI publisher endpoint. Set `GOOGLE_CLOUD_PROJECT` to your project ID.
+Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). These global endpoints use different paths from the default OpenAI publisher. Set `apiBaseUrl` up to, but excluding, `/responses`.
 
 ```yaml
+prompts:
+  - Reply with the word hello.
+
 providers:
   - id: vertex:responses:muse-wonder-1.0
     config:
@@ -275,7 +278,7 @@ providers:
       store: false
 ```
 
-Use a bare model ID for [Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) and the `xai/` prefix for [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses). The example omits Promptfoo's OpenAI defaults and disables response storage. Muse supports only stateless requests and automatic tool choice.
+Use a bare model ID for [Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) and the `xai/` prefix for [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses). Muse requires stateless requests and supports only automatic tool choice. Both examples omit Promptfoo's OpenAI defaults and disable server-side response storage. For token cost estimates, [set custom rates](#openai-models-private-preview).
 
 ### Other hosted open models
 
@@ -1456,7 +1459,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
-| OpenAI Responses         | ✅        | [OpenAI models](#openai-models-private-preview) enabled for your project                  |
+| OpenAI Responses         | ✅        | [OpenAI](#openai-models-private-preview), [Muse and Grok](#meta-muse-and-xai-grok)        |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |
