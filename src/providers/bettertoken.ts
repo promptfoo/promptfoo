@@ -4,9 +4,11 @@ import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 
+import type { OpenAiGenericProvider } from './openai';
+
 const DEFAULT_BETTERTOKEN_BASE_URL = 'https://bettertoken.ai/v1';
 
-type BetterTokenImageOptions = ConstructorParameters<typeof OpenAiImageProvider>[1];
+type BetterTokenImageOptions = ConstructorParameters<typeof OpenAiGenericProvider>[1];
 type BetterTokenProviderOptions = ConstructorParameters<typeof OpenAiCompletionProvider>[1];
 
 /**

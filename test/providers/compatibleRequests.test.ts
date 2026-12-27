@@ -25,6 +25,7 @@ beforeEach(() =>
         'FIREWORKS_',
         'NVIDIA_',
         'NSCALE_',
+        'BETTERTOKEN_',
         'COMETAPI_',
         'AIML_',
         'TOGETHER_',
