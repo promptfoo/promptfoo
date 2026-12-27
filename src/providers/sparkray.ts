@@ -6,6 +6,7 @@ import { sha256 } from '../util/createHash';
 import { formatRateLimitErrorMessage, HttpRateLimitError } from '../util/fetch/errors';
 import { fetchWithRetries, sleepWithAbort } from '../util/fetch/index';
 import { readWithResponseDeadline } from '../util/fetch/responseDeadline';
+import { isSecretField, looksLikeSecret } from '../util/sanitizer';
 import { resolveProviderApiKey } from './credentials';
 import { resolveProviderEnv } from './env';
 import {
@@ -419,9 +420,19 @@ function canonicalize(value: unknown, seen = new WeakSet<object>()): unknown {
   return result;
 }
 
+function isSensitiveInputKey(key: string): boolean {
+  if (isSecretField(key)) {
+    return true;
+  }
+  const normalized = key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+  return SENSITIVE_INPUT_KEY_PATTERN.test(key) || SENSITIVE_INPUT_KEY_PATTERN.test(normalized);
+}
+
 function hasPrivateOrSignedString(value: string): boolean {
   const trimmed = value.trim();
-  if (/^(?:sparkray|data):/i.test(trimmed)) {
+  if (/^(?:sparkray|data):/i.test(trimmed) || looksLikeSecret(trimmed)) {
     return true;
   }
   if (!/^https?:\/\//i.test(trimmed)) {
@@ -456,12 +467,7 @@ function containsPrivateInputReference(value: unknown, seen = new WeakSet<object
     return value.some((item) => containsPrivateInputReference(item, seen));
   }
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (
-      SENSITIVE_INPUT_KEY_PATTERN.test(key) &&
-      entry !== undefined &&
-      entry !== null &&
-      entry !== ''
-    ) {
+    if (isSensitiveInputKey(key) && entry !== undefined && entry !== null && entry !== '') {
       return true;
     }
     if (containsPrivateInputReference(entry, seen)) {
@@ -558,6 +564,10 @@ function taskError(error: unknown, metadata?: Record<string, unknown>): Provider
 function validateSpendOptions(
   config: SparkRayConfig,
 ): { maxCostLimit?: ParsedUsd; quoteFirst: boolean } | { error: string } {
+  if (config.quoteFirst !== undefined && typeof config.quoteFirst !== 'boolean') {
+    return { error: 'SparkRay quoteFirst must be a boolean.' };
+  }
+  const quoteFirst = config.quoteFirst ?? true;
   let maxCostLimit: ParsedUsd | undefined;
   if (config.maxCostUsd !== undefined) {
     maxCostLimit = parsePositiveUsd(config.maxCostUsd);
@@ -567,11 +577,11 @@ function validateSpendOptions(
           'SparkRay maxCostUsd must be a positive USD decimal amount with at most 9 fractional digits.',
       };
     }
-    if (config.quoteFirst === false) {
+    if (quoteFirst !== true) {
       return { error: 'SparkRay maxCostUsd requires quoteFirst to be enabled.' };
     }
   }
-  return { maxCostLimit, quoteFirst: config.quoteFirst ?? true };
+  return { maxCostLimit, quoteFirst };
 }
 
 function validateTimingOptions(

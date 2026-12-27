@@ -339,6 +339,35 @@ it('bypasses cache for bustCache, private/signed inputs, webhookUrl, and expired
   expect(cachedAfterRefresh.output).toBe('https://files.sparkray.ai/tsk_exp_2.png');
 });
 
+it('bypasses cache for camel-case credential fields and secret values', async () => {
+  const queueFresh = (taskId: string) => {
+    http
+      .mockResolvedValueOnce(quoteOk('0.02'))
+      .mockResolvedValueOnce(taskCreated(taskId))
+      .mockResolvedValueOnce(
+        taskRecord({
+          taskId,
+          output: { images: [{ url: `https://files.sparkray.ai/${taskId}.png` }] },
+        }),
+      );
+  };
+
+  const credentialInputs: Record<string, unknown>[] = [
+    { accessToken: 'tok_alpha_123' },
+    { authToken: 'tok_beta_456' },
+    { clientSecret: 'sec_gamma_789' },
+    { nested: { customApiKey: 'key_delta_000' } },
+  ];
+  for (const input of credentialInputs) {
+    const api = provider(imageModel, { input });
+    queueFresh('tsk_cred_1');
+    queueFresh('tsk_cred_2');
+    expect((await api.callApi('Credential input test')).cached).toBe(false);
+    expect((await api.callApi('Credential input test')).cached).toBe(false);
+  }
+  expect(http).toHaveBeenCalledTimes(24);
+});
+
 it('reports missing keys before evaluation and respects apiKeyEnvar', async () => {
   const api = await loadApiProvider(imageId);
   expect(checkProviderApiKeys([api]).get('SPARKRAY_API_KEY')).toEqual([imageId]);
@@ -360,6 +389,11 @@ it.each([
   ['Hello', { maxCostUsd: -1 }],
   ['Hello', { maxCostUsd: '1e-4' }],
   ['Hello', { maxCostUsd: '0.05', quoteFirst: false }],
+  ['Hello', { maxCostUsd: '0.05', quoteFirst: '' }],
+  ['Hello', { maxCostUsd: '0.05', quoteFirst: 0 }],
+  ['Hello', { quoteFirst: '' }],
+  ['Hello', { quoteFirst: 0 }],
+  ['Hello', { quoteFirst: 'true' }],
   ['Hello', { pollIntervalMs: 0 }],
   ['Hello', { pollIntervalMs: 60_001 }],
   ['Hello', { timeoutMs: 0 }],
