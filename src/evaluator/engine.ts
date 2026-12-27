@@ -2725,8 +2725,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     );
     // A pending transform or extension may redact provider output. Never persist
     // raw payloads if their normal publication path has unfinished processing.
-    // select-best compares every stored output for the test, so a payload kept on
-    // this error row would compete with, and could displace, a completed winner.
     const preservePayload = !(
       evalStep.provider.transform ||
       (isApiProvider(evalStep.test.provider) && evalStep.test.provider.transform) ||
@@ -3309,6 +3307,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (!assertion) {
       return;
     }
+
+    // Keep answers from earlier grader errors so resume can grade them again.
+    const candidates = resultsToCompare.filter(
+      (result) => result.failureReason !== ResultFailureReason.ERROR || getComparisonError(result),
+    );
+    if (candidates.length === 0) {
+      return;
+    }
+
     let gradingResults: GradingResult[];
     try {
       const providers = this.comparisonProviders.get(getResultIndexKey(firstResult));
@@ -3331,7 +3338,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       };
 
       const repeatCacheContext = repeatCacheContextByTestIdx.get(testIdx);
-      const outputs = resultsToCompare.map((r) => r.response?.output ?? '');
+      const outputs = candidates.map((r) => r.response?.output ?? '');
       gradingResults = await withCacheNamespace(
         repeatCacheContext
           ? getRepeatCacheNamespace(
@@ -3347,7 +3354,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
                 comparisonTestCase,
                 compareAssertion,
                 outputs,
-                this.getComparisonCallApiContext(resultsToCompare[0], repeatCacheContext),
+                this.getComparisonCallApiContext(firstResult, repeatCacheContext),
+                resultsToCompare.length,
               ),
           ),
       );
@@ -3370,10 +3378,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         'Check the grader configuration and credentials. Supply a grader configuration matching the saved result to resume, or rerun the evaluation. Run with --verbose to log the underlying error.';
       const reason = `${COMPARISON_ERROR_PREFIX}${graderId ? ` (${graderId})` : ''}: ${message}`;
       gradingResults = [];
-      for (const result of resultsToCompare) {
-        if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
-          continue;
-        }
+      for (const result of candidates) {
         const previous = {
           success: result.success,
           score: result.score,
@@ -3398,8 +3403,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     for (let index = 0; index < gradingResults.length; index++) {
       await this.applySelectBestGradingResult({
         gradingResult: gradingResults[index],
-        metrics: prompts[resultsToCompare[index].promptIdx]?.metrics,
-        result: resultsToCompare[index],
+        metrics: prompts[candidates[index].promptIdx]?.metrics,
+        result: candidates[index],
       });
     }
 

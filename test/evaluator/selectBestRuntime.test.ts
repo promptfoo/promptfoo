@@ -614,6 +614,39 @@ it('compares only replacement outputs on an error-only retry', async () => {
   ]);
 });
 
+it('maps select-best votes back to the original columns and keeps genuine empty replies', async () => {
+  const { grader, target, test, suite, start } = comparison();
+  suite.prompts.push(toPrompt('third'));
+  test.options = { rubricPrompt: outputs };
+  target.callApi.mockResolvedValueOnce({ error: 'offline' }).mockResolvedValueOnce({ output: '' });
+
+  const record = await start();
+  expect(JSON.parse(grader.callApi.mock.calls[0][0])).toEqual(['', 'third']);
+  const results = (await rows(record)).sort((a, b) => a.promptIdx - b.promptIdx);
+  expect(results.map((result) => result.failureReason)).toEqual([ERROR, NONE, ASSERT]);
+  expect(results[0].error).toContain('offline');
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 1 });
+});
+
+it('offers only the remaining reply when the other target failed', async () => {
+  const { grader, target, test, start } = comparison();
+  test.options = { rubricPrompt: outputs };
+  target.callApi.mockResolvedValueOnce({ error: 'offline' });
+
+  const record = await start();
+  expect(grader.callApi.mock.calls.map(([prompt]) => JSON.parse(prompt))).toEqual([['second']]);
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 1 });
+});
+
+it('skips select-best grading when every target failed', async () => {
+  const { grader, target, start } = comparison();
+  target.callApi.mockResolvedValue({ error: 'offline' });
+
+  const record = await start();
+  expect(grader.callApi).not.toHaveBeenCalled();
+  expect(record.getStats()).toMatchObject({ successes: 0, failures: 0, errors: 2 });
+});
+
 it('keeps ordinary and comparison-like target errors when the judge recovers', async () => {
   const { grader, target, test, suite, start, resume } = comparison();
   suite.prompts.push(toPrompt('third'));

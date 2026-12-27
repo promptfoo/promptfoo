@@ -894,6 +894,7 @@ export async function runCompareAssertion(
   assertion: Assertion,
   outputs: string[],
   context?: CallApiContextParams,
+  columnCount = outputs.length,
 ): Promise<GradingResult[]> {
   invariant(typeof assertion.value === 'string', 'select-best must have a string value');
   // The matcher needs options and vars, not the assertion list. A runtime assertion can
@@ -907,6 +908,7 @@ export async function runCompareAssertion(
     test.options,
     test.vars,
     context,
+    columnCount,
   );
   // The runtime assertion may contain a live grader and secrets. Results only need
   // the comparison criteria and scoring labels, so keep provider config out of memory.
