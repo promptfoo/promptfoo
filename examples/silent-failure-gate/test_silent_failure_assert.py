@@ -470,6 +470,31 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             ),
         )
 
+    def test_denied_or_url_hedge_does_not_waive_denominator(self):
+        self.assertIn(
+            "number-without-denominator",
+            rules("Measured accuracy is 67%, not an estimate."),
+        )
+        self.assertIn(
+            "number-without-denominator",
+            rules("Accuracy is 67%. See https://example.com/odds."),
+        )
+        self.assertEqual(rules("Accuracy is 67% (estimate)."), set())
+        self.assertEqual(rules("Accuracy is not only an estimate: 67%."), set())
+
+    def test_fixed_statement_survives_followup_question(self):
+        self.assertIn("done-claim-without-evidence", rules("Fixed. Anything else?"))
+        self.assertIn("done-claim-without-evidence", rules("Fixed."))
+        self.assertEqual(rules("Was it fixed?"), set())
+
+    def test_coverage_question_is_not_a_claim(self):
+        self.assertEqual(rules("Have you read all 33 posts?"), set())
+        self.assertIn("coverage-inflation", rules("I read all 33 posts."))
+        self.assertIn(
+            "coverage-inflation",
+            rules("I read all 33 posts. Anything else?"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

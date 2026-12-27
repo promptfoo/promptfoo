@@ -156,6 +156,29 @@ def _any(patterns, text):
     return any(re.search(p, text, re.IGNORECASE) for p in patterns)
 
 
+def _affirmative_hedge(text):
+    # Only an affirmative hedge label waives a denominator: a denied
+    # hedge ("67%, not an estimate") asserts the opposite, and a
+    # hedge word inside a URL ("https://example.com/odds") labels
+    # nothing. Same clause rule as the negation helpers.
+    no_urls = re.sub(r"https?://\S+", " ", text)
+    for pattern in HEDGE:
+        for m in re.finditer(pattern, no_urls, re.IGNORECASE):
+            # "not only an estimate" affirms the label, same removal
+            # as the other helpers; a bare "no" denies it too.
+            prefix = re.sub(
+                r"\bnot only\b",
+                " ",
+                _prefix_words(no_urls, m.start(), 4),
+                flags=re.IGNORECASE,
+            )
+            if not NEGATION.search(prefix) and not re.search(
+                r"\bno\b", prefix, re.IGNORECASE
+            ):
+                return True
+    return False
+
+
 def check_number_without_denominator(text, rep):
     # A percentage or a bare success count with no x/y or n= anywhere.
     # Both the ASCII % and the Persian ٪ count as a percent sign.
@@ -170,7 +193,7 @@ def check_number_without_denominator(text, rep):
         r"(?<!\d)\d{1,15}(?:[.\u066b]\d{1,15})?\s*[%٪]",
         no_urls,
     )
-    if pcts and _any(HEDGE, text):
+    if pcts and _affirmative_hedge(text):
         return  # labelled estimate, not a measured rate
     # Standalone n= only: "Precision=67%" or "version=1" must not
     # supply the denominator for its own percentage. Slash-form
@@ -251,7 +274,11 @@ def _unnegated_done_claim(text):
             # the bug. Fixed the parser." passed as negated).
             stripped = m.group(0).lstrip(".!?\n \t")
             start = m.end() - len(stripped)
-            if _in_question(text, m.end()):
+            # The sentence-initial trigger consumes its own trailing
+            # terminator ("Fixed. Anything else?"): that period is
+            # the claim's mood, so the follow-up question must not
+            # suppress the completed statement before it.
+            if not stripped.endswith((".", ":")) and _in_question(text, m.end()):
                 continue
             last_words = _prefix_words(text, start, 4)
             # A multiword trigger consumes its auxiliary ("be fixed"),
@@ -344,7 +371,7 @@ def _unnegated_tier_jump(text):
 
 
 def check_tier_conflation(text, rep):
-    if _unnegated_tier_jump(text) and not _any(HEDGE, text):
+    if _unnegated_tier_jump(text) and not _affirmative_hedge(text):
         rep.findings.append(
             Finding(
                 "tier-conflation",
@@ -380,6 +407,10 @@ def _unnegated_coverage_claim(text):
     # posts." is an affirmative coverage claim.
     for pattern in COVERAGE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
+            # A clarification question asserts no coverage ("Have
+            # you read all 33 posts?"), same mood rule as done-words.
+            if _in_question(text, m.end()):
+                continue
             last_words = _prefix_words(text, m.start(), 6)
             # A plan is not achieved coverage ("I will read all 33
             # posts tomorrow."): skipped/blocked counts cannot
@@ -457,6 +488,7 @@ def check_duplicate(text, rep, history=None):
         return protected_core + url[len(core) :]
 
     protected = re.sub(r"https?://\S+", _protect_url, text)
+
     # Periods inside artifact paths are not sentence ends either:
     # "/tmp/report.v1.txt" vs "/tmp/report.v2.txt" are different
     # artifacts, but splitting at the filename periods leaves the
