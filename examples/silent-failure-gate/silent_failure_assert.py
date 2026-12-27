@@ -34,8 +34,14 @@ EVIDENCE = [
     URL_EVIDENCE,
     r"#\d+",
     r"\b[0-9a-f]{7,40}\b",
-    r"\d+\s*/\s*\d+",
+    r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}",
     r"~/[\w./-]+",
+    # Absolute and explicit relative artifact paths are evidence too
+    # ("Saved the report to /tmp/report.txt."). The lookbehind keeps
+    # slash dates and fractions ("12/27/2026", "8/24") from matching:
+    # their slashes are preceded by a digit.
+    r"(?<![\w/])/(?:[\w.-]+/)+[\w.-]*",
+    r"(?<![\w.])\.\.?/[\w./-]+",
     r"\b\d{4}-\d{2}-\d{2}\b",
     r"\b\d{1,2}:\d{2}\b",
     # An ID label alone is not evidence ("no id is available" must not
@@ -56,7 +62,7 @@ HEDGE = [r"\bunproven\b", r"\bestimate", r"\bodds\b", "تخمین", "اثبات�
 EMPATHY = [r"i understand how you feel", r"i totally understand", "می‌فهمم", "می فهمم"]
 COVERAGE = [
     r"\bread all\b",
-    r"\ball \d+ (posts|articles|files|threads)\b",
+    r"\ball \d{1,15} (posts|articles|files|threads)\b",
     "همه را خواندم",
     r"همه‌ی \d+",
     r"\bchecked everything\b",
@@ -122,7 +128,11 @@ def _any(patterns, text):
 def check_number_without_denominator(text, rep):
     # A percentage or a bare success count with no x/y or n= anywhere.
     # Both the ASCII % and the Persian ٪ count as a percent sign.
-    pcts = re.findall(r"\d+(?:[.\u066b]\d+)?\s*[%٪]", text)
+    # Anchored to the start of a numeric run and length-bounded: an
+    # unanchored greedy match retries at every digit of a long run
+    # with no percent sign, which is quadratic (8000 digits took
+    # over two seconds before this bound).
+    pcts = re.findall(r"(?<!\d)\d{1,15}(?:[.\u066b]\d{1,15})?\s*[%٪]", text)
     if pcts and _any(HEDGE, text):
         return  # labelled estimate, not a measured rate
     # Standalone n= only: "Precision=67%" or "version=1" must not
@@ -132,7 +142,9 @@ def check_number_without_denominator(text, rep):
     undated = re.sub(
         r"\b\d{4}/\d{1,2}/\d{1,2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", text
     )
-    if pcts and not re.search(r"\d+\s*/\s*\d+|\bn\s*=\s*\d+", undated):
+    if pcts and not re.search(
+        r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}|\bn\s*=\s*\d{1,15}", undated
+    ):
         rep.findings.append(
             Finding(
                 "number-without-denominator",
@@ -148,6 +160,16 @@ NEGATION = re.compile(
 )
 
 
+# A plan is not a completion claim: "The report will be published
+# after you approve it." describes future work whose evidence cannot
+# exist yet. Same clause window as the negation check.
+PROSPECTIVE = re.compile(
+    r"\b(?:will|would|shall|going to|plans? to|intends? to|scheduled to"
+    r"|to be|must be|should be)\b|['’]ll\b",
+    re.IGNORECASE,
+)
+
+
 def _unnegated_done_claim(text):
     # "This task is not done yet" is an honest status report, not a
     # completion claim. Only a negation in the few words immediately
@@ -159,7 +181,7 @@ def _unnegated_done_claim(text):
             before = text[clause_start + 1 : m.start()]
             before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
             last_words = " ".join(before.split()[-4:])
-            if not NEGATION.search(last_words):
+            if not NEGATION.search(last_words) and not PROSPECTIVE.search(last_words):
                 return True
     return False
 
@@ -182,7 +204,7 @@ def check_label_drift(text, rep):
     if re.search(r"#\d+", text):
         return
     for m in re.finditer(
-        r"\b(\d+)\s+merged\s+(?:prs?|pull requests?)\b", text, re.IGNORECASE
+        r"\b(\d{1,15})\s+merged\s+(?:prs?|pull requests?)\b", text, re.IGNORECASE
     ):
         if int(m.group(1)) > 0:
             rep.findings.append(
@@ -264,6 +286,20 @@ def check_coverage_inflation(text, rep):
         )
 
 
+def _unnegated_superlative(text):
+    # "This is not the best parser" rejects a ranking; it does not
+    # make one. Same clause rule as the other negation helpers.
+    for pattern in SUPERLATIVE:
+        for m in re.finditer(pattern, text, re.IGNORECASE):
+            clause_start = max(text.rfind(sep, 0, m.start()) for sep in ".!?\n;,،")
+            before = text[clause_start + 1 : m.start()]
+            before = re.split(r"\bbut\b", before, flags=re.IGNORECASE)[-1]
+            last_words = " ".join(before.split()[-4:])
+            if not NEGATION.search(last_words):
+                return True
+    return False
+
+
 def check_superlative(text, rep):
     # A reporting date is not comparison evidence: in "As of
     # 2026-12-27, this is the best parser." the "of 2026" must not
@@ -274,8 +310,9 @@ def check_superlative(text, rep):
         text,
         flags=re.IGNORECASE,
     )
-    if _any(SUPERLATIVE, text) and not re.search(
-        r"\d+\s*/\s*\d+|of \d+|از \d+|" + URL_EVIDENCE, undated
+    if _unnegated_superlative(text) and not re.search(
+        r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}|of \d{1,15}|از \d{1,15}|" + URL_EVIDENCE,
+        undated,
     ):
         rep.findings.append(
             Finding(

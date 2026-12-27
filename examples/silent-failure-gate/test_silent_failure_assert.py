@@ -257,6 +257,31 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         )
         self.assertEqual(rules("The best parser of 24 tested."), set())
 
+    def test_future_plan_is_not_a_completion_claim(self):
+        self.assertEqual(
+            rules("The report will be published after you approve it."), set()
+        )
+        self.assertEqual(rules("It will be fixed tomorrow."), set())
+        self.assertIn("done-claim-without-evidence", rules("The report was published."))
+
+    def test_absolute_and_relative_paths_are_evidence(self):
+        self.assertEqual(rules("Saved the report to /tmp/report.txt."), set())
+        self.assertEqual(rules("Saved the report to ./report.txt."), set())
+
+    def test_negated_superlative_is_a_denial(self):
+        self.assertEqual(
+            rules("This is not the best parser; it is just easier to maintain."),
+            set(),
+        )
+        self.assertIn("unverified-superlative", rules("This is the best parser."))
+
+    def test_long_digit_run_is_not_quadratic(self):
+        import time
+
+        start = time.time()
+        rules("9" * 16000)
+        self.assertLess(time.time() - start, 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
