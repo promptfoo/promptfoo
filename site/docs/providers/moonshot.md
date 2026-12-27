@@ -42,6 +42,8 @@ tests:
       - type: is-json
 ```
 
+### Configuration Options
+
 You can configure streaming (`stream`), JSON mode (`response_format`) and tool calling (`tools` and `tool_choice`) for models that support them.
 
 Cost tracking is opt-in. Set `inputCost`, `outputCost` and `cacheReadCost` in USD per token by dividing [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. Use `cost` for a flat fallback rate. Cached tokens use the input rate unless you set `cacheReadCost`.
