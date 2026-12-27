@@ -383,23 +383,25 @@ paths:
     expect(gate).toBeDefined();
     const artifact = path.join(tempDir, 'gate.json');
     const clean = { successes: 1, failures: 0, errors: 0 };
-    const check = { assertion: { type: 'equals' }, pass: true };
+    const pass = { pass: true, score: 1 };
+    const check = { ...pass, assertion: { type: 'equals' } };
     const set = (weight: number) => ({
-      pass: true,
+      ...pass,
       componentResults: [check],
       metadata: { assertionSet: { type: 'assert-set', assertionCount: 1, weight } },
     });
-    const row = { success: true, gradingResult: { pass: true, componentResults: [check] } };
+    const graded = (...componentResults: object[]) => ({
+      success: true,
+      score: 1,
+      gradingResult: { ...pass, componentResults },
+    });
+    const row = graded(check);
     function run(stats: object, results: object[], expected = 1) {
       fs.writeFileSync(artifact, JSON.stringify({ results: { stats, results } }));
       execFileSync(process.execPath, ['-e', gate!, artifact, String(expected)]);
     }
     expect(() => run(clean, [row])).not.toThrow();
-    expect(() =>
-      run(clean, [
-        { success: true, gradingResult: { pass: true, componentResults: [set(1), check] } },
-      ]),
-    ).not.toThrow();
+    expect(() => run(clean, [graded(set(1), check)])).not.toThrow();
     expect(() => run(clean, [row], 2)).toThrow();
     expect(() => run({ ...clean, successes: 0 }, [], 0)).toThrow();
     for (const stats of [
@@ -413,11 +415,12 @@ paths:
     for (const rows of [
       [],
       [{ ...row, success: false }],
+      [{ ...row, score: null }],
       [{ ...row, error: 'provider failed' }],
       [{ success: true }],
       [{ ...row, gradingResult: { ...row.gradingResult, metadata: { graderError: true } } }],
       [{ ...row, gradingResult: { ...row.gradingResult, metadata: { gradingIncomplete: true } } }],
-      [{ success: true, gradingResult: { pass: false, componentResults: [check] } }],
+      [{ ...row, gradingResult: { ...row.gradingResult, pass: false } }],
     ]) {
       expect(() => run(clean, rows)).toThrow();
     }
@@ -426,21 +429,22 @@ paths:
       [{ pass: true }],
       [{ ...check, assertion: { type: 'equals', weight: 0 } }],
       [set(0), check],
+      [{ ...set(1), componentResults: [] }, check],
+      [{ ...check, score: null }],
+      [{ ...check, assertion: { type: 'equals', weight: '0' } }],
       [{ ...set(1), componentResults: [{ ...check, pass: false }] }, check],
       [{ ...check, metadata: { gradingIncomplete: true } }],
       [
         check,
         {
-          pass: true,
+          ...pass,
           assertion: { type: 'llm-rubric', weight: 0 },
           metadata: { graderError: true },
         },
       ],
       [check, { ...check, pass: false }],
     ]) {
-      expect(() =>
-        run(clean, [{ success: true, gradingResult: { pass: true, componentResults } }]),
-      ).toThrow();
+      expect(() => run(clean, [graded(...componentResults)])).toThrow();
     }
   });
 });

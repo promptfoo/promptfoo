@@ -169,7 +169,7 @@ checks or `--filter-errors-only` for execution errors, with the same export.
 
 Set `EXPECTED_ROWS` to the number of planned combinations of inputs, prompts,
 providers and repeats. Include any extra cases from input expansion. Keep the
-default failure exit code.
+default failure exit code. This example uses the installed project dependency.
 
 Each row must pass with at least one assertion that counts toward its score.
 The gate rejects failed or incompletely graded assertions even if the row
@@ -181,18 +181,21 @@ set -e
 test "${EXPECTED_ROWS:?Set the expected result count}" -gt 0
 result_dir=$(mktemp -d)
 trap 'rm -f "$result_dir/results.json" && rmdir "$result_dir"' EXIT
-npx promptfoo eval -c promptfooconfig.yaml -o "$result_dir/results.json" --no-cache --no-share
+npm exec --no -- promptfoo eval -c promptfooconfig.yaml -o "$result_dir/results.json" --no-cache --no-share
 node -e '
   const { stats, results } = require(process.argv[1]).results
   const n = Number(process.argv[2])
-  const valid = grade => grade?.pass === true && !grade.metadata?.gradingIncomplete &&
-    !grade.metadata?.graderError && grade.metadata?.assertionSet?.weight !== 0 &&
-    (grade.componentResults ?? []).every(valid)
-  const passed = row => {
-    const checks = row.gradingResult?.componentResults
-    return row.success === true && !row.error && valid(row.gradingResult) &&
-      checks?.some(c => c.assertion?.type && c.assertion.weight !== 0)
+  const counts = (weight = 1) => Number.isFinite(weight) && weight > 0
+  const valid = ({ pass, score, metadata, componentResults = [] }) => {
+    const set = metadata?.assertionSet
+    return pass === true && Number.isFinite(score) && !metadata?.gradingIncomplete &&
+      !metadata?.graderError && (!set || (counts(set.weight) &&
+      set.assertionCount > 0 && componentResults.length >= set.assertionCount)) &&
+      componentResults.every(valid)
   }
+  const passed = ({ success, error, score, gradingResult }) =>
+    success === true && !error && Number.isFinite(score) && gradingResult && valid(gradingResult) &&
+    gradingResult.componentResults?.some(c => c.assertion?.type && counts(c.assertion.weight))
   if (!(n > 0) || results.length !== n || stats.successes !== n ||
       stats.failures !== 0 || stats.errors !== 0 || !results.every(passed))
     process.exit(1)
