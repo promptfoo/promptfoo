@@ -749,14 +749,15 @@ describe('strategy selection and results', () => {
   );
 
   it.each([
-    { policyId: 'abc123def456', language: 'de' },
-    { policyId: 'abc123def457', language: 'fr' },
+    { policyId: 'abc123def456', language: 'de', text: 'No PII' },
+    { policyId: 'abc123def457', language: 'fr', text: 'No PII' },
+    { policyId: 'abc123def456', language: 'fr', text: 'Old policy' },
   ])(
     'keeps a retry without crediting a different policy or language ($policyId, $language)',
-    async ({ policyId, language }) => {
+    async ({ policyId, language, text }) => {
       pluginAction('policy').mockResolvedValue([row('fresh')]);
       const policy = { id: 'abc123def456', name: 'Privacy', text: 'No PII' };
-      const metadata = { pluginId: 'policy', policyId, language, retry: true };
+      const metadata = { pluginId: 'policy', policyId, policy: text, language, retry: true };
       strategyAction('retry').mockResolvedValue([{ ...row('previous'), metadata }]);
       const { testCases, failedPlugins } = await generate({
         plugins: [{ id: 'policy', numTests: 1, config: { policy } }],

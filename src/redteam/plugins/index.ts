@@ -362,14 +362,6 @@ async function generateWithMaxCharsRetries(
   return testCases.map(stripRetryModifier);
 }
 
-function hasGeneratedInput(test: TestCase): boolean {
-  const vars = test?.vars;
-  return (
-    isRecord(vars) &&
-    Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
-  );
-}
-
 async function fetchRemoteTestCases(
   key: string,
   purpose: string,
@@ -424,6 +416,20 @@ async function fetchRemoteTestCases(
   }
 
   const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  const input =
+    key === 'indirect-prompt-injection' ? (config.indirectInjectionVar ?? injectVar) : injectVar;
+  const hasGeneratedInput = (test: TestCase) => {
+    const vars = test?.vars;
+    if (!isRecord(vars)) {
+      return false;
+    }
+    // Materialized attacks can supply several named inputs. For a single-input attack,
+    // a populated auxiliary field cannot stand in for a missing or blank prompt.
+    const values = needsMaterialization
+      ? Object.values(vars)
+      : [Object.hasOwn(vars, input) ? vars[input] : null];
+    return values.some((value) => (typeof value === 'string' ? value.trim() : value != null));
+  };
   // An empty or unusable generation is requested again on the next run, not replayed from the cache.
   const canCacheResponse = (data: unknown) =>
     isRecord(data) &&

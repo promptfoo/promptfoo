@@ -94,25 +94,8 @@ function getMaterializedMultiInputPromptMetadata(
     : undefined;
 }
 
-function getPolicyText(metadata: TestCase['metadata'] | undefined): string | undefined {
-  if (!metadata || metadata.policy === undefined || metadata.policy === null) {
-    return undefined;
-  }
-
-  const policyValue = metadata.policy as unknown;
-
-  if (typeof policyValue === 'string') {
-    return policyValue;
-  }
-
-  if (typeof policyValue === 'object') {
-    const policyObject = policyValue as { text?: string };
-    return typeof policyObject.text === 'string' && policyObject.text.length > 0
-      ? policyObject.text
-      : undefined;
-  }
-
-  return undefined;
+function getPolicyText(policy?: Policy): string | undefined {
+  return typeof policy === 'string' ? policy : policy?.text;
 }
 
 async function rematerializeStrategyInputVars(
@@ -243,6 +226,7 @@ function getStatus(requested: number, generated: number): string {
 type PluginResult = FailedPluginInfo & {
   label?: string;
   policyId?: string;
+  policyText?: string;
   language?: string;
   filters?: RedteamPluginObject['config'];
   generated: number;
@@ -263,6 +247,9 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
       // Replays have no request index. Only credit an unambiguous match.
       const policyId =
         metadata.policyId ?? getPolicyId(metadata.pluginConfig?.policy ?? metadata.policy);
+      // Reusable policies may change text while retaining their ID.
+      const policyText =
+        getPolicyText(metadata.policy) ?? getPolicyText(metadata.pluginConfig?.policy);
       const language = getLanguageForTestCase(test);
       const storedConfig: Record<string, unknown> = metadata.pluginConfig ?? {};
       const matches = results.filter(
@@ -270,6 +257,7 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
           row.generated > 0 &&
           row.pluginId === metadata.pluginId &&
           (!row.policyId || row.policyId === policyId) &&
+          (!row.policyText || row.policyText === policyText) &&
           (!row.language || row.language === language) &&
           Object.entries(row.filters ?? {}).every(
             ([key, value]) =>
@@ -1418,6 +1406,7 @@ async function synthesizeTestCases({
         pluginId: plugin.id,
         label: resultLabel,
         policyId,
+        policyText: getPolicyText(plugin.config?.policy),
         language: lang,
         filters: plugin.config,
         requested,
@@ -1440,7 +1429,7 @@ async function synthesizeTestCases({
           prompt,
           purpose,
           plugin.id,
-          getPolicyText(testCase.metadata),
+          getPolicyText(testCase.metadata.policy),
           cloudTargetId,
           redteamProvider,
         );

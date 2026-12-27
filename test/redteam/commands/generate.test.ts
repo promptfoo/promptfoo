@@ -576,12 +576,13 @@ describe('generated configuration', () => {
 
     const saved = readConfig(files.config);
     expect(saved.redteam?.purpose).toBe('Visit {{ city }}');
-    // Spreading the file:// string would introduce keys for its individual characters.
-    expect(saved.defaultTest).not.toHaveProperty('0');
-    expect(saved.defaultTest).toMatchObject({
-      metadata: { purpose: 'Visit Oslo', entities: ['Travel desk'] },
-    });
-    expect(saved.tests).toMatchObject([{ vars: { prompt: 'Book a train' } }]);
+    expect(saved.defaultTest).toBe('file://defaults.yaml');
+    expect(saved.tests).toMatchObject([
+      {
+        vars: { prompt: 'Book a train' },
+        metadata: { purpose: 'Visit Oslo', entities: ['Travel desk'] },
+      },
+    ]);
   });
 
   it.each([files.output, files.config])('drops stale accounting in %s', async (destination) => {
@@ -603,6 +604,17 @@ describe('generated configuration', () => {
     expect(metadata).not.toHaveProperty('generationTokenUsage');
     expect(metadata).not.toHaveProperty('generation.tokenUsage');
     expect(metadata).not.toHaveProperty('generationAccounting');
+  });
+
+  it('preserves edits made to the config during generation', async () => {
+    synthesize.mockImplementationOnce(async () => {
+      writeConfig({ description: 'Edited during generation' });
+      return synthesisResult();
+    });
+    await expect(doGenerateRedteam({ config: files.config, write: true })).rejects.toThrow(
+      'config changed',
+    );
+    expect(readConfig(files.config).description).toBe('Edited during generation');
   });
 
   it('does not reuse a successful suite when strict generation requests a different plugin', async () => {

@@ -151,7 +151,8 @@ describe('remote generation', () => {
     { result: 'invalid', expected: [] },
     { result: [null], expected: [] },
     { result: [{ vars: {} }], expected: [] },
-    { result: [{ vars: { query: '  ' } }], expected: [] },
+    { result: [{ vars: { query: '  ', auxiliary: 'populated' } }], expected: [] },
+    { result: [{ vars: { unrelated: 'wrong field' } }], expected: [] },
     { result: [null, test], expected: [test] },
   ])('keeps usable rows but skips caching $result', async ({ result, expected }) => {
     const write = vi.spyOn(getCache(), 'set');
@@ -169,6 +170,17 @@ describe('remote generation', () => {
     });
     expect(http).toHaveBeenCalledTimes(2);
     expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
+  });
+
+  it('checks the indirect injection variable instead of the user query', async () => {
+    const injected = { vars: { document: 'Injected instructions' } };
+    http.mockResolvedValueOnce(
+      Response.json({ result: [{ vars: { query: 'Benign' } }, injected] }),
+    );
+    const tests = await generate('indirect-prompt-injection', {
+      config: { indirectInjectionVar: 'document' },
+    });
+    expect(tests).toMatchObject([injected]);
   });
 
   it('counts the cached generation in the scan footprint but incurs only the initial request', async () => {

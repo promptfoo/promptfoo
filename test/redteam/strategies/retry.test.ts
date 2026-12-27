@@ -103,7 +103,7 @@ describe('retry strategy', () => {
 
   it('looks beyond newer failures from other contexts in cloud history', async () => {
     vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-    const history = ['admin', 'guest'].map((contextId) => ({
+    const history = [...Array<string>(999).fill('admin'), 'guest'].map((contextId) => ({
       evalId: 'past',
       testCase: { vars: { prompt: contextId }, metadata: { ...metadata, contextId } },
       response: null,
@@ -113,7 +113,7 @@ describe('retry strategy', () => {
       return Response.json({ results: history.slice(0, limit) });
     });
     const cases = await addRetryTestCases([seed], 'prompt', { contextId: 'guest', targetIds });
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining('limit=1000'), 'GET');
     expect(cases.map((test) => test.vars?.prompt)).toEqual(['guest']);
   });
 
