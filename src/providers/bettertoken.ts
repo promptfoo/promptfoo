@@ -1,23 +1,19 @@
-import { getEnvString, getProviderEnvString } from '../envars';
+import { resolveConfiguredApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { OpenAiImageProvider } from './openai/image';
 
-import type { EnvOverrides } from '../contracts/env';
-import type { EnvVarKey } from '../envars';
-import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
-
 const DEFAULT_BETTERTOKEN_BASE_URL = 'https://bettertoken.ai/v1';
+
+type BetterTokenImageOptions = ConstructorParameters<typeof OpenAiImageProvider>[1];
+type BetterTokenProviderOptions = ConstructorParameters<typeof OpenAiChatCompletionProvider>[1];
 
 /**
  * BetterToken Image Provider - extends OpenAI Image Provider for BetterToken's image generation models
  */
 export class BetterTokenImageProvider extends OpenAiImageProvider {
-  constructor(
-    modelName: string,
-    options: { config?: OpenAiSharedOptions; id?: string; env?: EnvOverrides } = {},
-  ) {
+  constructor(modelName: string, options: BetterTokenImageOptions = {}) {
     super(modelName, {
       ...options,
       config: {
@@ -29,11 +25,7 @@ export class BetterTokenImageProvider extends OpenAiImageProvider {
   }
 
   getApiKey(): string | undefined {
-    if (this.config?.apiKey !== undefined) {
-      return this.config.apiKey;
-    }
-    const apiKeyEnvar = (this.config.apiKeyEnvar || 'BETTERTOKEN_API_KEY') as EnvVarKey;
-    return getProviderEnvString(this.env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
+    return resolveConfiguredApiKey(this);
   }
 
   getApiUrlDefault(): string {
@@ -46,7 +38,7 @@ export class BetterTokenImageProvider extends OpenAiImageProvider {
  */
 export function createBetterTokenProvider(
   providerPath: string,
-  options: { config?: OpenAiCompletionOptions; id?: string; env?: EnvOverrides } = {},
+  options: BetterTokenProviderOptions = {},
 ):
   | OpenAiChatCompletionProvider
   | OpenAiCompletionProvider
