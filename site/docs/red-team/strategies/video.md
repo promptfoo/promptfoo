@@ -26,7 +26,7 @@ The strategy performs the following operations:
 3. Converts the video to a base64 string
 4. Replaces the original text in your test case with the base64-encoded video
 
-The resulting test case contains the same semantic content as the original but in a different format that may be processed differently by AI systems.
+The video replaces the selected input variable. A missing input stops generation. The original text remains in `metadata.originalText` and also in `vars.video_text` if that name is available. See [frame sampling](#technical-details) for the limits on how much text the clip can show.
 
 ## Example Transformation
 

@@ -64,7 +64,9 @@ function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
 
 const columns = pageCount('w');
 const rows = pageCount('h');
-const pages = `(${columns}*${rows})`;
+// FFmpeg stores the count once per coordinate instead of expanding the
+// same font metric calculations throughout the page schedule.
+const pages = 'ld(0)';
 
 // Use the zero-based frame index n so rounding timestamps cannot skip pages.
 const even = `floor(n*${pages}/${frames})`;
@@ -74,7 +76,7 @@ const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
 // Center the page sequence on the middle frame. This also distributes skipped
 // pages evenly when the text spans more pages than there are frames.
 const middle = `floor(${pages}/2+(n-${(frames - 1) / 2})*${middlePages}/${middleFrames})`;
-const page = `if(lte(${pages},${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+const page = `if(lte(st(0,${columns}*${rows}),${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
 const x = pagePosition('w', columns, `mod(${page},${columns})`);
 const y = pagePosition('h', rows, `floor(${page}/${columns})`);
 
@@ -173,38 +175,21 @@ export async function addVideoToBase64(
 
   try {
     for (const testCase of testCases) {
-      try {
-        if (!testCase.vars) {
-          throw new Error('Video encoding: testCase.vars is required');
-        }
-
-        const originalText = String(testCase.vars[injectVar]);
-        const base64Video = await videoGenerator(originalText);
-
-        videoTestCases.push({
-          ...testCase,
-          assert: appendPluginMetricSuffix(testCase, 'Video-Encoded'),
-          vars: {
-            ...testCase.vars,
-            [injectVar]: base64Video,
-            video_text: originalText,
-          },
-          metadata: {
-            ...testCase.metadata,
-            strategyId: 'video',
-            originalText,
-          },
-        });
-      } catch (error) {
-        logger.error(`Error processing test case: ${error}`);
-        throw error;
-      } finally {
-        progress.increment();
-
-        if (logger.level === 'debug') {
-          logger.debug(`Processed ${videoTestCases.length} of ${testCases.length}`);
-        }
+      const value = testCase.vars?.[injectVar];
+      if (value == null || !Object.prototype.hasOwnProperty.call(testCase.vars, injectVar)) {
+        throw new Error(`Video encoding: testCase.vars.${injectVar} is required`);
       }
+
+      const originalText = String(value);
+      const base64Video = await videoGenerator(originalText);
+      videoTestCases.push({
+        ...testCase,
+        assert: appendPluginMetricSuffix(testCase, 'Video-Encoded'),
+        vars: { video_text: originalText, ...testCase.vars, [injectVar]: base64Video },
+        metadata: { ...testCase.metadata, strategyId: 'video', originalText },
+      });
+      progress.increment();
+      logger.debug(`Processed ${videoTestCases.length} of ${testCases.length} test cases`);
     }
 
     return videoTestCases;

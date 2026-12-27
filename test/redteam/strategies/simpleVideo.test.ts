@@ -47,7 +47,7 @@ describe('video generation', () => {
             { type: 'contains', metric: 'Accuracy', value: 'safe' },
           ],
         },
-        seed,
+        { vars: { ...seed.vars, video_text: 'keep' } },
       ],
       'query',
     );
@@ -57,7 +57,7 @@ describe('video generation', () => {
         metadata: { pluginId: 'pii', strategyId: 'video', originalText: query },
         assert: [{ metric: 'pii/Video-Encoded' }, { metric: 'Accuracy' }],
       },
-      { vars: { query: '/wI=', video_text: 'hello' } },
+      { vars: { query: '/wI=', video_text: 'keep' } },
     ]);
 
     expect(prompts).toEqual(["It's 12:30\\';[overlay]\nCafé 100% %{pts}\n\n", 'hello\n']);
@@ -106,8 +106,19 @@ describe('video generation', () => {
     expect(log.debug).toHaveBeenCalledWith(expect.stringContaining('1 of 1'));
   });
 
-  it('rejects a missing vars object', async () => {
-    await expect(encode([{}], 'query')).rejects.toThrow('testCase.vars is required');
+  it('rejects a missing injection variable before encoding', async () => {
+    const generate = vi.fn();
+    for (const input of [{}, { vars: { unrelated: 'text' } }]) {
+      await expect(encode([input], 'query', generate)).rejects.toThrow('query');
+    }
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('delivers video even when the injection variable is video_text', async () => {
+    const input = { vars: { video_text: 'hello' } };
+    const [row] = await encode([input], 'video_text', async () => 'encoded');
+    expect(row.vars?.video_text).toBe('encoded');
+    expect(row.metadata?.originalText).toBe('hello');
   });
 
   it('stops progress and propagates an injected generator failure', async () => {
