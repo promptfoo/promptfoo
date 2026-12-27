@@ -38,13 +38,18 @@ const content = z.custom<string | Record<string, unknown> | unknown[]>(
   'Expected a string, JSON object, or JSON array nested at most 64 levels',
 );
 const instructions = content.nullish();
-const stringTypes = ['extract_text', 'extract_date', 'extract_time', 'extract_datetime'] as const;
+const stringTypes = ['extract_text', 'extract_time', 'extract_datetime'] as const;
 const numberTypes = ['extract_number', 'extract_duration'] as const;
-const stringLists = ['multi_extract_text', 'multi_extract_date'] as const;
+const listTypes = ['multi_extract_text', 'multi_extract_date', 'multi_extract_number'] as const;
 const numberOrDate = z.union([z.number(), z.iso.date()]);
 // Optional extraction settings vary by endpoint. Pass them through without
 // duplicating OpenRouter's per-model rules.
-const bounds = z.looseObject({ min: numberOrDate, max: numberOrDate });
+const bounds = z
+  .looseObject({ min: numberOrDate, max: numberOrDate })
+  .refine(
+    ({ min, max }) => typeof min === typeof max && min <= max,
+    'Expected ordered bounds, both numbers or both dates',
+  );
 function extraction<T extends z.ZodType, C extends z.ZodType>(type: T, criteria: C) {
   return z.strictObject({ type, instructions: z.string().optional(), criteria });
 }
@@ -63,13 +68,13 @@ const question = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('score'), instructions, criteria: z.array(content).min(1) }),
   z.strictObject({ type: z.literal('box'), instructions: content }),
   extraction(
-    z.enum([...stringTypes, ...numberTypes, ...stringLists, 'multi_extract_number']),
+    z.enum([...stringTypes, 'extract_date', ...numberTypes, ...listTypes]),
     jsonObject.optional(),
   ),
   extraction(z.literal('extract_estimate'), bounds),
   extraction(
     z.literal('extract_forecast'),
-    bounds.extend({
+    bounds.safeExtend({
       horizon: z.number().int().min(1).max(64),
       interval: z.string().min(1),
     }),
@@ -82,24 +87,18 @@ const asset = z.strictObject({
   data_base64: z.base64().min(1),
 });
 
-export const requestSchema = z
-  .strictObject({
-    model: z.string().trim().min(1),
-    state: content.optional(),
-    questions: named(question),
-    assets: named(asset).optional(),
-    reference_date: z.iso.date().optional(),
-    provider: jsonObject.optional(),
-    session_id: z.string().max(256).optional(),
-    trace: jsonObject.optional(),
-    user: z.string().max(256).optional(),
-  })
-  .refine(
-    ({ state, assets, questions }) =>
-      state !== undefined ||
-      (assets && Object.values(questions).every(({ type }) => type.includes('extract_'))),
-    'State is required except for extraction from assets',
-  );
+// The provider always supplies state. An empty string permits extraction from assets alone.
+export const requestSchema = z.strictObject({
+  model: z.string().trim().min(1),
+  state: content,
+  questions: named(question),
+  assets: named(asset).optional(),
+  reference_date: z.iso.date().optional(),
+  provider: jsonObject.optional(),
+  session_id: z.string().max(256).optional(),
+  trace: jsonObject.optional(),
+  user: z.string().max(256).optional(),
+});
 
 // Keep optional evidence and extraction details returned by different endpoints.
 const confidence = probability.optional();
@@ -132,7 +131,9 @@ const answer = z.discriminatedUnion('type', [
   }),
   extracted(z.enum(stringTypes), z.string()),
   extracted(z.enum(numberTypes), z.number()),
-  extracted(z.enum(stringLists), z.array(z.string())),
+  extracted(z.literal('extract_date'), z.iso.date()),
+  extracted(z.literal('multi_extract_date'), z.array(z.iso.date())),
+  extracted(z.literal('multi_extract_text'), z.array(z.string())),
   extracted(z.literal('multi_extract_number'), z.array(z.number())),
   extracted(z.literal('extract_estimate'), numberOrDate),
   extracted(z.literal('extract_forecast'), z.array(numberOrDate)),
@@ -142,10 +143,7 @@ const answersSchema = named(answer);
 // Allow rounded probabilities, as on the native OpenAI Decisions route.
 const tolerance = 0.01 + 1e-12;
 
-function validDistribution(criteria: object, probabilities?: Record<string, number>) {
-  if (!probabilities) {
-    return true;
-  }
+function validDistribution(criteria: object, probabilities: Record<string, number>) {
   const sum = Object.values(probabilities).reduce((total, p) => total + p, 0);
   return sameKeys(criteria, probabilities) && Math.abs(sum - 1) <= tolerance;
 }
@@ -157,10 +155,10 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
   if (a.type === 'choice' && q.type === 'choice') {
     const { choice, probabilities } = a;
     return (
-      Object.prototype.hasOwnProperty.call(q.criteria, choice) &&
-      validDistribution(q.criteria, probabilities) &&
+      Object.hasOwn(q.criteria, choice) &&
       (!probabilities ||
-        Object.values(probabilities).every((p) => p <= probabilities[choice] + tolerance))
+        (validDistribution(q.criteria, probabilities) &&
+          Object.values(probabilities).every((p) => p <= probabilities[choice])))
     );
   }
   if (a.type === 'multi_choice' && q.type === 'multi_choice') {
@@ -168,7 +166,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
     return (
       (!a.probabilities || sameKeys(q.criteria, a.probabilities)) &&
       new Set(a.choices).size === a.choices.length &&
-      a.choices.every((choice) => Object.prototype.hasOwnProperty.call(q.criteria, choice))
+      a.choices.every((choice) => Object.hasOwn(q.criteria, choice))
     );
   }
   if (a.type === 'score' && q.type === 'score') {
@@ -186,6 +184,7 @@ function matches(q: z.infer<typeof question>, a: z.infer<typeof answer>): boolea
       Math.abs(a.score - expected) <= tolerance * top
     );
   }
+  // Bounds describe the distribution. OpenRouter also reports probability mass outside it.
   if (a.type === 'extract_estimate' && q.type === 'extract_estimate') {
     return a.value === null || typeof a.value === typeof q.criteria.min;
   }

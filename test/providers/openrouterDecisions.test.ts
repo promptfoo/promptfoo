@@ -111,6 +111,15 @@ describe('OpenRouter Decisions', () => {
     expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer scoped-key');
   });
 
+  it('does not send the default key to a proxy configured without auth', async () => {
+    const target = new OpenRouterDecisionsProvider(model, {
+      config: { questions, apiBaseUrl: 'http://localhost/v1', apiKeyRequired: false },
+      env: { OPENROUTER_API_KEY: 'private' },
+    });
+    await target.callApi('ticket');
+    expect(new Headers(mockFetch.mock.lastCall![1]?.headers).has('Authorization')).toBe(false);
+  });
+
   it('can extract a date from an asset alone using the test reference date', async () => {
     const assets = { invoice: { format: 'pdf', data_base64: 'dGVzdA==' } };
     const questions = { due: { type: 'extract_date' } };

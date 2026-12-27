@@ -8,6 +8,7 @@ import {
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../util/render';
+import { sanitizeObject } from '../util/sanitizer';
 import { resolveProviderApiKey } from './credentials';
 import {
   type DecisionGradingConfig,
@@ -40,7 +41,6 @@ import {
   parseDecisionResponse,
   requestSchema,
 } from './openrouterDecisionSchema';
-import { serializeSafeProvider } from './providerLogging';
 import { serializeProvider } from './serialization';
 import {
   getRequestTimeoutMs,
@@ -594,8 +594,8 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     return this.options.id ?? `openrouter:decisions:${this.modelName}`;
   }
 
-  toJSON() {
-    return serializeSafeProvider(this, 'openrouter:decisions');
+  toJSON(): unknown {
+    return sanitizeObject(serializeProvider(this, 'openrouter:decisions'), { sanitizeUrls: true });
   }
 
   async callApi(
@@ -703,28 +703,28 @@ export class OpenRouterDecisionsProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<DecisionsResult> {
     const signal = options?.abortSignal;
-    const parsed = requestSchema.safeParse({
-      model: this.modelName,
-      ...input,
-      provider: this.config.provider,
-      session_id: this.config.session_id,
-      user: this.config.user,
-      trace: this.config.trace,
-    });
+    const { provider, session_id, user, trace } = this.config;
+    const model = this.modelName;
+    const parsed = requestSchema.safeParse({ model, ...input, provider, session_id, user, trace });
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
       return {
         error: `Invalid OpenRouter Decisions request at ${issue.path.join('.')}: ${issue.message}`,
       };
     }
-    const apiKey = resolveProviderApiKey(this.config, this.options.env, ['OPENROUTER_API_KEY']);
+    const requiresKey = this.config.apiKeyRequired !== false;
+    const apiKey = resolveProviderApiKey(
+      this.config,
+      this.options.env,
+      requiresKey ? ['OPENROUTER_API_KEY'] : [],
+    );
     const baseUrl = this.config.apiBaseUrl || OPENROUTER_URL;
     try {
       const headers = new Headers(this.config.headers);
       if (apiKey && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${apiKey}`);
       }
-      if (!headers.has('Authorization') && this.config.apiKeyRequired !== false) {
+      if (requiresKey && !headers.has('Authorization')) {
         return { error: 'Set OPENROUTER_API_KEY or configure an API key.' };
       }
       headers.set('Content-Type', 'application/json');
@@ -779,7 +779,6 @@ export function createOpenRouterProvider(
   } = {},
 ): ApiProvider {
   const splits = providerPath.split(':');
-  const modelName = splits.slice(1).join(':');
 
   const providerOptions: ProviderOptions = options.config ? { ...options.config } : {};
   if (options.env && !providerOptions.env) {
@@ -792,5 +791,5 @@ export function createOpenRouterProvider(
   if (splits[1] === 'decisions') {
     return new OpenRouterDecisionsProvider(splits.slice(2).join(':'), providerOptions);
   }
-  return new OpenRouterProvider(modelName, providerOptions);
+  return new OpenRouterProvider(splits.slice(1).join(':'), providerOptions);
 }

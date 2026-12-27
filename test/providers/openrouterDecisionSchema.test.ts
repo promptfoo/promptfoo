@@ -33,9 +33,10 @@ describe('OpenRouter Decisions schemas', () => {
     ).toEqual(answers);
   });
 
-  it('accepts value questions about assets with no state and preserves extraction details', () => {
+  it('accepts value questions about assets with empty state and preserves extraction details', () => {
     const { questions } = requestSchema.parse({
       model,
+      state: '',
       assets: { invoice: { format: 'pdf', data_base64: 'dGVzdA==' } },
       reference_date: '2026-01-01',
       questions: {
@@ -77,6 +78,8 @@ describe('OpenRouter Decisions schemas', () => {
     { questions: { q: { type: 'box' } } },
     { questions: { q: { type: 'choice', choices: ['x', 'y'] } } },
     { questions: { q: { type: 'extract_forecast' } } },
+    { questions: { q: { type: 'extract_estimate', criteria: { min: 5, max: 1 } } } },
+    { questions: { q: { type: 'extract_estimate', criteria: { min: 1, max: '2027-01-01' } } } },
     { state: false },
     { assets: { image: { format: 'png', data_base64: 'data:image/png;base64,AQ==' } } },
   ])('rejects invalid native requests %j', (invalid) => {
@@ -93,12 +96,14 @@ describe('OpenRouter Decisions schemas', () => {
     [choice, { type: 'choice', choice: 'constructor' }],
     [choice, { type: 'choice', choice: 'x', probabilities: { x: 1 } }],
     [choice, { type: 'choice', choice: 'x', probabilities: { x: 1, y: 1 } }],
-    [choice, { type: 'choice', choice: 'x', probabilities: { x: 0.1, y: 0.9 } }],
+    [choice, { type: 'choice', choice: 'x', probabilities: { x: 0.496, y: 0.504 } }],
     [score, { type: 'score', score: 2 }],
     [score, { type: 'score', score: 1, legend: { 0: 'high', 1: 'low' } }],
     [score, { type: 'score', score: 1, probabilities: { 0: 1, 1: 0 } }],
     [{ type: 'predicate' }, { type: 'noul', noul: -1 }],
     [{ type: 'extract_number' }, { type: 'extract_number', value: '42' }],
+    [{ type: 'extract_date' }, { type: 'extract_date', value: '2026-02-30' }],
+    [{ type: 'multi_extract_date' }, { type: 'multi_extract_date', value: ['not a date'] }],
     [
       { type: 'extract_estimate', criteria: { min: 1, max: 10 } },
       { type: 'extract_estimate', value: '2027-01-01' },
