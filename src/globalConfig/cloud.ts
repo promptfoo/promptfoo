@@ -73,7 +73,7 @@ export class CloudConfig {
    * Returns the API key from config file or PROMPTFOO_API_KEY environment variable.
    * Config file takes precedence over environment variable.
    */
-  private resolveApiKey(): string | undefined {
+  getApiKey(): string | undefined {
     return this.config.apiKey || process.env.PROMPTFOO_API_KEY;
   }
 
@@ -86,7 +86,7 @@ export class CloudConfig {
    * `${getApiHost()}/api/v1/...`) never produce a double slash. On-prem hosts
    * entered via `promptfoo auth login --host https://host/` commonly include one.
    */
-  private resolveApiHost(): string {
+  getApiHost(): string {
     // The generic API_HOST env var is intentionally NOT consulted: the cloud
     // origin decides where monkeyPatchFetch sends the saved bearer token, and
     // env files routinely define API_HOST for the app under test. Self-hosted
@@ -101,7 +101,7 @@ export class CloudConfig {
       !this.config.apiHost &&
       !process.env.PROMPTFOO_CLOUD_API_URL &&
       process.env.API_HOST &&
-      this.resolveApiKey()
+      this.getApiKey()
     ) {
       warnOnceAboutLegacyApiHost();
     }
@@ -111,18 +111,18 @@ export class CloudConfig {
   /**
    * Returns the header name used to carry the Cloud API credential, from config file,
    * PROMPTFOO_CLOUD_AUTH_HEADER environment variable, or the default `Authorization`.
-   * Config file takes precedence over environment variable, matching resolveApiHost().
+   * Config file takes precedence over environment variable, matching getApiHost().
    *
    * process.env is read directly (not getEnvString) for the same reason as
    * PROMPTFOO_CLOUD_API_URL: an eval config's `env` block must never be able to
    * influence Cloud auth routing.
    */
-  private resolveAuthHeaderName(): string {
+  getAuthHeaderName(): string {
     return this.config.authHeaderName || process.env.PROMPTFOO_CLOUD_AUTH_HEADER || 'Authorization';
   }
 
   isEnabled(): boolean {
-    return !!this.resolveApiKey();
+    return !!this.getApiKey();
   }
 
   setApiHost(apiHost: string): void {
@@ -133,20 +133,8 @@ export class CloudConfig {
     this.saveConfig({ ...this.config, apiKey });
   }
 
-  getApiKey(): string | undefined {
-    return this.resolveApiKey();
-  }
-
-  getApiHost(): string {
-    return this.resolveApiHost();
-  }
-
   setAuthHeaderName(authHeaderName: string): void {
     this.saveConfig({ ...this.config, authHeaderName });
-  }
-
-  getAuthHeaderName(): string {
-    return this.resolveAuthHeaderName();
   }
 
   /**
@@ -185,7 +173,8 @@ export class CloudConfig {
   }
 
   delete(): void {
-    this.saveConfig({});
+    writeGlobalConfigPartial({ cloud: undefined, account: undefined });
+    this.configState = null;
   }
 
   private saveConfig(cloud: GlobalConfig['cloud']): void {
@@ -200,10 +189,13 @@ export class CloudConfig {
     { user, organization, app, hasActiveLicense }: CloudTokenValidation,
     selection?: { organizationId: string; teamId?: string },
   ): void {
-    // Team IDs and sharing preferences only have meaning within the original host.
+    const { account } = readGlobalConfig();
     const host = normalizeApiHost(apiHost);
+    const sameProfile =
+      host === this.getApiHost() && (!account?.email || account.email === user.email);
     const cloud: CloudConfigState = {
-      ...(host === this.getApiHost() && this.config),
+      // Undefined sharing enables legacy auto-share. Keep it only for the same profile.
+      ...(sameProfile ? this.config : { sharing: false }),
       apiKey: token,
       apiHost: host,
       authHeaderName,
@@ -230,7 +222,6 @@ export class CloudConfig {
       cloud.sharing = hasActiveLicense || isGrandfathered;
     }
     // Publish the credentials and their identity in one write.
-    const { account } = readGlobalConfig();
     writeGlobalConfigPartial({
       cloud,
       account: account?.email === user.email ? account : { email: user.email },
@@ -243,46 +234,40 @@ export class CloudConfig {
     apiHost: string,
     authHeaderName?: string,
   ): Promise<CloudTokenValidation> {
-    try {
-      const { fetchWithProxy } = await import('../util/fetch/index');
-      const response = await fetchWithProxy(`${normalizeApiHost(apiHost)}/api/v1/users/me`, {
-        headers: {
-          [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
-        },
-        skipCloudAuthInjection: true,
-      });
+    const { fetchWithProxy } = await import('../util/fetch/index');
+    const response = await fetchWithProxy(`${normalizeApiHost(apiHost)}/api/v1/users/me`, {
+      headers: {
+        [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
+      },
+      skipCloudAuthInjection: true,
+    });
 
-      if (!response.ok) {
-        throw new Error('Failed to validate API token: ' + response.statusText);
-      }
-
-      const data = await response.json();
-      const identity = UserSchemas.Login.Response.safeParse({ ...data, success: true });
-      if (
-        !identity.success ||
-        !identity.data.organization.id ||
-        !identity.data.user.id ||
-        !identity.data.app.url
-      ) {
-        throw new Error('Invalid Cloud login response');
-      }
-      const { user, organization, app } = identity.data;
-      return {
-        user: { ...user, createdAt: data.user.createdAt },
-        organization,
-        app,
-        hasActiveLicense:
-          typeof data.hasActiveLicense === 'boolean' ? data.hasActiveLicense : undefined,
-      };
-    } catch (err) {
-      const error = err as Error & { cause?: string };
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      logger.error(`[Cloud] Failed to validate API token with host ${apiHost}: ${errorMessage}`);
-      if (error.cause) {
-        logger.error(`Cause: ${error.cause}`);
-      }
-      throw error;
+    if (!response.ok) {
+      throw new Error('Failed to validate API token: ' + response.statusText);
     }
+
+    const data = await response.json();
+    const identity = UserSchemas.Login.Response.safeParse({ success: true, ...data });
+    const appUrl = identity.success && URL.parse(identity.data.app.url);
+    if (
+      !identity.success ||
+      !identity.data.organization.id.trim() ||
+      !identity.data.user.id.trim() ||
+      !appUrl ||
+      !['https:', 'http:'].includes(appUrl.protocol) ||
+      appUrl.username ||
+      appUrl.password
+    ) {
+      throw new Error('Invalid Cloud login response');
+    }
+    const { user, organization, app } = identity.data;
+    return {
+      user: { ...user, createdAt: data.user.createdAt },
+      organization,
+      app,
+      hasActiveLicense:
+        typeof data.hasActiveLicense === 'boolean' ? data.hasActiveLicense : undefined,
+    };
   }
 
   async validateAndSetApiToken(

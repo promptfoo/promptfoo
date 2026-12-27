@@ -134,23 +134,7 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
       source: 'web_login',
     });
 
-    res.json(
-      UserSchemas.Login.Response.parse({
-        success: true,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-        },
-        organization: {
-          id: organization.id,
-          name: organization.name,
-        },
-        app: {
-          url: app.url,
-        },
-      }),
-    );
+    res.json(UserSchemas.Login.Response.parse({ success: true, user, organization, app }));
   } catch (error) {
     logger.error(
       `Error during API key login: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -164,7 +148,6 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
 userRouter.post('/logout', async (_req: Request, res: Response): Promise<void> => {
   try {
     // Clear stored email and cloud config (same as CLI logout)
-    setUserEmail('');
     cloudConfig.delete();
 
     logger.info('User logged out successfully');

@@ -67,7 +67,6 @@ function updateAccount(fields: NonNullable<GlobalConfig['account']>) {
   if ('email' in fields && fields.email !== account.email) {
     delete account.emailValidated;
     delete account.emailNeedsValidation;
-    account.email = fields.email;
   }
   Object.assign(account, fields);
   writeGlobalConfigPartial({ account });

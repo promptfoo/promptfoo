@@ -2,7 +2,7 @@ import search from '@inquirer/search';
 import chalk from 'chalk';
 import dedent from 'dedent';
 import { isNonInteractive } from '../envars';
-import { getUserEmail, setUserEmail } from '../globalConfig/accounts';
+import { getUserEmail } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import {
@@ -68,6 +68,7 @@ async function selectLoginTeam(
   apiHost: string,
   authHeaderName: string,
   tokenOrganizationId: string,
+  reuseSavedTeam: boolean,
 ) {
   try {
     const teams = await getUserTeams(apiHost, cmdObj.apiKey!, authHeaderName);
@@ -83,7 +84,7 @@ async function selectLoginTeam(
     }
 
     const savedTeamId =
-      cloudConfig.getApiHost() === apiHost
+      reuseSavedTeam && cloudConfig.getApiHost() === apiHost
         ? cloudConfig.getCurrentTeamId(organizationId)
         : undefined;
     let selectedTeam = explicitTeam ?? organizationTeams.find((team) => team.id === savedTeamId);
@@ -148,10 +149,17 @@ async function loginWithApiKey(cmdObj: LoginCommandOptions, apiHost: string): Pr
   const authHeaderName = cmdObj.authHeaderName || cloudConfig.getAuthHeaderName();
   const login = await cloudConfig.validateApiToken(cmdObj.apiKey!, apiHost, authHeaderName);
   const { user, organization } = login;
-  const selection = await selectLoginTeam(cmdObj, apiHost, authHeaderName, organization.id);
   const existingEmail = getUserEmail();
+  const changedUser = !!existingEmail && existingEmail !== user.email;
+  const selection = await selectLoginTeam(
+    cmdObj,
+    apiHost,
+    authHeaderName,
+    organization.id,
+    !changedUser,
+  );
   cloudConfig.saveValidatedApiToken(cmdObj.apiKey!, apiHost, authHeaderName, login, selection);
-  if (existingEmail && existingEmail !== user.email) {
+  if (changedUser) {
     logger.info(
       chalk.yellow(`Updating local email configuration from ${existingEmail} to ${user.email}`),
     );
@@ -160,7 +168,7 @@ async function loginWithApiKey(cmdObj: LoginCommandOptions, apiHost: string): Pr
   logger.info(chalk.green.bold('Successfully logged in'));
   logger.info(`User: ${chalk.cyan(user.email)}`);
   logger.info(`Organization: ${chalk.cyan(getCloudOrganizationLabel(organization))}`);
-  logger.info(`App: ${chalk.cyan(cloudConfig.getAppUrl())}`);
+  logger.info(`App: ${chalk.cyan(sanitizeUrlForLogging(cloudConfig.getAppUrl()))}`);
 }
 
 async function loginWithBrowser(cmdObj: LoginCommandOptions): Promise<void> {
@@ -231,9 +239,7 @@ export function authCommand(program: Command) {
         return;
       }
 
-      await cloudConfig.delete();
-      // Always unset email on logout
-      setUserEmail('');
+      cloudConfig.delete();
       logger.info(chalk.green('Successfully logged out'));
       return;
     });
@@ -265,26 +271,18 @@ export function authCommand(program: Command) {
         }
 
         const { user, organization } = await response.json();
-        const organizationLabel = getCloudOrganizationLabel(organization);
-
+        logger.info(chalk.green.bold('Currently logged in as:'));
+        logger.info(`User: ${chalk.cyan(user.email)}`);
+        logger.info(`Organization: ${chalk.cyan(getCloudOrganizationLabel(organization))}`);
         try {
           const currentTeam = await resolveTeamId();
-          logger.info(dedent`
-              ${chalk.green.bold('Currently logged in as:')}
-              User: ${chalk.cyan(user.email)}
-              Organization: ${chalk.cyan(organizationLabel)}
-              Current Team: ${chalk.cyan(currentTeam.name)}
-              App URL: ${chalk.cyan(cloudConfig.getAppUrl())}`);
+          logger.info(`Current Team: ${chalk.cyan(currentTeam.name)}`);
         } catch (teamError) {
-          logger.info(dedent`
-              ${chalk.green.bold('Currently logged in as:')}
-              User: ${chalk.cyan(user.email)}
-              Organization: ${chalk.cyan(organizationLabel)}
-              App URL: ${chalk.cyan(cloudConfig.getAppUrl())}`);
           logger.warn(
             `Could not determine current team: ${teamError instanceof Error ? teamError.message : String(teamError)}`,
           );
         }
+        logger.info(`App URL: ${chalk.cyan(sanitizeUrlForLogging(cloudConfig.getAppUrl()))}`);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         logger.error(`Failed to get user info: ${errorMessage}`);

@@ -91,6 +91,22 @@ describe('CloudConfig', () => {
     expect(headers.has('X-Saved')).toBe(false);
   });
 
+  it.each([
+    { success: false },
+    { organization: { ...identity.organization, id: ' ' } },
+    { app: { url: 'invalid' } },
+    { app: { url: 'javascript:alert(1)' } },
+    { app: { url: 'https://secret@reports.example' } },
+  ])('leaves the previous profile intact on an invalid login response', async (invalid) => {
+    cloudConfig.setApiKey('previous');
+    const before = profile.readGlobalConfig();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...identity, ...invalid }));
+    await expect(cloudConfig.validateAndSetApiToken('new', privateApi)).rejects.toThrow(
+      'Invalid Cloud login response',
+    );
+    expect(profile.readGlobalConfig()).toEqual(before);
+  });
+
   it('saves a validated key and its destination together, even when switching hosts', async () => {
     cloudConfig.setApiKey('previous');
     const save = vi.spyOn(profile, 'writeGlobalConfigPartial');
