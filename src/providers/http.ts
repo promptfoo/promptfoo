@@ -1178,9 +1178,20 @@ function getHeaderValue(
   return entry?.[1];
 }
 
-function getMultipartBoundary(contentType: string): string | undefined {
-  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
-  return boundaryMatch?.[1] ?? boundaryMatch?.[2]?.trim();
+const unfoldHeaders = (headers: string) => headers.replace(/\r?\n[ \t]+/g, ' ');
+
+// Split only outside quoted parameters. Share this grammar between request
+// framing and redaction so a quoted decoy cannot change the selected boundary.
+function mimeParameter(header: string, name: 'boundary' | 'name'): string | undefined {
+  for (const [parameter] of header.matchAll(/(?:[^;"]|"(?:\\.|[^"\\])*")+/g)) {
+    const equals = parameter.indexOf('=');
+    if (equals >= 0 && parameter.slice(0, equals).trim().toLowerCase() === name) {
+      return parameter
+        .slice(equals + 1)
+        .trim()
+        .replace(/^"(.*)"$/, '$1');
+    }
+  }
 }
 
 function normalizeMultipartRequestTemplate(
@@ -1236,7 +1247,6 @@ function normalizeMultipartRequestTemplate(
   };
 
   // Unfold only inspection text, preserving emitted physical lines and payloads.
-  const unfoldHeaders = (headers: string) => headers.replace(/\r?\n[ \t]+/g, ' ');
 
   const sourceConfirmsBoundary = (delimiter: string, followingSource: string) => {
     const matched = matchDelimiter(delimiter);
@@ -1284,15 +1294,7 @@ function normalizeMultipartRequestTemplate(
     ) {
       return undefined;
     }
-    // Parameter whitespace is syntax; quoted values must remain distinct.
-    const boundaryParameter = contentType
-      .match(/(?:[^;"]|"(?:\\.|[^"\\])*")+/g)
-      ?.find((parameter) => /^[ \t]*boundary[ \t]*=/i.test(parameter));
-    return boundaryParameter
-      ? getMultipartBoundary(
-          boundaryParameter.replace(/^[ \t]*boundary[ \t]*=[ \t]*/i, 'boundary='),
-        )
-      : undefined;
+    return mimeParameter(contentType, 'boundary');
   };
 
   const finishRequestHeader = (content: string, newline: string) => {
@@ -1517,14 +1519,6 @@ function sanitizeMultipartFallbackBody(body: string): string {
     : body.replace(trimmedBody, sanitizedTrimmedBody);
 }
 
-function getMultipartPartFieldName(headerBlock: string): string | undefined {
-  const fieldNameMatch = headerBlock.match(
-    /content-disposition:[^\r\n]*\bname=(?:"([^"]*)"|([^;\r\n]+))/i,
-  );
-  const fieldName = fieldNameMatch?.[1] ?? fieldNameMatch?.[2]?.trim();
-  return fieldName || undefined;
-}
-
 function sanitizeMultipartPartBody(part: string): string {
   const separator = /\r?\n\r?\n/.exec(part);
   if (!separator) {
@@ -1534,7 +1528,8 @@ function sanitizeMultipartPartBody(part: string): string {
   const headerBlock = part.slice(0, separator.index);
   const bodyStartIndex = separator.index + separator[0].length;
   const body = part.slice(bodyStartIndex);
-  const fieldName = getMultipartPartFieldName(headerBlock);
+  const disposition = unfoldHeaders(headerBlock).match(/^content-disposition:([^\r\n]*)/im)?.[1];
+  const fieldName = disposition && mimeParameter(disposition, 'name');
   const trailingNewline = body.match(/(\r?\n)$/)?.[1] ?? '';
   const bodyWithoutTerminator = trailingNewline ? body.slice(0, -trailingNewline.length) : body;
   const shouldRedact =
@@ -1547,15 +1542,15 @@ function sanitizeMultipartPartBody(part: string): string {
 }
 
 function sanitizeMultipartBody(body: string, contentType: string): string {
-  const boundary = getMultipartBoundary(contentType);
+  const boundary = mimeParameter(contentType, 'boundary');
   if (!boundary) {
     return sanitizeMultipartFallbackBody(body);
   }
 
-  return body
-    .split(`--${boundary}`)
-    .map((part) => sanitizeMultipartPartBody(part))
-    .join(`--${boundary}`);
+  // Payload can contain the boundary string. Only delimiter lines divide parts.
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const delimiter = new RegExp(`(?<=^|\\n)--${escaped}(?=(?:--)?[ \\t]*\\r?(?:\\n|$))`, 'g');
+  return body.split(delimiter).map(sanitizeMultipartPartBody).join(`--${boundary}`);
 }
 
 function sanitizeRequestBodyForMetadata(body: unknown, headers?: Record<string, string>): unknown {
@@ -1605,13 +1600,12 @@ function sanitizeRawRequestStringForMetadata(value: string): string | undefined 
   }
 
   try {
-    const parsedRequest = parseRawRequest(value);
-    return formatRawRequestForDebugMetadata(
-      parsedRequest,
-      extractBodyFromRawRequest(value) ?? parsedRequest.body?.text,
-    );
+    // Only headers need parsing. http-z can reject a body that contains a
+    // boundary-like substring. Never expose an unparsed request in metadata.
+    const parsedRequest = parseRawRequest(value.split(/\r?\n\r?\n/, 1)[0]);
+    return formatRawRequestForDebugMetadata(parsedRequest, extractBodyFromRawRequest(value));
   } catch {
-    return undefined;
+    return REDACTED;
   }
 }
 

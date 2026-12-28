@@ -1839,6 +1839,7 @@ it.each(
     { separator: '\r\n\r\n', valueSuffix: '' },
     { separator: '\n\r\n', valueSuffix: '' },
     { separator: '\r\n\n', valueSuffix: '' },
+    { separator: '\n\n', valueSuffix: '--fixture-secret-tail' },
     { separator: '\n\n', valueSuffix: '\r\n\r\nsecret-tail' },
     { separator: '\n\r\n', valueSuffix: '\r\n\r\nsecret-tail' },
     { separator: '\r\n\n', valueSuffix: '\r\n\r\nsecret-tail' },
