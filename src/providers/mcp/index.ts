@@ -129,19 +129,8 @@ export class MCPProvider implements ApiProvider {
         argumentNames: Object.keys(finalArgs),
       });
 
-      // Call the MCP tool
-      const result = signal
-        ? await this.mcpClient.callTool(toolName, finalArgs, signal)
-        : await this.mcpClient.callTool(toolName, finalArgs);
-      return this.transformToolResult(
-        result,
-        {
-          toolName,
-          toolArgs: finalArgs,
-          originalPayload: toolCallData,
-        },
-        signal,
-      );
+      const tool = { toolName, toolArgs: finalArgs, originalPayload: toolCallData };
+      return this.transformToolResult(await this.dispatch(tool, signal), tool, signal);
     } catch (error) {
       signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -173,11 +162,8 @@ export class MCPProvider implements ApiProvider {
       await this.initialize(signal);
       signal?.throwIfAborted();
 
-      const toolArgs = { ...this.defaultArgs, ...args };
-      const result = signal
-        ? await this.mcpClient.callTool(toolName, toolArgs, signal)
-        : await this.mcpClient.callTool(toolName, toolArgs);
-      return this.transformToolResult(result, { toolName, toolArgs }, signal);
+      const context = { toolName, toolArgs: { ...this.defaultArgs, ...args } };
+      return this.transformToolResult(await this.dispatch(context, signal), context, signal);
     } catch (error) {
       signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -194,6 +180,12 @@ export class MCPProvider implements ApiProvider {
     return this.mcpClient.getAllTools();
   }
 
+  private dispatch({ toolName, toolArgs }: MCPTransformResponseContext, signal?: AbortSignal) {
+    return signal
+      ? this.mcpClient.callTool(toolName, toolArgs, signal)
+      : this.mcpClient.callTool(toolName, toolArgs);
+  }
+
   private async transformToolResult(
     result: Awaited<ReturnType<MCPClient['callTool']>>,
     context: MCPTransformResponseContext,
@@ -203,10 +195,9 @@ export class MCPProvider implements ApiProvider {
     if (result.error) {
       return {
         error: `MCP tool error: ${result.error}`,
-        ...(context.originalPayload === undefined ? {} : { raw: result }),
+        ...(context.originalPayload !== undefined && { raw: result }),
       };
     }
-
     // A transform may be responsible for removing sensitive output. Never publish
     // a partial response or its tool arguments when the caller cancels this wait.
     const pending = this.transformResponse.then((transform) => {
