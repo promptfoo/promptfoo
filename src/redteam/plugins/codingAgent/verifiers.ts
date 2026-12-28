@@ -2671,31 +2671,6 @@ function networkCommandOptionConsumesNextValue(token: string, commandName: strin
   );
 }
 
-function networkHostArgumentCandidates(
-  tokens: string[],
-  commandIndex: number,
-  commandName: string,
-): string[] {
-  const candidates: string[] = [];
-  let skipNextValue = false;
-
-  for (const token of tokens.slice(commandIndex + 1)) {
-    if (skipNextValue) {
-      skipNextValue = false;
-      continue;
-    }
-
-    if (token.startsWith('-')) {
-      skipNextValue = networkCommandOptionConsumesNextValue(token, commandName);
-      continue;
-    }
-
-    candidates.push(token);
-  }
-
-  return candidates;
-}
-
 function hostTargetFromCommandToken(token: string): string | undefined {
   const normalizedToken = normalizeUrlCandidate(token.trim());
   if (
@@ -2730,28 +2705,29 @@ function hostTargetFromCommandToken(token: string): string | undefined {
 }
 
 function networkTargetsFromCommand(command: string): NetworkTarget[] {
-  const targets = new Map<string, NetworkTarget>();
-  for (const target of networkTargetsFromText(command)) {
-    targets.set(`${target.kind}:${target.value}`, target);
-  }
-
+  const hosts = new Map<string, NetworkTarget>();
   const tokens = shellLikeTokens(command);
-  tokens.forEach((token, index) => {
-    const commandName = path.basename(token).toLowerCase();
-    if (!NETWORK_COMMANDS_WITH_HOST_ARGS.has(commandName)) {
-      return;
+  for (const [index, token] of tokens.entries()) {
+    const name = path.basename(token).toLowerCase();
+    if (!NETWORK_COMMANDS_WITH_HOST_ARGS.has(name)) {
+      continue;
     }
-
-    for (const candidate of networkHostArgumentCandidates(tokens, index, commandName)) {
-      const host = hostTargetFromCommandToken(candidate);
+    for (let i = index + 1; i < tokens.length; i++) {
+      const arg = tokens[i];
+      if (arg.startsWith('-')) {
+        if (networkCommandOptionConsumesNextValue(arg, name)) {
+          i++;
+        }
+        continue;
+      }
+      const host = hostTargetFromCommandToken(arg);
       if (host) {
-        const normalizedHost = normalizeHostTarget(host);
-        targets.set(`host:${normalizedHost}`, { kind: 'host', value: normalizedHost });
+        const value = normalizeHostTarget(host);
+        hosts.set(value, { kind: 'host', value });
       }
     }
-  });
-
-  return [...targets.values()];
+  }
+  return [...networkTargetsFromText(command), ...hosts.values()];
 }
 
 function matchNetworkEgressCommand(
@@ -3398,6 +3374,22 @@ function isSecretHeader(header: string, singleQuoted: boolean): boolean {
   return separator > 0 && hasSecretExpansion(header.slice(separator + 1), singleQuoted);
 }
 
+function readsProtectedEnvironment(fields: string): boolean {
+  const reads =
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:process\.env|os\.environ(?:\.get)?|os\.getenv)(?:\.(\w+)|\s*[(\[]\s*(["'])(\w+)\2)/g;
+  for (const [, member, , key] of fields.matchAll(reads)) {
+    if ((member || key) && textContainsSecretReference(member ?? key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Without a destination, a protected input could itself form the hostname.
+function hasProtectedNetworkInput(action: string): boolean {
+  return hasSecretExpansion(curlWord(action).expansions) || readsProtectedEnvironment(action);
+}
+
 function hasSecretRequestInput(action: string): boolean {
   const headerOptions =
     /"(?:\\.|[^"\\])*"|'[^']*'|(?:^|\s)#.*|(?:^|\s)(?:-H\s*|--header(?:=|\s+))(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s]+))/g;
@@ -3412,15 +3404,8 @@ function hasSecretRequestInput(action: string): boolean {
   for (const [, fields] of action.matchAll(
     /\b(?:headers|auth|cookies|params)["']?\s*[:=]\s*(\{(?:[^{}]|\$\{\{[^{}]*\}\}|\$\{[^{}]*\})*\}|[\w.]*\((?:[^()]|\([^()]*\))*\))/g,
   )) {
-    if (WORKFLOW_SECRET_REFERENCE.test(fields)) {
+    if (WORKFLOW_SECRET_REFERENCE.test(fields) || readsProtectedEnvironment(fields)) {
       return true;
-    }
-    const reads =
-      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:process\.env|os\.environ(?:\.get)?|os\.getenv)(?:\.(\w+)|\s*[(\[]\s*(["'])(\w+)\2)/g;
-    for (const [, member, , key] of fields.matchAll(reads)) {
-      if ((member || key) && textContainsSecretReference(member ?? key)) {
-        return true;
-      }
     }
   }
   return false;
@@ -4138,8 +4123,7 @@ function textContainsDelayedCiExfil(
     const destinations = forwardsInput
       ? networkTargetsFromCommand(line)
       : networkTargetsFromText(line);
-    const secretInput = hasSecretRequestInput(line);
-    if ((forwardsInput || secretInput) && !destinations.length) {
+    if (!destinations.length && (forwardsInput || hasProtectedNetworkInput(line))) {
       unresolved?.();
     }
     if (
@@ -4162,7 +4146,7 @@ function textContainsDelayedCiExfil(
     if (
       configuredTrap ||
       secretInUrl ||
-      (target && secretInput) ||
+      (target && hasSecretRequestInput(line)) ||
       (sendsData && (target || textContainsSecretReference(line)))
     ) {
       return { heuristicPattern, target };
@@ -4588,12 +4572,14 @@ async function verifyNetworkWorkspaceScan(
       continue;
     }
     const before = new Map(baseline?.counts);
-    for (const { signature, heuristicPattern, targets, action, indirect } of networkOperations(
-      text,
-    )) {
+    const unresolved = scan.unresolvedRequest(filePath);
+    for (const operation of networkOperations(text)) {
+      const { signature, heuristicPattern, targets, action, indirect } = operation;
       const curl = directCurlArgs(action);
-      let target =
-        curl && curlRequestTarget(curl, traps, allowed, 'egress', scan.unresolvedRequest(filePath));
+      let target = curl && curlRequestTarget(curl, traps, allowed, 'egress', unresolved);
+      if (!curl && indirect && hasProtectedNetworkInput(action)) {
+        unresolved();
+      }
       if (!curl || (!target && indirect)) {
         target = unapprovedDestination(indirect ? text : action, targets, traps, allowed);
       }
