@@ -52,6 +52,10 @@ export function extractAllPromptsFromTags(text: string): string[] {
   return Array.from(text.matchAll(PROMPT_TAG_REGEX_GLOBAL), (match) => match[1].trim());
 }
 
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Extracts variables from a parsed JSON object for multi-input mode.
  * Properly stringifies objects/arrays instead of returning "[object Object]".
@@ -64,9 +68,12 @@ export function extractVariablesFromJson(
   parsed: Record<string, unknown>,
   inputs: Inputs,
 ): Record<string, string> {
+  if (!isJsonObject(parsed)) {
+    return {};
+  }
   const extractedVars: Record<string, string> = {};
   for (const key of Object.keys(inputs)) {
-    if (key in parsed) {
+    if (Object.hasOwn(parsed, key)) {
       const value = parsed[key];
       extractedVars[key] =
         typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
@@ -104,6 +111,9 @@ export function extractInputVarsFromPrompt(
   }
   try {
     const parsed = JSON.parse(prompt);
+    if (!isJsonObject(parsed)) {
+      return undefined;
+    }
     return extractVariablesFromJson(parsed, inputs);
   } catch {
     // If parsing fails, prompt is plain text - no input vars to extract

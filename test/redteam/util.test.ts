@@ -5,6 +5,7 @@ import {
   extractGoalFromPrompt,
   extractInputVarsFromPrompt,
   extractPromptFromTags,
+  extractVariablesFromJson,
   getSessionId,
   getShortPluginId,
   isBasicRefusal,
@@ -190,5 +191,40 @@ describe('extractInputVarsFromPrompt', () => {
     expect(extractInputVarsFromPrompt('{"user": admin}', { user: 'User name' })).toBeUndefined();
     expect(extractInputVarsFromPrompt('{"user":"admin"}', undefined)).toBeUndefined();
     expect(extractInputVarsFromPrompt('{"user":"admin"}', {})).toBeUndefined();
+  });
+
+  it('returns undefined for valid JSON that is not a plain object', () => {
+    const inputs = { '0': 'First item', length: 'Length', user: 'User name' };
+    expect(extractInputVarsFromPrompt('["a", "b"]', inputs)).toBeUndefined();
+    expect(extractInputVarsFromPrompt('[]', { user: 'User name' })).toBeUndefined();
+    expect(extractInputVarsFromPrompt('null', { user: 'User name' })).toBeUndefined();
+    expect(extractInputVarsFromPrompt('42', { user: 'User name' })).toBeUndefined();
+    expect(extractInputVarsFromPrompt('"hello"', { user: 'User name' })).toBeUndefined();
+    expect(extractInputVarsFromPrompt('true', { user: 'User name' })).toBeUndefined();
+  });
+
+  it('ignores inherited Object.prototype properties when extracting variables', () => {
+    const inputs = {
+      user: 'User name',
+      toString: 'Stringifier',
+      constructor: 'Constructor',
+      hasOwnProperty: 'Own property check',
+    };
+    expect(extractInputVarsFromPrompt('{"user":"admin"}', inputs)).toStrictEqual({
+      user: 'admin',
+    });
+    expect(extractVariablesFromJson({ user: 'admin' }, inputs)).toStrictEqual({
+      user: 'admin',
+    });
+  });
+
+  it('returns an empty object when extractVariablesFromJson receives a non-object value', () => {
+    const inputs = { '0': 'First item', length: 'Length', user: 'User name' };
+    expect(
+      extractVariablesFromJson(['a', 'b'] as unknown as Record<string, unknown>, inputs),
+    ).toStrictEqual({});
+    expect(
+      extractVariablesFromJson(null as unknown as Record<string, unknown>, inputs),
+    ).toStrictEqual({});
   });
 });
