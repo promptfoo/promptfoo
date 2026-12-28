@@ -90,11 +90,12 @@ export class PythonProvider implements ApiProvider {
     return `python:${this.scriptPath}:${this.functionName || 'default'}`;
   }
 
-  async initialize(): Promise<void> {
+  async initialize(signal?: AbortSignal): Promise<void> {
     // Failed teardown keeps ownership. Never replace a pool until it is stopped.
     while (this.shutdownPromise || this.startup?.signal.aborted) {
       await this.shutdown();
     }
+    signal?.throwIfAborted();
     if (this.initializationPromise) {
       return this.initializationPromise;
     }
@@ -209,7 +210,7 @@ export class PythonProvider implements ApiProvider {
     signal?.throwIfAborted();
     if (!this.isInitialized) {
       // A caller can stop waiting without cancelling a shared provider's startup.
-      await waitForPromiseWithAbort(this.initialize(), signal);
+      await waitForPromiseWithAbort(this.initialize(signal), signal);
     }
     signal?.throwIfAborted();
     const pool = this.pool;

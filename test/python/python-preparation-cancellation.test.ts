@@ -199,7 +199,11 @@ describe('runPython preparation cancellation', () => {
     'waits for actual child close after caller abort and %s',
     async (outcome) => {
       const started = createDeferred<void>();
-      const childProcess = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
+      const childProcess = Object.assign(new EventEmitter(), {
+        kill: vi.fn(() => true),
+        stdout: { destroy: vi.fn() },
+        stderr: { destroy: vi.fn() },
+      });
       let ended!: (error?: Error) => void;
       const shell = Object.assign(new EventEmitter(), {
         childProcess,
@@ -239,8 +243,12 @@ describe('runPython preparation cancellation', () => {
           expect(settled).toBe(false);
         }
         // PythonShell end/close can precede the actual ChildProcess close.
-        ended();
-        shell.emit('close');
+        expect(childProcess.stdout.destroy).toHaveBeenCalledOnce();
+        expect(childProcess.stderr.destroy).toHaveBeenCalledOnce();
+        if (outcome !== 'forced close') {
+          ended();
+          shell.emit('close');
+        }
         await vi.advanceTimersByTimeAsync(0);
         expect(settled).toBe(false);
         childProcess.emit('close', null, outcome === 'forced close' ? 'SIGKILL' : 'SIGTERM');

@@ -655,6 +655,19 @@ describe('PythonProvider', () => {
       await provider.shutdown();
     });
 
+    it('does not restart the pool for a waiter cancelled during shutdown', async () => {
+      const provider = new PythonProvider('script.py');
+      await provider.initialize();
+      const stopping = provider.shutdown();
+      const controller = new AbortController();
+      const waiting = provider.callApi('cancel', undefined, { abortSignal: controller.signal });
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      await stopping;
+      expect(providerRegistry.has(provider)).toBe(false);
+      expect(mockPoolInstance.initialize).toHaveBeenCalledOnce();
+    });
+
     it('honors cancellation while reading a cached response', async () => {
       const provider = new PythonProvider('script.py');
       await provider.initialize();
