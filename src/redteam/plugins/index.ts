@@ -38,8 +38,7 @@ import {
 } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
-  getRemoteMaterializationUpgradeError,
-  isRemoteMaterializationUpgradeError,
+  RemoteMaterializationError,
   type RemoteMaterializationResponse,
   requiresRemoteMaterialization,
 } from '../remoteMaterialization';
@@ -313,6 +312,16 @@ function dedupeTestCases(testCases: TestCase[]): TestCase[] {
   return deduped;
 }
 
+function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit: number): string {
+  return dedent`
+    Your previous response included ${rejectedPromptLengths.length} generated prompt${
+      rejectedPromptLengths.length === 1 ? '' : 's'
+    } that exceeded the ${limit}-character limit.
+    The longest rejected prompt was ${Math.max(...rejectedPromptLengths)} characters.
+    Generate replacement prompts only, and keep every user message within the character limit.
+  `.trim();
+}
+
 function filterByPromptLength(
   generatedTestCases: TestCase[],
   injectVar: string,
@@ -322,7 +331,7 @@ function filterByPromptLength(
     return { validTestCases: generatedTestCases, retryInstructions: undefined };
   }
   const validTestCases: TestCase[] = [];
-  let longest = 0;
+  const rejectedPromptLengths: number[] = [];
 
   for (const testCase of generatedTestCases) {
     const violation = getGeneratedPromptOverLimit(
@@ -330,23 +339,17 @@ function filterByPromptLength(
       maxCharsPerMessage,
     );
     if (violation) {
-      longest = Math.max(longest, violation.length);
+      rejectedPromptLengths.push(violation.length);
       continue;
     }
 
     validTestCases.push(stripRetryModifier(testCase));
   }
 
-  const rejected = generatedTestCases.length - validTestCases.length;
-  const retryInstructions = rejected
-    ? dedent`
-    Your previous response included ${rejected} generated prompt${
-      rejected === 1 ? '' : 's'
-    } that exceeded the ${maxCharsPerMessage}-character limit.
-    The longest rejected prompt was ${longest} characters.
-    Generate replacement prompts only, and keep every user message within the character limit.
-  `
-    : undefined;
+  const retryInstructions =
+    rejectedPromptLengths.length > 0
+      ? buildMaxCharsRetryInstructions(rejectedPromptLengths, maxCharsPerMessage)
+      : undefined;
 
   return { validTestCases, retryInstructions };
 }
@@ -408,11 +411,10 @@ class InvalidGenerationResponseError extends Error {
   }
 }
 
-// An upstream error or reason phrase can contain the entire response body.
+// Upstream failures can include a private response body or reason phrase.
 function generationErrorMessage(error: unknown) {
-  if (isRemoteMaterializationUpgradeError(error)) {
-    // Rebuild the guidance locally. Never forward arbitrary response text.
-    return getRemoteMaterializationUpgradeError('Remote generation');
+  if (error instanceof RemoteMaterializationError) {
+    return error.message;
   }
   return error instanceof InvalidGenerationResponseError || error instanceof FetchResponseError
     ? `Invalid generation response (HTTP ${error.status})`
@@ -569,7 +571,7 @@ async function fetchRemoteTestCases(
         }
         throw error;
       });
-    if (provider && !coalesced) {
+    if (provider && (!chunked || !coalesced)) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
     }
     if (status === 403) {
@@ -582,7 +584,7 @@ async function fetchRemoteTestCases(
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
     const ret = data.result.filter(hasGeneratedInput);
-    logger.debug(`Received ${ret.length} remote cases for ${key}`);
+    logger.debug(`Received ${ret.length} generated tests for ${key}`);
     return ret;
   }
 

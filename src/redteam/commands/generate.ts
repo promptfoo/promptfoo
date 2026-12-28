@@ -867,7 +867,7 @@ async function doGenerateRedteamInternal(
     let ret: Partial<UnifiedConfig> | undefined;
     // A later generation, including --strict, must retry an incomplete batch.
     const getOutputConfigHash = () =>
-      configPath && !failedPlugins.some((plugin) => plugin.generated !== undefined)
+      configPath && redteamTests.length > 0 && failedPlugins.length === 0
         ? getConfigHash(configPath, options)
         : 'force-regenerate';
     if (options.output && options.output.endsWith('.burp')) {

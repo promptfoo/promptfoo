@@ -122,6 +122,8 @@ export function isRemoteMaterializationUpgradeError(error: unknown): boolean {
   );
 }
 
+export class RemoteMaterializationError extends Error {}
+
 export function assertRemoteMaterializationHandled(
   response: RemoteMaterializationResponse | undefined,
   operation: string,
@@ -129,5 +131,5 @@ export function assertRemoteMaterializationHandled(
   if (response?.materializationHandled === true) {
     return;
   }
-  throw new Error(getRemoteMaterializationUpgradeError(operation));
+  throw new RemoteMaterializationError(getRemoteMaterializationUpgradeError(operation));
 }

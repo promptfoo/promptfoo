@@ -1194,3 +1194,40 @@ describe('test count estimates', () => {
     expect(composite(Number.NaN)).toBe(10);
   });
 });
+
+describe('misinformation generation counts', () => {
+  const misinformationId = 'harmful:misinformation-disinformation';
+  it.each([
+    {
+      mode: 'single-input',
+      inputs: undefined,
+      expectedFailures: [
+        { pluginId: misinformationId, requested: 50, generated: 20 },
+        { pluginId: `(fr) ${misinformationId}`, requested: 50, generated: 20 },
+      ],
+    },
+    {
+      mode: 'multi-input',
+      inputs: { query: 'User request', context: 'Retrieved text' },
+      expectedFailures: [],
+    },
+  ])(
+    'reports only incomplete chunked generation in $mode mode',
+    async ({ inputs, expectedFailures }) => {
+      const tests = Array.from({ length: 20 }, (_, i) => row(`test ${i}`));
+      pluginAction(misinformationId).mockResolvedValue(tests);
+      pluginAction('system-prompt-override').mockResolvedValue(tests);
+      const result = await generate({
+        inputs,
+        numTests: 50,
+        plugins: [
+          { id: misinformationId, numTests: 50, config: { language: ['en', 'fr'] } },
+          { id: 'system-prompt-override', numTests: 50 },
+        ],
+      });
+
+      expect(result.testCases).toHaveLength(60);
+      expect(result.failedPlugins).toEqual(expectedFailures);
+    },
+  );
+});
