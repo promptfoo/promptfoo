@@ -119,17 +119,22 @@ function getTrajectoryStepStatus(step: Pick<TrajectoryStep, 'statusCode' | 'stat
   };
 }
 
-function getCommandExecutable(command: string): string | undefined {
-  const executable = command.trim().split(/\s+/)[0];
-  return executable || undefined;
-}
-
-function getHostedCommandExecutable(command: string): string | undefined {
-  // Hosted captures retain simple inspection commands, including sh/bash wrappers.
-  // An argv wrapper has already been joined, so its script may have no quotes here.
-  const script = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)[ \t]+-l?c[ \t]+(.+)$/.exec(command)?.[1];
-  const executable = getCommandExecutable(script?.replace(/^(['"])(.*)\1$/, '$2') ?? command);
-  return executable?.replace(/^\/(?:usr\/)?bin\//, '');
+// Capture only the first word. Splitting a large command allocates every operand.
+function addCommandAliases(aliases: Set<string>, command: string, hosted: boolean) {
+  aliases.add(command);
+  const executable = /^\s*(\S+)/.exec(command)?.[1];
+  if (!executable) {
+    return;
+  }
+  aliases.add(executable);
+  if (hosted) {
+    // A joined shell argv can contain a quoted or unquoted script.
+    const script = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh)[ \t]+-l?c[ \t]+(.+)$/.exec(
+      command.trimStart(),
+    )?.[1];
+    const inner = script?.replace(/^(['"])(.*)\1$/, '$2').match(/^\s*(\S+)/)?.[1];
+    aliases.add((inner ?? executable).replace(/^\/(?:usr\/)?bin\//, ''));
+  }
 }
 
 function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
@@ -440,15 +445,7 @@ export function extractTrajectorySteps(
         // A commands list describes one tool invocation. Keep each executable
         // independently matchable without turning argv operands into commands.
         for (const part of commands) {
-          aliases.add(part);
-          const executable = getCommandExecutable(part);
-          if (executable) {
-            aliases.add(executable);
-          }
-          const hostedExecutable = hosted ? getHostedCommandExecutable(part) : undefined;
-          if (hostedExecutable) {
-            aliases.add(hostedExecutable);
-          }
+          addCommandAliases(aliases, part, hosted);
         }
       } else if (toolName) {
         type = 'tool';

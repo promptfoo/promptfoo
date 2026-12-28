@@ -2175,7 +2175,12 @@ describe('loading assertion traces', () => {
       });
       it('rejects an ambiguous local wrapper even when the native count matches', async () => {
         const wrapper = { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000 };
-        expect(await grade({type: 'trace-span-count', value: {min: 1}}, imported, [tool('lookup'), wrapper])).toMatchObject({
+        expect(
+          await grade({ type: 'trace-span-count', value: { min: 1 } }, imported, [
+            tool('lookup'),
+            wrapper,
+          ]),
+        ).toMatchObject({
           pass: false,
           reason: expect.stringContaining('ambiguous'),
         });
