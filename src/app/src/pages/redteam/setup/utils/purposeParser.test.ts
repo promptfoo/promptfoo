@@ -230,6 +230,19 @@ It's a "complex" app with <special> & characters!
   });
 
   describe('partial matches', () => {
+    it('keeps unfamiliar subheadings and scalar fields when round-tripping YAML', () => {
+      const purpose = 'Support bills.\nFor billing (US):\nProtect account data.';
+      const definition = purposeToApplicationDefinition(`Application Purpose:\n${purpose}`);
+      const serialized = applicationDefinitionToPurpose({
+        ...definition,
+        redteamUser: 12345 as unknown as string,
+      });
+      expect(purposeToApplicationDefinition(serialized)).toMatchObject({
+        purpose,
+        redteamUser: '12345',
+      });
+    });
+
     it('parses only recognized sections', () => {
       const purpose = `Application Purpose:
 \`\`\`

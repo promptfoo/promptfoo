@@ -28,6 +28,10 @@ const SECTION_MAPPINGS: Record<string, keyof ApplicationDefinition> = {
   'Connected Systems the LLM Agent Has Access To': 'connectedSystems',
 };
 
+function isKnownTitle(title: string | undefined): boolean {
+  return title !== undefined && Object.prototype.hasOwnProperty.call(SECTION_MAPPINGS, title);
+}
+
 export const applicationDefinitionToPurpose = (
   applicationDefinition: Config['applicationDefinition'],
 ) => {
@@ -38,7 +42,7 @@ export const applicationDefinitionToPurpose = (
   }
 
   for (const [header, field] of Object.entries(SECTION_MAPPINGS)) {
-    const content = applicationDefinition[field];
+    const content = String(applicationDefinition[field] ?? '');
     if (content) {
       // Keep code samples inside the section by using a longer fence than any in its content.
       let fenceLength = 3;
@@ -111,8 +115,7 @@ export function purposeToApplicationDefinition(purpose: string | undefined): App
   }
 
   const sections = parsePurposeSections(purpose).filter(
-    ({ title, content, fenced }) =>
-      (content || fenced) && Object.prototype.hasOwnProperty.call(SECTION_MAPPINGS, title),
+    ({ title, content, fenced }) => (content || fenced) && isKnownTitle(title),
   );
   if (!sections.length) {
     definition.purpose = purpose.replace(/\r\n/g, '\n').trim();
@@ -164,7 +167,7 @@ export function parsePurposeSections(purpose: string) {
     } else if (
       heading &&
       headingTitle &&
-      (!heading[1] || Object.prototype.hasOwnProperty.call(SECTION_MAPPINGS, headingTitle))
+      (isKnownTitle(headingTitle) || (!heading[1] && (fenced || !isKnownTitle(title))))
     ) {
       finishSection();
       title = headingTitle;
