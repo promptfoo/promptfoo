@@ -614,20 +614,17 @@ async function prepareCombinedConfig(
       typeof config.providers !== 'function',
       'Providers cannot be a function for multiple configs',
     );
-    if (typeof config.providers === 'string') {
-      if (!seenProviders.has(config.providers)) {
-        providers.push(config.providers);
-        seenProviders.add(config.providers);
-      }
-    } else if (Array.isArray(config.providers)) {
-      config.providers.forEach((provider) => {
+    const resolved = resolveProviderConfigs(config.providers ?? [], { basePath });
+    const entries = typeof resolved === 'string' ? [resolved] : resolved;
+    if (Array.isArray(entries)) {
+      for (const provider of entries) {
         const scoped = scopeMultipartProvider(provider, basePath);
         const key = providerDedupeKey(scoped ? [basePath, provider] : provider, functionIds);
         if (!seenProviders.has(key)) {
           providers.push(provider);
           seenProviders.add(key);
         }
-      });
+      }
     }
   });
 
