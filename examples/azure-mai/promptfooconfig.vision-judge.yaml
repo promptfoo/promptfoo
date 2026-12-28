@@ -11,8 +11,6 @@ providers:
   - id: azure:image:mai-image-2-6
     config:
       model: MAI-Image-2.6
-      width: 1024
-      height: 1024
 
 defaultTest:
   options:
