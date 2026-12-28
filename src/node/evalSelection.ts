@@ -48,10 +48,7 @@ function resolveGraders(
   configuredProviders: TestSuite['providers'],
   used?: Set<TestSuite['providers'][number]>,
 ) {
-  const providerMap = Object.assign(
-    buildConfiguredProviderMap(configuredProviders),
-    buildConfiguredProviderMap(testSuite.providers),
-  );
+  const providerMap = buildConfiguredProviderMap([...configuredProviders, ...testSuite.providers]);
   function withGraders<T extends Partial<TestCase>>(test: T): T {
     const copy = { ...test };
     resolveRuntimeGradingProviderReferences(copy, providerMap, used);
@@ -169,7 +166,25 @@ export function applyTestSelection(
           promptContentIds: promptIndices && testSuite.prompts.map(promptContentId),
         }
       : undefined;
-  return { testSuite: resolvedSuite, config, selection };
+  // Authorize only executed providers and graders. Keep file-expanded secrets local.
+  const permissionProviders = originalProviders.flatMap((provider, index) => {
+    if (!used.has(provider)) {
+      return [];
+    }
+    const ref = configs[sources[index]];
+    if (typeof ref !== 'string' || !ref.startsWith('file://')) {
+      return [ref];
+    }
+    const linkedTargetId = provider.config?.linkedTargetId;
+    return [
+      {
+        id: provider.id(),
+        label: provider.label,
+        ...(linkedTargetId && { config: { linkedTargetId } }),
+      },
+    ];
+  });
+  return { testSuite: resolvedSuite, config, selection, permissionProviders };
 }
 
 export function restoreEvalSelection(

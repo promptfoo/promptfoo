@@ -2220,6 +2220,7 @@ describe('cloud utils', () => {
           },
           'https://user:url-password@example.test/path?api_key=url-query-secret',
           'webhook:https://user:url-password@example.test/private-path',
+          'exec:python provider.py --api-key private-argument',
           // The Node API also accepts provider instances beyond the YAML schema.
           {
             id: () => 'runtime-fixture',
@@ -2249,6 +2250,7 @@ describe('cloud utils', () => {
           { id: 'promptfoo://provider/map-target' },
           'https',
           'webhook',
+          'exec',
           { id: 'runtime-fixture', config: { linkedTargetId } },
         ],
         metadata: config.metadata,

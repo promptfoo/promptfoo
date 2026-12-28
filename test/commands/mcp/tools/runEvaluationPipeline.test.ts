@@ -535,7 +535,15 @@ describe('MCP evaluation execution contract', () => {
     expect(JSON.stringify(checked.providers)).not.toContain('resolved-fixture-secret');
   });
 
-  it('retains a single provider file and replays only the selected sibling', async () => {
+  it('reports sharing failure without leaking server details or discarding grades', async () => {
+    vi.mocked(createShareableUrl).mockRejectedValue(new Error('private-server-message'));
+    const response = await run({ share: true, write: false, promptFilter: '0' });
+    expect(response.success).toBe(true);
+    expect(response.data.eval).toMatchObject({ shared: false, shareableUrl: null });
+    expect(JSON.stringify(response)).not.toContain('private-server-message');
+  });
+
+  it('keeps file credentials local and preserves the selected column inside the file', async () => {
     const file = path.join(directory, 'providers.json');
     await writeFile(
       file,
@@ -550,11 +558,30 @@ describe('MCP evaluation execution contract', () => {
       prompts: ['Hello'],
       tests: [{ vars: {} }],
     });
+    const permissions = vi.spyOn(cloud, 'checkCloudPermissions');
     const response = await run({ providerFilter: 'Allowed', write: true });
+    expect(permissions.mock.calls[0][0].providers).toEqual([{ id: 'echo', label: 'Allowed' }]);
     expect(response.success, response.error).toBe(true);
     const saved = await Eval.findById(response.data.eval.id);
     expect(saved?.config.providers).toEqual([reference]);
     expect(saved?.runtimeOptions?.selection?.generationProviderIndices).toEqual([1]);
+  });
+
+  it('lets beforeAll widen prompt routing for a selected prompt', async () => {
+    const hook = path.join(directory, 'route.cjs');
+    await writeFile(
+      hook,
+      "exports.beforeAll = ({ suite }) => { suite.providerPromptMap.echo = ['*']; };",
+    );
+    await writeConfig({
+      prompts: ['one', 'two'],
+      providers: [{ id: 'echo', prompts: ['one'] }],
+      tests: [{ vars: {} }],
+      extensions: ['file://' + hook + ':beforeAll'],
+    });
+    const response = await run({ promptFilter: '1', write: false });
+    expect(response.success, response.error).toBe(true);
+    expect(response.data.results.totalEvals).toBe(1);
   });
 
   it('keeps the selected provider configuration for sharing and replay', async () => {
@@ -710,7 +737,7 @@ describe('MCP evaluation execution contract', () => {
     expect(permissions.mock.calls[0][0].providers).toEqual([target]);
   });
 
-  it.each(['assertion', 'options'])(
+  it.each(['assertion', 'options', 'same-id'])(
     'retains a configured %s grader without generating extra columns',
     async (location) => {
       const permissions = vi.spyOn(cloud, 'checkCloudPermissions').mockResolvedValue();
@@ -723,7 +750,10 @@ describe('MCP evaluation execution contract', () => {
         prompt,
       ) {
         return {
-          output: this.label === 'Grader' ? '{"pass":true,"score":1,"reason":"local"}' : prompt,
+          output:
+            this.label === (location === 'same-id' ? 'Target' : 'Grader')
+              ? '{"pass":true,"score":1,"reason":"local"}'
+              : prompt,
         };
       });
       const assertion = { type: 'llm-rubric', value: 'a greeting' };
@@ -736,7 +766,10 @@ describe('MCP evaluation execution contract', () => {
             vars: {},
             ...(location === 'assertion'
               ? { assert: [{ ...assertion, provider: 'Grader' }] }
-              : { options: { provider: { text: 'Grader' } }, assert: [assertion] }),
+              : {
+                  options: { provider: { text: location === 'same-id' ? 'echo' : 'Grader' } },
+                  assert: [assertion],
+                }),
           },
         ],
       });
@@ -745,7 +778,9 @@ describe('MCP evaluation execution contract', () => {
       expect(response.data.results.stats).toMatchObject({ successes: 1, errors: 0 });
       expect(call).toHaveBeenCalledTimes(2);
       expect(response.data.results.totalEvals).toBe(1);
-      expect(permissions.mock.calls[0][0].providers).toEqual(providers);
+      expect(permissions.mock.calls[0][0].providers).toEqual(
+        location === 'same-id' ? providers.slice(0, 1) : providers,
+      );
     },
   );
 

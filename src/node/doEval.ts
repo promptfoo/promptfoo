@@ -576,8 +576,9 @@ async function doEvalWithEnv(
     // Application callers can select resolved inputs inside the evaluation's env scope.
     // Keep this callback separate from options loaded from user configuration.
     let selection: EvalRuntimeOptions['selection'];
+    let permissionProviders: UnifiedConfig['providers'] | undefined;
     if (prepareTestSuite) {
-      ({ testSuite, config, selection } = applyTestSelection(
+      ({ testSuite, config, selection, permissionProviders } = applyTestSelection(
         testSuite,
         config,
         prepareTestSuite,
@@ -835,7 +836,9 @@ async function doEvalWithEnv(
       });
     }
 
-    await checkCloudPermissions(config);
+    await checkCloudPermissions(
+      permissionProviders ? { ...config, providers: permissionProviders } : config,
+    );
 
     const providerFilter = resumeEval ? persistedProviderFilter : cliProviderFilter;
 
@@ -1201,7 +1204,6 @@ async function doEvalWithEnv(
       }
       if (shareableUrl) {
         evalRecord.shared = true;
-        ret.shareableUrl = shareableUrl;
         if (spinner) {
           spinner.succeed(shareableUrl);
         } else {
@@ -1212,7 +1214,7 @@ async function doEvalWithEnv(
       }
     }
 
-    logger.debug(`Shareable URL: ${shareableUrl}`);
+    ret.shareableUrl = shareableUrl ?? undefined;
 
     // Write outputs after share completes (so we can include shareableUrl)
     warnOnDegradedJsonlRecovery(evalRecord, paths);

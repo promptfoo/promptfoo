@@ -98,7 +98,7 @@ After restarting your AI tool, you should see promptfoo tools available. Try ask
 
 - **`list_evaluations`** - Browse your evaluation runs with optional dataset filtering
 - **`get_evaluation_details`** - Get results, metrics, and test cases for an eval
-- **`run_evaluation`** - Execute evaluations with custom parameters, test case filtering, and concurrency control
+- **`run_evaluation`** - Execute evaluations with custom parameters, test case filtering, and concurrency control. With `"share": true`, the tool uploads results to the configured sharing service. Check `eval.shared` separately from evaluation status. On success, `eval.shareableUrl` contains the link.
 - **`share_evaluation`** - Generate publicly shareable URLs for evaluation results
 
 ### Generation Tools
