@@ -114,16 +114,19 @@ function getRawFilterCoverageError(
 }
 
 function getLocalAncestors(spans: TraceSpan[], parentId: string) {
-  const byId = new Map(spans.map((span) => [span.spanId, span]));
+  const byId = new Map<string, TraceSpan | null>();
+  for (const span of spans) {
+    byId.set(span.spanId, byId.has(span.spanId) ? null : span);
+  }
   const ancestors: TraceSpan[] = [];
-  const seen = new Set<string>();
   let id: string | undefined = parentId;
-  while (id && !seen.has(id)) {
+  while (id && byId.has(id)) {
     const span = byId.get(id);
-    if (!span) {
-      break;
+    // A duplicated ID, cycle or native ancestor cannot identify a local wrapper.
+    if (!span || span.attributes?.['promptfoo.openai.hosted_trace']) {
+      return { spans: [], unresolvedId: id };
     }
-    seen.add(id);
+    byId.set(id, null);
     ancestors.push(span);
     id = span.parentSpanId;
   }
@@ -415,7 +418,7 @@ export function prepareHostedTraceAssertion(
   const ancestors = getLocalAncestors(spans, parentId);
 
   if (!ancestors.spans.length) {
-    return 'The local provider wrapper is missing from the stored OpenAI Agents API trace.';
+    return 'The local provider wrapper is missing or ambiguous in the stored OpenAI Agents API trace.';
   }
   assertionValueContext.trace = { ...trace, spans: [...native, ...ancestors.spans] };
   return prepareRawTraceAssertion(

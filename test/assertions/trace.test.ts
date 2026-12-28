@@ -1601,6 +1601,14 @@ describe('loading assertion traces', () => {
           await grade(noDelete, { ...imported, spanCount: calls.length }, calls),
         ).toMatchObject({ pass: false });
       });
+      it('rejects an ambiguous local wrapper even when the native count matches', async () => {
+        const wrapper = { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000 };
+        expect(await grade(noDelete, imported, [tool('lookup'), wrapper])).toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('ambiguous'),
+        });
+      });
+
       it('keeps the exact 14/25 boundary when one of 25 timings or statuses is unknown', async () => {
         const capture = { ...imported, spanCount: 25 };
         const calls = Array.from(

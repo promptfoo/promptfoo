@@ -19,15 +19,6 @@ interface TraceSpanDurationValue {
 const percentileRank = (percentile: number, count: number) =>
   Math.max(1, Math.ceil((percentile * count) / 100));
 
-function calculatePercentile(durations: number[], percentile: number): number {
-  if (durations.length === 0) {
-    return 0;
-  }
-
-  const sorted = [...durations].sort((a, b) => a - b);
-  return sorted[percentileRank(percentile, sorted.length) - 1];
-}
-
 /** An empty match succeeds. With unbounded optional matches only finite selections can occur. */
 function meetsDurationThreshold(within: number, over: number, percentile: number): boolean {
   if (over === 0) {
@@ -175,8 +166,8 @@ export const handleTraceSpanDuration = (params: AssertionParams): GradingResult 
     }
   } else {
     // Check percentile
-    const durations = spanDurations.map((s) => s.duration);
-    const percentileValue = calculatePercentile(durations, percentile);
+    const durations = spanDurations.map((s) => s.duration).sort((a, b) => a - b);
+    const percentileValue = durations[percentileRank(percentile, durations.length) - 1];
 
     // The displayed milliseconds may round two native durations to the same number.
     const within = spanDurations.filter((span) => span.within).length;
