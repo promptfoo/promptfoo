@@ -928,6 +928,8 @@ export function hashConversationTurn(
     vars: (test.vars && authoredVarsHashes.get(test.vars)) ?? getDeclaredVars(test.vars),
     affixes: getPromptAffixes(test.options),
     registerInputs,
+    // A seeded answer is authored input. It replaces the provider call.
+    providerOutput: test.providerOutput || undefined,
   };
   return hashResultInput(input);
 }
@@ -1060,6 +1062,8 @@ function getLiveProviderIdentity(
   };
 }
 
+// Live graders already have the authored directory only. Other graders can still have the
+// directory that loading adds.
 function getGraderIdentity(provider: unknown, onLiveGrader?: () => void): unknown {
   if (isApiProvider(provider)) {
     onLiveGrader?.();
@@ -1075,7 +1079,7 @@ function getGraderIdentity(provider: unknown, onLiveGrader?: () => void): unknow
           getGraderIdentity(value, onLiveGrader),
         ]),
       )
-    : provider;
+    : removeBasePath(provider);
 }
 
 function hashGraderOptions(test: AtomicTestCase) {
@@ -1085,7 +1089,7 @@ function hashGraderOptions(test: AtomicTestCase) {
     hashResultInput(
       serializeForHash({
         ...options,
-        provider: removeBasePath(getGraderIdentity(options.provider)),
+        provider: getGraderIdentity(options.provider),
       }),
     )
   );
@@ -1099,9 +1103,7 @@ function hashLiveGraderAssertions(assertions: AtomicTestCase['assert']) {
       hasLiveGrader = true;
     }),
   ).assert;
-  return hasLiveGrader
-    ? hash('sha256', stableStringify(serializeForHash(getAssertionsIdentity(identity))))
-    : undefined;
+  return hasLiveGrader ? hash('sha256', stableStringify(serializeForHash(identity))) : undefined;
 }
 
 // A row can call a different target from the suite column. Snapshot only its

@@ -292,7 +292,8 @@ describe('evaluator execution control', () => {
       await evaluate(suite, record, { abortSignal: controller.signal, maxConcurrency: 1 });
 
       expect(provider.callApi).toHaveBeenCalledTimes(1);
-      expect(finalSave).toHaveBeenCalledTimes(1);
+      // One save marks the run as started, and one records its result.
+      expect(finalSave).toHaveBeenCalledTimes(2);
       expect(record.hasIncompleteResults).toBe(true);
       expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(true);
     },
@@ -333,6 +334,30 @@ describe('evaluator execution control', () => {
       expect(provider.callApi).toHaveBeenCalledTimes(2);
       expect(reopened.hasIncompleteResults).toBe(false);
       expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(false);
+    },
+  );
+
+  it.each([false, true])(
+    'rejects SARIF for a run that was killed after it saved some rows (resume: %s)',
+    async (resume) => {
+      const provider = createMockProvider({ response: { output: 'answer' } });
+      const suite = { ...singleStep(provider), tests: [{}, {}] };
+      const record = await Eval.create({}, suite.prompts);
+      cliState.resume = resume;
+      const reopen = async () => (await Eval.findById(record.id))!;
+      provider.callApi.mockImplementation(async () => {
+        // A killed process leaves the database as it is at this point.
+        const killed = await reopen();
+        expect(await killed.getResults()).toHaveLength(provider.callApi.mock.calls.length - 1);
+        await expect(createSarifLog(killed)).rejects.toThrow(/incomplete/i);
+        return { output: 'answer' };
+      });
+      const { results } = await (
+        await evaluate(suite, record, { maxConcurrency: 1 })
+      ).toEvaluateSummary();
+
+      expect(results).toMatchObject([{ success: true }, { success: true }]);
+      expect((await createSarifLog(await reopen())).runs[0].results).toEqual([]);
     },
   );
 

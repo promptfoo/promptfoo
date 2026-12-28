@@ -16,7 +16,7 @@ import { createSarifLog } from '../../src/util/sarif';
 import { createDeferred } from '../util/utils';
 import { evaluateSuite } from './helpers';
 
-import type { ApiProvider, AtomicTestCase, TestSuite } from '../../src/types/index';
+import type { ApiProvider, Assertion, AtomicTestCase, TestSuite } from '../../src/types/index';
 
 const provider: ApiProvider = { id: () => 'provider', callApi: async () => ({ output: 'raw' }) };
 
@@ -154,6 +154,32 @@ describe('evaluator transforms', () => {
       expect(changed[2]).not.toBe(original[2]);
       expect(changed[3]).toBe(original[3]);
     }
+  });
+
+  it.each([
+    ['stored output', '{{question}}', 'Shorten {{first}}'],
+    ['conversation', '{{_conversation | length}} {{question}}', 'Shorten it'],
+  ])('identifies a seeded provider output behind a later test (%s)', async (_, raw, question) => {
+    async function fingerprints(providerOutput: string) {
+      const record = await evaluateSuite(
+        {
+          providers: [provider],
+          prompts: [{ raw, label: 'prompt' }],
+          defaultTest: { assert: [{ type: 'equals', value: 'expected' }] },
+          tests: [
+            { vars: { question: 'seed' }, providerOutput, options: { storeOutputAs: 'first' } },
+            { vars: { question } },
+          ],
+        },
+        { maxConcurrency: 1 },
+      );
+      const rows = (await createSarifLog(record)).runs[0].results;
+      expect(rows).toHaveLength(2);
+      return rows.map((row) => row.partialFingerprints.promptfooResultHash);
+    }
+    const original = await fingerprints('apples');
+    expect(await fingerprints('apples')).toEqual(original);
+    expect((await fingerprints('pears'))[1]).not.toBe(original[1]);
   });
 
   it('keeps authored variables across a serialized beforeEach hook', async () => {
@@ -374,43 +400,61 @@ module.exports = Object.assign(make(0), { strict: make(0.1), lenient: make(0.2) 
     expect(await fingerprint('second')).not.toBe(first);
   });
 
-  it('distinguishes targets by an authored execution directory, not by the checkout', async () => {
-    const previousBasePath = cliState.basePath;
-    const fingerprint = async (checkout: string, directory?: string) => {
-      cliState.basePath = checkout;
-      const target = await loadApiProvider('exec:node provider.js', {
-        basePath: checkout,
-        options: { config: directory ? { basePath: path.join(checkout, directory) } : {} },
-      });
-      target.callApi = async () => ({ output: 'raw' });
-      const record = await evaluateSuite({
-        providers: [target],
-        prompts: [{ raw: 'input', label: 'prompt' }],
-        tests: [{ assert: [{ type: 'equals', value: 'expected' }] }],
-      });
-      const [result] = (await createSarifLog(record)).runs[0].results;
-      return result.partialFingerprints.promptfooResultHash;
-    };
-    try {
-      const first = path.resolve('/checkout/first');
-      const second = path.resolve('/checkout/second');
-      const hashes = [
-        await fingerprint(first),
-        await fingerprint(first, 'a'),
-        await fingerprint(first, 'b'),
-      ];
-      expect(new Set(hashes).size).toBe(3);
-      expect([
-        await fingerprint(second),
-        await fingerprint(second, 'a'),
-        await fingerprint(second, 'b'),
-      ]).toEqual(hashes);
-      // A saved evaluation can contain the directory that loading added.
-      expect(await fingerprint(first, '.')).toBe(hashes[0]);
-    } finally {
-      cliState.basePath = previousBasePath;
-    }
-  });
+  it.each(['target', 'assertion grader', 'typed assertion grader', 'default grader'])(
+    'distinguishes a %s by its authored execution directory, not by the checkout',
+    async (role) => {
+      const previousBasePath = cliState.basePath;
+      const fingerprint = async (checkout: string, directory?: string) => {
+        cliState.basePath = checkout;
+        const loaded = await loadApiProvider('exec:node provider.js', {
+          basePath: checkout,
+          options: { config: directory ? { basePath: path.join(checkout, directory) } : {} },
+        });
+        loaded.callApi = async () => ({ output: '{"pass":false,"score":0,"reason":"failed"}' });
+        const isTarget = role === 'target';
+        const assertion: Assertion = isTarget
+          ? { type: 'equals', value: 'expected' }
+          : { type: 'llm-rubric', value: 'rubric' };
+        if (role === 'assertion grader') {
+          assertion.provider = loaded;
+        } else if (role === 'typed assertion grader') {
+          assertion.provider = { text: loaded };
+        }
+        const record = await evaluateSuite({
+          providers: [isTarget ? loaded : provider],
+          prompts: [{ raw: 'input', label: 'prompt' }],
+          tests: [
+            {
+              assert: [assertion],
+              options: role === 'default grader' ? { provider: loaded } : undefined,
+            },
+          ],
+        });
+        const [result] = (await createSarifLog(record)).runs[0].results;
+        expect(result.ruleId).toMatch(/^promptfoo\/assertion\//);
+        return result.partialFingerprints.promptfooResultHash;
+      };
+      try {
+        const first = path.resolve('/checkout/first');
+        const second = path.resolve('/checkout/second');
+        const hashes = [
+          await fingerprint(first),
+          await fingerprint(first, 'a'),
+          await fingerprint(first, 'b'),
+        ];
+        expect(new Set(hashes).size).toBe(3);
+        expect([
+          await fingerprint(second),
+          await fingerprint(second, 'a'),
+          await fingerprint(second, 'b'),
+        ]).toEqual(hashes);
+        // A saved evaluation can contain the directory that loading added.
+        expect(await fingerprint(first, '.')).toBe(hashes[0]);
+      } finally {
+        cliState.basePath = previousBasePath;
+      }
+    },
+  );
 
   it.each(['prompts.py', 'prompts.cjs'])(
     'distinguishes the exports of a prompt file with a shared label (%s)',

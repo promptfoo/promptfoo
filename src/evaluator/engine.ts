@@ -3098,10 +3098,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       !(await this.hasAllPlannedRows(processingContext.plannedIndexKeys))
     ) {
       this.store.setResultsIncomplete(true);
+    } else if (!this.store.resultPersistenceFailed) {
+      this.store.setResultsIncomplete(false);
     }
-    // Early exits skip finalizeEvaluation(). Record that rows are missing, so a
-    // reopened evaluation does not look complete.
-    if (this.store.persisted && this.store.hasIncompleteResults) {
+    // Early exits skip finalizeEvaluation().
+    if (this.store.persisted) {
       await this.store.save();
     }
   }
@@ -3804,19 +3805,23 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       varNames,
     });
 
-    await this.clearIncompleteAfterRecovery(plannedIndexKeys);
+    await this.clearIncompleteAfterCompletion(plannedIndexKeys);
     if (this.store.persisted) {
       await this.store.save();
     }
   }
 
-  /** A resume can restore the rows that an earlier run lost. Check them against the full plan. */
-  private async clearIncompleteAfterRecovery(plannedIndexKeys: string[]) {
-    if (
-      !cliState.resume ||
-      !this.store.hasIncompleteResults ||
-      this.store.resultPersistenceFailed
-    ) {
+  /** A killed process cannot record that rows are missing, so save the marker before they run. */
+  private async markIncompleteBeforeRun() {
+    if (this.store.persisted && !this.store.hasIncompleteResults) {
+      this.store.setResultsIncomplete(true);
+      await this.store.save();
+    }
+  }
+
+  /** Clear the marker only after every row of the full plan is saved, also after a resume. */
+  private async clearIncompleteAfterCompletion(plannedIndexKeys: string[]) {
+    if (!this.store.hasIncompleteResults || this.store.resultPersistenceFailed) {
       return;
     }
     if (await this.hasAllPlannedRows(plannedIndexKeys)) {
@@ -3998,6 +4003,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       logger.info(`Starting evaluation ${this.store.id}`);
     }
 
+    // A resume can still be refused, and then it must not change the saved evaluation.
+    if (!cliState.resume) {
+      await this.markIncompleteBeforeRun();
+    }
+
     // Add abort checks at key points
     checkAbort();
 
@@ -4090,6 +4100,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       this.store,
       this.retryErrorResultIds,
     );
+    // A retry replaces saved rows, but a resume runs only rows that are missing.
+    if (cliState.resume && !cliState.retryMode && runEvalOptions.length > 0) {
+      await this.markIncompleteBeforeRun();
+    }
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
