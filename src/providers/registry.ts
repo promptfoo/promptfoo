@@ -351,23 +351,24 @@ function configuredProviderFactory(
   };
 }
 
+const gatewayRoutes = new Map(
+  Object.entries({
+    chat: OpenAiChatCompletionProvider,
+    responses: OpenAiResponsesProvider,
+    completion: OpenAiCompletionProvider,
+    embedding: OpenAiEmbeddingProvider,
+    embeddings: OpenAiEmbeddingProvider,
+  }),
+);
+
 function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): ProviderFactory {
   const origin = `https://api.${gateway}.com`;
-  const routes = new Map(
-    Object.entries({
-      chat: OpenAiChatCompletionProvider,
-      responses: OpenAiResponsesProvider,
-      completion: OpenAiCompletionProvider,
-      embedding: OpenAiEmbeddingProvider,
-      embeddings: OpenAiEmbeddingProvider,
-      image: gateway === 'cometapi' ? OpenAiImageProvider : undefined,
-    }),
-  );
   return {
     test: (path) => path.startsWith(`${gateway}:`),
     create: async (path, { config = {}, env, id }, context) => {
       const [, type, ...parts] = path.split(':');
-      const Provider = routes.get(type);
+      const Provider =
+        gateway === 'cometapi' && type === 'image' ? OpenAiImageProvider : gatewayRoutes.get(type);
       const model = Provider ? parts.join(':') : path.slice(gateway.length + 1);
       if (!model.trim() || model.startsWith(':')) {
         throw new Error(`Use a model ID from the ${gateway} catalog.`);
@@ -378,8 +379,17 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
       });
       // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
       const endpoint = URL.parse(apiBaseUrl);
-      const native = endpoint?.protocol === 'https:' && endpoint.origin === origin;
-      const apiKeyEnvar = config.apiKeyEnvar || (native ? key : undefined);
+      if (
+        !endpoint ||
+        !['https:', 'http:'].includes(endpoint.protocol) ||
+        endpoint.username ||
+        endpoint.password
+      ) {
+        throw new Error(
+          `Use an HTTP(S) ${gateway} endpoint without credentials in the URL. Set apiKeyEnvar separately.`,
+        );
+      }
+      const apiKeyEnvar = config.apiKeyEnvar || (endpoint.origin === origin ? key : undefined);
       if (!apiKeyEnvar && !config.apiKey && config.apiKeyRequired !== false) {
         throw new Error(
           `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,

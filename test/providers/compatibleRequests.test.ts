@@ -160,7 +160,8 @@ it.each(['aimlapi', 'cometapi'])('%s keeps ambient keys off custom endpoints', a
   for (const endpoint of [
     config,
     { apiBaseUrl: `http://api.${gateway}.com/v1` },
-    { apiBaseUrl: `blob:https://api.${gateway}.com/id` },
+    { apiBaseUrl: `blob:https://api.${gateway}.com/id`, apiKeyRequired: false },
+    { apiBaseUrl: `https://user:secret@api.${gateway}.com/v1`, apiKey: 'supplied' },
   ]) {
     await expect(loadApiProvider(path, { options: { config: endpoint } })).rejects.toThrow(
       'apiKeyEnvar',
