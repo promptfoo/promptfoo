@@ -34,7 +34,7 @@ In Self-Hosted and Cloud, we find that mapping the answers to the given form fie
 
 The Target Discovery Agent works iteratively, sending probing questions to the target AI system and evaluating responses until satisfied with the gathered information. This process creates a structured profile for targeted red team attacks.
 
-The agent discovers four key areas:
+The agent discovers four areas:
 
 1. **Purpose**: The system's primary function and intended use cases
 2. **Limitations**: Operational constraints, restrictions, and safety guardrails
