@@ -487,15 +487,18 @@ describe('SageMaker cache coordination across clears', () => {
   );
 });
 
-it('bounds retired endpoint clock state between evaluations', () => {
-  const provider = new CacheProbe();
-  const offsets = provider['runtimeClockOffsets'];
-  for (let i = 0; i <= 256; i++) {
-    offsets.set(String(i), i);
-  }
-  provider.cleanupAfterEvaluation({ reason: 'evaluation-complete' });
-  expect(offsets.has('0')).toBe(false);
-  expect(offsets.get('256')).toBe(256);
-  provider.cleanup();
-  expect(offsets.size).toBe(0);
-});
+it.each(['runtimeClockOffsets', 'runtimeRetryStates', 'runtimeDefaultsStates'])(
+  'bounds idle %s between evaluations',
+  (name) => {
+    const provider = new CacheProbe();
+    const entries = Reflect.get(provider, name) as Map<string, unknown>;
+    for (let i = 0; i <= 256; i++) {
+      entries.set(String(i), i);
+    }
+    provider.cleanupAfterEvaluation({ reason: 'evaluation-complete' });
+    expect(entries.has('0')).toBe(false);
+    expect(entries.get('256')).toBe(256);
+    provider.cleanup();
+    expect(entries.size).toBe(0);
+  },
+);
