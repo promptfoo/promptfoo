@@ -2498,12 +2498,20 @@ export function sanitizeSchemaForGemini(
         : resolveLocalSchemaRef($ref, rootSchema);
     if (referenced) {
       expansionBudget.remaining -= 1;
-      return sanitizeSchemaForGemini(
-        { ...referenced, ...siblings },
-        rootSchema,
-        new Set([...seenRefs, seenKey]),
-        expansionBudget,
-      );
+      // Sanitize the two halves separately: the extended reference stack
+      // guards the referenced schema against cycles, but caller-owned
+      // siblings may legitimately reuse the same definition (e.g. a
+      // sibling `properties.child` pointing at the same `$defs` entry),
+      // so they keep the incoming stack. Sibling keys still win.
+      return {
+        ...sanitizeSchemaForGemini(
+          referenced,
+          rootSchema,
+          new Set([...seenRefs, seenKey]),
+          expansionBudget,
+        ),
+        ...sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget),
+      };
     }
     return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget);
   }

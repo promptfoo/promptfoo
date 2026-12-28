@@ -736,6 +736,39 @@ describe('sanitizeSchemaForGemini local $ref', () => {
     ).toEqual({ type: 'OBJECT', properties: { value: { type: 'STRING' } } });
   });
 
+  it('does not treat a sibling reuse of the same ref as a cycle', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          value: {
+            $ref: '#/$defs/Base',
+            properties: { child: { $ref: '#/$defs/Base' } },
+          },
+        },
+        $defs: {
+          Base: {
+            type: 'object',
+            properties: { name: { type: 'string' } },
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        value: {
+          type: 'OBJECT',
+          properties: {
+            child: {
+              type: 'OBJECT',
+              properties: { name: { type: 'STRING' } },
+            },
+          },
+        },
+      },
+    });
+  });
+
   it('resolves refs against an embedded $id resource, not the outer schema', () => {
     expect(
       sanitizeSchemaForGemini({
