@@ -92,6 +92,8 @@ export interface CallApiContextParams {
   isGrading?: boolean;
   /** Whether media evidence was selected for this grading call, before provider formatting. */
   hasGradingMedia?: boolean;
+  /** A binary rubric requires a reason even when a provider-derived verdict passes. */
+  binaryRubric?: boolean;
   // This was added so we have access to the grader inside the provider.
   // Vars and prompts should be access using the arguments above.
   test?: AtomicTestCase;

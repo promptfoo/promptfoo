@@ -38,7 +38,7 @@ const openAiResponse = (answer: unknown) => ({
   usage: { input_tokens: 12, output_tokens: 1, total_tokens: 13 },
 });
 
-it.each([
+const fixtures = [
   {
     id: 'google:decisions:gemini-decision-1',
     inputField: 'input',
@@ -76,7 +76,30 @@ it.each([
       ],
     }),
   },
-])('grades and classifies with the same config through $id', async (fixture) => {
+];
+
+it.each(fixtures)('reports a reason for binary rubric verdicts through $id', async (fixture) => {
+  for (const threshold of [0.75, 0.8]) {
+    respond(fixture.gradeResponse);
+    const result = await matchesLlmRubric(
+      rubric,
+      'We will refund your purchase.',
+      { provider: { id: fixture.id, config: { apiKey: 'test-key', threshold } } },
+      undefined,
+      { type: 'llm-rubric', value: rubric, gradingMode: 'binary' },
+    );
+    const pass = threshold === 0.75;
+    expect(result).toMatchObject({
+      pass,
+      score: Number(pass),
+      reason: expect.stringContaining(pass ? '>= threshold 0.75' : '< threshold 0.8'),
+    });
+    expect(result.metadata?.graderError).toBeUndefined();
+    expect(lastRequest().questions).toEqual(fixture.gradeQuestion);
+  }
+});
+
+it.each(fixtures)('grades and classifies with the same config through $id', async (fixture) => {
   const grading = {
     provider: {
       id: fixture.id,

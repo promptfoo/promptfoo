@@ -1048,6 +1048,7 @@ export async function runJsonGradingPrompt({
     vars,
     {
       ...providerCallContext,
+      binaryRubric: binary,
       hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
     providerPromptConfig,

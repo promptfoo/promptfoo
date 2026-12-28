@@ -152,7 +152,9 @@ export class GoogleDecisionsProvider implements ApiProvider {
       output: {
         pass,
         score,
-        ...(!pass && { reason: `Gemini Decisions score ${score} < threshold ${threshold}` }),
+        ...((!pass || context.binaryRubric) && {
+          reason: `Gemini Decisions score ${score} ${pass ? '>=' : '<'} threshold ${threshold}`,
+        }),
       },
     };
   }
