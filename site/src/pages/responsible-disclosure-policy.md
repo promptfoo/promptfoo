@@ -76,13 +76,11 @@ See also [OpenAI's Coordinated Vulnerability Disclosure Policy](https://openai.c
 
 ## Safe Harbor
 
-If you act in good faith and follow this policy, we will not pursue legal action against you for security research that:
+If you act in good faith and follow this policy, we will not pursue legal action against you for security research that meets all of these conditions.
 
-- Avoids privacy violations and data destruction
-- Avoids service disruption
-- Is limited to what is necessary to demonstrate the vulnerability
-- Does not involve accessing data that is not your own
-- Limits testing to Promptfoo-owned assets, or systems and accounts you own or are explicitly authorized to test (do not test third-party services, infrastructure, or other users' accounts)
+- Test only Promptfoo-owned assets or systems and accounts you own or are explicitly authorized to test. Exclude third-party services, infrastructure and other users' accounts.
+- Limit testing to what you need to demonstrate the vulnerability.
+- Access only your own data. Avoid privacy violations, data destruction and service disruption.
 
 ## Out-of-Scope
 
