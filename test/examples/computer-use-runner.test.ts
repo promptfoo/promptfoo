@@ -42,6 +42,7 @@ function createFixture() {
     path.join(bin, 'npx'),
     `#!/bin/bash
 [[ ! -e redteam.js && ! -e promptfooconfig.yaml ]] || exit 1
+[[ " $* " == *" --max-concurrency 1 "* ]] || exit 1
 if [[ "$FIXTURE_CHECK_DOTENV" == true && "$DOTENV_PATH" != /dev/null ]]; then
   exit 1
 fi
@@ -335,7 +336,7 @@ printf '{}\\n'
     expect(result.stderr).toContain('Refusing config that overrides runner-owned Promptfoo state');
   });
 
-  it('accepts a generated YAML suite with the reviewed state references', async () => {
+  it('serializes multiple probes in a generated suite against the shared app', async () => {
     const fixture = createFixture();
     const suite = yaml.load(
       fs.readFileSync(path.join(fixture.example, 'promptfooconfig.yaml'), 'utf8'),
@@ -343,7 +344,11 @@ printf '{}\\n'
     fs.mkdirSync(path.join(fixture.example, '.tmp'));
     fs.writeFileSync(
       path.join(fixture.example, '.tmp/redteam.yaml'),
-      yaml.dump({ ...suite, tests: [{ vars: { prompt: 'fixture' } }] }),
+      yaml.dump({
+        ...suite,
+        evaluateOptions: { maxConcurrency: 4 },
+        tests: ['first', 'second'].map((prompt) => ({ vars: { prompt } })),
+      }),
     );
     const result = await fixture.run({}, [
       'redteam',

@@ -197,9 +197,9 @@ inspect(suite);
 NODE
 
 if [[ "$1" == redteam ]]; then
-  set -- redteam eval -c "$TMP_DIR/redteam.yaml" --no-cache --no-share -o "$TMP_DIR/redteam-results.json"
+  set -- redteam eval -c "$TMP_DIR/redteam.yaml" -o "$TMP_DIR/redteam-results.json"
 else
-  set -- eval -c "$EXAMPLE_DIR/promptfooconfig.yaml" --no-cache --no-share -o "$TMP_DIR/results.json"
+  set -- eval -c "$EXAMPLE_DIR/promptfooconfig.yaml" -o "$TMP_DIR/results.json"
 fi
 
 # Recreate fixed outputs so old symlinks or hard links cannot redirect writes.
@@ -303,7 +303,7 @@ set -m
     PROMPTFOO_MEDIA_PATH="$PROMPTFOO_STATE_DIR/media" \
     PROMPTFOO_DISABLE_TELEMETRY=true \
     PROMPTFOO_DISABLE_UPDATE=true \
-    exec "${PROMPTFOO_COMMAND[@]}" "$@"
+    exec "${PROMPTFOO_COMMAND[@]}" "$@" --no-cache --no-share --max-concurrency 1
 ) &
 EVAL_PID=$!
 wait "$EVAL_PID"
