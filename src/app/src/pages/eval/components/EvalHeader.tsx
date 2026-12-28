@@ -97,24 +97,21 @@ export default function EvalHeader({
   );
 
   const probesCount = React.useMemo(() => {
-    // Comparison tables contain multiple runs, while stats belong to the selected run.
+    // Older reports normalize the stats count to zero even when no column
+    // recorded requests. Comparison columns cannot supply that evidence.
     const selected = stats?.tokenUsage?.numRequests;
     if (selected) {
       return selected;
     }
     let total: number | undefined;
-    for (const prompt of head.prompts) {
+    for (const prompt of head.prompts.slice(0, head.basePromptCount)) {
       const count = prompt.metrics?.tokenUsage?.numRequests;
       if (count != null) {
-        // getStats also initializes zero for older reports without any counts.
-        if (selected === 0) {
-          return 0;
-        }
         total = (total ?? 0) + count;
       }
     }
-    return total ?? totalResultsCount;
-  }, [stats, head.prompts, totalResultsCount]);
+    return total === undefined ? totalResultsCount : (selected ?? total);
+  }, [stats, head, totalResultsCount]);
 
   const handleEvalIdCopyClick = () => {
     if (evalId) {

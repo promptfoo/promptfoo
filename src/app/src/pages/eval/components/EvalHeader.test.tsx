@@ -19,7 +19,7 @@ vi.mock('./EvalSelectorKeyboardShortcut', () => ({ default: () => null }));
 
 const initialState = useTableStore.getState();
 
-function setCounts(counts: (number | undefined)[]) {
+function setCounts(counts: (number | undefined)[], basePromptCount?: number) {
   act(() => {
     useTableStore.setState({
       config: { metadata: { redteam: true } },
@@ -27,6 +27,7 @@ function setCounts(counts: (number | undefined)[]) {
       table: {
         head: {
           vars: [],
+          basePromptCount,
           prompts: counts.map((count, index) => ({
             id: `prompt-${index}`,
             raw: 'Fixture prompt',
@@ -98,10 +99,11 @@ describe('EvalHeader probe counts', () => {
     { counts: [5, 7], selected: 5, expected: 5 },
     { counts: [0, 7], selected: 0, expected: 0 },
     { counts: [undefined], selected: 0, expected: 12 },
+    { counts: [undefined, 7], selected: 0, expected: 12 },
   ])(
     'shows $expected for selected count $selected with $counts',
     async ({ counts, selected, expected }) => {
-      setCounts(counts);
+      setCounts(counts, 1);
       useTableStore.setState({
         stats: {
           successes: 1,
