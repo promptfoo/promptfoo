@@ -811,6 +811,15 @@ describe('MuseCodeProvider', () => {
     expect(result.output).toBeUndefined();
   });
 
+  it('does not link an unidentified turn to an earlier run', async () => {
+    const accepted = structuredClone(fixtureEvents[0]);
+    delete accepted.payload.command_id;
+    replay([accepted, ...fixtureEvents.slice(1)]);
+    expect(await provider().callApi(prompt)).toEqual({
+      error: expect.stringContaining('without a command ID'),
+    });
+  });
+
   it('decodes split UTF-8 chunks and accepts a final line without a newline', async () => {
     const events = structuredClone(fixtureEvents);
     events.at(-1)!.payload.text = '音楽 🎵';

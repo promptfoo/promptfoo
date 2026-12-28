@@ -128,7 +128,7 @@ function parseResponse(result: ProcessResult, requestedSession?: string): Provid
       ? undefined
       : `Muse Code exited with ${result.signal ? `signal ${result.signal}` : `code ${result.exitCode}`}`;
   let sessionId: string | undefined;
-  let turnCommand: unknown;
+  let turnCommand: string | undefined;
   let runId: string | undefined;
   let terminal: MuseEvent | undefined;
   for (const [line] of result.stdout.matchAll(/[^\n]+/g)) {
@@ -159,7 +159,11 @@ function parseResponse(result: ProcessResult, requestedSession?: string): Provid
       event.payload.command_kind === 'turn.submit'
     ) {
       // A resumed journal can contain a completed run before the new turn starts.
-      turnCommand = event.payload.command_id;
+      const commandId = event.payload.command_id;
+      if (typeof commandId !== 'string' || !commandId.trim()) {
+        return { error: 'Muse Code accepted a turn without a command ID' };
+      }
+      turnCommand = commandId;
       runId = undefined;
       terminal = undefined;
     } else if (
