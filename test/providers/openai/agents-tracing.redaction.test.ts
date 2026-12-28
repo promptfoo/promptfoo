@@ -1111,6 +1111,7 @@ describe('OTLPTracingExporter', () => {
       wrapped: 'cmd.exe /c cmdkey /pass:opaque',
       split: { command: 'cmd.exe /c cmdkey.exe', args: cmd.slice(1) },
       quoted: 'cmd.exe /c "cmdkey /pass:opaque"',
+      nestedQuotes: `sh -c '"cmdkey.exe" /pass:opaque'`,
       empty: 'cmdkey /pass: /generic:host',
       publicPath: 'cat /pass:public-report',
     });
@@ -1124,6 +1125,7 @@ describe('OTLPTracingExporter', () => {
     ]);
     expect(attributes.wrapped).toBe('cmd.exe /c cmdkey /pass:<redacted>');
     expect(attributes.quoted).toBe('cmd.exe /c <redacted>');
+    expect(attributes.nestedQuotes).toBe('sh -c <redacted>');
     expect(attributes.empty).toBe('cmdkey /pass: /generic:host');
     expect(attributes.publicPath).toBe('cat /pass:public-report');
   });

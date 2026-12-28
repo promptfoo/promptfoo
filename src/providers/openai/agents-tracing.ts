@@ -1149,7 +1149,7 @@ function argumentRedactor(context?: AttributeContext, command?: string) {
       return;
     }
     const arg = unquoteShellWord(word);
-    if (/\s\/pass:\S/i.test(arg) && /\bcmdkey(?:\.exe)?\s/i.test(arg)) {
+    if (/\s\/pass:\S/i.test(arg) && /\bcmdkey(?:\.exe)?["']?\s/i.test(arg)) {
       return '<redacted>'; // A quoted command can hide both the executable and the option.
     }
     if (mode === 'start') {
