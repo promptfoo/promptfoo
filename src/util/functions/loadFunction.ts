@@ -326,8 +326,9 @@ export async function loadCallbackFromFileUrl(
   fileRef: string,
   options: { logPrefix?: string; basePath?: string; lenient?: boolean } = {},
 ): Promise<Function> {
-  const { filePath, functionName } = parseFileUrl(fileRef);
-  const resolvedPath = resolveCallbackPath(filePath, options.basePath);
+  const effectiveBasePath = options.basePath ?? cliState.basePath ?? process.cwd();
+  const { filePath, functionName } = parseFileUrl(fileRef, { basePath: effectiveBasePath });
+  const resolvedPath = resolveCallbackPath(filePath, effectiveBasePath);
 
   const prefix = options.logPrefix ? `${options.logPrefix} ` : '';
   logger.debug(
