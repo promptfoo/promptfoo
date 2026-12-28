@@ -426,6 +426,7 @@ async function runAssertionInternal({
   providerResponse,
   traceId,
   traceData,
+  metricOnlySet,
   claimStoredGradingUsage,
 }: {
   prompt?: string;
@@ -438,6 +439,7 @@ async function runAssertionInternal({
   assertIndex?: number;
   traceId?: string;
   traceData?: TraceData | null;
+  metricOnlySet?: boolean;
   claimStoredGradingUsage?: () => boolean;
 }): Promise<GradingResult> {
   // Use resolved vars if provided, otherwise fall back to test.vars
@@ -500,6 +502,9 @@ async function runAssertionInternal({
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   const evidenceError = traceEvidenceError(baseType, context.trace, providerResponse.cached);
   if (evidenceError) {
+    if (assertion.weight !== 0 && !metricOnlySet) {
+      throw new MissingRequiredTraceError(evidenceError);
+    }
     return failure(evidenceError);
   }
   if (typeof renderedValue === 'string') {
@@ -883,6 +888,7 @@ export async function runAssertions({
       assertIndex: index,
       traceId,
       traceData: preloadedTraceData,
+      metricOnlySet: assertResult.parentAssertionSet?.assertionSet.weight === 0,
       claimStoredGradingUsage,
     });
 
