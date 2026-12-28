@@ -1,498 +1,151 @@
-import React from 'react';
+import { screen } from '@testing-library/react';
+import { expect, it } from 'vitest';
+import { renderTarget, savedConfig } from './testutils';
 
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { render as rtlRender, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
-import A2AEndpointConfiguration from './A2AEndpointConfiguration';
+const url = 'https://agent.test/a2a';
+const target = { id: 'a2a', config: { url } };
+const saved = () => savedConfig().target.config;
+const auth = () => saved().auth;
+const authType = () => screen.getByLabelText('Authentication Type');
+const format = () => screen.getByRole('button', { name: /Format/ });
+const editor = () => screen.getByPlaceholderText(/protocolVersion/);
+const next = () => screen.getByRole('button', { name: /Next/ });
+const token = '{{A2A_API_KEY}}';
+const field = (name: RegExp) => screen.getByLabelText(name, { selector: 'input' });
 
-import type { ProviderOptions } from '../../types';
+it('saves the shorthand and discovery settings separately from advanced JSON', async () => {
+  const { user, replace } = renderTarget('a2a', {
+    id: 'a2a',
+    config: { agentCardUrl: 'https://old.test/card', mode: 'send' },
+  });
+  expect(editor()).toHaveValue('{\n  "mode": "send"\n}');
+  const card = screen.getByLabelText('Agent Card URL');
+  const endpoint = screen.getByLabelText('A2A Endpoint URL');
+  // Discovery is the primary setup route.
+  await user.click(card);
+  await user.tab();
+  expect(endpoint).toHaveFocus();
+  const agentCardUrl = 'https://agent.test/.well-known/agent-card.json';
+  const id = 'a2a:https://agent.test/v1';
+  await replace(field(/Provider ID/), id);
+  await replace(card, agentCardUrl);
+  await replace(endpoint, url);
+  expect(savedConfig().target).toMatchObject({ id, config: { url, agentCardUrl, mode: 'send' } });
+  await user.click(screen.getByRole('button', { name: /Examples/ }));
+  expect(screen.getByText(/Endpoint shorthand/i)).toBeVisible();
+  expect(screen.getByText(/JSON Config Example/i)).toBeVisible();
+  const example = JSON.parse(editor().getAttribute('placeholder')!);
+  expect(example.transformResponse).toBe(
+    'result.output || result.message || JSON.stringify(result.raw)',
+  );
+});
 
-vi.mock('react-simple-code-editor', () => ({
-  default: ({ highlight, placeholder, value, onValueChange }: any) => {
-    highlight?.(value);
-
-    return (
-      <textarea
-        data-testid="code-editor"
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onValueChange(e.target.value)}
-      />
-    );
-  },
-}));
-
-const render = (ui: React.ReactElement) => {
-  return rtlRender(<TooltipProvider delayDuration={0}>{ui}</TooltipProvider>);
-};
-
-const renderA2AConfiguration = (
-  initialTarget: ProviderOptions,
-  rawConfig = JSON.stringify({}, null, 2),
-  bodyError: string | React.ReactNode | null = null,
-) => {
-  const updateSpy = vi.fn();
-  const setRawConfigJsonSpy = vi.fn();
-  const onAdvancedConfigErrorChangeSpy = vi.fn();
-
-  const Harness = () => {
-    const [target, setTarget] = React.useState(initialTarget);
-    const [rawConfigJson, setRawConfigJson] = React.useState(rawConfig);
-
-    const updateCustomTarget = (field: string, value: unknown) => {
-      updateSpy(field, value);
-      setTarget((currentTarget) => {
-        if (field === 'id') {
-          return { ...currentTarget, id: value as string };
-        }
-
-        if (field === 'config') {
-          return { ...currentTarget, config: value as ProviderOptions['config'] };
-        }
-
-        return {
-          ...currentTarget,
-          config: {
-            ...(currentTarget.config ?? {}),
-            [field]: value,
-          },
-        };
-      });
-    };
-
-    const setRawConfigJsonWithSpy = (value: string) => {
-      setRawConfigJsonSpy(value);
-      setRawConfigJson(value);
-    };
-
-    return (
-      <A2AEndpointConfiguration
-        selectedTarget={target}
-        updateCustomTarget={updateCustomTarget}
-        rawConfigJson={rawConfigJson}
-        setRawConfigJson={setRawConfigJsonWithSpy}
-        bodyError={bodyError}
-        onAdvancedConfigErrorChange={onAdvancedConfigErrorChangeSpy}
-      />
-    );
+it('keeps structured endpoint and credentials authoritative through advanced edits and formatting', async () => {
+  const credentials = { type: 'bearer', token };
+  const structured = { url, agentCardUrl: 'https://agent.test/card', auth: credentials };
+  const { user, replace } = renderTarget('a2a', {
+    id: 'a2a',
+    config: { ...structured, old: 'remove' },
+  });
+  const fields = {
+    tenant: 'team',
+    mode: 'stream',
+    polling: { enabled: false, intervalMs: 2000, timeoutMs: 120000 },
+    protocolVersion: '1.0',
+    headers: { 'X-Trace': '{{trace}}' },
+    transformResponse: 'text',
   };
+  const conflicting = {
+    ...fields,
+    url: 'https://other.test',
+    agentCardUrl: 'https://other.test/card',
+    auth: { type: 'bearer', token: 'wrong' },
+  };
+  await replace(editor(), JSON.stringify(conflicting));
+  expect(saved()).toEqual({ ...fields, ...structured });
+  await user.click(format());
+  expect(editor()).toHaveValue(JSON.stringify(conflicting, null, 2));
+  expect(saved()).toEqual({ ...fields, ...structured });
+});
 
-  render(<Harness />);
+it.each([
+  ['[]', 'Advanced configuration must be a JSON object'],
+  ['{', 'Invalid JSON configuration'],
+])('blocks continuing with an invalid draft %s until corrected', async (invalid, error) => {
+  const config = { url, tenant: 'team' };
+  const { user, replace, onNext } = renderTarget('a2a', { id: 'a2a', config });
+  await replace(editor(), invalid);
+  expect(screen.getByText(error)).toBeVisible();
+  expect(format()).toBeDisabled();
+  expect(saved()).toEqual(config);
+  await user.click(next());
+  expect(onNext).not.toHaveBeenCalled();
+  await replace(editor(), '{"tenant":"revised"}');
+  expect(saved()).toEqual({ url, tenant: 'revised' });
+  await user.click(next());
+  expect(onNext).toHaveBeenCalled();
+});
 
-  return { updateSpy, setRawConfigJsonSpy, onAdvancedConfigErrorChangeSpy };
-};
-
-describe('A2AEndpointConfiguration', () => {
-  it('should render friendly A2A connection, auth, and advanced fields', async () => {
-    const user = userEvent.setup();
-    const { updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {
-        url: '',
-      },
-    });
-
-    const agentCardUrlInput = screen.getByLabelText(/Agent Card URL/i);
-    const endpointUrlInput = screen.getByLabelText(/A2A Endpoint URL/i);
-
-    expect(agentCardUrlInput).toBeInTheDocument();
-    expect(endpointUrlInput).toBeInTheDocument();
-    expect(
-      agentCardUrlInput.compareDocumentPosition(endpointUrlInput) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.queryByLabelText(/Request Mode/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Enable polling/i)).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/Authentication Type/i)).toBeInTheDocument();
-    expect(screen.getByText(/Advanced Configuration \(JSON\)/i)).toBeInTheDocument();
-
-    await user.type(endpointUrlInput, 'https://agent.example.com/a2a');
-    expect(updateSpy).toHaveBeenCalledWith('url', 'https://agent.example.com/a2a');
-
-    await user.click(screen.getByLabelText(/Authentication Type/i));
-    await user.click(screen.getByRole('option', { name: 'Bearer Token' }));
-    expect(updateSpy).toHaveBeenCalledWith('auth', { type: 'bearer', token: '' });
-
-    await user.click(screen.getByPlaceholderText('{{A2A_API_KEY}}'));
-    await user.paste('{{A2A_API_KEY}}');
-    await waitFor(() => {
-      expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-        type: 'bearer',
-        token: '{{A2A_API_KEY}}',
-      });
-    });
+it('isolates bearer, basic and API key credentials as the authentication type changes', async () => {
+  const { user, replace, select } = renderTarget('a2a', target);
+  await select(authType(), 'Bearer Token');
+  expect(auth()).toEqual({ type: 'bearer', token: '' });
+  await replace(field(/Bearer Token/), token);
+  expect(auth()).toEqual({ type: 'bearer', token });
+  await select(authType(), 'Basic Auth');
+  expect(auth()).toEqual({ type: 'basic', username: '', password: '' });
+  await replace(field(/Username/), 'agent-user');
+  const password = field(/^Password/);
+  await replace(password, 'basic-secret');
+  expect(auth()).toEqual({ type: 'basic', username: 'agent-user', password: 'basic-secret' });
+  expect(password).toHaveAttribute('type', 'password');
+  await user.click(screen.getByRole('button', { name: /Show password/ }));
+  expect(password).toHaveAttribute('type', 'text');
+  await select(authType(), 'API Key');
+  expect(auth()).toEqual({ type: 'api_key', placement: 'header', keyName: 'X-API-Key', value: '' });
+  await select(screen.getByLabelText('Placement'), 'Query Parameter');
+  await replace(field(/Key Name/), 'api_key');
+  await replace(field(/API Key Value/), token);
+  expect(saved()).toEqual({
+    url,
+    auth: { type: 'api_key', keyName: 'api_key', placement: 'query', value: token },
   });
+});
 
-  it('should update structured connection fields and show examples', async () => {
-    const user = userEvent.setup();
-    const { setRawConfigJsonSpy, updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {
-        agentCardUrl: 'https://agent.example.com/.well-known/agent-card.json',
-        mode: 'send',
-      },
-    });
-
-    await waitFor(() => {
-      expect(setRawConfigJsonSpy).toHaveBeenCalledWith(JSON.stringify({ mode: 'send' }, null, 2));
-    });
-
-    await user.clear(screen.getByLabelText(/Provider ID/i));
-    await user.paste('a2a:https://agent.example.com/a2a/v1');
-    expect(updateSpy).toHaveBeenCalledWith('id', 'a2a:https://agent.example.com/a2a/v1');
-
-    await user.clear(screen.getByLabelText(/Agent Card URL/i));
-    await user.paste('https://new-agent.example.com/.well-known/agent-card.json');
-    expect(updateSpy).toHaveBeenCalledWith(
-      'agentCardUrl',
-      'https://new-agent.example.com/.well-known/agent-card.json',
-    );
-
-    expect(screen.queryByText(/Endpoint shorthand/i)).not.toBeInTheDocument();
-    await user.click(screen.getByText('Examples'));
-    expect(screen.getByText(/Endpoint shorthand/i)).toBeInTheDocument();
-    expect(screen.getByText(/JSON Config Example/i)).toBeInTheDocument();
+it('drops resource owner credentials on returning to the client grant and clears OAuth for No Auth', async () => {
+  const { replace, select } = renderTarget('a2a', target);
+  await select(authType(), 'OAuth 2.0');
+  expect(auth()).toEqual({
+    type: 'oauth',
+    grantType: 'client_credentials',
+    tokenUrl: '',
+    clientId: '',
+    clientSecret: '',
+    scopes: [],
   });
-
-  it('should use an expression-style transformResponse in the advanced config placeholder', () => {
-    renderA2AConfiguration({
-      id: 'a2a',
-      config: {
-        url: '',
-      },
-    });
-
-    const placeholder = screen.getByTestId('code-editor').getAttribute('placeholder') ?? '';
-
-    expect(placeholder).toContain(
-      '"transformResponse": "result.output || result.message || JSON.stringify(result.raw)"',
-    );
-    expect(placeholder).not.toContain('"transformResponse": "return ');
+  const oauth = {
+    type: 'oauth',
+    tokenUrl: 'https://agent.test/token',
+    clientId: '{{A2A_CLIENT_ID}}',
+    clientSecret: '{{A2A_CLIENT_SECRET}}',
+    scopes: ['agent:invoke', 'tasks:read'],
+  };
+  await replace(field(/Token URL/), oauth.tokenUrl);
+  await replace(field(/Client ID/), oauth.clientId);
+  await replace(field(/Client Secret/), oauth.clientSecret);
+  const grant = screen.getByLabelText(/Grant Type/);
+  await select(grant, 'Username & Password');
+  await replace(field(/^Username/), 'oauth-user');
+  await replace(field(/^Password/), 'password');
+  await replace(field(/Scopes/), 'agent:invoke, tasks:read, ');
+  expect(auth()).toEqual({
+    ...oauth,
+    grantType: 'password',
+    username: 'oauth-user',
+    password: 'password',
   });
-
-  it('should configure basic and API key auth fields', async () => {
-    const user = userEvent.setup();
-    const { updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {},
-    });
-
-    await user.click(screen.getByLabelText(/Authentication Type/i));
-    await user.click(screen.getByRole('option', { name: 'Basic Auth' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'basic',
-      username: '',
-      password: '',
-    });
-
-    await user.type(screen.getByLabelText(/Username/i), 'agent-user');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'basic',
-      username: 'agent-user',
-      password: '',
-    });
-
-    await user.type(screen.getByLabelText(/Password/i, { selector: 'input' }), 'secret');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'basic',
-      username: 'agent-user',
-      password: 'secret',
-    });
-
-    await user.click(screen.getByRole('button', { name: /Show password/i }));
-    expect(screen.getByLabelText(/Password/i, { selector: 'input' })).toHaveAttribute(
-      'type',
-      'text',
-    );
-
-    await user.click(screen.getByLabelText(/Authentication Type/i));
-    await user.click(screen.getByRole('option', { name: 'API Key' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'api_key',
-      keyName: 'X-API-Key',
-      placement: 'header',
-      value: '',
-    });
-
-    await user.click(screen.getByLabelText(/Placement/i));
-    await user.click(screen.getByRole('option', { name: 'Query Parameter' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'api_key',
-      keyName: 'X-API-Key',
-      placement: 'query',
-      value: '',
-    });
-
-    await user.clear(screen.getByLabelText(/Key Name/i));
-    await user.paste('api_key');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'api_key',
-      keyName: 'api_key',
-      placement: 'query',
-      value: '',
-    });
-
-    await user.click(screen.getByLabelText(/API Key Value/i, { selector: 'input' }));
-    await user.paste('{{A2A_API_KEY}}');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'api_key',
-      keyName: 'api_key',
-      placement: 'query',
-      value: '{{A2A_API_KEY}}',
-    });
-  });
-
-  it('should configure OAuth auth fields and clear auth when no auth is selected', async () => {
-    const user = userEvent.setup();
-    const { updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {},
-    });
-
-    await user.click(screen.getByLabelText(/Authentication Type/i));
-    await user.click(screen.getByRole('option', { name: 'OAuth 2.0' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      tokenUrl: '',
-      clientId: '',
-      clientSecret: '',
-      scopes: [],
-    });
-
-    await user.type(screen.getByLabelText(/Token URL/i), 'https://agent.example.com/oauth/token');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '',
-      clientSecret: '',
-      scopes: [],
-    });
-
-    await user.click(screen.getByLabelText(/Client ID/i));
-    await user.paste('{{A2A_CLIENT_ID}}');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '',
-      scopes: [],
-    });
-
-    await user.click(screen.getByLabelText(/Client Secret/i, { selector: 'input' }));
-    await user.paste('{{A2A_CLIENT_SECRET}}');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: [],
-    });
-
-    await user.click(screen.getByLabelText(/Grant Type/i));
-    await user.click(screen.getByRole('option', { name: 'Username & Password' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'password',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: [],
-      username: '',
-      password: '',
-    });
-
-    await user.type(screen.getByLabelText(/^Username/i), 'oauth-user');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'password',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: [],
-      username: 'oauth-user',
-      password: '',
-    });
-
-    await user.type(screen.getByLabelText(/^Password/i, { selector: 'input' }), 'oauth-password');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'password',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: [],
-      username: 'oauth-user',
-      password: 'oauth-password',
-    });
-
-    await user.clear(screen.getByLabelText(/Scopes/i));
-    await user.paste('agent:invoke, tasks:read, ');
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'password',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: ['agent:invoke', 'tasks:read'],
-      username: 'oauth-user',
-      password: 'oauth-password',
-    });
-
-    await user.click(screen.getByLabelText(/Grant Type/i));
-    await user.click(screen.getByRole('option', { name: 'Client Credentials' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', {
-      type: 'oauth',
-      grantType: 'client_credentials',
-      tokenUrl: 'https://agent.example.com/oauth/token',
-      clientId: '{{A2A_CLIENT_ID}}',
-      clientSecret: '{{A2A_CLIENT_SECRET}}',
-      scopes: ['agent:invoke', 'tasks:read'],
-    });
-
-    await user.click(screen.getByLabelText(/Authentication Type/i));
-    await user.click(screen.getByRole('option', { name: 'No Auth' }));
-    expect(updateSpy).toHaveBeenLastCalledWith('auth', undefined);
-  });
-
-  it('should merge advanced JSON under structured A2A fields', async () => {
-    const user = userEvent.setup();
-    const { updateSpy } = renderA2AConfiguration(
-      {
-        id: 'a2a',
-        config: {
-          url: 'https://agent.example.com/a2a',
-          auth: { type: 'bearer', token: '{{A2A_API_KEY}}' },
-        },
-      },
-      '{}',
-    );
-
-    const advancedConfig = {
-      mode: 'stream',
-      tenant: 'acme',
-      protocolVersion: '1.0',
-      polling: {
-        enabled: false,
-        intervalMs: 2000,
-        timeoutMs: 120000,
-      },
-      headers: {
-        'X-Trace-Id': '{{traceId}}',
-      },
-      transformResponse: 'text',
-    };
-
-    const editor = screen.getByTestId('code-editor');
-    await user.clear(editor);
-    await user.paste(JSON.stringify(advancedConfig, null, 2));
-
-    await waitFor(() => {
-      expect(updateSpy).toHaveBeenLastCalledWith('config', {
-        ...advancedConfig,
-        url: 'https://agent.example.com/a2a',
-        auth: { type: 'bearer', token: '{{A2A_API_KEY}}' },
-      });
-    });
-  });
-
-  it('should format advanced JSON and keep structured fields when formatting succeeds', async () => {
-    const user = userEvent.setup();
-    const { setRawConfigJsonSpy, updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {
-        url: 'https://agent.example.com/a2a',
-      },
-    });
-
-    const editor = screen.getByTestId('code-editor');
-    await user.clear(editor);
-    await user.paste('{"mode":"stream","polling":{"enabled":false}}');
-    setRawConfigJsonSpy.mockClear();
-    updateSpy.mockClear();
-
-    await user.click(screen.getByRole('button', { name: /Format/i }));
-
-    const expectedConfig = {
-      mode: 'stream',
-      polling: { enabled: false },
-    };
-    expect(setRawConfigJsonSpy).toHaveBeenLastCalledWith(JSON.stringify(expectedConfig, null, 2));
-    expect(updateSpy).toHaveBeenLastCalledWith('config', {
-      ...expectedConfig,
-      url: 'https://agent.example.com/a2a',
-    });
-  });
-
-  it('should require advanced configuration to be a JSON object', async () => {
-    const user = userEvent.setup();
-    const { onAdvancedConfigErrorChangeSpy, updateSpy } = renderA2AConfiguration({
-      id: 'a2a',
-      config: {
-        url: 'https://agent.example.com/a2a',
-      },
-    });
-
-    updateSpy.mockClear();
-    onAdvancedConfigErrorChangeSpy.mockClear();
-
-    const editor = screen.getByTestId('code-editor');
-    await user.clear(editor);
-    await user.paste('[]');
-
-    await waitFor(() => {
-      expect(screen.getByText('Advanced configuration must be a JSON object')).toBeInTheDocument();
-      expect(onAdvancedConfigErrorChangeSpy).toHaveBeenLastCalledWith(
-        'Advanced configuration must be a JSON object',
-      );
-    });
-    expect(updateSpy).not.toHaveBeenCalledWith('config', expect.anything());
-  });
-
-  it('should show body errors and disable JSON formatting while they are present', () => {
-    renderA2AConfiguration(
-      {
-        id: 'a2a',
-        config: {
-          url: 'https://agent.example.com/a2a',
-        },
-      },
-      '{"mode":"send"}',
-      'Request body must contain {{prompt}}',
-    );
-
-    expect(screen.getByText('Request body must contain {{prompt}}')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Format/i })).toBeDisabled();
-  });
-
-  it('should report malformed advanced JSON without saving stale config', async () => {
-    const user = userEvent.setup();
-    const { updateSpy, onAdvancedConfigErrorChangeSpy } = renderA2AConfiguration(
-      {
-        id: 'a2a',
-        config: {
-          url: 'https://agent.example.com/a2a',
-          mode: 'send',
-        },
-      },
-      JSON.stringify({ mode: 'send' }, null, 2),
-    );
-
-    updateSpy.mockClear();
-    onAdvancedConfigErrorChangeSpy.mockClear();
-
-    const editor = screen.getByTestId('code-editor');
-    await user.clear(editor);
-    await user.paste('{');
-
-    await waitFor(() => {
-      expect(screen.getByText('Invalid JSON configuration')).toBeInTheDocument();
-      expect(onAdvancedConfigErrorChangeSpy).toHaveBeenLastCalledWith('Invalid JSON configuration');
-    });
-    expect(updateSpy).not.toHaveBeenCalledWith('config', expect.anything());
-  });
+  await select(grant, 'Client Credentials');
+  expect(auth()).toEqual({ ...oauth, grantType: 'client_credentials' });
+  await select(authType(), 'No Auth');
+  expect(saved()).toEqual({ url });
 });
