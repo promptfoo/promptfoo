@@ -270,7 +270,7 @@ function TableHeader({
   );
 }
 
-function comparisonOwner(source?: string, primary?: string) {
+function comparisonOwner(source?: string, primary?: string | null) {
   const { inComparisonMode, comparisonEvalIds } = useResultsViewSettingsStore.getState();
   return inComparisonMode && source && (source === primary || comparisonEvalIds.includes(source))
     ? source

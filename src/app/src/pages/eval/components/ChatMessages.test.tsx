@@ -154,29 +154,43 @@ it('remounts 1000 failed blob images on refresh while keeping successful media m
   }
 });
 
-it.each([false, true])(
-  'keeps shared-source recoveries mounted in either load order (%s)',
-  (reverse) => {
+it.each([
+  ['both recover', true, true, false],
+  ['both recover in reverse order', true, true, true],
+  ['only the second recovers', true, false, false],
+  ['the second loads without retry', false, false, false],
+] as const)(
+  'remounts shared blob images if any retry failed: %s',
+  (_, retrySecond, recover, reverse) => {
     const timers = useTestTimers();
     try {
-      const blobHash = (reverse ? 'ef' : 'cd').repeat(32);
-      const messages: Message[] = ['First image', 'Second image'].map((content) => ({
+      const messages: Message[] = ['first', 'second'].map((content) => ({
         role: 'user',
         content,
-        image: { blobRef: { uri: `promptfoo://blob/${blobHash}` } },
+        image: { blobRef: { uri: `promptfoo://blob/${'42'.repeat(32)}` } },
       }));
       const { rerender } = render(<ChatMessages messages={messages} mediaRefreshToken={{}} />);
-      const images = screen.getAllByAltText('Input');
-      act(() => images.forEach((image) => image.dispatchEvent(new Event('error'))));
-      act(() => timers.advanceBy(250));
+      const [first, second] = screen.getAllByAltText('Input');
       act(() => {
-        (reverse ? [...images].reverse() : images).forEach((image) =>
-          image.dispatchEvent(new Event('load')),
-        );
+        first.dispatchEvent(new Event('error'));
+        if (retrySecond) {
+          second.dispatchEvent(new Event('error'));
+        }
+        timers.advanceBy(250);
+        if (reverse) {
+          second.dispatchEvent(new Event('load'));
+        }
+        first.dispatchEvent(new Event(recover ? 'load' : 'error'));
+        if (!reverse) {
+          second.dispatchEvent(new Event('load'));
+        }
       });
-
       rerender(<ChatMessages messages={messages} mediaRefreshToken={{}} />);
-      screen.getAllByAltText('Input').forEach((image, index) => expect(image).toBe(images[index]));
+      const images = screen.getAllByAltText('Input');
+      expect(images[0] === first).toBe(recover);
+      if (recover) {
+        expect(images[1]).toBe(second);
+      }
     } finally {
       restoreTestTimers();
     }

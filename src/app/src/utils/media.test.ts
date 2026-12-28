@@ -373,10 +373,10 @@ it('discards failed media only when no mounted cell shares the source', () => {
   markMediaLoadFailed(shared, element);
 
   const stale = '/api/blobs/stale';
-  markMediaLoadFailed(stale, element);
+  markMediaLoadFailed(stale, document.createElement('img'));
   expect(getMediaRefreshKey(stale)).toBe(`${stale}:1`);
   for (let i = 0; i < 256; i++) {
-    markMediaLoadFailed(`/api/blobs/detached-${i}`, element);
+    markMediaLoadFailed(`/api/blobs/detached-${i}`, document.createElement('img'));
   }
   mounted.remove();
   expect(getMediaRefreshKey(stale)).toBe(`${stale}:0`);

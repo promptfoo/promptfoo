@@ -117,12 +117,12 @@ it('opens result details with images scoped to the report', async () => {
   const messages = JSON.stringify([
     { role: 'assistant', contentType: 'image', content: 'promptfoo://blob/' + hash },
   ]);
-  const result = {
+  const result: Partial<EvaluateResult> = {
     prompt: { raw: 'attack', label: 'attack' },
     response: { output: 'reply' },
     metadata: { messages },
-  } as EvaluateResult;
-  const failures = [{ prompt: 'attack', output: 'reply', result }];
+  };
+  const failures = [{ prompt: 'attack', output: 'reply', result: result as EvaluateResult }];
   renderWithLogs(<RiskCategoryDrawer {...props} failures={failures} />);
   await userEvent.click(screen.getByRole('button', { name: 'Details' }));
   await userEvent.click(screen.getByRole('tab', { name: 'Messages' }));

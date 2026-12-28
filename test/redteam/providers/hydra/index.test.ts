@@ -84,6 +84,7 @@ describe('HydraProvider', () => {
   it('reuses the saved grade for the externalized target image in final assertions', async () => {
     await runDbMigrations();
     await prepareBlobStore();
+    context.evaluationId = 'local';
     vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
     const image = 'data:image/png;base64,' + Buffer.alloc(1024).toString('base64');
     mockTargetProvider.callApi.mockResolvedValue({ output: image });

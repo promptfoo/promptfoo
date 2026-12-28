@@ -11,26 +11,27 @@ const MEDIA_URL_REGEX = /promptfoo:\/\/blob\/[a-f0-9]{32,64}|(?:https?:\/\/|\/)[
 const STORAGE_REF_REGEX = /storageRef:\/?([^\s)'"`]+)/gi;
 
 // Keep retries for every mounted source, including sources shared by several cells.
-const blobMediaRefreshVersions = new Map<string, number>();
+type Refresh = { version: number; failed: number };
+const refreshes = new Map<string, Refresh>();
 let updatesUntilSweep = 256;
 
-function rememberVersion(source: string, version: number) {
+function rememberRefresh(source: string, refresh: Refresh) {
   if (--updatesUntilSweep === 0) {
     const mounted = new Set(
       Array.from(document.querySelectorAll<HTMLElement>('[data-media-refresh-key]'), (node) =>
         node.dataset.mediaRefreshKey?.replace(/:\d+$/, ''),
       ),
     );
-    for (const url of blobMediaRefreshVersions.keys()) {
+    for (const url of refreshes.keys()) {
       if (!mounted.has(url)) {
-        blobMediaRefreshVersions.delete(url);
+        refreshes.delete(url);
       }
     }
     updatesUntilSweep = 256;
   }
-  blobMediaRefreshVersions.set(source, version);
+  refreshes.set(source, refresh);
 }
-const retries = new WeakMap<RetryableMediaElement, { version: number; timer?: number }>();
+const retries = new WeakMap<RetryableMediaElement, { refresh: Refresh; timer: number }>();
 const BLOB_MEDIA_RETRY_DELAY_MS = 250;
 
 type RetryableMediaElement = HTMLImageElement | HTMLSourceElement;
@@ -52,7 +53,7 @@ export function getMediaRefreshKey(source: string | undefined): string {
   if (!isBlobMediaSource(source)) {
     return 'stable';
   }
-  const version = blobMediaRefreshVersions.get(source) ?? 0;
+  const version = refreshes.get(source)?.version ?? 0;
   // Include the source so React never reuses a failed node for a different content hash while a
   // bounded retry is still pending for the old source.
   return `${source}:${version}`;
@@ -67,23 +68,18 @@ export function markMediaLoadFailed(
   source: string | undefined,
   element: RetryableMediaElement,
 ): void {
-  if (!isBlobMediaSource(source)) {
+  if (!isBlobMediaSource(source) || retries.has(element)) {
     return;
   }
-
-  const version = blobMediaRefreshVersions.get(source) ?? 0;
-  rememberVersion(source, version + 1);
-  if (retries.has(element)) {
-    return;
+  // Siblings mounted with the same key share a retry. A failed replacement starts a
+  // new group so callbacks from the old one cannot undo its version change.
+  let refresh = refreshes.get(source);
+  if (!refresh?.failed || element.dataset.mediaRefreshKey === getMediaRefreshKey(source)) {
+    refresh = { version: (refresh?.version ?? 0) + 1, failed: 0 };
+    rememberRefresh(source, refresh);
   }
-  const mountedVersion = element.dataset.mediaRefreshKey?.slice(source.length + 1);
-  const retry = {
-    version: mountedVersion === undefined ? version : Number(mountedVersion),
-    timer: undefined as number | undefined,
-  };
-  retries.set(element, retry);
-  retry.timer = window.setTimeout(() => {
-    retry.timer = undefined;
+  refresh.failed++;
+  const timer = window.setTimeout(() => {
     if (!element.isConnected) {
       retries.delete(element);
       return;
@@ -93,6 +89,7 @@ export function markMediaLoadFailed(
       (element.parentElement as HTMLMediaElement | null)?.load();
     }
   }, BLOB_MEDIA_RETRY_DELAY_MS);
+  retries.set(element, { refresh, timer });
 }
 
 export function markMediaLoadSucceeded(
@@ -107,20 +104,18 @@ export function markMediaLoadSucceeded(
     loadedElement instanceof HTMLMediaElement
       ? loadedElement.querySelector<HTMLSourceElement>('source')
       : loadedElement;
-  if (!element) {
+  const retry = element && retries.get(element);
+  if (!element || !retry) {
     return;
   }
-
-  const retry = retries.get(element);
-  const mountedVersion =
-    retry?.version ?? Number(element.dataset.mediaRefreshKey?.slice(source.length + 1));
-  window.clearTimeout(retry?.timer);
+  window.clearTimeout(retry.timer);
   retries.delete(element);
-  // An in-place retry keeps its original key. A replacement already has the new key.
-  if (mountedVersion === 0) {
-    blobMediaRefreshVersions.delete(source);
-  } else if (Number.isSafeInteger(mountedVersion)) {
-    rememberVersion(source, mountedVersion);
+  const { refresh } = retry;
+  if (--refresh.failed === 0 && refreshes.get(source) === refresh) {
+    // Keep the original key only when every failed sibling recovered in place.
+    if (--refresh.version === 0) {
+      refreshes.delete(source);
+    }
   }
 }
 

@@ -604,7 +604,7 @@ describe('evaluator', () => {
   describe('copy', () => {
     it('copies trusted blob references to the new owner', async () => {
       await prepareBlobStore();
-      const owner = await EvalFactory.create({ numResults: 0 });
+      const owner = await EvalFactory.create();
       const { ref } = await storeBlob(Buffer.from('copy'), 'image/png', {
         kind: 'image',
         evalId: owner.id,
