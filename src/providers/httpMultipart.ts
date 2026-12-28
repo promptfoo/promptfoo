@@ -240,6 +240,7 @@ async function loadFilePart(
     throw new Error(`Multipart source must be a regular file: ${renderedPath}`);
   }
   const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  abortSignal?.throwIfAborted();
   const file = await fs.open(canonicalPath, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0));
   try {
     const opened = await file.stat({ bigint: true });

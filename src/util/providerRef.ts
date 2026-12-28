@@ -308,6 +308,8 @@ export function restoreMultipartProviderDirectories(
   for (const [index, directory] of Object.entries(directories ?? {})) {
     invariant(
       Array.isArray(providers) &&
+        String(Number(index)) === index &&
+        typeof directory === 'string' &&
         path.isAbsolute(directory) &&
         scopeMultipartProvider(providers[Number(index)], directory),
       'Invalid saved multipart upload directory',
