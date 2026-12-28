@@ -11,6 +11,7 @@
  * API reference: https://docs.typesafe.ai/api
  */
 
+import { z } from 'zod';
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
@@ -76,6 +77,15 @@ type TypeSafeQuestion =
       criteria: Record<string, TypeSafeEntry | null>;
     };
 
+const images = z.record(
+  z.string().min(1),
+  z.object({
+    type: z.literal('image'),
+    format: z.enum(['jpg', 'jpeg', 'png']),
+    data_base64: z.base64().min(1),
+  }),
+);
+
 export interface TypeSafeConfig extends DecisionGradingConfig<TypeSafeEntry, TypeSafeEntry> {
   apiKey?: string;
   /** Defaults to https://api.typesafe.ai */
@@ -83,7 +93,7 @@ export interface TypeSafeConfig extends DecisionGradingConfig<TypeSafeEntry, Typ
   /** Regular provider: the questions to ask about each prompt, keyed by an id you choose. */
   questions?: Record<string, TypeSafeQuestion>;
   /** Images referenced in the state or questions. Only sent by the regular provider. */
-  assets?: Record<string, { type: 'image'; format: 'jpg' | 'jpeg' | 'png'; data_base64: string }>;
+  assets?: z.infer<typeof images>;
 }
 
 interface TypeSafeResponseBody {
@@ -278,7 +288,11 @@ export class TypeSafeProvider implements ApiProvider {
         error: `TypeSafe provider ${this.id()} needs \`questions\` in its config to answer prompts. To grade with Jev instead, use it as the provider for \`llm-rubric\` or \`classifier\` assertions.`,
       };
     }
-    const assets = Object.keys(config.assets ?? {}).length ? config.assets : undefined;
+    const parsed = images.safeParse(config.assets ?? {});
+    if (!parsed.success) {
+      return { error: 'TypeSafe assets must be named PNG or JPEG images with raw base64 content.' };
+    }
+    const assets = Object.keys(parsed.data).length ? parsed.data : undefined;
     if (!assets && Object.values(questions).some((q) => q?.type === 'box')) {
       return { error: 'TypeSafe Box questions require an image in `assets`.' };
     }

@@ -163,11 +163,17 @@ describe('llm-rubric', () => {
     const assets = { photo: { type: 'image', format: 'jpg', data_base64: 'AQID' } } as const;
     const questions = { mug: { type: 'box', instructions: 'Find the mug' } } as const;
     expect((await createProvider({ questions }).callApi('photo')).error).toContain('assets');
-    const provider = createProvider({ questions, assets });
+    const malformed = { photo: { ...assets.photo, data_base64: 'data:image/png;base64,AQID' } };
+    expect(
+      (await createProvider({ questions, assets: malformed }).callApi('photo')).error,
+    ).toContain('raw base64');
+    const configured = { photo: { ...assets.photo, token: 'private' } };
+    const provider = createProvider({ questions, assets: configured });
     const mug = { type: 'box', box: { left: 0.1, right: 0.3, top: 0.2, bottom: 0.5 } };
     reply({ model: 'jev-1.14.0', answers: { mug } });
     expect((await provider.callApi('photo')).output).toEqual({ mug });
-    expect(lastBody()).toMatchObject({ assets, questions, state: 'photo' });
+    expect(lastBody()).toMatchObject({ questions, state: 'photo' });
+    expect(lastBody().assets).toEqual(assets);
     expect(send.mock.calls[0][1]).toMatchObject({
       redirect: 'manual',
       headers: { 'TypeSafe-Danger-Zone-Images': 'true' },
