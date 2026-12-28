@@ -270,7 +270,7 @@ If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contai
 A `threshold` of `0` passes only when the combined score is nonnegative; negative scores can still fail. The same applies to an `assert-set` threshold. To collect a metric without requiring that individual assertion to pass, set `weight: 0` on the assertion instead.
 
 :::info
-Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
+Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, and makes trace measurements optional. Other children and the set's own `threshold` can still fail the set. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 :::
 
 ### Custom assertion scoring

@@ -474,7 +474,7 @@ Your application must carry the `traceparent` header into its own traces so Prom
 
 Promptfoo rejects the entire Tempo snapshot if the requested trace reports dropped attributes, events, or links, has invalid drop counters, or exceeds 10,000 unique span IDs. Missing, null, and zero counters are valid. Each valid span ID counts once, even if another field is malformed. Promptfoo skips spans from other traces.
 
-Promptfoo does not retry incomplete snapshots. Grading that requires an external trace reports an error when the evidence is unavailable. Use `--no-cache` to collect a fresh trace.
+Promptfoo does not retry incomplete snapshots. A required trace that is unavailable causes a row error even if the score threshold is met. To collect an optional trace metric, set its weight to zero. Use `--no-cache` to collect a fresh trace.
 
 #### Braintrust
 
