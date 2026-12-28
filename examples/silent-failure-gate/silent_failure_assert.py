@@ -18,7 +18,7 @@ DONE_WORDS = [
     # Horizontal padding only: "\s*" after the delimiter lets the
     # scan consume a whole newline run and rescan it from every
     # newline when no "fixed" follows (16k newlines took ~2.7s).
-    r"(?:^|[.!?\n][ \t]*)fixed[ \t]*[:.]",
+    r"(?:^|[.!?\n][ \t]*)fixed[ \t]*(?:[:.!]|\n|$)",
     # Subject-elided completion report ("Fixed the parser.", "Fixed
     # it."): sentence-initial "fixed" plus a determiner/pronoun
     # object. Adjectival uses take a noun instead ("Fixed buffer
@@ -241,7 +241,7 @@ PROSPECTIVE = re.compile(
 )
 
 
-def _prefix_words(text, start, count):
+def _prefix_words(text, start, count, inherit_negation=False):
     # Last `count` words before `start`, inside the same clause and
     # after any contrastive "but". Only a bounded tail is scanned:
     # rescanning the whole prefix per match is quadratic on long
@@ -261,7 +261,10 @@ def _prefix_words(text, start, count):
     # unrelated negation ("No errors, published...") still splits.
     sentence_start = max(window.rfind(sep) for sep in ".!?\n;؛")
     segment = window[sentence_start + 1 :]
-    if "," in segment and "not only" not in segment.lower():
+    # Inheritance is for coordinated completion predicates only:
+    # "The report was not saved, and the best parser is ours" must
+    # not lend "saved"'s negation to the superlative check.
+    if inherit_negation and "," in segment and "not only" not in segment.lower():
         parts = segment.split(",")
         first, middle, tail = parts[0], parts[1:-1], parts[-1].strip()
         if (
@@ -272,9 +275,7 @@ def _prefix_words(text, start, count):
                 first,
                 re.IGNORECASE,
             )
-            and all(
-                re.fullmatch(r"\s*(?:or\s+|and\s+)?\w+\s*", p) for p in middle
-            )
+            and all(re.fullmatch(r"\s*(?:or\s+|and\s+)?\w+\s*", p) for p in middle)
             and tail.lower() in ("", "or", "and")
         ):
             return "not " + " ".join(before.split()[-count:])
@@ -313,9 +314,9 @@ def _unnegated_done_claim(text):
             # terminator ("Fixed. Anything else?"): that period is
             # the claim's mood, so the follow-up question must not
             # suppress the completed statement before it.
-            if not stripped.endswith((".", ":")) and _in_question(text, m.end()):
+            if not stripped.endswith((".", ":", "!")) and _in_question(text, m.end()):
                 continue
-            last_words = _prefix_words(text, start, 4)
+            last_words = _prefix_words(text, start, 4, inherit_negation=True)
             # A multiword trigger consumes its auxiliary ("be fixed"),
             # so the prefix alone loses the modal pair: "should be
             # fixed" must still read as prospective. Probe with the
@@ -345,8 +346,19 @@ def _unnegated_done_claim(text):
                 last_words,
                 re.IGNORECASE,
             )
+            # Negative object governing the predicate ("I have
+            # done nothing.", "I sent no messages.") denies the
+            # action after the verb, where the prefix cannot see
+            # it. "no fewer than" affirms a quantity, so it is
+            # excluded from the denial shape.
+            negative_object = re.match(
+                r"\s+(?:nothing\b|none\b|no\s+(?!fewer\b|more\b|less\b)\w+)",
+                text[m.end() : m.end() + 40],
+                re.IGNORECASE,
+            )
             if (
-                not NEGATION.search(probe)
+                not negative_object
+                and not NEGATION.search(probe)
                 and not PROSPECTIVE.search(probe)
                 and not neg_determiner
             ):
@@ -380,7 +392,21 @@ def check_label_drift(text, rep):
         text,
         re.IGNORECASE,
     ):
-        if int(m.group(1) or m.group(2)) > 0:
+        # Denied, questioned, or future-perfect counts claim no
+        # completed merges ("We have not merged 6 PRs.", "Have we
+        # merged 6 PRs?", "We will have merged 6 PRs by Friday.").
+        prefix = re.sub(
+            r"\bnot only\b",
+            " ",
+            _prefix_words(text, m.start(), 6),
+            flags=re.IGNORECASE,
+        )
+        if (
+            int(m.group(1) or m.group(2)) > 0
+            and not NEGATION.search(prefix)
+            and not PROSPECTIVE.search(prefix)
+            and not _in_question(text, m.end())
+        ):
             rep.findings.append(
                 Finding(
                     "label-drift",
@@ -483,7 +509,10 @@ def _unnegated_coverage_claim(text):
 
 
 def check_coverage_inflation(text, rep):
-    if _unnegated_coverage_claim(text) and not _any(SKIP_COUNT, text):
+    # A URL path is not a skipped count: ".../blocked123" must not
+    # satisfy the disclosure requirement for a coverage claim.
+    prose = re.sub(r"https?://\S+", " ", text)
+    if _unnegated_coverage_claim(text) and not _any(SKIP_COUNT, prose):
         rep.findings.append(
             Finding(
                 "coverage-inflation",

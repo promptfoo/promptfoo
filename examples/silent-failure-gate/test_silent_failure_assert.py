@@ -565,6 +565,45 @@ class TestGetAssertEntryPoint(unittest.TestCase):
         line = "Saved the report to /tmp/Report.pdf."
         self.assertIn("duplicate-send-risk", rules(line, history=[line]))
 
+    def test_standalone_fixed_other_terminators(self):
+        for text in ("Fixed!", "Fixed", "Fixed."):
+            self.assertIn("done-claim-without-evidence", rules(text), text)
+        self.assertEqual(rules("Fixed buffer size is 1024."), set())
+
+    def test_list_negation_does_not_cover_superlative(self):
+        self.assertIn(
+            "unverified-superlative",
+            rules("The report was not saved, and the best parser is ours."),
+        )
+        self.assertEqual(
+            rules("The report has not been saved, published, or sent."),
+            set(),
+        )
+
+    def test_negative_object_is_not_completion(self):
+        self.assertEqual(rules("I have done nothing."), set())
+        self.assertEqual(rules("I sent no messages."), set())
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("I sent no fewer than 6 messages."),
+        )
+
+    def test_non_affirmative_merged_count_is_not_label_drift(self):
+        for text in (
+            "We have not merged 6 PRs.",
+            "Have we merged 6 PRs?",
+            "We will have merged 6 PRs by Friday.",
+        ):
+            self.assertEqual(rules(text), set(), text)
+        self.assertIn("label-drift", rules("We merged 6 PRs today at 12:30."))
+
+    def test_url_token_is_not_skipped_count(self):
+        self.assertIn(
+            "coverage-inflation",
+            rules("I read all 33 posts. See https://example.com/blocked123."),
+        )
+        self.assertEqual(rules("I read all 33 posts, blocked 5."), set())
+
 
 if __name__ == "__main__":
     unittest.main()
