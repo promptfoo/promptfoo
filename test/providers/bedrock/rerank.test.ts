@@ -91,6 +91,8 @@ describe('Bedrock Rerank', () => {
     'malformed',
     '{}',
     JSON.stringify({ query, documents: [] }),
+    JSON.stringify({ query: ' ', documents }),
+    JSON.stringify({ query, documents: ['\n'] }),
     JSON.stringify({ query, documents, numberOfResults: 3 }),
   ])('rejects invalid input locally: %s', async (invalid) => {
     const p = await provider();

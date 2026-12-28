@@ -10,7 +10,7 @@ import type {
   ProviderResponse,
 } from '../../types/providers';
 
-const text = z.string().min(1).max(32_000);
+const text = z.string().max(32_000).regex(/\S/);
 const input = z.strictObject({
   query: text,
   documents: z.array(text).min(1).max(1000),
@@ -46,7 +46,7 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
     } catch {
       return {
         error:
-          'Bedrock Rerank expects JSON with a query, 1–1000 text documents and an optional positive integer numberOfResults. Each text must have 1–32000 characters.',
+          'Bedrock Rerank expects JSON with a query, 1–1000 text documents and an optional positive integer numberOfResults. Each text must be nonblank and at most 32000 characters.',
       };
     }
     const { query, documents, numberOfResults = documents.length } = parsed;
@@ -75,7 +75,7 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
       for await (const response of paginateRerank({ client }, request, { abortSignal: signal })) {
         signal?.throwIfAborted();
         const batch = page.safeParse(response);
-        if (!batch.success) {
+        if (!batch.success || batch.data.results.length > numberOfResults - results.size) {
           return { error: 'Invalid Bedrock Rerank results.' };
         }
         for (const result of batch.data.results) {
@@ -91,7 +91,7 @@ export class AwsBedrockRerankProvider extends AwsBedrockGenericProvider implemen
         if (tokens.has(nextToken)) {
           return { error: 'Bedrock Rerank returned a repeated pagination token.' };
         }
-        if (results.size >= numberOfResults) {
+        if (results.size === numberOfResults) {
           return { error: 'Bedrock Rerank returned an extra page.' };
         }
         tokens.add(nextToken);
