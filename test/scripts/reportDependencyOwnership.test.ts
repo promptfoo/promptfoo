@@ -15,6 +15,8 @@ const config: LayerConfig = {
   layers: [{ name: 'runtime', roots: ['src'], allowedDependencies: [] }],
 };
 
+const scan = () => reportDependencyOwnership(root, config);
+
 function write(file: string, text: string) {
   const target = path.join(root, file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -56,7 +58,7 @@ describe('dependency ownership report', () => {
     write('src/index.ts', "import 'shared';");
     write('src/app/src/index.tsx', "import 'react'; import 'shared/subpath'; import 'missing';");
     write('packages/contracts/src/index.ts', "export * from 'zod';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.coverage.manifests).toEqual([
       'package.json',
       'packages/contracts/package.json',
@@ -93,7 +95,7 @@ describe('dependency ownership report', () => {
         peerDependenciesMeta: optional === undefined ? undefined : { peer: { optional } },
       });
       write('src/index.ts', "import 'shared'; import 'peer/subpath';");
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.rows).toEqual([
         {
           dependency: 'peer',
@@ -166,7 +168,7 @@ describe('dependency ownership report', () => {
         ),
       ),
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.coverage.manifests).toEqual([
       'package.json',
       ...included.map((name) => `packages/${name}/package.json`),
@@ -194,7 +196,7 @@ describe('dependency ownership report', () => {
         "import('missing');",
       ].join(terminator),
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(
       report.declarations.find((entry) => entry.dependency === 'shared')?.references[0].line,
     ).toBe(2);
@@ -213,7 +215,7 @@ describe('dependency ownership report', () => {
       });
       write(`${workspace}/src/index.ts`, "import 'runtime';");
       write(`${workspace}/build/generated.ts`, 'import {');
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.coverage.manifests).toEqual(
         [`${workspace}/package.json`, 'package.json'].sort(),
       );
@@ -236,7 +238,7 @@ describe('dependency ownership report', () => {
       write(`${workspace}/src/index.ts`, 'export const value = 1;');
       write(`${workspace}/src/env.d.ts`, "import 'child-types';");
       write(`${workspace}/dist/index.d.ts`, "import 'child-types';");
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.coverage.sourceFiles).toBe(2);
       expect(report.coverage.generatedDeclarations).toEqual(
         ['dist/root.d.ts', `${workspace}/dist/index.d.ts`].sort(),
@@ -301,7 +303,7 @@ describe('dependency ownership report', () => {
       'src/app/src/browser.test.ts',
       '/// <reference types="@vitest/browser/matchers" />\nexport {};',
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.declarations.find((entry) => entry.dependency === 'vite')?.references).toEqual([
       expect.objectContaining({
         kind: 'type',
@@ -331,9 +333,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "/** @param [arg=']'] {import('input').Value} @returns {import('output').Value} */",
     );
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map((item) => item.dependency),
-    ).toEqual(['input', 'output']);
+    expect(scan().undeclaredUsages.map((item) => item.dependency)).toEqual(['input', 'output']);
   });
 
   it('scans literal configured roots and excludes separate packages inside dist', () => {
@@ -357,9 +357,7 @@ describe('dependency ownership report', () => {
     for (const directory of ['__mocks__', 'build', 'coverage', '.cache']) {
       write(`dist/${directory}/index.d.ts`, 'import {');
     }
-    expect(reportDependencyOwnership(root, config).coverage.generatedDeclarations).toEqual([
-      'dist/index.d.ts',
-    ]);
+    expect(scan().coverage.generatedDeclarations).toEqual(['dist/index.d.ts']);
   });
 
   it('does not classify workspace build configuration as source under a repository-wide layer', () => {
@@ -394,7 +392,7 @@ describe('dependency ownership report', () => {
 
   it('records leading AMD dependency directives', () => {
     write('src/index.ts', '/// <amd-dependency path="legacy-driver" />\nexport {};');
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'legacy-driver',
         references: [expect.objectContaining({ kind: 'value' })],
@@ -406,7 +404,7 @@ describe('dependency ownership report', () => {
     'recognizes a type directive followed by %s',
     (suffix) => {
       write('src/env.d.ts', `/// <reference types="missingref" />${suffix}\nexport {};`);
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.undeclaredUsages).toEqual([
         expect.objectContaining({
           dependency: 'missingref',
@@ -429,7 +427,7 @@ describe('dependency ownership report', () => {
       ].join('\n'),
     );
     write('src/directive.ts', '"use strict";\n/// <reference types="after-prologue" />');
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('reports an undeclared @types package for a referenced runtime dependency', () => {
@@ -437,7 +435,7 @@ describe('dependency ownership report', () => {
     write('node_modules/@types/foo/index.d.ts', 'export interface Foo {}');
     write('src/env.d.ts', '/// <reference types="foo" />');
 
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: '@types/foo' }),
     ]);
   });
@@ -445,7 +443,7 @@ describe('dependency ownership report', () => {
   it('reads JSDoc @import declarations as type usage', () => {
     write('src/index.js', "/** @import { Foo } from 'jsdoc-types' */");
 
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'jsdoc-types' }),
     ]);
   });
@@ -457,7 +455,7 @@ describe('dependency ownership report', () => {
     json('node_modules/@types/shared/package.json', { name: '@types/shared', types: 'index.d.ts' });
     write('node_modules/@types/shared/index.d.ts', 'export interface Shared {}');
     write('src/env.d.ts', '/// <reference types="shared" />');
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: '@types/shared',
@@ -482,7 +480,7 @@ describe('dependency ownership report', () => {
         json('node_modules/@types/shared/package.json', { name: '@types/shared' });
       }
       write('src/env.d.ts', '/// <reference types="shared" />');
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.undeclaredUsages).toEqual([]);
       expect(report.declarations.find((item) => item.dependency === 'shared')?.references).toEqual([
         expect.objectContaining({ specifier: 'shared', kind: 'type' }),
@@ -498,7 +496,7 @@ describe('dependency ownership report', () => {
       'src/index.ts',
       `/* ${'漢字é😀'.repeat(40)} */\nconst value = 1;\nimport(candidate);\nimport('shared');`,
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.computedImports).toEqual([
       expect.objectContaining({ expression: 'import(candidate)', line: 3 }),
     ]);
@@ -605,7 +603,7 @@ describe('dependency ownership report', () => {
     );
     write('site/docs/example.md', "# This is not JavaScript\nimport 'markdown-only';");
     write('site/blog/post.mdx', "# This is not JavaScript\nimport 'mdx-only';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'lucide-react',
@@ -635,7 +633,7 @@ describe('dependency ownership report', () => {
 
   it('does not accept inherited object keys as declared package names', () => {
     write('src/index.ts', "import 'constructor'; import 'toString';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages.map((entry) => entry.dependency)).toEqual([
       'constructor',
       'toString',
@@ -664,7 +662,7 @@ describe('dependency ownership report', () => {
     write('dist/tests/ignored.d.ts', "export type Test = import('test-types').Test;");
     write('dist/src/index.test.d.ts', "export type Test = import('test-types').Test;");
     write('dist/src/index.js', "import 'ignored-generated-runtime';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(
       report.declarations
         .find((entry) => entry.dependency === 'builder')
@@ -701,7 +699,7 @@ describe('dependency ownership report', () => {
       'src/index.ts',
       "import type { A } from 'types'; import 'runtime'; import 'optional'; import 'peer'; import 'missing';",
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.runtimeDeclarationGaps.map((entry) => entry.dependency)).toEqual([
       'missing',
       'runtime',
@@ -725,7 +723,7 @@ describe('dependency ownership report', () => {
       ],
     });
 
-    expect(reportDependencyOwnership(root, config).runtimeDeclarationGaps).toEqual([]);
+    expect(scan().runtimeDeclarationGaps).toEqual([]);
   });
 
   it('exempts only the source files named by a reviewed build annotation', () => {
@@ -744,7 +742,7 @@ describe('dependency ownership report', () => {
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.runtimeDeclarationGaps).toEqual([
       { dependency: 'builder', references: [expect.objectContaining({ file: 'src/server.ts' })] },
     ]);
@@ -758,11 +756,9 @@ describe('dependency ownership report', () => {
       'src/app/src/component.js',
       "import React from 'react'; export const Component = () => <div />;",
     );
-    expect(
-      reportDependencyOwnership(root, config).declarations.find(
-        (entry) => entry.dependency === 'react',
-      )?.references,
-    ).toEqual([expect.objectContaining({ file: 'src/app/src/component.js', scope: 'source' })]);
+    expect(scan().declarations.find((entry) => entry.dependency === 'react')?.references).toEqual([
+      expect.objectContaining({ file: 'src/app/src/component.js', scope: 'source' }),
+    ]);
   });
 
   it('records package subpaths containing colons while excluding URL schemes', () => {
@@ -770,7 +766,7 @@ describe('dependency ownership report', () => {
       'src/index.ts',
       "import 'shared/feature:x'; import 'missing/feature:x'; import '@scope/missing/feature:x'; import 'node:fs'; import 'https://example.com/module.js'; import 'data:text/javascript,export{}';",
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
       expect.objectContaining({ specifier: 'shared/feature:x' }),
     ]);
@@ -814,7 +810,7 @@ describe('dependency ownership report', () => {
         `src/component.${extension}`,
         "import { value } from 'shared'; export const node = <>{value}</>;",
       );
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(
         report.declarations.find((entry) => entry.dependency === 'shared')?.references,
       ).toEqual([expect.objectContaining({ file: `src/component.${extension}`, kind: 'value' })]);
@@ -826,7 +822,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "/** @template {import('schema').Node} T */\nexport function identity(value) { return value; }",
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'schema',
@@ -841,9 +837,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "/** @type {?import('schema').Node} Example: import('prose') */\nexport {};",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'schema' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'schema' })]);
   });
 
   it('bounds brace-less Closure types before prose', () => {
@@ -851,25 +845,24 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "/** @type ?import('schema').Node Example: import('prose') */\nexport {};",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'schema' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'schema' })]);
   });
 
   it.each(['', '?'])('ignores quoted tags and imports inside a JSDoc type (%s)', (nullable) => {
     write(
       'src/index.js',
-      `/** @param {{label: " @returns {import('quoted').Thing}", value: ${nullable}import('input').Thing}} options @returns {import('output').Thing} */
+      `/** @param {{label: " @returns {import('quoted').Thing}", value: ${nullable}import('input').Thing}} options don't mutate @returns {import('output').Thing} */
       function load(options) { return options.value; }`,
     );
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map(({ dependency }) => dependency),
-    ).toEqual(['input', 'output']);
+    expect(scan().undeclaredUsages.map(({ dependency }) => dependency)).toEqual([
+      'input',
+      'output',
+    ]);
   });
 
   it('scans package-root dotfiles', () => {
     write('.releaserc.cjs', "require('release-tool');");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'release-tool' }),
     ]);
   });
@@ -877,21 +870,22 @@ describe('dependency ownership report', () => {
   it('scans hidden source files and non-generated source directories', () => {
     write('src/.hidden.ts', "import 'hidden-file';");
     write('src/.internal/loader.ts', "import 'hidden-directory';");
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map(({ dependency }) => dependency),
-    ).toEqual(['hidden-directory', 'hidden-file']);
+    expect(scan().undeclaredUsages.map(({ dependency }) => dependency)).toEqual([
+      'hidden-directory',
+      'hidden-file',
+    ]);
   });
 
   it('does not scan hidden generated source directories', () => {
     write('src/.cache/generated.js', "require('generated-only');");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it.each([true, false])('reports unresolved src packages with declared=%s', (declared) => {
     json('package.json', { dependencies: declared ? { src: '1' } : {} });
     write('src/internal.ts', 'export {};');
     write('src/index.ts', "import 'src/internal'; import 'src/client';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     const entries = declared ? report.declarations : report.undeclaredUsages;
     expect(entries.find((entry) => entry.dependency === 'src')?.references).toEqual([
       expect.objectContaining({ specifier: 'src/client' }),
@@ -913,7 +907,7 @@ describe('dependency ownership report', () => {
       'src/app/src/index.ts',
       "import '@site/sdk'; import '@theme/Layout'; import '@theme?raw';",
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(
       report.declarations.find((entry) => entry.dependency === '@site/sdk')?.references,
     ).toEqual([expect.objectContaining({ specifier: '@site/sdk', file: 'src/app/src/index.ts' })]);
@@ -944,7 +938,7 @@ describe('dependency ownership report', () => {
       `src/index.${extension}`,
       "/** @type {import('example-type').Thing} */\n/** @import { Thing } from 'example-import' */\nexport type Actual = import('actual-type').Thing;",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'actual-type' }),
     ]);
   });
@@ -954,7 +948,7 @@ describe('dependency ownership report', () => {
       'packages/contracts/src/index.ts',
       "import 'sqlite'; import 'test'; import 'node:sqlite'; import 'node:test'; import 'fs/promises';",
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         manifest: 'packages/contracts/package.json',
@@ -971,7 +965,7 @@ describe('dependency ownership report', () => {
       'src/app/src/index.ts',
       "import '@app/components'; import '@promptfoo/util/text'; import '@promptfoo/contracts'; import 'node:fs'; import './local'; import '#internal'; import 'https://example.com/module.js';",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: '@promptfoo/contracts',
         manifest: 'src/app/package.json',
@@ -982,7 +976,7 @@ describe('dependency ownership report', () => {
   it('keeps external packages visible when they share an architecture alias prefix', () => {
     json('src/app/package.json', { devDependencies: { '@promptfoo/sdk': '1' } });
     write('src/app/src/index.ts', "import '@promptfoo/sdk'; import '@promptfoo/missing';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(
       report.declarations.find((entry) => entry.dependency === '@promptfoo/sdk')?.references,
     ).toEqual([expect.objectContaining({ file: 'src/app/src/index.ts' })]);
@@ -997,7 +991,7 @@ describe('dependency ownership report', () => {
   it('allows package self references without a circular manifest dependency', () => {
     write('src/index.ts', "import 'promptfoo/contracts';");
     write('packages/contracts/src/index.ts', "import '@promptfoo/contracts/types';");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('recognizes existing assets through source aliases', () => {
@@ -1007,7 +1001,7 @@ describe('dependency ownership report', () => {
       'src/app/src/index.ts',
       "import '@app/assets/logo.svg'; import '@app/assets/style.css'; import '@app/missing/logo.svg';",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: '@app/missing' }),
     ]);
   });
@@ -1023,14 +1017,25 @@ describe('dependency ownership report', () => {
         `import '@app/assets/../../../../../${path.basename(outside)}/asset.svg';
         import '@app/linked/asset.svg';`,
       );
-      expect(
-        reportDependencyOwnership(root, config).undeclaredUsages.map(
-          ({ dependency }) => dependency,
-        ),
-      ).toEqual(['@app/assets', '@app/linked']);
+      expect(scan().undeclaredUsages.map(({ dependency }) => dependency)).toEqual([
+        '@app/assets',
+        '@app/linked',
+      ]);
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it('ignores linked installed sources and traversals in type directives', () => {
+    write('node_modules/vendor/index.ts', "import 'vendor-private'");
+    fs.symlinkSync(
+      path.join(root, 'node_modules/vendor/index.ts'),
+      path.join(root, 'src/linked.ts'),
+      'file',
+    );
+    write('node_modules/other/package.json', '{');
+    write('src/source.ts', '/// <reference types="pkg/../../other" />');
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('skips sources and annotation evidence linked outside the checkout', () => {
@@ -1051,7 +1056,7 @@ describe('dependency ownership report', () => {
           },
         ],
       });
-      const report = reportDependencyOwnership(root, config);
+      const report = scan();
       expect(report.coverage.sourceFiles).toBe(0);
       expect(report.annotationErrors).toEqual(['Missing annotation evidence: src/external.ts']);
     } finally {
@@ -1064,7 +1069,7 @@ describe('dependency ownership report', () => {
       'src/index.ts',
       'import(candidate); require(moduleName); require.resolve(`${name}/package.json`); import(`literal-package`);',
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.computedImports.map((entry) => entry.expression)).toEqual([
       'import(candidate)',
       'require(moduleName)',
@@ -1080,7 +1085,7 @@ describe('dependency ownership report', () => {
     });
     write('code-scan-action/src/index.ts', "import '@actions/core';");
     write('src/index.js', "/** @type {import('shared').Thing} */\nexport {};");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.coverage.manifests).toContain('code-scan-action/package.json');
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
       expect.objectContaining({ kind: 'type', specifier: 'shared' }),
@@ -1095,7 +1100,7 @@ describe('dependency ownership report', () => {
     "argument [value] {import('schema').Node}",
   ])('records JSDoc @%s parameter types', (tag) => {
     write('src/index.js', `/** @${tag} */\nexport function identity(value) { return value; }`);
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         manifest: 'package.json',
@@ -1107,7 +1112,7 @@ describe('dependency ownership report', () => {
 
   it.each(['throws', 'exception', 'augments'])('records JSDoc @%s types', (tag) => {
     write('src/index.js', `/** @${tag} {import('schema').Problem} */\nexport function run() {}`);
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'schema',
         references: [expect.objectContaining({ kind: 'type', line: 1 })],
@@ -1120,14 +1125,10 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "/** @param [items=[]] {import('schema').Node} */\n/** @type {?import('shared').Thing} */\nexport function use(items) { return items; }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'schema' }),
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'schema' })]);
+    expect(scan().declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
+      expect.objectContaining({ kind: 'type' }),
     ]);
-    expect(
-      reportDependencyOwnership(root, config).declarations.find(
-        (entry) => entry.dependency === 'shared',
-      )?.references,
-    ).toEqual([expect.objectContaining({ kind: 'type' })]);
   });
 
   it('recognizes static computed resolve calls but ignores shadowed require', () => {
@@ -1136,7 +1137,7 @@ describe('dependency ownership report', () => {
       "function require(name) { return name; }\nrequire('local-only');\nimport.meta['resolve']('resolved');",
     );
     write('src/resolve.js', "require['resolve']('resolved-require'); module['require']('driver');");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'driver' }),
       expect.objectContaining({ dependency: 'resolved' }),
       expect.objectContaining({ dependency: 'resolved-require' }),
@@ -1151,9 +1152,7 @@ describe('dependency ownership report', () => {
         'src/index.js',
         `switch (${call}('driver')) { case ${call}('case-local'): let ${loader}; ${call}('body-local'); }`,
       );
-      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-        expect.objectContaining({ dependency: 'driver' }),
-      ]);
+      expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
     },
   );
 
@@ -1169,9 +1168,7 @@ describe('dependency ownership report', () => {
     "function f(require){}const module = {};require('driver');",
   ])('keeps an adjacent loader outside exclusive scope ends: %s', (source) => {
     write('src/index.js', source);
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'driver' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
   });
 
   it('ignores require calls shadowed by a function parameter', () => {
@@ -1179,7 +1176,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "export function load(require) { return require('local-only'); } try {} catch (require) { require('caught-local'); }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('ignores require calls shadowed by a parameter property', () => {
@@ -1187,7 +1184,7 @@ describe('dependency ownership report', () => {
       'src/index.ts',
       "class Loader { constructor(private require: Function) { require('local-only'); } }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('keeps require shadowing within its binding scope', () => {
@@ -1195,9 +1192,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "export function load({ require }) { require('local'); }\nfor (let require = () => {}; false;) require('loop');\nswitch (0) { case 0: { let require = () => {}; require('switch-local'); } }\nrequire('external');",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'external' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'external' })]);
   });
 
   it.each([
@@ -1208,9 +1203,7 @@ describe('dependency ownership report', () => {
     "const load = function require(value = require('local')) {};",
   ])('ignores local loaders in default parameters: %s', (source) => {
     write('src/index.js', `${source}\nrequire('external');`);
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'external' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'external' })]);
   });
 
   it.each(['require', 'module'])(
@@ -1225,9 +1218,7 @@ describe('dependency ownership report', () => {
       }
     }`,
       );
-      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-        expect.objectContaining({ dependency: 'driver' }),
-      ]);
+      expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
     },
   );
 
@@ -1238,7 +1229,7 @@ describe('dependency ownership report', () => {
       class Example { method(@dec(require('local')) require: Loader) {} }
     }`,
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it('does not extend body-local loader bindings into default parameters', () => {
@@ -1246,9 +1237,7 @@ describe('dependency ownership report', () => {
       'src/index.js',
       "function load(value = require('external')) { var require = () => {}; require('local'); }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'external' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'external' })]);
   });
 
   it.each(['require', 'module'])('keeps static-block %s bindings inside the block', (loader) => {
@@ -1258,24 +1247,18 @@ describe('dependency ownership report', () => {
       `class Example { static { var ${loader} = () => {}; ${call}('local'); } }
 ${call}('external');`,
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'external' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'external' })]);
   });
 
   it('does not treat a destructured property key as a require binding', () => {
     write('src/index.js', "const { require: loader } = registry; require('external');");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'external' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'external' })]);
   });
 
   it('classifies test declarations as tests', () => {
     write('src/component.test.d.ts', "import 'test-only';");
     expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.find(
-        (entry) => entry.dependency === 'test-only',
-      )?.references,
+      scan().undeclaredUsages.find((entry) => entry.dependency === 'test-only')?.references,
     ).toEqual([expect.objectContaining({ scope: 'test' })]);
   });
 
@@ -1284,7 +1267,7 @@ ${call}('external');`,
       'src/index.js',
       "export function load() { function require() {} require('function-local'); { const require = () => {}; require('block-local'); } class require {} }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it.each([
@@ -1298,24 +1281,20 @@ ${call}('external');`,
     "import type require = require('./loader'); require('driver');",
   ])('does not treat erased ambient declarations as runtime loader shadows: %s', (source) => {
     write('src/ambient.cts', source);
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'driver' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
   });
 
   it('ignores require imported under that name', () => {
     write('src/index.js', "import require from './local.js'; require('local-only');");
     write('src/import-equals.ts', "import require = require('./local'); require('local-equals');");
     write('src/local.js', 'export default () => {};');
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it.each(['module', 'require'])('bounds an enum %s loader binding to its scope', (name) => {
     const call = name === 'module' ? '(module as any).require' : '(require as any).resolve';
     write('src/index.ts', `{ enum ${name} { A }; ${call}('local'); } ${call}('external');`);
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map((item) => item.dependency),
-    ).toEqual(['external']);
+    expect(scan().undeclaredUsages.map((item) => item.dependency)).toEqual(['external']);
   });
 
   it.each(['module', 'require'])('recognizes namespace %s loader bindings', (name) => {
@@ -1325,9 +1304,7 @@ ${call}('external');`,
         ? "namespace module { export function require(id: string) {} } module.require('local'); require('external');"
         : "namespace require { export function resolve(id: string) {} } require.resolve('local'); module.require('external');",
     );
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map((entry) => entry.dependency),
-    ).toEqual(['external']);
+    expect(scan().undeclaredUsages.map((entry) => entry.dependency)).toEqual(['external']);
   });
 
   it.each([
@@ -1339,7 +1316,7 @@ ${call}('external');`,
     "(require as any).resolve('missing-package');",
   ])('reports statically named loaders through erased TypeScript: %s', (source) => {
     write('src/index.ts', source);
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages.map((entry) => entry.dependency)).toEqual(['missing-package']);
     expect(report.computedImports).toEqual([]);
   });
@@ -1349,9 +1326,7 @@ ${call}('external');`,
       'src/index.ts',
       "namespace Legacy { import require = Loader; require('local'); } require('driver');",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'driver' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
   });
 
   it('recognizes static template loader properties', () => {
@@ -1359,9 +1334,11 @@ ${call}('external');`,
       'src/index.ts',
       "module[`require`]('driver'); require[`resolve`]('resolved'); import.meta[`resolve`]('imported');",
     );
-    expect(
-      reportDependencyOwnership(root, config).undeclaredUsages.map(({ dependency }) => dependency),
-    ).toEqual(['driver', 'imported', 'resolved']);
+    expect(scan().undeclaredUsages.map(({ dependency }) => dependency)).toEqual([
+      'driver',
+      'imported',
+      'resolved',
+    ]);
   });
 
   it('records unshadowed module.require calls', () => {
@@ -1369,9 +1346,7 @@ ${call}('external');`,
       'src/index.js',
       "module.require('driver'); function load(module) { module.require('local'); }",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'driver' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
   });
 
   it('stops JSDoc type parsing after quoted braces', () => {
@@ -1379,7 +1354,7 @@ ${call}('external');`,
       'src/index.js',
       "/** @type {?{value: '}'}} Description: import('prose') */\nexport const value = {};",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    expect(scan().undeclaredUsages).toEqual([]);
   });
 
   it.each(['', " Description: import('example')", "\n * Example: import('example')"])(
@@ -1389,7 +1364,7 @@ ${call}('external');`,
         'src/index.js',
         `/** @type import('schema').Node${description} */\nexport const value = {};`,
       );
-      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+      expect(scan().undeclaredUsages).toEqual([
         expect.objectContaining({
           dependency: 'schema',
           references: [expect.objectContaining({ kind: 'type', line: 1 })],
@@ -1400,9 +1375,7 @@ ${call}('external');`,
 
   it.each(['this', 'enum'])('records a brace-less JSDoc @%s import type', (tag) => {
     write('src/index.js', `/** @${tag} import('schema').Node */\nexport const value = {};`);
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'schema' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'schema' })]);
   });
 
   it('reads multiline brace-less types up to the next JSDoc tag', () => {
@@ -1417,7 +1390,7 @@ ${call}('external');`,
         'export const value = {};',
       ].join('\n'),
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'schema',
@@ -1447,7 +1420,7 @@ ${call}('external');`,
         'function load(options) { return options.nested.value; }',
       ].join('\n'),
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([]);
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
       expect.objectContaining({ kind: 'type', line: 6 }),
@@ -1471,7 +1444,7 @@ ${call}('external');`,
         'export {};',
       ].join('\n'),
     );
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
       expect.objectContaining({ kind: 'type', line: 1 }),
     ]);
@@ -1496,7 +1469,7 @@ ${call}('external');`,
         'export {};',
       ].join('\n'),
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'client-types',
         references: [expect.objectContaining({ kind: 'type', line: 3 })],
@@ -1511,7 +1484,7 @@ ${call}('external');`,
       aliases: { 'package.json': ['@site'] },
     });
     write('src/index.ts', "import 'shared?raw'; import '@site/sdk?init'; import 'missing#asset';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     for (const [dependency, specifier] of [
       ['shared', 'shared?raw'],
       ['@site/sdk', '@site/sdk?init'],
@@ -1542,7 +1515,7 @@ ${call}('external');`,
       `${moduleMarker}\ndeclare module 'driver' { interface Client { label: string } }`,
     );
     write('src/shim.d.ts', "declare module 'shim-only' { export interface Client {} }");
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'driver',
         references: [
@@ -1600,7 +1573,7 @@ ${call}('external');`,
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual([
       expect.objectContaining({ kind: 'annotation', line: 0, file: 'src/index.ts' }),
     ]);
@@ -1625,7 +1598,7 @@ ${call}('external');`,
       ],
     });
 
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.computedImports[0].fileAnnotations).toEqual([]);
     expect(report.declarations.find((entry) => entry.dependency === 'shared')?.references).toEqual(
       [],
@@ -1646,7 +1619,7 @@ ${call}('external');`,
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.annotationErrors).toEqual([
       'Computed-loader evidence belongs to src/app/package.json, not package.json: ./src/app/src/loader.ts',
     ]);
@@ -1671,7 +1644,7 @@ ${call}('external');`,
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.annotationErrors).toEqual([
       'Unknown manifest owner: ghost/package.json',
       'Unknown manifest owner: removed/package.json',
@@ -1702,7 +1675,7 @@ ${call}('external');`,
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.annotationErrors).toEqual([
       'Annotation has no declaration: removed/package.json: removed',
       'Annotation has no declaration: package.json: removed',
@@ -1725,7 +1698,7 @@ ${call}('external');`,
         },
       ],
     });
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.annotationErrors).toEqual(['Missing annotation evidence: missing.ts']);
     expect(report.computedImports[0].fileAnnotations).toEqual([]);
     expect(report.declarations.find((entry) => entry.dependency === 'shared')).toMatchObject({
@@ -1739,10 +1712,10 @@ ${call}('external');`,
       manifestOwners: {},
       annotations: [{ reason: '' }],
     });
-    expect(() => reportDependencyOwnership(root, config)).toThrow();
+    expect(() => scan()).toThrow();
     fs.unlinkSync(path.join(root, 'architecture/dependency-ownership.json'));
     write('src/index.ts', 'import {');
-    expect(() => reportDependencyOwnership(root, config)).toThrow('Could not parse src/index.ts');
+    expect(() => scan()).toThrow('Could not parse src/index.ts');
   });
 
   it('does not turn node_modules, generated runtime, or mocks into source ownership', () => {
@@ -1750,7 +1723,7 @@ ${call}('external');`,
     write('src/__mocks__/mock.ts', "import 'mock';");
     write('src/app/build/generated.ts', "import 'generated';");
     write('src/app/src/view.test.ts', "import 'test-only';");
-    const report = reportDependencyOwnership(root, config);
+    const report = scan();
     expect(report.undeclaredUsages).toEqual([
       expect.objectContaining({
         dependency: 'test-only',
@@ -1765,7 +1738,7 @@ ${call}('external');`,
       'src/index.js',
       "export function load(require, module) { require('local-only'); return module.require('local-module'); } try {} catch (require) { require('caught-require'); } try {} catch (module) { module.require('caught-module'); } switch (true) { case true: { let require; require('switched'); break; } } require('real-package'); const C = class module { static load() { module.require('class-local'); } };",
     );
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
+    expect(scan().undeclaredUsages).toEqual([
       expect.objectContaining({ dependency: 'real-package' }),
     ]);
   });
@@ -1776,8 +1749,6 @@ ${call}('external');`,
       "import require = require('./local'); require('local-only'); module['require']('driver');",
     );
     write('src/local.ts', 'export = {};');
-    expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([
-      expect.objectContaining({ dependency: 'driver' }),
-    ]);
+    expect(scan().undeclaredUsages).toEqual([expect.objectContaining({ dependency: 'driver' })]);
   });
 });

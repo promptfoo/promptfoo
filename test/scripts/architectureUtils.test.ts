@@ -150,7 +150,10 @@ it('resolves repository-root aliases while keeping builtins external', () => {
 it('rejects a symlink in a source-root ancestor', () => {
   write('actual/child/entry.ts');
   fs.symlinkSync(path.join(root, 'actual'), path.join(root, 'alias'), 'junction');
-  write(layersFile, JSON.stringify({ ...base, layers: [facade, { ...core, roots: ['alias/child'] }] }));
+  write(
+    layersFile,
+    JSON.stringify({ ...base, layers: [facade, { ...core, roots: ['alias/child'] }] }),
+  );
   expect(() => readLayerConfig(root)).toThrow('symbolic link');
 });
 

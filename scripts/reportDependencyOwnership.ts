@@ -296,9 +296,9 @@ function readPackage(repoRoot: string, manifest: string): PackageJson {
 function isRepositoryPath(repoRoot: string, relativePath: string): boolean {
   const file = path.join(repoRoot, relativePath);
   return (
-    isWithinRoot(relativePath, '.') &&
+    isWithinRoot(path.normalize(relativePath), '.') &&
     fs.existsSync(file) &&
-    isWithinRoot(path.relative(fs.realpathSync(repoRoot), fs.realpathSync(file)), '.')
+    fs.realpathSync(file) === file
   );
 }
 
@@ -556,6 +556,9 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
       }
       continue;
     }
+    if (specifier.split(/[\\/]/).some((part) => part === '.' || part === '..')) {
+      continue;
+    }
     const typesPackage = `@types/${name.startsWith('@') ? name.slice(1).replace('/', '__') : name}`;
     const typesSpecifier = typesPackage + specifier.slice(name.length);
     const hasInstalledTypes = (createRequire(file).resolve.paths(typesSpecifier) ?? []).some(
@@ -568,7 +571,11 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
         const pkg = fs.existsSync(manifest)
           ? (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { types?: string; typings?: string })
           : {};
-        return fs.existsSync(path.join(candidate, pkg.types ?? pkg.typings ?? 'index.d.ts'));
+        const entry = path.resolve(candidate, pkg.types ?? pkg.typings ?? 'index.d.ts');
+        return (
+          isWithinRoot(path.relative(path.join(directory, typesPackage), entry), '.') &&
+          fs.existsSync(entry)
+        );
       },
     );
     references.push({
@@ -597,7 +604,7 @@ function addJSDocReferences(
     .replace(/^[ \t]*@(?!example\b)\w+\b.*$/gm, (line) =>
       // Adjacent tags also separate annotations. Replacing one character preserves offsets.
       line.replace(
-        /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60|([ \t])(?:@example\b.*|(?=@\w+\b))/g,
+        /"(?:[^"\\]|\\.)*"|(?<![\p{L}\p{N}_])'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60|([ \t])(?:@example\b.*|(?=@\w+\b))/gu,
         (text, separator) => (separator ? '\n' + text.slice(1) : text),
       ),
     );
@@ -716,6 +723,8 @@ export function reportDependencyOwnership(
   repoRoot: string,
   config: LayerConfig = readLayerConfig(repoRoot),
 ) {
+  // Ownership and exclusions refer to lexical paths. Do not traverse linked sources.
+  repoRoot = fs.realpathSync(repoRoot);
   const ledgerPath = path.join(repoRoot, 'architecture/dependency-ownership.json');
   const ledger: Ledger = fs.existsSync(ledgerPath)
     ? ledgerSchema.parse(JSON.parse(fs.readFileSync(ledgerPath, 'utf8')))
