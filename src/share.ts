@@ -486,7 +486,9 @@ async function sendChunkWithRetry<T>(
   onProgress: (sentChunk: T[]) => void,
   splitSingleton?: (item: T) => [T, T] | undefined,
 ): Promise<void> {
-  if (!chunk.length) return;
+  if (!chunk.length) {
+    return;
+  }
 
   const result = await sendChunk(chunk);
 
@@ -509,26 +511,19 @@ async function sendChunkWithRetry<T>(
     (result.errorType === 'NETWORK_TIMEOUT' && itemName !== 'trace') ||
     (itemName === 'trace' && result.errorType === 'INVALID_TRACE')
   ) {
-    // Each retry halves the records, or the spans in a single oversized trace.
-    if (chunk.length === 1) {
-      const segments = result.errorType === 'PAYLOAD_TOO_LARGE' && splitSingleton?.(chunk[0]);
-      if (!segments) {
-        throw new Error(
-          `Failed to send even a single ${itemName}. Error: ${result.originalError?.message}. ` +
-            `This may indicate a ${itemName} that is too large to upload.`,
-        );
-      }
-      chunk = segments;
+    const records =
+      chunk.length > 1
+        ? chunk
+        : result.errorType === 'PAYLOAD_TOO_LARGE' && splitSingleton?.(chunk[0]);
+    if (!records) {
+      throw new Error(`Failed to send a single ${itemName} (${result.errorType}).`, {
+        cause: result.originalError,
+      });
     }
-    const midpoint = Math.ceil(chunk.length / 2);
-    const firstHalf = chunk.slice(0, midpoint);
-    const secondHalf = chunk.slice(midpoint);
-    logger.info(
-      `Chunk of ${chunk.length} ${itemName}s failed (${result.errorType}). ` +
-        `Splitting into ${firstHalf.length} + ${secondHalf.length} and retrying...`,
-    );
+    const midpoint = Math.ceil(records.length / 2);
+    logger.info(`Splitting ${chunk.length} ${itemName}(s) after ${result.errorType} and retrying.`);
     let splitError: unknown;
-    for (const half of [firstHalf, secondHalf]) {
+    for (const half of [records.slice(0, midpoint), records.slice(midpoint)]) {
       try {
         await sendChunkWithRetry(half, sendChunk, itemName, onProgress, splitSingleton);
       } catch (error) {
@@ -904,11 +899,15 @@ async function sendTraceChunksForShare(
         (chunk) => sendJsonChunk(chunk.map(toWire), targetUrl, evalId, headers, 'trace'),
         'trace',
         (sentChunk) => {
-          for (const trace of sentChunk) sentHeaders.add(trace.traceId);
+          for (const trace of sentChunk) {
+            sentHeaders.add(trace.traceId);
+          }
           acceptedTraces.push(...sentChunk);
         },
         (trace) => {
-          if (trace.spans.length < 2) return undefined;
+          if (trace.spans.length < 2) {
+            return undefined;
+          }
           const mid = Math.ceil(trace.spans.length / 2);
           return [
             { ...trace, spans: trace.spans.slice(0, mid) },
