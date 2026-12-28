@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import path from 'path';
 
 import { type InputOptions, parseAsync, transformFromAstAsync, types } from '@babel/core';
@@ -6,19 +5,17 @@ import { transformAsync as transformWithBabel7 } from '@babel/core-7';
 import { reactCompilerPreset } from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 export const browserModuleReplacements = [
   {
     // logger.ts uses fs, path, winston - replace with console-based logger
-    nodePath: path.resolve(__dirname, '../logger.ts'),
-    browserPath: path.resolve(__dirname, '../logger.browser.ts'),
+    nodePath: path.resolve(import.meta.dirname, '../logger.ts'),
+    browserPath: path.resolve(import.meta.dirname, '../logger.browser.ts'),
     patterns: ['./logger', '../logger', '/logger'],
   },
   {
     // createHash.ts uses Node crypto - replace with pure JS SHA-256
-    nodePath: path.resolve(__dirname, '../util/createHash.ts'),
-    browserPath: path.resolve(__dirname, '../util/createHash.browser.ts'),
+    nodePath: path.resolve(import.meta.dirname, '../util/createHash.ts'),
+    browserPath: path.resolve(import.meta.dirname, '../util/createHash.browser.ts'),
     patterns: ['./createHash', '../createHash', '/createHash'],
   },
 ] as const;

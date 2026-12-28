@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COVERAGE_RATCHET_REPORTS,
   DEFAULT_COVERAGE_THRESHOLDS,
@@ -16,59 +16,19 @@ import {
 } from '../../scripts/checkCoverageRatchets';
 import { mockProcessEnv } from '../util/utils';
 
-type MetricCounts = {
-  covered: number;
-  total: number;
+const incomplete = {
+  statementMap: {
+    0: { start: { line: 4 } },
+    1: { start: { line: 4 } },
+    2: { start: { line: 9 } },
+    3: { start: { line: 11 } },
+  },
+  s: { 0: 1, 1: 0, 2: 0, 3: 0 },
+  fnMap: { 0: {}, 1: {} },
+  f: { 0: 0, 1: 1 },
+  branchMap: { 0: {} },
+  b: { 0: [1, 0, 1] },
 };
-
-function coverageFile(
-  filePath: string,
-  {
-    branches = { covered: 0, total: 0 },
-    functions = { covered: 0, total: 0 },
-    statements = { covered: 1, total: 1 },
-  }: {
-    branches?: MetricCounts;
-    functions?: MetricCounts;
-    statements?: MetricCounts;
-  } = {},
-) {
-  const statementMap: Record<string, { start: { line: number } }> = {};
-  const statementHits: Record<string, number> = {};
-
-  for (let i = 0; i < statements.total; i += 1) {
-    statementMap[i] = { start: { line: i + 1 } };
-    statementHits[i] = i < statements.covered ? 1 : 0;
-  }
-
-  const fnMap: Record<string, unknown> = {};
-  const functionHits: Record<string, number> = {};
-
-  for (let i = 0; i < functions.total; i += 1) {
-    fnMap[i] = {};
-    functionHits[i] = i < functions.covered ? 1 : 0;
-  }
-
-  const branchMap: Record<string, unknown> = {};
-  const branchHits: Record<string, number[]> = {};
-
-  if (branches.total > 0) {
-    branchMap[0] = {};
-    branchHits[0] = Array.from({ length: branches.total }, (_, i) =>
-      i < branches.covered ? 1 : 0,
-    );
-  }
-
-  return {
-    path: filePath,
-    statementMap,
-    s: statementHits,
-    fnMap,
-    f: functionHits,
-    branchMap,
-    b: branchHits,
-  };
-}
 
 describe('coverage ratchets', () => {
   const repoRoot = path.resolve('/repo');
@@ -79,96 +39,69 @@ describe('coverage ratchets', () => {
     throw new Error('Expected backend and frontend coverage ratchet reports');
   }
 
-  it('enforces coverage floors for added backend source files', () => {
-    const file = 'src/newFeature.ts';
+  it('reports independent floors for new and critical files, skipping ordinary edits', () => {
+    const added = 'src/newFeature.ts';
+    const legacy = 'src/legacy.ts';
+    const critical = [
+      'src/assertions/contains.ts',
+      'src/evaluator/engine.ts',
+      'src/evaluator/runEval.ts',
+      'src/progress/evaluationProgress.ts',
+    ];
     const result = evaluateCoverageRatchets({
-      changedFiles: [{ path: file, status: 'A' }],
-      coverageMap: {
-        [file]: coverageFile(file, {
-          branches: { covered: 1, total: 2 },
-          functions: { covered: 1, total: 2 },
-          statements: { covered: 1, total: 2 },
-        }),
-      },
+      changedFiles: [
+        { path: added, status: 'A' },
+        { path: legacy, status: 'M' },
+        ...critical.map((path) => ({ path, status: 'M' as const })),
+      ],
+      coverageMap: Object.fromEntries(
+        [added, legacy, ...critical].map((file) => [file, incomplete]),
+      ),
       repoRoot,
       report: backendReport,
     });
-
-    expect(result.checkedFiles).toHaveLength(1);
-    expect(result.failures).toEqual([
-      {
-        file,
-        reason: 'new source file',
-        message: expect.stringContaining(`lines 50.00% < ${DEFAULT_COVERAGE_THRESHOLDS.lines}%`),
-      },
+    expect(result.skippedFiles).toEqual([legacy]);
+    expect(result.checkedFiles.map((x) => x.file)).toEqual([added, ...critical]);
+    expect(result.failures).toMatchObject([
+      { file: added, reason: 'new source file' },
+      ...critical.map((file) => ({ file, reason: 'critical path' })),
     ]);
-    expect(result.failures[0].message).toContain(
-      `branches 50.00% < ${DEFAULT_COVERAGE_THRESHOLDS.branches}%`,
-    );
+    for (const { message } of result.failures) {
+      expect(message).toContain('lines 33.33% < 80%');
+      expect(message).toContain('statements 25.00% < 80%');
+      expect(message).toContain('functions 50.00% < 80%');
+      expect(message).toContain('branches 66.67% < 70%');
+    }
   });
 
-  it('does not gate ordinary modified legacy source files', () => {
-    const result = evaluateCoverageRatchets({
-      changedFiles: [{ path: 'src/legacy.ts', status: 'M' }],
-      coverageMap: {
-        'src/legacy.ts': coverageFile('src/legacy.ts', {
-          statements: { covered: 0, total: 4 },
-        }),
-      },
-      repoRoot,
-      report: backendReport,
-    });
-
-    expect(result.checkedFiles).toEqual([]);
-    expect(result.failures).toEqual([]);
-    expect(result.skippedFiles).toEqual(['src/legacy.ts']);
-  });
-
-  it.each([
-    'src/assertions/contains.ts',
-    'src/evaluator/engine.ts',
-    'src/evaluator/runEval.ts',
-    'src/progress/evaluationProgress.ts',
-  ])('enforces coverage floors for modified critical backend path %s', (file) => {
-    const result = evaluateCoverageRatchets({
-      changedFiles: [{ path: file, status: 'M' }],
-      coverageMap: {
-        [file]: coverageFile(file, {
-          statements: { covered: 1, total: 4 },
-        }),
-      },
-      repoRoot,
-      report: backendReport,
-    });
-
-    expect(result.checkedFiles).toHaveLength(1);
-    expect(result.failures).toEqual([
-      {
-        file,
-        reason: 'critical path',
-        message: expect.stringContaining('lines 25.00% < 80%'),
-      },
-    ]);
-  });
-
-  it('normalizes absolute frontend coverage paths', () => {
+  it('accepts an absolute frontend entry exactly at the coverage floors', () => {
     const file = 'src/app/src/components/NewThing.tsx';
+    const hits = { 0: 1, 1: 1, 2: 1, 3: 1, 4: 0 };
+    const locations = {
+      0: { start: { line: 1 } },
+      1: { start: { line: 2 } },
+      2: { start: { line: 3 } },
+      3: { start: { line: 4 } },
+      4: { start: { line: 5 } },
+    };
     const result = evaluateCoverageRatchets({
       changedFiles: [{ path: file, status: 'A' }],
       coverageMap: {
-        [path.join(repoRoot, file)]: coverageFile(path.join(repoRoot, file), {
-          branches: { covered: 3, total: 4 },
-          functions: { covered: 4, total: 4 },
-          statements: { covered: 5, total: 5 },
-        }),
+        [path.join(repoRoot, file)]: {
+          statementMap: locations,
+          s: hits,
+          fnMap: locations,
+          f: hits,
+          branchMap: { 0: {}, 1: {} },
+          b: { 0: [1, 0, 1, 1], 1: [1, 0, 1, 0, 1, 1] },
+        },
       },
       repoRoot,
       report: frontendReport,
+      thresholds: DEFAULT_COVERAGE_THRESHOLDS,
     });
-
     expect(result.failures).toEqual([]);
-    expect(result.checkedFiles).toHaveLength(1);
-    expect(result.checkedFiles[0].file).toBe(file);
+    expect(result.checkedFiles).toMatchObject([{ file }]);
   });
 
   it('excludes browser tests without excluding production browser helpers', () => {
@@ -206,16 +139,10 @@ describe('coverage ratchets', () => {
     ]);
   });
 
-  it('summarizes statement-backed line coverage', () => {
-    expect(
-      summarizeFileCoverage(
-        coverageFile('src/newFeature.ts', {
-          branches: { covered: 0, total: 0 },
-          functions: { covered: 1, total: 1 },
-          statements: { covered: 2, total: 4 },
-        }),
-      ).lines,
-    ).toEqual({ covered: 2, total: 4, pct: 50 });
+  it('counts a line once when its first statement misses and a later statement executes', () => {
+    const summary = summarizeFileCoverage({ ...incomplete, s: { 0: 0, 1: 1, 2: 1, 3: 1 } });
+    expect(summary.lines).toEqual({ covered: 3, total: 3, pct: 100 });
+    expect(summary.statements).toEqual({ covered: 3, total: 4, pct: 75 });
   });
 
   it('reports missing CLI flag values before reading git state', () => {
@@ -239,34 +166,12 @@ describe('coverage ratchets', () => {
       fs.rmSync(tempDir, { force: true, recursive: true });
     }
   });
-
-  it('reads the base SHA from a GitHub pull request event payload', () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-ratchet-'));
-    const eventPath = path.join(tempDir, 'event.json');
-
-    try {
-      fs.writeFileSync(
-        eventPath,
-        JSON.stringify({
-          pull_request: {
-            base: {
-              sha: '0123456789abcdef',
-            },
-          },
-        }),
-      );
-
-      expect(readGithubPullRequestBaseSha(eventPath)).toBe('0123456789abcdef');
-    } finally {
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
-  });
 });
 
 describe('explicit coverage bases', () => {
   let repo: string;
   let baseSha: string;
-  let restoreEnv: () => void;
+  const featureDiff = [{ path: 'src/feature.ts', status: 'A' }];
 
   function git(...args: string[]): string {
     return execFileSync(
@@ -318,41 +223,38 @@ describe('explicit coverage bases', () => {
     git('update-ref', 'refs/remotes/origin/remote-foundation', baseSha);
   });
 
-  beforeEach(() => {
-    restoreEnv = mockProcessEnv({
+  beforeEach(() =>
+    mockProcessEnv({
       GITHUB_ACTIONS: 'true',
       GITHUB_EVENT_PATH: undefined,
       GITHUB_BASE_REF: undefined,
-    });
-  });
+    }),
+  );
 
-  afterEach(() => restoreEnv());
   afterAll(() => fs.rmSync(repo, { recursive: true, force: true }));
 
   it('checks the stacked PR diff instead of changes from the merge first parent', () => {
     expect(getChangedFiles(repo).map((file) => file.path)).toContain('src/assertions/legacy.ts');
-    expect(getChangedFiles(repo, baseSha)).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
-    expect(getChangedFiles(repo, 'foundation')).toEqual([{ path: 'src/feature.ts', status: 'A' }]);
+    expect(getChangedFiles(repo, baseSha)).toEqual(featureDiff);
+    expect(getChangedFiles(repo, 'foundation')).toEqual(featureDiff);
   });
 
-  it('fails instead of falling back when the explicit ref does not exist', () => {
-    expect(() => getChangedFiles(repo, 'missing-coverage-base')).toThrow(
-      'Unable to determine changed files from explicit coverage base missing-coverage-base',
-    );
+  it('uses the PR event base ahead of the first parent', () => {
+    const event = path.join(repo, 'event.json');
+    fs.writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: baseSha } } }));
+    mockProcessEnv({ GITHUB_EVENT_PATH: event });
+    expect(readGithubPullRequestBaseSha(event)).toBe(baseSha);
+    expect(getChangedFiles(repo)).toEqual(featureDiff);
   });
 
   it('resolves a base branch that exists only as a remote-tracking ref', () => {
-    expect(getChangedFiles(repo, 'remote-foundation')).toEqual([
-      { path: 'src/feature.ts', status: 'A' },
-    ]);
+    expect(getChangedFiles(repo, 'remote-foundation')).toEqual(featureDiff);
   });
 
   it('uses a fetched base without reusing FETCH_HEAD after a later failed fetch', () => {
-    expect(getChangedFiles(repo, 'fetch-only-foundation')).toEqual([
-      { path: 'src/feature.ts', status: 'A' },
-    ]);
+    expect(getChangedFiles(repo, 'fetch-only-foundation')).toEqual(featureDiff);
     expect(() => getChangedFiles(repo, 'missing-after-successful-fetch')).toThrow(
-      'Unable to determine changed files from explicit coverage base',
+      'Unable to determine changed files from explicit coverage base missing-after-successful-fetch',
     );
   });
 

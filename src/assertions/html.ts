@@ -96,7 +96,7 @@ const HTML_PATTERNS = [
   [/\s[a-zA-Z-]+=\s*["'][^"']*["']/, 1],
   // Quick check for very common HTML tags to reduce false positives
   [
-    /<(html|head|body|div|span|p|a|img|h[1-6]|ul|ol|li|table|tr|td|th|form|input|button|script|style|link|meta|br|hr)\b/i,
+    /<(html|head|body|div|span|p|a|img|h[1-6]|ul|ol|li|table|tr|td|th|form|input|button|script|style|link|meta|br|hr)(?=[\s/>]|$)/i,
     2,
   ],
 ] as const;
