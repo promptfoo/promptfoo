@@ -2540,6 +2540,9 @@
             "id": {
               "$ref": "#/definitions/__schema62"
             },
+            "exactTargets": {
+              "type": "boolean"
+            },
             "config": {
               "description": "Strategy-specific configuration",
               "allOf": [
