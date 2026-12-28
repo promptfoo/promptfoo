@@ -3,6 +3,7 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
+import { drainProviderCalls, trackProvider, withProviderCleanup } from '../providers/lifecycle';
 import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
@@ -428,7 +429,9 @@ export async function synthesize(options: SynthesizeOptions) {
   if (options.prompts.length < 1) {
     throw new Error('Assertion synthesis requires at least one prompt.');
   }
-  return withGenerationProgress((progressBar) => generateAssertions(options, progressBar));
+  return withGenerationProgress((progressBar) =>
+    withProviderCleanup(() => generateAssertions(options, progressBar)),
+  );
 }
 
 async function generateAssertions(
@@ -447,7 +450,7 @@ async function generateAssertions(
   if (typeof provider === 'undefined') {
     providerModel = (await getDefaultProviders()).synthesizeProvider;
   } else {
-    providerModel = await loadApiProvider(provider, { basePath: cliState.basePath });
+    providerModel = trackProvider(await loadApiProvider(provider, { basePath: cliState.basePath }));
   }
   let newQuestionsPrompt = generateNewQuestionsPrompt(prompts, tests, numQuestions);
   if (instructions) {
@@ -498,35 +501,33 @@ async function generateAssertions(
   if (provider !== undefined) {
     providerModel.config = { ...providerModel.config, ...conversionConfig };
   }
-  const assertions = await Promise.all(
-    questions.map(async (q) => {
-      const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt, {
+  const controller = new AbortController();
+  const conversions = questions.map(async (q) => {
+    const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
+    const resp = await providerModel.callApi(
+      pythonConvertPrompt,
+      {
         prompt: {
           raw: pythonConvertPrompt,
           label: 'Convert assertion to Python',
           config: { ...conversionConfig },
         },
         vars: {},
-      });
-      const output: string = resp.output;
-      if (progressBar) {
-        progressBar.increment();
-      }
-
-      if (output.toLowerCase().trim() == 'none') {
-        return { type, metric: q.label, value: q.question };
-      } else {
-        return {
-          type: 'python' as Assertion['type'],
-          metric: q.label,
-          value: output,
-        };
-      }
-    }),
-  );
-  logger.debug(`Generated ${assertions.length} new assertions`);
-  return assertions;
+      },
+      { abortSignal: controller.signal },
+    );
+    progressBar?.increment();
+    return resp.output.toLowerCase().trim() === 'none'
+      ? { type, metric: q.label, value: q.question }
+      : { type: 'python' as const, metric: q.label, value: resp.output };
+  });
+  try {
+    return await Promise.all(conversions);
+  } catch (error) {
+    controller.abort(error);
+    await drainProviderCalls(conversions);
+    throw error;
+  }
 }
 
 export async function synthesizeFromTestSuite(

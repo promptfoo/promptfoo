@@ -28,6 +28,7 @@ import {
   sanitizeObject,
 } from '../util/sanitizer';
 import { getProviderEnvLayers, resolveProviderEnv } from './env';
+import { cleanupProvider, drainProviderCalls } from './lifecycle';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -520,6 +521,38 @@ export function resolveProviderConfigs(
   return results;
 }
 
+async function loadProviderBatch(
+  loads: Promise<ApiProvider | ApiProvider[]>[],
+  callerOwned = new Set<ApiProvider>(),
+): Promise<ApiProvider[]> {
+  const created = new Set<ApiProvider>();
+  let failed = false;
+  const cleanup = (provider: ApiProvider) =>
+    cleanupProvider(provider).catch((error) => {
+      logger.warn('Provider cleanup failed after provider load error', { error });
+    });
+  const tracked = loads.map(async (load) => {
+    const value = await load;
+    const providers = Array.isArray(value) ? value : [value];
+    for (const provider of providers) {
+      if (!callerOwned.has(provider) && !created.has(provider)) {
+        created.add(provider);
+        if (failed) {
+          void cleanup(provider);
+        }
+      }
+    }
+    return providers;
+  });
+  try {
+    return (await Promise.all(tracked)).flat();
+  } catch (error) {
+    failed = true;
+    await drainProviderCalls([...created].map(cleanup));
+    throw error;
+  }
+}
+
 /**
  * Helper function to load providers from a file path.
  * Uses loadProviderConfigsFromFile to read configs, then instantiates them.
@@ -535,8 +568,8 @@ async function loadProvidersFromFile(
   const configs = loadProviderConfigsFromFile(filePath, basePath);
   const relativePath = filePath.slice('file://'.length);
 
-  return Promise.all(
-    configs.map((config) => {
+  return loadProviderBatch(
+    configs.map(async (config) => {
       invariant(config.id, `Provider config in ${relativePath} must have an id`);
       return loadApiProvider(config.id, { options: config, basePath, env });
     }),
@@ -578,7 +611,7 @@ async function loadApiProvidersWithEnv(
   } else if (isApiProvider(providerPaths)) {
     return [providerPaths];
   } else if (Array.isArray(providerPaths)) {
-    const providersArrays = await Promise.all(
+    return loadProviderBatch(
       providerPaths.map(async (provider, idx) => {
         if (isApiProvider(provider)) {
           return [provider];
@@ -616,8 +649,8 @@ async function loadApiProvidersWithEnv(
             );
         }
       }),
+      new Set(providerPaths.filter(isApiProvider)),
     );
-    return providersArrays.flat();
   }
   throw new Error('Invalid providers list');
 }
