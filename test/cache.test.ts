@@ -328,8 +328,7 @@ describe('response sanitization', () => {
   });
 
   it('sanitizes legacy unsanitized entries before returning or logging them', async () => {
-    await getCache().set(
-      'fetch:v3:metadata-policy:request',
+    vi.spyOn(getCache(), 'get').mockResolvedValueOnce(
       JSON.stringify({ ...metadata, data: raw, status: 200, latencyMs: 12 }),
     );
     expect(await request()).toMatchObject({ ...safe, cached: true, latencyMs: 12 });

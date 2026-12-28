@@ -87,7 +87,11 @@ describe('embedding transport cancellation', () => {
         return provider;
       },
     ],
-  ])('passes cancellation to the %s request and rejects with its reason', async (_name, create) => {
+  ])('passes cancellation to the %s request and rejects with its reason', async (name, create) => {
+    // Only the SDK transport under test should trigger cancellation for these providers.
+    if (name === 'SageMaker' || name === 'Bedrock') {
+      vi.mocked(fetch).mockRejectedValue(new Error('Unexpected HTTP request'));
+    }
     const provider = create() as CancellableEmbeddingProvider;
     expect(provider.supportsEmbeddingCancellation).toBe(true);
     await expect(

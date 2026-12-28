@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache, getCache } from '../src/cache';
 import { CLOUD_API_HOST, cloudConfig } from '../src/globalConfig/cloud';
 import { CloudAuthRedirectError } from '../src/util/fetch/cloudAuthRedirects';
-import { fetchWithProxy, fetchWithRetries } from '../src/util/fetch/index';
+import * as transport from '../src/util/fetch/index';
 import { monkeyPatchFetch } from '../src/util/fetch/monkeyPatchFetch';
 import { sleep } from '../src/util/time';
 
 import type { FetchOptions } from '../src/util/fetch/types';
 
 vi.mock('../src/util/time', () => ({ sleep: vi.fn() }));
+const { fetchWithProxy, fetchWithRetries } = transport;
 
 const origin = 'https://cloud.example.test';
 const start = origin + '/start';
@@ -293,7 +294,12 @@ describe.each(['logout', 'host change'])('Cloud redirect protection during %s', 
       return undefined;
     });
     redirect(start, foreign);
-    const options = { headers: { [headerName]: credential }, dispatcher: agent };
+    // Custom dispatchers bypass caching. Intercept the transport after the cache miss.
+    vi.spyOn(transport, 'fetchWithRetries').mockImplementation((url, options, ...args) => {
+      const init = { ...options, dispatcher: agent };
+      return fetchWithRetries(url, init, ...args);
+    });
+    const options = { headers: { [headerName]: credential } };
     await expectBlocked(
       fetchWithCache(start, options, 5000, 'json', { cacheKey: 'account' }),
       start,
