@@ -121,7 +121,7 @@ describe('ElevenLabs speech to text', () => {
     async (modelId) => {
       const duration =
         modelId === 'scribe_v2'
-          ? { duration_ms: 60000 }
+          ? { audio_duration_secs: -1, duration_ms: 60000 }
           : { audio_duration_secs: 60, duration_ms: 1 };
       send.mockResolvedValueOnce(Response.json({ text: 'Hello', ...duration }));
       const provider = new ElevenLabsSTTProvider(id, {

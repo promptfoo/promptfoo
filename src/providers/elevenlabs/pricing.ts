@@ -23,22 +23,19 @@ const PER_HOUR: Record<STTModel, number | undefined> = {
 export const ISOLATION_PER_MINUTE = 0.12;
 export const AGENT_PER_MINUTE = 0.08;
 
+function price(rate: number | undefined, units: number | null | undefined, scale: number) {
+  if (typeof rate === 'number' && units != null && Number.isFinite(units) && units >= 0) {
+    return (units * rate) / scale;
+  }
+}
+
 export function synthesisCost(model: TTSModel, characters: number) {
-  const rate = PER_THOUSAND_CHARACTERS[model];
-  return typeof rate === 'number' ? (characters * rate) / 1000 : undefined;
+  return price(PER_THOUSAND_CHARACTERS[model], characters, 1000);
 }
 
 export function transcriptionCost(model: STTModel | undefined, response: STTResponse) {
   const rate = model && PER_HOUR[model];
-  const seconds =
-    response.audio_duration_secs ??
-    (typeof response.duration_ms === 'number' ? response.duration_ms / 1000 : undefined);
-  if (
-    typeof rate === 'number' &&
-    typeof seconds === 'number' &&
-    Number.isFinite(seconds) &&
-    seconds >= 0
-  ) {
-    return (seconds * rate) / 3600;
-  }
+  return (
+    price(rate, response.audio_duration_secs, 3600) ?? price(rate, response.duration_ms, 3_600_000)
+  );
 }
