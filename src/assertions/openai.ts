@@ -1,41 +1,134 @@
-import { validateFunctionCall } from '../providers/openai/util';
+import { responsesToolItems, validateFunctionCall } from '../providers/openai/util';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { toolCallErrorVerdict, toolCallVerdict } from './functionToolCall';
 
 import type { AssertionParams, GradingResult } from '../types/index';
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object';
+}
+
+function isWrappedToolCall(item: Record<string, unknown>) {
+  return (
+    item.type === 'function' || item.type === 'custom' || 'function' in item || 'custom' in item
+  );
+}
+
+// Drop aliases that could make the legacy validator select a different payload.
+function wrappedCall(item: Record<string, unknown>) {
+  const call = item.function;
+  return {
+    type: item.type,
+    function: isObject(call) ? { name: call.name, arguments: call.arguments } : call,
+  };
+}
+
+function collectToolEvidence({ metadata, raw }: AssertionParams['providerResponse']) {
+  const source = metadata?.toolCallsSource;
+  const declarationsOnly = source === 'declaration' || source === 'activity';
+  const additionalToolCalls: unknown[] = [];
+  const mcpCalls: { name: unknown; success: boolean }[] = [];
+
+  function collectDeclaration(item: unknown) {
+    if (!isObject(item)) {
+      return;
+    }
+    if (item.type === 'function_call' || item.type === 'tool_use') {
+      additionalToolCalls.push({
+        type: 'function',
+        function: { name: item.name, arguments: item.arguments },
+      });
+    } else if (isWrappedToolCall(item)) {
+      additionalToolCalls.push(wrappedCall(item));
+    } else if (item.type === 'custom_tool_call' || (declarationsOnly && item.type === 'mcp_call')) {
+      additionalToolCalls.push({ type: item.type });
+    }
+  }
+
+  // Only provider-owned top-level Responses items establish MCP execution.
+  // Assistant content can declare ordinary calls, but cannot verify execution.
+  const items = raw?.output;
+  if (Array.isArray(items) && (declarationsOnly || responsesToolItems.has(items))) {
+    for (const item of items) {
+      collectDeclaration(item);
+      if (item?.type === 'message' && item.role === 'assistant' && Array.isArray(item.content)) {
+        item.content.forEach(collectDeclaration);
+      } else if (!declarationsOnly && item?.type === 'mcp_call') {
+        mcpCalls.push({
+          name: item.name,
+          success:
+            item.error == null &&
+            (item.status === 'completed' ||
+              (item.status === undefined && typeof item.output === 'string')),
+        });
+      }
+    }
+  }
+  if (source !== 'activity' && Array.isArray(metadata?.toolCalls)) {
+    for (const call of metadata.toolCalls) {
+      if (isObject(call) && isWrappedToolCall(call)) {
+        additionalToolCalls.push(wrappedCall(call));
+      } else if (declarationsOnly) {
+        additionalToolCalls.push(call);
+      } else {
+        mcpCalls.push({
+          name: call?.name,
+          success:
+            call?.is_error === false && Object.hasOwn(call, 'output') && call.output !== undefined,
+        });
+      }
+    }
+  }
+  return { additionalToolCalls, mcpCalls };
+}
 
 export const handleIsValidOpenAiToolsCall = async ({
   assertion,
   inverse,
   output,
   provider,
+  providerResponse,
   test,
 }: AssertionParams): Promise<GradingResult> => {
   const verdict = (valid: boolean, reason: string) =>
     toolCallVerdict(assertion, inverse, valid, reason, 'OpenAI tools call');
 
-  // Handle MCP tool outputs from Responses API
-  const outputStr = typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
-
-  // Check for MCP tool results in the output
-  if (outputStr.includes('MCP Tool Result') || outputStr.includes('MCP Tool Error')) {
-    // For MCP tools, we validate that the tool call was successful
-    if (outputStr.includes('MCP Tool Error')) {
-      const errorMatch = outputStr.match(/MCP Tool Error \(([^)]+)\): (.+)/);
-      const toolName = errorMatch ? errorMatch[1] : 'unknown';
-      const errorMsg = errorMatch ? errorMatch[2] : 'unknown error';
-      return verdict(false, `MCP tool call failed for ${toolName}: ${errorMsg}`);
+  const { additionalToolCalls, mcpCalls } = collectToolEvidence(providerResponse);
+  // Chat callbacks can replace displayed calls. Prefer the provider's retained
+  // ordinary calls, which exclude calls already routed to MCP execution.
+  const retained = providerResponse.metadata?.functionToolCalls;
+  const retainedToolCalls = Array.isArray(retained) ? retained : undefined;
+  output = retainedToolCalls ?? output;
+  const hasOutputToolCalls = Array.isArray(output) || (isObject(output) && 'tool_calls' in output);
+  if (mcpCalls.length > 0) {
+    const failedCall = mcpCalls.find(
+      (call) => !call.success || typeof call.name !== 'string' || !call.name,
+    );
+    if (failedCall) {
+      const toolName = typeof failedCall.name === 'string' ? failedCall.name : 'unknown';
+      return verdict(false, `MCP tool call failed for ${toolName}`);
     }
-
-    // MCP tool call succeeded
-    const resultMatch = outputStr.match(/MCP Tool Result \(([^)]+)\):/);
-    const toolName = resultMatch ? resultMatch[1] : 'unknown';
-    return verdict(true, `MCP tool call succeeded for ${toolName}`);
+    // Responses can render function calls or callback results as text. Successful
+    // MCP execution must not bypass either raw or retained function-call checks.
+    // Native pending calls can also remain outside those formats. In that case,
+    // validate the current output instead of accepting completed history alone.
+    if (
+      providerResponse.metadata?.hasPendingToolCalls !== true &&
+      additionalToolCalls.length === 0 &&
+      (!hasOutputToolCalls || retainedToolCalls?.length === 0)
+    ) {
+      return verdict(true, `MCP tool call succeeded for ${mcpCalls[0].name}`);
+    }
   }
 
   // Handle traditional OpenAI function/tool calls
   if (output && typeof output === 'object' && 'tool_calls' in output) {
     output = output.tool_calls as string | object;
+  }
+  if (Array.isArray(output)) {
+    output = [...output, ...additionalToolCalls];
+  } else if (additionalToolCalls.length > 0 && !hasOutputToolCalls) {
+    output = additionalToolCalls;
   }
   const toolsOutput = output as {
     type: 'function';
@@ -46,14 +139,12 @@ export const handleIsValidOpenAiToolsCall = async ({
     toolsOutput.length === 0 ||
     toolsOutput.some(
       (toolCall) =>
+        toolCall?.type !== 'function' ||
         typeof toolCall?.function?.name !== 'string' ||
         typeof toolCall?.function?.arguments !== 'string',
     )
   ) {
-    return verdict(
-      false,
-      `OpenAI did not return a valid-looking tools response: ${JSON.stringify(toolsOutput)}`,
-    );
+    return verdict(false, 'OpenAI did not return a valid-looking tools response');
   }
 
   let tools: unknown = provider?.config?.tools;

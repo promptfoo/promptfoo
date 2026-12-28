@@ -4,7 +4,7 @@ import { useStore as useEditorStore } from '@app/stores/evalConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -636,4 +636,24 @@ describe('details', () => {
     expect(within(details()).getByText('new@example.com')).toBeVisible();
     expect(useTableStore.getState().author).toBe('new@example.com');
   });
+});
+
+it('follows search history and ignores pending input from the previous evaluation', async () => {
+  const router = renderView(['current', 'other'], '/eval/current?search=first');
+  const search = screen.getByDisplayValue('first');
+  await act(() => router.navigate('?search=next'));
+  expect(search).toHaveValue('next');
+  expect(screen.getByText('Search: next')).toBeVisible();
+  await act(() => router.navigate(-1));
+  expect(search).toHaveValue('first');
+  await act(() => router.navigate(1));
+  expect(search).toHaveValue('next');
+  fireEvent.change(search, { target: { value: 'stale' } });
+  await act(() => router.navigate('/eval/other?search=next'));
+  expect(search).toHaveValue('next');
+  await act(() => router.navigate('/eval/other'));
+  expect(search).toHaveValue('');
+  fireEvent.change(search, { target: { value: 'typed' } });
+  await act(() => router.navigate('?mode=failures'));
+  await waitFor(() => expect(router.state.location.search).toBe('?mode=failures&search=typed'));
 });

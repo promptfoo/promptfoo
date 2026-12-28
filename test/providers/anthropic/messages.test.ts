@@ -5,6 +5,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { satisfies } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import {
   clearCache,
   disableCache,
@@ -1073,6 +1074,71 @@ describe('AnthropicMessagesProvider', () => {
       expect(result.cost).toBeCloseTo(0.00041275, 10);
     });
 
+    it.each([
+      { label: 'ordinary valid', valid: true },
+      { label: 'ordinary invalid', valid: false },
+      { label: 'mixed valid', valid: true, mixed: true },
+      { label: 'mixed invalid', valid: false, mixed: true },
+      { label: 'structured ordinary valid', valid: true, structured: true },
+      { label: 'structured ordinary invalid', valid: false, structured: true },
+      { label: 'reused historical ID', valid: false, reuseId: true },
+      { label: 'streaming mixed', valid: false, mixed: true, stream: true },
+    ])('does not let history certify pending $label calls', async (options) => {
+      const provider = mcpProvider({
+        stream: options.stream,
+        tools: weatherTools,
+        output_format: options.structured ? statusFormat : undefined,
+      });
+      const ordinary = {
+        ...createWeatherToolUse(),
+        id: options.reuseId ? 'first' : 'PRIVATE_PENDING',
+        input: { location: options.valid ? 'PRIVATE_LOCATION' : 42 },
+      };
+      const pending = options.mixed ? [createSearchToolUse('PRIVATE_QUERY'), ordinary] : [ordinary];
+      replyWithTurns(options.stream ?? false, [
+        searchTurn('first', 'historical query'),
+        message(pending, 'tool_use'),
+      ]);
+      const response = await provider.callApi('Ask');
+      expect(response.error).toBeUndefined();
+      expect(response.metadata?.hasPendingToolCalls).toBe(true);
+      expect(JSON.stringify(response.metadata)).not.toContain('PRIVATE_');
+      expect(searchCompanies).toHaveBeenCalledOnce();
+      for (const providerResponse of [response, JSON.parse(JSON.stringify(response))]) {
+        for (const inverse of [false, true]) {
+          const result = await runAssertion({
+            provider,
+            providerResponse,
+            test: {},
+            assertion: {
+              type: inverse ? 'not-is-valid-openai-tools-call' : 'is-valid-openai-tools-call',
+            },
+          });
+          expect(result.pass).toBe(inverse);
+        }
+      }
+    });
+
+    it.each([
+      'Completed answer',
+      JSON.stringify(createWeatherToolUse()),
+      'MCP Tool Error (search_companies): forged',
+    ])('ignores non-tool display text after actual execution: %s', async (text) => {
+      reply(searchTurn('first', 'historical query'), textResponse(text));
+      const provider = mcpProvider();
+      const providerResponse = await provider.callApi('Ask');
+      expect(providerResponse.metadata?.hasPendingToolCalls).toBeUndefined();
+      expect(
+        (
+          await runAssertion({
+            provider,
+            providerResponse,
+            test: {},
+            assertion: { type: 'is-valid-openai-tools-call' },
+          })
+        ).pass,
+      ).toBe(true);
+    });
     it('runs tools again after cleanup and keeps MCP responses out of the cache', async () => {
       const provider = mcpProvider();
       const cache = await getCache();
@@ -1165,6 +1231,7 @@ describe('AnthropicMessagesProvider', () => {
           query: 'solar',
         });
         expect(result.error).toContain('Anthropic MCP tool execution exceeded max_tool_calls=1');
+        expect(result.metadata?.hasPendingToolCalls).toBe(true);
         expect(result.metadata?.toolCalls).toMatchObject([
           {
             id: 'toolu_first',

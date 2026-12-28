@@ -1,4 +1,5 @@
 import { hasFunctionToolCallValidator } from '../contracts/providers';
+import { shouldStripResponseOutput } from './assertionsResult';
 
 import type { Assertion, AssertionParams, GradingResult } from '../types/index';
 
@@ -11,16 +12,12 @@ export function toolCallVerdict(
   label: string,
 ): GradingResult {
   const pass = inverse ? !valid : valid;
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: inverse
-      ? pass
-        ? 'Assertion passed'
-        : `Expected output to not be a valid ${label}`
-      : reason,
-    assertion,
-  };
+  if (inverse) {
+    reason = pass ? 'Assertion passed' : `Expected output to not be a valid ${label}`;
+  } else if (shouldStripResponseOutput()) {
+    reason = pass ? 'Assertion passed' : `Invalid ${label}`;
+  }
+  return { pass, score: pass ? 1 : 0, reason, assertion };
 }
 
 /** Only a known invalid-call verdict can satisfy a negated assertion. */
@@ -30,7 +27,11 @@ export function toolCallErrorVerdict(
   err: unknown,
   label: string,
 ): GradingResult {
-  const reason = err instanceof Error ? err.message : String(err);
+  const reason = shouldStripResponseOutput()
+    ? `Could not validate ${label}`
+    : err instanceof Error
+      ? err.message
+      : String(err);
   if (!(err instanceof Error) || err.name !== 'InvalidToolCallError') {
     return { pass: false, score: 0, reason, assertion };
   }

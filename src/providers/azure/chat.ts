@@ -18,7 +18,7 @@ import {
   isForcedToolChoiceUnsupportedClaudeModel,
   isSamplingParamsDeprecatedClaudeModel,
 } from '../anthropic/util';
-import { FunctionCallbackHandler } from '../functionCallbackUtils';
+import { FunctionCallbackHandler, trackFunctionToolCalls } from '../functionCallbackUtils';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToOpenAi } from '../mcp/transform';
 import { getOpenAiRateLimitResponse } from '../openai/chat';
@@ -48,6 +48,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { MCPClient } from '../mcp/client';
+import type { McpToolCallEntry } from '../mcp/types';
 import type { AzureChatResponsesOptions, AzureProviderOptions } from './types';
 
 export class AzureChatCompletionProvider extends AzureGenericProvider {
@@ -480,6 +481,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
     let flaggedOutput = false;
     let isRefusal = false;
     let output = '';
+    let toolCallMetadata: ProviderResponse['metadata'];
     let logProbs: any;
     let finishReason: string;
 
@@ -541,7 +543,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
             (this.mcpClient && (toolCalls || functionCall))
           ) {
             // Combine all calls into a single array for processing
-            const allCalls = [];
+            const allCalls: any[] = [];
             if (toolCalls) {
               allCalls.push(...(Array.isArray(toolCalls) ? toolCalls : [toolCalls]));
             }
@@ -549,10 +551,44 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
               allCalls.push(functionCall);
             }
 
+            // Callback text replaces the model's calls. Retain ordinary calls for
+            // schema checks and collect MCP evidence from actual execution.
+            const tracked = trackFunctionToolCalls(
+              allCalls,
+              functionCall ? allCalls.length - 1 : -1,
+            );
+            const mcpCalls: Pick<McpToolCallEntry, 'name' | 'is_error'>[] = [];
             output = await this.functionCallbackHandler.processCalls(
               allCalls.length === 1 ? allCalls[0] : allCalls,
               config.functionToolCallbacks,
+              undefined,
+              {
+                onFunctionCall: (call, index) => tracked.record(index, call, false),
+                onMcpToolCall: (entry, index) => {
+                  mcpCalls[index] = entry;
+                  const call = allCalls[index];
+                  const rawArgs =
+                    (typeof call?.name === 'string' && call.name
+                      ? call.arguments
+                      : call?.function?.arguments) || '{}';
+                  tracked.record(index, { name: entry.name, arguments: rawArgs }, true);
+                },
+              },
             );
+            if (allCalls.length) {
+              toolCallMetadata = tracked.metadata();
+              if (mcpCalls.length) {
+                // Only execution status belongs in public metadata. Skip holes for ordinary calls.
+                toolCallMetadata.toolCalls = mcpCalls.flatMap((entry) => ({
+                  ...entry,
+                  output: null,
+                }));
+              }
+              if (toolCalls != null && !Array.isArray(toolCalls)) {
+                // Singleton dispatch cannot make a malformed modern container valid.
+                toolCallMetadata.functionToolCalls.push(null);
+              }
+            }
           } else {
             // No callbacks configured, return raw tool/function calls
             // A confirmed content-filter block is intentionally empty, not a
@@ -593,6 +629,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
         cached,
         latencyMs,
         logProbs,
+        ...(toolCallMetadata && { metadata: toolCallMetadata }),
         finishReason,
         ...(isRefusal ? { isRefusal: true } : {}),
         cost: calculateAzureCost(

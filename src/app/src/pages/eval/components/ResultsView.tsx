@@ -285,14 +285,11 @@ export default function ResultsView({
   const { updateConfig } = useMainStore();
 
   const { showToast } = useToast();
-  const initialSearchText = searchParams.get('search') || '';
-  const [searchInputValue, setSearchInputValue] = React.useState(initialSearchText); // local, for responsive input
-  const [debouncedSearchText, setDebouncedSearchText] = React.useState(initialSearchText); // debounced, for table/URL/pill
-
+  const debouncedSearchText = searchParams.get('search') || '';
+  const [searchInputValue, setSearchInputValue] = React.useState(debouncedSearchText); // local, for responsive input
   // Debounced update for URL, table, and pill. Search changes can change the
   // visible result set, so drop any existing details deep-link while replacing the URL.
-  const debouncedUpdate = useDebouncedCallback((text: string) => {
-    setDebouncedSearchText(text);
+  const updateSearch = (text: string) => {
     setEvalDetailsHash('');
     navigate(
       buildEvalUrlWithSearchParams(
@@ -308,23 +305,21 @@ export default function ResultsView({
       ),
       { replace: true },
     );
-  }, 300);
+  };
+  const debouncedUpdate = useDebouncedCallback(updateSearch, 300);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Changing evaluations invalidates pending input even if the URL search stays the same.
+  React.useEffect(() => {
+    // Navigation wins over pending typing. Do not let an older debounce replace
+    // the new URL, and keep the input, table, and badge on the same search.
+    debouncedUpdate.cancel();
+    setSearchInputValue(debouncedSearchText);
+  }, [location.pathname, debouncedSearchText, debouncedUpdate]);
 
   const handleClearSearch = () => {
     setSearchInputValue('');
     debouncedUpdate.cancel();
-    setDebouncedSearchText('');
-    setEvalDetailsHash('');
-    navigate(
-      buildEvalUrlWithSearchParams(
-        { pathname: location.pathname, search: location.search, hash: '' },
-        (params) => {
-          params.delete('rowId');
-          params.delete('search');
-        },
-      ),
-      { replace: true },
-    );
+    updateSearch('');
   };
 
   const [failureFilter, setFailureFilter] = React.useState<{ [key: string]: boolean }>({});

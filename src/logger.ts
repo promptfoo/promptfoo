@@ -8,7 +8,7 @@ import { getEnvBool, getEnvString } from './envars';
 import { getConfigDirectoryPath } from './util/config/manage';
 import { safeJsonStringify } from './util/json';
 import { getLogFiles } from './util/logFiles';
-import { sanitizeObject, sanitizeUrl, sanitizeUrlEncodedString } from './util/sanitizer';
+import { REDACTED, sanitizeObject, sanitizeUrl, sanitizeUrlEncodedString } from './util/sanitizer';
 
 // Named construction also works when the CommonJS bundle loads Chalk as an ES module.
 const chalk = new Chalk();
@@ -468,7 +468,12 @@ export async function logRequestResponse(options: {
     message: 'API request',
     url: sanitizeUrl(url),
     method: requestMethod,
-    requestBody: sanitizeObject(requestBody, { context: 'request body' }),
+    // Raw multipart bodies (including escaped requests) can carry secret
+    // fields. The transport lacks the provider's framing and redaction context.
+    requestBody:
+      typeof requestBody === 'string' && /content-disposition\s*:/i.test(requestBody)
+        ? REDACTED
+        : sanitizeObject(requestBody, { context: 'request body' }),
     ...(response && {
       status: response.status,
       statusText: response.statusText,

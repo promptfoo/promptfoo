@@ -279,3 +279,18 @@ it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
     );
   }
 });
+
+it.each([{ apiKey: 'S3CRET' }, 'S3CRET invalid JSON'])(
+  'omits malformed argument payloads from errors: %j',
+  (argumentsValue) => {
+    try {
+      validateFunctionCall({ name: 'testFunction', arguments: argumentsValue }, [
+        { name: 'testFunction' },
+      ]);
+      expect.fail('Expected invalid arguments to fail');
+    } catch (error) {
+      expect(error).toMatchObject({ name: 'InvalidToolCallError' });
+      expect((error as Error).message).not.toContain('S3CRET');
+    }
+  },
+);

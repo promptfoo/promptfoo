@@ -18,6 +18,40 @@ import type {
   ToolCall,
 } from './functionCallbackTypes';
 import type { MCPClient } from './mcp/client';
+import type { McpToolCallEntry } from './mcp/types';
+
+/** Callbacks replace the displayed response. Keep each original call's schema evidence by
+ * position, since IDs and names can repeat and MCP tools can complete out of order. */
+export function trackFunctionToolCalls(calls: unknown[], legacyIndex: number) {
+  const evidence = calls.map((value, index) => {
+    const call = value as ToolCall | undefined;
+    const legacy = index === legacyIndex;
+    const payload = legacy ? (value as FunctionCall) : call?.function;
+    return [
+      {
+        ...(!legacy && call?.id !== undefined && { id: call.id }),
+        type: legacy ? 'function' : call?.type,
+        function: { name: payload?.name, arguments: payload?.arguments },
+      },
+    ];
+  });
+  return {
+    record(index: number, routed: FunctionCall, mcp: boolean) {
+      const [original] = evidence[index];
+      const matches =
+        original.function.name === routed.name && original.function.arguments === routed.arguments;
+      if (mcp && matches && original.type === 'function' && typeof routed.name === 'string') {
+        evidence[index] = []; // Only this exact call is covered by MCP execution status.
+      } else if (!mcp && !matches) {
+        evidence[index].push({
+          type: 'function',
+          function: { name: routed.name, arguments: routed.arguments },
+        });
+      }
+    },
+    metadata: () => ({ functionToolCalls: evidence.flat() }),
+  };
+}
 
 /**
  * Resolve a `file://` callback reference through the shared path-traversal guard,
@@ -127,6 +161,8 @@ export class FunctionCallbackHandler {
     call: FunctionCall | ToolCall | any,
     callbacks?: FunctionCallbackConfig,
     context?: any,
+    onMcpToolCall?: (entry: Pick<McpToolCallEntry, 'name' | 'is_error'>) => void,
+    onFunctionCall?: (call: FunctionCall) => void,
   ): Promise<FunctionCallResult> {
     // Extract function information from various formats
     const functionInfo = this.extractFunctionInfo(call);
@@ -140,7 +176,9 @@ export class FunctionCallbackHandler {
       }
 
       if (this.mcpToolNames.has(functionInfo.name)) {
-        return await this.executeMcpTool(functionInfo.name, functionInfo.arguments);
+        const result = await this.executeMcpTool(functionInfo.name, functionInfo.arguments);
+        onMcpToolCall?.({ name: functionInfo.name, is_error: result.isError });
+        return result;
       }
     }
 
@@ -159,9 +197,11 @@ export class FunctionCallbackHandler {
 
     try {
       // Execute the callback
+      const args = functionInfo.arguments || '{}';
+      onFunctionCall?.({ name: functionInfo.name, arguments: args });
       const result = await this.executeCallback(
         functionInfo.name,
-        functionInfo.arguments || '{}',
+        args,
         callbacks,
         context,
         typeof call?.call_id === 'string'
@@ -211,7 +251,11 @@ export class FunctionCallbackHandler {
     calls: any,
     callbacks?: FunctionCallbackConfig,
     context?: any,
-    _options?: { returnRawOnError?: boolean },
+    options?: {
+      returnRawOnError?: boolean;
+      onMcpToolCall?: (entry: Pick<McpToolCallEntry, 'name' | 'is_error'>, index: number) => void;
+      onFunctionCall?: (call: FunctionCall, index: number) => void;
+    },
   ): Promise<any> {
     if (!calls) {
       return calls;
@@ -221,7 +265,15 @@ export class FunctionCallbackHandler {
     const callsArray = isArray ? calls : [calls];
 
     const results = await Promise.all(
-      callsArray.map((call) => this.processCall(call, callbacks, context)),
+      callsArray.map((call, index) =>
+        this.processCall(
+          call,
+          callbacks,
+          context,
+          (entry) => options?.onMcpToolCall?.(entry, index),
+          (entry) => options?.onFunctionCall?.(entry, index),
+        ),
+      ),
     );
 
     // If any callback succeeded, return processed results

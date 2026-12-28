@@ -1,6 +1,10 @@
 import logger from '../../logger';
 import { getFinishFields } from '../finishReason';
-import { formatOpenAiError, getOpenAICompletionTokenDetails } from '../openai/util';
+import {
+  formatOpenAiError,
+  getOpenAICompletionTokenDetails,
+  responsesToolItems,
+} from '../openai/util';
 import { isRootFinalAnswer } from './stream';
 import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
 
@@ -195,6 +199,7 @@ export class ResponsesProcessor {
         result.raw = { ...data, annotations: processedOutput.annotations };
       }
 
+      responsesToolItems.add(data.output);
       return result;
     } catch (err) {
       return {

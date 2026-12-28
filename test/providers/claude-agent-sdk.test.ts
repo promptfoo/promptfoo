@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 
 import { trace as otelTrace, SpanStatusCode } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions';
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import * as envars from '../../src/envars';
@@ -3087,6 +3088,72 @@ describe('ClaudeCodeSDKProvider', () => {
         ]);
       });
 
+      it.each([
+        {
+          label: 'orphan request',
+          matched: false,
+          content: undefined,
+          pass: false,
+          isError: false,
+        },
+        { label: 'omitted content', matched: true, pass: true, isError: false },
+        {
+          label: 'undefined content',
+          matched: true,
+          content: undefined,
+          pass: true,
+          isError: false,
+        },
+        { label: 'empty text', matched: true, content: '', pass: true, isError: false },
+        { label: 'empty blocks', matched: true, content: [], pass: true, isError: false },
+        { label: 'text result', matched: true, content: 'done', pass: true, isError: false },
+        {
+          label: 'failed result',
+          matched: true,
+          content: 'PRIVATE_RESULT',
+          pass: false,
+          isError: true,
+        },
+      ])('grades $label consistently before and after serialization', async (scenario) => {
+        const response = await callWithMessages([
+          assistant([toolUse('observed-call', 'Read', { path: 'PRIVATE_INPUT' })]),
+          ...(scenario.matched
+            ? [
+                user([
+                  {
+                    type: 'tool_result',
+                    tool_use_id: 'observed-call',
+                    ...('content' in scenario ? { content: scenario.content } : {}),
+                    is_error: scenario.isError,
+                  },
+                ]),
+              ]
+            : []),
+          success('ok'),
+        ]);
+        expect(response.error).toBeUndefined();
+        expect(response.output).toBe('ok');
+        expect(response.metadata?.toolCalls).toHaveLength(1);
+        expect(response.metadata?.toolCalls[0].output).toEqual(
+          scenario.matched ? (scenario.content ?? null) : undefined,
+        );
+        const serialized = JSON.stringify(response);
+        for (const providerResponse of [response, JSON.parse(serialized)]) {
+          for (const inverse of [false, true]) {
+            const grade = await runAssertion({
+              providerResponse,
+              assertion: {
+                type: inverse ? 'not-is-valid-openai-tools-call' : 'is-valid-openai-tools-call',
+              },
+              test: {},
+            });
+            const pass = inverse ? !scenario.pass : scenario.pass;
+            expect(grade, grade.reason).toMatchObject({ pass, score: Number(pass) });
+            expect(grade.reason).not.toContain('PRIVATE_');
+          }
+        }
+        expect(JSON.stringify(response)).toBe(serialized);
+      });
       it('attributes parallel and nested tools to the assistant frame that requested them', async () => {
         const spans = installTracerSpy();
         const result = await callWithMessages([
