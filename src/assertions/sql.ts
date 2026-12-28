@@ -10,8 +10,10 @@ const MYSQL_SELECT_MODIFIER_PATTERN =
 const IDENTIFIER_PATTERN = '[A-Za-z_][A-Za-z0-9_]*';
 
 function createLikelyMissingCommaPattern(selectModifierPattern: string): RegExp {
+  // NOT is an operator on the first column, so it is not a column missing its comma.
+  const leadingKeywordPattern = `(?:${selectModifierPattern}|not)`;
   return new RegExp(
-    String.raw`\bselect\s+(?:${selectModifierPattern}\s+)*(?!${selectModifierPattern}\b)${IDENTIFIER_PATTERN}\s+${IDENTIFIER_PATTERN}\s+from\b`,
+    String.raw`\bselect\s+(?:${leadingKeywordPattern}\s+)*(?!${leadingKeywordPattern}\b)${IDENTIFIER_PATTERN}\s+${IDENTIFIER_PATTERN}\s+from\b`,
     'i',
   );
 }
@@ -166,8 +168,8 @@ export const handleIsSql = async ({
     );
   }
   // node-sql-parser accepts a missing comma as implicit aliasing. Ignore leading
-  // SELECT modifiers and SQL-looking text inside literals or comments, then check
-  // the first two column tokens.
+  // SELECT modifiers, NOT, and SQL-looking text inside literals or comments, then
+  // check the first two column tokens.
   const sqlForHeuristics = stripIgnoredSqlText(normalizedSql, databaseType);
   const likelyMissingCommaPattern = getLikelyMissingCommaPattern(databaseType);
   if (likelyMissingCommaPattern.test(sqlForHeuristics)) {
