@@ -137,7 +137,7 @@ it('sorts via the header and its named button and restores input order on clear'
   expect(displayedNames()).toEqual(originalOrder);
 });
 
-it('preserves the first filter when changing or removing a second filter defaulted to the same column', async () => {
+it('uses each column at most once and preserves the other filters when editing or removing a row', async () => {
   const user = userEvent.setup();
   const descriptions = data.map((row, index) => ({ ...row, description: 'Record ' + index }));
   render(
@@ -151,12 +151,17 @@ it('preserves the first filter when changing or removing a second filter default
   await user.type(nameFilter(), 'red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
   await user.click(button('Add filter'));
-  await user.click(screen.getAllByRole('button', { name: 'Remove filter for Name' })[1]);
+  await user.click(screen.getByRole('combobox', { name: 'Column for filter 2' }));
+  expect(await screen.findByRole('option', { name: 'Name' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await user.keyboard('{Escape}');
+  await user.click(button('Remove filter for Description'));
   expect(nameFilter()).toHaveValue('red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
 
   await user.click(button('Add filter'));
-  await choose(user, 'Column for filter 2', 'Description');
   expect(nameFilter()).toHaveValue('red');
   expect(displayedNames()).toEqual(['Red fox', 'Red kite']);
   await user.type(
@@ -165,7 +170,7 @@ it('preserves the first filter when changing or removing a second filter default
   );
   expect(displayedNames()).toEqual(['Red kite']);
   await user.click(button('Add filter'));
-  await choose(user, 'Column for filter 3', 'Status');
+  expect(button('Add filter')).toBeDisabled();
   await choose(user, 'Value for Status filter', 'Waiting');
   expect(screen.getByText('No results match your search')).toBeVisible();
   await user.click(button('Remove filter for Description'));
@@ -178,6 +183,18 @@ it('preserves the first filter when changing or removing a second filter default
   expect(displayedNames()).toEqual(['Red fox', 'Blue jay']);
   await user.click(button('Clear all'));
   expect(displayedNames()).toEqual(originalOrder);
+});
+
+it('resets the text operator when clearing a header filter', async () => {
+  const user = userEvent.setup();
+  render(<DataTable {...table} />);
+  await user.click(button('Filter Name'));
+  await choose(user, 'Operator for Name filter', 'ends with');
+  await user.type(nameFilter(), 'fox');
+  expect(displayedNames()).toEqual(['Red fox']);
+  await user.click(button('Clear'));
+  await user.type(nameFilter(), 'Red');
+  expect(displayedNames().sort()).toEqual(['Red fox', 'Red kite']);
 });
 
 it('rehydrates text and select filters set from headers when the toolbar reopens', async () => {
@@ -204,6 +221,27 @@ it('rehydrates text and select filters set from headers when the toolbar reopens
   );
   await user.click(button('Remove filter for Status'));
   expect(displayedNames().sort()).toEqual(['Red fox', 'Red kite']);
+});
+
+it('keeps the toolbar selection when changing the header operator', async () => {
+  const user = userEvent.setup();
+  render(<DataTable {...table} />);
+  await user.click(button('Filters'));
+  await choose(user, 'Column for filter 1', 'Status');
+  expect(screen.getByRole('combobox', { name: 'Operator for Status filter' })).toHaveTextContent(
+    'equals',
+  );
+  await choose(user, 'Value for Status filter', 'Live');
+  await choose(user, 'Operator for Status filter', 'is any of');
+  expect(displayedNames()).toEqual(['Red kite']);
+  await choose(user, 'Operator for Status filter', 'equals');
+  await user.keyboard('{Escape}');
+  await user.click(button('Filter Status'));
+  expect(screen.getByRole('combobox', { name: 'Value for Status filter' })).toHaveTextContent(
+    'Live',
+  );
+  await choose(user, 'Operator for Status filter', 'not equals');
+  expect(displayedNames().sort()).toEqual(['Blackbird', 'Blue jay', 'Red fox']);
 });
 
 it('applies a toolbar multi-select filter using its labeled checkboxes', async () => {
@@ -262,6 +300,22 @@ it('emits controlled filter edits and reflects the caller’s filters without na
   expect(onColumnFiltersChange).toHaveBeenLastCalledWith([
     { id: 'name', value: { operator: 'contains', value: 'fox' } },
   ]);
+  await choose(user, 'Operator for Name filter', 'ends with');
+  expect(onColumnFiltersChange).toHaveBeenLastCalledWith([
+    { id: 'name', value: { operator: 'endsWith', value: 'fox' } },
+  ]);
+  const applyName = (value: string) =>
+    rerender(
+      <DataTable
+        {...props}
+        columnFilters={[{ id: 'name', value: { operator: 'contains', value } }]}
+      />,
+    );
+  applyName('blue');
+  expect(nameFilter()).toHaveValue('blue');
+  await user.type(nameFilter(), 'bird');
+  applyName('blue');
+  expect(nameFilter()).toHaveValue('bluebird');
   await user.keyboard('{Escape}');
   const selected = [{ id: 'status', value: { operator: 'equals', value: 'live' } }];
   rerender(<DataTable {...props} columnFilters={selected} />);

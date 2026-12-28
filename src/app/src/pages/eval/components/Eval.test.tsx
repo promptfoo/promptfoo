@@ -1,5 +1,6 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -47,12 +48,8 @@ function result(description: string) {
 }
 
 function deferTable() {
-  let finish!: (response: Response) => void;
-  table.mockReturnValueOnce(
-    new Promise<Response>((resolve) => {
-      finish = resolve;
-    }),
-  );
+  const { promise, resolve: finish } = deferred<Response>();
+  table.mockReturnValueOnce(promise);
   return (description: string) => finish(result(description));
 }
 
@@ -146,6 +143,43 @@ it('reports a missing pinned evaluation', async () => {
   table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
   await visit();
   expect(screen.getByText('404 Eval not found')).toBeVisible();
+  await go('/eval/next');
+  expectResults('next');
+});
+
+it('ignores a late failure after navigating to a valid evaluation', async () => {
+  const first = deferred<Response>();
+  table.mockReturnValueOnce(first.promise);
+  await visit();
+  await go('/eval/next');
+  await act(async () => first.resolve(Response.json({}, { status: 404 })));
+  expectResults('next');
+});
+
+it.each([
+  '{',
+  '{}',
+  '[null]',
+  JSON.stringify([{ ...filter, operator: 'gt' }]),
+  '[{"type":"severity","operator":"equals","value":3}]',
+])('loads the evaluation without invalid URL filters (%s)', async (param) => {
+  await visit('/eval/first?filter=' + encodeURIComponent(param));
+  expectResults('first');
+  expect(location.search).toBe('');
+});
+
+it('ignores a pending deletion signal after leaving the deleted evaluation', async () => {
+  await visit();
+  const response = deferred<Response>();
+  vi.mocked(fetch).mockReturnValueOnce(response.promise);
+  const deletion = update({ deletedEvalIds: ['first'] });
+  await go('/eval/next');
+  await act(async () => {
+    response.resolve(Response.json({ data: [] }));
+    await deletion;
+  });
+  expect(url()).toBe('/eval/next');
+  expectResults('next');
 });
 
 it('uses the last requested evaluation when both responses arrive after navigation', async () => {
@@ -162,7 +196,7 @@ it('uses the last requested evaluation when both responses arrive after navigati
 
 it('keeps the pinned results and refreshes them in the background even if recents fail', async () => {
   recents = null;
-  await visit();
+  await visit('/eval/first?mode=failures');
   expectResults('first');
   await act(async () => {
     await state().fetchEvalData('first', {
@@ -309,6 +343,14 @@ it('uses the new filter mode on the same socket and reconnects and refetches aft
   expect(io).toHaveBeenLastCalledWith('', { path: '/proxy/socket.io' });
 });
 
+it('uses the linked search on the first page and restores it when navigating', async () => {
+  await visit('/eval/first?search=weather');
+  expect(table.mock.calls[0][1].searchParams.get('search')).toBe('weather');
+  await go('/eval/next?search=sunny');
+  expect(screen.getByDisplayValue('sunny')).toBeVisible();
+  expect(table.mock.lastCall![1].searchParams.get('search')).toBe('sunny');
+});
+
 it('opens another eval without its predecessor’s row hints and preserves the source URL on Back', async () => {
   recents = ['next', 'first'];
   const source = '/eval/first?search=weather&rowId=51' + hash;
@@ -352,9 +394,32 @@ it('hydrates filters without rewriting the details link during the initial reque
   expect(sent).toMatchObject(filter);
   expect(url()).toBe(source);
   await act(async () => finish('Filtered'));
+  act(() => state().addFilter({ ...filter, value: '' }));
+  expect(url()).toBe(source);
   await go('/eval/next');
   expect(state().filters.appliedCount).toBe(0);
   expect(table.mock.lastCall![1].searchParams.has('filter')).toBe(false);
+});
+
+it('applies legacy metric and valueless filters on the initial request without rewriting the URL', async () => {
+  const legacy = { value: 'speed', sortIndex: 9, type: 'metric', operator: 'equals', id: 'old' };
+  const exists = {
+    type: 'metadata',
+    field: 'team',
+    operator: 'exists',
+    logicOperator: 'or',
+  };
+  await visit('/eval/first?filter=' + encodeURIComponent(JSON.stringify([legacy, exists])));
+  const [metric] = state().filters.values;
+  expect(metric.id).not.toBe(legacy.id);
+  expect(state().filters.appliedCount).toBe(2);
+  expect(
+    table.mock.calls[0][1].searchParams.getAll('filter').map((value) => JSON.parse(value)),
+  ).toEqual([
+    { logicOperator: 'and', type: 'metric', operator: 'is_defined', value: '', field: 'speed' },
+    { ...exists, value: '' },
+  ]);
+  expect(new URLSearchParams(location.search).get('filter')).toBe(JSON.stringify([legacy, exists]));
 });
 
 it('keeps the initial details link for unapplied filters and drops its hints once a filter is applied', async () => {
@@ -362,10 +427,10 @@ it('keeps the initial details link for unapplied filters and drops its hints onc
   await visit(source);
   act(() => state().addFilter({ ...filter, value: '' }));
   expect(url()).toBe(source);
-  const [draft] = Object.values(state().filters.values);
+  const [draft] = state().filters.values;
   act(() => state().updateFilter({ ...draft, value: 'weather' }));
   const params = new URLSearchParams(location.search);
-  expect(JSON.parse(params.get('filter')!)).toEqual([expect.objectContaining(filter)]);
+  expect(JSON.parse(params.get('filter')!)).toEqual([{ ...filter, logicOperator: 'and' }]);
   expect(params.has('rowId')).toBe(false);
   expect(location.hash).toBe('');
   expect(router.state.historyAction).toBe('REPLACE');
@@ -382,9 +447,30 @@ it.each([
   async (suffix, expected) => {
     await visit();
     act(() => state().addFilter(filter));
-    await go('/eval/first' + suffix);
+    // Details dialogs can update browser history without a router navigation.
+    window.history.replaceState(history.state, '', '/eval/first' + suffix);
     expect(state().filters.appliedCount).toBe(1);
     act(() => state().resetFilters());
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it('restores filters from same-eval navigation and Back', async () => {
+  await visit();
+  await go('/eval/first?filter=' + encodeURIComponent(JSON.stringify([filter])));
+  expect(state().filters.values[0]).toMatchObject(filter);
+  await act(() => router.navigate(-1));
+  await waitFor(() => expect(state().filters.appliedCount).toBe(0));
+});
+
+it('preserves the comparison and unfinished filters when changing the result mode', async () => {
+  await visit();
+  act(() => {
+    useResultsViewSettingsStore.getState().setComparisonEvalIds(['second']);
+    state().addFilter({ ...filter, value: '' });
+  });
+  const draft = state().filters.values[0];
+  await go('/eval/first?mode=failures');
+  expect(useResultsViewSettingsStore.getState().comparisonEvalIds).toEqual(['second']);
+  expect(state().filters.values).toEqual([draft]);
+});

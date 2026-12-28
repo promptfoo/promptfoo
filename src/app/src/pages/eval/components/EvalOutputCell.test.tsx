@@ -132,7 +132,7 @@ describe('output details', () => {
       await user.click(screen.getByRole('tab', { name: 'Metadata' }));
       await user.click(button('Filter by region'));
       const filters = useTableStore.getState().filters;
-      expect(Object.values(filters.values)).toMatchObject([
+      expect(filters.values).toMatchObject([
         { type: 'metadata', operator: 'equals', field: 'region', value },
       ]);
       expect(filters.appliedCount).toBe(1);
@@ -261,6 +261,11 @@ describe('actions', () => {
       await user.tab();
       expect(button(name)).toHaveFocus();
     }
+
+    const focused = button(details);
+    await user.unhover(button(passLabel));
+    await user.keyboard('{Shift>}{/Shift}');
+    expect(focused).toHaveFocus();
   });
 
   it('copies the complete text and updates a stale page hint in the shared URL', async () => {

@@ -23,9 +23,7 @@ it('filters when the padded edge of a metric chip is clicked', async () => {
   const chip = page.getByTestId('metric-quality');
   const { height } = chip.element().getBoundingClientRect();
   await chip.click({ position: { x: 1, y: height / 2 } });
-  expect(Object.values(store.getState().filters.values)).toMatchObject([
-    { type: 'metric', field: 'quality' },
-  ]);
+  expect(store.getState().filters.values).toMatchObject([{ type: 'metric', field: 'quality' }]);
 });
 
 it('wraps a long URL and a nested value without clipping actions on a phone', async () => {

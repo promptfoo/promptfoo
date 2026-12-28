@@ -127,7 +127,12 @@ function renderDataTableHeaderActions<TData, TValue>({
           onToggleSorting: header.column.getToggleSortingHandler(),
           sortDirection,
         })}
-      {canFilter && <DataTableHeaderFilter column={header.column} />}
+      {canFilter && (
+        <DataTableHeaderFilter
+          column={header.column}
+          filterValue={header.column.getFilterValue()}
+        />
+      )}
     </span>
   );
 }
@@ -458,8 +463,7 @@ export function DataTable<TData, TValue = unknown>({
     return cols;
   }, [enableRowSelection, selectionColumn, renderSubComponent, expansionColumn, columns]);
 
-  const table = useReactTable({
-    data,
+  const commonTableOptions = {
     columns: allColumns,
     defaultColumn: {
       filterFn: operatorFilterFn,
@@ -475,20 +479,25 @@ export function DataTable<TData, TValue = unknown>({
     },
     enableRowSelection,
     enableColumnResizing: true,
-    columnResizeMode: 'onChange',
-    manualFiltering,
-    manualSorting: manualSorting || isServerVirtualized,
+    columnResizeMode: 'onChange' as const,
     filterFns: {
       operator: operatorFilterFn,
     },
-    globalFilterFn: 'includesString',
     onRowSelectionChange: handleRowSelectionChange,
     onExpandedChange: handleExpandedChange,
     getRowCanExpand: getRowCanExpandProp ?? (renderSubComponent ? () => true : undefined),
-    onSortingChange: handleSortingChange,
-    onColumnFiltersChange: setColumnFilters,
     onColumnVisibilityChange: setColumnVisibility,
     onColumnSizingChange: setColumnSizing,
+  };
+
+  const table = useReactTable({
+    ...commonTableOptions,
+    data,
+    manualFiltering,
+    manualSorting: manualSorting || isServerVirtualized,
+    globalFilterFn: 'includesString',
+    onSortingChange: handleSortingChange,
+    onColumnFiltersChange: setColumnFilters,
     onGlobalFilterChange: setGlobalFilter,
     getRowId: (row, index) => (getRowId ? getRowId(row) : String(index)),
     getCoreRowModel: getCoreRowModel(),
@@ -574,11 +583,6 @@ export function DataTable<TData, TValue = unknown>({
     () => JSON.stringify({ columnFilters, globalFilter, sorting }),
     [columnFilters, globalFilter, sorting],
   );
-  const loadServerRows = React.useCallback(
-    (range: { startIndex: number; endIndex: number; signal: AbortSignal }) =>
-      serverLoadRows?.(range),
-    [serverLoadRows],
-  );
 
   React.useEffect(() => {
     if (!isServerVirtualized || firstVirtualIndex === undefined || lastVirtualIndex === undefined) {
@@ -590,7 +594,7 @@ export function DataTable<TData, TValue = unknown>({
 
     const abortController = new AbortController();
     Promise.resolve(
-      loadServerRows({
+      serverLoadRows?.({
         startIndex: firstVirtualIndex,
         endIndex: lastVirtualIndex,
         signal: abortController.signal,
@@ -607,7 +611,7 @@ export function DataTable<TData, TValue = unknown>({
     firstVirtualIndex,
     isServerVirtualized,
     lastVirtualIndex,
-    loadServerRows,
+    serverLoadRows,
     virtualScrollResetKey,
   ]);
   const previousVirtualScrollResetKeyRef = React.useRef(virtualScrollResetKey);
@@ -653,33 +657,10 @@ export function DataTable<TData, TValue = unknown>({
   );
 
   const serverTable = useReactTable({
+    ...commonTableOptions,
     data: serverTableData,
-    columns: allColumns,
-    defaultColumn: {
-      filterFn: operatorFilterFn,
-    },
-    state: {
-      sorting,
-      columnFilters,
-      columnVisibility,
-      columnSizing,
-      globalFilter,
-      rowSelection,
-      expanded,
-    },
-    enableRowSelection,
-    enableColumnResizing: true,
-    columnResizeMode: 'onChange',
     manualFiltering: true,
     manualSorting: true,
-    filterFns: {
-      operator: operatorFilterFn,
-    },
-    onRowSelectionChange: handleRowSelectionChange,
-    onExpandedChange: handleExpandedChange,
-    getRowCanExpand: getRowCanExpandProp ?? (renderSubComponent ? () => true : undefined),
-    onColumnVisibilityChange: setColumnVisibility,
-    onColumnSizingChange: setColumnSizing,
     getRowId: (row, index) =>
       getRowId ? getRowId(row) : String(serverVisibleRows[index]?.index ?? index),
     getCoreRowModel: getCoreRowModel(),
@@ -701,88 +682,60 @@ export function DataTable<TData, TValue = unknown>({
   const rows = isPrinting ? table.getPrePaginationRowModel().rows : table.getRowModel().rows;
   const hasData = isServerVirtualized ? serverRowCount > 0 : table.getRowModel().rows.length > 0;
 
+  const toolbarProps = {
+    table,
+    columnFilters,
+    columnVisibility,
+    setColumnVisibility,
+    globalFilter,
+    setGlobalFilter,
+    globalFilterLabel,
+    toolbarActions,
+  };
+
+  const renderStatus = (content: React.ReactNode) => (
+    <div className={cn('space-y-4 pb-4', className)}>
+      {showToolbar && toolbarActions && (
+        <DataTableToolbar
+          {...toolbarProps}
+          showColumnToggle={false}
+          showFilter={false}
+          showExport={false}
+        />
+      )}
+      {content}
+    </div>
+  );
+
   if (isLoading) {
-    return (
-      <div className={cn('space-y-4 pb-4', className)}>
-        {showToolbar && toolbarActions && (
-          <DataTableToolbar
-            table={table}
-            columnFilters={columnFilters}
-            columnVisibility={columnVisibility}
-            setColumnVisibility={setColumnVisibility}
-            globalFilter={globalFilter}
-            setGlobalFilter={setGlobalFilter}
-            showColumnToggle={false}
-            showFilter={false}
-            showExport={false}
-            globalFilterLabel={globalFilterLabel}
-            toolbarActions={toolbarActions}
-          />
-        )}
-        <div className="flex flex-col items-center justify-center h-[400px] gap-3">
-          <Spinner className="size-8" />
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading data...</p>
-        </div>
-      </div>
+    return renderStatus(
+      <div className="flex flex-col items-center justify-center h-[400px] gap-3">
+        <Spinner className="size-8" />
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading data...</p>
+      </div>,
     );
   }
 
   if (error) {
-    return (
-      <div className={cn('space-y-4 pb-4', className)}>
-        {showToolbar && toolbarActions && (
-          <DataTableToolbar
-            table={table}
-            columnFilters={columnFilters}
-            columnVisibility={columnVisibility}
-            setColumnVisibility={setColumnVisibility}
-            globalFilter={globalFilter}
-            setGlobalFilter={setGlobalFilter}
-            showColumnToggle={false}
-            showFilter={false}
-            showExport={false}
-            globalFilterLabel={globalFilterLabel}
-            toolbarActions={toolbarActions}
-          />
-        )}
-        <div className="flex flex-col items-center justify-center h-[400px] gap-3 rounded-xl bg-destructive/10 border border-destructive/20">
-          <AlertTriangle className="size-12 text-destructive" />
-          <h3 className="text-lg font-semibold text-destructive">Error loading data</h3>
-          <p className="text-sm text-muted-foreground max-w-md text-center">{error}</p>
-        </div>
-      </div>
+    return renderStatus(
+      <div className="flex flex-col items-center justify-center h-[400px] gap-3 rounded-xl bg-destructive/10 border border-destructive/20">
+        <AlertTriangle className="size-12 text-destructive" />
+        <h3 className="text-lg font-semibold text-destructive">Error loading data</h3>
+        <p className="text-sm text-muted-foreground max-w-md text-center">{error}</p>
+      </div>,
     );
   }
 
-  // Show initial empty state only when there's no data AND no active filters
-  // If filters are active but return no results, we show the table with "no results" message
-  // so users can still access the toolbar to clear/modify their filters
+  // Keep the full toolbar available when active filters yield no matches.
   if (shouldShowEmptyDataState(hasData, globalFilter, columnFilters)) {
-    return (
-      <div className={cn('space-y-4 pb-4', className)}>
-        {showToolbar && toolbarActions && (
-          <DataTableToolbar
-            table={table}
-            columnFilters={columnFilters}
-            columnVisibility={columnVisibility}
-            setColumnVisibility={setColumnVisibility}
-            globalFilter={globalFilter}
-            setGlobalFilter={setGlobalFilter}
-            showColumnToggle={false}
-            showFilter={false}
-            showExport={false}
-            globalFilterLabel={globalFilterLabel}
-            toolbarActions={toolbarActions}
-          />
-        )}
-        <div className="flex flex-col items-center justify-center h-[400px] gap-3 rounded-xl bg-zinc-100/50 dark:bg-zinc-800/50">
-          <Search className="size-12 text-zinc-400 dark:text-zinc-500" />
-          <h3 className="text-lg font-semibold">No data found</h3>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-md text-center">
-            {emptyMessage}
-          </p>
-        </div>
-      </div>
+    return renderStatus(
+      <div className="flex flex-col items-center justify-center h-[400px] gap-3 rounded-xl bg-zinc-100/50 dark:bg-zinc-800/50">
+        <Search className="size-12 text-zinc-400 dark:text-zinc-500" />
+        <h3 className="text-lg font-semibold">No data found</h3>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-md text-center">
+          {emptyMessage}
+        </p>
+      </div>,
     );
   }
 
@@ -998,20 +951,13 @@ export function DataTable<TData, TValue = unknown>({
         {showToolbar && (
           <div className="shrink-0 print:hidden">
             <DataTableToolbar
-              table={table}
-              columnFilters={columnFilters}
-              columnVisibility={columnVisibility}
-              setColumnVisibility={setColumnVisibility}
-              globalFilter={globalFilter}
-              setGlobalFilter={setGlobalFilter}
+              {...toolbarProps}
               showColumnToggle={showColumnToggle}
               showFilter={showColumnFilterControls}
               showGlobalFilter={showGlobalFilterControl}
               showExport={showExport}
-              globalFilterLabel={globalFilterLabel}
               onExportCSV={onExportCSV}
               onExportJSON={onExportJSON}
-              toolbarActions={toolbarActions}
             />
           </div>
         )}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -6,12 +6,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@app/components/ui/collapsible';
+import { useCopyFeedback } from '@app/hooks/useCopyFeedback';
 import { cn } from '@app/lib/utils';
 import { Check, ChevronDown, CircleCheck, CircleX, Copy, CornerDownRight } from 'lucide-react';
 import { ellipsize } from '../../../../../util/text';
 import type { Assertion, GradingResult } from '@promptfoo/types';
 
-const COPY_FEEDBACK_DURATION_MS = 2000;
 const ASSERTION_VALUE_PREVIEW_LENGTH = 300;
 const ASSERTION_TEMPLATE_PREVIEW_LENGTH = 160;
 const ASSERTION_ROW_INDENT_PX = 24;
@@ -119,55 +119,37 @@ function isMatchingResultTree(
   );
 }
 
-function normalizeAssertionResults(gradingResults: GradingResult[]): GradingResult[] {
-  const normalizedResults: GradingResult[] = [];
-  let index = 0;
-
-  while (index < gradingResults.length) {
-    const result = gradingResults[index];
-    if (!result) {
-      index += 1;
-      continue;
-    }
-
-    normalizedResults.push(result);
-
-    const childResults = getChildResults(result);
-    const hasFlattenedDuplicates =
-      childResults.length > 0 &&
-      childResults.every((childResult, childIndex) =>
-        isMatchingResultTree(childResult, gradingResults[index + childIndex + 1], result.assertion),
-      );
-
-    index += hasFlattenedDuplicates ? childResults.length + 1 : 1;
-  }
-
-  return normalizedResults;
-}
-
-function buildAssertionRows(
-  gradingResults: GradingResult[],
-  depth = 0,
-  parentRowId = '',
-): AssertionResultRow[] {
+function buildAssertionRows(gradingResults: GradingResult[]): AssertionResultRow[] {
   const rows: AssertionResultRow[] = [];
-  const normalizedResults = normalizeAssertionResults(gradingResults);
 
-  for (let index = 0; index < normalizedResults.length; index++) {
-    const result = normalizedResults[index];
-    if (!result) {
-      continue;
-    }
+  function visit(results: GradingResult[], depth: number, prefix: string) {
+    let visibleIndex = 0;
+    for (let index = 0; index < results.length; index++) {
+      const result = results[index];
+      if (!result) {
+        continue;
+      }
 
-    const rowId = parentRowId ? `${parentRowId}-${index}` : `${index}`;
-    rows.push({ depth, result, rowId });
+      const rowId = `${prefix}${visibleIndex++}`;
+      rows.push({ depth, result, rowId });
+      const children = getChildResults(result);
+      if (children.length === 0) {
+        continue;
+      }
 
-    const childResults = getChildResults(result);
-    if (childResults.length > 0) {
-      rows.push(...buildAssertionRows(childResults, depth + 1, rowId));
+      // Legacy results may repeat the entire child list after its parent.
+      if (
+        children.every((child, offset) =>
+          isMatchingResultTree(child, results[index + 1 + offset], result.assertion),
+        )
+      ) {
+        index += children.length;
+      }
+      visit(children, depth + 1, `${rowId}-`);
     }
   }
 
+  visit(gradingResults, 0, '');
   return rows;
 }
 
@@ -242,20 +224,53 @@ function formatGraderOutputLabel(key: string, totalOutputs: number): string {
   return totalOutputs === 1 ? `Grader output (${formattedKey})` : formattedKey;
 }
 
+function AssertionCell({
+  children,
+  label,
+  text,
+  onClick,
+}: {
+  children: ReactNode;
+  label: string;
+  text?: string;
+  onClick?: () => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [copied, showCopied] = useCopyFeedback(2000);
+
+  return (
+    <td
+      className={cn(
+        'relative px-4 py-3 whitespace-pre-wrap',
+        onClick && 'cursor-pointer',
+        'max-w-md',
+      )}
+      onClick={onClick}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {children}
+      {text !== undefined && (hovered || copied) && (
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={async (event) => {
+            event.stopPropagation();
+            await navigator.clipboard.writeText(text);
+            showCopied();
+          }}
+          className="absolute right-2 top-2 size-7 bg-background shadow-sm hover:shadow"
+          aria-label={label}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </Button>
+      )}
+    </td>
+  );
+}
+
 function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[] }) {
   const [expandedValues, setExpandedValues] = useState<{ [key: string]: boolean }>({});
-  const [copiedAssertions, setCopiedAssertions] = useState<{ [key: string]: boolean }>({});
-  const [hoveredAssertion, setHoveredAssertion] = useState<string | null>(null);
-  const copyFeedbackTimers = useRef<Set<ReturnType<typeof setTimeout>> | null>(null);
-
-  useEffect(() => {
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    copyFeedbackTimers.current = timers;
-    return () => {
-      timers.forEach(clearTimeout);
-      copyFeedbackTimers.current = null;
-    };
-  }, []);
 
   if (!gradingResults) {
     return null;
@@ -266,23 +281,6 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
 
   const toggleExpand = (rowId: string) => {
     setExpandedValues((prev) => ({ ...prev, [rowId]: !prev[rowId] }));
-  };
-
-  const copyAssertionToClipboard = async (key: string, text: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const timers = copyFeedbackTimers.current;
-    await navigator.clipboard.writeText(text);
-    // The clipboard write can finish after this mount has been cleaned up.
-    if (!timers || timers !== copyFeedbackTimers.current) {
-      return;
-    }
-    setCopiedAssertions((prev) => ({ ...prev, [key]: true }));
-
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      setCopiedAssertions((prev) => ({ ...prev, [key]: false }));
-    }, COPY_FEEDBACK_DURATION_MS);
-    timers.add(timer);
   };
 
   return (
@@ -308,8 +306,6 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
               ? ellipsize(templateValue, ASSERTION_TEMPLATE_PREVIEW_LENGTH)
               : undefined;
             const isExpanded = expandedValues[rowId] || false;
-            const valueKey = `value-${rowId}`;
-            const reasonKey = `reason-${rowId}`;
             const hasChildren = getChildResults(result).length > 0;
             const assertionType = getAssertionType(result);
             const metric = getMetric(result);
@@ -348,11 +344,10 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
                     </span>
                   </div>
                 </td>
-                <td
-                  className="relative px-4 py-3 whitespace-pre-wrap cursor-pointer max-w-md"
+                <AssertionCell
+                  label={`Copy assertion value ${rowId}`}
+                  text={value}
                   onClick={() => toggleExpand(rowId)}
-                  onMouseEnter={() => setHoveredAssertion(valueKey)}
-                  onMouseLeave={() => setHoveredAssertion(null)}
                 >
                   <div className="flex items-start gap-2" style={indentationStyle}>
                     {depth > 0 && <span className="mt-2 h-px w-4 shrink-0 bg-border" />}
@@ -368,26 +363,10 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
                       )}
                     </div>
                   </div>
-                  {(hoveredAssertion === valueKey || copiedAssertions[valueKey]) && (
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={(e) => copyAssertionToClipboard(valueKey, value, e)}
-                      className="absolute right-2 top-2 size-7 bg-background shadow-sm hover:shadow"
-                      aria-label={`Copy assertion value ${rowId}`}
-                    >
-                      {copiedAssertions[valueKey] ? (
-                        <Check className="size-3.5" />
-                      ) : (
-                        <Copy className="size-3.5" />
-                      )}
-                    </Button>
-                  )}
-                </td>
-                <td
-                  className="relative px-4 py-3 whitespace-pre-wrap max-w-md"
-                  onMouseEnter={() => setHoveredAssertion(reasonKey)}
-                  onMouseLeave={() => setHoveredAssertion(null)}
+                </AssertionCell>
+                <AssertionCell
+                  label={`Copy assertion reason ${rowId}`}
+                  text={result.reason || undefined}
                 >
                   <div className="space-y-2">
                     <span className="block break-words">{result.reason}</span>
@@ -403,26 +382,7 @@ function AssertionResults({ gradingResults }: { gradingResults?: GradingResult[]
                       </div>
                     ))}
                   </div>
-                  {result.reason &&
-                    (hoveredAssertion === reasonKey || copiedAssertions[reasonKey]) && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyAssertionToClipboard(reasonKey, result.reason || '', e);
-                        }}
-                        className="absolute right-2 top-2 size-7 bg-background shadow-sm hover:shadow"
-                        aria-label={`Copy assertion reason ${rowId}`}
-                      >
-                        {copiedAssertions[reasonKey] ? (
-                          <Check className="size-3.5" />
-                        ) : (
-                          <Copy className="size-3.5" />
-                        )}
-                      </Button>
-                    )}
-                </td>
+                </AssertionCell>
               </tr>
             );
           })}
