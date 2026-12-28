@@ -1,8 +1,7 @@
 /**
- * Smoke test: SIGTERM policy for evals.
+ * Smoke tests for signal handling during CLI evaluations.
  *
- * The CLI ends on SIGTERM after bounded cleanup, even while a provider call never returns, and
- * flushes buffered spans first.
+ * SIGTERM and unsaved-run SIGINT end the CLI after bounded provider and tracing cleanup.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,6 +9,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ const FIXTURE_DIR = path.resolve(__dirname, 'fixtures/sigterm-eval');
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
 
 // Windows has no POSIX signals: `kill('SIGTERM')` terminates the child without running handlers.
-describe.skipIf(process.platform === 'win32')('SIGTERM during an eval', () => {
+describe.skipIf(process.platform === 'win32')('CLI signals during an eval', () => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-sigterm-'));
   let child: ChildProcess | undefined;
   let receiver: http.Server | undefined;
@@ -48,33 +48,54 @@ describe.skipIf(process.platform === 'win32')('SIGTERM during an eval', () => {
    * Starts `args` under Node and resolves once the provider has written its "started" marker. The
    * provider runs in the child process, so the marker file is the only sign that its call began.
    */
-  async function startUntilProviderCalled(args: string[], env: NodeJS.ProcessEnv = {}) {
+  async function startUntilProviderCalled(
+    args: string[],
+    env: NodeJS.ProcessEnv = {},
+    onWatching?: () => void,
+  ) {
     run += 1;
     const runDir = path.join(workDir, String(run));
     fs.mkdirSync(runDir);
     const startedPath = path.join(runDir, 'started');
-    const proc = spawn(process.execPath, args, {
-      cwd: FIXTURE_DIR,
-      env: {
-        ...process.env,
-        NO_COLOR: '1',
-        PROMPTFOO_CONFIG_DIR: runDir,
-        PROMPTFOO_DISABLE_TELEMETRY: '1',
-        PROMPTFOO_DISABLE_UPDATE: '1',
-        SIGTERM_SMOKE_STARTED_PATH: startedPath,
-        ...env,
+    const proc = spawn(
+      process.execPath,
+      [CLI_PATH, 'eval', '--no-table', '--no-cache', '-c', ...args],
+      {
+        cwd: FIXTURE_DIR,
+        env: {
+          ...process.env,
+          NO_COLOR: '1',
+          PROMPTFOO_CONFIG_DIR: runDir,
+          PROMPTFOO_DISABLE_TELEMETRY: '1',
+          PROMPTFOO_DISABLE_UPDATE: '1',
+          SIGTERM_SMOKE_STARTED_PATH: startedPath,
+          ...env,
+        },
+        stdio: ['ignore', onWatching ? 'pipe' : 'ignore', 'ignore'],
       },
-      stdio: 'ignore',
-    });
+    );
+    if (onWatching && proc.stdout) {
+      const lines = createInterface({ input: proc.stdout });
+      lines.on('line', (line) => {
+        if (line.includes('Watching for file changes')) {
+          lines.close();
+          onWatching();
+        }
+      });
+    }
     child = proc;
     const exited = once(proc, 'exit').then(([code, signal]) => ({ code, signal }) as Exit);
-    const watcher = fs.watch(runDir);
-    try {
-      const started = new Promise<void>((resolve) => {
-        const check = () => fs.existsSync(startedPath) && resolve();
-        watcher.on('change', check);
-        check();
+    const started = new Promise<void>((resolve) => {
+      fs.watchFile(startedPath, { interval: 50 }, (stat) => {
+        if (stat.nlink > 0) {
+          resolve();
+        }
       });
+      if (fs.existsSync(startedPath)) {
+        resolve();
+      }
+    });
+    try {
       await Promise.race([
         started,
         exited.then(({ code, signal }) => {
@@ -82,34 +103,59 @@ describe.skipIf(process.platform === 'win32')('SIGTERM during an eval', () => {
         }),
       ]);
     } finally {
-      watcher.close();
+      fs.unwatchFile(startedPath);
     }
     return { proc, exited };
   }
 
-  async function signalAndWait(proc: ChildProcess, exited: Promise<Exit>) {
+  async function expectSignalExit(
+    proc: ChildProcess,
+    exited: Promise<Exit>,
+    signal: 'SIGINT' | 'SIGTERM' = 'SIGTERM',
+  ) {
     const signalledAt = Date.now();
-    proc.kill('SIGTERM');
-    const exit = await exited;
-    return { exit, elapsedMs: Date.now() - signalledAt };
+    proc.kill(signal);
+    expect(await exited).toEqual({ code: null, signal });
+    expect(Date.now() - signalledAt).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
   }
 
-  it('ends the CLI on the signal while a provider call never returns', async () => {
-    expect(fs.existsSync(CLI_PATH), `Built CLI not found at ${CLI_PATH}`).toBe(true);
-    const { proc, exited } = await startUntilProviderCalled([
-      CLI_PATH,
-      'eval',
-      '-c',
-      'promptfooconfig.yaml',
-      '--no-cache',
-      '--no-table',
-    ]);
+  const cases = [
+    { mode: 'saved', options: [], signal: 'SIGTERM' },
+    { mode: 'unsaved', options: ['--no-write'], signal: 'SIGINT' },
+  ] as const;
+  it.each(cases)(
+    'ends the $mode CLI run on $signal while a provider call never returns',
+    async ({ options, signal }) => {
+      expect(fs.existsSync(CLI_PATH), `Built CLI not found at ${CLI_PATH}`).toBe(true);
+      const { proc, exited } = await startUntilProviderCalled(['promptfooconfig.yaml', ...options]);
 
-    const { exit, elapsedMs } = await signalAndWait(proc, exited);
+      await expectSignalExit(proc, exited, signal);
+    },
+  );
 
-    expect(exit).toEqual({ code: null, signal: 'SIGTERM' });
-    expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
-  });
+  it.each(['SIGINT', 'SIGTERM'] as const)(
+    'preserves %s when a file-triggered no-write watch rerun gets stuck',
+    async (signal) => {
+      const configPath = path.join(workDir, 'watch.yaml');
+      const config = {
+        prompts: ['hello'],
+        providers: ['echo'],
+        tests: [{ description: 'local' }],
+        commandLineOptions: { write: false },
+      };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+      const { proc, exited } = await startUntilProviderCalled([configPath, '--watch'], {}, () => {
+        fs.writeFileSync(
+          configPath,
+          JSON.stringify({
+            ...config,
+            providers: [`file://${path.join(FIXTURE_DIR, 'hanging-provider.mjs')}`],
+          }),
+        );
+      });
+      await expectSignalExit(proc, exited, signal);
+    },
+  );
 
   /** Starts an OTLP/HTTP stand-in that records every request body, for the CLI's exporter. */
   async function startTraceReceiver() {
@@ -134,30 +180,30 @@ describe.skipIf(process.platform === 'win32')('SIGTERM during an eval', () => {
   it('flushes buffered spans before the CLI ends on the signal', async () => {
     const traces = await startTraceReceiver();
     const { proc, exited } = await startUntilProviderCalled(
-      [CLI_PATH, 'eval', '-c', 'promptfooconfig.tracing.yaml', '--no-cache', '--no-table'],
+      ['promptfooconfig.tracing.yaml'],
       traces.env,
     );
 
-    const { exit, elapsedMs } = await signalAndWait(proc, exited);
-
-    expect(exit).toEqual({ code: null, signal: 'SIGTERM' });
-    expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
+    await expectSignalExit(proc, exited);
     // The provider ended this span just before hanging; only the shutdown flush can deliver it.
     expect(traces.received('sigterm-smoke-before-hang')).toBe(true);
   });
 
-  it('exports a span that ends when an in-flight call settles during the drain', async () => {
-    const traces = await startTraceReceiver();
-    const { proc, exited } = await startUntilProviderCalled(
-      [CLI_PATH, 'eval', '-c', 'promptfooconfig.tracing.yaml', '--no-cache', '--no-table'],
-      { ...traces.env, SIGTERM_SMOKE_SETTLE_AFTER_MS: '500' },
-    );
+  it.each(cases)(
+    'exports a span that ends during the $signal drain',
+    async ({ signal, options }) => {
+      const traces = await startTraceReceiver();
+      const { proc, exited } = await startUntilProviderCalled(
+        ['promptfooconfig.tracing.yaml', ...options],
+        {
+          ...traces.env,
+          SIGTERM_SMOKE_SETTLE_AFTER_MS: '500',
+          SIGTERM_SMOKE_SETTLE_SIGNAL: signal,
+        },
+      );
 
-    // Once the call settles the eval may finish on its own, so how it exits is not the point.
-    const { elapsedMs } = await signalAndWait(proc, exited);
-
-    expect(elapsedMs).toBeLessThan(SIGTERM_CLEANUP_TIMEOUT_MS + 2_000);
-    // The call ends this span half a second after SIGTERM, while the drain still waits for it.
-    expect(traces.received('sigterm-smoke-settled-after-signal')).toBe(true);
-  });
+      await expectSignalExit(proc, exited, signal);
+      expect(traces.received('sigterm-smoke-settled-after-signal')).toBe(true);
+    },
+  );
 });
