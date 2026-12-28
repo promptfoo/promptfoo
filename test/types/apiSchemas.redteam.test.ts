@@ -87,6 +87,8 @@ describe('API schema red-team coverage', () => {
       config: { prompts: ['hi'] },
       extra: 'kept',
     };
+    expectRejected(EvalSchemas.Save.Request, { results: [] });
+    expectRejected(EvalSchemas.Save.Request, { config: {} });
     expect(EvalSchemas.Save.Request.parse({ data }).data).toEqual(data);
     expectRejected(EvalSchemas.Save.Request, { data: { ...data, results } });
     expectRejected(EvalSchemas.Save.Request, { data: { ...data, results: null } });

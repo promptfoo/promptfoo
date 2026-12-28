@@ -349,7 +349,11 @@ export const SaveEvalRequestSchema = z
       .optional(),
     vars: uploadArray(z.string()).optional(),
   })
-  .passthrough();
+  .passthrough()
+  .refine(
+    (body) => body.data || (body.results && body.config),
+    'Missing required fields: results and config are required for v4 format',
+  );
 
 export const SaveEvalResponseSchema = z.object({
   id: z.string(),

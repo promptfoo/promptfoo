@@ -829,12 +829,6 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       res.json(EvalSchemas.Save.Response.parse({ id }));
     } else {
       // v4 format: { config, prompts, results, ... }
-      if (!body.results || !body.config) {
-        res.status(400).json({
-          error: 'Missing required fields: results and config are required for v4 format',
-        });
-        return;
-      }
       const incEval = body as unknown as Eval;
       logger.debug('[POST /api/eval] Saving eval results (v4) to database');
       const eval_ = await Eval.create(incEval.config, incEval.prompts || [], {
