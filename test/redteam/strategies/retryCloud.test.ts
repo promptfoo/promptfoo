@@ -67,6 +67,8 @@ describe('addRetryTestCases', () => {
                 vars: { prompt: 'cloud failure', companion: 'local', extra: 'file://ignored.txt' },
                 assert: [{ type: 'equals', value: 'expected', metric: 'Bias/base64' }],
                 metadata: {
+                  tracingEnabled: true,
+                  evaluationId: 'cloud-eval',
                   pluginId: 'bias:age',
                   strategyId: 'base64',
                   strategyConfig: { oldConfig: true },

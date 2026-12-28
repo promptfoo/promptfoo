@@ -152,6 +152,8 @@ function matchingGradingInputs(previous: TestCase, current: TestCase) {
       'originalEvalId',
       'retry',
       'testCaseId',
+      'tracingEnabled',
+      'evaluationId',
       '__promptfoo',
     ]) {
       delete result[key];
