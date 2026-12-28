@@ -53,7 +53,7 @@ export type DatabricksMosaicAiProviderOptions = ProviderOptions & {
  * @see https://docs.databricks.com/en/machine-learning/foundation-models/index.html
  */
 export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompletionProvider {
-  config: DatabricksMosaicAiCompletionOptions;
+  declare config: DatabricksMosaicAiCompletionOptions;
 
   protected override getGenAISystem(): string {
     return 'databricks';
@@ -73,9 +73,9 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
   }
 
   constructor(modelName: string, providerOptions: DatabricksMosaicAiProviderOptions) {
+    const { config, env } = providerOptions;
     const workspaceUrl =
-      providerOptions.config?.workspaceUrl ||
-      resolveProviderEnv(providerOptions.env, ['DATABRICKS_WORKSPACE_URL'])?.value;
+      config?.workspaceUrl || resolveProviderEnv(env, ['DATABRICKS_WORKSPACE_URL'])?.value;
 
     if (!workspaceUrl) {
       throw new Error(
@@ -83,34 +83,21 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
       );
     }
 
-    // Ensure workspace URL doesn't have trailing slash
-    const cleanWorkspaceUrl = workspaceUrl.replace(/\/$/, '');
-
-    // Unity Gateway model services and workspace serving endpoints use different URLs.
-    const model = (providerOptions.config?.passthrough as { model?: unknown })?.model ?? modelName;
+    const { passthrough, usageContext } = config ?? {};
+    const model = (passthrough as { model?: unknown })?.model ?? modelName;
     const unity = typeof model === 'string' && model.startsWith('system.ai.');
-    const apiBaseUrl = `${cleanWorkspaceUrl}/${unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints'}`;
-
-    const mergedConfig: DatabricksMosaicAiCompletionOptions = {
-      ...(unity && { omitDefaults: true }),
-      ...providerOptions.config,
-      apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
-      apiHost: undefined,
-      apiBaseUrl,
-      // The shared OpenAI transport sends additional request fields via passthrough.
-      ...(providerOptions.config?.usageContext && {
-        passthrough: {
-          ...providerOptions.config.passthrough,
-          usage_context: providerOptions.config.usageContext,
-        },
-      }),
-    };
+    const route = unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints';
 
     super(modelName, {
       ...providerOptions,
-      config: mergedConfig,
+      config: {
+        ...(unity && { omitDefaults: true }),
+        ...config,
+        apiKeyEnvar: config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
+        apiHost: undefined,
+        apiBaseUrl: `${workspaceUrl.replace(/\/+$/, '')}/${route}`,
+        ...(usageContext && { passthrough: { ...passthrough, usage_context: usageContext } }),
+      },
     });
-
-    this.config = mergedConfig;
   }
 }

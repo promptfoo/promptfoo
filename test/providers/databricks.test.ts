@@ -140,7 +140,7 @@ describe('Databricks chat endpoints', () => {
         options: {
           env: providerEnv,
           config: {
-            workspaceUrl: 'https://configured.test/',
+            workspaceUrl: 'https://configured.test///',
             apiKey: 'configured-token',
             isPayPerToken,
             temperature: 0.3,
