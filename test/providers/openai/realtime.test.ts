@@ -115,6 +115,66 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('native Realtime speech generation', () => {
+  it('sends literal text in an isolated audio turn and returns the generated transcript', async () => {
+    const p = await loadApiProvider('openai:tts', {
+      env: { OPENAI_API_KEY: 'test' },
+      options: { config: { voice: 'coral', speed: 1.2, instructions: 'Speak softly.' } },
+    });
+    const input = JSON.stringify([{ role: 'user', content: 'hello' }]);
+    const pending = p.callApi(input, { ...conversation, bustCache: true });
+    const ws = await connect();
+    expect(ws.url).toBe('wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    expect(ws.headers.get('authorization')).toBe('Bearer test');
+    expect(ws.events('session.update')[0]).toMatchObject({
+      session: {
+        output_modalities: ['audio'],
+        instructions: expect.stringMatching(/verbatim.*Speak softly/),
+        audio: { output: { voice: 'coral', speed: 1.2 } },
+      },
+    });
+    expect(ws.events('conversation.item.create')[0]).toMatchObject({
+      item: { content: [{ type: 'input_text', text: input }] },
+    });
+    await acknowledge(ws);
+    expect(ws.events('response.create')[0]).toHaveProperty('response.audio.output', {
+      format: { type: 'audio/pcm', rate: 24000 },
+      voice: 'coral',
+    });
+    ws.receive('response.output_audio.delta', { delta: 'AQACAA==' });
+    ws.receive('response.output_audio_transcript.done', { transcript: 'spoken' });
+    done(ws);
+    await expect(pending).resolves.toMatchObject({
+      output: 'spoken',
+      audio: { format: 'wav', transcript: 'spoken', data: expect.any(String) },
+      tokenUsage: { total: 11 },
+    });
+    expect(ws.readyState).toBe(2);
+  });
+
+  it('applies playback speed only at session level for persistent connections', async () => {
+    const p = provider({ speed: 1.25 });
+    const ws = await turn(p, conversation);
+    expect(ws.events('session.update')[0]).toHaveProperty('session.audio.output.speed', 1.25);
+    expect(ws.events('response.create')[0]).not.toHaveProperty('response.audio.output.speed');
+    p.cleanup();
+  });
+
+  it('terminates the single-turn socket when speech is cancelled', async () => {
+    const p = await loadApiProvider('openai:speech', { env: { OPENAI_API_KEY: 'test' } });
+    const controller = new AbortController();
+    const pending = p.callApi(
+      'hello',
+      { ...conversation, bustCache: true },
+      { abortSignal: controller.signal },
+    );
+    const ws = await connect();
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    expect(ws.readyState).toBe(3);
+  });
+});
+
 describe('Realtime models and credentials', () => {
   it.each([
     ['gpt-5.3-codex-spark', 'only available through openai:codex-sdk'],

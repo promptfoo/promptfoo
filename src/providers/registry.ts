@@ -1346,16 +1346,24 @@ export const providerMap: ProviderFactory[] = [
           env: providerEnv,
         });
       }
+      const nativeAudioDefault = (native: string, gateway: string) =>
+        isOpenAiFirstPartyApiUrl(resolveOpenAiApiUrl(providerOptions.config, providerOptions.env))
+          ? native
+          : gateway;
       if (modelType === 'transcription') {
         const { OpenAiTranscriptionProvider } = await import('./openai/transcription');
         return new OpenAiTranscriptionProvider(
-          modelName || configuredModel || 'gpt-4o-transcribe-diarize',
+          modelName ||
+            configuredModel ||
+            nativeAudioDefault('gpt-transcribe', 'gpt-4o-transcribe-diarize'),
           providerOptions,
         );
       }
       if (modelType === 'tts' || modelType === 'speech') {
         return new OpenAiTtsProvider(
-          modelName || configuredModel || 'gpt-4o-mini-tts',
+          modelName ||
+            configuredModel ||
+            nativeAudioDefault('gpt-realtime-2.1-mini', 'gpt-4o-mini-tts'),
           providerOptions,
         );
       }
