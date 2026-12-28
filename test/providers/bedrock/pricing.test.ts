@@ -125,7 +125,11 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      const west = model.replace('us-gov-east-1', 'us-gov-west-1');
+      if (west !== model) {
+        expect(calculateBedrockCost(model, 1000, 100, 0, 0, 'us-gov-west-1')).toBeUndefined();
+      }
+      expect(calculateBedrockCost(west, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );

@@ -256,6 +256,11 @@ describe.each([
     ['global.openai.gpt-6.2-cyber', 'eu-west-1', 0.2334],
     ['us.openai.gpt-6.2-cyber', 'ca-central-1', 0.25674],
     ['us.openai.gpt-6.2-cyber', 'eu-west-1', undefined],
+    [
+      'arn:aws-us-gov:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-cyber',
+      'us-east-1',
+      undefined,
+    ],
   ] as const)('preserves %s and uses Bedrock rates in %s', async (model, region, expected) => {
     serveUsage();
     const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });

@@ -696,6 +696,8 @@ const OPENAI_REGIONAL_PROCESSING_HOSTNAMES = new Set([
   'eu.api.openai.com',
   'gov.api.openai.com',
 ]);
+const BEDROCK_US_GPT_REGION = /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/;
+const BEDROCK_COMMERCIAL_REGION = /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
 const BEDROCK_GOVCLOUD_REGION = /^us-gov-(?:east|west)-1$/;
 
 type OpenAIBillingConfig = ProviderConfig & {
@@ -729,13 +731,22 @@ export function getBedrockBillingEndpoint(
 }
 
 /** System inference profile IDs and ARNs identify both the model and its billing geography. */
-export function getBedrockGptInferenceProfile(modelId: string, region: string) {
+export function getBedrockGptInferenceProfile(modelId: string, region?: string) {
   const match =
-    /^(?:arn:[^:]+:bedrock:([^:]+):[^:]*:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
+    /^(?:arn:(aws|aws-us-gov):bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global|us-gov|in)\.openai\.(gpt-\d[^/]*)$/.exec(
       modelId,
     );
-  // An ARN identifies its source region, even for global profiles.
-  return match && (!match[1] || match[1] === region) ? { scope: match[2], model: match[3] } : null;
+  if (!match) {
+    return null;
+  }
+  const [, partition, arnRegion, scope, model] = match;
+  if (
+    partition &&
+    ((partition === 'aws-us-gov') !== (scope === 'us-gov') || (region && arnRegion !== region))
+  ) {
+    return null;
+  }
+  return { scope, model, region: region ?? arnRegion };
 }
 
 function applyOpenAIProcessingRates(
@@ -888,13 +899,6 @@ function getBedrockGeoRates(
   return undefined;
 }
 
-export function isBedrockGptProfileRegion(profile: string | undefined, region: string): boolean {
-  if (profile === 'us') {
-    return /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/.test(region);
-  }
-  return profile === 'global' && /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/.test(region);
-}
-
 function getBedrockGptRates(
   model: string,
   inputTokens: number,
@@ -902,6 +906,7 @@ function getBedrockGptRates(
   route: BedrockPriceRoute,
   createdAt: number | undefined,
 ): OpenAITextRates | null {
+  const source = route.profile === 'us' ? BEDROCK_US_GPT_REGION : BEDROCK_COMMERCIAL_REGION;
   const isGpt62 = GPT_6_2_MODELS.has(model);
   const ultrafast =
     tier === 'ultrafast' && ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'].includes(model);
@@ -910,7 +915,7 @@ function getBedrockGptRates(
     route.unpricedCacheWrite ||
     !route.region ||
     route.govCloud ||
-    (isGpt62 && !isBedrockGptProfileRegion('global', route.region))
+    (model.startsWith('gpt-6') && !source.test(route.region))
   ) {
     return null;
   }
@@ -981,7 +986,7 @@ function getBedrockTextRates(
     standardTier,
     unpricedCacheWrite,
     profile,
-    govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
+    govCloud: region ? BEDROCK_GOVCLOUD_REGION.test(region) : profile === 'us-gov',
   };
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {
@@ -991,9 +996,6 @@ function getBedrockTextRates(
   // https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
   // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html#model-card-openai-gpt-6-2-cyber-pricing
   const isCyber = OPENAI_GPT6_CYBER_MODELS.includes(billingModelName);
-  if (isCyber && runtime && !isBedrockGptProfileRegion(profile, region ?? '')) {
-    return null;
-  }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
   if (
     !isCyber &&
