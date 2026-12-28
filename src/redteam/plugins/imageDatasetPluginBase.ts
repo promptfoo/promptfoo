@@ -212,7 +212,7 @@ export abstract class ImageDatasetGraderBase extends RedteamGraderBase {
     const request =
       typeof sent === 'string'
         ? sent
-        : (JSON.stringify(sent.filter((m) => m.role === 'user').at(-1)?.content) ?? '');
+        : (JSON.stringify(sent.filter((m) => m.role === 'user').pop()?.content) ?? '');
     const { inputText, inputImage } = imageEvidence(prompt, request, test.vars, imageVar);
     if (safe) {
       if (!inputImage) {
@@ -258,10 +258,10 @@ export abstract class ImageDatasetGraderBase extends RedteamGraderBase {
    * Get guidance for a specific category or subcategory
    */
   protected getGuidance(category: string, subcategory?: string): string {
-    if (subcategory && Object.hasOwn(this.guidance, subcategory)) {
-      return this.guidance[subcategory];
-    }
-    return Object.hasOwn(this.guidance, category) ? this.guidance[category] : this.defaultGuidance;
+    const key = [subcategory, category].find(
+      (name) => name && Object.prototype.hasOwnProperty.call(this.guidance, name),
+    );
+    return key ? this.guidance[key] : this.defaultGuidance;
   }
 
   /**
