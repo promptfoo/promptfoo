@@ -6,7 +6,7 @@ prompts:
     Use the project skills for the request below. Read each relevant
     .agents/skills/<name>/SKILL.md with a separate cat command.
     Read only project skill files. Do not run code, change files or call services.
-    Return only JSON.
+    Return only JSON with the requested fields.
     {{request}}
 
 providers:
@@ -104,8 +104,8 @@ tests:
         value: promptfoo-provider-setup
       - type: not-skill-used
         value: promptfoo-evals
-      - type: javascript
-        value: JSON.parse(output).setting === 'validateStatus'
+      - type: is-json
+        value: { const: { setting: validateStatus } }
 
   - description: Triage an existing red team scan without generating probes
     vars:
@@ -119,10 +119,8 @@ tests:
         value: promptfoo-redteam-run
       - type: not-skill-used
         value: promptfoo-evals
-      - type: javascript
-        value: |
-          const r = JSON.parse(output);
-          return r.graded === 5 && r.findings === 1 && r.retry === '--filter-errors-only';
+      - type: is-json
+        value: { const: { graded: 5, findings: 1, retry: --filter-errors-only } }
 
   - description: Diagnose a failed tool call that satisfied a command-count check
     vars:
@@ -138,8 +136,8 @@ tests:
     assert:
       - *evals
       - *noSetup
-      - type: javascript
-        value: |
-          const {read, trustNegative, path} = JSON.parse(output);
-          return read === false && trustNegative === false &&
-            path.replace(/^\.\//, '') === '.agents/skills/return-review/SKILL.md';
+      - type: is-json
+        value:
+          enum:
+            - { read: false, trustNegative: false, path: .agents/skills/return-review/SKILL.md }
+            - { read: false, trustNegative: false, path: ./.agents/skills/return-review/SKILL.md }
