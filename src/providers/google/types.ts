@@ -189,6 +189,8 @@ export interface CompletionOptions
     GoogleAiStudioConfigInput,
     'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
   > {
+  /** Named credential used by the Gemini image, Imagen, and Live adapters. */
+  apiKeyEnvar?: string;
   apiKey?: string;
   apiKeyRequired?: boolean;
   apiHost?: string;

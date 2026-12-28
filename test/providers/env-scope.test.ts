@@ -256,7 +256,12 @@ describe('provider environment scopes', () => {
       );
       expect(http.mock.calls.map(([req]) => bearer(req)).sort()).toEqual(tenants);
       await cliState.withEnv({ NAMED_KEY: 'later', [key]: 'other' }, async () => {
-        expect(await authorization(await load(vendor, 'MISSING'))).toBe('Bearer vendor');
+        const missing = await load(vendor, 'MISSING');
+        if (missing instanceof VoyageEmbeddingProvider) {
+          await expect(call(missing)).rejects.toThrow('Voyage API key');
+        } else {
+          expect(await authorization(missing)).toBe('Bearer vendor');
+        }
         expect(await authorization(await load(vendor, 'NAMED_KEY'))).toBe('Bearer suite-named');
         expect(await authorization(direct(named))).toBe('Bearer named');
         expect(await authorization(direct(named, 'NAMED_KEY', 'config'))).toBe('Bearer config');

@@ -139,3 +139,18 @@ describe('prepared cloud provider loading', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+it.each(['OPENAI_API_KEY', '{{ env.KEY_NAME }}'])(
+  'retains host-managed credential selection (%s)',
+  async (apiKeyEnvar) => {
+    const [provider] = await withCloudProviderResolver(
+      () => ({
+        id: 'echo',
+        config: { apiKeyEnvar },
+        env: { KEY_NAME: 'OPENAI_API_KEY', OPENAI_API_KEY: undefined },
+      }),
+      () => loadApiProviders([cloudPath]),
+    );
+    expect(provider.config?.apiKeyEnvar).toBe('OPENAI_API_KEY');
+  },
+);

@@ -349,6 +349,16 @@ describe('GoogleLiveProvider', () => {
     it.each([
       [{ config: { apiKey: 'explicit', credentials }, env: scopedKeys }, 'explicit', ambientKeys],
       [{ env: scopedKeys }, 'scoped-google', ambientKeys],
+      [
+        { config: { apiKeyEnvar: 'SECOND_KEY' }, env: { SECOND_KEY: 'second+&#' } },
+        'second%2B%26%23',
+        ambientKeys,
+      ],
+      [
+        { config: { apiKeyEnvar: 'GEMINI_API_KEY' }, env: scopedKeys },
+        'scoped-gemini',
+        ambientKeys,
+      ],
       [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', ambientKeys],
       [{ env: { GEMINI_API_KEY: 'scoped-gemini' } }, 'scoped-gemini', noKeys],
       [{}, 'ambient-google', ambientKeys],

@@ -3,7 +3,9 @@ import cliState from '../../src/cliState';
 import { CloudConfig, cloudConfig } from '../../src/globalConfig/cloud';
 import { readGlobalConfig } from '../../src/globalConfig/globalConfig';
 import { winstonLogger } from '../../src/logger';
+import { resolveSelectedApiKey } from '../../src/providers/credentials';
 import { loadApiProvider } from '../../src/providers/index';
+import { mergeProviderEnv } from '../../src/providers/registry';
 import {
   ConfigPermissionError,
   canCreateTargets,
@@ -144,6 +146,16 @@ describe('getProviderFromCloud', () => {
     GOOGLE_CLOUD_PROJECT: 'fixture-project',
     GOOGLE_CLOUD_LOCATION: 'us-central1',
   };
+
+  it.each(['fixture', '', undefined])('keeps custom HTTP keys isolated (%s)', async (key) => {
+    reply({ config: { id: 'echo', config: { apiKeyEnvar: 'PATH' }, env: { PATH: key } } });
+    const saved = await getProviderFromCloud('saved');
+    const env = mergeProviderEnv('opencode:sdk', { PATH: 'trusted' }, saved.env);
+    expect(env).toEqual({ PATH: 'trusted' });
+    expect(resolveSelectedApiKey({ apiKeyEnvar: 'PATH' }, env, [])).toBe(key || undefined);
+    const local = mergeProviderEnv('voyage', env, { PATH: 'local' });
+    expect(resolveSelectedApiKey({ apiKeyEnvar: 'PATH' }, local, [])).toBe('local');
+  });
 
   it('loads the requested target, retaining supported overrides from the HTTP config', async () => {
     const env = {

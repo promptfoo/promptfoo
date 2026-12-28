@@ -3,7 +3,7 @@ import path from 'path';
 
 import dedent from 'dedent';
 import { getEnvString, getProviderEnvString } from '../envars';
-import { getExplicitProviderEnv, setExplicitProviderEnv } from '../envOverrides';
+import { getExplicitProviderEnv, savedProviderKeys, setExplicitProviderEnv } from '../envOverrides';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { isJavascriptFile } from '../util/fileExtensions';
@@ -295,6 +295,13 @@ export function mergeProviderEnv(
       continue;
     }
     merged ??= {};
+    const saved = savedProviderKeys.get(layer);
+    const previous = savedProviderKeys.get(merged);
+    if (saved) {
+      savedProviderKeys.set(merged, saved);
+    } else if (previous && layer[previous.name] !== undefined) {
+      savedProviderKeys.delete(merged);
+    }
     for (const aliases of aliasGroups) {
       // Empty entries retain their existing per-variable meaning; a non-empty
       // alias selects this scope without retaining a conflicting lower alias.
@@ -735,7 +742,7 @@ export const providerMap: ProviderFactory[] = [
       providerOptions: ProviderOptions,
       _context: LoadApiProviderContext,
     ) => {
-      const modelName = providerPath.split(':')[1];
+      const modelName = modelNameFromProviderPath(providerPath, 1);
       return new ClouderaAiChatCompletionProvider(modelName, {
         ...providerOptions,
         config: providerOptions.config || {},
@@ -1620,6 +1627,7 @@ export const providerMap: ProviderFactory[] = [
         modelNameFromProviderPath(providerPath, 1),
         providerOptions.config,
         providerOptions.env,
+        providerOptions.id,
       );
     },
   },

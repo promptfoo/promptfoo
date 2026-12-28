@@ -649,11 +649,32 @@ describe('media', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
 
-  it('shows a custom provider’s entire Markdown caption alongside its structured image', () => {
-    settings.setState({ renderMarkdown: true });
-    renderCell({ text: 'Map of Oslo', images: [{ data: second }] }, { maxTextLength: 3 });
-    expect(screen.getByText('Map of Oslo')).toBeVisible();
+  it.each([
+    ['google:gemini-3.1-flash-image', true],
+    ['media-eval-label', true],
+    ['media-eval-label', false],
+  ] as const)('shows the full caption for %s (Markdown %s)', (provider, renderMarkdown) => {
+    settings.setState({ renderMarkdown, prettifyJson: true });
+    const text = 'Map of Oslo. '.repeat(20).trim();
+    const images = [{ data: second }];
+    const { container, rerender } = renderCell({ provider, text, images });
+    expect(container.textContent).toContain(text);
     expect(imageSources()).toEqual([second]);
+    if (renderMarkdown) {
+      rerender(cell({ provider, text: text + '\n\n![Oslo](' + second + ')', images }));
+      expect(imageSources()).toEqual([second]);
+      expect(container.textContent).toContain(text);
+    }
+  });
+
+  it('still truncates long text without renderable structured images', () => {
+    const text = 'Text response. '.repeat(20);
+    const { container, rerender } = renderCell({ text });
+    for (const images of [undefined, [], [{}]]) {
+      rerender(cell({ text, images }));
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(container.textContent).not.toContain(text.trim());
+    }
   });
 
   it.each([
