@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
+import { AuthRedirectError, restrictAuthRedirects } from '../../src/util/fetch/authRedirects';
 import { receiveHttp } from './http/receiver';
 
 import type { ApiModerationProvider, ApiProvider } from '../../src/types/providers';
@@ -57,4 +58,14 @@ it.each([
   expect(gateway.requests[1].body.toString()).toContain(prompt);
   expect(destination.requests).toHaveLength(0);
   expect(result.error).toContain('redirect to a different origin');
+});
+
+it('rejects non-HTTP destinations even when they inherit a trusted origin', () => {
+  const origin = 'https://example.test';
+  const blob = 'blob:' + origin + '/id';
+  expect(() => restrictAuthRedirects(blob, 'provider')).toThrow(AuthRedirectError);
+  const scoped = restrictAuthRedirects(origin, 'provider');
+  expect(() => scoped.dispatch({ origin: blob, path: '/', method: 'GET' }, {})).toThrow(
+    AuthRedirectError,
+  );
 });
