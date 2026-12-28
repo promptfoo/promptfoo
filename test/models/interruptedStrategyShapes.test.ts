@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { getBlobByHash } from '../../src/blobs';
+import { getBlobByHash, isBlobAllowedForShare, storeBlob } from '../../src/blobs';
 import { collectBlobHashes } from '../../src/blobs/blobRefs';
+import { getDb } from '../../src/database';
+import { blobReferencesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult, {
@@ -734,6 +737,26 @@ describe('interrupted checkpoint JSON and media shapes', () => {
     expect(await record.getResults()).toEqual([]);
     expect(response.images).toHaveLength(16);
     expect(response.images.every((image) => image.data === outputData)).toBe(true);
+  });
+
+  it('retains inline bulk checkpoint references without granting share access', async () => {
+    vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'true');
+    await storeBlob(bytes, 'image/png');
+    const input = createEvaluateResult({
+      metadata: {
+        interruptedStrategy: true,
+        completedTargetResponses: [{ response: { output: outputRef.uri } }],
+      },
+    });
+    const record = await Eval.create({}, [input.prompt], { id: randomUUID() });
+    await EvalResult.createManyFromEvaluateResult([input], record.id);
+    const db = await getDb();
+    const refs = await db
+      .select()
+      .from(blobReferencesTable)
+      .where(eq(blobReferencesTable.evalId, record.id));
+    expect(refs.map((ref) => ref.blobHash)).toContain(outputHash);
+    expect(await isBlobAllowedForShare(outputHash, record.id)).toBe(false);
   });
 
   it.each(['metadata', 'response'] as const)(

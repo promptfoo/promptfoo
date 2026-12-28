@@ -94,9 +94,8 @@ export default class EvalResult {
     // `testCase` and `prompt` can contain a resolved runtime provider under
     // `options.provider` or `config.provider` (used for llm-rubric judging); that
     // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeForDbWithSecrets`. Other fields go
-    // through the lighter `sanitizeForDb` which only strips circular refs /
-    // non-serializable values.
+    // and circular references — see `sanitizeForDbWithSecrets`. Response and metadata are
+    // already safe snapshots. Only grades and scores need plain sanitization.
     const args = {
       id: crypto.randomUUID(),
       evalId,
@@ -140,14 +139,12 @@ export default class EvalResult {
     const returnResults: EvalResult[] = [];
     const processedResults: EvaluateResult[] = [];
     for (const result of results) {
-      const fields = snapshotMedia(result);
-      const processed = isBlobStorageEnabled()
-        ? await extractAndStoreResultMedia(fields, {
-            evalId,
-            testIdx: result.testIdx,
-            promptIdx: result.promptIdx,
-          })
-        : fields;
+      // Inline media can still contain references to existing blobs.
+      const processed = await extractAndStoreResultMedia(snapshotMedia(result), {
+        evalId,
+        testIdx: result.testIdx,
+        promptIdx: result.promptIdx,
+      });
       processedResults.push({
         ...serializeResultProviderRefs(result),
         response: processed.response ?? undefined,
@@ -158,8 +155,7 @@ export default class EvalResult {
     await db.transaction(async (tx) => {
       for (const result of processedResults) {
         // See `createFromEvaluateResult` for why `testCase` and `prompt` go
-        // through the credential-redacting sanitizer while the other fields
-        // stay on the lighter `sanitizeForDb`. Trace and repeat linkage travel inside
+        // through the credential-redacting sanitizer. Trace and repeat linkage travel inside
         // metadata; strip the top-level fields so the DB write only carries known-schema columns.
         const {
           traceId: _traceId,
