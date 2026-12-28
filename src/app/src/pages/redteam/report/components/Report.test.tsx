@@ -169,9 +169,9 @@ it('loads a new evaluation by ID when the previous target index no longer exists
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByRole('combobox')).toHaveTextContent('One');
+  expect(screen.getByText('(0/1 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
 });
 
 it('summarizes available results when the prompt list is empty', async () => {

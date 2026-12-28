@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import EnterpriseBanner from '@app/components/EnterpriseBanner';
 import { Badge } from '@app/components/ui/badge';
@@ -122,7 +122,13 @@ interface ReportProps {
   onActionsReady?: (actions: React.ReactNode) => void;
 }
 
-const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {}) => {
+// Scope filters, selected targets, dialogs and pending fetches to the requested report.
+export default function Report(props: ReportProps) {
+  const id = props.evalId || new URLSearchParams(window.location.search).get('evalId') || undefined;
+  return <ReportView {...props} key={id} evalId={id} />;
+}
+
+const ReportView = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps) => {
   const navigate = useNavigate();
   const [report, setReport] = useState<{ id: string; data: ResultsFile; probes: number }>();
   const evalData = report?.data;
@@ -132,7 +138,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isToolsDialogOpen, setIsToolsDialogOpen] = useState(false);
   const { recordEvent } = useTelemetry();
-  const recordEventRef = useRef(recordEvent);
+  const recordView = useEffectEvent(recordEvent);
 
   const [isFiltersVisible, setIsFiltersVisible] = useState(false);
   const [reportSettingsOpen, setReportSettingsOpen] = useState(false);
@@ -147,17 +153,9 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   // Vulnerabilities table reference for scroll navigation
   const vulnerabilitiesDataGridRef = useRef<HTMLDivElement>(null);
 
-  const searchParams = new URLSearchParams(window.location.search);
-  const requestedEvalId = evalIdProp || searchParams.get('evalId');
-
-  useEffect(() => {
-    recordEventRef.current = recordEvent;
-  }, [recordEvent]);
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt restarts a failed request when the user retries.
   useEffect(() => {
     const controller = new AbortController();
-    setReport(undefined);
     setLoadError(null);
 
     const { signal } = controller;
@@ -197,7 +195,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
       const probes = modern ? new Set(rows.map((row) => row.testIdx)).size : table.body.length;
       setReport({ id, data: { ...data, prompts }, probes });
       try {
-        recordEventRef.current('funnel', {
+        recordView('funnel', {
           type: 'redteam',
           step: 'webui_report_viewed',
           source: 'webui',
@@ -996,5 +994,3 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
     </>
   );
 };
-
-export default App;
