@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
 import { Spinner } from '@app/components/ui/spinner';
 import { EVAL_ROUTES } from '@app/constants/routes';
 import { useToast } from '@app/hooks/useToast';
+import useApiConfig from '@app/stores/apiConfig';
 import { useStore } from '@app/stores/evalConfig';
 import { callApi } from '@app/utils/api';
 import { useLocation, useNavigate } from 'react-router';
@@ -22,26 +23,15 @@ const RunTestSuiteButton = () => {
   const [isRunning, setIsRunning] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
   const [runError, setRunError] = useState<string | null>(null);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pollAbortRef = useRef<AbortController | null>(null);
-  const isMountedRef = useRef(true);
+  const apiBaseUrl = useApiConfig((state) => state.apiBaseUrl);
+  const stop = useRef<() => void>(() => {});
 
-  const clearPollInterval = useCallback(() => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
-  }, []);
-
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Switching servers invalidates this job and its pending requests.
   useEffect(() => {
-    isMountedRef.current = true;
-
-    return () => {
-      isMountedRef.current = false;
-      pollAbortRef.current?.abort();
-      clearPollInterval();
-    };
-  }, [clearPollInterval]);
+    setIsRunning(false);
+    setRunError(null);
+    return () => stop.current();
+  }, [apiBaseUrl]);
 
   const normalizedPrompts = normalizePromptsForJob(prompts);
   const testCount = countTests(tests);
@@ -70,11 +60,21 @@ const RunTestSuiteButton = () => {
       ...(sourceEvalId && { sourceEvalId }),
     };
 
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    stop.current = () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+    const isCurrent = () => !signal.aborted && apiBaseUrl === useApiConfig.getState().apiBaseUrl;
+
     const handleRunError = (error: unknown) => {
-      if (!isMountedRef.current) {
+      if (!isCurrent()) {
         return;
       }
 
+      stop.current();
       const message = error instanceof Error ? error.message : 'An unknown error occurred';
       setIsRunning(false);
       setRunError(message);
@@ -83,6 +83,7 @@ const RunTestSuiteButton = () => {
 
     try {
       const response = await callApi('/eval/job', {
+        signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -95,69 +96,43 @@ const RunTestSuiteButton = () => {
       }
 
       const job: CreateJobResponse = await response.json();
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      clearPollInterval();
-      let isPolling = false;
-      const intervalId = setInterval(async () => {
-        if (isPolling) {
+      async function poll() {
+        if (!isCurrent()) {
           return;
         }
-        isPolling = true;
-        const controller = new AbortController();
-        pollAbortRef.current = controller;
-        const timeout = setTimeout(() => {
-          controller.abort(new Error('Evaluation progress request timed out'));
-        }, POLL_TIMEOUT_MS);
+        timer = setTimeout(
+          () => handleRunError(new Error('Evaluation progress request timed out')),
+          POLL_TIMEOUT_MS,
+        );
         try {
-          const progressResponse = await callApi(`/eval/job/${job.id}/`, {
-            signal: controller.signal,
-          });
-          if (!isMountedRef.current) {
-            clearPollInterval();
+          const response = await callApi(`/eval/job/${encodeURIComponent(job.id)}/`, { signal });
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+          }
+          const data: GetJobResponse = await response.json();
+          if (!isCurrent()) {
             return;
           }
-
-          if (!progressResponse.ok) {
-            clearPollInterval();
-            throw new Error(`HTTP error! status: ${progressResponse.status}`);
+          clearTimeout(timer);
+          if (data.status === 'error') {
+            throw new Error(data.logs?.join('\n') || 'Job failed');
           }
-
-          const progressData: GetJobResponse = await progressResponse.json();
-          if (!isMountedRef.current) {
-            clearPollInterval();
-            return;
-          }
-
-          if (progressData.status === 'complete') {
-            clearPollInterval();
+          if (data.status === 'complete') {
             setIsRunning(false);
-            if (progressData.evalId) {
-              navigate(EVAL_ROUTES.DETAIL(progressData.evalId));
+            if (data.evalId) {
+              navigate(EVAL_ROUTES.DETAIL(data.evalId));
             }
-          } else if (progressData.status === 'error') {
-            clearPollInterval();
-            setIsRunning(false);
-            throw new Error(progressData.logs?.join('\n') || 'Job failed');
-          } else {
-            const percent =
-              progressData.total === 0
-                ? 0
-                : Math.round((progressData.progress / progressData.total) * 100);
-            setProgressPercent(percent);
+            return;
           }
+          setProgressPercent(data.total === 0 ? 0 : Math.round((data.progress / data.total) * 100));
+          timer = setTimeout(poll, 1000);
         } catch (error) {
-          clearPollInterval();
-          handleRunError(controller.signal.aborted ? controller.signal.reason : error);
-        } finally {
-          clearTimeout(timeout);
-          pollAbortRef.current = null;
-          isPolling = false;
+          handleRunError(error);
         }
-      }, 1000);
-      pollIntervalRef.current = intervalId;
+      }
+      if (isCurrent()) {
+        timer = setTimeout(poll, 1000);
+      }
     } catch (error) {
       handleRunError(error);
     }

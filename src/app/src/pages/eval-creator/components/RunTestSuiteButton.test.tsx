@@ -1,5 +1,6 @@
 import { useRedTeamConfig } from '@app/pages/redteam/setup/hooks/useRedTeamConfig';
 import { generateOrderedYaml } from '@app/pages/redteam/setup/utils/yamlHelpers';
+import useApiConfig from '@app/stores/apiConfig';
 import { useStore } from '@app/stores/evalConfig';
 import {
   deferred,
@@ -312,6 +313,21 @@ it('aborts the current poll, ignores a late body and stops polling on unmount', 
   expect(mockNavigate).not.toHaveBeenCalled();
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(getCallApiMock()).toHaveBeenCalledTimes(2);
+});
+
+it('never polls the old server’s job after switching API servers', async () => {
+  const { apiBaseUrl } = useApiConfig.getState();
+  slowJob();
+  render(<RunTestSuiteButton />);
+  await clickRun();
+  act(() => useApiConfig.setState({ apiBaseUrl: 'http://localhost:17777' }));
+  try {
+    await advance(2000);
+    expect(getCallApiMock()).toHaveBeenCalledOnce();
+    expect(runButton()).toBeEnabled();
+  } finally {
+    act(() => useApiConfig.setState({ apiBaseUrl }));
+  }
 });
 
 it('cancels the scheduled first poll on unmount', async () => {
