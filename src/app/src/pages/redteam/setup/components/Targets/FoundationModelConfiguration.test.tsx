@@ -98,6 +98,7 @@ it.each([
   [native, 'invoke', /InvokeModel API on Bedrock Runtime/],
   ['bedrock:converse:us.xai.grok-4.6', 'converse', /Converse API on Bedrock Runtime/],
   ['bedrock:completion:xai.grok-4.3', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
+  ['bedrock:google.gemma-4-31b', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
   ['bedrock:mantle:zai.glm-4.6', 'chat', /Chat Completions API.*defaults to the Bedrock Mantle/],
   [
     'bedrock:mantle:openai.gpt-6.1-sol',
