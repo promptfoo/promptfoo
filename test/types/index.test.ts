@@ -302,6 +302,7 @@ describe('TestCaseSchema', () => {
     'file://./score.js:scoreFunc',
     'file:///absolute/my.score.ts:namespace.scoreFunc',
     'file://score.py:score_func',
+    'file://score.PY:score_func',
   ])('keeps scoring function reference %s for the loader', (assertScoringFunction) => {
     expect(TestCaseSchema.parse({ assertScoringFunction }).assertScoringFunction).toBe(
       assertScoringFunction,

@@ -55,6 +55,8 @@ def call_method(script_path, method_name, *args):
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load module from {script_path}")
     script_module = importlib.util.module_from_spec(spec)
+    if loader is not None and not hasattr(script_module, "__cached__"):
+        script_module.__cached__ = None
     spec.loader.exec_module(script_module)
 
     if "." in method_name:

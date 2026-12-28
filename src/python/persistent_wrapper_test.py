@@ -28,6 +28,16 @@ class TestMixedCase(unittest.TestCase):
             module = persistent_wrapper.load_user_module(script_path)
             self.assertEqual(module.test_func(4), 12)
 
+    def test_mixed_case_module_exposes_cached_global(self) -> None:
+        """Mixed-case modules retain the standard __cached__ global."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            script_path = os.path.join(temp_dir, "provider.PY")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("def cached():\n    return __cached__\n")
+
+            module = persistent_wrapper.load_user_module(script_path)
+            self.assertIsNone(module.cached())
+
     def test_loads_compiled_python_provider(self) -> None:
         """Compiled providers retain importlib's SourcelessFileLoader path."""
         with tempfile.TemporaryDirectory() as temp_dir:

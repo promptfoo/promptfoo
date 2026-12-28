@@ -251,6 +251,17 @@ describe('maybeLoadFromExternalFile', () => {
     expect(maybeLoadFromExternalFile('file://data:test.json')).toEqual({ id: 1 });
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'prefers an existing literal JSON file over a JavaScript prefix',
+    () => {
+      write('config.cjs', 'module.exports = { source: "javascript" };');
+      write('config.cjs:backup:settings.json', '{"source":"json"}');
+      expect(maybeLoadFromExternalFile('file://config.cjs:backup:settings.json')).toEqual({
+        source: 'json',
+      });
+    },
+  );
+
   it('propagates assertion context through lists, preserving bare scripts and loading assertion data', () => {
     write('expected.txt', 'blue');
     expect(

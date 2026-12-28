@@ -146,6 +146,8 @@ def load_user_module(script_path):
         raise ImportError(f"Cannot load module from {script_path}")
 
     module = importlib.util.module_from_spec(spec)
+    if loader is not None and not hasattr(module, "__cached__"):
+        module.__cached__ = None
     spec.loader.exec_module(module)
 
     return module

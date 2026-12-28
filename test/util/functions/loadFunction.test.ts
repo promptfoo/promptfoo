@@ -259,6 +259,21 @@ it('should preserve a complete existing data-file path before the JavaScript fal
   }
 });
 
+it('should prefer a complete existing data file over an existing JavaScript prefix', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) =>
+      ['config.cjs', 'config.cjs:backup:settings.json'].includes(path.basename(String(filePath))),
+    );
+  try {
+    expect(
+      parseFileUrl('file://config.cjs:backup:settings.json', { basePath: '/configs' }),
+    ).toEqual({ filePath: 'config.cjs:backup:settings.json' });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
 it('should apply file-aware parsing when the base path is empty', () => {
   const existsSpy = vi
     .spyOn(fs, 'existsSync')

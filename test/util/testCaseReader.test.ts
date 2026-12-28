@@ -568,6 +568,18 @@ def custom(config):
     ]);
   });
 
+  it('loads a mixed-case Python test generator', async () => {
+    write(
+      'generator.PY',
+      `def rows():
+    return [{"vars": {"n": 3}}]
+`,
+    );
+    await expect(readTests(['file://generator.PY:rows'], base)).resolves.toEqual([
+      { vars: { n: 3 } },
+    ]);
+  });
+
   it('rejects multiple function suffixes and non-list Python results', async () => {
     await expect(readTests(['gen.py:invalid:extra'], base)).rejects.toThrow(
       'Too many colons. Invalid test file script path: gen.py:invalid:extra',

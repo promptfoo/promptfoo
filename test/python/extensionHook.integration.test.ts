@@ -65,6 +65,19 @@ describe('Python extension hooks', () => {
     expect(test.assertScoringFunction).toBe(scorer);
   });
 
+  it('retains the provider and scorer through a literal-# Python hook', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-hook-'));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'hooks#1.py');
+    fs.writeFileSync(file, 'def beforeEach(context, opts):\n    return context\n');
+    const provider = createMockProvider({ id: 'target' });
+    const { test } = await runExtensionHook([`file://${file}:beforeEach`], 'beforeEach', {
+      test: { provider, assertScoringFunction: scorer },
+    });
+    expect(test.provider).toBe(provider);
+    expect(test.assertScoringFunction).toBe(scorer);
+  });
+
   it('keeps an edited target, a replacement grader and a deleted scorer', async () => {
     const { test } = await runExtensionHook([hooks + ':edit_test'], 'beforeEach', {
       test: {

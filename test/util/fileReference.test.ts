@@ -64,6 +64,17 @@ describe('config file references', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'prefers an existing literal data file over a JavaScript prefix',
+    async () => {
+      files.write('value.cjs', 'module.exports = { source: "javascript" };');
+      files.write('value.cjs:backup:settings.json', '{"source":"json"}');
+      await expect(
+        loadFileReference('file://value.cjs:backup:settings.json', files.directory),
+      ).resolves.toEqual({ source: 'json' });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],

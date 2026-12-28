@@ -65,6 +65,15 @@ class TestMixedCase(unittest.TestCase):
                 wrapper.call_method(mixed_case_path, "grade"), "mixed-case"
             )
 
+    def test_call_method_exposes_cached_global_on_mixed_case_file(self) -> None:
+        """Mixed-case modules retain the standard __cached__ global."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mixed_case_path = os.path.join(temp_dir, "grader.PY")
+            with open(mixed_case_path, "w", encoding="utf-8") as script:
+                script.write("def cached():\n    return __cached__\n")
+
+            self.assertIsNone(wrapper.call_method(mixed_case_path, "cached"))
+
     def test_call_method_loads_compiled_python_provider(self) -> None:
         """Compiled providers retain importlib's SourcelessFileLoader path."""
         with tempfile.TemporaryDirectory() as temp_dir:

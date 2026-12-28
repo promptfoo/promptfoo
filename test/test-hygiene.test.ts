@@ -107,6 +107,20 @@ const allowedSkippedTests: AllowedSkip[] = [
       'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
   },
   {
+    file: 'util/file.test.ts',
+    kind: 'skipIf',
+    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
+    reason:
+      'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
+  },
+  {
+    file: 'util/fileReference.test.ts',
+    kind: 'skipIf',
+    linePattern: /^it\.skipIf\(process\.platform === 'win32'\)\($/,
+    reason:
+      'NTFS cannot create selector-like colon filenames, so this regression runs only on POSIX',
+  },
+  {
     file: 'smoke/extension-hooks.test.ts',
     kind: 'skipIf',
     linePattern: /^it\.skipIf\(!PYTHON_PATH\)\($/,

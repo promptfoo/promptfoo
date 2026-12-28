@@ -962,7 +962,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
     let extensionReturnValue;
     try {
-      const { input, restore } = isPythonFile(extensionPath, { reference: true })
+      const { input, restore } = isPythonFile(extensionPath)
         ? prepareSerializedHookContext(hookName, updatedContext)
         : { input: updatedContext, restore: <R>(returned: R): R => returned };
       if (useNewCallingConvention) {

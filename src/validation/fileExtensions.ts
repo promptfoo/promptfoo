@@ -146,6 +146,16 @@ function parseRubyFileReference(
   };
 }
 
+function existsAsCompleteDataFile(filePath: string, options: FileReferenceParseOptions): boolean {
+  return Boolean(
+    options.fileExists &&
+      !isJavascriptFile(filePath) &&
+      !isPythonFile(filePath, { reference: true }) &&
+      !filePath.endsWith('.rb') &&
+      options.fileExists(filePath),
+  );
+}
+
 /**
  * Splits a script file path from its optional function selector.
  *
@@ -161,6 +171,9 @@ export function parseExecutableFileReference(
   filePath: string;
   functionName?: string;
 } {
+  if (existsAsCompleteDataFile(filePath, options)) {
+    return { filePath };
+  }
   // Prefer the rightmost JavaScript file boundary before considering Ruby or
   // Python. A selector such as 'check.rb:detail' is an export key, not a file.
   let separator = filePath.lastIndexOf(':');
@@ -207,14 +220,6 @@ export function parseExecutableFileReference(
     }
   }
   if (options.fileExists && javascriptFallback) {
-    const completeDataFileExists =
-      !isJavascriptFile(filePath) &&
-      !isPythonFile(filePath, { reference: true }) &&
-      !filePath.endsWith('.rb') &&
-      options.fileExists(filePath);
-    if (completeDataFileExists) {
-      return { filePath };
-    }
     return javascriptFallback;
   }
 
