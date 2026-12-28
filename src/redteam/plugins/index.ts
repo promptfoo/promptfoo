@@ -38,6 +38,8 @@ import {
 } from '../remoteGenerationContext';
 import {
   assertRemoteMaterializationHandled,
+  getRemoteMaterializationUpgradeError,
+  isRemoteMaterializationUpgradeError,
   type RemoteMaterializationResponse,
   requiresRemoteMaterialization,
 } from '../remoteMaterialization';
@@ -408,6 +410,10 @@ class InvalidGenerationResponseError extends Error {
 
 // An upstream error or reason phrase can contain the entire response body.
 function generationErrorMessage(error: unknown) {
+  if (isRemoteMaterializationUpgradeError(error)) {
+    // Rebuild the guidance locally. Never forward arbitrary response text.
+    return getRemoteMaterializationUpgradeError('Remote generation');
+  }
   return error instanceof InvalidGenerationResponseError || error instanceof FetchResponseError
     ? `Invalid generation response (HTTP ${error.status})`
     : 'remote generation failed';

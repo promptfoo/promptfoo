@@ -81,7 +81,7 @@ function getRemoteMaterializationHost(): string {
     const url = new URL(remoteUrl);
     return url.origin;
   } catch {
-    return remoteUrl;
+    return '(invalid URL)';
   }
 }
 
