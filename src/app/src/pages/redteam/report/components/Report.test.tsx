@@ -1,4 +1,4 @@
-import { mockCallApiRoutes, getCallApiMock, deferred } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
