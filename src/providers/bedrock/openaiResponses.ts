@@ -2,6 +2,7 @@ import logger from '../../logger';
 import { getBedrockBillingEndpoint } from '../openai/billing';
 import { OpenAiResponsesProvider } from '../openai/responses';
 import {
+  assertBedrockHttpConfig,
   getBedrockMantleOrigin,
   resolveBedrockMantleApiKey,
   resolveBedrockMantleRegion,
@@ -112,6 +113,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     modelName: string,
     providerOptions: ProviderOptions & { bedrockRegion?: string } = {},
   ) {
+    assertBedrockHttpConfig(providerOptions.config);
     super(modelName, providerOptions);
     const config = providerOptions.config ?? {};
     const region =
@@ -281,6 +283,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    assertBedrockHttpConfig(this.config, context?.prompt?.config);
     const result = await super.callApi(prompt, context, callApiOptions);
     // Mantle reports an unavailable Region as "model does not exist" (HTTP 404).
     if (result.metadata?.http?.status !== 404 || typeof result.error !== 'string') {

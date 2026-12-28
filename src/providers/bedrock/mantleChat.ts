@@ -1,6 +1,7 @@
 import { getBedrockBillingEndpoint } from '../openai/billing';
 import { OpenAiChatCompletionProvider } from '../openai/chat';
 import {
+  assertBedrockHttpConfig,
   getBedrockMantleOrigin,
   resolveBedrockMantleApiKey,
   resolveBedrockMantleRegion,
@@ -78,6 +79,7 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
   private readonly bedrockRegion: string;
 
   constructor(modelName: string, options: BedrockMantleChatProviderOptions = {}) {
+    assertBedrockHttpConfig(options.config);
     super(modelName, options);
     const defaultRegion = isBedrockGrokModel(modelName)
       ? DEFAULT_BEDROCK_MANTLE_GROK_CHAT_REGION
@@ -90,6 +92,11 @@ export class BedrockMantleChatProvider extends OpenAiChatCompletionProvider {
       apiBaseUrl: this.config.apiBaseUrl || getBedrockMantleChatBaseUrl(region, modelName),
     };
     this.bedrockTokenProvider = new BedrockTokenProvider(this.config, options.env, region);
+  }
+
+  override async callApi(...args: Parameters<OpenAiChatCompletionProvider['callApi']>) {
+    assertBedrockHttpConfig(this.config, args[1]?.prompt?.config);
+    return super.callApi(...args);
   }
 
   requiresApiKey(): boolean {

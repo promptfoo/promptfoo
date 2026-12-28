@@ -83,6 +83,16 @@ describe('Saved evaluations over MCP', () => {
     expect((await list()).evaluations).toMatchObject([{ evalId: id }]);
   });
 
+  it.each(['eval-8h1XyZ-2025-11-15T14:17:18', 'eval-abc123-2024-01-01T00:00:00'])(
+    'opens a listed ID with a six-character sequence: %s',
+    async (evalId) => {
+      await Eval.create({}, [], { id: evalId });
+      const listed = (await list()).evaluations[0].evalId;
+      expect(listed).toBe(evalId);
+      expect((await session.call(details, { id: listed })).summary.id).toBe(evalId);
+    },
+  );
+
   it('opens a listed timestamp ID and masks its SAS credential even with an unredacted record', async () => {
     const stored = await Eval.create({ tests: sas }, [], { id });
     const evalId = (await list()).evaluations[0].evalId;

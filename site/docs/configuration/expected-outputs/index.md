@@ -132,10 +132,10 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [icontains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                  | output contains all list of substrings, case insensitive                        |
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
 | [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
-| [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output contains HTML content                                                    |
+| [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output has at least two HTML indicators, such as a common tag                   |
 | [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML                                                            |
-| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | non-empty valid SQL, including backticks in strings and comments                |
-| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | output is valid SQL or contains a valid SQL code block                          |
+| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement (requires `node-sql-parser`)          |
+| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | valid SQL output or a valid fenced SQL block (requires `node-sql-parser`)       |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
 | [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
 | [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
@@ -159,7 +159,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [is-valid-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-function-call)               | Ensure that the function call matches the function's JSON schema                |
 | [is-valid-openai-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-function-call) | Ensure that the function call matches the function's JSON schema                |
 | [is-valid-openai-tools-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-tools-call)       | Ensure all tool calls match the tools JSON schema                               |
-| [tool-call-f1](/docs/configuration/expected-outputs/deterministic/#tool-call-f1)                                   | Tool names meet the F1 threshold; parser limit exhaustion fails                 |
+| [tool-call-f1](/docs/configuration/expected-outputs/deterministic/#tool-call-f1)                                   | Tool F1 >= threshold, including Amazon Nova. Exceeding parser limits fails.     |
 | [trace-span-count](/docs/configuration/expected-outputs/deterministic/#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds               |
 | [trace-span-duration](/docs/configuration/expected-outputs/deterministic/#trace-span-duration)                     | Check durations of spans selected by name and attributes, including percentiles |
 | [trace-error-spans](/docs/configuration/expected-outputs/deterministic/#trace-error-spans)                         | Check error counts and rates in spans selected by name and attributes           |
@@ -168,7 +168,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [trajectory:tool-args-match](/docs/configuration/expected-outputs/deterministic/#trajectorytool-args-match)        | Ensure traced tool calls used the expected arguments                            |
 | [trajectory:tool-sequence](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence)            | Ensure traced tool usage happened in the expected order                         |
 | [trajectory:step-count](/docs/configuration/expected-outputs/deterministic/#trajectorystep-count)                  | Count normalized trajectory steps by type or name pattern                       |
-| [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Evaluate the target's normalized input or output guardrail signal               |
+| [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Grade the target's guardrail signal and fail on a reported missing check        |
 
 Trace span-name and trajectory command patterns support `*` (any characters) and `?` (one character), including line breaks. Matching is case-insensitive and covers the whole name.
 
@@ -219,7 +219,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [model-graded-factuality](/docs/configuration/expected-outputs/model-graded/factuality)              | Alias for `factuality`                                                           |
 | [model-graded-closedqa](/docs/configuration/expected-outputs/model-graded)                           | LLM output adheres to given criteria, using Closed QA method from OpenAI eval    |
 | [pi](/docs/configuration/expected-outputs/model-graded/pi)                                           | Alternative scoring approach that uses a dedicated model for evaluating criteria |
-| [select-best](https://promptfoo.dev/docs/configuration/expected-outputs/model-graded)                | Compare multiple outputs for a test case and pick the best one                   |
+| [select-best](/docs/configuration/expected-outputs/model-graded/select-best)                         | Pick the best output. Used alone, the winner scores 1 and the others score 0     |
 | [max-score](/docs/configuration/expected-outputs/model-graded/max-score)                             | Select output by finite weighted aggregate scores from other assertions          |
 
 The `select-best` criteria support test `vars`, so they can adapt to each test case. The resolved criteria are recorded as `metadata.renderedAssertionValue` while the original template remains in the assertion value. See [using variables in criteria](/docs/configuration/expected-outputs/model-graded/select-best#using-variables-in-criteria) for an example and for how to pass Nunjucks delimiters literally with a `{% raw %}` block.
@@ -513,7 +513,7 @@ In this example, the `containsMentalHealth` assertion template is defined at the
 
 ## Defining named metrics
 
-Each assertion supports a `metric` field that allows you to tag the result however you like. Use this feature to combine related assertions into aggregate metrics.
+Use an assertion's `metric` field to combine related assertion scores into named metrics. Named-metric aggregation skips the comparison assertions `max-score` and `select-best`.
 
 For example, these asserts will aggregate results into two metrics, `Tone` and `Consistency`.
 

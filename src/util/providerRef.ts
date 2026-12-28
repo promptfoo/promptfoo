@@ -2,24 +2,10 @@ import fs from 'fs';
 import path from 'path';
 
 import { maybeLoadConfigFromExternalFile } from './file';
-import { providerDeclarations } from './gradingProvider';
 import invariant from './invariant';
 import { loadYaml } from './yamlLoad';
 
-import type { ApiProvider, ProviderOptions, ProviderOptionsMap } from '../types/providers';
-
-export function registerProviderDeclaration(
-  provider: ApiProvider,
-  ids: string[],
-  config?: Record<string, unknown>,
-): void {
-  if (config) {
-    providerDeclarations.set(provider, { ids, config });
-  } else {
-    // Cloud resolution already registered the underlying adapter.
-    providerDeclarations.get(provider)?.ids.push(...ids);
-  }
-}
+import type { ProviderOptions, ProviderOptionsMap } from '../types/providers';
 
 // Keys belonging to the ProviderOptions interface (src/types/providers.ts).
 // When an object's first key matches one of these, it is NOT treated as a

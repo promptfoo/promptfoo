@@ -21,6 +21,7 @@ import { doEval } from '../src/node/doEval';
 import { reportProviderAPIKeyWarnings } from '../src/onboarding';
 import { validatePythonPath } from '../src/python/pythonUtils';
 import { renderRedteamConfig } from '../src/redteam/commands/init';
+import { DEFAULT_STRATEGIES } from '../src/redteam/constants';
 import { startServer } from '../src/server/server';
 import telemetry from '../src/telemetry';
 import { TestSuiteConfigSchema } from '../src/types/index';
@@ -183,6 +184,18 @@ describe('project onboarding', () => {
     expect(suite().providers).toEqual(modelPair);
   });
 
+  it('offers GPT-6.3 Astra with a Responses tool for the agent starter', async () => {
+    await choose('agent', '[OpenAI] GPT-6.3 Astra', 'javascript');
+    expect(suite().providers).toEqual([
+      {
+        id: 'openai:gpt-6.3-astra',
+        config: {
+          tools: [expect.objectContaining({ type: 'function', name: 'get_current_weather' })],
+        },
+      },
+    ]);
+  });
+
   it('uses Responses tools and reasoning for the GPT-6 Sol agent starter', async () => {
     await choose('agent', '[OpenAI] GPT-6 Sol', 'javascript');
     expect(suite().providers).toEqual([
@@ -250,8 +263,10 @@ describe('project onboarding', () => {
   );
 
   const GEMINI_MODELS = [
-    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
     'gemini-4-hydrogen',
+    'gemini-4-argon',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
@@ -278,7 +293,9 @@ describe('project onboarding', () => {
     {
       choiceName: '[Google AI Studio]',
       prefix: 'google',
-      providers: GEMINI_MODELS.map((model) => `google:${model}`),
+      providers: GEMINI_MODELS.filter((model) => model !== 'gemini-4-argon').map(
+        (model) => `google:${model}`,
+      ),
       grader: 'google:gemini-3.8-flash',
       instructions: ['export GEMINI_API_KEY=', 'GOOGLE_API_KEY'],
     },
@@ -369,7 +386,11 @@ describe('red team onboarding', () => {
           expect.objectContaining({ value: 'anthropic:messages:claude-opus-4-1-20250805' }),
         );
 
-        for (const value of ['vertex:gemini-2.5-pro', 'google:gemini-2.5-pro']) {
+        for (const value of [
+          'vertex:gemini-2.5-pro',
+          'google:gemini-2.5-pro',
+          'google:gemini-4-argon',
+        ]) {
           expect(choices).not.toContainEqual(expect.objectContaining({ value }));
         }
         return id;
@@ -467,7 +488,8 @@ describe('red team onboarding', () => {
   });
 
   it.each([
-    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
@@ -485,11 +507,32 @@ describe('red team onboarding', () => {
     expect(fs.globSync('**/redteam.yaml')).toEqual([]);
   });
 
-  it('offers both GPT-6.2 models and writes a global Gemini Pro target', async () => {
+  it('offers GPT-6.2 and GPT-6.3 models and writes a global Gemini Pro target', async () => {
     const id = 'vertex:gemini-3.1-pro-preview';
-    chooseModel(id, 'openai:gpt-6.2-sol', 'openai:gpt-6.2-astra');
+    chooseModel(
+      id,
+      'vertex:gemini-4-argon',
+      'openai:gpt-6.2-sol',
+      'openai:gpt-6.2-astra',
+      'openai:gpt-6.3-astra',
+    );
     await wizard();
     expect(config()).toMatchObject({ targets: [{ id, label, config: { region: 'global' } }] });
+  });
+
+  it('offers each default strategy once in the manual checklist', async () => {
+    chooseModel(opus);
+    vi.mocked(select).mockResolvedValueOnce('default').mockResolvedValueOnce('manual');
+    vi.mocked(checkbox).mockResolvedValueOnce(['basic']);
+    await wizard();
+
+    const { choices } = vi.mocked(checkbox<string>).mock.calls[0][0];
+    for (const strategy of DEFAULT_STRATEGIES) {
+      const matches = choices.filter(
+        (choice) => typeof choice !== 'string' && 'value' in choice && choice.value === strategy,
+      );
+      expect(matches).toMatchObject([{ checked: true }]);
+    }
   });
 
   it('generates a test with the selected intent, saved Opus target and env-file credentials', async () => {

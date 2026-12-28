@@ -2,6 +2,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { TraceStore } from '../../src/tracing/store';
@@ -35,6 +36,8 @@ describe('TraceStore', () => {
       statusMessage: 'unknown order',
     };
     const retry = { spanId: 'root', name: 'retry', startTime: 160 };
+    const empty = { ...first, traceId: 'empty' };
+    await store.createTrace(empty);
     await store.createTrace(first);
     await store.createTrace(second);
     await store.createTrace(foreign);
@@ -54,8 +57,12 @@ describe('TraceStore', () => {
     const visible = await store.getSpans('order', { maxDepth: 2, maxSpans: 3 });
     expect(visible.map((s) => s.spanId)).toEqual(['root', 'child', 'reply']);
     const expectedSecond = { ...second, spans: [retry] };
+    const select = vi.spyOn(db, 'select');
+    onTestFinished(() => select.mockRestore());
     const traces = await store.getTracesByEvaluation(evaluation.id);
-    expect(traces).toHaveLength(2);
+    expect(select.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(traces).toHaveLength(3);
+    expect(traces).toContainEqual({ ...empty, spans: [] });
     expect(traces.find((t) => t.traceId === 'order')).toEqual(expectedFirst);
     expect(traces.find((t) => t.traceId === 'retry')).toEqual(expectedSecond);
     expect(await store.getTrace('retry')).toEqual(expectedSecond);
@@ -98,9 +105,12 @@ describe('TraceStore', () => {
       nested: { api_key: '<redacted>', api_token: '<redacted>' },
     };
     await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
+    const logs = vi.spyOn(logger, 'debug');
+    onTestFinished(() => logs.mockRestore());
     await store.addSpans(traceId, [
-      { spanId: 'span', name: 'request', startTime: 0, attributes: raw },
+      { spanId: 'span', name: 'private-span-name', startTime: 0, attributes: raw },
     ]);
+    expect(JSON.stringify(logs.mock.calls)).not.toContain('private-span-name');
     const options = { sanitizeAttributes: false };
     expect((await store.getTrace(traceId))?.spans[0].attributes).toEqual(redacted);
     expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes).toEqual(
@@ -112,10 +122,82 @@ describe('TraceStore', () => {
     ).toEqual(raw);
   });
 
+  it('scrubs URL credentials before storage and on reads of older traces', async () => {
+    const evaluation = await Eval.create({}, []);
+    const traceId = 'url-redaction';
+    const attributes = { 'url.full': 'https://example.org/?token=secret&region=us' };
+    const safe = { 'url.full': 'https://example.org/?token=%5BREDACTED%5D&region=us' };
+    await store.createTrace({ evaluationId: evaluation.id, traceId, testCaseId: 'case' });
+    await store.addSpans(traceId, [{ spanId: 'url', name: 'GET', startTime: 1, attributes }]);
+    const db = await getDb();
+    const match = eq(spansTable.traceId, traceId);
+    expect(await db.select().from(spansTable).where(match)).toMatchObject([{ attributes: safe }]);
+
+    await db.update(spansTable).set({ attributes }).where(match);
+    expect((await store.getTrace(traceId))?.spans[0].attributes).toEqual(safe);
+    expect((await store.getTracesByEvaluation(evaluation.id))[0].spans[0].attributes).toEqual(safe);
+  });
+
   it('skips spans whose trace is absent', async () => {
     const result = await store.addSpans('orphan', [{ spanId: 's', name: 'request', startTime: 0 }]);
     expect(result).toEqual({ stored: false, reason: 'Trace orphan not found' });
     expect(await store.getSpans('orphan')).toEqual([]);
+  });
+
+  it('routes spans to the active in-memory eval and releases all lookups by ID afterwards', async () => {
+    const owner = new Eval({});
+    const neighbor = new Eval({});
+    const trace = {
+      evaluationId: owner.id,
+      traceId: 'transient',
+      testCaseId: 'case',
+      metadata: { vars: { input: 'hello' } },
+    };
+    const release = store.beginInMemoryEvaluation(owner);
+    try {
+      await store.createTrace(trace);
+      await store.createTrace({ ...trace, metadata: {} });
+      const root = { spanId: 'root', name: 'root', startTime: 1, attributes: {} };
+      const child = {
+        spanId: 'child',
+        name: 'http',
+        parentSpanId: 'root',
+        startTime: 2,
+        attributes: { authorization: 'private', 'url.query': 'token=private' },
+      };
+      await store.addSpans(trace.traceId, [child, root, child]);
+      expect(await store.getTraceMetadata(trace.traceId)).toEqual(trace.metadata);
+      expect(await store.getSpans(trace.traceId, { maxDepth: 1 })).toEqual([root]);
+      expect(await store.getSpans(trace.traceId, { sanitizeAttributes: false })).toEqual([
+        root,
+        { ...child, attributes: { authorization: 'private', 'url.query': 'token=%5BREDACTED%5D' } },
+      ]);
+      expect(await store.getTrace(trace.traceId)).toMatchObject({ metadata: trace.metadata });
+      expect(await store.getTracesByEvaluation(neighbor)).toEqual([]);
+    } finally {
+      release();
+    }
+    expect(await store.getTrace(trace.traceId)).toBeNull();
+    expect(await store.getSpans(trace.traceId)).toEqual([]);
+    expect(await store.getTracesByEvaluation(owner.id)).toEqual([]);
+    const saved = await store.getTracesByEvaluation(owner);
+    expect(saved[0].spans).toHaveLength(2);
+    expect(JSON.stringify(saved)).not.toContain('private');
+  });
+
+  it('keeps SQL parameters out of trace write errors and logs', async () => {
+    const errors = vi.spyOn(logger, 'error');
+    onTestFinished(() => errors.mockRestore());
+    const secret = 'private-bound-parameter';
+    await expect(
+      store.createTrace({
+        traceId: 'unlinked',
+        evaluationId: 'missing',
+        testCaseId: 'case',
+        metadata: { vars: { secret } },
+      }),
+    ).rejects.toThrow(/^Failed to create trace$/);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
   });
 
   it('reports failed writes of a trace or span', async () => {

@@ -10,6 +10,10 @@
       "entry": [
         "scripts/**/*.{js,cjs,mjs,ts}",
         "plugins/**/scripts/**/*.{js,cjs,mjs,ts}",
+        // Loaded as rimraf by the scoped user-data-dir compatibility override.
+        "vendor/rimraf-compat/index.cjs",
+        // Public Node setup command copies the shipped source to consumer-owned vendor/.
+        "vendor/rimraf-compat/setup.cjs",
         "src/redteam/plugins/policy/evals/**/*.{js,cjs,mjs,ts}",
         // Referenced by path string in src/app/vite.shared.ts browserModuleReplacements.
         "src/logger.browser.ts",
@@ -28,6 +32,7 @@
         "src/**/*.{js,ts,tsx}",
         "scripts/**/*.{js,cjs,mjs,ts}",
         "plugins/**/*.{js,cjs,mjs,ts}",
+        "vendor/rimraf-compat/**/*.cjs",
         "test/**/*.{js,ts,tsx,cjs,mjs}",
         "!src/app/**/*"
       ],
@@ -47,8 +52,9 @@
         // Optional peer loaded lazily for JKS signature auth and mTLS. Consumers opt
         // in; installed-package fixtures exercise the missing and installed cases.
         "jks-js",
-        // Install-side-effect git-hook tool; never imported.
-        "block-no-verify"
+        // .claude/settings.json runs both contributor checks by CLI path.
+        "block-no-verify",
+        "block-no-verify-compat"
       ],
       "paths": {
         "@promptfoo/*": ["./src/*"]

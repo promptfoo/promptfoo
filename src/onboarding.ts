@@ -19,8 +19,10 @@ import type { ProviderOptions } from './types/providers';
 
 const GEMINI_GRADER_MODEL = 'gemini-3.8-flash';
 const GEMINI_STARTER_MODELS = [
-  'gemini-4-argon',
+  'gemini-4-carbon',
+  'gemini-4-neon',
   'gemini-4-hydrogen',
+  'gemini-4-argon',
   GEMINI_GRADER_MODEL,
   'gemini-3.7-flash',
   'gemini-3.6-flash',
@@ -536,6 +538,13 @@ export async function createDummyFiles(
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
       { name: `I'll choose later`, value: defaultProviders },
       {
+        name: '[OpenAI] GPT-6.3 Astra',
+        value:
+          action === 'agent'
+            ? [{ id: 'openai:gpt-6.3-astra', config: { tools: [weatherTool] } }]
+            : ['openai:gpt-6.3-astra'],
+      },
+      {
         name: '[OpenAI] GPT-6.2 Sol and Astra',
         value:
           action === 'agent'
@@ -569,9 +578,12 @@ export async function createDummyFiles(
           'anthropic:messages:claude-haiku-5-5',
         ],
       },
-      ...GEMINI_STARTERS.map(({ name, provider }) => ({
+      ...GEMINI_STARTERS.map(({ name, provider, prefix }) => ({
         name,
-        value: GEMINI_STARTER_MODELS.map((model) => provider(model)),
+        // The Gemini API redirects Argon to Carbon. Only Vertex serves both models.
+        value: GEMINI_STARTER_MODELS.filter(
+          (model) => prefix === 'vertex' || model !== 'gemini-4-argon',
+        ).map((model) => provider(model)),
       })),
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',

@@ -607,6 +607,7 @@ describe('Azure function calls', () => {
 });
 
 it.each([
+  ['gpt-6.3-astra', undefined, '/openai/v1/chat/completions'],
   ['gpt-6.2-astra', undefined, '/openai/v1/chat/completions'],
   [
     'gpt-6.2-sol',
