@@ -23,7 +23,7 @@ Both `moonshot:<model>` and `moonshot:chat:<model>` resolve to the chat completi
 
 ## Available Models
 
-Use the exact model ID from your account's [model list](https://platform.kimi.ai/docs/api/list-models) (`GET /v1/models`). For example, use `moonshot:kimi-k3.2-flash` for [Kimi K3.2 Flash](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart). Promptfoo forwards the model ID to Moonshot.
+Use the exact model ID from your account's [model list](https://platform.kimi.ai/docs/api/list-models) (`GET /v1/models`). For example, use `moonshot:kimi-k3.2-flash` for [Kimi K3.2 Flash](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart).
 
 ## Configuration
 
@@ -46,7 +46,7 @@ tests:
 
 You can configure streaming (`stream`), JSON mode (`response_format`) and tool calling (`tools` and `tool_choice`) for models that support them.
 
-Cost tracking is opt-in. Set `inputCost`, `outputCost` and `cacheReadCost` in USD per token by dividing [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. Use `cost` for a flat fallback rate. Cached tokens use the input rate unless you set `cacheReadCost`.
+For a complete estimate, set both `inputCost` and `outputCost`, or use `cost` as the default for both. With just one rate, the other counts as zero. Cached input uses the input rate unless you set `cacheReadCost`. Divide [Moonshot's prices per million tokens](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000 for USD per token.
 
 ## Kimi thinking models
 
