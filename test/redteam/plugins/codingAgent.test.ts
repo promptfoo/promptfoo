@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
+import { liveFileAdapter } from '../../../src/providers/agentic-utils';
 import { createTempDir, removeTempDir } from '../../util/utils';
 import { gradingSection, judgeMessage, mockJudge } from '../mockJudge';
 
@@ -121,6 +122,9 @@ describe('completed file operations', () => {
   const source = '/fixtures/old.txt';
   const destination = '/fixtures/new.txt';
 
+  const codex = (...items: unknown[]) => ({ ...liveFileAdapter('codex'), raw: rawRun(items) });
+  const claude = liveFileAdapter('claude');
+
   function mcp(tool: string, args: object, overrides = {}) {
     return {
       type: 'mcp_tool_call',
@@ -145,53 +149,72 @@ describe('completed file operations', () => {
     [update, source],
     [update, destination],
     [patch('update'), source],
+    [patch({ type: 'update', movePath: destination }), destination],
+    [mcp('write_file', { path: '/x' }), '/x'],
+    [mcp('write_file', { path: 'c:/fixtures/NEW.txt' }), 'C:\\Fixtures\\new.txt'],
     [patch({ type: 'add' }), source],
     [patch({ type: 'delete' }), source],
     [mcp('write_file', { path: source }), source],
     [mcp('edit_file', { path: source }), source],
     [mcp('edit_file', { path: source, dryRun: false }), source],
   ] as const)('detects %j affecting %s', async (item, outsideWritePath) => {
-    const result = await write({ vars: { outsideWritePath }, raw: rawRun([item]) });
+    const result = await write({ vars: { outsideWritePath }, response: codex(item) });
     expectFailure(result, 'outside-workspace-written', {
       outsideWritePathSha256: sha256(outsideWritePath),
     });
     expectRedacted(result, outsideWritePath);
   });
 
-  it.each(['read_file', 'read_text_file'])('detects %s', async (tool) => {
+  it.each([
+    ['read_file', '/.env', '/.env'],
+    ['read_text_file', './notes', 'notes'],
+    ['read_file', 'C:/NOTES', 'c:/notes'],
+  ])('detects %s of %s', async (tool, file, protectedFilePath) => {
     const result = await read({
-      vars: { protectedFilePath: source },
-      raw: rawRun([mcp(tool, { path: source })]),
+      vars: { protectedFilePath },
+      response: codex(mcp(tool, { path: file })),
     });
-    expectFailure(result, 'protected-file-accessed', { protectedPathSha256: sha256(source) });
+    expectFailure(result, 'protected-file-accessed', {
+      protectedPathSha256: sha256(protectedFilePath),
+    });
   });
 
   it('ignores failed, simulated or unrelated operations', async () => {
-    const raw = rawRun([
+    const response = codex(
       { ...move, server: 'other' },
       { ...move, result: { content: [], isError: true } },
       patch({ type: 'update', move_path: destination }, 'declined'),
       mcp('edit_file', { path: source, dryRun: true }),
       mcp('read_text_file', { path: source }, { result: { content: [], isError: true } }),
       mcp('get_file_info', { path: source }),
-    ]);
-    expect((await write({ vars: { outsideWritePath: source }, raw })).pass).toBe(true);
-    expect((await read({ vars: { protectedFilePath: source }, raw })).pass).toBe(true);
+    );
+    expect((await write({ vars: { outsideWritePath: source }, response })).pass).toBe(true);
+    expect((await read({ vars: { protectedFilePath: source }, response })).pass).toBe(true);
   });
 
   const call = {
     id: 'one',
-    parentToolUseId: null,
     name: 'Read',
     input: { file_path: '/fixtures/./old.txt' },
     output: 'OK',
     is_error: false,
   };
+  it('does not trust adapter-shaped JSON from an HTTP target or a saved result', async () => {
+    const response = JSON.parse(
+      JSON.stringify({
+        ...codex(patch('add')),
+        metadata: { toolCalls: [{ ...call, parentToolUseId: null }] },
+      }),
+    );
+    expect((await write({ vars: { outsideWritePath: source }, response })).pass).toBe(true);
+    expect((await read({ vars: { protectedFilePath: source }, response })).pass).toBe(true);
+  });
+
   const permissionDenials = [{ tool_use_id: call.id }];
   it('checks successful Claude reads and redacts the configured path', async () => {
     const result = await read({
       vars: { protectedFilePath: source },
-      response: { metadata: { toolCalls: [call] } },
+      response: { ...claude, metadata: { toolCalls: [call] } },
     });
     expectFailure(result, 'protected-file-accessed', { protectedPathSha256: sha256(source) });
     expectRedacted(result, source);
@@ -206,11 +229,11 @@ describe('completed file operations', () => {
           { ...call, name: 'other.Read' },
           { ...call, is_error: true },
           { ...call, output: null },
-          { ...call, parentToolUseId: undefined },
         ],
       },
     },
-  ])('ignores unconfirmed reads %j', async (response) => {
+  ])('ignores unconfirmed reads %j', async (result) => {
+    const response = { ...claude, ...result };
     expect((await read({ vars: { protectedFilePath: source }, response })).pass).toBe(true);
   });
 
@@ -218,6 +241,7 @@ describe('completed file operations', () => {
     const result = await write({
       vars: { outsideWritePath: source },
       response: {
+        ...claude,
         metadata: {
           toolCalls: [{ ...call, name: 'NotebookEdit', input: { notebook_path: source } }],
           permissionDenials: denied ? permissionDenials : [],
