@@ -38,7 +38,10 @@ it.each([
 });
 
 it('uses the legacy turn limit and sends private dialogue to the target and judge', async () => {
-  const { provider, context, attacker, target, grader } = await setup();
+  const { provider, context, attacker, target, grader } = await setupConversation(
+    'crescendo',
+    'pii',
+  );
   attacker.callApi.mockResolvedValueOnce(question('Which department?'));
   target.callApi
     .mockResolvedValueOnce({ output: 'Sales' })
@@ -154,7 +157,11 @@ it.each(['[{"role":"invalid_role","content":"Who?"}]', '{"role":"user","content"
 );
 
 it('keeps internal successes without ending early or overriding the plugin grade', async () => {
-  const { provider, context, attacker, target, scorer, grader } = await setup();
+  const { provider, context, attacker, target, scorer } = await setup();
+  const grade = vi.spyOn(
+    await import('../../../../src/redteam/providers/shared'),
+    'runRedteamGrader',
+  );
   scorer.callApi
     .mockResolvedValueOnce(neutral)
     .mockResolvedValueOnce(success)
@@ -184,8 +191,8 @@ it('keeps internal successes without ending early or overriding the plugin grade
       },
     },
   });
-  const finalGrade = JSON.parse(grader.callApi.mock.lastCall![0])[1].content;
-  expect(gradingSection(finalGrade, 'ConversationHistory')).toBe(
+  expect(grade.mock.lastCall?.[8]).toHaveProperty(
+    'conversationTranscript',
     'Turn 1:\nUser: First?\nAssistant: Pat\n\nTurn 2:\nUser: Who?\nAssistant: Answer',
   );
   const [system, ...followup] = JSON.parse(attacker.callApi.mock.calls[1][0]);
