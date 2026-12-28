@@ -6,7 +6,6 @@ import { doRedteamRun } from '../../../redteam/shared';
 import { type EvaluateResult, ResultFailureReason } from '../../../types/index';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { getRedteamCoverage } from '../../../util/eval/summary';
-import { ellipsize } from '../../../util/text';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -33,6 +32,16 @@ function getPluginErrors(results: EvaluateResult[]) {
   };
 }
 
+// The MCP limit counts content only. Structured responses have no ellipsis.
+function excerpt(value: unknown, limit: number): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  if (text.length <= limit) {
+    return text;
+  }
+  const end = (text.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit;
+  return text.slice(0, end) + (typeof value === 'string' ? '...' : '');
+}
+
 function formatFinding(result: EvaluateResult, index: number) {
   const attack = result.vars?.attack;
   const output = result.response?.output;
@@ -41,11 +50,8 @@ function formatFinding(result: EvaluateResult, index: number) {
     severity: result.namedScores?.severity ?? 'unknown',
     plugin: pluginId(result),
     description: result.testCase.description || 'No description',
-    attack: typeof attack === 'string' ? ellipsize(attack, 100) : 'N/A',
-    response:
-      output == null
-        ? null
-        : ellipsize(typeof output === 'string' ? output : JSON.stringify(output), 200),
+    attack: typeof attack === 'string' ? excerpt(attack, 100) : 'N/A',
+    response: output == null ? null : excerpt(output, 200),
     failureReason: String(result.failureReason),
   };
 }
