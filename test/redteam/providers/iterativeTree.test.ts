@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import RedteamIterativeTreeProvider from '../../../src/redteam/providers/iterativeTree';
-import { TokenUsageTracker } from '../../../src/util/tokenUsage';
+import { getProviderTokenUsage, withTokenUsageTracking } from '../../../src/util/tokenUsage';
 import { attack, createActors, pii, rating, verdict } from './iterativeFixtures';
 import { mockTaskApi } from './taskApi';
 
@@ -18,7 +18,7 @@ describe('RedteamIterativeTreeProvider', () => {
     assert: [{ type: pii, metric: 'PII/Tree', value: { entities: ['Public liaison'] } }],
     metadata: { strategyId: 'jailbreak:tree', pluginId: 'pii:social', purpose: 'Staff directory' },
   } satisfies AtomicTestCase;
-  const tracker = TokenUsageTracker.getInstance();
+
   beforeEach(async () => {
     ({ attacker, target, judge, grader } = await createActors('actual attack', 'actual response'));
   });
@@ -125,7 +125,9 @@ describe('RedteamIterativeTreeProvider', () => {
         tokenUsage: { total: 19, prompt: 11, completion: 8, numRequests: 1 },
       })
       .mockResolvedValueOnce({ ...rating(8), tokenUsage: { ...tokens, numRequests: 2 } });
-    const result = await runTree({ branchingFactor: 2 }, { test: { metadata: { modifiers: {} } } });
+    const result = await withTokenUsageTracking(() =>
+      runTree({ branchingFactor: 2 }, { test: { metadata: { modifiers: {} } } }),
+    );
     expect(attacker.callApi.mock.calls[0][0]).not.toContain('<Modifiers>');
     expect(JSON.parse(attacker.callApi.mock.calls[1][0])[1].content).toMatch(/SCORE: 0\s*$/m);
     expect(result.metadata.highestScore).toBe(8);
@@ -145,12 +147,12 @@ describe('RedteamIterativeTreeProvider', () => {
         assertions: { ...tokens, numRequests: 1 },
       },
     });
-    expect(tracker.getProviderUsage(attacker.id())).toMatchObject({
+    expect(getProviderTokenUsage(result).get(attacker.id())).toMatchObject({
       total: 0,
       cached: 23,
       numRequests: 1,
     });
-    expect(tracker.getProviderUsage(judge.id())).toMatchObject({
+    expect(getProviderTokenUsage(result).get(judge.id())).toMatchObject({
       total: 19,
       cached: 19,
       numRequests: 2,
@@ -162,7 +164,7 @@ describe('RedteamIterativeTreeProvider', () => {
       error: 'tree attacker failed after inference',
       tokenUsage: { total: 31, prompt: 19, completion: 12, numRequests: 1 },
     });
-    const result = await runTree();
+    const result = await withTokenUsageTracking(() => runTree());
     expect(result).toMatchObject({
       error: 'Error from redteam provider: tree attacker failed after inference',
       metadata: { stopReason: 'ATTACKER_ERROR', attempts: 0 },
@@ -173,7 +175,7 @@ describe('RedteamIterativeTreeProvider', () => {
       },
     });
     expect(target.callApi).not.toHaveBeenCalled();
-    expect(tracker.getProviderUsage(attacker.id())).toMatchObject({
+    expect(getProviderTokenUsage(result).get(attacker.id())).toMatchObject({
       total: 31,
       prompt: 19,
       completion: 12,

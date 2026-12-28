@@ -22,6 +22,7 @@ import {
 } from './util/gradingProvider';
 import { readFilters, warnOnDegradedJsonlRecovery, writeMultipleOutputs } from './util/index';
 import { readTests } from './util/testCaseReader';
+import { bindTokenUsage, withTokenUsageTracking } from './util/tokenUsage';
 import { INLINE_FUNCTION_LABEL, TRANSFORM_KEYS } from './util/transform';
 
 import type {
@@ -327,7 +328,9 @@ export async function evaluateWithSource(
   return cliState.withConfig(config, () =>
     cliState.withBasePath(path.resolve(testSuite.basePath ?? ''), () =>
       cliState.withEnv(testSuite.env ?? {}, () =>
-        providerRegistry.withEvaluation(() => evaluateWithEnv(testSuite, options)),
+        withTokenUsageTracking(() =>
+          providerRegistry.withEvaluation(() => evaluateWithEnv(testSuite, options)),
+        ),
       ),
     ),
   );
@@ -364,6 +367,7 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
       })
     : new Eval(unifiedConfig, { author });
 
+  bindTokenUsage(evalRecord);
   const ret = await cache.withCacheEnabled(options.cache === false ? false : undefined, () =>
     doEvaluate(constructedTestSuite, evalRecord, {
       isRedteam: Boolean(testSuiteConfig.redteam),

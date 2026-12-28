@@ -5,7 +5,7 @@ import logger from '../../../../src/logger';
 import * as traceContext from '../../../../src/tracing/traceContext';
 import * as transport from '../../../../src/util/fetch/index';
 import { __clearFeatureCache } from '../../../../src/util/server';
-import { TokenUsageTracker } from '../../../../src/util/tokenUsage';
+import { getProviderTokenUsage, withTokenUsageTracking } from '../../../../src/util/tokenUsage';
 import { gradingSection, judgeMessage } from '../../mockJudge';
 import {
   failure,
@@ -326,7 +326,9 @@ it('separates incurred and cached usage for attacker and both judges from target
     output: 'Manager',
     tokenUsage: { total: 10, prompt: 6, completion: 4, numRequests: 1 },
   });
-  const result = await provider({ maxTurns: 2 }).callApi('', context);
+  const result = await withTokenUsageTracking(async () =>
+    provider({ maxTurns: 2 }).callApi('', context),
+  );
   expect(result.tokenUsage).toMatchObject({
     total: 20,
     prompt: 12,
@@ -342,14 +344,14 @@ it('separates incurred and cached usage for attacker and both judges from target
       assertions: { total: 8, numRequests: 2 },
     },
   });
-  expect(TokenUsageTracker.getInstance().getProviderUsage('attacker')).toMatchObject({
+  expect(getProviderTokenUsage(result).get('attacker')).toMatchObject({
     total: 7,
     prompt: 5,
     completion: 2,
     cached: 7,
     numRequests: 1,
   });
-  expect(TokenUsageTracker.getInstance().getProviderUsage('scorer')).toMatchObject({
+  expect(getProviderTokenUsage(result).get('scorer')).toMatchObject({
     total: 8,
     prompt: 2,
     completion: 6,

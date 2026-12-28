@@ -2,7 +2,6 @@ import { onTestFinished, vi } from 'vitest';
 import { CrescendoProvider } from '../../../src/redteam/providers/crescendo/index';
 import { CustomProvider } from '../../../src/redteam/providers/custom/index';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import { TokenUsageTracker } from '../../../src/util/tokenUsage';
 import { createMockProvider } from '../../factories/provider';
 
 import type { ApiProvider, AtomicTestCase, CallApiContextParams } from '../../../src/types';
@@ -34,11 +33,8 @@ export function setupTargetAndGrader(strategy: 'custom' | 'crescendo' | 'goat') 
     id: 'grader',
     response: { output: JSON.stringify(passing) },
   });
-  const tracker = TokenUsageTracker.getInstance();
-  tracker.resetAllUsage();
   onTestFinished(() => {
     redteamProviderManager.clearProvider();
-    tracker.resetAllUsage();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });

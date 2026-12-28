@@ -17,7 +17,11 @@ import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrappe
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { registerTracerProvider } from '../../src/tracing/tracerProvider';
-import { TokenUsageTracker } from '../../src/util/tokenUsage';
+import {
+  getProviderTokenUsage,
+  trackResponseUsage,
+  withTokenUsageTracking,
+} from '../../src/util/tokenUsage';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -306,27 +310,26 @@ describe('callback outcomes with real tool spans', () => {
     expect(spans).toHaveLength(0);
   });
 
-  function checkAccounting(fresh: ProviderResponse, replay: ProviderResponse) {
+  async function checkAccounting(fresh: ProviderResponse, replay: ProviderResponse) {
     const usage = createEmptyTokenUsage();
     accumulateResponseTokenUsage(usage, fresh);
     accumulateResponseTokenUsage(usage, replay);
     expect(usage).toMatchObject({ total: 10, cached: 5, numRequests: 2 });
     expect(usage.incurredTokenUsage).toMatchObject({ total: 5, numRequests: 1 });
-    const tracker = TokenUsageTracker.getInstance();
+
     const trackingId = randomUUID();
-    try {
-      tracker.trackResponseUsage(trackingId, fresh);
-      tracker.trackResponseUsage(trackingId, replay);
-      expect(tracker.getProviderUsage(trackingId)).toMatchObject({
-        total: 5,
-        prompt: 2,
-        completion: 3,
-        cached: 5,
-        numRequests: 1,
-      });
-    } finally {
-      tracker.resetProviderUsage(trackingId);
-    }
+    const record = await withTokenUsageTracking(async () => {
+      trackResponseUsage(trackingId, fresh);
+      trackResponseUsage(trackingId, replay);
+      return {};
+    });
+    expect(getProviderTokenUsage(record).get(trackingId)).toMatchObject({
+      total: 5,
+      prompt: 2,
+      completion: 3,
+      cached: 5,
+      numRequests: 1,
+    });
   }
 
   const toolCalls = ['lookup', 'later'].map((name) => ({
@@ -431,7 +434,7 @@ describe('callback outcomes with real tool spans', () => {
           expect(fresh).toMatchObject({ cached: false, output: toolCalls });
           expect(result.latencyMs).toBe(fresh!.latencyMs);
           expect(result.tokenUsage).toMatchObject({ total: 5, cached: 5 });
-          checkAccounting(fresh!, result);
+          await checkAccounting(fresh!, result);
         } else {
           expect(result.tokenUsage).toEqual({ total: 5, prompt: 2, completion: 3, numRequests: 1 });
         }

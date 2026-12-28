@@ -8,6 +8,7 @@ import {
   type InMemoryEvaluation,
   InMemoryEvaluationStore,
 } from '../../src/evaluator/inMemoryStore';
+import { getProviderTokenUsage } from '../../src/util/tokenUsage';
 import { createDeferred } from '../util/utils';
 
 import type { EvaluatorRuntime } from '../../src/evaluator/runtime';
@@ -53,7 +54,7 @@ function fixture(id: string, waitForBoth: () => Promise<void>) {
         id: () => id,
         async callApi(prompt) {
           await waitForBoth();
-          return { output: prompt };
+          return { output: prompt, tokenUsage: { total: id === 'first' ? 7 : 11 } };
         },
       },
     ],
@@ -83,6 +84,9 @@ it('isolates overlapping explicit runtimes from each other and from Node persist
   };
 
   const returned = await Promise.all([first.run(), second.run()]);
+  expect(
+    returned.map((record) => [...getProviderTokenUsage(record).values()].map((u) => u.total)),
+  ).toEqual([[7], [11]]);
   expect(returned[0]).toBe(first.record);
   expect(returned[1]).toBe(second.record);
   for (const { record, writer } of [first, second]) {
@@ -107,4 +111,14 @@ it('isolates overlapping explicit runtimes from each other and from Node persist
   const files = existsSync(dir) ? readdirSync(dir, { recursive: true, encoding: 'utf8' }) : [];
   expect(files.filter((file) => /\.(db|sqlite)(-|$)/.test(file))).toEqual([]);
   expect(process.exitCode).toBeUndefined();
+});
+
+it('isolates nested direct engine runs', async () => {
+  const child = fixture('child', async () => {});
+  const parent = fixture('first', async () => {
+    await child.run();
+  });
+  const own = await parent.run();
+  expect([...getProviderTokenUsage(own).values()].map((u) => u.total)).toEqual([7]);
+  expect([...getProviderTokenUsage(child.record).values()].map((u) => u.total)).toEqual([11]);
 });
