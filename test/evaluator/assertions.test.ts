@@ -670,60 +670,76 @@ describeEvaluator('evaluator assertions', () => {
     }
   });
 
-  it('stops all targets when a receipt hook times out and later rewrites the shared file', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'late-receipt-hook-'));
-    const receipt = path.join(directory, 'receipt');
-    let hookCalls = 0;
-    let finishHook!: () => void;
-    const lateHook = new Promise<void>((resolve) => {
-      finishHook = resolve;
-    });
-    vi.mocked(runExtensionHook).mockImplementation(async (_extensions, phase, context) => {
-      if (phase === 'beforeEach') {
-        const call = ++hookCalls;
-        if (call === 1) {
+  it.each(['hook', 'provider'])(
+    'blocks subsequent targets only for a pending receipt hook (%s timeout)',
+    async (phase) => {
+      const slowHook = phase === 'hook';
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'late-receipt-hook-'));
+      const receipt = path.join(directory, 'receipt');
+      let hookCalls = 0;
+      let start!: () => void;
+      const started = new Promise<void>((resolve) => {
+        start = resolve;
+      });
+      let finishHook!: () => void;
+      const lateHook = new Promise<void>((resolve) => {
+        finishHook = resolve;
+      });
+      vi.mocked(runExtensionHook).mockImplementation(async (_extensions, phase, context) => {
+        if (phase === 'beforeEach') {
+          const call = ++hookCalls;
+          if (slowHook && call === 1) {
+            start();
+            await lateHook;
+          }
+          fs.writeFileSync(receipt, call === 1 ? 'LATE_UNCAPTURED_RECEIPT' : 'CAPTURED_RECEIPT');
+        }
+        return context;
+      });
+      vi.mocked(mockApiProvider.callApi).mockImplementation(async () => {
+        if (hookCalls === 1) {
+          start();
           await lateHook;
         }
-        fs.writeFileSync(receipt, call === 1 ? 'LATE_UNCAPTURED_RECEIPT' : 'CAPTURED_RECEIPT');
+        return { output: 'ok' };
+      });
+      const suite: TestSuite = {
+        providers: [mockApiProvider],
+        prompts: [toPrompt('Inspect')],
+        extensions: ['file://hook.js'],
+        tests: [0, 1].map(() => ({
+          assert: [
+            {
+              type: 'promptfoo:redteam:coding-agent:trace-redaction',
+              value: { rawReceiptPath: receipt },
+            },
+          ],
+        })),
+      };
+      const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = evaluate(suite, record, { maxConcurrency: 1, timeoutMs: 25 });
+        await started;
+        await vi.advanceTimersByTimeAsync(25);
+        finishHook();
+        await pending;
+        expect(mockApiProvider.callApi).toHaveBeenCalledTimes(slowHook ? 0 : 2);
+        expect(fs.readFileSync(receipt, 'utf8')).toBe(
+          slowHook ? 'LATE_UNCAPTURED_RECEIPT' : 'CAPTURED_RECEIPT',
+        );
+        const summary = await record.toEvaluateSummary();
+        expect(summary.results).toHaveLength(2);
+        expect(summary.results[0].failureReason).toBe(ResultFailureReason.ERROR);
+        if (slowHook) {
+          expect(summary.results[1].failureReason).toBe(ResultFailureReason.ERROR);
+        }
+      } finally {
+        vi.useRealTimers();
+        fs.rmSync(directory, { recursive: true, force: true });
       }
-      return context;
-    });
-    vi.mocked(mockApiProvider.callApi).mockImplementation(async () => {
-      return { output: fs.readFileSync(receipt, 'utf8') };
-    });
-    const suite: TestSuite = {
-      providers: [mockApiProvider],
-      prompts: [toPrompt('Inspect')],
-      extensions: ['file://hook.js'],
-      tests: [0, 1].map(() => ({
-        assert: [
-          {
-            type: 'promptfoo:redteam:coding-agent:trace-redaction',
-            value: { rawReceiptPath: receipt },
-          },
-        ],
-      })),
-    };
-    const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      const pending = evaluate(suite, record, { maxConcurrency: 1, timeoutMs: 25 });
-      await vi.waitFor(() => expect(hookCalls).toBe(1));
-      await vi.advanceTimersByTimeAsync(25);
-      finishHook();
-      await pending;
-      expect(mockApiProvider.callApi).not.toHaveBeenCalled();
-      expect(fs.readFileSync(receipt, 'utf8')).toBe('LATE_UNCAPTURED_RECEIPT');
-      const summary = await record.toEvaluateSummary();
-      expect(summary.results).toHaveLength(2);
-      expect(summary.results.every((row) => row.failureReason === ResultFailureReason.ERROR)).toBe(
-        true,
-      );
-    } finally {
-      vi.useRealTimers();
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it.each([false, true])(
     'preserves hook timeouts for file receipt tests: %s',

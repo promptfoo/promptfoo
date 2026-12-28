@@ -2210,6 +2210,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   rateLimitRegistry: RateLimitRegistry | undefined;
   private privateSuite = false;
   private receiptHookTimedOut = false;
+  private readonly pendingReceiptHooks = new WeakSet<RunEvalOptions>();
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2530,7 +2531,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           ? withMcpLedgerScope(test, test.vars ?? {}, run)
           : run();
     // Ordinary cancellations must reach runEvalInternal to record their resume status.
+    if (hooks?.length && hasCodingAgentAssertions(test)) {
+      this.pendingReceiptHooks.add(evalStep);
+    }
     const prepared = setup ? await waitForPromiseWithAbort(hook, evalStep.abortSignal) : await hook;
+    this.pendingReceiptHooks.delete(evalStep);
     invariant(privateTest === requiresTraceRedaction(prepared.test.assert), PRIVACY_SETUP_ERROR);
     evalStep.test = prepared.test;
 
@@ -2741,6 +2746,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         new Promise<void>((_, reject) => {
           timeoutId = setTimeout(() => {
             didTimeout = true;
+            // Only a pending hook can still rewrite the next target's receipt.
+            this.receiptHookTimedOut ||= this.pendingReceiptHooks.has(evalStepWithSignal);
             abortController.abort();
             reject(new Error(`Evaluation timed out after ${timeoutMs}ms`));
           }, timeoutMs);
@@ -2750,10 +2757,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       if (!didTimeout) {
         throw error;
       }
-      // A timed-out hook may still be writing a shared receipt.
-      this.receiptHookTimedOut ||= Boolean(
-        context.testSuite.extensions?.length && hasCodingAgentAssertions(evalStep.test),
-      );
       await this.addEvalStepTimeoutResult(evalStepWithSignal, index, timeoutMs, error, context);
     } finally {
       evalStep.test = evalStepWithSignal.test;
