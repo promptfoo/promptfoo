@@ -436,10 +436,15 @@ describe('MCP evaluation execution contract', () => {
         prompts: filtered
           ? [
               { raw: 'Hello', label: 'Greeting', id: 'greet', config: { temperature: 0.2 } },
-              'private-canary',
+              { raw: 'private-canary', label: 'skip' },
             ]
           : ['Hello'],
-        tests: [{ assert: [{ type: 'equals', value: 'Hello' }] }],
+        tests: [
+          {
+            prompts: filtered ? ['greet', 'skip'] : ['Hello'],
+            assert: [{ type: 'equals', value: 'Hello' }],
+          },
+        ],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
       const response = await run({
@@ -457,6 +462,7 @@ describe('MCP evaluation execution contract', () => {
       const prompts = JSON.parse(initial!.body).config.prompts;
       expect(prompts).toHaveLength(filtered ? 2 : 1);
       if (filtered) {
+        expect(JSON.parse(initial!.body).config.tests[0].prompts).toEqual(['greet']);
         expect(prompts[0]).toMatchObject({ id: 'greet', config: { temperature: 0.2 } });
       }
       expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });
@@ -743,6 +749,20 @@ describe('MCP evaluation execution contract', () => {
     const response = await run({ promptFilter: '1' });
     expect(response.success, response.error).toBe(true);
     expect(response.data.results.totalEvals).toBe(1);
+    expect(permissions.mock.calls[0][0].providers).toEqual([target]);
+  });
+
+  it('excludes graders belonging only to disabled default assertions', async () => {
+    const permissions = vi.spyOn(cloud, 'checkCloudPermissions').mockResolvedValue();
+    const target = { id: 'echo', label: 'Target' };
+    await writeConfig({
+      providers: [target, { id: 'echo', label: 'Excluded' }],
+      prompts: ['Hello'],
+      defaultTest: { assert: [{ type: 'llm-rubric', value: 'a greeting', provider: 'Excluded' }] },
+      tests: [{ providers: ['Target'], options: { disableDefaultAsserts: true } }],
+    });
+    const response = await run({ testCaseIndices: 0, write: false });
+    expect(response.success, response.error).toBe(true);
     expect(permissions.mock.calls[0][0].providers).toEqual([target]);
   });
 

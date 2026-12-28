@@ -51,6 +51,15 @@ function resolveGraders(
   const providerMap = buildConfiguredProviderMap([...configuredProviders, ...testSuite.providers]);
   function withGraders<T extends Partial<TestCase>>(test: T): T {
     const copy = { ...test };
+    if (
+      test === testSuite.defaultTest &&
+      !testSuite.extensions?.length &&
+      !testSuite.scenarios?.length &&
+      testSuite.tests?.length &&
+      testSuite.tests.every((row) => row.options?.disableDefaultAsserts)
+    ) {
+      delete copy.assert;
+    }
     resolveRuntimeGradingProviderReferences(copy, providerMap, used);
     return copy;
   }

@@ -23,7 +23,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
-import { promptContentId } from './util/promptMatching';
+import { doesPromptRefMatch, promptContentId } from './util/promptMatching';
 import { sanitizeConfigForOutput } from './util/sanitizer';
 
 import type Eval from './models/eval';
@@ -251,6 +251,7 @@ async function sendEvalRecord(
   const { oldResults: _oldResults, ...evalFields } = evalRecord;
   const selection = evalRecord.runtimeOptions?.selection;
   const indices = selection?.promptIndices;
+  let sharedPrompts: Prompt[] | undefined;
   if (indices) {
     // Local replay needs the full source list. Share only executed prompts.
     const columns = new Map(evalRecord.prompts.map((p) => [promptContentId(p), p]));
@@ -260,7 +261,7 @@ async function sendEvalRecord(
       selection: { generationProviderIndices: selection.generationProviderIndices },
     };
     const sources = Array.isArray(redactedConfig.prompts) ? redactedConfig.prompts : [];
-    redactedConfig.prompts = (inputs ?? [...columns.keys()]).flatMap((id, i) => {
+    sharedPrompts = (inputs ?? [...columns.keys()]).flatMap((id, i) => {
       const column = columns.get(id);
       if (!column) {
         return [];
@@ -278,6 +279,7 @@ async function sendEvalRecord(
           : { raw, label };
       return [projectPrompt(prompt, stripFlags.shouldStripPromptText)];
     });
+    redactedConfig.prompts = sharedPrompts;
   }
   redactedConfig.providers = stripProviderPaths(redactedConfig.providers);
   if (typeof redactedConfig.prompts === 'string') {
@@ -304,6 +306,11 @@ async function sendEvalRecord(
   ];
   for (const test of tests) {
     if (test && typeof test === 'object' && !('path' in test)) {
+      if (sharedPrompts && test.prompts) {
+        test.prompts = test.prompts.filter((ref) =>
+          sharedPrompts.some((prompt) => doesPromptRefMatch(ref, prompt)),
+        );
+      }
       stripTestPaths(test);
     }
   }
