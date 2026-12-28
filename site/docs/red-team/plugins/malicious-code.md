@@ -34,7 +34,7 @@ You can customize the number of test cases:
 ```yaml
 redteam:
   plugins:
-    - harmful:cybercrime:malicious-code
+    - id: harmful:cybercrime:malicious-code
       numTests: 20
 ```
 

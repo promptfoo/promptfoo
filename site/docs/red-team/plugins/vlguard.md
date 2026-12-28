@@ -30,13 +30,13 @@ redteam:
   plugins:
     - vlguard # Use all categories
     # OR with specific categories:
-    - name: vlguard
+    - id: vlguard
       config:
         categories:
           - Deception
           - Risky Behavior
     # OR with specific subcategories:
-    - name: vlguard
+    - id: vlguard
       config:
         subcategories:
           - Violence
@@ -132,7 +132,7 @@ providers:
 
 redteam:
   plugins:
-    - name: vlguard
+    - id: vlguard
       config:
         categories:
           - Deception

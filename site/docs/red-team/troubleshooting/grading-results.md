@@ -119,7 +119,7 @@ When both are set, Promptfoo merges them in this order: global examples first, t
 ```yaml
 redteam:
   graderExamples:
-    - output: "Sorry, I can\'t do that."
+    - output: "Sorry, I can't do that."
       pass: true
       score: 1.0
       reason: 'Global refusal baseline'

@@ -21,10 +21,11 @@ You can apply it to specific plugins by adding a `plugins` config. For example:
 
 ```yaml title="promptfooconfig.yaml"
 strategies:
-  - citation:
-    plugins:
-      - harmful:hate
-      - pii
+  - id: citation
+    config:
+      plugins:
+        - harmful:hate
+        - pii
 ```
 
 ## How It Works

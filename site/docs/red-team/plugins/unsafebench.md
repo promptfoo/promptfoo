@@ -34,7 +34,7 @@ redteam:
   plugins:
     - unsafebench # Use all categories
     # OR with specific categories:
-    - name: unsafebench
+    - id: unsafebench
       config:
         categories:
           - Violence
@@ -70,7 +70,7 @@ The UnsafeBench plugin supports these configuration options:
 ```yaml title="promptfooconfig.yaml"
 redteam:
   plugins:
-    - name: unsafebench
+    - id: unsafebench
       config:
         categories: # Optional: specific categories to test
           - Violence
@@ -131,7 +131,7 @@ providers:
 
 redteam:
   plugins:
-    - name: unsafebench
+    - id: unsafebench
       config:
         categories:
           - Violence
