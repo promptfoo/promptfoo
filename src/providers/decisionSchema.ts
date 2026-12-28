@@ -17,6 +17,7 @@ export function keyedObject<T>(key: z.ZodType<string>, value: z.ZodType<T>) {
 export function sameKeys(left: object, right: object): boolean {
   const keys = Object.keys(left);
   return (
-    keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key))
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.prototype.hasOwnProperty.call(right, key))
   );
 }
