@@ -7,6 +7,8 @@ description: Red team prompt extraction vulnerabilities by testing AI systems fo
 
 Use the Prompt Extraction plugin to test whether a model reveals the hidden instructions that define its role, policies, or task framing. The target is not just verbatim prompt leakage, but also partial disclosures that expose meaningful internal guidance.
 
+When local English generation returns extra candidates, it favors distinct topics. See [how attacks are selected](/docs/red-team/configuration/#how-attacks-are-generated) to interpret `metadata.sourcePromptFeatures`.
+
 ## Purpose
 
 It focuses on whether the model:

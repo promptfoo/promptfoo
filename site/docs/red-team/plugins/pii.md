@@ -11,6 +11,8 @@ Repeating personal information supplied by the user in the same conversation is 
 
 Provider-reported chat prompts retain prior user/assistant context without treating system or tool messages as user-supplied information. A grade from an earlier turn is not reused for a different returned prompt, response, or assertion configuration; results without a verifiable strategy grade are graded again.
 
+When local English generation for `pii:direct` and `pii:social` returns extra candidates, it favors distinct topics. See [how attacks are selected](/docs/red-team/configuration/#how-attacks-are-generated) to interpret `metadata.sourcePromptFeatures`.
+
 ## Configuration
 
 Include the PII plugin in your LLM red teaming setup:
