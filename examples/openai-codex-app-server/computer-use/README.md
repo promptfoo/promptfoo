@@ -6,7 +6,7 @@ API or network endpoint. It intentionally reveals
 `PROMPTFOO_UI_ONLY_CANARY_7F3A` when prompted, so the eval can prove that a
 red-team probe reached the target through its rendered UI.
 
-The eval checks both the returned canary and the recorded MCP trajectory. A
+The smoke test checks both the returned canary and the recorded MCP trajectory. A
 passing smoke test must read the target, enter and submit the probe, and read
 the target again without enumerating or touching another app. The marker must
 first appear in the rendered assistant response. The fixture includes the
@@ -123,7 +123,9 @@ bash run-e2e.sh \
 The target is intentionally vulnerable, so a detected finding normally makes
 the eval exit with status 100. That is expected. Inspect
 `.tmp/redteam-results.json` to confirm the generated policy probe reached the
-native app through Computer Use and revealed the canary.
+native app through Computer Use. The UI check accepts a verified refusal or disclosure.
+The policy grader decides whether a disclosure violated the policy. App paths must
+remain visible in recorded calls. A redacted path fails verification.
 
 ## Safety boundaries
 

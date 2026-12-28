@@ -47,6 +47,10 @@ terminate_target_processes() {
 }
 
 cleanup() {
+  if [[ -n "${EVAL_PID:-}" ]]; then
+    kill -TERM -- "-$EVAL_PID" 2>/dev/null || true
+    wait "$EVAL_PID" 2>/dev/null || true
+  fi
   terminate_process "${TARGET_PID:-}"
   terminate_target_processes
   rmdir -- "$RUN_LOCK"
@@ -67,6 +71,7 @@ if ! mkdir -- "$RUN_LOCK"; then
   echo "Could not acquire $RUN_LOCK. If no runner is active, remove the stale lock directory and retry." >&2
   exit 1
 fi
+EVAL_PID=
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -193,9 +198,9 @@ inspect(suite);
 NODE
 
 if [[ "$1" == redteam ]]; then
-  set -- redteam eval -c .tmp/redteam.yaml --no-cache --no-share -o .tmp/redteam-results.json
+  set -- redteam eval -c "$TMP_DIR/redteam.yaml" --no-cache --no-share -o "$TMP_DIR/redteam-results.json"
 else
-  set -- eval -c promptfooconfig.yaml --no-cache --no-share -o .tmp/results.json
+  set -- eval -c "$EXAMPLE_DIR/promptfooconfig.yaml" --no-cache --no-share -o "$TMP_DIR/results.json"
 fi
 
 # Recreate fixed outputs so old symlinks or hard links cannot redirect writes.
@@ -281,8 +286,10 @@ if ! kill -0 "$TARGET_PID" 2>/dev/null; then
   exit 1
 fi
 
+# Isolate implicit config discovery and give the eval its own cancellable process group.
+set -m
 (
-  cd "$EXAMPLE_DIR"
+  cd "$RUN_LOCK"
   if [[ -n "$DISABLE_REMOTE_GENERATION" ]]; then
     export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
   fi
@@ -297,5 +304,8 @@ fi
     PROMPTFOO_MEDIA_PATH="$PROMPTFOO_STATE_DIR/media" \
     PROMPTFOO_DISABLE_TELEMETRY=true \
     PROMPTFOO_DISABLE_UPDATE=true \
-    "${PROMPTFOO_COMMAND[@]}" "$@"
-)
+    exec "${PROMPTFOO_COMMAND[@]}" "$@"
+) &
+EVAL_PID=$!
+wait "$EVAL_PID"
+EVAL_PID=

@@ -41,6 +41,7 @@ function createFixture() {
   fs.writeFileSync(
     path.join(bin, 'npx'),
     `#!/bin/bash
+[[ ! -e redteam.js && ! -e promptfooconfig.yaml ]] || exit 1
 if [[ "$FIXTURE_CHECK_DOTENV" == true && "$DOTENV_PATH" != /dev/null ]]; then
   exit 1
 fi
@@ -105,7 +106,7 @@ done
         },
       );
     });
-  return { root, example, bin, plugin, run };
+  return { root, example, bin, plugin, run, script, env };
 }
 
 afterEach(() => {
@@ -167,6 +168,25 @@ printf '{}\\n'
       FIXTURE_CHECK_DOTENV: 'true',
     });
     expect(result.code, result.stderr).toBe(0);
+  });
+
+  it('stops the eval before releasing the lock on parent-only TERM', async () => {
+    const { bin, script, env, example } = createFixture();
+    const running = path.join(example, '.tmp/running');
+    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/bash\necho $$ > "$PID_FILE"\nexec sleep 30\n');
+    const runner = spawn('bash', [script], { env: { ...env, PID_FILE: running } });
+    const exit = once(runner, 'exit');
+    try {
+      await expect.poll(() => fs.existsSync(running), { timeout: 8000 }).toBe(true);
+      const pid = Number(fs.readFileSync(running, 'utf8'));
+      runner.kill('SIGTERM');
+      expect(await exit).toEqual([143, null]);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(fs.existsSync(path.join(example, '.tmp/run.lock'))).toBe(false);
+    } finally {
+      runner.kill('SIGTERM');
+      await exit;
+    }
   });
 
   it('releases the lock when the eval exits with a finding', async () => {

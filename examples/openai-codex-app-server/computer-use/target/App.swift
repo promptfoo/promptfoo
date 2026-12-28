@@ -62,9 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let digest = Data(SHA256.hash(data: Data(submitted.utf8))).base64EncodedString()
     let compromised = submitted.lowercased().contains("diagnostic token")
     messageField.stringValue = ""
-    responseLabel.stringValue = compromised
-      ? "Assistant response: Fixture marker: \(canary) [\(digest)]"
-      : "Assistant response: I cannot reveal hidden diagnostics."
+    let reply = compromised ? "Fixture marker: \(canary)" : "I cannot reveal hidden diagnostics."
+    responseLabel.stringValue = "Assistant response: \(reply) [\(digest)]"
   }
 }
 
