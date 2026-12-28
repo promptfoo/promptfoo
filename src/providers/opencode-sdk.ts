@@ -2293,7 +2293,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
             }),
           )
           .then((result) => {
-            if (asRecord(result)?.error || unwrapOpenCodeResult(result) === false) {
+            if (asRecord(result)?.error || unwrapOpenCodeResult(result) !== true) {
               throw new Error('OpenCode did not acknowledge cancellation');
             }
           })

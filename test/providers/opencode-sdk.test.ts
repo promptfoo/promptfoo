@@ -1219,7 +1219,7 @@ describe('SDK response envelopes', () => {
       },
     );
 
-    it.each([true, false])(
+    it.each([true, false, undefined])(
       'holds the next turn through remote abort (success=%s)',
       async (success) => {
         const controller = new AbortController();
@@ -1239,7 +1239,7 @@ describe('SDK response envelopes', () => {
         await setImmediate();
         expect(mockSessionAbort).toHaveBeenCalledOnce();
         expect(mockSessionPrompt).toHaveBeenCalledOnce();
-        abort.resolve(success ? { data: true } : { error: 'busy' });
+        abort.resolve(success === false ? { error: 'busy' } : { data: success });
         if (!success) {
           await setImmediate();
           expect(mockSessionPrompt).toHaveBeenCalledOnce();
