@@ -140,6 +140,8 @@ export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
 
 const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
 
+export class MissingTraceError extends Error {}
+
 function isTraceAssertionType(type: string): boolean {
   return (
     type.startsWith('trace-') ||
@@ -420,6 +422,7 @@ async function runAssertionInternal({
   traceId,
   traceData,
   claimStoredGradingUsage,
+  setWeight,
 }: {
   prompt?: string;
   provider?: ApiProvider;
@@ -432,6 +435,7 @@ async function runAssertionInternal({
   traceId?: string;
   traceData?: TraceData | null;
   claimStoredGradingUsage?: () => boolean;
+  setWeight?: number;
 }): Promise<GradingResult> {
   // Use resolved vars if provided, otherwise fall back to test.vars
   const resolvedVars = vars || test.vars || {};
@@ -489,10 +493,17 @@ async function runAssertionInternal({
       MODEL_GRADED_ASSERTION_TYPES.has(baseType) || baseType === 'g-eval' || baseType === 'pi';
     return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
   };
-  const scriptFailure = (reason: string): GradingResult =>
-    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
+  // A zero-weight set makes trace measurements optional. Its other checks and
+  // explicitly configured threshold still apply.
+  const weight = setWeight === 0 && isTraceAssertionType(baseType) ? 0 : assertion.weight;
+  const failure = (reason: string): GradingResult =>
+    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, weight);
   if (!context.trace && (baseType.startsWith('trace-') || baseType.startsWith('trajectory:'))) {
-    return scriptFailure(`No trace data available for ${baseType} assertion`);
+    const reason = `No trace data available for ${baseType} assertion`;
+    if (weight !== 0) {
+      throw new MissingTraceError(reason);
+    }
+    return failure(reason);
   }
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
@@ -504,7 +515,7 @@ async function runAssertionInternal({
         try {
           valueFromScript = await assertionFunction(output, context);
         } catch (error) {
-          return scriptFailure(
+          return failure(
             `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
           );
         }
@@ -521,7 +532,7 @@ async function runAssertionInternal({
           );
           logger.debug(`Script ${filePath} output: ${valueFromScript}`);
         } catch (error) {
-          return scriptFailure((error as Error).message);
+          return failure((error as Error).message);
         }
       } else {
         renderedValue = loadValue(renderedValue);
@@ -538,7 +549,7 @@ async function runAssertionInternal({
       try {
         valueFromScript = await Promise.resolve(requiredModule(output, context));
       } catch (error) {
-        return scriptFailure(
+        return failure(
           `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
         );
       }
@@ -666,7 +677,7 @@ async function runAssertionInternal({
       result.metadata.renderedAssertionValue = renderedValue;
     }
 
-    return applyAssertionWeight(result, assertion.weight);
+    return applyAssertionWeight(result, weight);
   }
 
   throw new Error(`Unknown assertion type: ${assertion.type}`);
@@ -857,6 +868,7 @@ export async function runAssertions({
       assertIndex: index,
       traceId,
       traceData: preloadedTraceData,
+      setWeight: assertResult.parentAssertionSet?.assertionSet.weight,
       claimStoredGradingUsage,
     });
 
@@ -893,7 +905,7 @@ export async function runAssertions({
 
     mainAssertResult.addResult({
       index,
-      result: applyAssertionWeight(result, weight),
+      result,
       metric: renderMetricName(metric, vars || test.vars || {}),
       weight,
     });

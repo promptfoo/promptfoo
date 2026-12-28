@@ -8,7 +8,6 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import * as agentWorkspace from '../../src/providers/agentWorkspace';
-import { ResultFailureReason } from '../../src/types/index';
 import { resolveTracingOptions } from '../../src/redteam/providers/tracingOptions';
 import { getProviderCallTracingContext } from '../../src/scheduler/providerCallExecutionContext';
 import * as receiver from '../../src/tracing/evaluatorTracing';
@@ -17,6 +16,7 @@ import { stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import * as transport from '../../src/tracing/providers/fetch';
 import { getTraceStore } from '../../src/tracing/store';
 import * as traces from '../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../src/types/index';
 import * as time from '../../src/util/time';
 import { createMockProvider } from '../factories/provider';
 import { reservePort } from '../tracing/receiverPort';
@@ -671,6 +671,30 @@ describe('required trace evidence', () => {
   const output = { type: 'equals', value: 'ok' } as const;
   const traceCheck = { type: 'trace-error-spans', value: { max: 0 } } as const;
 
+  it.each([true, false])(
+    'requires missing local evidence even with a passing threshold (short circuit %s)',
+    async (shortCircuit) => {
+      mockProcessEnv({ PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: String(shortCircuit) });
+      const provider = createMockProvider({ response: { output: 'ok' } });
+      const check = (weight: number) =>
+        run(provider, {
+          testSuite: { ...suite(provider), tracing: undefined },
+          test: {
+            threshold: 0.5,
+            assert: [output, { type: 'assert-set', weight, assert: [traceCheck] }],
+          },
+        });
+      expect(await check(1)).toMatchObject({
+        success: false,
+        score: 0,
+        response: { output: 'ok' },
+        failureReason: ResultFailureReason.ERROR,
+        error: expect.stringContaining('No trace data'),
+      });
+      expect(await check(0)).toMatchObject({ success: true, score: 1 });
+    },
+  );
+
   it.each(['missing', 'rejected', 'cached'])(
     'keeps %s evidence failures local to each turn',
     async (state) => {
@@ -682,7 +706,9 @@ describe('required trace evidence', () => {
       };
       const provider = createMockProvider({ callApi: async () => response });
       const fetch = vi.spyOn(traces, 'fetchTraceContext').mockResolvedValue(null);
-      if (state === 'rejected') fetch.mockRejectedValueOnce(new Error('rejected'));
+      if (state === 'rejected') {
+        fetch.mockRejectedValueOnce(new Error('rejected'));
+      }
       const missing = await run(provider, {
         test: {
           assert: [
@@ -696,7 +722,9 @@ describe('required trace evidence', () => {
         failureReason: ResultFailureReason.ERROR,
       });
       expect(missing.error).toContain('Required external trace is unavailable');
-      if (!response.cached) expect(missing).toMatchObject({ cost: 0.01, tokenUsage: { total: 3 } });
+      if (!response.cached) {
+        expect(missing).toMatchObject({ cost: 0.01, tokenUsage: { total: 3 } });
+      }
       expect(response).not.toHaveProperty('error');
       const next = await run(provider, {
         test: { assert: [output, { type: 'javascript', value: "output === 'ok'" }] },
@@ -759,7 +787,9 @@ describe('required trace evidence', () => {
         cost: 0.01,
         tokenUsage: { total: 3 },
       });
-      if (mode === 'optional') expect(result.namedScores.trace).toBe(0);
+      if (mode === 'optional') {
+        expect(result.namedScores.trace).toBe(0);
+      }
     },
   );
 
@@ -787,7 +817,9 @@ describe('required trace evidence', () => {
         test: { ...test, assert: [test.assert[0], { ...traceCheck, weight: 0 }] },
       });
       expect(optional.success).toBe(true);
-      for (const fn of [setup, fetch, init, provider.callApi]) expect(fn).not.toHaveBeenCalled();
+      for (const fn of [setup, fetch, init, provider.callApi]) {
+        expect(fn).not.toHaveBeenCalled();
+      }
     },
   );
 });

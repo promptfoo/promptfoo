@@ -2,6 +2,7 @@ import { LRUCache } from 'lru-cache';
 import {
   assertionRequiresTrace,
   hasTraceAwareAssertions,
+  MissingTraceError,
   runAssertions,
 } from '../assertions/index';
 import { extractAndStoreBinaryData } from '../blobs/extractor';
@@ -224,7 +225,10 @@ export function applyGradingError(
     });
     row.error = `${ABORTED_GRADING_PREFIX}${shortMessage}`;
   } else {
-    const fullMessage = errorAsError ? (errorAsError.stack ?? errorAsError.message) : String(error);
+    const fullMessage =
+      error instanceof MissingTraceError
+        ? error.message
+        : (errorAsError?.stack ?? errorAsError?.message ?? String(error));
     logger.error('Assertion grading failed during eval', {
       error: fullMessage,
       promptIdx: row.promptIdx,
@@ -1103,47 +1107,8 @@ function trackProviderUsage(provider: ApiProvider, response: ProviderResponse) {
   TokenUsageTracker.getInstance().trackResponseUsage(trackingId, response);
 }
 
-async function applyRunEvalResponseOutcome({
-  abortSignal,
-  deferGrading,
-  deferredGradingAbortSignal,
-  evalId,
-  externalTraceCollected,
-  latencyMs,
-  prompt,
-  promptIdx,
-  provider,
-  providerCallQueue,
-  rateLimitRegistry,
-  renderedPrompt,
-  response,
-  ret,
-  test,
-  testIdx,
-  testSuite,
-  traceContext,
-  vars,
-}: {
-  abortSignal?: AbortSignal;
-  deferGrading?: boolean;
-  deferredGradingAbortSignal?: AbortSignal;
-  evalId?: string;
-  externalTraceCollected: boolean;
-  latencyMs: number;
-  prompt: Prompt;
-  promptIdx: number;
-  provider: ApiProvider;
-  providerCallQueue?: ProviderCallQueue;
-  rateLimitRegistry?: RateLimitRegistryRef;
-  renderedPrompt: string;
-  response: ProviderResponse;
-  ret: EvaluateResult;
-  test: AtomicTestCase;
-  testIdx: number;
-  testSuite?: TestSuite;
-  traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
-  vars: Vars;
-}) {
+async function applyRunEvalResponseOutcome(options: Parameters<typeof gradeRunEvalResponse>[0]) {
+  const { response, ret } = options;
   if (response.error) {
     ret.error = response.error;
     ret.failureReason = ResultFailureReason.ERROR;
@@ -1166,27 +1131,7 @@ async function applyRunEvalResponseOutcome({
     return;
   }
 
-  await gradeRunEvalResponse({
-    abortSignal,
-    deferGrading,
-    deferredGradingAbortSignal,
-    evalId,
-    externalTraceCollected,
-    latencyMs,
-    prompt,
-    promptIdx,
-    provider,
-    providerCallQueue,
-    rateLimitRegistry,
-    renderedPrompt,
-    response,
-    ret,
-    test,
-    testIdx,
-    testSuite,
-    traceContext,
-    vars,
-  });
+  await gradeRunEvalResponse(options);
 }
 
 async function gradeRunEvalResponse({
@@ -1271,46 +1216,33 @@ async function gradeRunEvalResponse({
     providerTransformedOutput,
   };
 
+  const grade = async () => {
+    const result = await runAssertions({
+      prompt: renderedPrompt,
+      provider,
+      providerResponse: assertionProviderResponse,
+      test,
+      vars,
+      latencyMs: response.latencyMs ?? latencyMs,
+      assertScoringFunction: test.assertScoringFunction as ScoringFunction,
+      traceId,
+    });
+    applyGradingResult(ret, result);
+  };
   if (deferGrading) {
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
     const gradingPromise = withProviderCallExecutionContext(
       { abortSignal: deferredGradingAbortSignal, providerCallQueue, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }).then((checkResult) => applyGradingResult(ret, checkResult)),
-    ).catch((error) => {
-      applyGradingError(ret, error, deferredGradingAbortSignal);
-    });
+      grade,
+    ).catch((error) => applyGradingError(ret, error, deferredGradingAbortSignal));
     deferredGradingPromises.set(ret, gradingPromise);
     return;
   }
 
   try {
-    const checkResult = await withProviderCallExecutionContext(
-      { abortSignal, rateLimitRegistry },
-      () =>
-        runAssertions({
-          prompt: renderedPrompt,
-          provider,
-          providerResponse: assertionProviderResponse,
-          test,
-          vars,
-          latencyMs: response.latencyMs ?? latencyMs,
-          assertScoringFunction: test.assertScoringFunction as ScoringFunction,
-          traceId,
-        }),
-    );
-    applyGradingResult(ret, checkResult);
+    await withProviderCallExecutionContext({ abortSignal, rateLimitRegistry }, grade);
   } catch (error) {
-    if (!isGradingAbort(error, abortSignal)) {
+    if (!(error instanceof MissingTraceError) && !isGradingAbort(error, abortSignal)) {
       throw error;
     }
     applyGradingError(ret, error, abortSignal);

@@ -175,6 +175,9 @@ function normalizeStatusCode(code: number | string | undefined): number | undefi
 }
 
 function assertCompleteSpan(span: TempoSpan) {
+  if (!span) {
+    return;
+  }
   assertNoDroppedTelemetry(
     span.droppedAttributesCount,
     span.droppedEventsCount,
@@ -309,6 +312,27 @@ export class TempoProvider implements TraceProvider {
     const requestedId = traceId.toLowerCase();
     let malformedSpans = 0;
 
+    function record(
+      span: TempoSpan,
+      id: string,
+      resource: Record<string, unknown>,
+      scope?: string,
+    ) {
+      if (spans.get(id)) {
+        return;
+      }
+      if (!spans.has(id) && spans.size >= MAX_SPANS) {
+        throw new IncompleteTraceError('Tempo trace exceeds the maximum span count');
+      }
+      try {
+        spans.set(id, transformSpan(span, id, resource, scope));
+      } catch {
+        // Count the ID against the cap, but let a valid duplicate supply its data.
+        spans.set(id, null);
+        malformedSpans++;
+      }
+    }
+
     for (const batch of data.batches) {
       let resourceCount = batch?.resource?.droppedAttributesCount;
       if (!Array.isArray(batch?.scopeSpans) || batch.scopeSpans.length === 0) {
@@ -341,33 +365,15 @@ export class TempoProvider implements TraceProvider {
           assertNoDroppedTelemetry(resourceCount, scopeCount);
           resourceCount = undefined;
           scopeCount = undefined;
-          if (span != null) {
-            assertCompleteSpan(span);
-          }
-          if (!spanTraceId) {
-            malformedSpans++;
-            continue;
-          }
-          const id = decodeId(span.spanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
+          assertCompleteSpan(span);
+          const id =
+            spanTraceId && decodeId(span.spanId, SPAN_ID_PATTERN, BASE64_SPAN_ID_PATTERN, 8);
           if (!id) {
             malformedSpans++;
             continue;
           }
-          if (spans.get(id)) {
-            continue;
-          }
-          if (!spans.has(id) && spans.size >= MAX_SPANS) {
-            throw new IncompleteTraceError('Tempo trace exceeds the maximum span count');
-          }
           resourceAttributes ??= attributesToRecord(batch.resource?.attributes);
-          try {
-            spans.set(id, transformSpan(span, id, resourceAttributes, scopeSpan.scope?.name));
-          } catch {
-            // Count a distinct valid ID even if another field is malformed. A valid
-            // duplicate can still supply its data.
-            spans.set(id, null);
-            malformedSpans++;
-          }
+          record(span, id, resourceAttributes, scopeSpan.scope?.name);
         }
       }
     }
