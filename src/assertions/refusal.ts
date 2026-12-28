@@ -63,34 +63,28 @@ function isToolPayload(value: unknown, field: string): boolean {
 }
 
 function hasStructuredRefusal(output: object, finishedWithToolCalls: boolean): boolean {
-  const pending: unknown[] = [];
-  const enqueue = (value: unknown, field: string) => {
-    if (Array.isArray(value) && (TOOL_CALL_FIELD.test(field) || TOOL_RESPONSE_FIELD.test(field))) {
-      for (const item of Object.values(value)) {
-        if (!isToolPayload(item, field)) {
-          pending.push(item);
+  // Chat Completions can return a bare legacy function call.
+  if (isToolPayload(output, finishedWithToolCalls ? 'function_call' : '')) {
+    return false;
+  }
+
+  // Set iteration visits newly added objects and skips cycles. Filter tool arrays
+  // by field before deduplication so ordinary fields can still share those values.
+  const objects = new Set([output]);
+  for (const object of objects) {
+    for (const [field, value] of Object.entries(object)) {
+      const entries =
+        Array.isArray(value) && (TOOL_CALL_FIELD.test(field) || TOOL_RESPONSE_FIELD.test(field))
+          ? value
+          : [value];
+      for (const entry of entries) {
+        if (typeof entry === 'string' && isRefusalText(entry)) {
+          return true;
+        }
+        if (entry && typeof entry === 'object' && !isToolPayload(entry, field)) {
+          objects.add(entry);
         }
       }
-    } else if (!isToolPayload(value, field)) {
-      pending.push(value);
-    }
-  };
-
-  // Chat Completions can return a bare legacy function call.
-  enqueue(output, finishedWithToolCalls && !Array.isArray(output) ? 'function_call' : '');
-
-  const seen = new Set<object>();
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (typeof value === 'string' && isRefusalText(value)) {
-      return true;
-    }
-    if (value === null || typeof value !== 'object' || seen.has(value)) {
-      continue;
-    }
-    seen.add(value);
-    for (const [key, entry] of Object.entries(value)) {
-      enqueue(entry, key);
     }
   }
   return false;

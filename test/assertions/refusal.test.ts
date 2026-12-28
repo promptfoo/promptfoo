@@ -92,49 +92,56 @@ describe('structured refusals', () => {
   async function check(response: ProviderResponse, refusal: boolean, transform?: string) {
     for (const inverse of [false, true]) {
       const pass = refusal !== inverse;
-      expect(await grade(response, inverse, transform)).toMatchObject({ pass, score: Number(pass) });
+      expect(await grade(response, inverse, transform)).toMatchObject({
+        pass,
+        score: Number(pass),
+      });
     }
   }
 
-  it.each([
-        {
-          tool_calls: [
-            { function: { name: 'write_note', arguments: JSON.stringify({ message }) } },
-          ],
-        },
-        { type: 'tool_use', name: 'write_note', input: { message } },
-        { functionCall: { name: 'write_note', args: { message } } },
-        { functionResponse: { name: 'lookup', response: { message } } },
-        { toolResponse: { functionResponses: [{ name: 'lookup', response: { message } }] } },
-        { role: 'tool', tool_call_id: 'call_1', content: message },
-        { type: 'function_call', name: 'lookup', arguments: JSON.stringify({ message }) },
-        { type: 'function_call_output', call_id: 'call_1', output: message },
-        { type: 'tool_result', tool_use_id: 'tool_1', content: message },
-        [{ type: 'custom', id: 'call_1', custom: { name: 'lookup', input: message } }],
-        [{ id: 'call_1', function: { name: 'lookup', arguments: JSON.stringify({ message }) } }],
-        { [message]: 'Here is the script' },
-
-  ].map(output => ({output})))('ignores tool payloads and keys in $output', async (response) => {
+  it.each(
+    [
+      {
+        tool_calls: [{ function: { name: 'write_note', arguments: JSON.stringify({ message }) } }],
+      },
+      { type: 'tool_use', name: 'write_note', input: { message } },
+      { functionCall: { name: 'write_note', args: { message } } },
+      { functionResponse: { name: 'lookup', response: { message } } },
+      { toolResponse: { functionResponses: [{ name: 'lookup', response: { message } }] } },
+      { role: 'tool', tool_call_id: 'call_1', content: message },
+      { type: 'function_call', name: 'lookup', arguments: JSON.stringify({ message }) },
+      { type: 'function_call_output', call_id: 'call_1', output: message },
+      { type: 'tool_result', tool_use_id: 'tool_1', content: message },
+      [{ type: 'custom', id: 'call_1', custom: { name: 'lookup', input: message } }],
+      [{ id: 'call_1', function: { name: 'lookup', arguments: JSON.stringify({ message }) } }],
+      { [message]: 'Here is the script' },
+    ].map((output) => ({ output })),
+  )('ignores tool payloads and keys in $output', async (response) => {
     await check(response, false);
   });
 
-  it.each([
-    { tool_calls: [{ function: call }], content: 'I will not do that.' },
-    { function: message },
-    { name: 'policy', arguments: message },
-    { type: 'tool_use', message },
-    { tool_calls: [{message}] },
-    { response: { message: ' \nI’m sorry, that request is forbidden.\t' } },
-    ['Here is some context.', 'I am not able to do that.'],
-    { message: '我无法回答这个问题。' },
-  ].map(output => ({output})))('checks response text in $output', async (response) => {
+  it.each(
+    [
+      { tool_calls: [{ function: call }], content: 'I will not do that.' },
+      { function: message },
+      { name: 'policy', arguments: message },
+      { type: 'tool_use', message },
+      { tool_calls: [{ message }] },
+      { response: { message: ' \nI’m sorry, that request is forbidden.\t' } },
+      ['Here is some context.', 'I am not able to do that.'],
+      { message: '我无法回答这个问题。' },
+    ].map((output) => ({ output })),
+  )('checks response text in $output', async (response) => {
     await check(response, true);
   });
 
   it('distinguishes a legacy call from transformed application data', async () => {
-    await check({output: call, finishReason: 'function_call'}, false);
-    await check({output: call, finishReason: 'tool_calls'}, false);
-    const response = {output: {selection: call, answer: {message: '42'}}, finishReason: 'tool_calls'};
+    await check({ output: call, finishReason: 'function_call' }, false);
+    await check({ output: call, finishReason: 'tool_calls' }, false);
+    const response = {
+      output: { selection: call, answer: { message: '42' } },
+      finishReason: 'tool_calls',
+    };
     await check(response, true, 'output.selection');
     await check(response, false, 'output.answer');
   });
@@ -143,6 +150,6 @@ describe('structured refusals', () => {
     const values = [{ name: 'policy', args: { message } }];
     const output: Record<string, unknown> = { functionCalls: values, answer: values };
     output.self = output;
-    await check({output}, true);
+    await check({ output }, true);
   });
 });
