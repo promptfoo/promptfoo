@@ -389,6 +389,7 @@ async function doEvalWithEnv(
     let testSuite: TestSuite;
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
+    let providerWatchPaths: string[] | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
     telemetry.record('command_used', {
       name: 'eval - started',
@@ -503,6 +504,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
+        providerWatchPaths,
       } = await resolveReplayConfigs(resumeEval, 'resuming'));
     } else if (retryErrors) {
       // Check if --no-write is set with --retry-errors
@@ -547,6 +549,7 @@ async function doEvalWithEnv(
         testSuite,
         basePath: _basePath,
         commandLineOptions,
+        providerWatchPaths,
       } = await resolveReplayConfigs(resumeEval, 'retrying errors for'));
     } else {
       ({
@@ -555,6 +558,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
+        providerWatchPaths,
       } = await resolveConfigs(cmdObj, defaultConfig));
     }
 
@@ -1231,15 +1235,6 @@ async function doEvalWithEnv(
               })
               .filter(Boolean) as string[])
           : [];
-        const providerPaths = Array.isArray(config.providers)
-          ? (config.providers
-              .map((p) =>
-                typeof p === 'string' && p.startsWith('file://')
-                  ? path.resolve(basePath, p.slice('file://'.length))
-                  : null,
-              )
-              .filter(Boolean) as string[])
-          : [];
         // `--tests`, and its `--vars` alias, replace the config's own tests entirely
         // (see resolveConfigs), so `config.tests` already holds the command-line value.
         const cliTests = cmdObj.tests || cmdObj.vars;
@@ -1257,7 +1252,7 @@ async function doEvalWithEnv(
           }
         }
         const watchPaths = Array.from(
-          new Set([...configPaths, ...promptPaths, ...providerPaths, ...varPaths]),
+          new Set([...configPaths, ...promptPaths, ...(providerWatchPaths ?? []), ...varPaths]),
         );
         // Editor saves must produce a change event even when CHOKIDAR_USEPOLLING is set.
         const watcher = chokidar.watch(watchPaths, {

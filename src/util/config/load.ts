@@ -581,10 +581,26 @@ async function readTestSources(
   return tests;
 }
 
+function getProviderWatchPaths(
+  providers: UnifiedConfig['providers'] | undefined,
+  basePath: string,
+) {
+  return (Array.isArray(providers) ? providers : [providers]).flatMap((provider) =>
+    typeof provider === 'string' && provider.startsWith('file://')
+      ? [path.resolve(basePath, provider.slice('file://'.length))]
+      : [],
+  );
+}
+
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
-): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
+): Promise<{
+  config: UnifiedConfig;
+  testSources: TestSource[];
+  promptBasePaths: string[];
+  providerWatchPaths: string[];
+}> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
     const resolvedPath = path.resolve(process.cwd(), configPath);
@@ -614,7 +630,10 @@ async function prepareCombinedConfig(
       typeof config.providers !== 'function',
       'Providers cannot be a function for multiple configs',
     );
-    const resolved = resolveProviderConfigs(config.providers ?? [], { basePath });
+    const resolved =
+      configSources.length === 1
+        ? config.providers
+        : resolveProviderConfigs(config.providers ?? [], { basePath });
     const entries = typeof resolved === 'string' ? [resolved] : resolved;
     if (Array.isArray(entries)) {
       for (const provider of entries) {
@@ -902,6 +921,9 @@ async function prepareCombinedConfig(
 
   return {
     config: combinedConfig,
+    providerWatchPaths: configSources.flatMap(({ config, basePath }) =>
+      getProviderWatchPaths(config.providers, basePath),
+    ),
     promptBasePaths: (Array.isArray(prompts) ? prompts : Object.keys(prompts)).map(
       (prompt) => promptBasePaths.get(prompt as string | Prompt) ?? configSources[0].basePath,
     ),
@@ -938,9 +960,11 @@ export async function resolveConfigs(
   basePath: string;
   commandLineOptions?: Partial<CommandLineOptions>;
   selectedProviderConfigs?: TestSuiteConfig['providers'];
+  providerWatchPaths?: string[];
   testSources?: TestSource[];
 }> {
   let fileConfig: Partial<UnifiedConfig> = {};
+  let providerWatchPaths: string[] | undefined;
   let testSources: TestSource[] | undefined;
   let promptBasePaths: string[] | undefined;
   let defaultConfig = _defaultConfig;
@@ -949,6 +973,7 @@ export async function resolveConfigs(
   if (configPaths) {
     const prepared = await prepareCombinedConfig(configPaths);
     fileConfig = prepared.config;
+    providerWatchPaths = prepared.providerWatchPaths;
     promptBasePaths = prepared.promptBasePaths;
     testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
     promptReferenceSources = await readPromptReferenceSources(configPaths);
@@ -975,6 +1000,8 @@ export async function resolveConfigs(
   cliState.selectedProviderConfigs = resolved.selectedProviderConfigs;
   return {
     ...resolved,
+    providerWatchPaths:
+      providerWatchPaths ?? getProviderWatchPaths(defaultConfig.providers, resolved.basePath),
     testSources: testSources ?? [{ tests: defaultConfig.tests, basePath: resolved.basePath }],
   };
 }

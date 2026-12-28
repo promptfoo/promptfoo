@@ -261,8 +261,11 @@ it.each(['inline', 'file'])(
       [a, b],
       [b, a],
     ]) {
-      const { testSuite } = await cliState.withBasePath(undefined, () =>
+      const { testSuite, providerWatchPaths } = await cliState.withBasePath(undefined, () =>
         cliState.withConfig({}, () => resolveConfigs({ config }, {})),
+      );
+      expect(providerWatchPaths).toEqual(
+        kind === 'file' ? [path.join(dir, 'b/providers.json')] : [],
       );
       const upload = (file: string) =>
         testSuite.providers[0].callApi(prompt, { prompt: debug.prompt, vars: { file } });
