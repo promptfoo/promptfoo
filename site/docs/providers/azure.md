@@ -1441,7 +1441,9 @@ Standard npm installs include the Azure packages for your Promptfoo version. If 
 
 For local development with Azure CLI credentials, sign in with `az login`.
 
-The provider uses `DefaultAzureCredential`, which also supports service principals, workload identity, and managed identity. Azure OpenAI API keys do not authenticate Foundry agents.
+The provider uses `DefaultAzureCredential` for host credentials, including workload and managed identities. Azure OpenAI API keys do not authenticate Foundry agents.
+
+To scope a service principal to an evaluation, set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_CLIENT_SECRET` together in the same env file. Optionally set `AZURE_AUTHORITY_HOST` there. Scoped principals bypass the shared response cache. For certificate or workload identity, configure the process environment before starting promptfoo.
 
 Copy the project endpoint from your Foundry project overview:
 

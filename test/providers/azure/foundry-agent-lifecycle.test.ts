@@ -1,5 +1,6 @@
 import { ClientSecretCredential } from '@azure/identity';
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { ProviderOptionsSchema } from '../../../src/validators/providers';
 import { createDeferred } from '../../util/utils';
@@ -230,6 +231,40 @@ describe('Foundry client lifecycle', () => {
       );
     }
     expect(getToken).not.toHaveBeenCalled();
+  });
+
+  it('binds file identities to their clients without borrowing secrets from another scope', async () => {
+    vi.stubEnv('AZURE_CLIENT_SECRET', 'host');
+    vi.spyOn(ClientSecretCredential.prototype, 'getToken').mockResolvedValue(token('explicit'));
+    const instances = ['one', 'two'].map((id) =>
+      cliState.withEnvFileOverrides(
+        {
+          AZURE_TENANT_ID: 'tenant',
+          AZURE_CLIENT_ID: id,
+          AZURE_CLIENT_SECRET: id,
+          AZURE_AUTHORITY_HOST: 'https://login.microsoftonline.us',
+        },
+        () => provider(),
+      ),
+    );
+    for (const p of instances) {
+      expect(await p.callApi('hello')).toMatchObject(success);
+    }
+    for (const id of ['one', 'two']) {
+      expect(principals).toHaveBeenCalledWith('tenant', id, id, {
+        authorityHost: 'https://login.microsoftonline.us',
+      });
+    }
+    expect(process.env.AZURE_CLIENT_SECRET).toBe('host');
+    expect(getToken).not.toHaveBeenCalled();
+    expect(() =>
+      cliState.withEnvFileOverrides({ AZURE_CLIENT_ID: 'one', AZURE_TENANT_ID: 'tenant' }, () =>
+        provider(),
+      ),
+    ).toThrow('one environment scope');
+    expect(() =>
+      cliState.withEnvFileOverrides({ AZURE_FEDERATED_TOKEN_FILE: 'file' }, () => provider()),
+    ).toThrow('host environment');
   });
 
   it.each([

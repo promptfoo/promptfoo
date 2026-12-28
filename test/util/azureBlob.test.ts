@@ -1,6 +1,7 @@
-import { DefaultAzureCredential } from '@azure/identity';
+import { ClientSecretCredential, DefaultAzureCredential } from '@azure/identity';
 import { BlobClient, StorageSharedKeyCredential } from '@azure/storage-blob';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import { parseAzureBlobUri, readAzureBlobText } from '../../src/util/azureBlob';
 import { readStandaloneTestsFile } from '../../src/util/testCaseReader';
 
@@ -37,6 +38,14 @@ it('loads a UTF-8 test set using URI credentials ahead of a conflicting connecti
   expect(url.pathname).toBe('/container//folder//test%20set.json');
   expect(url.searchParams.get('sig')).toBe('test-token');
   expect(url.searchParams.get('sp')).toBe('r');
+});
+
+it('passes a file-scoped service principal to Blob Storage', async () => {
+  await cliState.withEnvFileOverrides(
+    { AZURE_CLIENT_ID: 'client', AZURE_TENANT_ID: 'tenant', AZURE_CLIENT_SECRET: 'test' },
+    () => readAzureBlobText(uri),
+  );
+  expect(clients[0].credential).toBeInstanceOf(ClientSecretCredential);
 });
 
 it('chooses a matching connection string before the default identity', async () => {

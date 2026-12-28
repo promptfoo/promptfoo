@@ -1,9 +1,9 @@
 import { createHmac } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
-import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
 import { setGenAIResponseAttributes } from '../../tracing/genaiTracer';
+import { createAzureCredential, resolveAzurePrincipal } from '../../util/azureCredential';
 import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
   extractRateLimitErrorCode,
@@ -21,6 +21,7 @@ import {
 } from '../../util/index';
 import { sleepWithAbort } from '../../util/time';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { getProviderEnvLayers, resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler, loadProviderCallbackFromFileUrl } from '../functionCallbackUtils';
 import { hasUnpricedAzureResponsesToolUsage } from '../openai/billing';
 import {
@@ -296,12 +297,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
   private processor: ResponsesProcessor;
   private projectClient?: Promise<FoundryProjectClient>;
   private projectUrl: string;
-  readonly #servicePrincipal?: {
-    tenantId: string;
-    clientId: string;
-    clientSecret: string;
-    authorityHost?: string;
-  };
+  readonly #servicePrincipal: ReturnType<typeof resolveAzurePrincipal>;
   private agentPromise?: Promise<FoundryAgent>;
   private resolvedAgent: FoundryAgent | null = null;
   private warnedUnsupportedFields = new Set<string>();
@@ -315,9 +311,8 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     this.assistantConfig = options.config || {};
     this.projectUrl =
       options.config?.projectUrl ||
-      (getProviderEnvString(options.env, 'AZURE_AI_PROJECT_URL') ??
-        getEnvString('AZURE_AI_PROJECT_URL') ??
-        '');
+      resolveProviderEnv(options.env, ['AZURE_AI_PROJECT_URL'])?.value ||
+      '';
 
     if (!this.projectUrl) {
       throw new Error(
@@ -325,21 +320,16 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       );
     }
 
-    const { azureTenantId, azureClientId, azureClientSecret, azureAuthorityHost } =
-      this.assistantConfig;
-    if (azureClientSecret !== undefined) {
-      if (!azureTenantId?.trim() || !azureClientId?.trim() || !azureClientSecret?.trim()) {
-        throw new Error(
-          'An explicit Azure service principal requires azureClientId, azureTenantId and azureClientSecret together.',
-        );
-      }
-      this.#servicePrincipal = {
-        tenantId: azureTenantId,
-        clientId: azureClientId,
-        clientSecret: azureClientSecret,
-        authorityHost: azureAuthorityHost,
-      };
+    const layers = getProviderEnvLayers(options.env);
+    if (this.assistantConfig.azureClientSecret !== undefined) {
+      layers.unshift({
+        AZURE_TENANT_ID: this.assistantConfig.azureTenantId,
+        AZURE_CLIENT_ID: this.assistantConfig.azureClientId,
+        AZURE_CLIENT_SECRET: this.assistantConfig.azureClientSecret,
+        AZURE_AUTHORITY_HOST: this.assistantConfig.azureAuthorityHost,
+      });
     }
+    this.#servicePrincipal = resolveAzurePrincipal(layers);
 
     this.processor = new ResponsesProcessor({
       modelName: this.assistantConfig.modelName || deploymentName,
@@ -365,24 +355,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
   private async createProjectClient(): Promise<FoundryProjectClient> {
     try {
       const { FoundryProjectClient } = await import('./foundryProjectClient');
-      const { ClientSecretCredential, DefaultAzureCredential } = await import('@azure/identity');
-      const principal = this.#servicePrincipal;
-      const selector = process.env.AZURE_TOKEN_CREDENTIALS?.trim().toLowerCase();
-      if (principal && selector && !['prod', 'environmentcredential'].includes(selector)) {
-        throw new Error(
-          'AZURE_TOKEN_CREDENTIALS must allow EnvironmentCredential for an explicit Azure client secret.',
-        );
-      }
-      const credential = principal
-        ? new ClientSecretCredential(
-            principal.tenantId,
-            principal.clientId,
-            principal.clientSecret,
-            {
-              authorityHost: principal.authorityHost,
-            },
-          )
-        : new DefaultAzureCredential();
+      const credential = await createAzureCredential(this.#servicePrincipal);
       const projectClient = new FoundryProjectClient(this.projectUrl, credential);
       logger.debug('Azure AI Project client initialized successfully');
       return projectClient;
