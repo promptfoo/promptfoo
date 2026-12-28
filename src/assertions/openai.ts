@@ -2,7 +2,6 @@ import { validateFunctionCall } from '../providers/openai/util';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { toolCallErrorVerdict, toolCallVerdict } from './functionToolCall';
 
-import type { OpenAiChatCompletionProvider } from '../providers/openai/chat';
 import type { AssertionParams, GradingResult } from '../types/index';
 
 export const handleIsValidOpenAiToolsCall = async ({
@@ -57,7 +56,7 @@ export const handleIsValidOpenAiToolsCall = async ({
     );
   }
 
-  let tools: unknown = (provider as OpenAiChatCompletionProvider).config?.tools;
+  let tools: unknown = provider?.config?.tools;
   try {
     if (tools) {
       const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
@@ -86,7 +85,7 @@ export const handleIsValidOpenAiToolsCall = async ({
         !tool ||
         typeof tool !== 'object' ||
         typeof tool.type !== 'string' ||
-        (tool.type === 'function' && !('function' in tool)),
+        (tool.type === 'function' && !('function' in tool) && typeof tool.name !== 'string'),
     )
   ) {
     return {
@@ -97,15 +96,12 @@ export const handleIsValidOpenAiToolsCall = async ({
     };
   }
   try {
-    toolsOutput.forEach((toolOutput) => {
-      validateFunctionCall(
-        toolOutput.function,
-        tools
-          .filter((tool) => tool.type === 'function' && 'function' in tool)
-          .map((tool) => tool.function),
-        test.vars,
-      );
-    });
+    const functions = tools
+      .filter((tool) => tool.type === 'function')
+      .map((tool) => ('function' in tool ? tool.function : tool));
+    toolsOutput.forEach((toolOutput) =>
+      validateFunctionCall(toolOutput.function, functions, test.vars),
+    );
     return verdict(true, 'Assertion passed');
   } catch (err) {
     return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');

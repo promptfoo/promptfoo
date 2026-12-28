@@ -281,7 +281,12 @@ async function logExampleInstructions(
   const isRunnableFromRoot = [...rootFiles].some((entry) => EXAMPLE_CONFIG_FILENAMES.has(entry));
   const hasCustomRunner = rootFiles.has('run-e2e.sh');
 
-  if (exampleName.includes('redteam') || !isRunnableFromRoot || hasCustomRunner) {
+  const requiresPeer = [
+    'config-pdf-variables',
+    'eval-sql-validation',
+    'integration-vercel/ai-gateway',
+  ].includes(exampleName.replaceAll('\\', '/'));
+  if (hasCustomRunner || requiresPeer || exampleName.includes('redteam') || !isRunnableFromRoot) {
     if (readmeExists) {
       logger.info(`View the README file at ${chalk.bold(readmePath)} to get started!`);
     } else {
