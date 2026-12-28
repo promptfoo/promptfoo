@@ -414,6 +414,17 @@ describe('interactive hosted share', () => {
     await expectEvalUpload('eval-local', host + '/api/v1/results');
   });
 
+  it('preserves a different login saved while confirmation was pending', async () => {
+    vi.mocked(confirm).mockImplementationOnce(async () => {
+      cloudConfig.saveBrowserLogin('sk-promptfoo-cli-newer', identity.user.email, 'org', 'other');
+      return true;
+    });
+    await share();
+    expect(cloudConfig.getApiKey()).toBe('sk-promptfoo-cli-newer');
+    expect(messages('error')).toContain('login changed');
+    expect(await uploads()).toEqual([]);
+  });
+
   it('refuses to switch a saved project during renewal', async () => {
     cloudConfig.saveBrowserLogin(
       'sk-promptfoo-cli-expired',

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import confirm from '@inquirer/confirm';
 import chalk from 'chalk';
 import { z } from 'zod';
@@ -168,11 +170,8 @@ export async function ensureShareLogin(
   }
 
   const project = projectLabel(identity);
-  if (!newToken) {
-    return project;
-  }
   // A local process can forge HTTP headers. Confirm each new destination in the terminal.
-  if (!previousOrg || !previousTeam || account?.email !== user.email) {
+  if (newToken && (!previousOrg || !previousTeam || account?.email !== user.email)) {
     const approved = await confirm({
       message: `Save this login and share with ${project}? Confirm only if it matches your browser.`,
       default: false,
@@ -181,8 +180,14 @@ export async function ensureShareLogin(
       throw new Error('Sharing cancelled. No login was saved.');
     }
   }
-  cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
-  logger.info('Promptfoo sign-in complete.');
+  const current = readGlobalConfig();
+  if (!isDeepStrictEqual(saved, current.cloud) || account?.email !== current.account?.email) {
+    throw new Error('Promptfoo login changed during verification. Retry sharing.');
+  }
+  if (newToken) {
+    cloudConfig.saveBrowserLogin(newToken, user.email, organization.id, tokenScope.teamId);
+    logger.info('Promptfoo sign-in complete.');
+  }
   return project;
 }
 
