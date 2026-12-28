@@ -3141,6 +3141,13 @@ describe('evaluator', () => {
         const projected = await eval1.toResultsFile({ resultProjection: 'redteamReport' });
         const result = projected.results.results[0];
 
+        const detail = await Eval.getResultByIdAndIndices(
+          eval1.id,
+          result.testIdx,
+          result.promptIdx,
+          result.id,
+        );
+        expect(detail?.prompt).toEqual(result.prompt);
         expect(result.prompt.raw).toBe('[prompt stripped]');
         expect(result.prompt.label).toBe('[prompt stripped]');
         expect(result.prompt.display).toBe('[prompt stripped]');
@@ -4082,6 +4089,7 @@ describe('evaluator', () => {
         testIdx: 0,
         promptIdx: 0,
         promptId: secret,
+        prompt: { raw: secret, label: secret, display: secret },
         provider: { id: 'a'.repeat(20000) },
         response: { output: 'ok', prompt: secret, metadata: { redteamFinalPrompt: secret } },
         metadata: { redteamFinalPrompt: secret },
@@ -4228,7 +4236,9 @@ describe('evaluator', () => {
           response: { output },
         }),
       );
+      Object.assign(cases[1], { testIdx: '0', promptIdx: '0' });
       const evalId = await writeResultsToDatabase(createEvaluateSummaryV2({ results: cases }), {});
+      expect(await Eval.getResultByIdAndIndices(evalId, 0, 0)).toBeUndefined();
       const evaluation = await Eval.findById(evalId);
       const compact = await evaluation!.toResultsFile({
         resultProjection: 'redteamReport',

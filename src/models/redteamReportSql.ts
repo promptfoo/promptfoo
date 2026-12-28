@@ -155,6 +155,25 @@ function jsonSuggestionsOrNull(value: SQLWrapper, path: string): SQL<string | nu
   END`;
 }
 
+// Preview and Details must agree on missing and string-valued legacy coordinates.
+// Validate before casting: SQLite silently converts malformed text to zero.
+function legacyIndex(path: string, fallback: SQL) {
+  const value = sql`json_extract(report_result.value, ${path})`;
+  return sql<number>`CASE
+    WHEN ${value} IS NULL THEN ${fallback}
+    WHEN json_type(report_result.value, ${path}) IN ('integer','text')
+      AND ${value} != '' AND ${value} NOT GLOB '*[^0-9]*'
+      AND CAST(${value} AS INTEGER) <= ${Number.MAX_SAFE_INTEGER}
+    THEN CAST(${value} AS INTEGER) END`;
+}
+
+export const legacyTestIdx = legacyIndex('$.testIdx', sql`report_result.key`);
+export const legacyPromptIdx = legacyIndex('$.promptIdx', sql`0`);
+export const legacyReportRows = sql`${evalsTable}, json_each(
+  CASE WHEN json_valid(${evalsTable.results}) AND json_type(${evalsTable.results}, '$.results') = 'array'
+  THEN json_extract(${evalsTable.results}, '$.results') ELSE json('[]') END
+) AS report_result`;
+
 export async function selectReportRows(
   evalId: string,
   legacy: boolean,
@@ -167,8 +186,8 @@ export async function selectReportRows(
   const sources = legacy
     ? {
         id: sql<string>`json_extract(report_result.value, '$.id')`,
-        promptIdx: sql<number>`COALESCE(json_extract(report_result.value, '$.promptIdx'), 0)`,
-        testIdx: sql<number>`COALESCE(json_extract(report_result.value, '$.testIdx'), report_result.key)`,
+        promptIdx: legacyPromptIdx,
+        testIdx: legacyTestIdx,
         promptId: sql<string>`json_extract(report_result.value, '$.promptId')`,
         provider: sql<string>`json_extract(report_result.value, '$.provider')`,
         prompt: sql<string>`json_extract(report_result.value, '$.prompt')`,
@@ -374,10 +393,9 @@ export async function selectReportRows(
   return legacy
     ? await db
         .select(columns)
-        .from(
-          sql`${evalsTable}, json_each(CASE WHEN json_valid(${evalsTable.results}) AND json_type(${evalsTable.results}, '$.results') = 'array' THEN json_extract(${evalsTable.results}, '$.results') ELSE json('[]') END) AS report_result`,
-        )
-        .where(sql`${evalsTable.id} = ${evalId} AND report_result.type = 'object'`)
+        .from(legacyReportRows)
+        .where(sql`${evalsTable.id} = ${evalId} AND report_result.type = 'object'
+          AND ${legacyTestIdx} IS NOT NULL AND ${legacyPromptIdx} IS NOT NULL`)
         .orderBy(sources.testIdx, sources.promptIdx, sources.id)
         .all()
     : await db

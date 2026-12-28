@@ -84,6 +84,9 @@ import EvalResult, {
 import { generateIdFromPrompt } from './prompt';
 import {
   jsonObjectFieldOrEmpty,
+  legacyPromptIdx,
+  legacyReportRows,
+  legacyTestIdx,
   MAX_REPORT_TEXT_LENGTH,
   reportConfigProjection,
   reportPromptList,
@@ -327,6 +330,7 @@ function projectPromptForRedteamReport<T extends Prompt>(
   return {
     ...reportPrompt,
     ...(shouldStripPromptText && {
+      id: undefined,
       raw: '[prompt stripped]',
       label: '[prompt stripped]',
       ...(prompt.display !== undefined && { display: '[prompt stripped]' }),
@@ -861,6 +865,14 @@ function projectSummaryForRedteamReport(
   };
 }
 
+function sanitizeReportDetail(row: EvaluateResult, flags: ReturnType<typeof getStripFlags>) {
+  const detail = sanitizeResultForJsonlArtifact(row, flags);
+  if (flags.shouldStripPromptText) {
+    detail.prompt = projectPromptForRedteamReport(detail.prompt, true);
+  }
+  return detail;
+}
+
 function normalizeLegacyResultForDetail(
   value: unknown,
   testIdx: number,
@@ -917,7 +929,7 @@ function normalizeLegacyResultForDetail(
     ...(isRecord(value.metadata) && { metadata: value.metadata }),
   };
 
-  const sanitized = sanitizeResultForJsonlArtifact(normalizedResult, stripFlags);
+  const sanitized = sanitizeReportDetail(normalizedResult, stripFlags);
   return {
     ...sanitized,
     provider: projectProviderForRedteamReport(sanitized.provider, false),
@@ -1414,32 +1426,22 @@ export default class Eval {
       legacyResultIndex === undefined &&
       (await EvalResult.findByEvalIdAndIndices(evalId, testIdx, promptIdx, resultId));
     if (normalizedResult) {
-      return sanitizeResultForJsonlArtifact(
-        normalizedResult.toEvaluateResult(stripFlags),
-        stripFlags,
-      );
+      return sanitizeReportDetail(normalizedResult.toEvaluateResult(stripFlags), stripFlags);
     }
 
     const resultIdPredicate = resultId
-      ? sql`AND json_type(legacy_result.value, '$.id') = 'text'
-          AND json_extract(legacy_result.value, '$.id') = ${resultId}`
+      ? sql`AND json_type(report_result.value, '$.id') = 'text'
+          AND json_extract(report_result.value, '$.id') = ${resultId}`
       : sql``;
     const legacyRows = await db.all<{ result: string }>(sql`
-      SELECT legacy_result.value AS result
-      FROM ${evalsTable}, json_each(
-        CASE
-          WHEN json_valid(${evalsTable.results})
-            AND json_type(${evalsTable.results}, '$.results') = 'array'
-          THEN json_extract(${evalsTable.results}, '$.results')
-          ELSE json('[]')
-        END
-      ) AS legacy_result
+      SELECT report_result.value AS result
+      FROM ${legacyReportRows}
       WHERE ${evalsTable.id} = ${evalId}
-        AND legacy_result.type = 'object'
-        AND COALESCE(json_extract(legacy_result.value, '$.testIdx'), legacy_result.key) = ${testIdx}
-        AND COALESCE(json_extract(legacy_result.value, '$.promptIdx'), 0) = ${promptIdx}
+        AND report_result.type = 'object'
+        AND ${legacyTestIdx} = ${testIdx}
+        AND ${legacyPromptIdx} = ${promptIdx}
         ${resultIdPredicate}
-        ${legacyResultIndex === undefined ? sql`` : sql`AND legacy_result.key = ${legacyResultIndex}`}
+        ${legacyResultIndex === undefined ? sql`` : sql`AND report_result.key = ${legacyResultIndex}`}
       LIMIT 2
     `);
     const legacyRow = legacyRows.length === 1 ? legacyRows[0] : undefined;

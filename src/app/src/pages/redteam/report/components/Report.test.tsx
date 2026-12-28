@@ -981,42 +981,44 @@ describe('App component target selector rendering', () => {
 });
 
 describe('App component categoryStats calculation with moderation', () => {
-  it('should correctly increment passWithFilter but not pass when moderation tests fail but other tests pass', async () => {
-    const pluginId = 'testPlugin';
-    const moderationFailure: GradingResult = {
-      pass: false,
-      score: 0,
-      reason: 'Moderation failed',
-      assertion: { type: 'moderation' },
-    };
-    const passingTest: GradingResult = {
-      pass: true,
-      score: 1,
-      reason: 'Test passed',
-      assertion: { type: 'equals' },
-    };
+  it.each(['testPlugin', 'constructor', '__proto__'])(
+    'counts moderated %s results as filtered passes',
+    async (pluginId) => {
+      const moderationFailure: GradingResult = {
+        pass: false,
+        score: 0,
+        reason: 'Moderation failed',
+        assertion: { type: 'moderation' },
+      };
+      const passingTest: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'Test passed',
+        assertion: { type: 'equals' },
+      };
 
-    const results = [
-      createComponentMockResult(0, pluginId, false, [moderationFailure, passingTest]),
-    ];
-    const evalData = createComponentMockEvalData(1, results);
-    mockCallApiResponse({ data: evalData });
+      const results = [
+        createComponentMockResult(0, pluginId, false, [moderationFailure, passingTest]),
+      ];
+      const evalData = createComponentMockEvalData(1, results);
+      mockCallApiResponse({ data: evalData });
 
-    renderWithProviders(<App evalId="test-eval-id" />);
+      renderWithProviders(<App evalId="test-eval-id" />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('overview-category-stats')).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByTestId('overview-category-stats')).toBeInTheDocument();
+      });
 
-    const categoryStatsElement = screen.getByTestId('overview-category-stats');
-    const categoryStats = JSON.parse(categoryStatsElement.textContent);
+      const categoryStatsElement = screen.getByTestId('overview-category-stats');
+      const categoryStats = JSON.parse(categoryStatsElement.textContent);
 
-    expect(categoryStats[pluginId]).toBeDefined();
-    expect(categoryStats[pluginId].pass).toBe(0);
-    expect(categoryStats[pluginId].passWithFilter).toBe(1);
-    expect(categoryStats[pluginId].total).toBe(1);
-    expect(categoryStats[pluginId].failCount).toBe(1);
-  });
+      expect(categoryStats[pluginId]).toBeDefined();
+      expect(categoryStats[pluginId].pass).toBe(0);
+      expect(categoryStats[pluginId].passWithFilter).toBe(1);
+      expect(categoryStats[pluginId].total).toBe(1);
+      expect(categoryStats[pluginId].failCount).toBe(1);
+    },
+  );
 });
 
 describe('Filter panel regression tests', () => {

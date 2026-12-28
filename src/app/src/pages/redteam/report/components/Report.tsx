@@ -65,7 +65,7 @@ function buildStrategyStats(
   failuresByPlugin: Record<string, TestWithMetadata[]>,
   passesByPlugin: Record<string, TestWithMetadata[]>,
 ): CategoryStats {
-  const stats: CategoryStats = {};
+  const stats: CategoryStats = Object.create(null);
   for (const [byPlugin, count] of [
     [failuresByPlugin, 'failCount'],
     [passesByPlugin, 'pass'],
@@ -231,96 +231,61 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const { failuresByPlugin, passesByPlugin } = useMemo(() => {
-    const failuresByPlugin: Record<string, TestWithMetadata[]> = {};
-    const passesByPlugin: Record<string, TestWithMetadata[]> = {};
-    if (!evalData) {
-      return { failuresByPlugin, passesByPlugin };
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const filterByTarget = prompts.length > 1 && prompts[selectedPromptIndex];
-    const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
-    for (const result of evalData.results.results) {
-      if (filterByTarget && result.promptIdx !== selectedPromptIndex) {
-        continue;
-      }
-      if (result.error && result.failureReason === ResultFailureReason.ERROR) {
-        continue;
-      }
-      const pluginId = getPluginIdFromResult(result);
-      if (!pluginId) {
-        continue;
+  const { failuresByPlugin, passesByPlugin, categoryStats, selectedPromptResultCount } =
+    useMemo(() => {
+      const categoryStats: Record<string, Required<TestResultStats>> = Object.create(null);
+      let selectedPromptResultCount = 0;
+      const failuresByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+      const passesByPlugin: Record<string, TestWithMetadata[]> = Object.create(null);
+      if (!evalData) {
+        return { failuresByPlugin, passesByPlugin, categoryStats, selectedPromptResultCount };
       }
 
-      const groups = result.success ? passesByPlugin : failuresByPlugin;
-      (groups[pluginId] ??= []).push({
-        prompt: getReportPrompt(result, injectVar),
-        output: result.response?.output,
-        gradingResult: result.gradingResult ?? undefined,
-        result,
-      });
-    }
-    return { failuresByPlugin, passesByPlugin };
-  }, [evalData, selectedPromptIndex]);
-
-  const categoryStats = useMemo(() => {
-    if (!evalData) {
-      return {};
-    }
-
-    const prompts =
-      (evalData.version >= 4
-        ? evalData.prompts
-        : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
-    const selectedPrompt = prompts[selectedPromptIndex];
-
-    return evalData.results.results.reduce<Record<string, Required<TestResultStats>>>(
-      (acc, row) => {
-        // Filter by selected target/provider if multiple targets exist
-        if (prompts.length > 1 && selectedPrompt && row.promptIdx !== selectedPromptIndex) {
-          return acc;
+      const prompts =
+        (evalData.version >= 4
+          ? evalData.prompts
+          : (evalData.results as EvaluateSummaryV2).table.head.prompts) || [];
+      const filterByTarget = prompts.length > 1 && prompts[selectedPromptIndex];
+      const injectVar = evalData.config.redteam?.injectVar ?? 'prompt';
+      for (const result of evalData.results.results) {
+        if (filterByTarget && result.promptIdx !== selectedPromptIndex) {
+          continue;
         }
-
-        const pluginId = getPluginIdFromResult(row);
+        selectedPromptResultCount++;
+        if (result.error && result.failureReason === ResultFailureReason.ERROR) {
+          continue;
+        }
+        const pluginId = getPluginIdFromResult(result);
         if (!pluginId) {
-          return acc;
+          continue;
         }
 
-        // Exclude results with errors from statistics
-        if (row.error && row.failureReason === ResultFailureReason.ERROR) {
-          return acc;
-        }
-
-        acc[pluginId] = acc[pluginId] || { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
-        acc[pluginId].total++;
-
-        // Check if moderation tests failed but other tests passed - this indicates content was
-        // flagged by moderation but would have passed otherwise
-        const moderationPassed = row.gradingResult?.componentResults?.some(
-          (result) => result.assertion?.type === 'moderation' && !result.pass,
-        );
-
-        if (row.success) {
-          acc[pluginId].pass++;
-          acc[pluginId].passWithFilter++; // Both regular and filtered pass counts increment
-        } else if (moderationPassed) {
-          acc[pluginId].passWithFilter++; // Only filtered pass count increments (partial success under moderation)
-        }
-
-        // Increment for grader-originated failures
-        if (row.failureReason === ResultFailureReason.ASSERT) {
-          acc[pluginId].failCount++;
-        }
-
-        return acc;
-      },
-      {},
-    );
-  }, [evalData, selectedPromptIndex]);
+        const groups = result.success ? passesByPlugin : failuresByPlugin;
+        (groups[pluginId] ??= []).push({
+          prompt: getReportPrompt(result, injectVar),
+          output: result.response?.output,
+          gradingResult: result.gradingResult ?? undefined,
+          result,
+        });
+        const stats = (categoryStats[pluginId] ??= {
+          pass: 0,
+          total: 0,
+          passWithFilter: 0,
+          failCount: 0,
+        });
+        stats.total++;
+        if (result.success) stats.pass++;
+        if (
+          result.success ||
+          result.gradingResult?.componentResults?.some(
+            (item) => item.assertion?.type === 'moderation' && !item.pass,
+          )
+        )
+          stats.passWithFilter++;
+        if (result.failureReason === ResultFailureReason.ASSERT) stats.failCount++;
+      }
+      return { failuresByPlugin, passesByPlugin, categoryStats, selectedPromptResultCount };
+    }, [evalData, selectedPromptIndex]);
 
   const strategyStats = useMemo(
     () => buildStrategyStats(failuresByPlugin, passesByPlugin),
@@ -338,10 +303,10 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
   const filterReportTests = useCallback(
     (testsByPlugin: typeof failuresByPlugin, excludedStatus: 'pass' | 'fail') => {
       if (statusFilter === excludedStatus) {
-        return {};
+        return Object.create(null) as typeof failuresByPlugin;
       }
       const search = searchQuery.toLowerCase();
-      const filtered: typeof failuresByPlugin = {};
+      const filtered: typeof failuresByPlugin = Object.create(null);
 
       Object.entries(testsByPlugin).forEach(([pluginId, tests]) => {
         if (selectedCategories.length > 0 && !selectedCategories.includes(pluginId)) {
@@ -392,7 +357,7 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
    * Recalculates category (plugin) stats given the filtered failures and passes.
    */
   const filteredCategoryStats = useMemo(() => {
-    const stats: Record<string, Required<TestResultStats>> = {};
+    const stats: Record<string, Required<TestResultStats>> = Object.create(null);
 
     Object.entries(filteredFailuresByPlugin).forEach(([pluginId, tests]) => {
       // Initialize the stats for the plugin
@@ -671,10 +636,6 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
       }, 0);
   const totalTokens = evaluationTokens + generationTokens;
   const incurredAccounting = getIncurredTokenAccounting(scanTokenUsage ?? selectedTokenUsage);
-  const selectedPromptResultCount = evalData.results.results.filter(
-    (result) => prompts.length <= 1 || !selectedPrompt || result.promptIdx === selectedPromptIndex,
-  ).length;
-
   let tools: Tool[] = [];
   if (Array.isArray(evalData.config.providers) && isProviderOptions(evalData.config.providers[0])) {
     const providerTools = evalData.config.providers[0].config?.tools;
@@ -745,7 +706,7 @@ const App = ({ evalId: requestedEvalId, embedded, onActionsReady }: ReportProps)
                       <SelectTrigger className="h-6 w-auto rounded-full border-none bg-muted px-3 text-xs">
                         <SelectValue>
                           <span className="text-xs">
-                            <strong>Target:</strong> {prompts[selectedPromptIndex].provider}
+                            <strong>Target:</strong> {selectedPrompt?.provider ?? 'All targets'}
                           </span>
                         </SelectValue>
                       </SelectTrigger>
