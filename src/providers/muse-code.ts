@@ -229,6 +229,7 @@ const overrideError =
 
 // Canonical paths prevent separate provider instances from writing to the same workspace.
 const activeWorkspaces = new Set<string>();
+type RetainedSession = { workspace: string; credentials: Set<string>; active?: boolean };
 
 /** Runs Meta's installed Muse Code CLI. Each call starts a new session unless explicitly resumed. */
 export class MuseCodeProvider implements ApiProvider {
@@ -237,8 +238,7 @@ export class MuseCodeProvider implements ApiProvider {
   config: MuseCodeInputConfig;
   private readonly providerId: string;
   private readonly calls = new Map<AbortController, Promise<ProviderResponse>>();
-  private readonly activeSessions = new Set<string>();
-  private readonly sessions = new Map<string, { workspace: string; credentials: Set<string> }>();
+  private readonly sessions = new Map<string, RetainedSession>();
 
   constructor(options: ProviderOptions = {}) {
     if (
@@ -304,6 +304,7 @@ export class MuseCodeProvider implements ApiProvider {
     if (hasAgentEnvOverride(processSettings)) {
       return { error: overrideError };
     }
+    let session: RetainedSession | undefined;
     let config: MuseCodeConfig;
     try {
       const { working_dir, ...overrides } = getProviderPromptOverrides(context?.prompt?.config);
@@ -335,7 +336,8 @@ export class MuseCodeProvider implements ApiProvider {
       if (config.session_id && !config.working_dir) {
         throw new Error('session_id requires working_dir to keep the session workspace stable');
       }
-      if (config.session_id && !this.sessions.has(config.session_id)) {
+      session = config.session_id ? this.sessions.get(config.session_id) : undefined;
+      if (config.session_id && !session) {
         throw new Error('session_id can only resume a session started by this provider instance');
       }
     } catch (error) {
@@ -343,43 +345,42 @@ export class MuseCodeProvider implements ApiProvider {
         error: `Invalid Muse Code config: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    if (config.session_id && this.activeSessions.has(config.session_id)) {
+    if (session?.active) {
       return {
         error:
           'Muse Code session_id is already in use. Set evaluateOptions.maxConcurrency to 1 when resuming a session.',
       };
     }
-    if (config.session_id) {
-      this.activeSessions.add(config.session_id);
-    }
-
     const controller = new AbortController();
     const signal = options?.abortSignal
       ? AbortSignal.any([controller.signal, options.abortSignal])
       : controller.signal;
-    const call = withGenAISpan(
-      {
-        system: 'meta',
-        operationName: 'invoke_agent',
-        model: config.model ?? 'Muse Code',
-        agentName: 'Muse Code',
-        providerId: this.id(),
-        evalId: context?.evaluationId,
-        testIndex: context?.testIdx,
-        promptLabel: context?.prompt?.label,
-        traceparent: context?.traceparent,
-        requestBody: prompt,
-      },
-      () => this.run(prompt, config, signal),
-      extractProviderResponseAttributes,
-    );
-    this.calls.set(controller, call);
+    if (session) {
+      session.active = true;
+    }
     try {
+      const call = withGenAISpan(
+        {
+          system: 'meta',
+          operationName: 'invoke_agent',
+          model: config.model ?? 'Muse Code',
+          agentName: 'Muse Code',
+          providerId: this.id(),
+          evalId: context?.evaluationId,
+          testIndex: context?.testIdx,
+          promptLabel: context?.prompt?.label,
+          traceparent: context?.traceparent,
+          requestBody: prompt,
+        },
+        () => this.run(prompt, config, signal, session),
+        extractProviderResponseAttributes,
+      );
+      this.calls.set(controller, call);
       return await call;
     } finally {
       this.calls.delete(controller);
-      if (config.session_id) {
-        this.activeSessions.delete(config.session_id);
+      if (session) {
+        session.active = false;
       }
     }
   }
@@ -430,11 +431,11 @@ export class MuseCodeProvider implements ApiProvider {
     prompt: string,
     config: MuseCodeConfig,
     signal: AbortSignal,
+    session?: RetainedSession,
   ): Promise<ProviderResponse> {
     let tempDir: string | undefined;
     let lockedWorkspace: string | undefined;
     const env = this.buildEnv();
-    const session = config.session_id ? this.sessions.get(config.session_id) : undefined;
     const credentials = session?.credentials ?? new Set<string>();
     if (env.META_API_KEY) {
       credentials.add(env.META_API_KEY);
@@ -543,8 +544,6 @@ export class MuseCodeProvider implements ApiProvider {
       let error: string | undefined;
       let settled = false;
       let exited = false;
-      let exitCode: number | null = null;
-      let exitSignal: NodeJS.Signals | null = null;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       const kill = (killSignal: NodeJS.Signals) => {
         if (!child.pid) {
@@ -589,7 +588,7 @@ export class MuseCodeProvider implements ApiProvider {
           // A descendant can escape the process group while retaining these pipes.
           child.stdout!.destroy();
           child.stderr!.destroy();
-          finish(exitCode, exitSignal);
+          finish(child.exitCode, child.signalCode);
         }, 1000);
       };
       const stop = (message: string) => {
@@ -624,13 +623,11 @@ export class MuseCodeProvider implements ApiProvider {
             : `Muse Code process error: ${spawnError.message}`,
         );
       });
-      child.once('exit', (code, processSignal) => {
+      child.once('exit', () => {
         if (settled) {
           return;
         }
         exited = true;
-        exitCode = code;
-        exitSignal = processSignal;
         // Background tools can keep inherited pipes open after the CLI exits.
         // Stop them before waiting for `close`, which requires those pipes to close.
         if (detached) {

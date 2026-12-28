@@ -1075,6 +1075,10 @@ describe('MuseCodeProvider', () => {
         prompt: { raw: prompt, label: 'prompt', config: { session_id: sessionId } },
         vars: {},
       });
+    vi.mocked(withGenAISpan).mockImplementationOnce(() => {
+      throw new Error('tracer unavailable');
+    });
+    await expect(resume()).rejects.toThrow('tracer unavailable');
     const first = resume();
     await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
     expect((await resume()).error).toContain('already in use');
