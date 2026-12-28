@@ -8,7 +8,7 @@ export function createAbortError(message: string): Error {
 }
 
 // Native Map storage preserves provider serialization fallback output.
-export class AgenticRunQueue extends Map<string, Promise<void>> {
+export class AgenticRunQueue<Key extends string | object = string> extends Map<Key, Promise<void>> {
   readonly #abortMessage: string;
 
   constructor(abortMessage: string) {
@@ -17,7 +17,7 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
   }
 
   async run<T>(
-    queueKey: string | undefined,
+    queueKey: Key | undefined,
     abortSignal: AbortSignal | undefined,
     executeTurn: () => Promise<T>,
   ): Promise<T> {

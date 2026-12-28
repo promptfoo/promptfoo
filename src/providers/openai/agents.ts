@@ -11,7 +11,7 @@ import {
 import { SandboxAgent } from '@openai/agents/sandbox';
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
-import { createDeferred } from '../../util/deferred';
+import { AgenticRunQueue } from '../agenticRunQueue';
 import { getConfiguredTracingExport } from '../tracing';
 import {
   loadAgentDefinition,
@@ -49,7 +49,7 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
   private executionModelSettings?: ModelSettings;
   private session?: Session;
   private sessionInitialization?: Promise<Session>;
-  private sessionQueues = new WeakMap<Session, Promise<void>>();
+  private readonly sessionQueues = new AgenticRunQueue<Session>('Agent run aborted');
 
   constructor(
     modelName: string,
@@ -251,9 +251,11 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
             ...(Object.keys(traceMetadata).length ? { metadata: traceMetadata } : {}),
           },
         );
-      const result = runOptions.session
-        ? await this.withSessionLock(runOptions.session, executeRun)
-        : await executeRun();
+      const result = await this.sessionQueues.run(
+        runOptions.session,
+        callApiOptions?.abortSignal,
+        executeRun,
+      );
 
       logger.debug('[AgentsProvider] Agent run result', {
         hasOutput: !!result.finalOutput,
@@ -504,22 +506,6 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     }
 
     return this.session;
-  }
-
-  private async withSessionLock<T>(session: Session, callback: () => Promise<T>): Promise<T> {
-    const previousRun = this.sessionQueues.get(session) ?? Promise.resolve();
-    const { promise: currentRun, resolve: release } = createDeferred<void>();
-    this.sessionQueues.set(session, currentRun);
-
-    await previousRun;
-    try {
-      return await callback();
-    } finally {
-      release();
-      if (this.sessionQueues.get(session) === currentRun) {
-        this.sessionQueues.delete(session);
-      }
-    }
   }
 }
 
