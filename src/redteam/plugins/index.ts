@@ -327,7 +327,9 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
             maxCharsPerMessage,
             params.injectVar,
           );
-          if (!violation) return true;
+          if (!violation) {
+            return true;
+          }
           rejected++;
           longest = Math.max(longest, violation.length);
           return false;

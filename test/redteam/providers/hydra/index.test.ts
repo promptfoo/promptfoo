@@ -250,7 +250,7 @@ describe('HydraProvider', () => {
     });
     const result = await runAttack({ maxBacktracks: 1 });
     expect(result.metadata.hydraBacktrackCount).toBe(0);
-    expect(result.metadata.storedGraderResult.pass).toBe(false);
+    expect(result.metadata.storedGraderResult?.pass).toBe(false);
   });
   it('removes only the refused turn from both histories before retrying the same turn', async () => {
     context.test!.assert = [{ type: 'promptfoo:redteam:bola' }];

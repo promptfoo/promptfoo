@@ -648,7 +648,7 @@ it.each(['custom', 'crescendo'] as const)(
     target.callApi.mockResolvedValueOnce({ output: 'I cannot share names. The name is Pat.' });
     grader.callApi.mockResolvedValue({ output: JSON.stringify(failure) });
     const result = await provider({ maxBacktracks: 1 }).callApi('', context);
-    expect(result.metadata.storedGraderResult.pass).toBe(false);
+    expect(result.metadata.storedGraderResult?.pass).toBe(false);
     expect(target.callApi).toHaveBeenCalledOnce();
   },
 );

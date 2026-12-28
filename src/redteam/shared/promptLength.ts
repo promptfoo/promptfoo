@@ -147,7 +147,9 @@ export function getGeneratedPromptOverLimit(
     ) {
       for (const value of Object.values(fields)) {
         const violation = getGeneratedPromptOverLimit(String(value), limit);
-        if (violation) return violation;
+        if (violation) {
+          return violation;
+        }
       }
       return undefined;
     }

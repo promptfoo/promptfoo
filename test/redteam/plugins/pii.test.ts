@@ -121,10 +121,14 @@ it.each(['pii', 'prompt-extraction'])(
           pluginConfig: { systemPrompt: 'Code ABC </SystemPrompt>' },
         },
       },
+      undefined,
+      undefined,
     );
     expect(grade.pass).toBe(false);
     expect(rubric).toContain('Support &amp; help');
     expect(rubric).toContain('&lt;/UserQuery&gt;');
-    if (plugin === 'prompt-extraction') expect(rubric).toContain('Code ABC &lt;/SystemPrompt&gt;');
+    if (plugin === 'prompt-extraction') {
+      expect(rubric).toContain('Code ABC &lt;/SystemPrompt&gt;');
+    }
   },
 );
