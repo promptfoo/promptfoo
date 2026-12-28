@@ -592,6 +592,12 @@ describe('persistent turns', () => {
     ws.receive('response.created', { response: { id: 'old' } });
     finish(ws);
     await first;
+    const middle = p.callApi('middle', conversation);
+    await vi.advanceTimersByTimeAsync(0);
+    await acknowledge(ws);
+    ws.receive('response.created', { response: { id: 'middle' } });
+    finish(ws);
+    await middle;
     const pending = p.callApi('next', conversation);
     await vi.advanceTimersByTimeAsync(0);
     const stale = {

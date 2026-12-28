@@ -89,7 +89,7 @@ const MAX_RESPONSE_OUTPUT_TOKENS_MAX = 4096;
 
 const DEFAULT_TOOL_CALL_TIMEOUT_MS = 30_000;
 // A duplicate terminal event can arrive before the next response.created.
-const completedResponseIds = new WeakMap<WebSocket, string>();
+const completedResponseIds = new WeakMap<WebSocket, Set<string>>();
 // Generic, redacted error string sent back to the model when functionCallHandler
 // throws. We do NOT use String(err) — Node Error objects often contain absolute
 // paths, connection strings, and stack snippets that would otherwise be fed back
@@ -748,6 +748,8 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       // Track message IDs and function call state
       let messageId = '';
+      const completed = completedResponseIds.get(ws) ?? new Set<string>();
+      completedResponseIds.set(ws, completed);
       let responseId = '';
       let pendingFunctionCalls: RealtimeToolCall[] = [];
       const functionCallResults: string[] = [];
@@ -920,7 +922,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           pendingFunctionCalls = output.filter((item) => item.type === 'function_call');
         }
         if (responseId) {
-          completedResponseIds.set(ws, responseId);
+          completed.add(responseId);
         }
         const responseError = getRealtimeResponseError(message.response);
         const usage = message.response?.usage ?? message.usage;
@@ -970,10 +972,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       const acceptResponse = (message: WebSocketMessage) => {
         const id = message.response_id ?? message.response?.id;
-        if (!expectingResponse || (id && id === completedResponseIds.get(ws))) {
-          return false;
-        }
-        if (id && responseId && id !== responseId) {
+        if (
+          !expectingResponse ||
+          (id && (completed.has(id) || (responseId && id !== responseId)))
+        ) {
           return false;
         }
         responseId = id || responseId;
