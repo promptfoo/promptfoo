@@ -2,18 +2,20 @@ import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resetBlobStorageProvider, setBlobStorageProvider, storeBlob } from '../../src/blobs';
+import { extractAndStoreBinaryData } from '../../src/blobs/extractor';
 import { FilesystemBlobStorageProvider } from '../../src/blobs/filesystemProvider';
 import cliState from '../../src/cliState';
 import { evaluate } from '../../src/evaluator';
 import Eval from '../../src/models/eval';
 import EvalResult, { asEvaluateResult, getStripFlags } from '../../src/models/evalResult';
+import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { describeEvaluator, toPrompt } from './helpers';
 
 import type { ApiProvider, ProviderResponse, TestSuite } from '../../src/types/index';
 
-describeEvaluator('resuming persisted audio grading', () => {
+describeEvaluator('resuming persisted media grading', () => {
   let directory: string;
   let storage: FilesystemBlobStorageProvider;
   let restoreEnv: () => void;
@@ -31,6 +33,24 @@ describeEvaluator('resuming persisted audio grading', () => {
     restoreEnv();
     vi.restoreAllMocks();
   });
+
+  it.each([1, 2])(
+    'requires a rerun when %i blobs replaced the original image JSON',
+    async (count) => {
+      const store = new EvalEvaluationStore(await Eval.create({}, [toPrompt('images')]));
+      const row = { testIdx: 0, promptIdx: 0 };
+      const b64_json = Buffer.from(randomUUID().repeat(40)).toString('base64');
+      const output = JSON.stringify({ data: Array(count).fill({ b64_json }), context: 'original' });
+      const response = await extractAndStoreBinaryData({ output }, { evalId: store.id, ...row });
+      const test = {
+        assert: [{ type: 'llm-rubric' as const, contextTransform: 'JSON.parse(output).context' }],
+      };
+      expect(response?.metadata?.blobUris).toHaveLength(count);
+      await expect(store.resolveGradingInputs(response!, test, test, vi.fn(), row)).rejects.toThrow(
+        'original image JSON is unavailable. Rerun the test',
+      );
+    },
+  );
 
   it.each(['available', 'SDK grader', 'missing', 'another evaluation', 'another row'] as const)(
     'replays only evaluation-owned audio: %s',
