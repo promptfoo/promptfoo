@@ -38,11 +38,11 @@ module.exports = (output, context) => {
   // Parent spans include nested operations. Apply the one-second budget to individual operations.
   const parentIds = new Set(spans.map((span) => span.parentSpanId));
   for (const span of spans) {
-    if (parentIds.has(span.spanId)) {
+    if (span.spanId && parentIds.has(span.spanId)) {
       continue;
     }
     const duration = span.endTime - span.startTime;
-    if (!Number.isFinite(duration) || duration < 0) {
+    if (!Number.isFinite(span.startTime) || !Number.isFinite(span.endTime) || duration < 0) {
       return fail(`Invalid operation duration: ${span.name}`);
     }
     if (duration > 1000) {

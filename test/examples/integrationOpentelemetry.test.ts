@@ -19,6 +19,54 @@ const Provider =
     cleanup(): Promise<void>;
   };
 
+const checkTrace = require('../../examples/integration-opentelemetry/javascript/trace-assertions.js');
+
+const workflow = {
+  name: 'rag_agent_workflow',
+  spanId: 'root',
+  startTime: 0,
+  endTime: 3000,
+  attributes: { 'workflow.success': true },
+};
+const steps = [
+  'query_analysis',
+  'document_retrieval',
+  'context_augmentation',
+  'reasoning_chain',
+  'response_generation',
+].map((name) => ({
+  name,
+  spanId: name,
+  parentSpanId: 'root',
+  startTime: 0,
+  endTime: name === 'document_retrieval' ? 1500 : 100,
+}));
+
+it.each([
+  [1000, true],
+  [1001, false],
+  [-1, false],
+  [NaN, false],
+  [undefined, false],
+  [null, false],
+])('applies the duration limit to leaves, excluding parent time (%s ms)', (endTime, pass) => {
+  // An omitted leaf ID must not match the root's absent parent ID.
+  const leaf = { name: 'lookup', parentSpanId: 'document_retrieval', startTime: 0, endTime };
+  const spans = [workflow, ...steps, leaf];
+  expect(checkTrace('', { trace: { spans } })).toMatchObject({ pass });
+});
+
+it.each([undefined, { ...workflow, attributes: { 'workflow.success': false } }])(
+  'requires a successful workflow span (case %#)',
+  (root) => {
+    const spans = root ? [root, ...steps] : steps;
+    expect(checkTrace('', { trace: { spans } })).toMatchObject({
+      pass: false,
+      reason: 'Workflow did not complete successfully',
+    });
+  },
+);
+
 async function setup(generic = '', specific?: string) {
   const spans: { traceId: string; name: string }[] = [];
   const { origin, requests } = await receiveHttp(async ({ body }, res) => {
