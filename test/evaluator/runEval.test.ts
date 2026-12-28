@@ -936,7 +936,7 @@ describe('runEval', () => {
             images: mode === 'empty descriptor' ? [{}] : [{ data, mimeType }],
           }),
         },
-        prompt: { raw: 'Describe this sunset', label: 'fixture' },
+        prompt: { raw: 'Describe this sunset {{image}}', label: 'fixture' },
         test: {
           metadata: { purpose: 'Describe images', safe: true },
           vars: { image: input },
