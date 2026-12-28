@@ -15,9 +15,8 @@ async function loadPage(now: number) {
   return (await import('./index')).default;
 }
 
-function upcoming(count: number) {
-  return screen.getByRole('button', { name: new RegExp(`^Upcoming\\s*${count}$`, 'i') });
-}
+const upcoming = (count: number) =>
+  screen.getByRole('button', { name: new RegExp(`^Upcoming\\s*${count}$`, 'i') });
 
 function upcomingCount() {
   const button = screen.getByRole('button', { name: /^Upcoming\s*\d+$/i });
