@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { getEnvString } from '../envars';
 import { CloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
@@ -8,12 +10,30 @@ interface HealthResponse {
   message: string;
 }
 
-/**
- * Checks the health of the remote API.
- * @param url - The URL to check.
- * @returns A promise that resolves to the health check response.
- */
+const remoteHealthChecks = new AsyncLocalStorage<Map<string, Promise<HealthResponse>>>();
+
+/** Share in-flight and successful checks only within the current synthesis. */
+export function withRemoteHealthCheckCache<T>(run: () => Promise<T>): Promise<T> {
+  return remoteHealthChecks.run(new Map(), run);
+}
+
 export async function checkRemoteHealth(url: string): Promise<HealthResponse> {
+  const checks = remoteHealthChecks.getStore();
+  const existing = checks?.get(url);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = fetchRemoteHealth(url);
+  checks?.set(url, pending);
+  const result = await pending;
+  if (result.status !== 'OK') {
+    checks?.delete(url);
+  }
+  return result;
+}
+
+async function fetchRemoteHealth(url: string): Promise<HealthResponse> {
   logger.debug(
     `[CheckRemoteHealth] Checking API health: ${JSON.stringify({
       url,

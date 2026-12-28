@@ -919,7 +919,7 @@ module.exports = (json, text, context) => {
 
 ### Example: Cost Tracking
 
-Here's a complete example for cost tracking with token estimation:
+This example estimates token usage and reads the billed cost in USD from the endpoint's `usage.cost_usd` field.
 
 ```yaml
 providers:
@@ -940,7 +940,7 @@ providers:
       transformResponse: |
         {
           output: json.generated_text,
-          cost: (json.usage?.total_tokens || 0) * 0.0001 // $0.0001 per token
+          cost: json.usage?.cost_usd
         }
 ```
 

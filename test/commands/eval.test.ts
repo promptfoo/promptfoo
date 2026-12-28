@@ -915,6 +915,24 @@ describe('watch mode', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('recovers when a scenario rerun report is fixed between watch edits', async () => {
+    const { change } = observeWatch();
+    const test = { vars: { name: 'case' } };
+    const config = file('config.yaml', { ...base, scenarios: [{ config: [{}], tests: [test] }] });
+    const previous = { results: { results: [{ ...test, success: false }] } };
+    const filterFailing = file('previous.json', previous);
+    await run({ watch: true, config: [config], filterFailing });
+    const error = vi.spyOn(logger, 'error');
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    file('previous.json', '{');
+    await change(config);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(filterFailing));
+    expect(target).not.toHaveBeenCalled();
+    file('previous.json', previous);
+    await change(config);
+    expect(target).toHaveBeenCalledOnce();
+  });
+
   it('blocks a watch edit on email validation and evaluates the next valid edit', async () => {
     const { change } = observeWatch();
     const config = file('config.yaml', base);
@@ -1282,6 +1300,34 @@ describe('resume and retry', () => {
   );
 });
 
+it('recovers saved outcomes before applying the CLI pass-rate threshold on resume', async () => {
+  const target = vi
+    .spyOn(EchoProvider.prototype, 'callApi')
+    .mockResolvedValueOnce({ output: 'pass' })
+    .mockResolvedValueOnce({ output: 'fail' })
+    .mockResolvedValueOnce({ error: 'unavailable' });
+  const record = await run(
+    { write: true, maxConcurrency: 1 },
+    {
+      prompts: ['a', 'b', 'c'],
+      tests: [{ assert: [{ type: 'equals', value: 'pass' }] }],
+    },
+  );
+  // Rows can survive an interruption before the next prompt metrics flush.
+  record.prompts[1].metrics!.testFailCount = 0;
+  record.prompts[2].metrics!.testErrorCount = 0;
+  await record.save();
+  target.mockClear();
+  await run({ resume: record.id }, {}, cli);
+  expect(target).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(100);
+  expect((await Eval.findById(record.id))!.getStats()).toMatchObject({
+    successes: 1,
+    failures: 1,
+    errors: 1,
+  });
+});
+
 describe('resumed cache-hit accounting', () => {
   async function saved(counts: (number | undefined)[]) {
     const columns = counts.map((testCacheHitCount, index) => ({
@@ -1351,7 +1397,12 @@ describe('resumed cache-hit accounting', () => {
     await run({ resume: record.id });
     expect(target).not.toHaveBeenCalled();
     expect(await persisted()).toEqual(
-      [2, 1, 0, 5, 0].map((testCacheHitCount, i) => ({ ...before[i], testCacheHitCount })),
+      [2, 1, 0, 5, 0].map((testCacheHitCount, i) => ({
+        ...before[i],
+        testCacheHitCount,
+        testPassCount: i === 0 ? 2 : 1,
+        testFailCount: i === 1 ? 1 : 0,
+      })),
     );
   });
 

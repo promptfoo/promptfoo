@@ -37,6 +37,49 @@ export function Card(${props}) { return <button onClick={load}>{name}</button> }
 );
 
 it.each([
+  [
+    'negative-literal suffix with ordinary props',
+    'type Values = -1[];',
+    '{values}: {values: Values}',
+    'values[0]',
+  ],
+  [
+    'negative-literal suffix with defaulted props',
+    'type Values = -1[];',
+    '{values = [-1]}: {values?: Values}',
+    'values[0]',
+  ],
+  [
+    'generic-default TSX with ordinary props',
+    'const identity = <T = string>(value: T) => value;',
+    '{name}: {name: string}',
+    'identity(name)',
+  ],
+  [
+    'generic-default TSX with defaulted props',
+    'const identity = <T = string>(value: T) => value;',
+    '{name = "Guest"}: {name?: string}',
+    'identity(name)',
+  ],
+])(
+  'compiles %s with memoization and the original source map',
+  async (_name, setup, props, value) => {
+    const code = `${setup}
+export function Card(${props}) { return <div>{${value}}</div> }`;
+    const result = await transform(reactCompilerPlugin(), '/project/Card.tsx', code);
+    if (!result || typeof result === 'string') {
+      throw new Error('Missing transform result');
+    }
+    expect(result.code).toContain('react/compiler-runtime');
+    expect(JSON.parse(String(result.map))).toMatchObject({
+      sources: ['Card.tsx'],
+      sourcesContent: [code],
+      mappings: expect.any(String),
+    });
+  },
+);
+
+it.each([
   '/project/node_modules/pkg/Card.tsx',
   'C:\\project\\node_modules\\pkg\\Card.tsx',
   '/project/src/app/src/pages/eval/components/ResultsTable.tsx?query=1',

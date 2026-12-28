@@ -10,6 +10,7 @@ import type { AssertionParams } from '../../../src/types/index';
 const { http, reply, request } = mockGoogleMedia();
 const model = 'gemini-3.1-flash-image';
 const banana = 'gemini-nano-banana-2.1';
+const banana3 = 'gemini-nano-banana-3';
 function load(config: GoogleProviderConfig = {}, name = banana) {
   return loadApiProvider('google:' + name, { options: { config: { apiKey: 'key', ...config } } });
 }
@@ -25,6 +26,7 @@ describe('Gemini image accounting', () => {
   it.each([
     ['gemini-3-pro-image', 0.14212],
     [banana, 0.038925],
+    [banana3, 0.038925],
   ] as const)(
     'bills input, thinking and text separately from image output on %s',
     async (name, cost) => {
@@ -50,6 +52,30 @@ describe('Gemini image accounting', () => {
         numRequests: 1,
         completionDetails: { reasoning: 500 },
       });
+    },
+  );
+
+  it.each([
+    ['UPSCALE', [first], 1680],
+    ['SVG_LAYERING', [{ inlineData: { mimeType: 'image/svg+xml', data: 'Yw==' } }, first], 0],
+    ['SVG_LAYERING', [{ inlineData: { mimeType: 'image/svg+xml', data: 'Yw==' } }, first], 3360],
+  ] as const)(
+    'bills reported image tokens for %s without charging for previews',
+    async (task, parts, tokenCount) => {
+      reply({
+        candidates: [{ content: { parts }, finishReason: 'STOP' }],
+        usageMetadata: {
+          candidatesTokensDetails: [
+            { modality: 'TEXT', tokenCount: 20 },
+            { modality: 'IMAGE', tokenCount },
+          ],
+        },
+      });
+      const result = await draw(banana3, {
+        generationConfig: { imageConfig: { imageSize: '4K', task } },
+      });
+      expect(result.images).toHaveLength(parts.length);
+      expect(result.cost).toBeCloseTo((20 * 7.5 + tokenCount * 30) / 1e6, 12);
     },
   );
 
@@ -183,6 +209,13 @@ describe('image results and cache replay', () => {
       inverse: false,
     } as AssertionParams);
     expect(grade).toMatchObject({ pass: false, reason });
+  });
+
+  it('keeps signed Nano Banana 3 images for follow-up edits', async () => {
+    reply(data);
+    const result = await draw(banana3);
+    expect(result.conversationOutput).toEqual(parts);
+    expect(result.metadata?.thoughtSignatures).toEqual(['text-signature', 'image-signature']);
   });
 
   it('replays signed parts, grounding, usage and the estimate without billing Search as input', async () => {
