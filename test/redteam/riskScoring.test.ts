@@ -47,6 +47,9 @@ it('scores failed defenses by strategy, giving more weight to human exploitation
 
 it('counts inherited property names as unknown strategies without writing to shared objects', () => {
   const ids = ['__proto__', 'constructor', 'toString'];
+  for (const id of ids) {
+    expect(prepareTestResultsFromStats({}, {}, id, {})).toEqual([]);
+  }
   const attempts = ids.map((strategyId) => ({ metadata: { strategyId } }));
   const rows = prepareTestResultsFromStats({ contracts: attempts }, {}, 'contracts', {});
   expect(rows).toEqual(

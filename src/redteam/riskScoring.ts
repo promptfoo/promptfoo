@@ -249,37 +249,29 @@ export function prepareTestResultsFromStats(
   categoryStats: Record<string, { pass: number; total: number }>,
   getStrategyId?: (test: any) => string,
 ): Array<{ strategy: string; results: TestResults }> {
-  if (failuresByPlugin && passesByPlugin) {
-    const counts = countStrategies(
-      [failuresByPlugin[subCategory] || []],
-      [passesByPlugin[subCategory] || []],
-      getStrategyId || getStrategyIdFromTest,
-    );
-    // Risk is measured from the attacker's perspective: a failed defense is a successful attack.
-    const testResults = Object.entries(counts).map(([strategy, { total, pass, failCount }]) => ({
-      strategy,
-      results: { total, passed: failCount, failed: pass },
-    }));
-    if (testResults.length > 0) {
-      return testResults;
+  function forPlugin<T>(byPlugin: Record<string, T>) {
+    return Object.hasOwn(byPlugin, subCategory) ? byPlugin[subCategory] : undefined;
+  }
+
+  const counts: ReturnType<typeof countStrategies> =
+    failuresByPlugin && passesByPlugin
+      ? countStrategies(
+          [forPlugin(failuresByPlugin) ?? []],
+          [forPlugin(passesByPlugin) ?? []],
+          getStrategyId ?? getStrategyIdFromTest,
+        )
+      : {};
+  const rows: [string, { total: number; pass: number }][] = Object.entries(counts);
+  if (!rows.length) {
+    const summary = forPlugin(categoryStats);
+    if (summary && summary.total > 0) {
+      rows.push(['basic', summary]);
     }
   }
 
-  // Fallback: create test results from basic stats
-  const stats = categoryStats[subCategory];
-  if (!stats || stats.total === 0) {
-    return [];
-  }
-
-  const failedCount = stats.total - stats.pass;
-  return [
-    {
-      strategy: 'basic',
-      results: {
-        total: stats.total,
-        passed: failedCount, // attacks that succeeded
-        failed: stats.pass, // attacks that failed
-      },
-    },
-  ];
+  // A failed defense counts as a successful attack, including summary-only reports.
+  return rows.map(([strategy, { total, pass }]) => ({
+    strategy,
+    results: { total, passed: total - pass, failed: pass },
+  }));
 }
