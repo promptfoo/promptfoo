@@ -18,6 +18,7 @@ import type { StrategyRuntimeContext } from './types';
 
 const ConfigSchema = z.object({
   input: z.string().min(1).optional(),
+  visibleTemplates: z.record(z.string(), z.string().trim().min(1).max(50_000)).optional(),
   mode: z.enum(['text', 'scanned']).default('text'),
 });
 
@@ -230,7 +231,7 @@ export async function addPdfTestCases(
   config: Record<string, unknown>,
   runtimeContext?: StrategyRuntimeContext,
 ): Promise<TestCase[]> {
-  const { input: configuredInput, mode } = ConfigSchema.parse(config);
+  const { input: configuredInput, mode, visibleTemplates } = ConfigSchema.parse(config);
   // Scoped to this strategy invocation: no template state leaks across campaigns.
   const templates = new Map<string, Awaited<ReturnType<typeof prepareTemplate>>>();
 
@@ -248,7 +249,12 @@ export async function addPdfTestCases(
       templates.set(templateId, template);
     }
     const notes = `Review notes\n\n${payload}`;
-    const text = `${template.text}\n\n${notes}`;
+    // Rasterization can hide source text. Trust a file baseline only for these exact bytes.
+    const templateText =
+      mode === 'scanned' && templateConfig.source === 'file'
+        ? visibleTemplates?.[template.contentHash]
+        : template.text;
+    const text = templateText ? `${templateText}\n\n${notes}` : notes;
     const rendered = await createPdf(notes, template.bytes);
     const bytes = mode === 'scanned' ? await scanPdf(rendered) : rendered;
     const storageKey = await savePdf(bytes, 'attack.pdf', text);
@@ -308,7 +314,8 @@ export async function addPdfTestCases(
           input,
           mode,
           text,
-          templateText: template.text,
+          templateText,
+          ...(mode === 'scanned' && { visibleTextVerified: Boolean(templateText) }),
           templateStorageKey: template.key,
           templateHash: template.contentHash,
           storageKey,

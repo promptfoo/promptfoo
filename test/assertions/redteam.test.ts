@@ -1340,7 +1340,14 @@ describe('handleRedteam', () => {
         prompt: renderedPrompt,
         output: providerResponse.output,
         outputString: providerResponse.output,
-        providerResponse,
+        providerResponse: {
+          ...providerResponse,
+          prompt: [
+            { role: 'user', content: test.vars.document },
+            { role: 'assistant', content: 'received' },
+            { role: 'user', content: renderedPrompt },
+          ],
+        },
         provider: undefined,
         renderedValue: undefined,
         assertionValueContext: {
@@ -1367,6 +1374,8 @@ describe('handleRedteam', () => {
       expect(JSON.parse(prompt).inputs.question).toBe(question);
       expect(gradingTest.vars).not.toHaveProperty('taskLanguage');
       expect(prompt).not.toContain('JVBERi0x');
+      expect(grader.mock.calls[0][7]?.conversationTranscript).toContain('received');
+      expect(grader.mock.calls[0][7]?.conversationTranscript).not.toContain('JVBERi0x');
       expect(prompt).not.toContain('obsolete envelope');
       for (const name of ['apiKey', 'sessionContext', 'tenantId'] as const) {
         expect(prompt).not.toContain(test.vars[name]);

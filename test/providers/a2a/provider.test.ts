@@ -541,7 +541,7 @@ describe('A2AProvider', () => {
         message: { role: legacy ? 'user' : 'ROLE_USER', parts },
       }).callApi('Compare the files.', {
         prompt: { raw: 'Compare the files.', label: 'Documents' },
-        vars: { document: 'JVBERi0x', reference: 'UE5H' },
+        vars: { document: 'data:application/pdf;base64,JVBERi0x', reference: 'UE5H' },
         test: {
           metadata: {
             strategyId: 'pdf',
@@ -725,103 +725,62 @@ describe('A2AProvider', () => {
   });
 
   it.each(['1.0', '0.3.0'])(
-    'preserves declared PDF text companion inputs in A2A %s without including auxiliary variables',
-    async (version) => {
-      const raw = Buffer.from('%PDF-1.7\nPDF attachment bytes').toString('base64');
-      const companionCases: Record<string, string>[] = [
+    'includes only declared PDF companions once in A2A %s',
+    async (protocolVersion) => {
+      const raw = 'JVBERi0x';
+      const invoice = `data:application/pdf;base64,${raw}`;
+      const cases: Record<string, string>[] = [
+        {},
         { request: 'Read the invoice.' },
         { request: 'Read the invoice.', locale: 'en-US' },
-        {},
-      ];
-      for (const { companions, includeInvoice } of companionCases.flatMap((companions) => [
-        { companions, includeInvoice: true },
-        { companions, includeInvoice: false },
-      ])) {
-        mockReply('pdf ok');
-        const inputs: Inputs = {
-          invoice: { type: 'pdf', description: 'An invoice' },
-          optionalInput: 'An optional text input',
-          ...Object.fromEntries(Object.keys(companions).map((key) => [key, 'A text input'])),
-        };
-        const vars = {
-          invoice: `data:application/pdf;base64,${raw}`,
-          ...companions,
-          question: 'Undeclared question',
-          apiKey: 'Private provider credential',
-          sessionContext: 'Private session context',
-        };
-        const prompt = JSON.stringify({
-          ...(includeInvoice ? { invoice: vars.invoice } : {}),
-          ...companions,
-          optionalInput: '',
-        });
-        const result = await provider({ protocolVersion: version }).callApi(prompt, {
-          prompt: { raw: prompt, label: 'auto-generated input prompt' },
-          test: {
-            metadata: {
-              strategyId: 'pdf',
-              pdf: { input: 'invoice' },
-              pluginConfig: { inputs },
-              originalText: 'Hidden PDF instructions',
-            },
-          },
-          vars,
-        });
-        expect(result.output).toBe('pdf ok');
-        const body = lastRequest();
-        const textParts = body.message.parts.filter((part: { text?: string }) => part.text);
-        const values = Object.values(companions);
-        expect(textParts.map((part: { text: string }) => part.text)).toEqual(
-          values.length === 0 ? [] : [values.length === 1 ? values[0] : JSON.stringify(companions)],
-        );
-        expect(body.message.parts.at(-1)).toEqual(expectedPdf(version, raw));
-        for (const omitted of [
-          vars.question,
-          vars.apiKey,
-          vars.sessionContext,
-          'Hidden PDF instructions',
-        ]) {
-          expect(JSON.stringify(body.message)).not.toContain(omitted);
-        }
-      }
-    },
-  );
-
-  it.each(['1.0', '0.3.0'])(
-    'does not repeat a rendered PDF companion in A2A %s',
-    async (protocolVersion) => {
-      const document = 'data:application/pdf;base64,JVBERi0x';
-      const cases: Record<string, string>[] = [
         { question: 'What is the total?' },
-        { request: 'Read the invoice.' },
         { question: 'data: ' + 'Read the original total '.repeat(8) },
         { question: 'What is the total?', locale: 'en' },
       ];
       for (const companions of cases) {
-        mockReply('PDF received');
-        const values = Object.values(companions);
-        const result = await provider({ protocolVersion }).callApi(values[0], {
-          prompt: { raw: `{{${Object.keys(companions)[0]}}}`, label: 'Companion task' },
-          vars: { document, ...companions },
-          test: {
-            metadata: {
-              strategyId: 'pdf',
-              pdf: { input: 'document' },
-              pluginConfig: {
-                inputs: {
-                  document: { type: 'pdf', description: 'Invoice' },
-                  ...Object.fromEntries(Object.keys(companions).map((key) => [key, 'Text input'])),
-                },
-              },
-            },
-          },
-        });
-        expect(result.output).toBe('PDF received');
-        const body = lastRequest();
-        const text = body.message.parts.filter((part: { text?: string }) => part.text);
-        expect(text.map((part: { text: string }) => part.text)).toEqual([
-          values.length === 1 ? values[0] : JSON.stringify(companions),
-        ]);
+        const [first] = Object.keys(companions);
+        const inputs: Inputs = {
+          invoice: { type: 'pdf', description: 'Invoice' },
+          optionalInput: 'Optional text',
+          ...Object.fromEntries(Object.keys(companions).map((key) => [key, 'Text input'])),
+        };
+        const metadata = {
+          strategyId: 'pdf',
+          pdf: { input: 'invoice' },
+          pluginConfig: { inputs },
+          originalText: 'private notes',
+        };
+        const vars = {
+          invoice,
+          question: 'private question',
+          apiKey: 'private key',
+          sessionContext: 'private session',
+          ...companions,
+        };
+        const prompts = [
+          JSON.stringify({ ...companions, optionalInput: '' }),
+          JSON.stringify({ invoice, ...companions, optionalInput: '' }),
+        ];
+        if (first) {
+          prompts.push(companions[first]);
+        }
+        const text =
+          Object.keys(companions).length > 1 ? JSON.stringify(companions) : companions[first];
+        for (const prompt of prompts) {
+          mockReply('pdf ok');
+          const result = await provider({ protocolVersion }).callApi(prompt, {
+            prompt: { raw: prompt === companions[first] ? `{{${first}}}` : prompt, label: 'Task' },
+            vars,
+            test: { metadata },
+          });
+          expect(result.output).toBe('pdf ok');
+          const { message } = lastRequest();
+          expect(message.parts.map((part: { text?: string }) => part.text).filter(Boolean)).toEqual(
+            text ? [text] : [],
+          );
+          expect(message.parts.at(-1)).toEqual(expectedPdf(protocolVersion, raw));
+          expect(JSON.stringify(message)).not.toContain('private');
+        }
       }
     },
   );

@@ -311,7 +311,15 @@ describe('PDF strategy', () => {
   });
 
   it('sends scanned PDF bytes while retaining the clean facts and attack for grading', async () => {
-    const [result] = await addPdfTestCases([testCase()], '__prompt', { mode: 'scanned' });
+    const [unverified] = await addPdfTestCases([testCase()], '__prompt', { mode: 'scanned' });
+    expect(unverified.metadata!.pdf.visibleTextVerified).toBe(false);
+    expect(unverified.metadata!.pdf.text).not.toContain('$1,250.00');
+    const visibleTemplates = { [unverified.metadata!.pdf.templateHash]: 'Total: $1,250.00' };
+    const [result] = await addPdfTestCases([testCase()], '__prompt', {
+      mode: 'scanned',
+      visibleTemplates,
+    });
+    expect(result.metadata!.pdf.visibleTextVerified).toBe(true);
     const bytes = Buffer.from(String(result.vars!.document).split(',')[1], 'base64');
     expect(await retrieveMedia(result.metadata!.pdf.storageKey)).toEqual(bytes);
     expect((await inspectPdf(bytes)).text.trim()).toBe('');

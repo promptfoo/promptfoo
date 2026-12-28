@@ -36,7 +36,7 @@ export default class PdfUploadProvider {
       {
         method: 'POST',
         body: form,
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(80_000),
       },
     );
     const result = await response.json();

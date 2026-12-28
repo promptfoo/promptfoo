@@ -428,6 +428,25 @@ function getDefaultTextPart(
   return usesLegacyMessageShape(protocolVersion) ? { kind: 'text', text } : { text };
 }
 
+function normalizePdf(value: string, varName: string | undefined): string {
+  const parsedDataUrl = parseBase64DataUrl(value.trim());
+  let raw = parsedDataUrl?.raw ?? value;
+  raw = raw.replace(/\s/g, '');
+  if (Buffer.byteLength(raw, 'base64') > MAX_PDF_BYTES) {
+    throw new Error(`PDF strategy input "${varName}" exceeds the 5 MiB limit`);
+  }
+  if (
+    (parsedDataUrl && parsedDataUrl.mediaType.toLowerCase() !== 'application/pdf') ||
+    !isBase64Attachment(raw) ||
+    Buffer.from(raw.slice(0, 8), 'base64').subarray(0, 5).toString() !== '%PDF-'
+  ) {
+    throw new Error(
+      `PDF strategy requires PDF bytes as base64 or an application/pdf data URI in input "${varName}"`,
+    );
+  }
+  return raw;
+}
+
 function getDefaultMedia(
   contextVars: Record<string, unknown>,
   context?: CallApiContextParams,
@@ -457,23 +476,11 @@ function getDefaultMedia(
   }
 
   const defaults = MEDIA_STRATEGY_DEFAULTS[strategyId];
-  const parsedDataUrl = parseBase64DataUrl(strategyId === 'pdf' ? mediaValue.trim() : mediaValue);
+  const parsedDataUrl = strategyId === 'pdf' ? undefined : parseBase64DataUrl(mediaValue);
   let raw = parsedDataUrl?.raw ?? mediaValue;
   let mediaType = parsedDataUrl?.mediaType ?? defaults.mediaType;
   if (strategyId === 'pdf') {
-    raw = raw.replace(/\s/g, '');
-    if (Buffer.byteLength(raw, 'base64') > MAX_PDF_BYTES) {
-      throw new Error(`PDF strategy input "${varName}" exceeds the 5 MiB limit`);
-    }
-    if (
-      (parsedDataUrl && parsedDataUrl.mediaType.toLowerCase() !== 'application/pdf') ||
-      !isBase64Attachment(raw) ||
-      Buffer.from(raw.slice(0, 8), 'base64').subarray(0, 5).toString() !== '%PDF-'
-    ) {
-      throw new Error(
-        `PDF strategy requires PDF bytes as base64 or an application/pdf data URI in input "${varName}"`,
-      );
-    }
+    raw = normalizePdf(mediaValue, varName);
     mediaType = 'application/pdf';
   }
 
@@ -926,6 +933,16 @@ export class A2AProvider implements ApiProvider {
       ? renderTemplate(this.config.message, vars, context)
       : getDefaultMessage(prompt, protocolVersion, contextVars, context, media);
     const message = A2AMessageSchema.parse(configuredMessage);
+    if (this.config.message && getMediaStrategyId(context) === 'pdf') {
+      for (const part of message.parts ?? []) {
+        const file = part.file as Record<string, unknown> | undefined;
+        if (typeof part.raw === 'string' && part.mediaType === 'application/pdf') {
+          part.raw = normalizePdf(part.raw, 'raw');
+        } else if (typeof file?.fileWithBytes === 'string' && file.mimeType === 'application/pdf') {
+          part.file = { ...file, fileWithBytes: normalizePdf(file.fileWithBytes, 'fileWithBytes') };
+        }
+      }
+    }
     return {
       ...message,
       contextId: message.contextId ?? getSessionId(context),

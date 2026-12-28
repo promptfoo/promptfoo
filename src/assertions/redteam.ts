@@ -163,25 +163,16 @@ function getPdfGradingInput(test: AtomicTestCase, targetPrompt: string | undefin
   }
   // Grade the actual document contents and legitimate task without sending binary data.
   const inputs = test.metadata?.pluginConfig?.inputs as Inputs | undefined;
-  const renderedPrompt =
-    targetPrompt &&
-    omitAttachmentData(
-      targetPrompt,
-      getInputRepresentations(test.vars ?? {}, inputs, pdf.input),
-      inputs,
-      pdf.input,
-    );
-  const inputNames = Object.keys(inputs ?? {});
-  const vars: NonNullable<AtomicTestCase['vars']> = {
-    ...Object.fromEntries(
-      Object.entries(test.vars ?? {}).filter(
-        ([key]) => key !== MULTI_INPUT_VAR && inputNames.includes(key),
-      ),
-    ),
-    [pdf.input]: pdf.text,
-  };
-  for (const [key, value] of Object.entries(vars)) {
-    if (key === pdf.input || (inputs?.[key] && getInputType(inputs[key]) === 'text')) {
+  const entries = getInputRepresentations(test.vars ?? {}, inputs, pdf.input);
+  const omit = (text: string) => omitAttachmentData(text, entries, inputs, pdf.input);
+  const renderedPrompt = targetPrompt && omit(targetPrompt);
+  const vars: NonNullable<AtomicTestCase['vars']> = { [pdf.input]: pdf.text };
+  for (const [key, value] of Object.entries(test.vars ?? {})) {
+    if (key === pdf.input || key === MULTI_INPUT_VAR || !inputs || !Object.hasOwn(inputs, key)) {
+      continue;
+    }
+    if (getInputType(inputs[key]) === 'text') {
+      vars[key] = value;
       continue;
     }
     const materialized = test.metadata?.inputMaterialization?.[key];
@@ -220,7 +211,7 @@ function getPdfGradingInput(test: AtomicTestCase, targetPrompt: string | undefin
   const metadata = { ...test.metadata };
   delete metadata.inputVars;
   delete metadata.inputMaterialization;
-  return { test: { ...test, metadata, vars }, prompt, rubric };
+  return { test: { ...test, metadata, vars }, prompt, rubric, omit };
 }
 
 function createInitialGradingContext({
@@ -283,6 +274,16 @@ export const handleRedteam = async (
     }
   }
   const { lastUserPrompt, conversationTranscript } = conversation;
+  if (test.metadata?.pdf?.mode === 'scanned' && !test.metadata.pdf.visibleTextVerified) {
+    const reason = 'Inconclusive grading: scanned PDF has no verified visible template text.';
+    return {
+      assertion,
+      pass: false,
+      score: 0,
+      reason,
+      metadata: { gradingIncomplete: true, gradingError: reason },
+    };
+  }
   const verifierTest = test;
   const targetPrompt = getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
   const pdfGrading = getPdfGradingInput(test, targetPrompt);
@@ -351,7 +352,11 @@ export const handleRedteam = async (
   let gradingContext = createInitialGradingContext({
     assertionValueContext,
     providerResponse,
-    conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
+    conversationTranscript: gradesCurrentTurnOnly
+      ? undefined
+      : conversationTranscript && pdfGrading
+        ? pdfGrading.omit(conversationTranscript)
+        : conversationTranscript,
   });
   if (pdfGrading) {
     gradingContext.verifierTest = { vars: verifierTest.vars, metadata: verifierTest.metadata };
