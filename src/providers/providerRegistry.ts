@@ -47,6 +47,11 @@ interface ResourceState {
 }
 
 export class ProviderRegistry {
+  readonly cleanupScope = new AsyncLocalStorage<{
+    owned: Set<IdleCleanupProvider>;
+    cleaned: WeakMap<IdleCleanupProvider, Promise<void>>;
+    closed: boolean;
+  }>();
   private readonly evaluation = new AsyncLocalStorage<EvaluationScope>();
   private readonly currentProvider = new AsyncLocalStorage<{
     state: ProviderState;
