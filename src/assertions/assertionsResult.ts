@@ -2817,39 +2817,12 @@ function nestedCopyEntryIndexes(
     // list occurrence expanded by persistence, so its copies keep
     // their roles at each path instead of becoming repeats. A
     // serialized repeat of a whole received list is distinct
-    // objects resolving to the same entries in the same order, so
-    // for lists marked as whole-list repeats of a received list,
-    // list identity here is that resolved sequence, not the array
-    // object: the copy at the same index keeps its role. Fresh
-    // lists that merely hold the same entries were never received
-    // as a list, so the copy in the second is a genuine repeat.
-    const resolvedEntryIds = new Map<GradingResult, number>();
-    const listSignatures = new Map<GradingResult[], string>();
-    const listSignature = (list: GradingResult[]): string => {
-      let signature = listSignatures.get(list);
-      if (signature === undefined) {
-        signature = list
-          .map((entry) => {
-            if (!entry || typeof entry !== 'object') {
-              return -1;
-            }
-            const resolved = resolveIdentity(entry);
-            let id = resolvedEntryIds.get(resolved);
-            if (id === undefined) {
-              id = resolvedEntryIds.size;
-              resolvedEntryIds.set(resolved, id);
-            }
-            return id;
-          })
-          .join(',');
-        listSignatures.set(list, signature);
-      }
-      return signature;
-    };
-    const seenCopies = new Map<
-      GradingResult,
-      { list: GradingResult[]; index: number; signature: string }
-    >();
+    // objects resolving to the same entries in the same order:
+    // lists marked as whole-list repeats of a received list keep
+    // their internal copy roles at each repeat. Fresh lists that
+    // merely hold the same entries were never received as a list,
+    // so the copy in the second is a genuine repeat.
+    const seenCopies = new Map<GradingResult, { list: GradingResult[]; index: number }>();
     const rootSeenCopies = new Set<GradingResult>();
     const rootRepeatIndexes = new Set<number>();
     scoringComponents.forEach((component, index) => {
@@ -2868,11 +2841,7 @@ function nestedCopyEntryIndexes(
           // redundant occurrence, so the same entry under a wrapper
           // a scorer appended is a genuine repeat, not a second
           // copy summaries may also skip.
-          seenCopies.set(resolved, {
-            list: scoringComponents,
-            index,
-            signature: listSignature(scoringComponents),
-          });
+          seenCopies.set(resolved, { list: scoringComponents, index });
         }
         rootSeenCopies.add(resolved);
       }
@@ -2946,18 +2915,20 @@ function nestedCopyEntryIndexes(
           ) {
             const resolved = resolveIdentity(component);
             const seen = seenCopies.get(resolved);
-            const signature = listSignature(components);
+            // A copy inside a marked whole-list repeat keeps its
+            // role in that list whatever claim came first: a
+            // standalone root copy claiming the allowance must not
+            // disable copy roles in every repeated received list
+            // beside it. Within one list a second occurrence at a
+            // different index is still a genuine repeat, and a copy
+            // in a fresh list after any earlier claim is genuine.
             const repeat =
               seen !== undefined &&
-              (seen.index !== index ||
-                (seen.list !== components &&
-                  !(
-                    wholeListRepeatLists.has(seen.list) &&
-                    wholeListRepeatLists.has(components) &&
-                    seen.signature === signature
-                  )));
+              (seen.list === components
+                ? seen.index !== index
+                : !wholeListRepeatLists.has(components));
             if (!seen) {
-              seenCopies.set(resolved, { list: components, index, signature });
+              seenCopies.set(resolved, { list: components, index });
             }
             for (const candidateAncestor of candidateAncestors ?? []) {
               taintedCandidatePaths.add(candidateAncestor);
@@ -3064,6 +3035,47 @@ function resolveCopyRoles(
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   receivedOwners: Set<GradingResult> = new Set(),
 ): { copyEntryIndexes: number[]; nestedCopyEntries: Record<string, number[]> } {
+  // A copy already skipped inside a marked whole-list repeat has
+  // used its copy role in that list, so the same copy standing
+  // alone at the root is a genuine addition beside the repeats,
+  // not a further redundant occurrence summaries may also skip.
+  // Without this, two wrappers around the received list plus the
+  // flattened copy at the root skip all three occurrences.
+  const reconcileRootClaims = (
+    rootIndexes: number[],
+    nested: Record<string, number[]>,
+  ): number[] => {
+    const skippedInRepeats = new Set<GradingResult>();
+    for (const [path, indexes] of Object.entries(nested)) {
+      let owner: GradingResult | undefined;
+      for (const part of path.split('.')) {
+        const index = Number(part);
+        owner = owner === undefined ? scoringComponents[index] : owner.componentResults?.[index];
+        if (!owner || typeof owner !== 'object') {
+          break;
+        }
+      }
+      if (
+        owner &&
+        typeof owner === 'object' &&
+        Array.isArray(owner.componentResults) &&
+        wholeListRepeatLists.has(owner.componentResults)
+      ) {
+        for (const index of indexes) {
+          const entry = owner.componentResults[index];
+          if (entry && typeof entry === 'object') {
+            skippedInRepeats.add(resolveIdentity(entry));
+          }
+        }
+      }
+    }
+    if (skippedInRepeats.size === 0) {
+      return rootIndexes;
+    }
+    return rootIndexes.filter(
+      (index) => !skippedInRepeats.has(resolveIdentity(scoringComponents[index])),
+    );
+  };
   let copyEntryIndexes = retainedCopyEntryIndexes(
     scoringComponents,
     isRootCopyEntry,
@@ -3079,6 +3091,18 @@ function resolveCopyRoles(
     savedCopyOriginals,
     receivedOwners,
   );
+  const reconciled = reconcileRootClaims(copyEntryIndexes, nestedCopyEntries);
+  if (reconciled.length !== copyEntryIndexes.length) {
+    copyEntryIndexes = reconciled;
+    nestedCopyEntries = nestedCopyEntryIndexes(
+      scoringComponents,
+      copyEntryIndexes,
+      changedListOwners,
+      resolveIdentity,
+      savedCopyOriginals,
+      receivedOwners,
+    );
+  }
   const seenRootStates: number[][] = [copyEntryIndexes];
   for (;;) {
     const nestedSkippedPaths = new Set<string>();
@@ -3136,12 +3160,15 @@ function resolveCopyRoles(
     for (const entry of genuineEntries) {
       excludedEntries.delete(entry);
     }
-    const revised = retainedCopyEntryIndexes(
-      scoringComponents,
-      isRootCopyEntry,
-      resolveIdentity,
-      excludedEntries,
-      savedCopyOriginals,
+    const revised = reconcileRootClaims(
+      retainedCopyEntryIndexes(
+        scoringComponents,
+        isRootCopyEntry,
+        resolveIdentity,
+        excludedEntries,
+        savedCopyOriginals,
+      ),
+      nestedCopyEntries,
     );
     if (
       revised.length === copyEntryIndexes.length &&
@@ -3325,8 +3352,16 @@ function provenanceIdsInValue(value: unknown): string[] {
 // in-process scorer, and a serialized clone reads as the scorer's
 // own entry.
 function hasStampableMetadata(node: GradingResult): boolean {
-  if (node.metadata == null) {
+  if (node.metadata === undefined) {
     return true;
+  }
+  if (node.metadata === null) {
+    // Explicit null metadata is a sentinel a scoring function can
+    // rely on: stamping it would hand the scorer an object where
+    // the grader returned null, and cleanup would then delete the
+    // property. It stays unstamped, like array and primitive
+    // metadata, so its observable value is preserved.
+    return false;
   }
   if (typeof node.metadata !== 'object' || Array.isArray(node.metadata)) {
     return false;
@@ -3657,6 +3692,43 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
     restoreCloneStamp(node, own);
   }
 
+  // Received-list signatures are snapshotted here, before the
+  // scorer runs: a scorer that edits a received array in place
+  // must not turn fresh lists matching the mutated contents into
+  // whole-list repeats of a list it never received.
+  const receivedListSignatures = new Set<string>();
+  const signatureOf = (
+    list: GradingResult[],
+    idOf: (entry: GradingResult) => string | undefined,
+  ) => {
+    if (list.length === 0) {
+      return undefined;
+    }
+    const ids: string[] = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') {
+        return undefined;
+      }
+      const id = idOf(entry);
+      if (id === undefined) {
+        return undefined;
+      }
+      ids.push(id);
+    }
+    return ids.join('\n');
+  };
+  const rootSignature = signatureOf(roots, (entry) => stamped.get(entry)?.id);
+  if (rootSignature !== undefined) {
+    receivedListSignatures.add(rootSignature);
+  }
+  for (const node of stamped.keys()) {
+    if (Array.isArray(node.componentResults)) {
+      const signature = signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id);
+      if (signature !== undefined) {
+        receivedListSignatures.add(signature);
+      }
+    }
+  }
   return {
     resolverFor(returnedRoots) {
       const clones = new Map<GradingResult, GradingResult>();
@@ -3688,39 +3760,6 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
       // occurrence. A list with any entry added, removed, or
       // reordered is not a whole-list repeat and its clones claim
       // the allowance as usual.
-      const receivedListSignatures = new Set<string>();
-      const signatureOf = (
-        list: GradingResult[],
-        idOf: (entry: GradingResult) => string | undefined,
-      ) => {
-        if (list.length === 0) {
-          return undefined;
-        }
-        const ids: string[] = [];
-        for (const entry of list) {
-          if (!entry || typeof entry !== 'object') {
-            return undefined;
-          }
-          const id = idOf(entry);
-          if (id === undefined) {
-            return undefined;
-          }
-          ids.push(id);
-        }
-        return ids.join('\n');
-      };
-      const rootSignature = signatureOf(roots, (entry) => stamped.get(entry)?.id);
-      if (rootSignature !== undefined) {
-        receivedListSignatures.add(rootSignature);
-      }
-      for (const node of stamped.keys()) {
-        if (Array.isArray(node.componentResults)) {
-          const signature = signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id);
-          if (signature !== undefined) {
-            receivedListSignatures.add(signature);
-          }
-        }
-      }
       const wholeListRepeatEntries = new Set<GradingResult>();
       for (const node of returned) {
         if (!Array.isArray(node.componentResults)) {
