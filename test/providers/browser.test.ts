@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserProvider } from '../../src/providers/browser';
+import { providerRegistry } from '../../src/providers/providerRegistry';
+import { createDeferred } from '../util/utils';
 
 const cleanupExportFixture = vi.hoisted(() => ({ active: false, value: undefined as unknown }));
 vi.mock('node:module', async (importOriginal) => {
@@ -37,6 +39,7 @@ vi.mock('playwright-extra', () => ({ addExtra: () => chromium }));
 const create = (steps: object[], config: object = {}) =>
   new BrowserProvider('browser', { config: { steps, ...config } });
 const page = {
+  goto: vi.fn(),
   click: vi.fn(),
   fill: vi.fn(),
   press: vi.fn(),
@@ -49,17 +52,20 @@ const page = {
   content: () => '<main>reply</main>',
   isClosed: vi.fn(() => false),
 };
-const context = { newPage: vi.fn(() => page), addCookies: vi.fn() };
+const context = { newPage: vi.fn(() => page), close: vi.fn(), addCookies: vi.fn() };
 const browser = { contexts: () => [], newContext: () => context, close: vi.fn() };
 const chromium = {
   use: () => {},
   plugins: { setDependencyResolution: vi.fn() },
-  launch: vi.fn(() => browser),
-  connect: vi.fn(() => browser),
+  launch: vi.fn((): object => browser),
+  connect: vi.fn((): object => browser),
   connectOverCDP: vi.fn(),
 };
 
-afterEach(() => vi.resetAllMocks());
+afterEach(async () => {
+  await providerRegistry.shutdownAll();
+  vi.resetAllMocks();
+});
 
 it.each([
   [{}, 1000, 30000],
@@ -217,7 +223,7 @@ it('reads a templated URL in the existing CDP context and closes only its new ta
   expect(tab.goto).toHaveBeenCalledWith('https://search.example/books');
   expect(caller.newContext).not.toHaveBeenCalled();
   expect(tab.close).toHaveBeenCalledOnce();
-  expect(caller.close).not.toHaveBeenCalled();
+  expect(caller.close).toHaveBeenCalledOnce();
 });
 
 it('explains how to start Chrome when the debugging endpoint is unreachable or returns HTML', async () => {
@@ -314,3 +320,529 @@ it('reports browser close failure alongside the original execution error', async
   expect(response.error).toContain('Browser cleanup error');
   expect(response.error).toContain('close failed');
 });
+
+const createNavigateStep = () => ({
+  action: 'navigate',
+  args: { url: 'https://example.com' },
+});
+
+const createPromptTypingStep = () => ({
+  action: 'type',
+  args: { selector: '#input', text: '{{prompt}}' },
+});
+
+describe('BrowserProvider lifecycle', () => {
+  const persistent = (
+    steps: object[] = [{ ...createNavigateStep(), runOnce: true }],
+    options = {},
+  ) => create(steps, { persistSession: true, ...options });
+  const connectOptions = { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' };
+  const makePage = () => ({
+    goto: vi.fn(),
+    fill: vi.fn(),
+    waitForSelector: vi.fn().mockResolvedValue({}),
+    content: vi.fn().mockResolvedValue('<html>session</html>'),
+    close: vi.fn((): void => {
+      mockPage.isClosed.mockReturnValue(true);
+    }),
+    isClosed: vi.fn().mockReturnValue(false),
+  });
+
+  let mockPage: ReturnType<typeof makePage>;
+  const close = async () => {
+    await mockPage.close();
+  };
+  const mockBrowser = {
+    newContext: vi.fn(async () => ({
+      newPage: vi.fn(async () => mockPage),
+      addCookies: vi.fn(),
+      close: vi.fn(close),
+    })),
+    close: vi.fn(close),
+  };
+  beforeEach(() => {
+    mockPage = makePage();
+    chromium.launch.mockImplementation(() => mockBrowser);
+  });
+
+  it('cleans up after an evaluation and reruns initialization on reuse', async () => {
+    const provider = persistent();
+    await providerRegistry.withEvaluation(async () => {
+      expect((await provider.callApi('one')).error).toBeUndefined();
+      expect((await provider.callApi('two')).error).toBeUndefined();
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+      expect(mockPage.goto).toHaveBeenCalledOnce();
+    });
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+    expect(mockPage.isClosed()).toBe(true);
+    expect(providerRegistry.has(provider)).toBe(false);
+
+    mockPage = makePage();
+    await providerRegistry.withEvaluation(async () => {
+      expect((await provider.callApi('new eval')).error).toBeUndefined();
+      expect(mockPage.goto).toHaveBeenCalledOnce();
+    });
+    expect(mockBrowser.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('serializes overlapping first turns without a cancelled waiter releasing the page', async () => {
+    const provider = persistent();
+    const started = createDeferred<void>();
+    const resume = createDeferred<void>();
+    mockPage.content.mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return 'first';
+    });
+    const controller = new AbortController();
+    const first = provider.callApi('first');
+    const cancelled = provider.callApi('cancel', undefined, { abortSignal: controller.signal });
+    const second = provider.callApi('second');
+    try {
+      await started.promise;
+      controller.abort();
+      await expect(cancelled).rejects.toBe(controller.signal.reason);
+      expect(mockPage.content).toHaveBeenCalledOnce();
+      resume.resolve();
+      expect((await first).output).toBe('first');
+      expect((await second).error).toBeUndefined();
+      expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+      expect(mockPage.goto).toHaveBeenCalledOnce();
+      expect(mockPage.content).toHaveBeenCalledTimes(2);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([first, second, cancelled]);
+      await provider.cleanup();
+    }
+  });
+
+  it('retains a reused session between turns in overlapping evaluation scopes', async () => {
+    const provider = persistent();
+    const firstReady = createDeferred<void>();
+    const secondReady = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    const resumeSecond = createDeferred<void>();
+    const first = providerRegistry.withEvaluation(async () => {
+      expect((await provider.callApi('first')).error).toBeUndefined();
+      firstReady.resolve();
+      await finishFirst.promise;
+    });
+    let second: Promise<void> | undefined;
+    try {
+      await firstReady.promise;
+      second = providerRegistry.withEvaluation(async () => {
+        expect((await provider.callApi('second')).error).toBeUndefined();
+        secondReady.resolve();
+        await resumeSecond.promise;
+        expect(mockPage.isClosed()).toBe(false);
+        expect((await provider.callApi('second again')).error).toBeUndefined();
+      });
+      await secondReady.promise;
+      finishFirst.resolve();
+      await first;
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+      resumeSecond.resolve();
+      await second;
+      expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+      expect(mockPage.goto).toHaveBeenCalledOnce();
+      expect(mockBrowser.close).toHaveBeenCalledOnce();
+    } finally {
+      finishFirst.resolve();
+      resumeSecond.resolve();
+      await Promise.allSettled([first, ...(second ? [second] : [])]);
+      await provider.cleanup();
+    }
+  });
+
+  it('keeps an active direct call alive when a concurrent evaluation ends', async () => {
+    const provider = persistent([]);
+    const ready = createDeferred<void>();
+    const finishEvaluation = createDeferred<void>();
+    const directStarted = createDeferred<void>();
+    const finishDirect = createDeferred<void>();
+    const evaluation = providerRegistry.withEvaluation(async () => {
+      expect((await provider.callApi('evaluation')).error).toBeUndefined();
+      ready.resolve();
+      await finishEvaluation.promise;
+    });
+    let direct: ReturnType<typeof provider.callApi> | undefined;
+    try {
+      await ready.promise;
+      const page = mockPage;
+      page.content.mockImplementationOnce(async () => {
+        directStarted.resolve();
+        await finishDirect.promise;
+        if (page.isClosed()) {
+          throw new Error('Page closed during direct call');
+        }
+        return '<html>direct result</html>';
+      });
+      direct = provider.callApi('direct');
+      await directStarted.promise;
+      finishEvaluation.resolve();
+      await evaluation;
+      expect(page.isClosed()).toBe(false);
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+      finishDirect.resolve();
+      expect(await direct).toEqual({ output: '<html>direct result</html>' });
+      await vi.waitFor(() => expect(mockBrowser.close).toHaveBeenCalledOnce());
+    } finally {
+      finishEvaluation.resolve();
+      finishDirect.resolve();
+      await Promise.allSettled([evaluation, ...(direct ? [direct] : [])]);
+      await provider.cleanup();
+    }
+  });
+
+  it('does not create a replacement session after concurrent cleanup', async () => {
+    const provider = persistent([]);
+    expect((await provider.callApi('seed')).error).toBeUndefined();
+    mockPage.isClosed.mockReturnValue(true);
+    const replacement = provider.callApi('replacement');
+    const cleanup = provider.cleanup();
+    expect((await replacement).error).toContain('Browser session was closed during cleanup');
+    await cleanup;
+    expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('does not start another action once manual cleanup has begun', async () => {
+    const provider = new BrowserProvider('test', {
+      config: {
+        persistSession: true,
+        steps: [createNavigateStep(), createPromptTypingStep()],
+      },
+    });
+    const navigating = createDeferred<void>();
+    const resume = createDeferred<null>();
+    const closing = createDeferred<void>();
+    mockPage.goto.mockImplementationOnce(() => {
+      navigating.resolve();
+      return resume.promise;
+    });
+    const close = mockBrowser.close.getMockImplementation()!;
+    mockBrowser.close.mockImplementationOnce(async () => {
+      await closing.promise;
+      await close();
+    });
+
+    const turn = provider.callApi('test');
+    await navigating.promise;
+    const cleanup = provider.cleanup();
+    resume.resolve(null);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockPage.fill).not.toHaveBeenCalled();
+      closing.resolve();
+      expect((await turn).error).toContain('Browser session was closed during cleanup');
+    } finally {
+      closing.resolve();
+      await Promise.allSettled([cleanup, turn]);
+    }
+  });
+
+  it('leaves no registered resource when a new session fails before launch', async () => {
+    const step = createNavigateStep();
+    const provider = new BrowserProvider('test', {
+      config: { cookies: 'session=test', persistSession: true, steps: [step] },
+    });
+    expect((await provider.callApi('seed')).error).toBeUndefined();
+    await provider.cleanup();
+
+    step.args.url = 'https://example.com/{{';
+    expect((await provider.callApi('broken')).error).toContain('Browser execution error');
+    expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('waits for every session teardown before reporting a cleanup failure', async () => {
+    const sessions = [makePage(), makePage()].map((page) => ({
+      page,
+      browser: {
+        newContext: vi.fn(async () => ({ newPage: vi.fn(async () => page) })),
+        close: vi.fn(async () => {
+          page.isClosed.mockReturnValue(true);
+        }),
+      },
+    }));
+    const finishLaunch = createDeferred<void>();
+    for (const { browser } of sessions) {
+      chromium.launch.mockReturnValueOnce(finishLaunch.promise.then(() => browser));
+    }
+    const provider = new BrowserProvider('test', { config: { steps: [] } });
+    const calls = Promise.all([provider.callApi('first'), provider.callApi('second')]);
+    await vi.waitFor(() => expect(chromium.launch).toHaveBeenCalledTimes(2));
+    const failure = new Error('First browser could not close');
+    sessions[0].browser.close.mockRejectedValueOnce(failure);
+    const finishSecond = createDeferred<void>();
+    sessions[1].browser.close.mockImplementationOnce(async () => {
+      await finishSecond.promise;
+      sessions[1].page.isClosed.mockReturnValue(true);
+    });
+    let settled = false;
+    let reportedError: unknown;
+    const cleanup = provider.cleanup();
+    finishLaunch.resolve();
+    const observed = cleanup.then(
+      () => {
+        settled = true;
+      },
+      (error) => {
+        settled = true;
+        reportedError = error;
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(sessions[1].browser.close).toHaveBeenCalledOnce());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expect(sessions[1].page.isClosed()).toBe(false);
+
+      finishSecond.resolve();
+      await observed;
+      expect(reportedError).toBe(failure);
+      expect(sessions[1].page.isClosed()).toBe(true);
+    } finally {
+      finishSecond.resolve();
+      await Promise.allSettled([cleanup, observed, calls]);
+      await provider.cleanup();
+    }
+    expect(sessions[0].page.isClosed()).toBe(true);
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it.each(['direct', 'evaluation', 'owned evaluation'] as const)(
+    'rejects cancelled %s calls before manual cleanup finishes',
+    async (mode) => {
+      const provider = persistent([]);
+      expect((await provider.callApi('seed')).error).toBeUndefined();
+      const closing = createDeferred<void>();
+      const originalClose = mockBrowser.close.getMockImplementation()!;
+      mockBrowser.close.mockImplementationOnce(async () => {
+        await closing.promise;
+        await originalClose();
+      });
+      let cleanupFinished = false;
+      const cleanup = provider.cleanup().then(() => {
+        cleanupFinished = true;
+      });
+      const controller = new AbortController();
+      const reason = new DOMException('Cancelled while cleanup was pending', 'AbortError');
+      const run = () =>
+        provider.callApi('cancelled', undefined, { abortSignal: controller.signal });
+      const pending =
+        mode === 'direct'
+          ? run()
+          : providerRegistry.withEvaluation(async () => {
+              if (mode === 'owned evaluation') {
+                await providerRegistry.cleanupWhenIdle([provider]);
+                await providerRegistry.useProvider(provider, controller.signal);
+              }
+              return run();
+            });
+      const rejected = vi.fn();
+      void pending.catch(rejected);
+      try {
+        controller.abort(reason);
+        await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(reason));
+        expect(cleanupFinished).toBe(false);
+        expect(mockPage.isClosed()).toBe(false);
+        expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+      } finally {
+        closing.resolve();
+        await Promise.allSettled([cleanup, pending]);
+        await provider.cleanup();
+      }
+      expect(cleanupFinished).toBe(true);
+      expect(mockBrowser.newContext).toHaveBeenCalledOnce();
+      expect(providerRegistry.has(provider)).toBe(false);
+    },
+  );
+
+  it.each(['first turn', 'reused turn'])(
+    'resets the session after a %s action error',
+    async (turn) => {
+      const provider = new BrowserProvider('test', {
+        config: {
+          persistSession: true,
+          steps: [{ ...createNavigateStep(), runOnce: true }, createPromptTypingStep()],
+        },
+      });
+      if (turn === 'reused turn') {
+        expect((await provider.callApi('one')).error).toBeUndefined();
+      }
+      mockPage.fill.mockRejectedValueOnce(new Error('Page action failed'));
+      const failed = await provider.callApi('broken');
+      expect(failed.error).toContain('Page action failed');
+      expect(mockBrowser.close).toHaveBeenCalledOnce();
+      expect(mockPage.isClosed()).toBe(true);
+
+      mockPage = makePage();
+      expect((await provider.callApi('retry')).error).toBeUndefined();
+      expect(mockPage.goto).toHaveBeenCalledOnce();
+      expect(mockPage.fill).toHaveBeenCalledWith('#input', 'retry');
+    },
+  );
+
+  it('resets the session when the response transform returns an error', async () => {
+    const transformResponse = vi
+      .fn()
+      .mockReturnValueOnce({ error: 'Response was rejected' })
+      .mockReturnValueOnce({ output: 'recovered' });
+    const provider = new BrowserProvider('test', {
+      config: {
+        persistSession: true,
+        steps: [{ ...createNavigateStep(), runOnce: true }],
+        transformResponse,
+      },
+    });
+    expect(await provider.callApi('one')).toEqual({ error: 'Response was rejected' });
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+    mockPage = makePage();
+    expect(await provider.callApi('two')).toEqual({ output: 'recovered' });
+    expect(mockPage.goto).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a transformed error response when connected context cleanup fails', async () => {
+    const context = await mockBrowser.newContext();
+    context.close.mockRejectedValueOnce(new Error('Browser closed during context cleanup'));
+    const connected = {
+      contexts: vi.fn(() => []),
+      newContext: vi.fn().mockResolvedValue(context),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    chromium.connect.mockReturnValueOnce(connected);
+    const response = { error: 'Original target error', metadata: { target: 'evidence' } };
+    const provider = new BrowserProvider('test', {
+      config: {
+        persistSession: true,
+        connectOptions,
+        steps: [],
+        transformResponse: () => response,
+      },
+    });
+    try {
+      expect(await provider.callApi('test')).toEqual({
+        ...response,
+        error: expect.stringMatching(
+          /Original target error.*Browser closed during context cleanup/,
+        ),
+      });
+      expect(context.close).toHaveBeenCalled();
+      expect(connected.close).toHaveBeenCalled();
+    } finally {
+      await provider.cleanup();
+    }
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('includes a just-started call in immediate cleanup', async () => {
+    const provider = persistent([]);
+    const pending = provider.callApi('test');
+    await provider.cleanup();
+    expect((await pending).error).toContain('Browser session was closed during initialization');
+    expect(chromium.launch).not.toHaveBeenCalled();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('closes a browser that finishes launching during cleanup', async () => {
+    const launch = createDeferred<typeof mockBrowser>();
+    chromium.launch.mockReturnValueOnce(launch.promise);
+    const provider = persistent([]);
+    const pending = provider.callApi('test');
+    await vi.waitFor(() => expect(chromium.launch).toHaveBeenCalled());
+    expect(providerRegistry.has(provider)).toBe(true);
+    const cleanup = provider.cleanup();
+    launch.resolve(mockBrowser);
+    await cleanup;
+    expect((await pending).error).toContain('Browser session was closed during initialization');
+    expect(mockBrowser.close).toHaveBeenCalledOnce();
+    expect(mockBrowser.newContext).not.toHaveBeenCalled();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it('closes an owned context when page creation fails in a connected browser', async () => {
+    const context = await mockBrowser.newContext();
+    context.newPage.mockRejectedValueOnce(new Error('Cannot create page'));
+    const connected = {
+      contexts: vi.fn(() => []),
+      newContext: vi.fn().mockResolvedValue(context),
+      close: vi.fn(),
+    };
+    chromium.connect.mockReturnValueOnce(connected);
+    const provider = persistent([], { connectOptions });
+    expect((await provider.callApi('test')).error).toContain('Cannot create page');
+    expect(context.close).toHaveBeenCalledOnce();
+    expect(connected.close).toHaveBeenCalledOnce();
+    expect(providerRegistry.has(provider)).toBe(false);
+  });
+
+  it.each([true, false])(
+    'cleans up only owned resources in a connected browser (existing context: %s)',
+    async (existing) => {
+      const context = await mockBrowser.newContext();
+      mockBrowser.newContext.mockClear();
+      const connected = {
+        contexts: vi.fn(() => (existing ? [context] : [])),
+        newContext: vi.fn().mockResolvedValue(context),
+        close: vi.fn(),
+      };
+      chromium.connect.mockReturnValueOnce(connected);
+      const provider = persistent([], { connectOptions });
+      expect((await provider.callApi('one')).error).toBeUndefined();
+      await provider.cleanup();
+      expect(connected.close).toHaveBeenCalledOnce();
+      expect(context.close).toHaveBeenCalledTimes(existing ? 0 : 1);
+      expect(mockPage.close).toHaveBeenCalledOnce();
+      expect(mockPage.isClosed()).toBe(true);
+    },
+  );
+});
+
+it('isolates supplied cookies from the shared context and renders the first navigation once', async () => {
+  const borrowed = { addCookies: vi.fn() };
+  const route = { path: 'chat' };
+  chromium.connect.mockReturnValueOnce({ ...browser, contexts: () => [borrowed] });
+  context.addCookies.mockImplementationOnce(() => {
+    route.path = 'other';
+  });
+  const target = create(
+    [{ action: 'navigate', args: { url: 'https://app.example/{{route.path}}/start?preview#tab' } }],
+    {
+      connectOptions: { mode: 'websocket', wsEndpoint: 'ws://browser.example' },
+      cookies: 'session=abc==;mode=compact;',
+    },
+  );
+  const result = await target.callApi('p', { prompt: { raw: '', label: '' }, vars: { route } });
+  expect(result.error).toBeUndefined();
+  expect(borrowed.addCookies).not.toHaveBeenCalled();
+  expect(context.addCookies).toHaveBeenCalledExactlyOnceWith([
+    { name: 'session', value: 'abc==', url: 'https://app.example/chat/start' },
+    { name: 'mode', value: 'compact', url: 'https://app.example/chat/start' },
+  ]);
+  expect(page.goto).toHaveBeenCalledWith('https://app.example/chat/start?preview#tab');
+  expect(context.close).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, '/relative', 'ftp://host', 'data:text/plain,test', 'https://{{prompt}}/chat'])(
+  'refuses to install string cookies for %s',
+  async (url) => {
+    const result = await create(url ? [{ action: 'navigate', args: { url } }] : [], {
+      cookies: 'secret=value',
+    }).callApi('tenant.example');
+    expect(result.error).toContain('fixed origin');
+    expect(result.error).not.toContain('secret');
+    expect(context.addCookies).not.toHaveBeenCalled();
+    expect(context.newPage).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['missing-value', '=secret'])(
+  'rejects malformed pairs without exposing contents',
+  async (cookies) => {
+    const result = await create([createNavigateStep()], { cookies }).callApi('p');
+    expect(result.error).toContain('expected name=value');
+    expect(result.error).not.toContain(cookies);
+  },
+);

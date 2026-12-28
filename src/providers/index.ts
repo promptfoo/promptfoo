@@ -28,6 +28,7 @@ import {
   sanitizeObject,
 } from '../util/sanitizer';
 import { getProviderEnvLayers, resolveProviderEnv } from './env';
+import { providerRegistry } from './providerRegistry';
 import { getProviderFactories, mergeProviderEnv } from './registry';
 
 import type { EnvOverrides } from '../types/env';
@@ -111,6 +112,19 @@ export async function loadApiProvider(
       ),
     ),
   );
+}
+
+/** Own both provider construction and use, including resources acquired before a load fails. */
+export function withOwnedProvider<T>(
+  id: string,
+  options: ProviderOptions,
+  run: (provider: ApiProvider) => Promise<T>,
+): Promise<T> {
+  return providerRegistry.withEvaluation(async () => {
+    const provider = await loadApiProvider(id, { options });
+    await providerRegistry.cleanupWhenIdle([provider]);
+    return providerRegistry.withProvider(provider, () => run(provider));
+  });
 }
 
 function registerProviderDeclaration(

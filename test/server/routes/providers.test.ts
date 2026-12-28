@@ -434,3 +434,31 @@ it('uses the target reply in remote discovery and returns structured tool metada
   const turns = calls.filter((c) => c.body.task === 'target-purpose-discovery');
   expect(turns[1]?.body.state).toMatchObject({ answers: ['reply-1'] });
 });
+
+it.each(['test', 'test-session', 'discover'])(
+  'releases the %s provider after its final turn',
+  async (route) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'count.cjs');
+    const closed = path.join(dir, 'closed');
+    fs.writeFileSync(
+      file,
+      `module.exports=class {
+    count = 0;
+    id(){return 'owned';}
+    async callApi(){return {output: 'reply-' + ++this.count};}
+    cleanup(){require('node:fs').appendFileSync(${JSON.stringify(closed)}, this.count + ' ');}
+  }`,
+    );
+    const options = { id: 'file://' + file };
+    const body =
+      route === 'test'
+        ? { providerOptions: options }
+        : route === 'test-session'
+          ? { provider: options }
+          : options;
+    await post(route, body).expect(200);
+    expect(fs.readFileSync(closed, 'utf8')).toBe(route === 'test-session' ? '2 ' : '1 ');
+  },
+);
