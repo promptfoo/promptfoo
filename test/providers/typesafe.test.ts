@@ -765,6 +765,9 @@ describe('malformed response eviction', () => {
 
   it.each([
     { type: 'choice', choice: 'billing' },
+    { type: 'choice', probabilities: { billing: 1 } },
+    { type: 'choice', probabilities: { billing: 1.1, technical: -0.1, sales: 0 } },
+    { type: 'choice', probabilities: { billing: 1, technical: 0, other: 0 } },
     { type: 'choice', probabilities: { billing: 0.1, technical: '0.9', sales: 0 } },
   ])('replaces invalid probabilities %j', async (invalid) => {
     reply({ answers: { classification: invalid } });

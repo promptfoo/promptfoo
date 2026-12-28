@@ -141,8 +141,8 @@ function hasMediaGradingContent(prompt: string): boolean {
   );
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
+function isScore(value: unknown, max = 1): value is number {
+  return typeof value === 'number' && value >= 0 && value <= max;
 }
 
 /**
@@ -305,7 +305,12 @@ export class TypeSafeProvider implements ApiProvider {
     }
 
     const { probabilities } = result.answers.classification;
-    if (!isPlainObject(probabilities) || !Object.values(probabilities).every(isFiniteNumber)) {
+    const names = Object.keys(criteria);
+    if (
+      !isPlainObject(probabilities) ||
+      Object.keys(probabilities).length !== names.length ||
+      !names.every((label) => isScore(probabilities[label]))
+    ) {
       return result.malformed();
     }
     return { ...result.response, classification: probabilities as Record<string, number> };
@@ -341,7 +346,7 @@ export class TypeSafeProvider implements ApiProvider {
     const answer = result.answers.grade;
     const raw = levels ? answer.score : answer.noul;
     const top = levels ? levels.length - 1 : 1;
-    if (!isFiniteNumber(raw) || raw < 0 || raw > top) {
+    if (!isScore(raw, top)) {
       return result.malformed();
     }
 
