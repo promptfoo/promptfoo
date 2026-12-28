@@ -1,5 +1,5 @@
 import { getBedrockGovCloudTextRates } from '../bedrock/openaiGovCloudPricing';
-import { MANTLE_GROK_RATES } from '../bedrock/openaiModels';
+import { bedrockTierMultiplier, MANTLE_GROK_RATES } from '../bedrock/openaiModels';
 import { getOpenAiSearchToolType } from '../nativeSearch';
 import { getGpt6Variant, isGpt6Model } from './gpt6';
 import {
@@ -612,10 +612,6 @@ const EMBEDDING_RATES = buildRateTable<OpenAITextRates>([
 const TEXT_MODELS_BY_ID = new Map(OPENAI_BILLING_MODELS.map((model) => [model.id, model]));
 
 const GPT_5_6_MODELS = new Set(['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']);
-const GROK_TIER_MULTIPLIERS = new Map([
-  ['priority', 1.75],
-  ['flex', 0.5],
-]);
 const BEDROCK_MANTLE_TEXT_RATES = buildRateTable<OpenAITextRates>([
   {
     models: ['gpt-5.6', 'gpt-5.6-sol'],
@@ -969,7 +965,7 @@ function getBedrockTextRates(
   };
   const grok = MANTLE_GROK_RATES.get(billingModelName.replace(/^xai\./, ''));
   if (grok) {
-    const tierMultiplier = standardTier ? 1 : GROK_TIER_MULTIPLIERS.get(options.serviceTier ?? '');
+    const tierMultiplier = standardTier ? 1 : bedrockTierMultiplier(options.serviceTier);
     // No cache-write price is published. An explicit input rate covers all input tokens.
     if (
       runtime ||

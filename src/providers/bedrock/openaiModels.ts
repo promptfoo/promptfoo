@@ -22,6 +22,11 @@ export const BEDROCK_OPENAI_MANTLE_REGIONS = new Map<string, readonly string[]>(
   ['openai.gpt-5.4', ['us-east-1', 'us-east-2', 'us-west-2', 'us-gov-west-1']],
 ]);
 
+// Bedrock token prices relative to Standard for models offering these tiers.
+export function bedrockTierMultiplier(tier?: string | null): number | undefined {
+  return tier === 'priority' ? 1.75 : tier === 'flex' ? 0.5 : undefined;
+}
+
 // Commercial Standard USD per million tokens and in-region availability from the
 // Grok model cards. GovCloud rates are 20% higher (AWS Price List, AmazonBedrock).
 export const MANTLE_GROK_RATES = new Map([

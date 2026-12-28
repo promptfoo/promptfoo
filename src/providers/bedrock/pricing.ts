@@ -11,6 +11,7 @@ import {
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
+import { bedrockTierMultiplier } from './openaiModels';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -612,8 +613,7 @@ export function calculateBedrockCost(
   const isGlobalEndpoint =
     normalizedModelId.startsWith('global.') || normalizedModelId.includes('/global.');
   const geographicMultiplier = isGlobalEndpoint ? 1 : 1.1;
-  const serviceTierMultiplier =
-    serviceTier?.type === 'priority' ? 1.75 : serviceTier?.type === 'flex' ? 0.5 : 1;
+  const serviceTierMultiplier = bedrockTierMultiplier(serviceTier?.type) ?? 1;
   // Model cards quote global Standard rates per million tokens. The input count
   // here excludes the separately metered cache reads and writes.
   const profileCost = (
@@ -660,7 +660,7 @@ export function calculateBedrockCost(
     }
     return profileCost(
       { input: 2, output: 6, read: 0.5, write: 0 },
-      (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
+      geographicMultiplier * serviceTierMultiplier * (govCloud ? 1.2 : 1),
     );
   }
   const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
