@@ -13,6 +13,7 @@ interface VariableMarkdownCellProps {
 
 const components: Components = {
   img: ({ src, alt, title }) => {
+    'use no memo';
     const url = typeof src === 'string' ? src : undefined;
     return (
       <img
@@ -28,6 +29,7 @@ const components: Components = {
 
 const VariableMarkdownCell = React.memo(
   function VariableMarkdownCell({ value, maxTextLength }: VariableMarkdownCellProps) {
+    'use no memo'; // Failed media can change its retry key without changing the Markdown.
     return (
       <MarkdownErrorBoundary fallback={value}>
         <TruncatedText
