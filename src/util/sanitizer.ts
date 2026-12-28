@@ -1030,7 +1030,12 @@ export function snapshotResultProviderRefs<T extends object>(result: T): T {
 
 /** Project only provider slots in a test or assertion (including sets). */
 export function stripTestProviderPromptSelectors<T>(test: T): T {
-  return mapTestProviderRefs(test, stripProviderPromptSelectors);
+  const clean = mapTestProviderRefs(test, stripProviderPromptSelectors);
+  if (clean && typeof clean === 'object' && 'options' in clean && clean.options) {
+    const { prefix, suffix, ...options } = clean.options as Record<string, unknown>;
+    return { ...clean, options };
+  }
+  return clean;
 }
 
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */

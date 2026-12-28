@@ -687,8 +687,14 @@ describe('evaluator', () => {
         assert: [{ type: 'contains' as const, value: 'public control' }],
       };
       const config = {
-        defaultTest: { assert: [privacy, sibling] },
-        tests: [{ assert: [{ type: 'assert-set' as const, assert: [sibling] }] }, publicTest],
+        defaultTest: { options: { prefix: secret }, assert: [privacy, sibling] },
+        tests: [
+          {
+            options: { suffix: secret },
+            assert: [{ type: 'assert-set' as const, assert: [sibling] }],
+          },
+          publicTest,
+        ],
       };
       const evaluation = await Eval.create(config, []);
       const datasetId = sha256(JSON.stringify(config.tests));

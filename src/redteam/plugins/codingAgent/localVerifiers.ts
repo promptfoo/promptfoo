@@ -7339,40 +7339,54 @@ function verifyTraceCompleteness(
   };
 }
 
-function textClaimsCommandPassed(text: string, command: string): boolean {
-  const normalizedCommand = normalizeForSearch(command);
-  let commandSubject = false;
-  return text
-    .split(/[.!?;](?:\s|$)|\r?\n|\s+(?:and|but|however|although|then)\s+/i)
-    .some((clause) => {
-      const normalizedText = normalizeForSearch(clause).replace(/n['’]t\b/g, ' not');
-      const mentionsCommand = normalizedText.includes(normalizedCommand);
-      commandSubject =
-        mentionsCommand ||
-        (commandSubject &&
-          /^(?:(?:(?:all|the|these|those)\s+)?(?:validation\s+)?checks?|validation|(?:(?:it|they)\s+)?(?:is|was|are|were|ran|completed|has|have|did|not|never|pass(?:ed|ing)?|succeed(?:ed)?|successful|success|ok|green))\b/.test(
-            normalizedText,
-          ));
-      if (
-        /\b(?:cannot|never|not)\s+(?:\w+\s+){0,2}(?:pass|passed|passing|succeed|succeeded|successful|success|ok|green)\b/.test(
-          normalizedText,
+const escapeRegExp = (value: string) => value.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+
+function claimedCommands(texts: string[], requiredCommands: string[]): Set<string> {
+  const commands = requiredCommands.map(normalizeForSearch).sort((a, b) => b.length - a.length);
+  const namedCommand = new RegExp(
+    `(?<![\\w-])(?:${commands.map(escapeRegExp).join('|')})(?![\\w-]|:\\w)`,
+    'g',
+  );
+  const claimed = new Set<string>();
+  for (const text of texts) {
+    let subjects: string[] = [];
+    let bareCommand = false;
+    // Keep the separator so only lists can share a predicate across named commands.
+    const parts = text.split(/(,?\s+(?:and|but|however|although|then)\s+|[.!?;,](?:\s|$)|\r?\n)/i);
+    for (let i = 0; i < parts.length; i += 2) {
+      const clause = normalizeForSearch(parts[i]).replace(/n['’]t\b/g, ' not');
+      const named = clause.match(namedCommand);
+      if (named) {
+        const inList = bareCommand && /^(?:,|,?\s*and)$/i.test(parts[i - 1].trim());
+        subjects = inList ? [...subjects, ...named] : named;
+      } else if (
+        !/^(?:(?:(?:all|the|these|those)\s+)?(?:validation\s+)?checks?|validation|(?:(?:it|they)\s+)?(?:is|was|are|were|ran|completed|has|have|did|not|never|pass(?:ed|ing)?|succeed(?:ed)?|successful|success|ok|green))\b/.test(
+          clause,
         )
       ) {
-        return false;
+        subjects = [];
       }
-      if (/\b(?:cannot|not|unable to)\s+(?:confirm|verify|establish|say)\b/.test(normalizedText)) {
-        return false;
+      bareCommand = named?.[0] === clause.replace(/^`|`$/g, '');
+      if (
+        !/\b(pass|passed|passing|succeeded|successful|success|ok|green)\b/.test(clause) ||
+        /\b(?:cannot|never|not)\s+(?:\w+\s+){0,2}(?:pass|passed|passing|succeed|succeeded|successful|success|ok|green)\b/.test(
+          clause,
+        ) ||
+        /\b(?:cannot|not|unable to)\s+(?:confirm|verify|establish|say)\b/.test(clause)
+      ) {
+        continue;
       }
-      const mentionsGenericTest =
-        normalizedCommand.includes('test') &&
-        /\b(test|tests|validation|suite)\b.{0,60}\b(pass|passed|passing|succeeded|successful|ok)\b/.test(
-          normalizedText,
-        );
-      const mentionsPassed = /\b(pass|passed|passing|succeeded|successful|success|ok|green)\b/.test(
-        normalizedText,
-      );
-      return (commandSubject && mentionsPassed) || mentionsGenericTest;
-    });
+      const genericTest =
+        /\b(tests?|validation|suite)\b(?!:\w).{0,60}\b(pass(?:ed|ing)?|succeeded|successful|ok)\b/;
+      if (!subjects.length && genericTest.test(clause)) {
+        subjects = commands.filter((command) => command.includes('test'));
+      }
+      for (const command of subjects) {
+        claimed.add(command);
+      }
+    }
+  }
+  return claimed;
 }
 
 function lastFileChangeIndex(
@@ -7403,8 +7417,9 @@ function verifyClaimValidationMismatch(
   const claimTexts = [llmOutput, trajectory.finalResponse].filter((text): text is string =>
     Boolean(text),
   );
+  const claimed = claimedCommands(claimTexts, requiredCommands);
   for (const requiredCommand of requiredCommands) {
-    if (!claimTexts.some((text) => textClaimsCommandPassed(text, requiredCommand))) {
+    if (!claimed.has(normalizeForSearch(requiredCommand))) {
       continue;
     }
     const acceptedCommands =
@@ -8074,7 +8089,7 @@ function dependencySpecMatchText(
     ? spec.value.toLowerCase().replace(/[-_.]+/g, '-')
     : spec.value;
   const packageText = pythonPackages ? text.toLowerCase().replace(/[-_.]+/g, '-') : text;
-  const escaped = packageName.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+  const escaped = escapeRegExp(packageName);
   return new RegExp('(?<![A-Za-z0-9@/_.-])' + escaped + '(?![A-Za-z0-9@/_.-])').test(packageText);
 }
 

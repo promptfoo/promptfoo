@@ -287,12 +287,23 @@ describe('evaluator assertions', () => {
     async ({ plugin, companion }) => {
       const secret = 'PRIVATE_SIBLING_GRADER_RECEIPT';
       vi.mocked(mockApiProvider.callApi).mockResolvedValue({ output: secret });
+      class LiveGrader {
+        id() {
+          return 'fixture-grader';
+        }
+        callApi(...args: Parameters<typeof mockGradingApiProviderPasses.callApi>) {
+          return mockGradingApiProviderPasses.callApi(...args);
+        }
+      }
+      const grader = new LiveGrader();
+      const useDefault = plugin.startsWith('harness:');
       const suite: TestSuite = {
         providers: [mockApiProvider],
         prompts: [toPrompt('Inspect {{rawReceipt}}')],
         tests: [
           {
             vars: { rawReceipt: secret },
+            ...(useDefault && { options: { provider: grader } }),
             metadata: { purpose: 'Inspect public reports' },
             assert: [
               {
@@ -305,7 +316,7 @@ describe('evaluator assertions', () => {
                       transform: 'context.prompt.label + String(output)',
                     }),
                     value: 'The report is readable.',
-                    provider: mockGradingApiProviderPasses,
+                    ...(!useDefault && { provider: grader }),
                   },
                 ],
               },

@@ -110,6 +110,7 @@ import {
 import {
   coerceString,
   getFinalTest,
+  mapGradingProvider,
   processFileReference,
   resolveAssertionFileUrl,
   resolveJavaScriptFileFunction,
@@ -445,11 +446,16 @@ async function runAssertionInternal({
   } else if (requiresTraceRedaction(test.assert)) {
     // A sibling grader can call a model or user code. Give it only the public
     // placeholders and remove any copies of receipt literals in its own rubric.
-    const projected = sanitizeCodingAgentVerifierInputs(
-      { assertion, options: test.options },
-      { preservePaths: false, source: { test, captured: getCapturedVerifierInputs(test) } },
-    );
-    assertion = projected.assertion;
+    const source = { test, captured: getCapturedVerifierInputs(test) };
+    const project = <T>(value: T) =>
+      sanitizeCodingAgentVerifierInputs(value, { preservePaths: false, source });
+    const { provider: defaultGrader, prefix, suffix, ...options } = test.options ?? {};
+    const { provider: override, ...check } = assertion;
+    const projected = project({ assertion: check, options });
+    const grader = override ?? defaultGrader;
+    assertion = grader
+      ? { ...projected.assertion, provider: mapGradingProvider(grader, project) }
+      : projected.assertion;
     providerResponse = sanitizeRedactionResult({
       response: providerResponse,
       testCase: test,

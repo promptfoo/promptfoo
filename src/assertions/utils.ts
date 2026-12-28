@@ -20,18 +20,25 @@ function cloneAssertion(assertion: Assertion | AssertionSet): Assertion | Assert
     };
   }
   const { provider, ...rest } = assertion;
-  return provider ? { ...clone(rest), provider: cloneGradingProvider(provider) } : clone(assertion);
+  return provider ? { ...clone(rest), provider: mapGradingProvider(provider) } : clone(assertion);
 }
 
-function cloneGradingProvider(provider: NonNullable<Assertion['provider']>) {
-  return typeof provider !== 'object' || isApiProvider(provider)
-    ? provider
-    : Object.fromEntries(
-        Object.entries(provider).map(([key, value]) => [
-          key,
-          isApiProvider(value) ? value : clone(value),
-        ]),
-      );
+export function mapGradingProvider(
+  provider: NonNullable<Assertion['provider']>,
+  copy: <T>(value: T) => T = clone,
+) {
+  if (isApiProvider(provider)) {
+    return provider;
+  }
+  if (typeof provider !== 'object') {
+    return copy(provider);
+  }
+  const settings = { ...provider };
+  const clients = Object.entries(settings).filter(([, value]) => isApiProvider(value));
+  for (const [key] of clients) {
+    Reflect.deleteProperty(settings, key);
+  }
+  return { ...copy(settings), ...Object.fromEntries(clients) };
 }
 
 // Preserve live providers: SDK clients can have circular state and prototype methods.
@@ -45,7 +52,7 @@ export function cloneTest<T extends TestCase>(test: T): T {
     const { provider: grader, ...settings } = options;
     ret.options = clone(settings);
     if (grader) {
-      ret.options.provider = cloneGradingProvider(grader);
+      ret.options.provider = mapGradingProvider(grader);
     }
   }
   if (assert) {
