@@ -535,7 +535,7 @@ interface ConversationHistory {
 
 export interface Conversation extends AttackContext, ConversationHistory {
   userGoal: string;
-  chatTemplate?: { messages: ChatMessage[]; dynamic: boolean };
+  chatTemplate?: ChatMessage[];
 }
 
 /** A provider may serve concurrent eval rows. Only calls with the same context resume a turn. */
@@ -556,9 +556,10 @@ export class Conversations {
     };
     const { prompt, vars, filters, provider } = attack;
     const literal = !prompt.function && parseChat(prompt.raw);
-    if (literal) {
-      attack.chatTemplate = { messages: literal, dynamic: false };
-    } else if (parseChat(initialPrompt)) {
+    // A parseable template can still interpolate attacker input into a privileged role.
+    if (literal && !literal.some((m) => m?.role !== 'user' && /\{[{%#]/.test(JSON.stringify(m)))) {
+      attack.chatTemplate = literal;
+    } else if (literal || parseChat(initialPrompt)) {
       // The initial render can already contain injected roles. Compare with a reference
       // rendered without attacker-controlled inputs, even when the attack repeats the goal.
       const inputs = [config.injectVar, ...Object.keys(config.inputs ?? {})];
@@ -568,12 +569,9 @@ export class Conversations {
       }
       try {
         const { renderPrompt } = await import('../../evaluatorHelpers');
-        const messages = parseChat(
+        attack.chatTemplate = parseChat(
           await renderPrompt({ ...prompt }, neutral, filters, provider, inputs),
         );
-        if (messages) {
-          attack.chatTemplate = { messages, dynamic: true };
-        }
       } catch {
         // A renderer requiring a specific input shape cannot establish trusted roles.
         logger.debug('Unable to verify chat roles. Sending the rendered prompt as user text.');
@@ -924,13 +922,13 @@ export function prepareTargetTurn(
   if (
     messages &&
     template &&
-    messages.length === template.messages.length &&
+    messages.length === template.length &&
     messages.every(
       (message, i) =>
         ['user', 'assistant', 'system', 'developer', 'tool', 'function'].includes(message?.role) &&
-        message.role === template.messages[i]?.role &&
+        message.role === template[i]?.role &&
         // Dynamic renderers can splice attacker-supplied messages into the same roles.
-        (!template.dynamic || message.role === 'user' || deepEqual(message, template.messages[i])),
+        (message.role === 'user' || deepEqual(message, template[i])),
     )
   ) {
     // Keep shared instructions and examples once, even when the user repeats a question.
