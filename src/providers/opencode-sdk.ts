@@ -498,7 +498,7 @@ interface OpenCodeSessionPath {
 interface OpenCodeSessionHandle {
   id: string;
   query?: OpenCodeSessionQuery;
-  deletion?: Promise<boolean>;
+  deletion?: Promise<void>;
 }
 
 interface OpenCodePreparedCall {
@@ -1904,17 +1904,19 @@ export class OpenCodeSDKProvider implements ApiProvider {
     session: OpenCodeSessionHandle,
     client: OpenCodeClient | undefined,
     config: OpenCodeSDKConfig,
-  ): Promise<boolean> {
+  ): Promise<void> {
     // Shutdown and the call's finally block can both try to delete a new session.
     return (session.deletion ??= this.withProcessDeadline((signal) =>
       this.deleteSession(session, client, signal),
     ).then(
-      () => true,
+      () => {
+        this.sessionsForCleanup.delete(session);
+      },
       (error) => {
         logger.debug('Failed to delete OpenCode session', {
           error: this.formatCallError(error, config),
         });
-        return false;
+        this.sessionsForCleanup.add(session);
       },
     ));
   }
@@ -2271,14 +2273,11 @@ export class OpenCodeSDKProvider implements ApiProvider {
       const session = { id: sessionId, query: sessionQuery };
       let releaseCreation: (() => void) | undefined;
       if (processSignal) {
-        const discard = async () => {
-          this.sessionsForCleanup.add(session);
-          if (await this.deleteSessionOnce(session, client, config)) {
-            this.sessionsForCleanup.delete(session);
-            if (this.sessions.get(sessionCacheKey) === session) {
-              this.sessions.delete(sessionCacheKey);
-            }
+        const discard = () => {
+          if (this.sessions.get(sessionCacheKey) === session) {
+            this.sessions.delete(sessionCacheKey);
           }
+          return this.deleteSessionOnce(session, client, config);
         };
         if (processSignal.aborted) {
           await discard();
@@ -2925,11 +2924,8 @@ export class OpenCodeSDKProvider implements ApiProvider {
           }
           releaseCreation?.();
           releaseRemoteSession?.();
-          if (
-            ephemeralSession &&
-            !(await this.deleteSessionOnce(ephemeralSession, sessionClient, config))
-          ) {
-            this.sessionsForCleanup.add(ephemeralSession);
+          if (ephemeralSession) {
+            await this.deleteSessionOnce(ephemeralSession, sessionClient, config);
           }
         }
       });
