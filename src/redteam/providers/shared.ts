@@ -705,12 +705,14 @@ export async function getTargetResponse(
 
 interface TraceableRedteamGrader<TResult, TArgs extends unknown[]> {
   id: string;
-  getResult: (
+  getResult(
     prompt: string,
     output: string,
     test: AtomicTestCase,
+    provider: ApiProvider | undefined,
+    renderedValue: Assertion['value'],
     ...args: TArgs
-  ) => Promise<TResult>;
+  ): Promise<TResult>;
 }
 
 /** Trace every strategy grader at one boundary, including graders with custom getResult methods. */
@@ -719,9 +721,20 @@ export function runRedteamGrader<TResult, TArgs extends unknown[]>(
   prompt: string,
   output: string,
   test: AtomicTestCase,
+  provider: ApiProvider | undefined,
+  assertion: AssertionOrSet | undefined,
   ...args: TArgs
 ): Promise<TResult> {
-  const invoke = () => grader.getResult(prompt, output, test, ...args);
+  const selected = isSingleAssertion(assertion) ? assertion : undefined;
+  if (selected?.provider || selected?.rubricPrompt) {
+    const options = {
+      ...test.options,
+      provider: selected.provider || test.options?.provider,
+      rubricPrompt: selected.rubricPrompt || test.options?.rubricPrompt,
+    };
+    test = { ...test, options };
+  }
+  const invoke = () => grader.getResult(prompt, output, test, provider, selected?.value, ...args);
   const tracingContext = getProviderCallTracingContext();
   if (!tracingContext) {
     return invoke();
@@ -1183,16 +1196,6 @@ export function buildGraderResultAssertion(
     return { ...assertToUse, value: rubric };
   }
   return undefined;
-}
-
-export function getGraderAssertionValue(
-  assertToUse: AssertionOrSet | undefined,
-): Assertion['value'] | undefined {
-  if (!isSingleAssertion(assertToUse)) {
-    return undefined;
-  }
-
-  return assertToUse.value;
 }
 
 export interface SuccessfulAttack {
