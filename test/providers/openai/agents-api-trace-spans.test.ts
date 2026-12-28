@@ -5,6 +5,7 @@ import { normalizeHostedTrace } from '../../../src/providers/openai/agents-api-t
 import { sanitizeTraceAttributes } from '../../../src/tracing/sanitizeAttributes';
 
 const traceId = 'b94f3ef2d9574e71a3084b13865d60b8';
+const invalidTrace = 'Invalid hosted OTLP trace';
 const parentId = '6f3b409971b19c81';
 
 function attribute(key: string, stringValue: string) {
@@ -81,13 +82,13 @@ function importWithRedaction(key: string, args: unknown = { order_id: '417', lim
 describe('normalizeHostedTrace', () => {
   it('attaches the native tree to each invocation, including children listed before their root', () => {
     const native = payload(tool, model, root);
-    const { spans, complete } = normalizeHostedTrace(native, parentId, false);
+    const { spans, complete } = normalizeHostedTrace(native, parentId);
     expect(complete).toBe(true);
     expect(spans).toHaveLength(3);
     const hostedRoot = spans.find((span) => span.parentSpanId === parentId)!;
     expect(hostedRoot.name).toBe('invoke_agent');
     expect(spans.filter((span) => span.parentSpanId === hostedRoot.spanId)).toHaveLength(2);
-    expect(normalizeHostedTrace(native, parentId, false).spans).toEqual(spans);
+    expect(normalizeHostedTrace(native, parentId).spans).toEqual(spans);
     const other = normalizeHostedTrace(native, 'aaaaaaaaaaaaaaaa', false).spans;
     expect(other.every((span) => spans.every((s) => s.spanId !== span.spanId))).toBe(true);
   });
@@ -169,7 +170,7 @@ describe('normalizeHostedTrace', () => {
         attribute(completenessKey, `{${fields}}`),
       ],
     };
-    expect(() => normalizeHostedTrace(payload(ambiguous), parentId, false)).toThrow();
+    expect(() => normalizeHostedTrace(payload(ambiguous), parentId)).toThrow();
   });
 
   it('accepts whitespace and escaped keys in an unambiguous completeness marker', () => {
@@ -183,7 +184,7 @@ describe('normalizeHostedTrace', () => {
         ),
       ],
     };
-    expect(normalizeHostedTrace(payload(attested), parentId, false).complete).toBe(true);
+    expect(normalizeHostedTrace(payload(attested), parentId).complete).toBe(true);
   });
 
   it('stores timings, status and tool identity without content or source span names', () => {
@@ -191,11 +192,7 @@ describe('normalizeHostedTrace', () => {
       ...tool,
       status: { code: 'STATUS_CODE_ERROR', message: 'private status detail' },
     };
-    const normalized = normalizeHostedTrace(
-      payload(root, failedTool, model),
-      parentId,
-      false,
-    ).spans;
+    const normalized = normalizeHostedTrace(payload(root, failedTool, model), parentId).spans;
     const storedTool = normalized.find((span) => span.attributes?.['tool.name'] === 'lookup_order');
     expect(storedTool).toMatchObject({
       startTime: 1700000000000,
@@ -221,7 +218,7 @@ describe('normalizeHostedTrace', () => {
         },
       ],
     };
-    const { spans, complete } = normalizeHostedTrace(data, parentId, false);
+    const { spans, complete } = normalizeHostedTrace(data, parentId);
     expect(complete).toBe(true);
     expect(spans.find((s) => s.name === 'invoke_agent')?.statusCode).toBe(2);
     expect(spans.find((s) => s.name === 'execute_tool lookup_order')?.statusCode).toBe(1);
@@ -246,7 +243,7 @@ describe('normalizeHostedTrace', () => {
         },
       ],
     };
-    const { spans, complete } = normalizeHostedTrace(data, parentId, false);
+    const { spans, complete } = normalizeHostedTrace(data, parentId);
     expect(complete).toBe(true);
     expect(
       spans.map((s) => [
@@ -324,11 +321,11 @@ describe('normalizeHostedTrace', () => {
       [root, uncertain],
       [uncertain, root],
     ]) {
-      expect(normalizeHostedTrace(payload(...spans), parentId, false).complete).toBe(false);
+      expect(normalizeHostedTrace(payload(...spans), parentId).complete).toBe(false);
     }
-    expect(normalizeHostedTrace(payload(root, chat), parentId, false).complete).toBe(true);
+    expect(normalizeHostedTrace(payload(root, chat), parentId).complete).toBe(true);
     expect(
-      normalizeHostedTrace(payload(root, { ...model, droppedAttributesCount: 1 }), parentId, false)
+      normalizeHostedTrace(payload(root, { ...model, droppedAttributesCount: 1 }), parentId)
         .complete,
     ).toBe(true);
     const resource = { attributes: [attribute('gen_ai.request.model', 'resource-model')] };
@@ -343,7 +340,6 @@ describe('normalizeHostedTrace', () => {
           ],
         },
         parentId,
-        false,
       );
     expect(withResource(chat).spans.map((s) => s.name)).toContain('chat resource-model');
     expect(withResource(model, 1).spans.map((s) => s.name)).toContain('chat gpt-6-astra');
@@ -356,7 +352,6 @@ describe('normalizeHostedTrace', () => {
           ],
         },
         parentId,
-        false,
       ).complete,
     ).toBe(false);
   });
@@ -383,7 +378,7 @@ describe('normalizeHostedTrace', () => {
         ],
       };
       const call = { ...tool, status: { code: 'UNSET' }, droppedEventsCount, events: [event] };
-      const saved = normalizeHostedTrace(payload(root, call), parentId, false).spans[1];
+      const saved = normalizeHostedTrace(payload(root, call), parentId).spans[1];
       expect(saved).toMatchObject({
         statusCode,
         attributes: { 'promptfoo.openai.error_status_complete': evidence },
@@ -394,8 +389,8 @@ describe('normalizeHostedTrace', () => {
 
   it.each([-1, 'bad', '4294967296'])('rejects invalid dropped event count %s', (count) => {
     expect(() =>
-      normalizeHostedTrace(payload(root, { ...tool, droppedEventsCount: count }), parentId, false),
-    ).toThrow('Invalid hosted OTLP trace');
+      normalizeHostedTrace(payload(root, { ...tool, droppedEventsCount: count }), parentId),
+    ).toThrow(invalidTrace);
   });
 
   it.each([
@@ -422,7 +417,7 @@ describe('normalizeHostedTrace', () => {
           ...(errorType === undefined ? [] : [attribute('error.type', errorType)]),
         ],
       };
-      const saved = normalizeHostedTrace(payload(root, call), parentId, false).spans[1];
+      const saved = normalizeHostedTrace(payload(root, call), parentId).spans[1];
       expect(saved.statusCode).toBe(code);
       expect(typeof saved.attributes?.['promptfoo.openai.error_status_complete'] === 'string').toBe(
         known,
@@ -460,7 +455,6 @@ describe('normalizeHostedTrace', () => {
             ],
           },
           parentId,
-          false,
         ).spans[1];
       };
       expect(read(false, 'OK')).toMatchObject({
@@ -488,7 +482,7 @@ describe('normalizeHostedTrace', () => {
         },
       ],
     };
-    const [inherited, overridden] = normalizeHostedTrace(snapshot, parentId, false).spans;
+    const [inherited, overridden] = normalizeHostedTrace(snapshot, parentId).spans;
     expect(inherited.statusCode).toBe(2);
     expect(overridden.statusCode).toBe(1);
   });
@@ -516,7 +510,7 @@ describe('normalizeHostedTrace', () => {
           },
         ],
       };
-      const { spans } = normalizeHostedTrace(trace, parentId, false);
+      const { spans } = normalizeHostedTrace(trace, parentId);
       expect(spans.map((span) => span.statusCode)).toEqual([2, 2, 2]);
       expect(conversions).toBe(1);
     } finally {
@@ -550,7 +544,7 @@ describe('normalizeHostedTrace', () => {
         attributes: [...tool.attributes, { key: 'http.status_code', value }],
       };
       const normalized = (s: typeof span) =>
-        normalizeHostedTrace(payload(root, s), parentId, false).spans.find(
+        normalizeHostedTrace(payload(root, s), parentId).spans.find(
           (saved) => saved.name === 'execute_tool lookup_order',
         );
       expect(normalized(span)).toMatchObject({
@@ -589,7 +583,7 @@ describe('normalizeHostedTrace', () => {
         status: { code, message },
         attributes: [...tool.attributes, { key, value }],
       };
-      const { spans, complete } = normalizeHostedTrace(payload(root, call), parentId, false);
+      const { spans, complete } = normalizeHostedTrace(payload(root, call), parentId);
       expect(complete).toBe(true);
       const saved = spans.find((span) => span.name === 'execute_tool lookup_order');
       expect(saved?.statusCode).toBe(expectedCode);
@@ -623,9 +617,7 @@ describe('normalizeHostedTrace', () => {
           attribute('gen_ai.tool.name', name),
         ],
       };
-      expect(() => normalizeHostedTrace(payload(root, namedTool), parentId, false)).toThrow(
-        'Invalid hosted OTLP trace',
-      );
+      expect(() => normalizeHostedTrace(payload(root, namedTool), parentId)).toThrow(invalidTrace);
       const namedModel = {
         ...model,
         attributes: [
@@ -633,9 +625,7 @@ describe('normalizeHostedTrace', () => {
           attribute('gen_ai.request.model', name),
         ],
       };
-      expect(() => normalizeHostedTrace(payload(root, namedModel), parentId, false)).toThrow(
-        'Invalid hosted OTLP trace',
-      );
+      expect(() => normalizeHostedTrace(payload(root, namedModel), parentId)).toThrow(invalidTrace);
     },
   );
 
@@ -669,7 +659,7 @@ describe('normalizeHostedTrace', () => {
     };
     expect(() =>
       normalizeHostedTrace(payload(root, chat), parentId, false, undefined, [...redact]),
-    ).toThrow('Invalid hosted OTLP trace');
+    ).toThrow(invalidTrace);
   });
 
   it('omits credential-labelled paths in file and command arguments', () => {
@@ -705,9 +695,7 @@ describe('normalizeHostedTrace', () => {
       ...tool,
       attributes: [attribute('gen_ai.operation.name', operation), attribute(key, id)],
     };
-    expect(() => normalizeHostedTrace(payload(root, call), parentId, false)).toThrow(
-      'Invalid hosted OTLP trace',
-    );
+    expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
   });
 
   it.each([
@@ -726,7 +714,7 @@ describe('normalizeHostedTrace', () => {
         attribute('gen_ai.request.model', id),
       ],
     };
-    const { spans, complete } = normalizeHostedTrace(payload(root, chat), parentId, false);
+    const { spans, complete } = normalizeHostedTrace(payload(root, chat), parentId);
     expect(complete).toBe(true);
     expect(spans[1]).toMatchObject({
       name: `chat ${id}`,
@@ -809,7 +797,7 @@ describe('normalizeHostedTrace', () => {
     expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
   });
 
-  it.each(['q7', 'c6af2a137b918a14a37aa88bb504a998.csv'])(
+  it.each(['q7', 'ab.cd.csv', 'ab.cd.tar.gz', 'c6af2a137b918a14a37aa88bb504a998.csv'])(
     'drops credential-bearing path components and inspection operands (%s)',
     (component) => {
       const path = `/workspace/${component}/data.csv`;
@@ -818,11 +806,25 @@ describe('normalizeHostedTrace', () => {
         payload(root, toolWithArgs(raw)),
         parentId,
         true,
-        (value) => (value === 'q7' ? '[REDACTED]' : value),
+        (value) => (value === 'q7' || value === 'ab.cd' ? '[REDACTED]' : value),
       );
       expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
       expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
       expect(JSON.stringify(spans)).not.toContain(component);
+    },
+  );
+
+  it.each([{ customer_id: '417' }, JSON.stringify({ customer_id: '417' })])(
+    'protects sibling echoes of nested custom keys',
+    async (input) => {
+      const { spans } = await importWithRedaction('customer_id', {
+        input,
+        order_id: '417',
+        limit: 3,
+      });
+      const attrs = spans[1].attributes!;
+      expect(JSON.stringify(attrs)).not.toContain('417');
+      expect(attrs['promptfoo.tool.arguments_redacted']).toBe(true);
     },
   );
 
@@ -844,6 +846,18 @@ describe('normalizeHostedTrace', () => {
     expect(ordinary['tool.arguments']).not.toBe(raw);
   });
 
+  it('retains tool identity when policy hides the argument redaction marker', async () => {
+    const { spans, complete } = await importWithRedaction('promptfoo.tool.arguments_redacted', {
+      limit: 3,
+      note: 'unsupported',
+    });
+    expect(complete).toBe(true);
+    expect(spans[1].attributes).toMatchObject({ 'tool.name': 'lookup_order' });
+    expect(spans[1].attributes).not.toHaveProperty(['tool.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['gen_ai.tool.call.arguments']);
+    expect(spans[1].attributes).not.toHaveProperty(['promptfoo.tool.arguments_redacted']);
+  });
+
   it('applies provider credential redaction to a supported path', () => {
     const path = '/workspace/private-file.csv';
     const raw = JSON.stringify({ path, cwd: '/workspace' });
@@ -862,6 +876,7 @@ describe('normalizeHostedTrace', () => {
     ["/bin/bash -lc 'cat /workspace/ledger.csv'"],
     ["/bin/bash -lc 'cat receipt.txt'"],
     ['wc -l /workspace/ledger.csv'],
+    ['cat -- ledger.csv'],
     ['head -n 4 ledger.csv'],
     [['/bin/bash', '-lc', 'tail -n 3 ledger.csv']],
     [['/usr/bin/ls', '-la', '/workspace']],
@@ -901,6 +916,7 @@ describe('normalizeHostedTrace', () => {
     ['empty command list', { commands: [] }],
     ['mixed command list', { commands: ['pwd', 'curl -u user:synthetic-fixture'] }],
     ['non-string command list', { commands: [['cat', 'file.csv']] }],
+    ['option-shaped filename after the option delimiter', { command: 'cat -- -bn' }],
   ] as const)('omits %s and keeps the independently valid working directory', (_label, fields) => {
     const raw = JSON.stringify({ ...fields, cwd: '/workspace' });
     const { spans } = normalizeHostedTrace(payload(root, toolWithArgs(raw)), parentId, true);
@@ -1057,7 +1073,7 @@ describe('normalizeHostedTrace', () => {
         ['read_7', { intValue: '0007' }],
       ] as const) {
         const call = callNamed(name, { key: protectedKey, value });
-        expect(() => importProtected([root, call], capture)).toThrow('Invalid hosted OTLP trace');
+        expect(() => importProtected([root, call], capture)).toThrow(invalidTrace);
       }
     });
 
@@ -1074,9 +1090,7 @@ describe('normalizeHostedTrace', () => {
         },
         attribute('gen_ai.request.model', 'models/tenant_42'),
       ];
-      expect(() => importProtected([root, chat], false, resourceAttributes)).toThrow(
-        'Invalid hosted OTLP trace',
-      );
+      expect(() => importProtected([root, chat], false, resourceAttributes)).toThrow(invalidTrace);
     });
 
     it('keeps a tool name matching a kvlist field name rather than a protected leaf value', () => {
@@ -1103,7 +1117,7 @@ describe('normalizeHostedTrace', () => {
       (capture) => {
         const raw = JSON.stringify({ metadata: [{ [protectedKey]: tenant }] });
         const call = callNamed('read_tenant_42', attribute('gen_ai.tool.call.arguments', raw));
-        expect(() => importProtected([root, call], capture)).toThrow('Invalid hosted OTLP trace');
+        expect(() => importProtected([root, call], capture)).toThrow(invalidTrace);
       },
     );
 
@@ -1151,7 +1165,7 @@ describe('normalizeHostedTrace', () => {
       ]) {
         const raw = `{"${protectedKey}":"${values[0]}","${protectedKey}":"${values[1]}"}`;
         const call = callNamed('read_tenant_42', attribute('gen_ai.tool.call.arguments', raw));
-        expect(() => importProtected([root, call], false)).toThrow('Invalid hosted OTLP trace');
+        expect(() => importProtected([root, call], false)).toThrow(invalidTrace);
       }
     });
 
@@ -1165,9 +1179,7 @@ describe('normalizeHostedTrace', () => {
         [call, source],
         [source, call],
       ]) {
-        expect(() => importProtected([root, ...siblings], false)).toThrow(
-          'Invalid hosted OTLP trace',
-        );
+        expect(() => importProtected([root, ...siblings], false)).toThrow(invalidTrace);
       }
     });
 
@@ -1183,7 +1195,7 @@ describe('normalizeHostedTrace', () => {
         ['encoded nested value', JSON.stringify({ record: JSON.stringify({ tenant }) })],
       ])('withholds a tool name echoing the protected %s', (_kind, raw) => {
         const call = callNamed('read_tenant_42', attribute(protectedKey, raw));
-        expect(() => withCarriers(payload(root, call))).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call))).toThrow(invalidTrace);
       });
 
       it('withholds a model name echoing protected JSON inside an event kvlist', () => {
@@ -1207,7 +1219,7 @@ describe('normalizeHostedTrace', () => {
             },
           ],
         };
-        expect(() => withCarriers(payload(root, chat))).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, chat))).toThrow(invalidTrace);
       });
 
       it.each([
@@ -1216,7 +1228,7 @@ describe('normalizeHostedTrace', () => {
         ['truncated nested string', JSON.stringify({ record: '{"tenant":"tenant_42"' })],
       ])('rejects a protected %s that cannot be inspected', (_kind, raw) => {
         const call = callNamed('lookup_order', attribute(protectedKey, raw));
-        expect(() => withCarriers(payload(root, call))).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call))).toThrow(invalidTrace);
       });
 
       it('counts repeated protected documents once and keeps unrelated identities', () => {
@@ -1243,6 +1255,12 @@ describe('normalizeHostedTrace', () => {
         ['URL option', ['tool', `--url=https://user:${credential}@example.test`]],
         ['URL assignment', ['tool', `ADDRESS=https://example.test?key=${credential}`]],
         ['environment assignment', ['env', `SERVICE_API_KEY=${credential}`, 'tool']],
+        ['bracket URL parameter', [`https://example.test?db%5Bpasswd%5D=${credential}`]],
+        ['fragment query', [`https://example.test/#/route?key=${credential}`]],
+        ['dotted URL parameter', [`https://example.test?db.passwd=${credential}`]],
+        ['user credentials', ['curl', '-u', `alice:${credential}`]],
+        ['attached credentials', ['curl', `--user=alice:${credential}`]],
+        ['proxy credentials', ['curl', `-Ualice:${credential}`]],
         ['header flag', ['curl', '-H', `Authorization: Bearer ${credential}`]],
         ['attached header', ['curl', `--header=Authorization: Bearer ${credential}`]],
       ] as const)(
@@ -1258,13 +1276,19 @@ describe('normalizeHostedTrace', () => {
           for (const attr of attrs) {
             expect(() =>
               withCarriers(payload(root, callNamed(`lookup_${credential}`, attr)), []),
-            ).toThrow('Invalid hosted OTLP trace');
+            ).toThrow(invalidTrace);
             const { spans } = withCarriers(payload(root, callNamed('lookup_order', attr)), []);
             expect(spans[1].name).toBe('execute_tool lookup_order');
             expect(JSON.stringify(spans)).not.toContain(credential);
           }
         },
       );
+
+      it('honors custom keys in nested JSON strings', () => {
+        const args = JSON.stringify({ body: JSON.stringify({ [protectedKey]: tenant }) });
+        const call = callNamed('lookup_tenant_42', attribute('gen_ai.tool.call.arguments', args));
+        expect(() => withCarriers(payload(root, call), [protectedKey])).toThrow(invalidTrace);
+      });
 
       it('keeps a readable identifier echoed in an ordinary argument or filename', () => {
         const argv = ['cat', '/workspace/ledger.csv', '--format', 'ledger', 'COLOR=ledger'];
@@ -1282,9 +1306,7 @@ describe('normalizeHostedTrace', () => {
 
       it('withholds a tool name echoing an opaque API key with default capture settings', () => {
         const call = callNamed(`lookup_${credential}`, attribute('x-api-key', credential));
-        expect(() => normalizeHostedTrace(payload(root, call), parentId, false)).toThrow(
-          'Invalid hosted OTLP trace',
-        );
+        expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
       });
 
       it.each([
@@ -1312,7 +1334,7 @@ describe('normalizeHostedTrace', () => {
           `lookup_${credential}`,
           attribute('tool.arguments', JSON.stringify(args)),
         );
-        expect(() => withCarriers(payload(root, call), [])).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call), [])).toThrow(invalidTrace);
       });
 
       it.each([
@@ -1325,18 +1347,18 @@ describe('normalizeHostedTrace', () => {
           `lookup_${credential}`,
           attribute('tool.arguments', JSON.stringify({ url })),
         );
-        expect(() => withCarriers(payload(root, call), [])).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call), [])).toThrow(invalidTrace);
       });
 
       it('withholds uninspectable Basic credentials even without a visible echo', () => {
         const call = callNamed('lookup', attribute('Authorization', 'Basic broken'));
-        expect(() => withCarriers(payload(root, call), [])).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call), [])).toThrow(invalidTrace);
       });
 
       it('withholds obsolete folded header lines with an ambiguous continuation', () => {
         const raw = JSON.stringify({ headers: [`Authorization:\r\n DPoP ${credential}`] });
         const call = callNamed(`lookup_${credential}`, attribute('tool.arguments', raw));
-        expect(() => withCarriers(payload(root, call), [])).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(payload(root, call), [])).toThrow(invalidTrace);
       });
 
       it('recognizes an OTLP header record on a sibling span', () => {
@@ -1365,7 +1387,7 @@ describe('normalizeHostedTrace', () => {
         };
         expect(() =>
           withCarriers(payload(root, callNamed(`lookup_${credential}`), source), []),
-        ).toThrow('Invalid hosted OTLP trace');
+        ).toThrow(invalidTrace);
       });
 
       it('preserves ordinary headers, public cookie attributes and shell expressions', () => {
@@ -1390,9 +1412,7 @@ describe('normalizeHostedTrace', () => {
           `lookup_${credential}`,
           attribute('Authorization', `Bearer ${credential}`),
         );
-        expect(() => normalizeHostedTrace(payload(root, call), parentId, false)).toThrow(
-          'Invalid hosted OTLP trace',
-        );
+        expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
       });
 
       it('checks nested credential fields in a later span event without a custom rule', () => {
@@ -1411,8 +1431,8 @@ describe('normalizeHostedTrace', () => {
             },
           ],
         };
-        expect(() => normalizeHostedTrace(payload(root, call, source), parentId, false)).toThrow(
-          'Invalid hosted OTLP trace',
+        expect(() => normalizeHostedTrace(payload(root, call, source), parentId)).toThrow(
+          invalidTrace,
         );
       });
 
@@ -1421,9 +1441,7 @@ describe('normalizeHostedTrace', () => {
         (key) => {
           const raw = JSON.stringify({ headers: { 'X-API-Key': credential } });
           const call = callNamed(`lookup_${credential}`, attribute(key, raw));
-          expect(() => normalizeHostedTrace(payload(root, call), parentId, false)).toThrow(
-            'Invalid hosted OTLP trace',
-          );
+          expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
         },
       );
 
@@ -1432,9 +1450,7 @@ describe('normalizeHostedTrace', () => {
         (key) => {
           const raw = String.raw`{"headers":{"X-\u0041PI-\u004bey":"${credential}"}}`;
           const call = callNamed(`lookup_${credential}`, attribute(key, raw));
-          expect(() => normalizeHostedTrace(payload(root, call), parentId, false)).toThrow(
-            'Invalid hosted OTLP trace',
-          );
+          expect(() => normalizeHostedTrace(payload(root, call), parentId)).toThrow(invalidTrace);
         },
       );
 
@@ -1445,9 +1461,7 @@ describe('normalizeHostedTrace', () => {
       ])('protects JSON leaves in %s when redactAttributes names %s', (key, pattern) => {
         const raw = JSON.stringify({ customer: tenant });
         const call = callNamed('read_tenant_42', attribute(key, raw));
-        expect(() => withCarriers(payload(root, call), [pattern])).toThrow(
-          'Invalid hosted OTLP trace',
-        );
+        expect(() => withCarriers(payload(root, call), [pattern])).toThrow(invalidTrace);
       });
 
       it('keeps the numeric tool name and lookup ID when only the path echoes a credential', () => {
@@ -1480,7 +1494,7 @@ describe('normalizeHostedTrace', () => {
         { resourceSpans: [{ scopeSpans: [{ scope: carrier, spans: [root, call] }] }] },
       ];
       for (const data of cases) {
-        expect(() => withCarriers(data)).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(data)).toThrow(invalidTrace);
         expect(withCarriers(data, []).spans[1].name).toBe('execute_tool read_tenant_42');
       }
     });
@@ -1498,7 +1512,7 @@ describe('normalizeHostedTrace', () => {
         [emptyGroup, group],
         [group, emptyGroup],
       ]) {
-        expect(() => withCarriers({ resourceSpans })).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers({ resourceSpans })).toThrow(invalidTrace);
       }
     });
 
@@ -1520,8 +1534,8 @@ describe('normalizeHostedTrace', () => {
         payload(root, { ...call, links: [{ attributes: 'malformed' }] }),
         { resourceSpans: [{ scopeSpans: [{ scope: 'malformed', spans: [root, call] }] }] },
       ]) {
-        expect(() => withCarriers(data)).toThrow('Invalid hosted OTLP trace');
-        expect(() => withCarriers(data, [])).toThrow('Invalid hosted OTLP trace');
+        expect(() => withCarriers(data)).toThrow(invalidTrace);
+        expect(() => withCarriers(data, [])).toThrow(invalidTrace);
       }
     });
 
@@ -1544,7 +1558,7 @@ describe('normalizeHostedTrace', () => {
       const data = {
         resourceSpans: [{ resource: carrier(0), scopeSpans: [{ spans: [root, call] }] }],
       };
-      expect(() => withCarriers(data)).toThrow('Invalid hosted OTLP trace');
+      expect(() => withCarriers(data)).toThrow(invalidTrace);
     });
 
     it('bounds aggregate traversal even when individual events contain no attributes', () => {
@@ -1555,7 +1569,7 @@ describe('normalizeHostedTrace', () => {
         events,
       }));
       expect(withCarriers(payload(root, ...calls.slice(0, 2))).complete).toBe(true);
-      expect(() => withCarriers(payload(root, ...calls))).toThrow('Invalid hosted OTLP trace');
+      expect(() => withCarriers(payload(root, ...calls))).toThrow(invalidTrace);
     });
 
     it('bounds empty scopes across the snapshot with default redaction and capture disabled', () => {
@@ -1563,15 +1577,13 @@ describe('normalizeHostedTrace', () => {
       const groups = Array.from({ length: 34 }, () => ({ scopeSpans: emptyScopes }));
       const populated = { scopeSpans: [{ spans: [root] }] };
       const data = { resourceSpans: [...groups, populated] };
-      expect(() => normalizeHostedTrace(data, parentId, false)).toThrow(
-        'Invalid hosted OTLP trace',
-      );
+      expect(() => normalizeHostedTrace(data, parentId)).toThrow(invalidTrace);
 
       const calls = Array.from({ length: 999 }, (_, index) => ({
         ...callNamed('lookup_order'),
         spanId: (index + 10).toString(16).padStart(16, '0'),
       }));
-      const { spans, complete } = normalizeHostedTrace(payload(root, ...calls), parentId, false);
+      const { spans, complete } = normalizeHostedTrace(payload(root, ...calls), parentId);
       expect(spans).toHaveLength(1000);
       expect(complete).toBe(true);
     });
@@ -1584,7 +1596,7 @@ describe('normalizeHostedTrace', () => {
         key: protectedKey,
         value: { arrayValue: { values } },
       });
-      expect(() => importProtected([root, call], false)).toThrow('Invalid hosted OTLP trace');
+      expect(() => importProtected([root, call], false)).toThrow(invalidTrace);
     });
   });
 
@@ -1636,8 +1648,8 @@ describe('normalizeHostedTrace', () => {
           spanId: encode(span.spanId, padded),
           parentSpanId: span.parentSpanId ? encode(span.parentSpanId, padded) : undefined,
         }));
-        expect(normalizeHostedTrace(payload(...encoded), parentId, false)).toEqual(
-          normalizeHostedTrace(payload(...fixture), parentId, false),
+        expect(normalizeHostedTrace(payload(...encoded), parentId)).toEqual(
+          normalizeHostedTrace(payload(...fixture), parentId),
         );
       }
     },
@@ -1649,13 +1661,13 @@ describe('normalizeHostedTrace', () => {
       { description: 'scopeSpans', wire: { resourceSpans: [{}] } },
       { description: 'spans', wire: { resourceSpans: [{ scopeSpans: [{}] }] } },
     ])('treats omitted $description as unpublished', ({ wire }) => {
-      expect(normalizeHostedTrace(wire, parentId, false)).toEqual({ spans: [], complete: false });
+      expect(normalizeHostedTrace(wire, parentId)).toEqual({ spans: [], complete: false });
     });
 
     it('imports a populated scope alongside empty resource and scope groups', () => {
       const wire = { resourceSpans: [{}, { scopeSpans: [{}, { spans: [root, tool] }, {}] }] };
-      expect(normalizeHostedTrace(wire, parentId, false)).toEqual(
-        normalizeHostedTrace(payload(root, tool), parentId, false),
+      expect(normalizeHostedTrace(wire, parentId)).toEqual(
+        normalizeHostedTrace(payload(root, tool), parentId),
       );
     });
 
@@ -1665,7 +1677,7 @@ describe('normalizeHostedTrace', () => {
       ['scope group', (value: unknown) => ({ resourceSpans: [{ scopeSpans: [value] }] })],
     ] as const)('requires the %s to be an object', (_description, wire) => {
       for (const malformed of [null, [], 'unexpected']) {
-        expect(() => normalizeHostedTrace(wire(malformed), parentId, false)).toThrow();
+        expect(() => normalizeHostedTrace(wire(malformed), parentId)).toThrow();
       }
     });
 
@@ -1675,7 +1687,7 @@ describe('normalizeHostedTrace', () => {
       ['spans', (value: unknown) => ({ resourceSpans: [{ scopeSpans: [{ spans: value }] }] })],
     ] as const)('rejects an invalid or oversized %s collection', (_description, wire) => {
       for (const malformed of [null, {}, 'unexpected', Array(1_001).fill({})]) {
-        expect(() => normalizeHostedTrace(wire(malformed), parentId, false)).toThrow();
+        expect(() => normalizeHostedTrace(wire(malformed), parentId)).toThrow();
       }
     });
   });
@@ -1703,7 +1715,7 @@ describe('normalizeHostedTrace', () => {
   ] as const)(
     'reports %s evidence as incomplete without exposing fields',
     (_description, native, count) => {
-      const { spans, complete } = normalizeHostedTrace(native, parentId, false);
+      const { spans, complete } = normalizeHostedTrace(native, parentId);
       expect(complete).toBe(false);
       expect(spans).toHaveLength(count);
       expect(JSON.stringify(spans)).not.toContain('private');
@@ -1728,7 +1740,7 @@ describe('normalizeHostedTrace', () => {
       [root, { ...tool, parentSpanId: model.spanId }, { ...model, parentSpanId: tool.spanId }],
     ],
   ] as const)('rejects %s without importing partial evidence', (_description, spans) => {
-    expect(() => normalizeHostedTrace(payload(...spans), parentId, false)).toThrow();
+    expect(() => normalizeHostedTrace(payload(...spans), parentId)).toThrow();
   });
 
   it.each([
@@ -1801,6 +1813,6 @@ describe('normalizeHostedTrace', () => {
     const children = Array.from({ length: 1000 }, (_, i) =>
       nativeSpan((i + 1).toString(16).padStart(16, '0'), 'chat', root.spanId),
     );
-    expect(() => normalizeHostedTrace(payload(root, ...children), parentId, false)).toThrow();
+    expect(() => normalizeHostedTrace(payload(root, ...children), parentId)).toThrow();
   });
 });

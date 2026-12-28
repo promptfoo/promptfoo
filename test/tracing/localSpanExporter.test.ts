@@ -1,391 +1,186 @@
+import { ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
-import { BatchSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  BatchSpanProcessor,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
+import Eval from '../../src/models/eval';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
 import { SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
-import { UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
+import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import { createDeferred } from '../util/utils';
+import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
-// Mock the store module
-const mockAddSpans = vi.fn();
-const mockTraceStore = {
-  addSpans: mockAddSpans,
-};
+beforeAll(async () => {
+  await runDbMigrations();
+});
 
-vi.mock('../../src/tracing/store', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/tracing/store')>()),
-  getTraceStore: vi.fn(() => mockTraceStore),
-}));
+async function createTrace(traceId: string) {
+  const evaluation = await Eval.create({}, []);
+  await getTraceStore().createTrace({ evaluationId: evaluation.id, testCaseId: 'case', traceId });
+}
 
-// Mock logger
-vi.mock('../../src/logger', () => ({
-  default: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    warn: vi.fn(),
-    info: vi.fn(),
-  },
-}));
+async function sampleBatch() {
+  const exporter = new InMemorySpanExporter();
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ 'service.name': 'test-service', environment: 'resource' }),
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+  });
+  try {
+    const tracer = provider.getTracer('test');
+    const parent = tracer.startSpan('parent', { startTime: [100, 0] });
+    const child = tracer.startSpan(
+      'child',
+      {
+        startTime: [100, 500000000],
+        attributes: { environment: 'span', payload: [{ bytes: new Uint8Array([0, 255]) }] },
+      },
+      trace.setSpan(ROOT_CONTEXT, parent),
+    );
+    child.setStatus({ code: 2, message: 'request failed' });
+    const other = tracer.startSpan('other');
+    child.end([101, 750000000]);
+    other.end();
+    parent.end([102, 0]);
+    await provider.forceFlush();
+    return {
+      spans: exporter.getFinishedSpans(),
+      parent: parent.spanContext(),
+      child: child.spanContext(),
+      other: other.spanContext(),
+    };
+  } finally {
+    await provider.shutdown();
+  }
+}
 
-describe('LocalSpanExporter', () => {
+function exportSpans(spans: ReadableSpan[]) {
+  return new Promise<ExportResult>((resolve) => new LocalSpanExporter().export(spans, resolve));
+}
+
+it('stores a mixed SDK batch under its trace IDs with parentage, timestamps and attributes', async () => {
+  const { spans, parent, child, other } = await sampleBatch();
+  await createTrace(parent.traceId);
+  await createTrace(other.traceId);
+  expect((await exportSpans(spans)).code).toBe(ExportResultCode.SUCCESS);
+  const store = getTraceStore();
+  expect(await store.getSpans(parent.traceId)).toMatchObject([
+    { spanId: parent.spanId, name: 'parent', parentSpanId: undefined },
+    {
+      spanId: child.spanId,
+      parentSpanId: parent.spanId,
+      name: 'child',
+      startTime: 100500,
+      endTime: 101750,
+      statusCode: 2,
+      statusMessage: 'request failed',
+      attributes: {
+        'service.name': 'test-service',
+        environment: 'span',
+        payload: [{ bytes: 'AP8=' }],
+      },
+    },
+  ]);
+  expect(await store.getSpans(other.traceId)).toMatchObject([
+    { spanId: other.spanId, name: 'other' },
+  ]);
+});
+
+it('retries spans whose trace appears after the first attempt and skips persistent orphans', async () => {
+  const { spans, parent, child, other } = await sampleBatch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const pending = exportSpans(spans);
+    await vi.advanceTimersByTimeAsync(1);
+    await createTrace(parent.traceId);
+    await vi.runAllTimersAsync();
+    expect((await pending).code).toBe(ExportResultCode.SUCCESS);
+    expect(await getTraceStore().getSpans(parent.traceId)).toMatchObject([
+      { name: 'parent', spanId: parent.spanId },
+      { name: 'child', spanId: child.spanId, parentSpanId: parent.spanId },
+    ]);
+    expect(await getTraceStore().getSpans(other.traceId)).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports a storage failure and still exports the following trace', async () => {
+  const { spans, other } = await sampleBatch();
+  const error = new Error('database unavailable');
+  await createTrace(other.traceId);
+  const write = vi.spyOn(getTraceStore(), 'addSpans').mockRejectedValueOnce(error);
+  try {
+    expect(await exportSpans(spans)).toEqual({ code: ExportResultCode.FAILED, error });
+    expect(await getTraceStore().getSpans(other.traceId)).toMatchObject([{ spanId: other.spanId }]);
+  } finally {
+    write.mockRestore();
+  }
+});
+
+describe('tracked writes', () => {
   let exporter: LocalSpanExporter;
+  let sample: ReadableSpan;
+  const mockAddSpans = vi.fn();
+  const exportSpans = (spans: ReadableSpan[]) =>
+    new Promise<ExportResult>((resolve) => exporter.export(spans, resolve));
+  const createMockSpan = ({
+    traceId = 'trace-id-123',
+    spanId = 'span-id-456',
+  } = {}): ReadableSpan =>
+    Object.assign(Object.create(sample), {
+      spanContext: () => ({ ...sample.spanContext(), traceId, spanId }),
+    });
 
+  beforeAll(async () => {
+    sample = (await sampleBatch()).spans[0];
+  });
   beforeEach(() => {
-    vi.clearAllMocks();
-    mockAddSpans.mockResolvedValue({ stored: true });
+    mockAddSpans.mockReset().mockResolvedValue({ stored: true });
+    vi.spyOn(getTraceStore(), 'addSpans').mockImplementation(mockAddSpans);
     exporter = new LocalSpanExporter();
   });
+  afterEach(() => vi.restoreAllMocks());
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.resetAllMocks();
-  });
-
-  function createMockSpan(
-    overrides: Partial<{
-      traceId: string;
-      spanId: string;
-      parentSpanId: string;
-      name: string;
-      startTime: [number, number];
-      endTime: [number, number];
-      attributes: Record<string, unknown>;
-      resourceAttributes: Record<string, unknown>;
-      status: { code: number; message?: string };
-    }> = {},
-  ): ReadableSpan {
-    const traceId = overrides.traceId ?? 'trace-id-123';
-    return {
-      spanContext: () => ({
-        traceId,
-        spanId: overrides.spanId ?? 'span-id-456',
-        traceFlags: 1,
-        isRemote: false,
-      }),
-      parentSpanContext: overrides.parentSpanId
-        ? { traceId, spanId: overrides.parentSpanId, traceFlags: 1, isRemote: false }
-        : undefined,
-      name: overrides.name ?? 'test-span',
-      startTime: overrides.startTime ?? [1000, 500000000], // 1000.5 seconds
-      endTime: overrides.endTime ?? [1001, 200000000], // 1001.2 seconds
-      attributes: overrides.attributes ?? { 'test.attr': 'value' },
-      status: overrides.status ?? { code: 1 },
-      kind: 2, // CLIENT
-      links: [],
-      events: [],
-      resource: { attributes: overrides.resourceAttributes ?? {} },
-      instrumentationLibrary: { name: 'test' },
-      duration: [0, 700000000],
-      ended: true,
-      droppedAttributesCount: 0,
-      droppedEventsCount: 0,
-      droppedLinksCount: 0,
-    } as unknown as ReadableSpan;
-  }
-
-  // Helper to wrap callback-based export in a promise
-  function exportSpans(spans: ReadableSpan[]): Promise<{ code: number; error?: Error }> {
-    return new Promise((resolve) => {
-      exporter.export(spans, resolve);
-    });
-  }
-
-  describe('export', () => {
-    it('should export empty span array successfully', async () => {
-      const result = await exportSpans([]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).not.toHaveBeenCalled();
-    });
-
-    it('should export single span to trace store', async () => {
+  it.each([63, 64])(
+    'checks the user attribute limit independently of the origin (%s)',
+    async (length) => {
+      exporter = new LocalSpanExporter(64);
       const span = createMockSpan();
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        'trace-id-123',
-        [
-          expect.objectContaining({
-            spanId: 'span-id-456',
-            name: 'test-span',
-          }),
-        ],
-        expect.objectContaining({ skipTraceCheck: false, warnIfMissingTrace: false }),
-      );
-    });
-
-    it.each([63, 64])(
-      'checks local evidence length (%i) independently of the wire signature',
-      async (length) => {
-        exporter = new LocalSpanExporter(64);
-        const tool = 'x'.repeat(length);
-        const span = createMockSpan({
-          attributes: { [SPAN_ORIGIN_ATTRIBUTE]: 'a'.repeat(64), tool },
-        });
-        const { traceId } = span.spanContext();
-        const release = exporter.trackTrace(traceId);
-        exporter.trackSpan(span);
-        await exportSpans([span]);
-        expect(exporter.isReliable(traceId)).toBe(length < 64);
-        expect(mockAddSpans.mock.calls[0][1][0].attributes).toEqual({
-          tool,
-          ...(length === 64 && { [UNRELIABLE_SPAN_ATTRIBUTE]: true }),
-        });
-        release();
-      },
-    );
-
-    it('should group spans by trace ID', async () => {
-      const span1 = createMockSpan({
-        traceId: 'trace-1',
-        spanId: 'span-1',
-        name: 'span-one',
+      const id = span.spanContext().traceId;
+      Object.assign(span, {
+        attributes: { [SPAN_ORIGIN_ATTRIBUTE]: 'a'.repeat(64), value: 'x'.repeat(length) },
       });
-      const span2 = createMockSpan({
-        traceId: 'trace-1',
-        spanId: 'span-2',
-        name: 'span-two',
-      });
-      const span3 = createMockSpan({
-        traceId: 'trace-2',
-        spanId: 'span-3',
-        name: 'span-three',
-      });
-
-      const result = await exportSpans([span1, span2, span3]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledTimes(2);
-
-      // First call for trace-1 with 2 spans
-      expect(mockAddSpans).toHaveBeenNthCalledWith(
-        1,
-        'trace-1',
-        expect.arrayContaining([
-          expect.objectContaining({ spanId: 'span-1' }),
-          expect.objectContaining({ spanId: 'span-2' }),
-        ]),
-        expect.objectContaining({ skipTraceCheck: false, warnIfMissingTrace: false }),
-      );
-
-      // Second call for trace-2 with 1 span
-      expect(mockAddSpans).toHaveBeenNthCalledWith(
-        2,
-        'trace-2',
-        [expect.objectContaining({ spanId: 'span-3' })],
-        expect.objectContaining({ skipTraceCheck: false, warnIfMissingTrace: false }),
-      );
-    });
-
-    it('retries once when the trace record is not visible yet', async () => {
-      vi.useFakeTimers();
-      try {
-        const span = createMockSpan();
-
-        mockAddSpans
-          .mockResolvedValueOnce({ stored: false, reason: 'Trace trace-id-123 not found' })
-          .mockResolvedValueOnce({ stored: true });
-
-        const resultPromise = exportSpans([span]);
-        await vi.advanceTimersByTimeAsync(50);
-        const result = await resultPromise;
-
-        expect(result.code).toBe(ExportResultCode.SUCCESS);
-        expect(mockAddSpans).toHaveBeenCalledTimes(2);
-        expect(mockAddSpans).toHaveBeenNthCalledWith(
-          1,
-          'trace-id-123',
-          [expect.objectContaining({ spanId: 'span-id-456' })],
-          expect.objectContaining({ skipTraceCheck: false, warnIfMissingTrace: false }),
-        );
-        expect(mockAddSpans).toHaveBeenNthCalledWith(
-          2,
-          'trace-id-123',
-          [expect.objectContaining({ spanId: 'span-id-456' })],
-          expect.objectContaining({ skipTraceCheck: false, warnIfMissingTrace: false }),
-        );
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('should convert span times to milliseconds', async () => {
-      const span = createMockSpan({
-        startTime: [100, 500000000], // 100.5 seconds
-        endTime: [101, 750000000], // 101.75 seconds
-      });
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        expect.any(String),
-        [
-          expect.objectContaining({
-            // Milliseconds: seconds * 1000 + nanoseconds / 1_000_000
-            startTime: 100 * 1e3 + 500000000 / 1e6, // 100500 ms
-            endTime: 101 * 1e3 + 750000000 / 1e6, // 101750 ms
-          }),
-        ],
-        expect.any(Object),
-      );
-    });
-
-    it('reports skipped orphan spans to the affected row when the exporter otherwise succeeds', async () => {
-      vi.useFakeTimers();
-      try {
-        const release = exporter.trackTrace('trace-id-123');
-        mockAddSpans.mockResolvedValue({ stored: false, reason: 'Missing trace record' });
-        const result = exportSpans([createMockSpan()]);
-        await vi.advanceTimersByTimeAsync(50);
-        expect((await result).code).toBe(ExportResultCode.SUCCESS);
-        await expect(exporter.forceFlush('trace-id-123')).rejects.toThrow('Missing trace record');
-        release();
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('should include parent span ID when present', async () => {
-      const span = createMockSpan({
-        parentSpanId: 'parent-span-id',
-      });
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        expect.any(String),
-        [
-          expect.objectContaining({
-            parentSpanId: 'parent-span-id',
-          }),
-        ],
-        expect.any(Object),
-      );
-    });
-
-    it('should include span attributes', async () => {
-      const span = createMockSpan({
-        attributes: {
-          'gen_ai.provider.name': 'openai',
-          'gen_ai.request.model': 'gpt-4',
-          'gen_ai.usage.input_tokens': 100,
-          payload: [{ bytes: new Uint8Array([0, 255]) }],
-        },
-      });
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        expect.any(String),
-        [
-          expect.objectContaining({
-            attributes: {
-              'gen_ai.provider.name': 'openai',
-              'gen_ai.request.model': 'gpt-4',
-              'gen_ai.usage.input_tokens': 100,
-              payload: [{ bytes: 'AP8=' }],
-            },
-          }),
-        ],
-        expect.any(Object),
-      );
-    });
-
-    it('preserves resource attributes and lets span attributes override matching keys', async () => {
-      const span = createMockSpan({
-        resourceAttributes: {
-          'service.name': 'configured-promptfoo-service',
-          'service.version': '1.2.3',
-          'deployment.environment': 'resource',
-        },
-        attributes: {
-          'deployment.environment': 'span',
-          'gen_ai.provider.name': 'openai',
-        },
-      });
-
+      const release = exporter.trackTrace(id);
+      exporter.trackSpan(span);
       await exportSpans([span]);
+      const { attributes } = mockAddSpans.mock.calls[0][1][0];
+      expect(attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
+      expect(attributes[UNRELIABLE_SPAN_ATTRIBUTE] === true).toBe(length === 64);
+      expect(exporter.isReliable(id)).toBe(length < 64);
+      release();
+    },
+  );
 
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        expect.any(String),
-        [
-          expect.objectContaining({
-            attributes: {
-              'service.name': 'configured-promptfoo-service',
-              'service.version': '1.2.3',
-              'deployment.environment': 'span',
-              'gen_ai.provider.name': 'openai',
-            },
-          }),
-        ],
-        expect.any(Object),
-      );
-    });
-
-    it('should include status code and message', async () => {
-      const span = createMockSpan({
-        status: { code: 2, message: 'Error occurred' },
-      });
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.SUCCESS);
-      expect(mockAddSpans).toHaveBeenCalledWith(
-        expect.any(String),
-        [
-          expect.objectContaining({
-            statusCode: 2,
-            statusMessage: 'Error occurred',
-          }),
-        ],
-        expect.any(Object),
-      );
-    });
-
-    it('should return FAILED on export error', async () => {
-      const span = createMockSpan();
-      const error = new Error('Database error');
-
-      mockAddSpans.mockRejectedValue(error);
-
-      const result = await exportSpans([span]);
-
-      expect(result.code).toBe(ExportResultCode.FAILED);
-      expect(result.error).toBe(error);
-    });
-
-    it('should continue exporting other traces if one fails', async () => {
-      const span1 = createMockSpan({ traceId: 'trace-1', spanId: 'span-1' });
-      const span2 = createMockSpan({ traceId: 'trace-2', spanId: 'span-2' });
-
-      mockAddSpans
-        .mockRejectedValueOnce(new Error('First trace failed'))
-        .mockResolvedValueOnce({ stored: true });
-
-      // Even with one failure, we still attempt all exports
-      const _result = await exportSpans([span1, span2]);
-
-      // Both traces were attempted
-      expect(mockAddSpans).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  describe('shutdown', () => {
-    it('should resolve successfully', async () => {
-      await expect(exporter.shutdown()).resolves.toBeUndefined();
-    });
-  });
-
-  describe('forceFlush', () => {
-    it('should resolve successfully', async () => {
-      await expect(exporter.forceFlush()).resolves.toBeUndefined();
-    });
+  it('reports skipped orphan spans to the affected row when the exporter otherwise succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const release = exporter.trackTrace('trace-id-123');
+      mockAddSpans.mockResolvedValue({ stored: false, reason: 'Missing trace record' });
+      const result = exportSpans([createMockSpan()]);
+      await vi.advanceTimersByTimeAsync(50);
+      expect((await result).code).toBe(ExportResultCode.SUCCESS);
+      await expect(exporter.forceFlush('trace-id-123')).rejects.toThrow('Missing trace record');
+      release();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('remembers a failed trace group through later success and forgets it on release', async () => {

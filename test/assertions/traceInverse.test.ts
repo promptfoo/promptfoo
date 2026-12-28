@@ -39,8 +39,8 @@ describe.each([
     cliState.withBasePath(fixtureDir, () =>
       runAssertion({
         // The script returns the filter as an object. Both preflight and grading must use it.
-        assertion: { type, value: 'file://rubric-generator.cjs:getPattern' },
-        test: { vars: { pattern: { pattern: 'execute_tool *', ...bounds } } },
+        assertion: { type, value: 'file://rubric-generator.cjs:reference' },
+        test: { vars: { reference: { pattern: 'execute_tool *', ...bounds } } },
         traceId: trace.traceId,
         traceData: trace,
         providerResponse: {

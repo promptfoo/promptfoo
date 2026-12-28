@@ -137,28 +137,36 @@ const MIN_CREDENTIAL_LENGTH = 8;
 // A single character is no secret, and redacting it would erase that character from diagnostics.
 const MIN_TOKEN_CREDENTIAL_LENGTH = 2;
 
-async function digestArtifact(response: Response | undefined, expectedSize: number) {
-  if (!response?.body || response.redirected) {
-    void response?.body?.cancel().catch(() => {});
-    throw new Error('Missing or redirected artifact content');
-  }
-  const reader = response.body.getReader();
+async function digestArtifact(
+  response: Response | undefined,
+  expectedSize: number,
+  signal: AbortSignal,
+) {
   const hash = createHash('sha256');
   let sizeBytes = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      sizeBytes += value.byteLength;
-      if (sizeBytes > expectedSize) {
-        throw new Error('Artifact exceeded its published size');
-      }
-      hash.update(value);
+    if (
+      !response?.body ||
+      response.status !== 200 ||
+      response.redirected ||
+      response.headers.has('content-range')
+    ) {
+      throw new Error('Expected a complete, direct artifact response');
     }
-  } finally {
-    await reader.cancel();
+    const sink = new WritableStream<Uint8Array>({
+      write(chunk) {
+        sizeBytes += chunk.byteLength;
+        if (sizeBytes > expectedSize) {
+          throw new Error('Artifact exceeded its published size');
+        }
+        hash.update(chunk);
+      },
+    });
+    await response.body.pipeTo(sink, { signal, preventCancel: true });
+  } catch (error) {
+    // A stalled source must not hold up grading while it processes cancellation.
+    void response?.body?.cancel().catch(() => {});
+    throw error;
   }
   if (sizeBytes !== expectedSize) {
     throw new Error('Artifact content was incomplete');
@@ -418,15 +426,9 @@ function identifiesAnother(value: unknown, expected: string): boolean {
 }
 
 function assertUniqueEvidenceIds(items: { id?: unknown }[]): void {
-  const seen = new Set<string>();
-  for (const item of items) {
-    const id = item?.id;
-    if (isResourceId(id)) {
-      if (seen.has(id)) {
-        throw new Error('Agents API returned duplicate evidence resource IDs');
-      }
-      seen.add(id);
-    }
+  const ids = items.map((item) => item?.id).filter(isResourceId);
+  if (new Set(ids).size !== ids.length) {
+    throw new Error('Agents API returned duplicate evidence resource IDs');
   }
 }
 
@@ -478,25 +480,22 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       options,
     );
     this.modelOverride = modelName;
-    for (const key of ['timeoutMs', 'pollIntervalMs', 'cleanupTimeoutMs'] as const) {
+    for (const key of [
+      'timeoutMs',
+      'pollIntervalMs',
+      'cleanupTimeoutMs',
+      'usageTimeoutMs',
+    ] as const) {
       const value = config[key];
+      const minimum = key === 'usageTimeoutMs' ? 0 : 1;
       if (
         value !== undefined &&
-        (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_MS)
+        (!Number.isSafeInteger(value) || value < minimum || value > MAX_TIMER_MS)
       ) {
         throw new Error(
-          `Agents API ${key} must be a positive integer no greater than ${MAX_TIMER_MS}`,
+          `Agents API ${key} must be a ${minimum ? 'positive' : 'non-negative'} integer no greater than ${MAX_TIMER_MS}`,
         );
       }
-    }
-    const { usageTimeoutMs } = config;
-    if (
-      usageTimeoutMs !== undefined &&
-      (!Number.isSafeInteger(usageTimeoutMs) || usageTimeoutMs < 0 || usageTimeoutMs > MAX_TIMER_MS)
-    ) {
-      throw new Error(
-        `Agents API usageTimeoutMs must be a non-negative integer no greater than ${MAX_TIMER_MS}`,
-      );
     }
     const { hostedTrace } = config;
     if (hostedTrace !== undefined && typeof hostedTrace !== 'boolean') {
@@ -907,7 +906,11 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         env: this.env,
       });
       // A template was allowed during provider loading. Check the actual path before opening a session.
-      if (callProvider.config.artifactPaths?.some((path) => !isArtifactOutputPath(path))) {
+      if (
+        callProvider.config.artifactPaths?.some(
+          (path) => containsTemplate(path) || !isArtifactOutputPath(path),
+        )
+      ) {
         throw new Error(
           'Agents API artifactPaths must resolve to file paths under /workspace/outputs/',
         );
@@ -1079,24 +1082,23 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const hasSubagents =
         completedSession.agent.multi_agent?.enabled ||
         sessionItems.some((item) => item.type === 'create_subagent_call');
-      const toolActivity = await this.summarizeToolCalls(
-        endpoint,
-        sessionItems,
-        hasSubagents,
-        headers,
-        signal,
-        options?.abortSignal,
-      );
-      // Accounting may use the rest of the deadline. Start downloads first.
-      const [artifacts, { session: finished, usage, usageMetadata }] = await Promise.all([
+      // Optional history and accounting may use the rest of the deadline. Start downloads first.
+      const [artifacts, toolActivity, { agent, usage, usageMetadata }] = await Promise.all([
         this.getArtifactMetadata(session.id, turn.id, endpoint, headers, signal),
+        this.summarizeToolCalls(
+          endpoint,
+          sessionItems,
+          hasSubagents,
+          headers,
+          signal,
+          options?.abortSignal,
+        ),
         this.waitForFinalUsage(
           completedSession,
           turn,
           endpoint,
           headers,
           signal,
-          deadline,
           hasSubagents,
           options?.abortSignal,
         ),
@@ -1104,7 +1106,8 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const subagentUsageMetadata = hasSubagents
         ? await this.getSubagentUsageMetadata(endpoint, headers, signal, options?.abortSignal)
         : {};
-      const model = finished.agent.model;
+      options?.abortSignal?.throwIfAborted();
+      const model = agent?.model ?? completedSession.agent.model;
       result.output = output;
       result.tokenUsage = usage ? toTokenUsage(usage) : undefined;
       // Aggregate session tokens do not identify each subagent's model or service tier.
@@ -1112,7 +1115,10 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         result.cost = calculateOpenAIUsageCost(model, this.config, usage, {
           apiUrl: this.getApiUrl(),
           createdAt: turn.started_at ?? turn.created_at,
-          serviceTier: finished.agent.service_tier ?? this.config.agent?.service_tier,
+          serviceTier:
+            agent?.service_tier ??
+            completedSession.agent.service_tier ??
+            this.config.agent?.service_tier,
         });
       }
       Object.assign(metadata, {
@@ -1177,34 +1183,35 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     const published = await this.list<SessionArtifact>(collection, headers, artifactSignal, {
       requirePageInfo: true,
     }).catch(() => undefined);
+    // Ignore records only when they prove they belong to a different session or turn.
+    const candidates = published?.filter(
+      (item) =>
+        !identifiesAnother(item?.session_id, sessionId) &&
+        !identifiesAnother(item?.turn_id, turnId),
+    );
+    const hasPaths = candidates?.every((item) => isArtifactOutputPath(item?.path));
     const artifacts = await Promise.all(
       paths.map(async (path) => {
-        const evidence = { path: this.redact(path) };
-        if (!published) {
-          return { ...evidence, status: 'unavailable' };
+        const unavailable = { path: this.redact(path), status: 'unavailable' };
+        if (!candidates || !hasPaths) {
+          return unavailable;
+        }
+        const matches = candidates.filter((item) => item.path === path);
+        if (!matches.length) {
+          return { ...unavailable, status: 'missing' };
+        }
+        const [artifact] = matches;
+        if (
+          matches.length !== 1 ||
+          artifact.session_id !== sessionId ||
+          artifact.turn_id !== turnId ||
+          !isResourceId(artifact.id) ||
+          !isNonNegativeSafeInteger(artifact.size_bytes) ||
+          artifact.size_bytes > MAX_ARTIFACT_BYTES
+        ) {
+          return unavailable;
         }
         try {
-          const matches = published.filter(
-            (item) =>
-              !identifiesAnother(item?.session_id, sessionId) &&
-              !identifiesAnother(item?.turn_id, turnId) &&
-              (!isArtifactOutputPath(item?.path) || item.path === path),
-          );
-          if (!matches.length) {
-            return { ...evidence, status: 'missing' };
-          }
-          const [artifact] = matches;
-          if (
-            matches.length !== 1 ||
-            artifact?.session_id !== sessionId ||
-            artifact.turn_id !== turnId ||
-            artifact.path !== path ||
-            !isResourceId(artifact.id) ||
-            !isNonNegativeSafeInteger(artifact.size_bytes) ||
-            artifact.size_bytes > MAX_ARTIFACT_BYTES
-          ) {
-            return { ...evidence, status: 'unavailable' };
-          }
           const response = await this.requestRaw(
             `${collection}/${encodeURIComponent(artifact.id)}/content`,
             'GET',
@@ -1212,13 +1219,13 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
             artifactSignal,
           );
           return {
-            ...evidence,
+            ...unavailable,
             status: 'available',
-            ...(await digestArtifact(response, artifact.size_bytes)),
+            ...(await digestArtifact(response, artifact.size_bytes, artifactSignal)),
           };
         } catch {
           // A download or transport error must not disclose its raw body or discard the answer.
-          return { ...evidence, status: 'unavailable' };
+          return unavailable;
         }
       }),
     );
@@ -1242,14 +1249,6 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     if (!parent) {
       return unavailable('Enable Promptfoo eval tracing to import hosted spans');
     }
-    if (!getOtelConfigFromEnv().localExport) {
-      return unavailable('The local span exporter is disabled');
-    }
-    const { hasLocalSpanExporter } = await import('../../tracing/otelSdk');
-    if (!hasLocalSpanExporter()) {
-      return unavailable('The active OpenTelemetry SDK has no local span exporter');
-    }
-
     const options = typeof this.config.hostedTrace === 'object' ? this.config.hostedTrace : {};
     const includeToolArguments = options.includeToolArguments === true;
     const timeoutMs = options.timeoutMs ?? 15_000;
@@ -1259,6 +1258,17 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     const traceSignal = AbortSignal.any([signal, controller.signal]);
     let snapshot: ReturnType<typeof normalizeHostedTrace> | undefined;
     try {
+      if (!getOtelConfigFromEnv().localExport) {
+        return unavailable('The local span exporter is disabled');
+      }
+      const { hasLocalSpanExporter } = await runWithAbort(
+        () => import('../../tracing/otelSdk'),
+        traceSignal,
+      );
+      if (!hasLocalSpanExporter()) {
+        return unavailable('The active OpenTelemetry SDK has no local span exporter');
+      }
+
       // A grader can share the row's trace without the target provider's request context.
       const metadata = await runWithAbort(
         () => getTraceStore().getTraceMetadata(parent.traceId),
@@ -1454,78 +1464,75 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     endpoint: string,
     headers: Headers,
     signal: AbortSignal,
-    deadline: number,
     hasSubagents: boolean,
     evalSignal?: AbortSignal,
-  ): Promise<{ session: Session; usage?: Usage; usageMetadata: Record<string, true> }> {
-    const waitUntil = Math.min(Date.now() + (this.config.usageTimeoutMs ?? 15_000), deadline);
+  ): Promise<{ agent?: Session['agent']; usage?: Usage; usageMetadata?: Record<string, true> }> {
+    if (isUsage(session.usage)) {
+      return { usage: session.usage };
+    }
+
+    let usage = isUsage(turn.usage) ? turn.usage : undefined;
+    const timeout = this.config.usageTimeoutMs ?? 15_000;
     const pollIntervalMs = Math.min(this.config.pollIntervalMs ?? 1_000, 1_000);
     const turnEndpoint = `${endpoint}/turns/${encodeURIComponent(turn.id)}`;
-    const latest = { session, turn };
-    const usageController = new AbortController();
-    const usageTimer = setTimeout(
-      () => usageController.abort(),
-      Math.max(0, waitUntil - Date.now()),
-    );
-    const usageSignal = AbortSignal.any([signal, usageController.signal]);
-    let turnUsageSeenAt: number | undefined;
-    let firstRead = true;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = setTimeout(stop, timeout);
+    const usageSignal = AbortSignal.any([signal, controller.signal]);
+    let graceTimer = usage && !hasSubagents ? setTimeout(stop, TURN_USAGE_GRACE_MS) : undefined;
+    let turnRead: Promise<void> | undefined;
     try {
-      while (!isUsage(latest.session.usage) && Date.now() < waitUntil) {
-        if (isUsage(latest.turn.usage) && !hasSubagents) {
-          turnUsageSeenAt ??= Date.now();
-          if (Date.now() - turnUsageSeenAt >= TURN_USAGE_GRACE_MS) {
-            break;
-          }
-        }
-        if (!firstRead) {
-          await sleepWithAbort(Math.min(pollIntervalMs, waitUntil - Date.now()), usageSignal);
-          if (Date.now() >= waitUntil) {
-            break;
-          }
-        }
-        firstRead = false;
-        // Keep either completed read when its sibling outlasts the usage deadline.
-        await Promise.all([
-          this.request<Session | undefined>(endpoint, 'GET', headers, usageSignal).then((next) => {
-            latest.session = next ?? latest.session;
-          }),
-          // Root-turn usage is only a fallback; a failed turn read must not stop session polling.
-          this.request<Turn | undefined>(turnEndpoint, 'GET', headers, usageSignal)
-            .then((next) => {
-              latest.turn = next ?? latest.turn;
-            })
-            .catch((error: unknown) => {
-              usageSignal.throwIfAborted();
+      while (timeout > 0 && !usageSignal.aborted) {
+        const sessionRead = this.request<Session | undefined>(
+          endpoint,
+          'GET',
+          headers,
+          usageSignal,
+        );
+        // One outstanding fallback at most. A slow turn must never delay session polls.
+        turnRead ??= this.request<Turn | undefined>(turnEndpoint, 'GET', headers, usageSignal)
+          .then((next) => {
+            if (isUsage(next?.usage) && !usageSignal.aborted) {
+              usage = next.usage;
+              if (!hasSubagents) {
+                graceTimer ??= setTimeout(stop, TURN_USAGE_GRACE_MS);
+              }
+            }
+          })
+          .catch((error: unknown) => {
+            if (!usageSignal.aborted) {
               logger.debug('[OpenAI Agents API] Root turn usage read failed', {
                 sessionId: session.id,
                 error: this.redact(error instanceof Error ? error.message : String(error)),
               });
-            }),
-        ]);
+            }
+          })
+          .finally(() => {
+            turnRead = undefined;
+          });
+        const next = await sessionRead;
+        if (isUsage(next?.usage)) {
+          return { usage: next.usage, agent: next.agent };
+        }
+        await sleepWithAbort(pollIntervalMs, usageSignal);
       }
     } catch (error) {
       evalSignal?.throwIfAborted();
-      // A completed answer stays successful when only its usage cannot be read.
-      logger.debug('[OpenAI Agents API] Final session usage unavailable', {
-        sessionId: session.id,
-        error: this.redact(error instanceof Error ? error.message : String(error)),
-      });
+      if (!usageSignal.aborted) {
+        logger.debug('[OpenAI Agents API] Final session usage unavailable', {
+          sessionId: session.id,
+          error: this.redact(error instanceof Error ? error.message : String(error)),
+        });
+        await turnRead;
+      }
     } finally {
-      clearTimeout(usageTimer);
-      usageController.abort();
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      stop();
     }
-    const sessionUsage = isUsage(latest.session.usage) ? latest.session.usage : undefined;
-    const usage = sessionUsage ?? (isUsage(latest.turn.usage) ? latest.turn.usage : undefined);
-    if (!usage) {
-      return { session: latest.session, usageMetadata: { usageUnavailable: true } };
-    }
-    return {
-      session: latest.session,
-      usage,
-      // Without session totals, a run with subagents reports its root turn's usage and says so.
-      usageMetadata: hasSubagents && !sessionUsage ? { usageFromRootTurn: true } : {},
-    };
+    return usage
+      ? { usage, usageMetadata: hasSubagents ? { usageFromRootTurn: true } : undefined }
+      : { usageMetadata: { usageUnavailable: true } };
   }
 
   /** Cancel unfinished work, then delete the session once the API allows it. */

@@ -6,7 +6,6 @@ import { getEnvBool } from '../envars';
 import logger from '../logger';
 import telemetry from '../telemetry';
 import { getGenAITracer, PromptfooAttributes } from './genaiTracer';
-import { isExternalTraceProvider } from './providers';
 import {
   SPAN_ROLE_ATTRIBUTE,
   TEST_CASE_OUTCOME_ATTRIBUTES,
@@ -98,7 +97,34 @@ export function isOtlpReceiverStarted(): boolean {
   return otlpReceiverStarted;
 }
 
-async function pruneTraceStoreIfNeeded(testSuite: TestSuite): Promise<void> {
+function requestsTracing(test: Pick<TestCase, 'metadata'>): boolean {
+  return test.metadata?.tracingEnabled === true;
+}
+
+// Resource setup precedes scenario expansion. Check both metadata sources without
+// materializing the config × test pairs, respecting explicit test overrides.
+export function isTracingEnabledForSuite(suite: TestSuite): boolean {
+  return (
+    getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
+    suite.tracing?.enabled === true ||
+    (typeof suite.defaultTest === 'object' && requestsTracing(suite.defaultTest)) ||
+    suite.tests?.some(requestsTracing) === true ||
+    suite.scenarios?.some(({ config, tests }) => {
+      if (!config.length) {
+        return false;
+      }
+      const inherited = config.some(requestsTracing);
+      return (tests ?? [{}]).some((test) => (test.metadata?.tracingEnabled ?? inherited) === true);
+    }) === true
+  );
+}
+
+export async function beginInMemoryTracing(evaluation: { id: string }): Promise<() => void> {
+  const { getTraceStore } = await import('./store');
+  return getTraceStore().beginInMemoryEvaluation(evaluation);
+}
+
+async function pruneTraceStoreIfNeeded(testSuite: TestSuite, evaluationId?: string): Promise<void> {
   // Default retention is only materialized on parsed configs. Keep ad-hoc suites
   // opt-in so tests and programmatic callers do not prune unexpectedly.
   const retentionDays = testSuite.tracing?.storage?.retentionDays;
@@ -108,7 +134,11 @@ async function pruneTraceStoreIfNeeded(testSuite: TestSuite): Promise<void> {
 
   try {
     const { getTraceStore } = await import('./store');
-    await getTraceStore().deleteOldTraces(retentionDays);
+    const store = getTraceStore();
+    if (evaluationId && store.isInMemoryEvaluation(evaluationId)) {
+      return;
+    }
+    await store.deleteOldTraces(retentionDays);
     logger.debug(`[EvaluatorTracing] Pruned trace store entries older than ${retentionDays} days`);
   } catch (pruneError) {
     logger.warn(
@@ -150,14 +180,9 @@ export async function startOtlpReceiverIfNeeded(
 
   const httpTracing = testSuite.tracing?.otlp?.http;
   const commandToolNames = testSuite.tracing?.commandToolNames;
-  const tracingEnabled =
-    getEnvBool('PROMPTFOO_TRACING_ENABLED', false) ||
-    testSuite.tracing?.enabled === true ||
-    (typeof testSuite.defaultTest === 'object' &&
-      testSuite.defaultTest?.metadata?.tracingEnabled === true) ||
-    testSuite.tests?.some((test) => test.metadata?.tracingEnabled === true) === true;
+  const tracingEnabled = isTracingEnabledForSuite(testSuite);
   if (tracingEnabled) {
-    await pruneTraceStoreIfNeeded(testSuite);
+    await pruneTraceStoreIfNeeded(testSuite, evaluationId);
   }
 
   if (tracingEnabled && httpTracing?.enabled) {
@@ -213,15 +238,15 @@ export async function startOtlpReceiverIfNeeded(
     const startPromise = (async () => {
       logger.debug('[EvaluatorTracing] Tracing configuration detected, starting OTLP receiver');
       const { startOTLPReceiver } = await import('./otlpReceiver');
-      const port = httpTracing.port || 4318;
+      const requestedPort = httpTracing.port ?? 4318;
       const host = httpTracing.host || '127.0.0.1';
       logger.debug(
-        `[EvaluatorTracing] Starting OTLP receiver on ${host}:${port}` +
+        `[EvaluatorTracing] Starting OTLP receiver on ${host}:${requestedPort}` +
           (redactAttributes && redactAttributes.length > 0
             ? ` (redact: ${redactAttributes.join(',')})`
             : ''),
       );
-      await startOTLPReceiver(port, host, acceptFormats, {
+      const port = await startOTLPReceiver(requestedPort, host, acceptFormats, {
         commandToolNames,
         redactAttributes,
         ...(tracePolicy ? { tracePolicy } : {}),
@@ -345,6 +370,7 @@ export function isTracingEnabled(test: TestCase, testSuite?: TestSuite): boolean
  * Generate trace context and create trace record if tracing is enabled
  */
 export interface EvaluationTraceContext {
+  targetSpanId?: string;
   traceparent?: string;
   evaluationId?: string;
   testCaseId?: string;
@@ -359,6 +385,7 @@ export interface EvaluationTraceContext {
 }
 
 interface TraceExecutionMetadata {
+  evalId?: string;
   providerId?: string;
   promptLabel?: string;
   repeatIndex?: number;
@@ -376,7 +403,6 @@ export async function generateTraceContextIfNeeded(
 
   if (tracingEnabled) {
     logger.debug('[EvaluatorTracing] Tracing enabled for test case');
-    logger.debug(`[EvaluatorTracing] Test metadata: ${JSON.stringify(test.metadata)}`);
   }
 
   if (!tracingEnabled) {
@@ -389,7 +415,8 @@ export async function generateTraceContextIfNeeded(
   const traceStore = getTraceStore();
 
   // Get evaluation ID from test metadata (set by Evaluator class)
-  let evaluationId = test.metadata?.evaluationId || evaluateOptions?.eventSource;
+  let evaluationId =
+    executionMetadata.evalId || test.metadata?.evaluationId || evaluateOptions?.eventSource;
   if (!evaluationId) {
     logger.warn(
       '[EvaluatorTracing] No evaluation ID found in test metadata or evaluateOptions, trace will not be linked to evaluation',
@@ -446,9 +473,7 @@ export async function generateTraceContextIfNeeded(
         localBodyAttributeLossTracked: true,
         ...(testCaseSpanAttributeKeys && { testCaseSpanAttributeKeys }),
         // A failed collection write must not expose later graders as target evidence.
-        ...(!isExternalTraceProvider(testSuite?.tracing?.provider) && {
-          promptfooTraceSpanIds: [],
-        }),
+        promptfooTraceSpanIds: [],
         testIdx,
         promptIdx,
         ...(executionMetadata.providerId && { providerId: executionMetadata.providerId }),
@@ -461,8 +486,8 @@ export async function generateTraceContextIfNeeded(
       },
     });
     logger.debug('[EvaluatorTracing] Trace record created successfully');
-  } catch (error) {
-    logger.error(`[EvaluatorTracing] Failed to create trace: ${error}`);
+  } catch {
+    logger.error(`[EvaluatorTracing] Failed to create trace ${traceId}`);
   }
 
   logger.debug(

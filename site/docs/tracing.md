@@ -7,6 +7,8 @@ description: Implement OpenTelemetry tracing in your LLM evaluations to monitor 
 
 Promptfoo uses OpenTelemetry (OTLP) traces to show what your application did behind each response and bring that information into your evals.
 
+For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals).
+
 Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
 
 ![traces in promptfoo](/img/docs/trace.png)
@@ -32,7 +34,6 @@ Tracing provides visibility into:
 - **Trace-informed grading and attacks**: Give graders and red-team strategies more context
 - **Web UI visualization**: View traces directly in the Promptfoo interface
 - **Automatic correlation**: Traces are linked to specific test cases and evaluations
-- **Flexible forwarding**: Send traces to Jaeger, Tempo, or any OTLP-compatible backend
 - **Existing tracing services**: Pull traces from the service your application already uses
 
 ## Built-in Provider Instrumentation
@@ -63,6 +64,10 @@ The following providers support automatic tracing. Model and agent providers can
 | OpenAI-compatible (Deepseek, Perplexity, etc.) | ✓ (inherited)     |
 | Cloudflare AI                                  | ✓ (inherited)     |
 
+The Anthropic provider also sends its span's trace context with each request, so spans from
+[Claude API tracing](https://platform.claude.com/docs/en/manage-claude/opentelemetry/api) join the
+eval's trace. See [Anthropic tracing](/docs/providers/anthropic/#tracing).
+
 ### GenAI Span Attributes
 
 Instrumented model and agent calls can include these attributes on their GenAI spans:
@@ -89,6 +94,7 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `gen_ai.usage.cache_read.input_tokens` - Input tokens read from the provider's prompt cache
 - `gen_ai.usage.cache_creation.input_tokens` - Input tokens written to the provider's prompt cache
 - `gen_ai.response.finish_reasons` - Finish/stop reasons
+- `gen_ai.response.id` and `gen_ai.response.model` - Response ID and model, when the provider reports them
 
 **Promptfoo-specific Attributes:**
 
@@ -110,20 +116,21 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 ### Example Trace Output
 
-When calling OpenAI's GPT-6 Luna through Chat Completions with `reasoning_effort: none`:
+Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-4.1-mini` on OpenAI shows `responses`.
 
 ```
-Span: chat gpt-6-luna
+Span: chat gpt-4.1-mini
 ├─ gen_ai.provider.name: openai
+├─ openai.api.type: responses
 ├─ gen_ai.operation.name: chat
-├─ gen_ai.request.model: gpt-6-luna
+├─ gen_ai.request.model: gpt-4.1-mini
 ├─ gen_ai.request.max_tokens: 1000
 ├─ gen_ai.request.temperature: 0.7
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
 ├─ gen_ai.response.finish_reasons: ["stop"]
-├─ promptfoo.provider.id: openai:chat:gpt-6-luna
+├─ promptfoo.provider.id: openai:gpt-4.1-mini
 └─ promptfoo.test.index: 0
 ```
 
@@ -263,11 +270,17 @@ Raw span assertions select spans from the hosted turn and its local ancestors. T
 
 With a hosted Agents API trace and its local provider span, `trace-span-count` with only `min: 1` can pass as soon as one saved span matches the filter, even if an unrelated span lacks the attribute or a higher local ancestor is missing. For an upper bound such as `max: 0`, Promptfoo must account for each candidate, including local ancestors, that could match all the filters. If a saved tool name rules out a call, missing arguments on that call do not affect the grade. A candidate whose tool result was discarded cannot establish that a particular result never occurred.
 
+When a hosted grader shares a stored trace with the target, built-in assertions require target spans after excluding the grader. Ownership attributes in trace data passed directly to `runAssertion` cannot exclude spans.
+
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
-For a completed local capture, assertions use the spans collected when the target call finishes. Saved-trace grading uses that same capture, including after exporting and importing results. Partial local captures also admit later children of captured target spans, while later evaluator and grader spans remain available in the stored timeline. Span names and target-supplied role attributes do not exclude target spans. Evaluations with the OTLP HTTP receiver enabled remain partial because a local flush cannot confirm that remote exporters have finished; observed positive evidence can pass, but absence, exact counts, and inverse assertions require complete evidence. Dropped attributes make trace evidence unavailable to assertions because they can change how the remaining values are interpreted. With a finite attribute length limit, values at that limit also make evidence unavailable because the SDK does not report whether truncation changed the observed value. The same checks apply to delayed target spans during saved-trace grading, including after export and import. Raw spans remain available in the timeline. External-provider and caller-supplied traces without a local capture keep their full span set.
+Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.
 
-Before grading a locally traced row, Promptfoo waits up to 30 seconds for queued local spans and SQLite writes. An external OTLP exporter sends batches independently and drains at SDK shutdown. Assertions configured to fetch an external trace still wait for that trace provider. If local export fails or exceeds the grading budget, built-in trace and trajectory assertions report unavailable evidence. Output assertions still run.
+For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
+
+For a completed local capture, assertions use the spans collected when the target call finishes. Saved-trace grading uses that same capture, including after exporting and importing results. Partial local captures also admit later children of captured target spans, while later evaluator and grader spans remain available in the stored timeline. Span names and target-supplied role attributes do not exclude target spans. Evaluations with the OTLP HTTP receiver enabled remain partial because a local flush cannot confirm that remote exporters have finished; observed positive evidence can pass, but absence, exact counts, and inverse assertions require complete evidence. Attribute loss reported by the local SDK or OTLP receiver makes trace evidence unavailable to assertions because it can change how the remaining values are interpreted. With a finite attribute length limit, values at that limit also make evidence unavailable because the SDK does not report whether truncation changed the observed value. The same checks apply to delayed target spans during saved-trace grading, including after export and import. Raw spans remain available in the timeline. External-provider and caller-supplied traces without a local capture keep their full span set.
+
+Before grading a locally traced row, Promptfoo waits up to 30 seconds for queued local spans and any required SQLite writes. An external OTLP exporter sends batches independently and drains at SDK shutdown. Assertions configured to fetch an external trace still wait for that trace provider. If local export fails or exceeds the grading budget, built-in trace and trajectory assertions report unavailable evidence. Output assertions still run.
 
 The local exporter uses `OTEL_BSP_EXPORT_TIMEOUT` per batch (30,000 ms by default). In SQLite rollback-journal mode, the commit can wait on a lock only for the remaining write budget. Synchronous disk work can still finish after the deadline, and the exporter can report a timeout even when the spans were committed.
 
@@ -341,7 +354,7 @@ tracing:
   otlp:
     http:
       enabled: true # Defaults to true when an http block is present; false disables the receiver
-      # port: 4318   # Optional - defaults to 4318 (standard OTLP HTTP port)
+      # port: 4318   # Set to 0 to let the OS choose an available port.
       # host: '127.0.0.1'  # Optional - defaults to loopback
       # acceptFormats: ['json', 'protobuf']  # Optional - defaults to both
       # redactAttributes: ['tool.arguments', 'authorization']  # Replace matched values before storage
@@ -351,7 +364,7 @@ tracing:
     retentionDays: 30
 ```
 
-Omit `otlp.http` entirely if you do not want to start the built-in receiver. Tracing itself defaults to disabled unless you enable it.
+The receiver defaults to port 4318. With `port: 0`, the startup log and `/debug/status` report the assigned port. Omit `otlp.http` to run without the built-in receiver. Tracing itself defaults to disabled unless you enable it.
 
 `redactAttributes` is matched case-insensitively as a **substring** of each attribute
 key, so short patterns over-match: `token` also matches `gen_ai.usage.input_tokens`, and
@@ -359,13 +372,13 @@ key, so short patterns over-match: `token` also matches `gen_ai.usage.input_toke
 Patterns are matched against each attribute key **at every nesting level individually**: a
 nested key like `authorization` inside a `headers` object is matched by the pattern
 `authorization`, but a full dotted path such as `request.headers.authorization` will **not**
-match the nested leaf key — use the key's own name.
+match the nested leaf key — use the key's own name. The policy skips array indices.
 Redaction covers span **attributes** (recursively, including nested objects and arrays),
 and a span `name` or `statusMessage` when it exactly matches a redacted string, including
-a string inside a redacted object or array. A secret that appears solely in a span name, status/error message, or log
-body — without also being a redacted attribute value — is not detected. Redaction also does
-**not** scan arbitrary free text or trace `metadata` (such as test `vars`), so avoid placing
-secrets in test variables when traces are retained.
+a string inside a redacted object or array. A secret that appears solely in a span name,
+status/error message, or log body — without also being a redacted attribute value — is not
+detected. Redaction also does **not** scan arbitrary free text or trace `metadata` (such as test
+`vars`), so avoid placing secrets in test variables when traces are retained.
 
 :::warning Scope of `redactAttributes`
 
@@ -374,9 +387,13 @@ secrets in test variables when traces are retained.
 before they are saved. Spans emitted by Promptfoo's **built-in provider instrumentation**
 are exported in-process and are **not** filtered by `redactAttributes`; values like
 `promptfoo.request.body` and request headers can therefore be stored in the local trace DB.
-A built-in sanitizer masks common credential-shaped keys (`authorization`, `api_key`,
-`token`, `password`, `cookie`, …) when traces are read, but does not prevent those values
-from being stored. Don't rely on `redactAttributes` alone to cover built-in provider spans.
+Non-finite numeric span attributes are stored as the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`, consistently across local, OTLP JSON, and OTLP protobuf traces. This also applies inside arrays and nested attributes.
+
+The trace store masks URL credentials and sensitive query parameters in span attributes such as
+`url.full`, `url.query`, `http.url`, and `http.target` before storage and when displaying or
+exporting older traces. For credentials in other attributes, including `authorization`,
+`api_key`, and `cookie`, the default sanitizer masks values on read. Those values can still
+be present in the local trace DB.
 
 :::
 
@@ -399,7 +416,14 @@ registered evaluation policy from `evaluation.id`, then fall back to the active 
 startup defaults, which remain fixed until the receiver stops. Similarly, `acceptFormats`
 configures the active HTTP receiver endpoint and is not changed by an overlapping evaluation.
 
-Target-only trace queries keep application spans that arrive over OTLP HTTP or through an external trace provider, even when the application supplies a grader role. Promptfoo authenticates evaluator wrappers created in the current process, even when a host application exports them or a collector returns them later. Preserve the wrapper's name, IDs, role and `promptfoo.span.origin` attribute in the collector. Promptfoo removes the origin attribute before local storage. Older exports may contain roles supplied by the application. Use a trusted sender or collect a fresh trace when relying on those roles to exclude grader activity.
+Target-only trace queries ignore application-supplied grader roles on spans received over OTLP HTTP
+or through an external trace provider. Promptfoo authenticates the evaluator wrappers and child
+spans it creates in the current process. A child can arrive before its parent.
+Configure the collector to preserve each span's name, IDs, role, and full 64-character
+`promptfoo.span.origin` attribute. Promptfoo's SDK adds this attribute at export. A host-managed
+SDK needs room for one additional attribute per span. Promptfoo removes it before local storage.
+Older exports may contain roles supplied by the application. Use a trusted sender or collect a
+fresh trace when relying on those roles to exclude grader activity.
 
 The OTLP receiver `host` defaults to loopback (`127.0.0.1`). If your exporter runs in a
 different container or host and must reach the receiver over the network, set
@@ -418,9 +442,11 @@ Protobuf is more efficient for serialization and produces smaller payloads. Pyth
 
 ### Hosted OpenAI turn artifacts
 
-The [OpenAI Agents API](/docs/providers/openai-agents-api/) publishes OTLP artifacts for individual turns. For a trace rooted at `invoke_agent`, the decoder keeps the span hierarchy, timing, status, operation, and safe model and tool identifiers. It derives span names from those identifiers and omits prompts, tool output, diagnostic text, and arbitrary OTLP attributes. Tool arguments are omitted by default.
+Set `hostedTrace` on an [OpenAI Agents API provider](/docs/providers/openai-agents-api#inspect-traces) to import hosted turn artifacts into saved eval traces.
 
-The decoder withholds the whole artifact if it contains an unsupported operation, mixes trace IDs, or cannot safely retain an identifier. For example, `tracing.otlp.http.redactAttributes: ['gen_ai.tool.name']` withholds an artifact containing a tool call. An identifier that contains a recognized credential pattern or echoes a protected value also prevents import. For example, tool arguments containing `{"headers":[["Authorization","demo-42"]]}` make a span named `execute_tool lookup_demo-42` unsafe to retain, even when argument capture is off. A child whose parent has yet to appear can indicate that the API is still publishing the turn.
+The [OpenAI Agents API](/docs/providers/openai-agents-api/) publishes OTLP artifacts for individual turns. For a trace rooted at `invoke_agent`, the decoder keeps the span hierarchy, timing, status, operation, and safe model and tool identifiers. It derives span names from those identifiers and omits prompts, tool arguments and results, diagnostic text, and arbitrary OTLP attributes.
+
+The decoder withholds the whole artifact if it contains an unsupported operation, mixes trace IDs, or cannot safely retain an identifier. For example, `tracing.otlp.http.redactAttributes: ['gen_ai.tool.name']` withholds an artifact containing a tool call. An identifier that contains a recognized credential pattern or echoes a protected value also prevents import. For example, tool arguments containing `{"headers":[["Authorization","demo-42"]]}` make a span named `execute_tool lookup_demo-42` unsafe to retain, even though the decoder omits tool arguments. A child whose parent has yet to appear can indicate that the API is still publishing the turn.
 
 An `exception` event or a nonempty `error.type` records a failure, even on a span marked `OK`. An exception explicitly marked as handled (`exception.escaped: false`) does not count as a failure. Diagnostic text can indicate failure when the span has no status or is marked `UNSET`. Dropped events and unreadable event names can leave the error status unknown. The decoder never stores event messages or stack traces.
 
@@ -444,22 +470,11 @@ export OTEL_SERVICE_NAME="my-rag-application"
 export OTEL_EXPORTER_OTLP_HEADERS="api-key=your-key"
 ```
 
+Promptfoo's JavaScript exporter sends plain HTTP traces directly to `localhost` and loopback IP addresses. For other destinations, the OpenTelemetry SDK honors `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Use HTTPS for remote collectors to protect trace data and authentication headers.
+
 ### Forwarding to External Collectors
 
-Forward traces to external observability platforms:
-
-```yaml
-tracing:
-  enabled: true
-  otlp:
-    http:
-      enabled: true
-  forwarding:
-    enabled: true
-    endpoint: 'http://jaeger:4318' # or Tempo, Honeycomb, etc.
-    headers:
-      'api-key': '{{ env.OBSERVABILITY_API_KEY }}'
-```
+Promptfoo's built-in receiver stores incoming spans for evals. It does not forward those spans to other backends. To send the same spans to Promptfoo and a service such as Jaeger or Tempo, configure a second exporter in your application or use an OpenTelemetry Collector with both destinations.
 
 ### Pulling Traces From Another Service
 
@@ -634,6 +649,8 @@ This is useful for inspecting the full request/response bodies (`promptfoo.reque
 Trace reads redact credential-like attribute keys such as authorization headers, cookies, API keys, tokens, secrets, and passwords before displaying or exporting spans. GenAI token counters such as `gen_ai.usage.input_tokens` and application token counters such as `llm.usage.prompt_tokens` and `llm.usage.completion_tokens` remain visible. Avoid placing secrets in custom span attributes because raw attributes may still be retained in the local trace store for internal evaluation workflows.
 
 Evaluation result exports and sharing also apply the eval's saved `PROMPTFOO_STRIP_*` settings to trace metadata, test variables, and Promptfoo request/response bodies. These settings do not change locally stored spans.
+
+With `--no-write` or `commandLineOptions.write: false`, Promptfoo keeps local traces in memory for assertions and exports. It skips SQLite trace storage and retention cleanup. Explicitly configured external OpenTelemetry exporters still receive spans.
 
 ### Exporting Traces
 
@@ -872,6 +889,8 @@ async function compareModels(prompt, context) {
 
 During [red team tests](/docs/red-team/), attack strategies can use application traces to adapt their next attempt based on observed model calls, tool executions, guardrails, and errors.
 
+The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
+
 This creates a feedback loop where:
 
 1. Attack strategy sends a prompt to your application
@@ -961,6 +980,8 @@ Span names come from your application's instrumentation, so choose patterns that
 names in your traces. An explicit filter can also include an operation that Promptfoo would
 otherwise leave out.
 
+Depth-limited trace reads exclude spans whose parent chain contains a cycle while preserving unrelated valid branches. Reads without a depth limit retain these spans for inspection.
+
 ### Strategy-Specific Configuration
 
 Different attack strategies can use different tracing settings:
@@ -992,6 +1013,6 @@ For more details on red team testing with tracing, see [How to Red Team LLM Agen
 - Explore the [OpenTelemetry tracing example (JavaScript)](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-opentelemetry/javascript)
 - Explore the [OpenTelemetry tracing example (Python)](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-opentelemetry/python) - uses protobuf format
 - Try the [red team tracing example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-tracing-example)
-- Set up forwarding to your observability platform
+- Configure an additional exporter for your observability platform
 - Add custom instrumentation for your use case
 - Use traces to optimize provider performance

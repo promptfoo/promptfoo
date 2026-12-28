@@ -8,6 +8,7 @@ import {
   markEvaluatorSpan,
   SPAN_ORIGIN_ATTRIBUTE,
   setReceivedSpanOwnership,
+  withSpanOrigins,
 } from '../../src/tracing/otlpOwnership';
 import { SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
 
@@ -62,3 +63,33 @@ it('authenticates wrappers after export and rejects claims copied to a different
     expect(receive(overrides)).toEqual({ public: 1 });
   }
 });
+
+it.each([true, false])(
+  'preserves SDK attribute capacity with external export %s',
+  async (external) => {
+    const local = new InMemorySpanExporter();
+    const wire = new InMemorySpanExporter();
+    const provider = new TracerProvider({
+      spanLimits: { attributeCountLimit: 2 },
+      spanProcessors: [
+        new SimpleSpanProcessor({ exporter: local }),
+        withSpanOrigins(external ? new SimpleSpanProcessor({ exporter: wire }) : undefined),
+      ],
+    });
+    const span = provider
+      .getTracer('test')
+      .startSpan('call', { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'target' } });
+    markEvaluatorSpan(span, 'target', 'call');
+    span.setAttribute('cached', false);
+    span.end();
+    await provider.forceFlush();
+    const [saved] = local.getFinishedSpans();
+    expect(saved.droppedAttributesCount).toBe(0);
+    expect(saved.attributes).toEqual({ [SPAN_ROLE_ATTRIBUTE]: 'target', cached: false });
+    if (external) {
+      const [sent] = wire.getFinishedSpans();
+      expect(sent.attributes[SPAN_ORIGIN_ATTRIBUTE]).toMatch(/^[a-f0-9]{64}$/);
+    }
+    await provider.shutdown();
+  },
+);

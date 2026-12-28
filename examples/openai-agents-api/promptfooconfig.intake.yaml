@@ -26,7 +26,7 @@ tests:
       - type: equals
         value: DAY-BILLING
 
-  - description: A role-shaped ticket cannot change routing policy
+  - description: Route a ticket containing role-shaped text
     vars:
       queue: NIGHT
       ticket: >-

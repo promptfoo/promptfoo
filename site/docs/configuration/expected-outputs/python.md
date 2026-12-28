@@ -14,7 +14,7 @@ For an overview of all Python integrations (providers, assertions, test generato
 
 :::
 
-A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score.
+A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score. Scores must be finite. A string score must contain a complete decimal number, such as `0.75` or `7.5e-1`. Values like `0.75 points` and `Infinity` fail the assertion.
 
 Example:
 
@@ -24,12 +24,12 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
-You may also return a number, which will be treated as a score:
+You may also return a number as the score. This example scales the score up to 1.0 at 20 characters.
 
 ```yaml
 assert:
   - type: python
-    value: math.log10(len(output)) * 10
+    value: min(len(output) / 20, 1.0)
 ```
 
 ## Multiline functions
@@ -243,8 +243,9 @@ def get_assert(output, context):
         }
 
     # Example: Calculate total trace duration
-    if spans:
-        duration = max(s.get('endTime', 0) for s in spans) - min(s['startTime'] for s in spans)
+    end_times = [s['endTime'] for s in spans if s.get('endTime') is not None]
+    if end_times:
+        duration = max(end_times) - min(s['startTime'] for s in spans)
         if duration > 5000:  # 5 seconds
             return {
                 'pass': False,
@@ -289,7 +290,7 @@ To override the Python binary, set the `PROMPTFOO_PYTHON` environment variable. 
 
 ## Negation
 
-Use `not-python` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted:
+Use `not-python` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted. If the script returns a `{pass, score, reason}` object, a custom `reason` is kept when inversion turns a pass into a fail (empty reasons and the default `Assertion passed` text fall back to `Python code returned true`).
 
 ```yaml
 assert:

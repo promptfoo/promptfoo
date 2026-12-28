@@ -2,6 +2,7 @@ import {
   isCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
+  isSecretParameter,
   looksLikeSecret,
   sanitizeUrlForLogging,
 } from '../../util/sanitizer';
@@ -98,16 +99,20 @@ export function getUrlCredentials(
   const parameterParts = includeFragment ? [url.search, url.hash] : [url.search];
   for (const segment of parameterParts.flatMap((part) => part.slice(1).split(/[&;]/))) {
     const separator = segment.indexOf('=');
-    const [param] = new URLSearchParams(segment);
+    if (separator < 0) {
+      continue;
+    }
+    const raw = segment.slice(separator + 1);
+    const [[name, decoded]] = new URLSearchParams(segment);
+    // A fragment may contain a client-side route followed by its own query.
+    const key = name.slice(name.lastIndexOf('?') + 1);
     if (
-      separator !== -1 &&
-      param &&
-      (isCredentialName(param[0]) ||
-        looksLikeSecret(param[1]) ||
-        looksLikeSecret(segment.slice(separator + 1)))
+      isCredentialName(name) ||
+      isSecretParameter(key, decoded) ||
+      looksLikeSecret(decoded) ||
+      looksLikeSecret(raw)
     ) {
-      // A raw `+` decodes to a space; keep both spellings a server might echo.
-      found.push(segment.slice(separator + 1), param[1]);
+      found.push(raw, decoded);
     }
   }
   return found.filter((credential) => credential.trim().length > 0);
@@ -122,6 +127,14 @@ export function getHostedCredentialArgument(
 ): { name: string; value: string } | undefined {
   if (typeof current !== 'string') {
     return undefined;
+  }
+  // Reuse Basic credential handling for the pair and its individual components.
+  const userInfo =
+    typeof previous === 'string' && /^(?:-[uU]|--(?:proxy-)?user)$/.test(previous)
+      ? current
+      : /^(?:-[uU]|--(?:proxy-)?user=)(.*)$/s.exec(current)?.[1];
+  if (userInfo?.includes(':')) {
+    return { name: 'authorization', value: basicCredential(userInfo) };
   }
   const header =
     previous === '-H' || previous === '--header' || previous === '--proxy-header'

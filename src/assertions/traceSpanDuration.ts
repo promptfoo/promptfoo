@@ -16,28 +16,21 @@ interface TraceSpanDurationValue {
   attributes?: TraceSpanAttributeFilter;
 }
 
-function calculatePercentile(durations: number[], percentile: number): number {
-  if (durations.length === 0) {
-    return 0;
-  }
-
-  const sorted = [...durations].sort((a, b) => a - b);
-  const index = Math.ceil((percentile / 100) * sorted.length) - 1;
-  return sorted[Math.max(0, index)];
-}
+const percentileRank = (percentile: number, count: number) =>
+  Math.max(1, Math.ceil((percentile * count) / 100));
 
 /** An empty match succeeds. With unbounded optional matches only finite selections can occur. */
 function meetsDurationThreshold(within: number, over: number, percentile: number): boolean {
   if (over === 0) {
     return true;
   }
-  if (percentile / 100 === 0) {
+  if (percentile === 0) {
     return within > 0;
   }
   if (percentile === 100 || over === Infinity) {
     return false;
   }
-  return within >= Math.max(1, Math.ceil((percentile / 100) * (within + over)));
+  return within >= percentileRank(percentile, within + over);
 }
 
 function measureSpans(spans: TraceSpan[], hosted: boolean, max: number) {
@@ -168,13 +161,13 @@ export const handleTraceSpanDuration = (params: AssertionParams): GradingResult 
       reason = `${slowSpans.length} span(s) exceed duration threshold ${max}ms. `;
       reason += `Slowest: ${top3Slow.map((s) => `${s.name} (${formatSlowDuration(s.duration)})`).join(', ')}`;
     } else {
-      const maxDuration = Math.max(...spanDurations.map((s) => s.duration));
+      const maxDuration = spanDurations.reduce((longest, s) => Math.max(longest, s.duration), 0);
       reason = `All ${spanDurations.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
     }
   } else {
     // Check percentile
-    const durations = spanDurations.map((s) => s.duration);
-    const percentileValue = calculatePercentile(durations, percentile);
+    const durations = spanDurations.map((s) => s.duration).sort((a, b) => a - b);
+    const percentileValue = durations[percentileRank(percentile, durations.length) - 1];
 
     // The displayed milliseconds may round two native durations to the same number.
     const within = spanDurations.filter((span) => span.within).length;

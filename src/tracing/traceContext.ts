@@ -34,6 +34,7 @@ export interface TraceSpan {
 }
 
 export interface TraceContextData {
+  incomplete?: boolean;
   traceId: string;
   spans: TraceSpan[];
   insights: string[];
@@ -287,47 +288,20 @@ async function storeExternalSpans(traceId: string, spans: SpanData[]): Promise<b
 }
 
 function redactExternalSpan(span: SpanData, redactAttributes: string[]): SpanData {
-  const attributes = span.attributes ?? {};
-  const sanitizedAttributes = sanitizeTraceAttributes(attributes, {
+  const redactedValues = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (value && typeof value === 'object') {
+      Object.values(value).forEach(collect);
+    } else if (value != null && value !== '') {
+      redactedValues.add(String(value));
+    }
+  };
+  const sanitizedAttributes = sanitizeTraceAttributes(span.attributes, {
     redactAttributes,
+    onRedact: collect,
     sanitizeSensitiveAttributes: false,
     truncateValues: false,
   });
-  const redactedValues = new Set<string>();
-  const pendingValues: Array<{ original: unknown; sanitized: unknown }> = [
-    { original: attributes, sanitized: sanitizedAttributes },
-  ];
-  while (pendingValues.length > 0) {
-    const { original, sanitized } = pendingValues.pop()!;
-    if (typeof original !== 'object') {
-      if (original !== undefined && sanitized === '[REDACTED]') {
-        const value = String(original);
-        if (value.length > 0) {
-          redactedValues.add(value);
-        }
-      }
-      continue;
-    }
-    if (!original) {
-      continue;
-    }
-    if (Array.isArray(original)) {
-      for (let index = 0; index < original.length; index++) {
-        pendingValues.push({
-          original: original[index],
-          sanitized: sanitized === '[REDACTED]' ? sanitized : (sanitized as unknown[])?.[index],
-        });
-      }
-      continue;
-    }
-    for (const [key, value] of Object.entries(original)) {
-      pendingValues.push({
-        original: value,
-        sanitized:
-          sanitized === '[REDACTED]' ? sanitized : (sanitized as Record<string, unknown>)?.[key],
-      });
-    }
-  }
   const orderedRedactedValues = [...redactedValues].sort(
     (left, right) => right.length - left.length,
   );
@@ -460,6 +434,9 @@ async function fetchFromExternalProvider(
         traceId,
         spans: traceSpans,
         insights,
+        ...((result.incomplete || validSpans.length !== result.spans.length) && {
+          incomplete: true,
+        }),
         fetchedAt: result.fetchedAt,
       };
     } catch (error) {

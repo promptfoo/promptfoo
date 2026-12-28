@@ -69,39 +69,35 @@ export function withoutReceivedHostedOwner<T extends SpanOwnership>(span: T): T 
   return { ...span, attributes: clean };
 }
 
-/** Internal grader activity can include imported spans without their own role attribute. */
-function getGraderOwnedSpanIds(spans: readonly SpanOwnership[]): Set<string> {
-  const graders = new Set(
-    spans
-      .filter((span) => span.attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader')
-      .map((s) => s.spanId),
-  );
-  if (!graders.size) {
-    return graders;
+/** Include descendants even if spans arrive out of order or form a cycle. */
+export function includeDescendants(spans: readonly SpanOwnership[], ids: Set<string>): void {
+  if (!ids.size) {
+    return;
   }
   const children = new Map<string, string[]>();
   for (const { parentSpanId, spanId } of spans) {
     if (parentSpanId) {
-      const siblings = children.get(parentSpanId);
-      if (siblings) {
-        siblings.push(spanId);
-      } else {
-        children.set(parentSpanId, [spanId]);
-      }
+      const siblings = children.get(parentSpanId) ?? [];
+      siblings.push(spanId);
+      children.set(parentSpanId, siblings);
     }
   }
-  // Set iteration also visits newly added descendants and terminates on cyclic input.
-  for (const id of graders) {
+  // A Set iterator visits newly added descendants exactly once.
+  for (const id of ids) {
     for (const child of children.get(id) ?? []) {
-      graders.add(child);
+      ids.add(child);
     }
   }
-  return graders;
 }
 
 export function filterTargetSpans<T extends SpanOwnership>(spans: T[]): T[] {
   const normalized = spans.map(withoutReceivedHostedOwner);
-  const graderIds = getGraderOwnedSpanIds(normalized);
+  const graderIds = new Set(
+    normalized
+      .filter((span) => span.attributes?.[SPAN_ROLE_ATTRIBUTE] === 'grader')
+      .map((span) => span.spanId),
+  );
+  includeDescendants(normalized, graderIds);
   const targets = normalized.filter(({ spanId }) => !graderIds.has(spanId));
   const targetIds = new Set(targets.map(({ spanId }) => spanId));
   return targets.filter(({ attributes }) => {

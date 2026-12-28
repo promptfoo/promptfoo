@@ -1,83 +1,67 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { Command } from 'commander';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import opener from 'opener';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { evalSetupCommand } from '../../src/commands/evalSetup';
-import { getDefaultPort } from '../../src/constants';
+import { VERSION } from '../../src/constants';
 import { startServer } from '../../src/server/server';
 import telemetry from '../../src/telemetry';
-import { setupEnv } from '../../src/util';
-import { setConfigDirectoryPath } from '../../src/util/config/manage';
-import { BrowserBehavior, checkServerRunning, openBrowser } from '../../src/util/server';
+import { getConfigDirectoryPath, setConfigDirectoryPath } from '../../src/util/config/manage';
+import { BrowserBehavior } from '../../src/util/server';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
-vi.mock('../../src/server/server');
+vi.mock('opener', () => ({ default: vi.fn((_url, _opts, done) => done(null)) }));
+vi.mock('../../src/server/server', () => ({ startServer: vi.fn() }));
 vi.mock('../../src/telemetry');
-vi.mock('../../src/util/server');
-vi.mock('../../src/util', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    setupEnv: vi.fn(),
-  };
+
+async function setup(...args: string[]) {
+  const cmd = new Command();
+  evalSetupCommand(cmd);
+  await cmd.parseAsync(['setup', ...args], { from: 'user' });
+}
+function health(version: string) {
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json({ status: 'OK', version }));
+  onTestFinished(() => request.mockRestore());
+  return request;
+}
+
+it('opens the setup page on a compatible running server at the configured port', async () => {
+  onTestFinished(mockProcessEnv({ API_PORT: '15582' }));
+  const probe = health(VERSION);
+  await setup();
+  expect(String(probe.mock.calls[0][0])).toBe('http://localhost:15582/health');
+  expect(vi.mocked(opener).mock.calls[0][0]).toBe('http://localhost:15582/setup');
+  expect(telemetry.record).toHaveBeenCalledWith('eval setup', {});
+  expect(startServer).not.toHaveBeenCalled();
 });
-vi.mock('../../src/util/config/manage', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    setConfigDirectoryPath: vi.fn(),
-  };
-});
 
-describe('evalSetupCommand', () => {
-  let program: Command;
-
-  beforeEach(() => {
-    program = new Command();
-    vi.clearAllMocks();
-  });
-
-  it('should register the setup command with correct options', () => {
-    evalSetupCommand(program);
-    const setupCmd = program.commands.find((cmd) => cmd.name() === 'setup');
-
-    expect(setupCmd).toBeDefined();
-    expect(setupCmd?.description()).toBe('Start browser UI and open to eval setup');
-    expect(setupCmd?.opts().port).toBe(getDefaultPort().toString());
-  });
-
-  it('should handle setup command without directory', async () => {
-    vi.mocked(checkServerRunning).mockResolvedValue(false);
-    evalSetupCommand(program);
-
-    await program.parseAsync(['node', 'test', 'setup', '--port', '3000']);
-
-    expect(setupEnv).toHaveBeenCalledWith(undefined);
-    expect(telemetry.record).toHaveBeenCalledWith('eval setup', {});
-    expect(startServer).toHaveBeenCalledWith('3000', BrowserBehavior.OPEN_TO_EVAL_SETUP);
-  });
-
-  it('should handle setup command with directory', async () => {
-    vi.mocked(checkServerRunning).mockResolvedValue(false);
-    evalSetupCommand(program);
-
-    await program.parseAsync(['node', 'test', 'setup', 'test-dir', '--port', '3000']);
-
-    expect(setConfigDirectoryPath).toHaveBeenCalledWith('test-dir');
-    expect(startServer).toHaveBeenCalledWith('3000', BrowserBehavior.OPEN_TO_EVAL_SETUP);
-  });
-
-  it('should open browser if server is already running', async () => {
-    vi.mocked(checkServerRunning).mockResolvedValue(true);
-    evalSetupCommand(program);
-
-    await program.parseAsync(['node', 'test', 'setup']);
-
-    expect(openBrowser).toHaveBeenCalledWith(BrowserBehavior.OPEN_TO_EVAL_SETUP);
-    expect(startServer).not.toHaveBeenCalled();
-  });
-
-  it('should handle setup command with env file path', async () => {
-    vi.mocked(checkServerRunning).mockResolvedValue(false);
-    evalSetupCommand(program);
-
-    await program.parseAsync(['node', 'test', 'setup', '--env-file', '.env.test']);
-
-    expect(setupEnv).toHaveBeenCalledWith('.env.test');
-  });
-});
+it.each([
+  [15582, []],
+  [15583, ['-p', '15583']],
+] as const)(
+  'applies the directory and env and starts port %s if the server version differs',
+  async (expectedPort, args) => {
+    health('incompatible');
+    const dir = createTempDir();
+    onTestFinished(() => {
+      setConfigDirectoryPath(undefined);
+      removeTempDir(dir);
+    });
+    onTestFinished(mockProcessEnv({ API_PORT: '15582', PROMPTFOO_SETUP_TEST: 'before' }));
+    const env = path.join(dir, 'env');
+    fs.writeFileSync(env, 'PROMPTFOO_SETUP_TEST=after\n');
+    vi.mocked(startServer).mockImplementationOnce(async (port, behavior) => {
+      expect(Number(port)).toBe(expectedPort);
+      expect(behavior).toBe(BrowserBehavior.OPEN_TO_EVAL_SETUP);
+      expect(getConfigDirectoryPath()).toBe(dir);
+      expect(process.env.PROMPTFOO_SETUP_TEST).toBe('after');
+    });
+    await setup(dir, '--env-file', env, ...args);
+    expect(startServer).toHaveBeenCalledOnce();
+    expect(opener).not.toHaveBeenCalled();
+  },
+);

@@ -65,6 +65,8 @@ export class TraceProviderError extends Error {
  * Result from fetching a trace
  */
 export interface FetchTraceResult {
+  /** Some spans were dropped. Positive matches remain usable. */
+  incomplete?: boolean;
   /** Spans in the trace */
   spans: SpanData[];
 

@@ -54,6 +54,31 @@ describe('scoped local SDK flush', () => {
     vi.useRealTimers();
   });
 
+  it('routes retained tracers to the current evaluation after the previous SDK shuts down', async () => {
+    const release = initializeOtel(config)!;
+    const cached = trace.getTracer('instrumentation');
+    cached.startSpan('first').end();
+    await release();
+    expect(cached.startSpan('between runs').isRecording()).toBe(false);
+
+    initializeOtel(config);
+    const parent = trace.getTracer('evaluation').startSpan('wrapper');
+    const traceId = parent.spanContext().traceId;
+    const row = trackLocalTrace(traceId)!;
+    cached.startActiveSpan('forbidden', {}, trace.setSpan(ROOT_CONTEXT, parent), (span) => {
+      cached.startSpan('child').end();
+      span.end();
+    });
+    parent.end();
+    await row.flush();
+    expect(row.isComplete()).toBe(true);
+    expect(row.seal()).toHaveLength(3);
+    expect(mockAddSpans.mock.lastCall![1]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'forbidden' })]),
+    );
+    row.release();
+  });
+
   it('marks a row incomplete when its batch times out before reaching the exporter', async () => {
     vi.useFakeTimers();
     vi.stubEnv('OTEL_BSP_EXPORT_TIMEOUT', '20');

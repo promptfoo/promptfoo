@@ -20,7 +20,7 @@ Promptfoo adds the required `OpenAI-Beta: agents=v1` header. No additional SDK p
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Answer concisely.
@@ -46,7 +46,7 @@ Set `environment.type: openai_hosted` to let the agent execute commands and work
 
 ```yaml
 providers:
-  - id: openai:agents-api:gpt-6-astra
+  - id: openai:agents-api:gpt-6.3-astra
     config:
       agent:
         instructions: Run Python to check calculations and report the result.
@@ -204,6 +204,8 @@ Compatible gateways can authenticate with a credential header such as `api-key` 
 When a prompt changes the endpoint without supplying `headers`, inherited headers are filtered after template rendering using the shared credential policy. Known non-credential headers such as `Content-Type` and `X-Tenant-Id` remain; supply prompt-level `headers` explicitly to use custom gateway headers at the new endpoint.
 
 If filtering or explicit header replacement removes inherited gateway credentials at a non-OpenAI endpoint, the ambient `OPENAI_API_KEY` is not substituted for them. Select replacement credentials with `apiKey`, `apiKeyEnvar`, or explicit `headers`; an intentionally unauthenticated endpoint can use `apiKeyRequired: false`.
+
+The provider follows redirects only within the configured origin (scheme, host, and port). If a gateway redirects to another origin, configure its final API URL directly. Artifact content downloads reject all redirects to keep the digest bound to the selected session and artifact.
 
 ## Results and lifecycle
 

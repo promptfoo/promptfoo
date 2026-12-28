@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
+import { BlockList } from 'node:net';
 
 import {
+  type TracerProvider as ApiTracerProvider,
   DiagConsoleLogger,
   DiagLogLevel,
   diag,
@@ -15,6 +17,7 @@ import logger from '../logger';
 import { VERSION } from '../version';
 import { LocalSpanExporter } from './localSpanExporter';
 import { getOtelRoutingKey } from './otelConfig';
+import { withSpanOrigins } from './otlpOwnership';
 import {
   batchProcessorFromEnv,
   registerTracerProvider,
@@ -56,28 +59,41 @@ function acquire(sdk: OtelSdk): () => Promise<void> {
   };
 }
 
-// Use a global symbol to track handlers across module resets (important for tests)
-const OTEL_HANDLERS_KEY = Symbol.for('promptfoo.otelHandlers');
-
-interface OtelHandlers {
-  sigTermHandler: (() => void) | null;
-  sigIntHandler: (() => void) | null;
-  beforeExitHandler: (() => Promise<void>) | null;
-  registered: boolean;
-}
-
-// Get or create the global handlers registry
-function getHandlers(): OtelHandlers {
-  const globalAny = globalThis as Record<symbol, OtelHandlers | undefined>;
-  if (!globalAny[OTEL_HANDLERS_KEY]) {
-    globalAny[OTEL_HANDLERS_KEY] = {
-      sigTermHandler: null,
-      sigIntHandler: null,
-      beforeExitHandler: null,
-      registered: false,
+// Instrumentation can cache a tracer between evaluations. Resolve its SDK at
+// span creation so a retired exporter cannot silently lose the next row's spans.
+const inactive = new ProxyTracerProvider();
+const registration: ApiTracerProvider = {
+  getTracer(...scope) {
+    const current = () => {
+      const active = globalDelegate();
+      return (active === registration ? (sdk?.provider ?? inactive) : active).getTracer(...scope);
     };
+    return {
+      startSpan: (...args) => current().startSpan(...args),
+      startActiveSpan(...args: unknown[]) {
+        const tracer = current();
+        return Reflect.apply(tracer.startActiveSpan, tracer, args);
+      },
+    };
+  },
+};
+
+// The OTLP exporter now reads HTTP_PROXY even for local collectors.
+// Only override the agent for cleartext loopback. HTTPS needs the SDK's TLS settings.
+function isLoopbackHttp(endpoint: string) {
+  const { protocol, hostname } = new URL(endpoint);
+  if (protocol !== 'http:') {
+    return false;
   }
-  return globalAny[OTEL_HANDLERS_KEY]!;
+  if (hostname === 'localhost' || hostname === 'localhost.') {
+    return true;
+  }
+  const loopback = new BlockList();
+  loopback.addSubnet('127.0.0.0', 8);
+  loopback.addAddress('::1', 'ipv6');
+  return hostname.startsWith('[')
+    ? loopback.check(hostname.slice(1, -1), 'ipv6')
+    : loopback.check(hostname);
 }
 
 /**
@@ -101,7 +117,7 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
 
   const routingKey = getOtelRoutingKey(config);
   if (sdk) {
-    if (!ownsGlobalTracerProvider(sdk.provider)) {
+    if (globalDelegate() !== registration) {
       throw new Error(
         'The active OpenTelemetry provider was replaced by the host. Finish the current traced evaluations before starting another.',
       );
@@ -157,19 +173,26 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
   }
 
   // Add external OTLP exporter if endpoint configured
+  let collector: SpanProcessor | undefined;
   if (config.endpoint) {
     // Local-only tracing does not need the external exporter and its transports.
     const { OTLPTraceExporter } =
       require('@opentelemetry/exporter-trace-otlp-http') as typeof import('@opentelemetry/exporter-trace-otlp-http');
-    spanProcessors.push(batchProcessorFromEnv(new OTLPTraceExporter({ url: config.endpoint })));
+    const exporter = new OTLPTraceExporter({
+      url: config.endpoint,
+      httpAgentOptions: isLoopbackHttp(config.endpoint)
+        ? { keepAlive: true, proxyEnv: {} }
+        : undefined,
+    });
+    collector = batchProcessorFromEnv(exporter);
     logger.debug('[OtelSdk] Added OTLP exporter');
   }
 
-  // Create trace provider with resource and span processors
+  spanProcessors.push(withSpanOrigins(collector));
   const provider = new TracerProvider({ ...traceOptions, resource, spanProcessors });
 
   // Register the provider globally
-  const registered = registerTracerProvider(provider, new W3CTraceContextPropagator());
+  const registered = registerTracerProvider(registration, new W3CTraceContextPropagator());
   const generation = { provider, routingKey, localExporter, localProcessor, owners: 0 };
   if (!registered) {
     void shutdownGeneration(generation);
@@ -183,62 +206,23 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
   sdk = generation;
   logger.info('[OtelSdk] OpenTelemetry SDK initialized successfully');
 
-  installSignalHandlers();
+  setSignalHandlers(true);
   return acquire(sdk);
 }
 
-function installSignalHandlers(): void {
-  const handlers = getHandlers();
-  if (handlers.registered) {
-    return;
-  }
-
-  const shutdown = async (signal: string) => {
-    logger.debug(`[OtelSdk] Received ${signal}, shutting down`);
-    await shutdownOtel();
-  };
-
-  // Create handler functions so we can remove them later if needed
-  // Note: Signal handlers are synchronous, but we use void to suppress
-  // the unhandled promise warning while still allowing async completion.
-  // The shutdown will complete before process exit because we're not
-  // calling process.exit() - we let Node.js exit naturally after async work.
-  // SIGTERM only flushes. The CLI shuts tracing down after its own SIGTERM cleanup, and the
-  // evaluator does when a run ends, so spans that end during that cleanup are still exported.
-  handlers.sigTermHandler = () => {
-    logger.debug('[OtelSdk] Received SIGTERM, flushing pending spans');
-    void flushOtel();
-  };
-  handlers.sigIntHandler = () => {
-    void shutdown('SIGINT');
-  };
-  handlers.beforeExitHandler = async () => {
-    await flushOtel();
-  };
-
-  // Handle common termination signals
-  process.once('SIGTERM', handlers.sigTermHandler);
-  process.once('SIGINT', handlers.sigIntHandler);
-
-  // Handle beforeExit for graceful shutdown
-  process.once('beforeExit', handlers.beforeExitHandler);
-
-  handlers.registered = true;
-}
-
-function removeSignalHandlers(): void {
-  const handlers = getHandlers();
-  for (const [event, key] of [
-    ['SIGTERM', 'sigTermHandler'],
-    ['SIGINT', 'sigIntHandler'],
-    ['beforeExit', 'beforeExitHandler'],
+// SIGTERM flushes first so the evaluator can finish recording during CLI cleanup.
+// Refresh once-listeners for each generation, including during an earlier drain.
+function setSignalHandlers(enabled: boolean) {
+  for (const [event, handler] of [
+    ['SIGTERM', flushOtel],
+    ['SIGINT', shutdownOtel],
+    ['beforeExit', flushOtel],
   ] as const) {
-    if (handlers[key]) {
-      process.removeListener(event, handlers[key]);
-      handlers[key] = null;
+    process.removeListener(event, handler);
+    if (enabled) {
+      process.once(event, handler);
     }
   }
-  handlers.registered = false;
 }
 
 function shutdownGeneration(generation: OtelSdk): Promise<void> {
@@ -261,17 +245,14 @@ function shutdownGeneration(generation: OtelSdk): Promise<void> {
       if (pendingShutdowns.size === 0) {
         // Keep the first signal graceful during the last export. A new SDK
         // also needs fresh once-listeners if a signal started the previous drain.
-        removeSignalHandlers();
-        if (sdk) {
-          installSignalHandlers();
-        }
+        setSignalHandlers(Boolean(sdk));
       }
     });
   generation.shutdown = drain;
   pendingShutdowns.add(drain);
 
   sdk = undefined;
-  if (ownsGlobalTracerProvider(provider)) {
+  if (globalDelegate() === registration) {
     trace.disable();
   }
   return drain;
@@ -323,32 +304,32 @@ export function isOtelInitialized(): boolean {
   return sdk !== undefined;
 }
 
-function ownsGlobalTracerProvider(provider: TracerProvider): boolean {
-  // OTel leaves the first global provider registered if the host app already set one.
+// Global proxies are shared even when the host loads another copy of the API.
+function globalDelegate(): ApiTracerProvider {
   const active = trace.getTracerProvider();
-  return (active instanceof ProxyTracerProvider ? active.getDelegate() : active) === provider;
+  return 'getDelegate' in active && typeof active.getDelegate === 'function'
+    ? active.getDelegate()
+    : active;
 }
 
 /** Follow this row's writes on the SDK that originally recorded its provider call. */
 export function trackLocalTrace(traceId: string) {
   const generation = sdk;
-  if (!generation?.localExporter || !ownsGlobalTracerProvider(generation.provider)) {
+  if (!generation?.localExporter || globalDelegate() !== registration) {
     return undefined;
   }
-  const release = generation.localExporter.trackTrace(traceId);
+  const exporter = generation.localExporter;
   return {
     flush: () => flushGeneration(generation, [], traceId),
-    seal: () => generation.localExporter!.sealTrace(traceId),
-    isReliable: () => generation.localExporter!.isReliable(traceId),
+    seal: () => exporter.sealTrace(traceId),
+    isReliable: () => exporter.isReliable(traceId),
     isComplete: () =>
-      !generation.shutdown &&
-      ownsGlobalTracerProvider(generation.provider) &&
-      generation.localExporter!.isComplete(traceId),
-    release,
+      !generation.shutdown && globalDelegate() === registration && exporter.isComplete(traceId),
+    release: exporter.trackTrace(traceId),
   };
 }
 
 /** Whether the running SDK exports provider invocation spans to the local TraceStore. */
 export function hasLocalSpanExporter(): boolean {
-  return !!sdk?.localExporter && ownsGlobalTracerProvider(sdk.provider);
+  return !!sdk?.localExporter && globalDelegate() === registration;
 }

@@ -16,6 +16,13 @@ interface TraceErrorSpansValue {
   attributes?: TraceSpanAttributeFilter;
 }
 
+function exceedsPercentage(count: number, total: number, limit: number) {
+  if (count === Infinity) {
+    return limit < 100;
+  }
+  return limit === 0 ? count > 0 : count * 100 > limit * Math.max(1, total);
+}
+
 function gradeUncertainErrorBudget(
   params: AssertionParams,
   { max_count: maxCount, max_percentage: maxPercentage, attributes }: TraceErrorSpansValue,
@@ -30,10 +37,9 @@ function gradeUncertainErrorBudget(
   const optionalErrors = missing + optional.filter((status) => status !== false).length;
   const optionalHealthy = missing + optional.filter((status) => status !== true).length;
   const exceedsBudget = (count: number, total: number) => {
-    const percent = count === Infinity ? 100 : (count / Math.max(total, 1)) * 100;
     return (
       (maxCount !== undefined && count > maxCount) ||
-      (maxPercentage !== undefined && (maxPercentage === 0 ? count > 0 : percent > maxPercentage))
+      (maxPercentage !== undefined && exceedsPercentage(count, total, maxPercentage))
     );
   };
   const couldFail = exceedsBudget(errors + unknown + optionalErrors, matched + optionalErrors);
@@ -61,34 +67,17 @@ function gradeUncertainErrorBudget(
 
 export const handleTraceErrorSpans = (params: AssertionParams): GradingResult => {
   const { assertion, assertionValueContext, providerResponse } = params;
-  if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
+  const spans = assertionValueContext.trace?.spans;
+  if (!spans) {
     throw new Error('No trace data available for trace-error-spans assertion');
   }
 
   const value = params.renderedValue ?? assertion.value;
-  let maxCount: number | undefined;
-  let maxPercentage: number | undefined;
-  let pattern = '*';
-  let attributes: TraceSpanAttributeFilter | undefined;
-
-  // Handle simple number value for backwards compatibility
-  if (typeof value === 'number') {
-    maxCount = value;
-  } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const objValue = value as TraceErrorSpansValue;
-    maxCount = objValue.max_count;
-    maxPercentage = objValue.max_percentage;
-    pattern = objValue.pattern || '*';
-    attributes = objValue.attributes;
-  }
-
-  if (maxCount === undefined && maxPercentage === undefined) {
-    maxCount = 0; // Default to no errors allowed
-  }
-
-  const spans = assertionValueContext.trace.spans as TraceSpan[];
-
-  // Filter spans by pattern
+  const limits: TraceErrorSpansValue =
+    typeof value === 'number' ? { max_count: value } : ((value ?? {}) as TraceErrorSpansValue);
+  const { attributes, max_percentage: maxPercentage } = limits;
+  const maxCount = limits.max_count ?? (maxPercentage === undefined ? 0 : undefined);
+  const pattern = limits.pattern || '*';
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
   const hosted = providerResponse?.metadata?.hostedTrace;
@@ -152,7 +141,10 @@ export const handleTraceErrorSpans = (params: AssertionParams): GradingResult =>
     if (errorSpans.length > 3) {
       reason += ` and ${errorSpans.length - 3} more`;
     }
-  } else if (maxPercentage !== undefined && errorPercentage > maxPercentage) {
+  } else if (
+    maxPercentage !== undefined &&
+    exceedsPercentage(errorCount, matchingSpans.length, maxPercentage)
+  ) {
     pass = false;
     reason = `Error rate ${errorPercentage.toFixed(1)}% exceeds threshold ${maxPercentage}% `;
     reason += `(${errorCount} errors out of ${matchingSpans.length} spans)`;

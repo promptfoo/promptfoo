@@ -1,12 +1,21 @@
+import { sanitizeUrlAttribute } from '../logger';
 import { hasBodyCaptureMarker, PromptfooAttributes, truncateBody } from './genaiTracer';
 
+// A downgrade marker only: its absence never establishes complete or reliable evidence.
+export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
+
 export const MAX_HOSTED_ARGUMENT_BYTES = 64 * 1024;
+const HOSTED_ARGUMENT_KEYS = ['tool.arguments', 'gen_ai.tool.call.arguments'];
 
 export interface AttributeSanitizationOptions {
+  onRedact?: (value: unknown) => void;
   redactAttributes?: string[];
   sanitizeSensitiveAttributes?: boolean;
   truncateValues?: boolean;
 }
+
+// Match normalized names; the cookie pattern also covers set-cookie.
+const SENSITIVE_ATTRIBUTE_PATTERN = /authorization|cookie|token|apikey|secret|password|passphrase/;
 
 /** Older exports could remove a body without recording whether the span originally had one. */
 export function isMissingTraceBodyUncertain(
@@ -30,7 +39,6 @@ export function isMissingTraceBodyUncertain(
 }
 
 // Match normalized names; the cookie pattern also covers set-cookie.
-const SENSITIVE_ATTRIBUTE_PATTERN = /authorization|cookie|token|apikey|secret|password|passphrase/;
 const MAX_ATTRIBUTE_LENGTH = 400;
 const CUSTOM_REDACTION = '[REDACTED]';
 const SENSITIVE_REDACTION = '<redacted>';
@@ -126,53 +134,65 @@ export function sanitizeTraceAttributes(
     ),
   ];
 
-  const sanitizeValue = (value: any): any => {
+  const sanitizeValue = (key: string, value: any): any => {
+    // Match OTLP ProtoJSON and preserve these values through JSON-backed storage.
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      return String(value);
+    }
     if (typeof value === 'string') {
-      return truncateValues && value.length > MAX_ATTRIBUTE_LENGTH
-        ? `${value.slice(0, MAX_ATTRIBUTE_LENGTH)}…`
-        : value;
+      const text = sanitizeUrlAttribute(key, value);
+      return truncateValues && text.length > MAX_ATTRIBUTE_LENGTH
+        ? `${text.slice(0, MAX_ATTRIBUTE_LENGTH)}…`
+        : text;
     }
     if (Array.isArray(value)) {
-      return value.map(sanitizeValue);
+      return value.map((item) => sanitizeValue(key, item));
     }
     if (value && typeof value === 'object') {
-      return sanitizeTraceAttributes(value as Record<string, any>, options);
+      return sanitizeObject(value);
     }
     return value;
   };
 
-  // Only native importer spans carry this owner. Their two bounded JSON aliases
-  // must remain parseable when exported and replayed. Custom redactions still win.
-  const argumentKeys = ['tool.arguments', 'gen_ai.tool.call.arguments'];
+  // The receiver strips the native owner from untrusted span attributes.
+  // Older received spans carry the receiver's span kind alongside any forged owner.
+  const owner = attributes['promptfoo.openai.hosted_trace'];
   const hostedArguments = attributes['gen_ai.tool.call.arguments'];
   const preserveHosted =
-    typeof attributes['promptfoo.openai.hosted_trace'] === 'string' &&
-    /^[0-9a-f]{16}$/.test(attributes['promptfoo.openai.hosted_trace']) &&
+    typeof owner === 'string' &&
+    /^(?!0+$)[0-9a-f]{16}$/i.test(owner) &&
+    !('otel.span.kind' in attributes) &&
     attributes['gen_ai.operation.name'] === 'execute_tool' &&
     typeof hostedArguments === 'string' &&
     hostedArguments.length <= MAX_HOSTED_ARGUMENT_BYTES &&
-    hostedArguments === attributes['tool.arguments'];
+    hostedArguments === attributes['tool.arguments'] &&
+    new TextEncoder().encode(hostedArguments).byteLength <= MAX_HOSTED_ARGUMENT_BYTES;
 
-  const sanitized: Record<string, any> = {};
-  for (const [key, value] of Object.entries(attributes)) {
-    if (customPatterns.some((pattern) => key.toLowerCase().includes(pattern))) {
-      sanitized[key] = CUSTOM_REDACTION;
-      continue;
-    }
-    if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(key)) {
-      sanitized[key] = SENSITIVE_REDACTION;
-      continue;
-    }
-    if (preserveHosted && argumentKeys.includes(key)) {
-      sanitized[key] = customPatterns.some((pattern) =>
-        argumentKeys.some((alias) => alias.includes(pattern)),
-      )
-        ? CUSTOM_REDACTION
-        : value;
-    } else {
-      sanitized[key] = sanitizeValue(value);
-    }
+  const matches = (key: string) => customPatterns.some((pattern) => key.includes(pattern));
+  // The aliases can carry the same payload even on untrusted or malformed spans.
+  if (HOSTED_ARGUMENT_KEYS.some(matches)) {
+    customPatterns.push(...HOSTED_ARGUMENT_KEYS);
   }
-
+  const sanitizeObject = (object: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(object).map(([key, value]) => {
+        const lowerKey = key.toLowerCase();
+        const argument =
+          preserveHosted && object === attributes && HOSTED_ARGUMENT_KEYS.includes(key);
+        if (matches(lowerKey)) {
+          options.onRedact?.(value);
+          return [key, CUSTOM_REDACTION];
+        }
+        if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(lowerKey)) {
+          return [key, SENSITIVE_REDACTION];
+        }
+        return [key, argument ? value : sanitizeValue(lowerKey, value)];
+      }),
+    );
+  const sanitized = sanitizeObject(attributes);
+  // Redaction must never make a damaged span appear trustworthy.
+  if (attributes[UNRELIABLE_SPAN_ATTRIBUTE] === true) {
+    sanitized[UNRELIABLE_SPAN_ATTRIBUTE] = true;
+  }
   return sanitized;
 }

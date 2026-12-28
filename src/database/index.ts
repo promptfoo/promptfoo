@@ -22,7 +22,7 @@ import type { Query, SQLWrapper } from 'drizzle-orm';
 type GuardedStatement = SQLWrapper & { toSQL(): Query };
 type Database = Drizzle & {
   runGuardedWrite(
-    statement: GuardedStatement,
+    statements: GuardedStatement | GuardedStatement[],
     checkWrite: () => void,
     deadline?: number,
   ): Promise<void>;
@@ -398,7 +398,11 @@ function serializeTopLevelOperations(
   }) as typeof db.transaction;
 
   const runGuardedWrite = serializeClientMethod(
-    async (statement: GuardedStatement, checkWrite: () => void, deadline?: number) => {
+    async (
+      statements: GuardedStatement | GuardedStatement[],
+      checkWrite: () => void,
+      deadline?: number,
+    ) => {
       checkWrite();
       // BEGIN IMMEDIATE can block on a writer before we can limit this connection's wait.
       const tx = await client.transaction(deadline === undefined ? 'write' : 'deferred');
@@ -418,9 +422,12 @@ function serializeTopLevelOperations(
       };
       try {
         checkWrite();
-        const { sql, params } = statement.toSQL();
-        await limitLockWait();
-        await tx.execute({ sql, args: params as InValue[] });
+        for (const statement of Array.isArray(statements) ? statements : [statements]) {
+          const { sql, params } = statement.toSQL();
+          await limitLockWait();
+          await tx.execute({ sql, args: params as InValue[] });
+          checkWrite();
+        }
         // A rollback-journal reader can still block COMMIT after the statement has run.
         await limitLockWait();
         checkWrite();
@@ -462,16 +469,50 @@ function serializeTopLevelOperations(
   );
 
   return Object.assign(db, {
-    async runGuardedWrite(statement: GuardedStatement, checkWrite: () => void, deadline?: number) {
+    async runGuardedWrite(
+      statements: GuardedStatement | GuardedStatement[],
+      checkWrite: () => void,
+      deadline?: number,
+    ) {
       const scope = activeTransaction.getStore();
       const current = scope?.transaction;
       if (!current || !scope) {
-        return runGuardedWrite(statement, checkWrite, deadline);
+        if (deadline === undefined) {
+          return runGuardedWrite(statements, checkWrite);
+        }
+        // Time spent waiting behind another transaction counts too. Disarm the
+        // timer as soon as the write owns the connection. A timed-out callback
+        // still in the queue must never execute SQL.
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        const expired = new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => {
+              controller.abort(
+                new DOMException('Database write deadline exceeded', 'TimeoutError'),
+              );
+              reject(controller.signal.reason);
+            },
+            Math.max(0, deadline - Date.now()),
+          );
+        });
+        const write = runGuardedWrite(
+          statements,
+          () => {
+            clearTimeout(timer);
+            controller.signal.throwIfAborted();
+            checkWrite();
+          },
+          deadline,
+        );
+        return Promise.race([expired, write]).finally(() => clearTimeout(timer));
       }
       checkWrite();
       try {
-        await current.run(statement);
-        checkWrite();
+        for (const statement of Array.isArray(statements) ? statements : [statements]) {
+          await current.run(statement);
+          checkWrite();
+        }
       } catch (error) {
         // The write may already be applied. Even if the callback catches this error,
         // its transaction must roll back; a savepoint could undo concurrent sibling writes.

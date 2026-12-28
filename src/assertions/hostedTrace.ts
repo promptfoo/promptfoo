@@ -132,16 +132,19 @@ function provesObservedTool(type: AssertionType, value: AssertionValue | undefin
 }
 
 function getLocalAncestors(spans: TraceSpan[], parentId: string) {
-  const byId = new Map(spans.map((span) => [span.spanId, span]));
+  const byId = new Map<string, TraceSpan | null>();
+  for (const span of spans) {
+    byId.set(span.spanId, byId.has(span.spanId) ? null : span);
+  }
   const ancestors: TraceSpan[] = [];
-  const seen = new Set<string>();
   let id: string | undefined = parentId;
-  while (id && !seen.has(id)) {
+  while (id && byId.has(id)) {
     const span = byId.get(id);
-    if (!span) {
-      break;
+    // A duplicated ID, cycle or native ancestor cannot identify a local wrapper.
+    if (!span || span.attributes?.['promptfoo.openai.hosted_trace']) {
+      return { spans: [], unresolvedId: id };
     }
-    seen.add(id);
+    byId.set(id, null);
     ancestors.push(span);
     id = span.parentSpanId;
   }
@@ -220,9 +223,10 @@ function getArgumentCoverageError(
 }
 
 /** A generic target can share its trace with an OpenAI-hosted grader. */
-function excludeHostedGraderEvidence({
-  assertionValueContext,
-}: AssertionParams): string | undefined {
+function excludeHostedGraderEvidence(
+  { assertionValueContext }: AssertionParams,
+  useStoredTraceOwnership: boolean,
+): string | undefined {
   const trace = assertionValueContext.trace;
   if (!trace) {
     return undefined;
@@ -235,7 +239,10 @@ function excludeHostedGraderEvidence({
   if (!hosted) {
     return undefined;
   }
-  const targetSpans = filterTargetSpans(trace.spans);
+  const targetSpans = useStoredTraceOwnership ? filterTargetSpans(trace.spans) : trace.spans;
+  if (!targetSpans.length) {
+    return 'No target spans were available after excluding hosted grader evidence.';
+  }
   if (
     targetSpans.some(
       ({ attributes }) => attributes?.['promptfoo.openai.hosted_trace_requested'] === true,
@@ -407,7 +414,10 @@ function prepareRawTraceAssertion(
 }
 
 /** A wrapper span alone cannot establish that an action never occurred inside the hosted turn. */
-export function prepareHostedTraceAssertion(params: AssertionParams): string | undefined {
+export function prepareHostedTraceAssertion(
+  params: AssertionParams,
+  useStoredTraceOwnership: boolean,
+): string | undefined {
   const { assertionValueContext, providerResponse, baseType, renderedValue, inverse } = params;
   if (!(baseType.startsWith('trajectory:') || baseType.startsWith('trace-'))) {
     return undefined;
@@ -415,7 +425,7 @@ export function prepareHostedTraceAssertion(params: AssertionParams): string | u
   const trace = assertionValueContext.trace;
   const hostedTrace = providerResponse.metadata?.hostedTrace;
   if (hostedTrace?.source !== 'openai:agents-api') {
-    return excludeHostedGraderEvidence(params);
+    return excludeHostedGraderEvidence(params, useStoredTraceOwnership);
   }
   if (hostedTrace.status !== 'imported' && hostedTrace.status !== 'partial') {
     return 'The requested OpenAI Agents API trace was unavailable.';
@@ -450,6 +460,20 @@ export function prepareHostedTraceAssertion(params: AssertionParams): string | u
   if (native.length !== spanCount) {
     return 'The stored OpenAI Agents API spans are incomplete for this provider call.';
   }
+  // Imports can repeat native records or claim a wrapper's ID. Neither proves a second call.
+  const nativeIds = new Set(native.map((span) => span.spanId));
+  if (
+    nativeIds.size !== spanCount ||
+    nativeIds.has(parentId) ||
+    native.some(({ spanId }) => typeof spanId !== 'string' || !spanId.trim()) ||
+    spans.some(
+      (span) =>
+        nativeIds.has(span.spanId) &&
+        span.attributes?.['promptfoo.openai.hosted_trace'] !== parentId,
+    )
+  ) {
+    return 'The stored OpenAI Agents API trace contains duplicate or missing span IDs.';
+  }
   const partial = hostedTrace.status === 'partial';
   if (baseType.startsWith('trajectory:') && partial) {
     const reason =
@@ -464,7 +488,7 @@ export function prepareHostedTraceAssertion(params: AssertionParams): string | u
   // A sibling tool or grader in the same row cannot establish an action in this turn.
   const ancestors = baseType.startsWith('trace-') ? getLocalAncestors(spans, parentId) : undefined;
   if (ancestors && !ancestors.spans.length) {
-    return 'The local provider wrapper is missing from the stored OpenAI Agents API trace.';
+    return 'The local provider wrapper is missing or ambiguous in the stored OpenAI Agents API trace.';
   }
   assertionValueContext.trace = {
     ...trace,

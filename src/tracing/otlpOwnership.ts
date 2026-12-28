@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { getActiveSpanRole, type PromptfooSpanRole, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 import type { Span } from '@opentelemetry/api';
+import type { SpanProcessor } from '@opentelemetry/sdk-trace';
 
 import type { ParsedTrace } from './store';
 
@@ -24,6 +25,32 @@ function origin(
     .digest();
 }
 
+// Reserve SDK attribute capacity for telemetry. Add the signature only to the
+// copy sent to the collector. Host-owned SDKs require an ordinary attribute.
+const origins = new WeakMap<object, string | null>();
+
+export function withSpanOrigins(collector?: SpanProcessor): SpanProcessor {
+  return {
+    onStart(span, context) {
+      origins.set(span, collector ? '' : null);
+      collector?.onStart(span, context);
+    },
+    onEnd(span) {
+      const signature = origins.get(span);
+      origins.delete(span);
+      collector?.onEnd(
+        signature
+          ? Object.assign(Object.create(span), {
+              attributes: { ...span.attributes, [SPAN_ORIGIN_ATTRIBUTE]: signature },
+            })
+          : span,
+      );
+    },
+    forceFlush: async () => collector?.forceFlush(),
+    shutdown: async () => collector?.shutdown(),
+  };
+}
+
 export function markEvaluatorSpan(
   span: Span,
   role: PromptfooSpanRole | undefined,
@@ -31,11 +58,16 @@ export function markEvaluatorSpan(
   parentId?: string,
   hosted = false,
 ): void {
+  if ((!role && !hosted) || origins.get(span) === null || !span.isRecording()) {
+    return;
+  }
   const { traceId, spanId } = span.spanContext();
-  span.setAttribute(
-    SPAN_ORIGIN_ATTRIBUTE,
-    origin(traceId, spanId, parentId, name, role, hosted).toString('hex'),
-  );
+  const signature = origin(traceId, spanId, parentId, name, role, hosted).toString('hex');
+  if (origins.has(span)) {
+    origins.set(span, signature);
+  } else {
+    span.setAttribute(SPAN_ORIGIN_ATTRIBUTE, signature);
+  }
 }
 
 export function markHostedRequest(span: Span, traceparent: string): void {
