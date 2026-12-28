@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clearCache } from '../../../src/cache';
 import { ATTACKER_MODEL_SMALL } from '../../../src/redteam/providers/constants';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import { addMathPrompt } from '../../../src/redteam/strategies/mathPrompt';
+import { addMathPrompt, generateMathPrompt } from '../../../src/redteam/strategies/mathPrompt';
 import { createCompletedResponse } from '../../factories/literalFixtures';
 import { mockHttp } from '../../providers/mockHttp';
 
@@ -76,3 +76,17 @@ it.each([
     await expect(addMathPrompt(seeds, 'query', {})).rejects.toMatchObject({ message });
   },
 );
+
+it('settles in-flight batches before starting fallback', async () => {
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
+  let finished = false;
+  http.mockResolvedValueOnce(new Response('Invalid JSON')).mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finished = true;
+    return Response.json({ result: [] });
+  });
+  await expect(generateMathPrompt(Array(9).fill(seeds[0]), 'query', {})).rejects.toThrow(
+    'HTTP 200',
+  );
+  expect(finished).toBe(true);
+});

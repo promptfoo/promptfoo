@@ -54,43 +54,53 @@ export async function generateMathPrompt(
       progressBar.start(batches.length, 0);
     }
 
+    // Drain active work before fallback, without issuing more requests on failure.
+    const errors: unknown[] = [];
     const results = await async.mapLimit<TestCase[], TestCase[]>(
       batches,
       concurrency,
-      async (batch: TestCase[]) => {
-        const payload = {
-          task: 'math-prompt',
-          testCases: batch,
-          injectVar,
-          config: {
-            ...(config.mathConcepts !== undefined && { mathConcepts: config.mathConcepts }),
-          },
-          ...remoteGenerationContextPayload(config.targetId),
-        };
+      async (batch) => {
+        if (errors.length) {
+          return [];
+        }
+        try {
+          const payload = {
+            task: 'math-prompt',
+            testCases: batch,
+            injectVar,
+            config: {
+              ...(config.mathConcepts !== undefined && { mathConcepts: config.mathConcepts }),
+            },
+            ...remoteGenerationContextPayload(config.targetId),
+          };
 
-        const { data, status } = await postRemoteGenerationTask<{ result: TestCase[] }>(
-          payload,
-          runtimeContext,
-        );
-        if (status < 200 || status >= 300) {
-          throw remoteResponseError(status);
+          const { data, status } = await postRemoteGenerationTask<{ result: TestCase[] }>(
+            payload,
+            runtimeContext,
+          );
+          if (status < 200 || status >= 300) {
+            throw remoteResponseError(status);
+          }
+          if (!Array.isArray(data?.result)) {
+            throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
+          }
+          progressBar?.increment(1);
+          return data.result;
+        } catch (error) {
+          errors.push(error);
+          return [];
         }
-        if (!Array.isArray(data?.result)) {
-          throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
-        }
-        progressBar?.increment(1);
-        return data.result;
       },
     );
-
+    if (errors.length) {
+      throw errors[0];
+    }
     return results.flat();
   } catch (error) {
     const status = remoteJsonParseStatus(error);
     throw status === undefined ? error : remoteResponseError(status);
   } finally {
     progressBar?.stop();
-    // A failed map can leave other batches in flight.
-    progressBar = undefined;
   }
 }
 
