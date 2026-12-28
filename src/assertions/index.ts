@@ -186,7 +186,7 @@ function assertionTraceAccess(
     // Executable values can read the trace without opting the model grader into it.
     const value = assertion.value;
     if (typeof value === 'string') {
-      const file = value.startsWith('file://') ? value.slice(7).split(':')[0] : '';
+      const file = value.startsWith('file://') ? resolveAssertionFileUrl(value).filePath : '';
       if (
         isPackagePath(value) ||
         isJavascriptFile(file) ||

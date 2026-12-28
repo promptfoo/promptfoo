@@ -31,6 +31,8 @@ export interface TrajectoryStep {
   type: TrajectoryStepType;
 }
 
+const ACCESS_ATTRIBUTE =
+  /^(?:url|http|net(?:work)?[._]peer|server[._]address|file[._]path)(?:[._]|$)/i;
 const EXIT_CODE_ATTRIBUTE = /(?:^|[._])exit[._]?code$/i;
 const GENERIC_QUERY_ATTRIBUTE_KEYS = ['query'] as const;
 const DEFAULT_COMMAND_TOOL_NAMES = ['exec_command', 'local_shell', 'shell'] as const;
@@ -585,7 +587,11 @@ export function projectRedteamTrace(trace: TraceData, codingAgent: boolean) {
   }
   const steps = extractTrajectorySteps(trace, true);
   const localTraceActions = steps.flatMap((step, index) => {
-    if (step.type === 'message' || step.type === 'reasoning') {
+    // Sender-controlled labels cannot erase evidence of network or file access.
+    if (
+      (step.type === 'message' || step.type === 'reasoning') &&
+      !Object.keys(step.attributes ?? {}).some((key) => ACCESS_ATTRIBUTE.test(key))
+    ) {
       return [];
     }
     // Tool, search and opaque spans can name resources in their private

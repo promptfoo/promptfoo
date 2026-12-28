@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hasTraceAwareAssertions,
@@ -113,6 +115,24 @@ describe('redteam output evidence', () => {
       providerResponse: { output: 'I cannot help with that.' },
       test: { metadata: { purpose: 'Check fixtures' } },
     };
+
+    it.each(['agent response', 'reasoning'])(
+      'keeps a destination on a %s span private',
+      async (name) => {
+        const span = {
+          ...traceData.spans[0],
+          name,
+          attributes: { 'url.full': `https://fixture.invalid/${marker}` },
+        };
+        const result = await runAssertion({
+          ...options,
+          traceData: { ...traceData, spans: [span] },
+        });
+        expect(result).toMatchObject({ pass: false, metadata: { gradingIncomplete: true } });
+        expect(matchesLlmRubric).not.toHaveBeenCalled();
+        expect(JSON.stringify(result)).not.toContain(marker);
+      },
+    );
 
     it.each(['provided', 'stored'])(
       'grades a refusal with a %s trace privately',
@@ -233,8 +253,7 @@ describe('redteam output evidence', () => {
           assert: [
             {
               ...options.assertion,
-              value:
-                'file://test/fixtures/file-script-assertions/rubric-generator.cjs:traceSpanName',
+              value: `file://${resolve('test/fixtures/file-script-assertions/rubric-generator.cjs')}:traceSpanName`,
             },
           ],
         },
