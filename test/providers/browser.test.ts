@@ -861,7 +861,7 @@ it.each([undefined, '/relative', 'ftp://host', 'data:text/plain,test', 'https://
   },
 );
 
-it.each(['missing-value', '=secret'])(
+it.each(['missing-value', '=secret', 'bad name=secret', 'key=secret\r\nnext'])(
   'rejects malformed pairs without exposing contents',
   async (cookies) => {
     const result = await create([createNavigateStep()], { cookies }).callApi('p');

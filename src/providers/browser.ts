@@ -405,16 +405,9 @@ export class BrowserProvider implements ApiProvider {
       }
       // Cookie scope needs only the target host and directory, never URL credentials or query data.
       const cookies = cookiePairs.map((pair) => {
-        const separator = pair.indexOf('=');
-        invariant(
-          separator > 0 && pair.slice(0, separator).trim(),
-          'Invalid browser cookie: expected name=value',
-        );
-        return {
-          name: pair.slice(0, separator).trim(),
-          value: pair.slice(separator + 1),
-          url: url.origin + url.pathname,
-        };
+        const match = /^([!#$%&'*+.^_`|~\w-]+)[ \t]*=([^\r\n]*)$/.exec(pair);
+        invariant(match, 'Invalid browser cookie: expected name=value');
+        return { name: match[1], value: match[2], url: url.origin + url.pathname };
       });
       await browserContext.addCookies(cookies);
     } else if (Array.isArray(this.config.cookies)) {
