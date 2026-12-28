@@ -616,7 +616,7 @@ it('compares only replacement outputs on an error-only retry', async () => {
 
 it('keeps ordinary and comparison-like target errors when the judge recovers', async () => {
   const { grader, target, test, suite, start, resume } = comparison();
-  suite.prompts.push(toPrompt('third'));
+  suite.prompts.push(toPrompt('third'), toPrompt('fourth'));
   const errors = ['target unavailable', 'Error grading select-best: target unavailable'];
   const spoof = { success: true, score: 1, failureReason: NONE };
   for (const error of errors) {
@@ -642,7 +642,8 @@ it('keeps ordinary and comparison-like target errors when the judge recovers', a
     expect(results[i].metadata?.__promptfoo).toEqual({ retained: true });
   }
   expect(results[2]).toMatchObject({ promptIdx: 2, success: true });
-  expect(record.getStats()).toMatchObject({ successes: 1, failures: 0, errors: 2 });
+  expect(JSON.parse(grader.callApi.mock.calls.at(-1)![0])).toEqual(['third', 'fourth']);
+  expect(record.getStats()).toMatchObject({ successes: 1, failures: 1, errors: 2 });
 });
 
 it('counts a fresh comparison error even when the sibling has no comparison', async () => {
@@ -830,8 +831,22 @@ it('restores the missing verdict to the original winning row without persisting 
     gradingResult: { pass: true, assertion: { type: 'select-best' } },
   });
   await resume(record);
+  const sibling = (await rows(record)).find((row) => row.id !== id)!;
+  expect(sibling.gradingResult?.componentResults).toHaveLength(1);
   expect(target.callApi).toHaveBeenCalledTimes(2);
   expect(grader.callApi).toHaveBeenCalledTimes(2);
+});
+
+it('restores the original score when a recovered comparison changes its winner', async () => {
+  const { grader, test, target, start, resume } = comparison();
+  test.options = { rubricPrompt: outputs };
+  test.assert!.unshift({ type: 'javascript', value: '0.75' });
+  const record = await start();
+  await removeWinnerVerdict(record);
+  grader.callApi.mockImplementation(voteFor('second'));
+  await resume(record);
+  expect(await expectWinner(record)).toMatchObject({ promptIdx: 1, score: 0.75 });
+  expect(target.callApi).toHaveBeenCalledTimes(2);
 });
 
 it.each([0, false])('preserves native %s in the select-best grader prompt', async (output) => {

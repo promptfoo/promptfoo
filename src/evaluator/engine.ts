@@ -565,28 +565,9 @@ function mergeSelectBestGradingResult(
   }
 }
 
-function mergeMaxScoreGradingResult(
-  result: EvaluationStoreResult,
-  gradingResult: GradingResult,
-  metrics: CompletedPrompt['metrics'] | undefined,
-) {
+function mergeMaxScoreGradingResult(result: EvaluationStoreResult, gradingResult: GradingResult) {
   const existing = result.gradingResult;
   const passed = existing?.pass ?? result.success;
-  // A recovered sibling may displace a previous winner. Replace the
-  // comparison and its metric contribution, retaining per-row grades.
-  const components: GradingResult[] = [];
-  for (const grade of existing?.componentResults ?? []) {
-    if (grade.assertion?.type !== 'max-score') {
-      components.push(grade);
-      continue;
-    }
-    if (metrics) {
-      metrics[grade.pass ? 'assertPassCount' : 'assertFailCount']--;
-    }
-    if (!grade.pass && result.error === grade.reason) {
-      result.error = gradingResult.reason;
-    }
-  }
   result.success = passed && gradingResult.pass;
   if (!gradingResult.pass) {
     result.score = gradingResult.score;
@@ -599,7 +580,7 @@ function mergeMaxScoreGradingResult(
       !gradingResult.pass && (passed || result.error === gradingResult.reason)
         ? gradingResult.reason
         : (existing?.reason ?? ''),
-    componentResults: [...components, gradingResult],
+    componentResults: [...(existing?.componentResults ?? []), gradingResult],
     namedScores: { ...existing?.namedScores, ...gradingResult.namedScores },
     tokensUsed: existing?.tokensUsed || gradingResult.tokensUsed,
     assertion: gradingResult.assertion,
@@ -1688,6 +1669,11 @@ type ComparisonErrorState = Pick<
   'success' | 'score' | 'failureReason' | 'error'
 >;
 
+// Keep interrupted responses for replay without offering them to comparison graders.
+function canCompare(result: EvaluationStoreResult): boolean {
+  return result.failureReason !== ResultFailureReason.ERROR || Boolean(getComparisonError(result));
+}
+
 function getComparisonError(result: EvaluationStoreResult): ComparisonErrorState | undefined {
   const state = result.metadata?.[PROMPTFOO_METADATA_KEY]?.comparisonError;
   return typeof state?.success === 'boolean' &&
@@ -2338,40 +2324,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   /**
    * Updates metrics and stats after a comparison assertion (select-best or max-score).
    */
-  private updateComparisonStats(
-    result: TResult,
-    passed: boolean,
-    reason: string,
-    tokensUsed: TokenUsage | undefined,
-    wasSuccess: boolean,
-    wasScore: number,
-    metrics: CompletedPrompt['metrics'] | undefined,
-    gradingCached?: boolean,
-  ): void {
-    if (metrics) {
-      metrics.assertPassCount += passed ? 1 : 0;
-      metrics.assertFailCount += passed ? 0 : 1;
-      if (tokensUsed) {
-        updateAssertionMetrics(metrics, tokensUsed, { cached: gradingCached });
-      }
-      if (!passed && result.score !== wasScore) {
-        metrics.score += result.score - wasScore;
-      }
-    }
-    if (wasSuccess && !result.success) {
-      result.failureReason = ResultFailureReason.ASSERT;
-      result.error = reason;
-      if (metrics) {
-        metrics.testPassCount -= 1;
-        metrics.testFailCount += 1;
-      }
-      if (this.currentResultKeys.has(getResultIndexKey(result))) {
-        this.stats.successes -= 1;
-        this.stats.failures += 1;
-      }
-    }
-  }
-
   private updateComparisonResultCounts(
     result: TResult,
     previous: Pick<TResult, 'success' | 'score' | 'failureReason'>,
@@ -3565,9 +3517,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       logger.info(`Running model-graded comparison ${compareCount} of ${compareRowsCount}...`);
     }
 
-    const resultsToCompare = await this.getResultsToCompare(testIdx);
+    const candidates = await this.getResultsToCompare(testIdx);
+    const resultsToCompare = candidates.filter(canCompare);
     if (resultsToCompare.length === 0) {
-      logger.warn(`Expected results to be found for test index ${testIdx}`);
       return;
     }
 
@@ -3637,7 +3589,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
                 : undefined,
             },
             () =>
-              runCompareAssertion(comparisonTestCase, compareAssertion, outputs, callApiContext),
+              runCompareAssertion(
+                comparisonTestCase,
+                compareAssertion,
+                outputs,
+                callApiContext,
+                candidates.length,
+              ),
           ),
       );
     } catch (error) {
@@ -3660,9 +3618,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const reason = `${COMPARISON_ERROR_PREFIX}${graderId ? ` (${graderId})` : ''}: ${message}`;
       gradingResults = [];
       for (const result of resultsToCompare) {
-        if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
-          continue;
-        }
         const previous = {
           success: result.success,
           score: result.score,
@@ -3786,8 +3741,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       outputs,
       resultsToCompare.map((result) => ({
         gradingResult: result.gradingResult,
-        unavailable:
-          result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result),
+        unavailable: !canCompare(result),
       })),
       maxScoreAssertion,
     );
@@ -3866,25 +3820,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     gradingResult,
     metrics,
     result,
-    wasSuccess,
-    wasScore,
   }: {
     gradingResult: GradingResult;
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
-    wasSuccess: boolean;
-    wasScore: number;
   }) {
-    this.updateComparisonStats(
-      result,
-      gradingResult.pass,
-      gradingResult.reason || '',
-      gradingResult.tokensUsed,
-      wasSuccess,
-      wasScore,
-      metrics,
-      gradingResult.metadata?.cachedResponse,
-    );
+    if (metrics) {
+      metrics[gradingResult.pass ? 'assertPassCount' : 'assertFailCount']++;
+      if (gradingResult.tokensUsed) {
+        updateAssertionMetrics(metrics, gradingResult.tokensUsed, {
+          cached: gradingResult.metadata?.cachedResponse,
+        });
+      }
+    }
     if (
       result.response?.cached &&
       result.response.tokenUsage &&
@@ -3962,14 +3910,47 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (!this.restoreComparisonResult(result, metrics)) {
       return;
     }
-    const wasSuccess = result.success;
-    const wasScore = result.score;
+    const { success, score, failureReason } = result;
+    // Grading a recovered sibling replaces the previous comparison and its
+    // metric contribution. Ordinary assertions and billed usage remain.
+    const existing = result.gradingResult;
+    if (existing?.componentResults) {
+      existing.componentResults = existing.componentResults.filter((grade) => {
+        if (grade.assertion?.type !== type) {
+          return true;
+        }
+        if (metrics) {
+          metrics[grade.pass ? 'assertPassCount' : 'assertFailCount']--;
+        }
+        if (!grade.pass && result.error === grade.reason) {
+          const originalScore = grade.metadata?.scoreBeforeComparison;
+          if (typeof originalScore === 'number') {
+            existing.score = result.score = originalScore;
+            existing.pass = result.success = true;
+            existing.reason = gradingResult.reason;
+            result.failureReason = ResultFailureReason.NONE;
+            result.error = undefined;
+          } else if (!gradingResult.pass) {
+            result.error = gradingResult.reason;
+          }
+        }
+        return false;
+      });
+    }
+    // A later regrade can turn this loser into a winner. Preserve its original
+    // passing score without retaining assertion output or credential-bearing state.
+    if (!gradingResult.pass && result.success) {
+      gradingResult.metadata = { ...gradingResult.metadata, scoreBeforeComparison: result.score };
+      result.failureReason = ResultFailureReason.ASSERT;
+      result.error = gradingResult.reason;
+    }
     if (type === 'select-best') {
       mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
     } else {
-      mergeMaxScoreGradingResult(result, gradingResult, metrics);
+      mergeMaxScoreGradingResult(result, gradingResult);
     }
-    await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
+    this.updateComparisonResultCounts(result, { success, score, failureReason }, metrics);
+    await this.finalizeComparisonGrading({ gradingResult, metrics, result });
   }
 
   private async finalizeEvaluation({

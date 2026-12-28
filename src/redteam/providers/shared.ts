@@ -35,7 +35,7 @@ import {
   type TokenUsage,
   type VarValue,
 } from '../../types/index';
-import { isCallerAbortError } from '../../util/fetch/requestSignal';
+import { getCallerAbortError, isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   composeResponseHeadersObservers,
   preserveResponseHeadersObserverError,
@@ -520,6 +520,12 @@ export function callTargetProvider(
   context?: CallApiContextParams,
   options?: CallApiOptionsParams,
 ): Promise<ProviderResponse> {
+  const signal = getProviderCallAbortSignal(options?.abortSignal);
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : getCallerAbortError(signal),
+    );
+  }
   const executionContext = getProviderCallExecutionContext();
   const invoke = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
     const targetOptions = onResponseHeaders
@@ -543,11 +549,7 @@ export function callTargetProvider(
     !isRateLimitWrapped(targetProvider) &&
     (!activeProvider || getRateLimitKey(activeProvider) !== getRateLimitKey(targetProvider))
   ) {
-    return registry.execute(
-      targetProvider,
-      invoke,
-      createProviderRateLimitOptions(getProviderCallAbortSignal(options?.abortSignal)),
-    );
+    return registry.execute(targetProvider, invoke, createProviderRateLimitOptions(signal));
   }
   return invoke();
 }
