@@ -159,7 +159,7 @@ function imageEvidence(prompt: string, vars: AtomicTestCase['vars'], selected: s
     if (image === vars?.[selected] && prompt.includes(image)) {
       inputImage = image;
     }
-    prompt = prompt.replaceAll(image, '[image]');
+    prompt = prompt.split(image).join('[image]');
   }
   // Inline data can also have MIME parameters. Stop at padding to preserve following text.
   const inputText = prompt.replace(
