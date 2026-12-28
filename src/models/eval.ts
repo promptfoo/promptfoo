@@ -1107,20 +1107,17 @@ export default class Eval {
             )`;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
-          const isCategory = Object.keys(PLUGIN_CATEGORIES).includes(value);
-
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const id = value.replace(/^promptfoo:redteam:/, '');
+          const exact = sql`${plugin} IN (${id}, ${`promptfoo:redteam:${id}`})`;
+          const children = Object.hasOwn(PLUGIN_CATEGORIES, value)
+            ? sql`${plugin} LIKE ${`${value}:%`}`
+            : undefined;
           if (operator === 'equals') {
-            if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
-            } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
-            }
+            condition = children ?? exact;
           } else if (operator === 'not_equals') {
-            if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
-            } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
-            }
+            const excluded = children ? sql`(${exact} OR ${children})` : exact;
+            condition = sql`(${plugin} IS NULL OR NOT (${excluded}))`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
           if (value === 'basic') {

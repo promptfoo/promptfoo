@@ -2636,6 +2636,38 @@ describe('evaluator', () => {
       expect(excludeCategory.testIndices).toEqual([1, 2, 3, 4]);
     });
 
+    it.each(['bola', 'promptfoo:redteam:harmful'])(
+      'narrows both spellings of %s by strategy',
+      async (value) => {
+        const id = value.replace(/^promptfoo:redteam:/, '');
+        const eval_ = await EvalFactory.create(createPassFailOptions(4));
+        const db = await getDb();
+        const rows = [
+          { pluginId: id },
+          { pluginId: `promptfoo:redteam:${id}` },
+          { pluginId: 'harmful:harassment' },
+          { pluginId: id, strategyId: 'other' },
+        ];
+        for (const [index, row] of rows.entries()) {
+          await db.run(
+            `UPDATE eval_results SET metadata = json('${JSON.stringify(row)}') WHERE eval_id = '${eval_.id}' AND test_idx = ${index}`,
+          );
+        }
+        const { testIndices } = await eval_['queryTestIndices']({
+          filters: [
+            JSON.stringify({ type: 'plugin', operator: 'equals', logicOperator: 'and', value }),
+            JSON.stringify({
+              type: 'strategy',
+              operator: 'equals',
+              logicOperator: 'and',
+              value: 'basic',
+            }),
+          ],
+        });
+        expect(testIndices).toEqual([0, 1]);
+      },
+    );
+
     it('filters by explicit severity override', async () => {
       const eval_ = await EvalFactory.create(createPassFailOptions(4));
       const db = await getDb();

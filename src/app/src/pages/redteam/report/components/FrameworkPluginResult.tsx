@@ -44,15 +44,9 @@ export default function FrameworkPluginResult({
 
   const handlePluginClick = () => {
     const id = getFrameworkPluginId(plugin);
-    const filters = [id, qualifyFrameworkPluginId(id)].map((value) => ({
-      // The plugin filter expands collection names. This row represents an exact ID.
-      ...(Object.keys(PLUGIN_CATEGORIES).includes(value)
-        ? { type: 'metadata', field: 'pluginId' }
-        : { type: 'plugin' }),
-      operator: 'equals',
-      value,
-      logicOperator: 'or',
-    }));
+    // Bare collection names expand to children. Use a qualified ID for aggregate rows.
+    const value = Object.keys(PLUGIN_CATEGORIES).includes(id) ? qualifyFrameworkPluginId(id) : id;
+    const filters = [{ type: 'plugin', operator: 'equals', value, logicOperator: 'and' }];
     const mode = asr === 0 ? 'passes' : 'failures';
     navigate(
       `${EVAL_ROUTES.DETAIL(evalId)}?filter=${encodeURIComponent(JSON.stringify(filters))}&mode=${mode}`,
