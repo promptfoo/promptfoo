@@ -52,6 +52,18 @@ describe('prepared cloud provider loading', () => {
     ).rejects.toThrow('Local script providers are disabled for cloud configurations');
   });
 
+  it.each([
+    { server: { command: 'fixture' } },
+    { servers: [{ url: 'https://example.invalid' }, { path: 'fixture.js' }] },
+  ])('rejects cloud MCP process transports before connection for %j', async (config) => {
+    await expect(
+      withCloudProviderResolver(
+        () => ({ id: 'mcp', config: { enabled: true, ...config } }),
+        () => loadApiProviders([cloudPath]),
+      ),
+    ).rejects.toThrow('disabled for cloud configurations');
+  });
+
   it('keeps nested loads restricted after a cloud target is returned', async () => {
     vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
       await loadApiProviders(['file://fixture.py']);

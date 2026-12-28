@@ -1,5 +1,6 @@
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import { sanitizeSchemaForGemini } from '../google/util';
+import { requireAllowedMcpTransports } from '../scriptContext';
 import {
   applyQueryParams,
   getAuthHeaders,
@@ -143,6 +144,7 @@ export function validateMCPConfigForClaudeCode(input: unknown): McpConfigParsed 
     throw new Error(`Claude Agent SDK MCP configuration is malformed: ${result.error.message}`);
   }
   const config = result.data;
+  requireAllowedMcpTransports(config);
   if (!config.enabled) {
     return config;
   }

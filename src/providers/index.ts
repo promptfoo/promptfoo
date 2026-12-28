@@ -20,8 +20,8 @@ import {
 } from '../util/providerRef';
 import { renderEnvOnlyInObject } from '../util/render';
 import { sanitizeObject } from '../util/sanitizer';
-import { requireLocalScriptProvider, withCloudScriptPolicy } from '../util/scriptExecution';
 import { getProviderFactories, mergeProviderEnv } from './registry';
+import { requireLocalScriptProvider, withCloudScriptPolicy } from './scriptContext';
 
 import type { EnvOverrides } from '../types/env';
 import type { LoadApiProviderContext, TestSuiteConfig } from '../types/index';
