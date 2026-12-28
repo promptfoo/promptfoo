@@ -1,6 +1,7 @@
 import type { Agent } from 'http';
 
 import { getEnvString } from '../../envars';
+import { getProviderProxyForUrl } from '../proxy';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
 
@@ -36,7 +37,7 @@ export async function createBedrockRequestHandler(options?: {
     let proxyAgent: Agent | undefined;
     if (hasProxy) {
       const { ProxyAgent } = await import('proxy-agent');
-      proxyAgent = new ProxyAgent() as unknown as Agent;
+      proxyAgent = new ProxyAgent({ getProxyForUrl: getProviderProxyForUrl }) as unknown as Agent;
     }
 
     const handler = new NodeHttpHandler({

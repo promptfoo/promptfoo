@@ -40,7 +40,8 @@ exports reference these same classes so `instanceof` checks remain valid.
 
 Generated prompt variants require a runtime `selectPrompt` approval callback.
 Without a selector, generation requests fail with `PromptSuggestionsRejectedError`
-before contacting the suggestions provider. Only approved variants are added to the suite.
+before contacting the suggestions provider. Approved variants apply only to the current run.
+Node library callers can pass the selector as `evaluate(suite, { generateSuggestions: true, selectPrompt })`.
 The optional `createProgressReporters` callback supplies at most one progress sink;
 execution updates and closes it, while the runtime owns reporter selection.
 

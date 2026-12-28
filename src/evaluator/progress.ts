@@ -6,6 +6,8 @@ import type {
   EvaluatorProgressBar as ProgressBarManager,
 } from './runtime';
 
+export type ProgressOutcome = 'complete' | 'interrupted' | { error: string };
+
 export function updateComparisonReporterTotals({
   ciProgressReporter,
   compareRowsCount,
@@ -53,10 +55,9 @@ export function updateComparisonReporterProgress({
 export function cleanupProgressAfterError(
   progressBarManager: ProgressBarManager | null,
   ciProgressReporter: CIProgressReporter | null,
+  _error?: unknown,
 ) {
-  progressBarManager?.removeLogInterceptor();
-  progressBarManager?.stop();
-  ciProgressReporter?.error('Evaluation failed');
+  cleanupProgressReporters(progressBarManager, ciProgressReporter, { error: 'Evaluation failed' });
 }
 
 export function logWebUiEvalStepStart(
@@ -76,16 +77,38 @@ export function logWebUiEvalStepStart(
 export function cleanupProgressReporters(
   progressBarManager: ProgressBarManager | null,
   ciProgressReporter: CIProgressReporter | null,
+  outcome: ProgressOutcome = 'complete',
 ) {
-  try {
-    if (progressBarManager) {
-      progressBarManager.removeLogInterceptor();
-      progressBarManager.complete();
-      progressBarManager.stop();
-    } else if (ciProgressReporter) {
-      ciProgressReporter.finish();
+  const actions = [
+    () => progressBarManager?.removeLogInterceptor(),
+    () => {
+      if (outcome === 'complete') {
+        progressBarManager?.complete();
+      }
+    },
+    () => progressBarManager?.stop(),
+    () => {
+      if (typeof outcome === 'object') {
+        ciProgressReporter?.error(outcome.error);
+      } else {
+        ciProgressReporter?.finish();
+      }
+    },
+  ];
+  let cleanupFailed = false;
+  for (const action of actions) {
+    try {
+      action();
+    } catch {
+      cleanupFailed = true;
     }
-  } catch (cleanupErr) {
-    logger.warn(`Error during progress reporter cleanup: ${cleanupErr}`);
+  }
+  if (cleanupFailed) {
+    // A reporter may have failed to remove its log interceptor.
+    try {
+      logger.warn('Error during progress reporter cleanup');
+    } catch {
+      // Logging must not replace the evaluation outcome.
+    }
   }
 }

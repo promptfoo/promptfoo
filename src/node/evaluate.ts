@@ -19,6 +19,7 @@ import type { EvaluateOptions, EvaluateTestSuite } from '../types';
  * @param options.cache Whether to use cached provider responses (default: true)
  * @param options.outputPath File path(s) for saving results (JSON format)
  * @param options.maxConcurrency Max parallel provider calls (default: 10)
+ * @param options.selectPrompt Approves each generated variant when generateSuggestions is enabled
  * @param options.onTestComplete Callback invoked after each test completes
  * @param options.nunjucksFilters Custom Nunjucks template filters
  *

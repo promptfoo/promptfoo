@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluate, PromptSuggestionsRejectedError } from '../../src/evaluator';
+import { evaluate as evaluateLibrary } from '../../src/index';
 import Eval from '../../src/models/eval';
 import { nodeEvaluatorRuntime } from '../../src/node/evaluatorRuntime';
 import { generatePrompts } from '../../src/suggestions';
@@ -39,6 +40,24 @@ describe('generated prompt selection', () => {
     };
   }
 
+  it('cancels while waiting for external approval', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancel approval');
+    const selectPrompt = () =>
+      new Promise<boolean>(() => queueMicrotask(() => controller.abort(reason)));
+    await expect(
+      evaluate(
+        createTestSuite(),
+        new Eval({}),
+        {
+          abortSignal: controller.signal,
+          generateSuggestions: true,
+        },
+        { ...nodeEvaluatorRuntime, selectPrompt },
+      ),
+    ).rejects.toBe(reason);
+  });
+
   it.each(['library', 'web', 'mcp'] as const)(
     'rejects generated prompts without an approval hook for %s callers',
     async (eventSource) => {
@@ -59,6 +78,60 @@ describe('generated prompt selection', () => {
     },
   );
 
+  it('lets the public library API evaluate only the variants its caller approves', async () => {
+    const previousExitCode = process.exitCode;
+    const suite = {
+      providers: ['echo'],
+      prompts: ['Original prompt'],
+      tests: [{ assert: [{ type: 'contains' as const, value: 'prompt' }] }],
+    };
+    const options = { cache: false, generateSuggestions: true, suggestionsCount: 2 };
+    await expect(evaluateLibrary(suite, options)).rejects.toBeInstanceOf(
+      PromptSuggestionsRejectedError,
+    );
+    expect(generatePrompts).not.toHaveBeenCalled();
+
+    vi.mocked(generatePrompts).mockResolvedValueOnce({
+      prompts: ['Rejected prompt', 'Approved prompt'],
+      tokensUsed: createEmptyTokenUsage(),
+    });
+    const selectPrompt = vi.fn((prompt: string) => Promise.resolve(prompt === 'Approved prompt'));
+    const record = await evaluateLibrary(suite, { ...options, selectPrompt });
+
+    expect(selectPrompt.mock.calls).toEqual([['Rejected prompt'], ['Approved prompt']]);
+    expect(record.prompts.map((prompt) => prompt.raw)).toEqual([
+      'Original prompt',
+      'Approved prompt',
+    ]);
+    expect(record.results).toHaveLength(2);
+    expect(record.results.every((result) => result.success)).toBe(true);
+    expect(promptYesNo).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(previousExitCode);
+  });
+
+  it('keeps the original prompt list when approval fails partway through', async () => {
+    const testSuite = createTestSuite();
+    const failure = new Error('selector failed');
+    vi.mocked(generatePrompts).mockResolvedValueOnce({
+      prompts: ['Approved prompt', 'Next prompt'],
+      tokensUsed: createEmptyTokenUsage(),
+    });
+    const selectPrompt = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(failure);
+
+    await expect(
+      evaluate(
+        testSuite,
+        new Eval({}),
+        { generateSuggestions: true, suggestionsCount: 2 },
+        {
+          ...nodeEvaluatorRuntime,
+          selectPrompt,
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(testSuite.prompts.map((prompt) => prompt.raw)).toEqual(['Original prompt']);
+  });
+
   it('lets explicit runtimes reject suggestions without changing exit policy', async () => {
     const previousExitCode = process.exitCode;
     await expect(
@@ -76,7 +149,7 @@ describe('generated prompt selection', () => {
     expect(process.exitCode).toBe(previousExitCode);
   });
 
-  it('preserves the receiver for runtime selector methods', async () => {
+  it('preserves the selector receiver and keeps approved prompts local to the run', async () => {
     const runtime = {
       ...nodeEvaluatorRuntime,
       allowed: new Set(['Generated prompt']),
@@ -85,8 +158,13 @@ describe('generated prompt selection', () => {
       },
     };
     const suite = createTestSuite();
-    await evaluate(suite, new Eval({}), { generateSuggestions: true }, runtime);
-    expect(suite.prompts).toHaveLength(2);
+    const approved = await evaluate(suite, new Eval({}), { generateSuggestions: true }, runtime);
+    const subsequent = await evaluate(suite, new Eval({}), {});
+    expect(approved.prompts.map((prompt) => prompt.raw)).toEqual([
+      'Original prompt',
+      'Generated prompt',
+    ]);
+    expect(subsequent.prompts.map((prompt) => prompt.raw)).toEqual(['Original prompt']);
     expect(promptYesNo).not.toHaveBeenCalled();
   });
 
@@ -124,8 +202,9 @@ describe('generated prompt selection', () => {
 
     try {
       const testSuite = createTestSuite();
+      const record = new Eval({});
       await expect(
-        evaluate(testSuite, new Eval({}), {
+        evaluate(testSuite, record, {
           eventSource: 'cli',
           generateSuggestions: true,
         }),
@@ -134,7 +213,7 @@ describe('generated prompt selection', () => {
         'Generated prompt\nDo you want to test this prompt?',
         false,
       );
-      expect(testSuite.prompts).toHaveLength(2);
+      expect(record.prompts).toHaveLength(2);
       expect(process.exitCode).toBeUndefined();
     } finally {
       process.exitCode = previousExitCode;

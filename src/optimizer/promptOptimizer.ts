@@ -690,6 +690,7 @@ function countConfiguredOptimizationTests(testSuite: TestSuite): number {
 function createEvaluationOptions(config: Partial<UnifiedConfig>): InternalEvaluateOptions {
   return {
     ...config.evaluateOptions,
+    generateSuggestions: false,
     cache: false,
     eventSource: 'library',
     showProgressBar: false,

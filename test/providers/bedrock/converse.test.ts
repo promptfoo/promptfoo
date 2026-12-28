@@ -1680,30 +1680,18 @@ Third line`;
       );
     });
 
-    it('should convert OpenAI-style function format', async () => {
+    it.each([false, true])('normalizes mixed tool formats in either order: %s', async (reverse) => {
+      const tools = [
+        { type: 'function' as const, function: { name: 'openai' } },
+        { toolSpec: { name: 'native', inputSchema: { json: { type: 'object' } } } },
+        { name: 'shorthand', parameters: { type: 'object' } },
+      ];
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
-        config: {
-          region: 'us-east-1',
-          tools: [
-            {
-              type: 'function',
-              function: {
-                name: 'search',
-                description: 'Search the web',
-                parameters: {
-                  type: 'object',
-                  properties: { query: { type: 'string' } },
-                },
-              },
-            },
-          ],
-        },
+        config: { region: 'us-east-1', tools: reverse ? [...tools].reverse() : tools },
       });
-
       mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
-
-      await provider.callApi('Search for cats');
-
+      const result = await provider.callApi('Synthetic tool test');
+      expect(result.error).toBeUndefined();
       const { ConverseCommand } = (await import(
         '@aws-sdk/client-bedrock-runtime'
       )) as unknown as MockBedrockModule;
@@ -1711,17 +1699,105 @@ Third line`;
         expect.objectContaining({
           toolConfig: expect.objectContaining({
             tools: expect.arrayContaining([
-              expect.objectContaining({
-                toolSpec: expect.objectContaining({
-                  name: 'search',
-                  description: 'Search the web',
-                }),
-              }),
+              {
+                toolSpec: {
+                  name: 'openai',
+                  inputSchema: { json: { type: 'object', properties: {} } },
+                },
+              },
+              { toolSpec: { name: 'native', inputSchema: { json: { type: 'object' } } } },
+              { toolSpec: { name: 'shorthand', inputSchema: { json: { type: 'object' } } } },
             ]),
           }),
         }),
       );
     });
+
+    it('preserves explicit OpenAI strict flags and supplies object schemas for no-argument tools', async () => {
+      const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
+        config: {
+          region: 'us-east-1',
+          tools: [
+            { type: 'function', function: { name: 'strict', strict: true, parameters: {} } },
+            { type: 'function', function: { name: 'loose', strict: false } },
+            { type: 'function', function: { name: 'unspecified' } },
+            { name: 'anthropic', input_schema: {} },
+            { name: 'shorthand', parameters: {} },
+            { name: 'noArgs' },
+          ],
+        },
+      });
+      mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+      await provider.callApi('Synthetic tool test');
+      const { ConverseCommand } = (await import(
+        '@aws-sdk/client-bedrock-runtime'
+      )) as unknown as MockBedrockModule;
+      const tools = ConverseCommand.mock.calls.at(-1)?.[0].toolConfig.tools;
+      const inputSchema = { json: { type: 'object', properties: {} } };
+      expect(tools).toEqual([
+        { toolSpec: { name: 'strict', strict: true, inputSchema } },
+        { toolSpec: { name: 'loose', strict: false, inputSchema } },
+        { toolSpec: { name: 'unspecified', inputSchema } },
+        { toolSpec: { name: 'anthropic', inputSchema } },
+        { toolSpec: { name: 'shorthand', inputSchema } },
+        { toolSpec: { name: 'noArgs', inputSchema } },
+      ]);
+      expect(tools[2].toolSpec).not.toHaveProperty('strict');
+    });
+
+    it.each([
+      { type: 'function' as const, function: { name: 'lookup', parameters: { type: 'array' } } },
+      { name: 'lookup', input_schema: { type: 'string' } },
+      { name: 'lookup', parameters: { properties: {} } },
+    ])('rejects an invalid resolved tool schema before sending: %j', async (tool) => {
+      const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
+        config: { region: 'us-east-1', tools: [tool] },
+      });
+      await expect(provider.callApi('Synthetic tool test')).rejects.toThrow('type: object');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it.each(['Search the web', ''])(
+      'converts an OpenAI tool with description %j',
+      async (description) => {
+        const provider = new AwsBedrockConverseProvider(
+          'anthropic.claude-3-5-sonnet-20241022-v2:0',
+          {
+            config: {
+              region: 'us-east-1',
+              tools: [
+                {
+                  type: 'function',
+                  function: {
+                    name: 'search',
+                    description,
+                    parameters: {
+                      type: 'object',
+                      properties: { query: { type: 'string' } },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        );
+
+        mockSend.mockResolvedValueOnce(createMockConverseResponse('Test'));
+
+        await provider.callApi('Search for cats');
+
+        const { ConverseCommand } = (await import(
+          '@aws-sdk/client-bedrock-runtime'
+        )) as unknown as MockBedrockModule;
+        const tool = ConverseCommand.mock.calls.at(-1)?.[0].toolConfig.tools[0].toolSpec;
+        expect(tool.name).toBe('search');
+        if (description) {
+          expect(tool.description).toBe(description);
+        } else {
+          expect(tool).not.toHaveProperty('description');
+        }
+      },
+    );
 
     it('should handle tool choice options', async () => {
       const provider = new AwsBedrockConverseProvider('anthropic.claude-3-5-sonnet-20241022-v2:0', {
@@ -3423,6 +3499,7 @@ Third line`;
               toolSpec: {
                 name: 'native_tool',
                 description: 'A native Converse API tool',
+                strict: true,
                 inputSchema: {
                   json: { type: 'object', properties: {} },
                 },
@@ -3446,6 +3523,7 @@ Third line`;
               expect.objectContaining({
                 toolSpec: expect.objectContaining({
                   name: 'native_tool',
+                  strict: true,
                 }),
               }),
             ]),

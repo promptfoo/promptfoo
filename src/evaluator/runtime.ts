@@ -115,7 +115,7 @@ export interface EvaluatorRuntime<
    */
   createTracingLifecycle?(testSuite: TestSuite, evaluationId: string): EvaluatorTracingLifecycle;
   /** Approves generated variants. Required when generateSuggestions is enabled. */
-  selectPrompt?(prompt: string): Promise<boolean>;
+  selectPrompt?(prompt: string): boolean | Promise<boolean>;
   createProgressReporters?(
     total: number,
   ):

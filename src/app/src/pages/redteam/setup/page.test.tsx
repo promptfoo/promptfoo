@@ -306,6 +306,32 @@ describe('RedTeamSetupPage', () => {
   });
 
   describe('YAML file import', () => {
+    it('saves a colon-qualified Vertex Responses model imported from YAML', async () => {
+      const user = userEvent.setup();
+      render(
+        <MemoryRouter initialEntries={['/redteam/setup']}>
+          <RedTeamSetupPage />
+        </MemoryRouter>,
+      );
+      await user.click(screen.getByRole('button', { name: /Load Config/i }));
+      const file = new File(
+        ['targets:\n  - id: vertex:responses\n    config:\n      model: model:v1\n'],
+        'config.yaml',
+        { type: 'text/yaml' },
+      );
+      await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+      const target = { id: 'vertex:responses', config: { model: 'model:v1' } };
+      await waitFor(() => expect(useRedTeamConfig.getState().config.target).toMatchObject(target));
+      await user.click(screen.getByRole('button', { name: 'Config' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Save Config' }));
+      await user.type(screen.getByLabelText('Configuration Name'), 'Vertex');
+      await user.click(screen.getByRole('button', { name: /^Save$/ }));
+      const saved = mockedCallApi.mock.calls.find(
+        ([url, options]) => url === '/configs' && options?.method === 'POST',
+      );
+      expect(JSON.parse(String(saved?.[1]?.body)).config.target).toMatchObject(target);
+    });
+
     it('preserves plugin overrides through import, editing, and YAML export', async () => {
       const user = userEvent.setup();
       render(
