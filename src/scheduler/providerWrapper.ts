@@ -53,7 +53,13 @@ function addSafeTokenMetric(current: number | undefined, value: unknown): number
 }
 
 function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: ProviderResponse): void {
-  const usage = response.tokenUsage;
+  let usage = response.tokenUsage;
+  if (response.cached) {
+    const count = (value?: number) => (isSafeTokenCount(value) ? value : 0);
+    const cached = count(usage?.cached);
+    const total = count(usage?.total) || count(usage?.prompt) + count(usage?.completion) || cached;
+    usage = { ...usage, total, cached: Math.max(cached, total) };
+  }
   for (const field of TOKEN_USAGE_FIELDS) {
     const total = addSafeTokenMetric(target[field], usage?.[field]);
     if (total !== undefined) {
@@ -70,12 +76,11 @@ function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: Provid
     }
   }
 
-  const requests = response.cached
-    ? 0
-    : isSafeTokenCount(usage?.numRequests)
-      ? usage.numRequests
-      : 1;
-  const totalRequests = addSafeTokenMetric(target.numRequests, requests);
+  const requests = isSafeTokenCount(usage?.numRequests) ? usage.numRequests : 1;
+  const totalRequests = addSafeTokenMetric(
+    target.numRequests,
+    response.cached ? Math.max(requests, 1) : requests,
+  );
   if (totalRequests !== undefined) {
     target.numRequests = totalRequests;
   }
@@ -148,26 +153,41 @@ export function createProviderRateLimitOptions(
         return result;
       }
       const tokenUsage: Partial<TokenUsage> = {};
-      let combinedCost = 0;
-      let hasCost = false;
-      const attempts = [...retryResults, result];
-      const billed = attempts.filter((response) => !response.cached);
-      // A cached completion may carry a logical replay cost. Account only
-      // for live attempts when the call also incurred real requests.
-      for (const response of billed.length ? billed : attempts) {
+      // A replayed failure incurred nothing and was never delivered. A cached
+      // completion still counts toward logical usage, including cost thresholds.
+      const attempts = [...retryResults.filter((response) => !response.cached), result];
+      const trackIncurred = attempts.some(
+        (r) => r.cached || r.incurredCost !== undefined || r.tokenUsage?.incurredTokenUsage,
+      );
+      const incurred: Partial<TokenUsage> = { numRequests: 0 };
+      let cost: number | undefined;
+      let incurredCost: number | undefined;
+      for (const response of attempts) {
         accumulateRetryTokenUsage(tokenUsage, response);
         if (isSafeCost(response.cost)) {
-          combinedCost += response.cost;
-          hasCost = true;
+          cost = (cost ?? 0) + response.cost;
+        }
+        if (trackIncurred) {
+          const actual = response.incurredCost ?? (response.cached ? 0 : response.cost);
+          if (isSafeCost(actual)) {
+            incurredCost = (incurredCost ?? 0) + actual;
+          }
+          const usage = response.tokenUsage?.incurredTokenUsage;
+          if (usage || !response.cached) {
+            accumulateRetryTokenUsage(incurred, usage ? { tokenUsage: usage } : response);
+          }
         }
       }
-      const resultWithoutCost = { ...result };
-      delete resultWithoutCost.cost;
+      if (trackIncurred) {
+        tokenUsage.incurredTokenUsage = incurred;
+      }
+      const { cost: _cost, incurredCost: _incurredCost, ...completion } = result;
       return {
-        ...resultWithoutCost,
-        ...(result.cached && billed.length > 0 && { cached: false }),
+        ...completion,
+        ...(result.cached && attempts.length > 1 && { cached: false }),
         tokenUsage,
-        ...(hasCost && Number.isFinite(combinedCost) && { cost: combinedCost }),
+        ...(Number.isFinite(cost) && { cost }),
+        ...(Number.isFinite(incurredCost) && { incurredCost }),
       };
     },
   };

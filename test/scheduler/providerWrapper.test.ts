@@ -272,14 +272,20 @@ it.each([true, false])(
 
 it('charges only the live retry when the completion was shared', () => {
   const result = createProviderRateLimitOptions().finalizeResult!(
-    { cached: true, isRefusal: true, cost: 0.05 },
+    { cached: true, isRefusal: true, cost: 0.05, tokenUsage: { completion: 50 } },
     [{ cost: 0.02 }],
   );
   expect(result).toMatchObject({
     cached: false,
     isRefusal: true,
-    cost: 0.02,
-    tokenUsage: { numRequests: 1 },
+    cost: 0.07,
+    incurredCost: 0.02,
+    tokenUsage: {
+      numRequests: 2,
+      completion: 50,
+      cached: 50,
+      incurredTokenUsage: { numRequests: 1 },
+    },
   });
 });
 

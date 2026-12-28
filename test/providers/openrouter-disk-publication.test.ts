@@ -300,32 +300,38 @@ describe('OpenRouter completed refusals during disk publication', () => {
     expect(globalThis.fetch).toHaveBeenCalledOnce();
   });
 
-  it('preserves observer errors instead of replacing them with a completed refusal', async () => {
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ choices: [refusals[0].choice], usage }), {
-        status: 200,
-        headers,
-      }),
-    );
-    const publication = holdPublication();
-    const controller = new AbortController();
-    const reason = new DOMException('synthetic observer failure', 'AbortError');
-    const observer = observers.composeResponseHeadersObservers(
-      observers.createResponseHeadersObserver({}, () => true),
-      () => {
+  it.each([true, false])(
+    'preserves observer errors with a composed callback %s',
+    async (composed) => {
+      vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [refusals[0].choice], usage }), {
+          status: 200,
+          headers,
+        }),
+      );
+      const publication = holdPublication();
+      const controller = new AbortController();
+      const reason = new DOMException('synthetic observer failure', 'AbortError');
+      const fail = () => {
         controller.abort(reason);
         throw reason;
-      },
-    );
-    const result: ProviderResponse = await provider.callApi(randomUUID(), undefined, {
-      abortSignal: controller.signal,
-      onResponseHeaders: observer,
-    });
-    expect(result.error).toContain('synthetic observer failure');
-    expect(result).toMatchObject({ cost: 0.05, tokenUsage: { numRequests: 1 } });
-    expect(result.isRefusal).toBeUndefined();
-    expect(observers.isResponseHeadersObserverErrorResponse(result)).toBe(true);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    publication.release();
-  });
+      };
+      const observer = composed
+        ? observers.composeResponseHeadersObservers(
+            observers.createResponseHeadersObserver({}, () => true),
+            fail,
+          )
+        : fail;
+      const result: ProviderResponse = await provider.callApi(randomUUID(), undefined, {
+        abortSignal: controller.signal,
+        onResponseHeaders: observer,
+      });
+      expect(result.error).toContain('synthetic observer failure');
+      expect(result).toMatchObject({ cost: 0.05, tokenUsage: { numRequests: 1 } });
+      expect(result.isRefusal).toBeUndefined();
+      expect(observers.isResponseHeadersObserverErrorResponse(result)).toBe(true);
+      expect(globalThis.fetch).toHaveBeenCalledOnce();
+      publication.release();
+    },
+  );
 });

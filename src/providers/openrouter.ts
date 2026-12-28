@@ -5,6 +5,7 @@ import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
+  trackResponseHeadersErrors,
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
 import {
@@ -317,6 +318,9 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     let cached = false;
     let deleteFromCache: (() => Promise<void>) | undefined;
     let responseHeaders: Record<string, string> | undefined;
+    const observer =
+      callApiOptions?.onResponseHeaders &&
+      trackResponseHeadersErrors(callApiOptions.onResponseHeaders);
     let completedResponse: FetchWithCacheResult<OpenRouterChatCompletionResponse> | undefined;
 
     try {
@@ -343,12 +347,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           }
           completedResponse = response;
           if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
-            callApiOptions?.onResponseHeaders?.(response.headers);
+            observer?.(response.headers);
           }
         },
-        callApiOptions?.onResponseHeaders
-          ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
-          : undefined,
+        observer ? (backoff) => observer(backoff.headers, backoff) : undefined,
       );
       ({ data, cached, status, statusText, deleteFromCache, headers: responseHeaders } = response);
 
@@ -404,7 +406,6 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     } catch (err) {
       const refusal =
         completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
-      const observer = callApiOptions?.onResponseHeaders;
       if (
         !isResponseHeadersObserverError(observer, err) &&
         isCallerAbortError(err, abortSignal, {
