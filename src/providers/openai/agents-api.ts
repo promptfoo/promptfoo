@@ -125,28 +125,36 @@ const MIN_TOKEN_CREDENTIAL_LENGTH = 2;
 const CREDENTIAL_NAME =
   /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password|(?:^|[-_])key$)/i;
 
-async function digestArtifact(response: Response | undefined, expectedSize: number) {
-  if (!response?.body || response.status !== 200 || response.redirected) {
-    void response?.body?.cancel().catch(() => {});
-    throw new Error('Expected a complete, direct artifact response');
-  }
-  const reader = response.body.getReader();
+async function digestArtifact(
+  response: Response | undefined,
+  expectedSize: number,
+  signal: AbortSignal,
+) {
   const hash = createHash('sha256');
   let sizeBytes = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      sizeBytes += value.byteLength;
-      if (sizeBytes > expectedSize) {
-        throw new Error('Artifact exceeded its published size');
-      }
-      hash.update(value);
+    if (
+      !response?.body ||
+      response.status !== 200 ||
+      response.redirected ||
+      response.headers.has('content-range')
+    ) {
+      throw new Error('Expected a complete, direct artifact response');
     }
-  } finally {
-    await reader.cancel();
+    const sink = new WritableStream<Uint8Array>({
+      write(chunk) {
+        sizeBytes += chunk.byteLength;
+        if (sizeBytes > expectedSize) {
+          throw new Error('Artifact exceeded its published size');
+        }
+        hash.update(chunk);
+      },
+    });
+    await response.body.pipeTo(sink, { signal, preventCancel: true });
+  } catch (error) {
+    // A stalled source must not hold up grading while it processes cancellation.
+    void response?.body?.cancel().catch(() => {});
+    throw error;
   }
   if (sizeBytes !== expectedSize) {
     throw new Error('Artifact content was incomplete');
@@ -1194,7 +1202,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
           return {
             ...unavailable,
             status: 'available',
-            ...(await digestArtifact(response, artifact.size_bytes)),
+            ...(await digestArtifact(response, artifact.size_bytes, artifactSignal)),
           };
         } catch {
           // A download or transport error must not disclose its raw body or discard the answer.
