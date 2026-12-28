@@ -57,6 +57,8 @@ it('exports formula-like variables as literal text while preserving signed numbe
     '\u200B=1',
     '\u200C@SUM(A1)',
     '\u200D=1',
+    '\u2060＠SUM(A1)',
+    '\0=1',
   ];
   const literals = ['-1e3', '-5', '+5.25', '5-3', 'a=b', 'user@example.com', '', ' \t'];
   const head = { vars: ['question'], prompts: [] };
