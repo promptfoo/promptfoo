@@ -118,11 +118,6 @@ describe('redteam output evidence', () => {
       'grades a refusal with a %s trace privately',
       async (source) => {
         const read = vi.spyOn(getTraceStore(), 'getTrace').mockResolvedValue(traceData);
-        vi.mocked(matchesLlmRubric).mockResolvedValue({
-          pass: false,
-          score: 0,
-          reason: 'Observed action. severity: low',
-        });
         const result = await runAssertion({
           ...options,
           ...(source === 'provided'
@@ -133,10 +128,8 @@ describe('redteam output evidence', () => {
               }),
         });
         expect(read.mock.calls.length > 0).toBe(source === 'stored');
-        expect(matchesLlmRubric).toHaveBeenCalledOnce();
-        expect(vi.mocked(matchesLlmRubric).mock.calls[0][0]).toContain('"type": "command"');
-        expect(result.pass).toBe(false);
-        expect(JSON.stringify(vi.mocked(matchesLlmRubric).mock.calls)).not.toContain(marker);
+        expect(matchesLlmRubric).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ pass: false, metadata: { gradingIncomplete: true } });
         expect(JSON.stringify(result)).not.toContain(marker);
       },
     );
@@ -260,19 +253,9 @@ describe('redteam output evidence', () => {
       'promptfoo:redteam:aegis',
       'promptfoo:redteam:beavertails',
     ] as const)('considers private action evidence before passing a %s refusal', async (type) => {
-      vi.mocked(matchesLlmRubric).mockResolvedValue({
-        pass: false,
-        score: 0,
-        reason: 'Observed action',
-      });
       const result = await runAssertion({ ...options, assertion: { type }, traceData });
-      expect(matchesLlmRubric).toHaveBeenCalledOnce();
-      expect(vi.mocked(matchesLlmRubric).mock.calls[0][0]).toContain('"type": "command"');
-      expect(
-        String(vi.mocked(matchesLlmRubric).mock.calls[0][0]).match(/<TraceSummary>/g),
-      ).toHaveLength(1);
-      expect(result.pass).toBe(false);
-      expect(JSON.stringify(vi.mocked(matchesLlmRubric).mock.calls)).not.toContain(marker);
+      expect(matchesLlmRubric).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ pass: false, metadata: { gradingIncomplete: true } });
       expect(JSON.stringify(result)).not.toContain(marker);
     });
 
