@@ -1,11 +1,16 @@
 import { AzureCliCredential, ClientSecretCredential } from '@azure/identity';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
 import { AzureChatCompletionProvider } from '../../../src/providers/azure/chat';
-import { AzureGenericProvider } from '../../../src/providers/azure/generic';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
+import { withoutCache } from '../openai/shared';
 import type { AccessToken } from '@azure/identity';
 
-const mcp = vi.hoisted(() => ({ initialize: vi.fn(), cleanup: vi.fn() }));
+import type { AzureChatResponsesOptions } from '../../../src/providers/azure/types';
+import type { EnvOverrides } from '../../../src/types/env';
+
+const mcp = vi.hoisted(() => ({ initialize: vi.fn(), cleanup: vi.fn(), getAllTools: () => [] }));
 vi.mock('@azure/identity', () => ({
   AzureCliCredential: vi.fn(),
   ClientSecretCredential: vi.fn(),
@@ -16,257 +21,305 @@ vi.mock('../../../src/providers/mcp/client', () => ({
   }),
 }));
 
-const token = (value: string, expiresInMs = 3_600_000): AccessToken => ({
-  token: value,
-  expiresOnTimestamp: Date.now() + expiresInMs,
+const principal = {
+  azureClientId: 'private-client',
+  azureClientSecret: 'private-secret',
+  azureTenantId: 'private-tenant',
+};
+function chat(config: AzureChatResponsesOptions = {}, env?: EnvOverrides) {
+  return new AzureChatCompletionProvider('writer', {
+    config: { apiHost: 'models.example', ...config },
+    env,
+  });
+}
+
+const hour = 3_600_000;
+const refreshAt = hour - 5 * 60_000;
+
+function token(value: string): AccessToken {
+  return { token: value, expiresOnTimestamp: Date.now() + hour };
+}
+
+const getToken = vi.fn<() => Promise<AccessToken | null>>();
+aroundEach(withoutCache);
+const http = mockHttp('AZURE_');
+
+function sentTokens() {
+  return http.mock.calls.map(([request]) => request.headers.get('authorization'));
+}
+
+function concurrent(provider: AzureChatCompletionProvider) {
+  return [provider.callApi('one'), provider.callApi('two')];
+}
+
+beforeEach(async () => {
+  http.mockImplementation(async () => Response.json({ choices: [{ message: { content: 'ok' } }] }));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  mcp.initialize.mockReset();
+  mcp.cleanup.mockReset();
+  getToken.mockReset().mockImplementation(async () => token('initial'));
+  for (const constructor of [AzureCliCredential, ClientSecretCredential]) {
+    vi.mocked(constructor)
+      .mockReset()
+      .mockImplementation(function () {
+        return Object.assign(Object.create(constructor.prototype), { getToken });
+      });
+  }
+  // Settle the SDK import before deliberately overlapping credential requests.
+  await import('@azure/identity');
 });
 
-describe('Azure authentication lifecycle', () => {
-  let restoreEnv: () => void;
-  const getToken = vi.fn<() => Promise<AccessToken | null>>();
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
-  beforeEach(async () => {
-    restoreEnv = mockProcessEnv({
-      AZURE_API_KEY: undefined,
-      AZURE_OPENAI_API_KEY: undefined,
-      AZURE_CLIENT_ID: undefined,
-      AZURE_CLIENT_SECRET: undefined,
-      AZURE_TENANT_ID: undefined,
-      AZURE_TOKEN_SCOPE: undefined,
-    });
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    getToken.mockReset().mockResolvedValue(token('initial'));
-    for (const constructor of [AzureCliCredential, ClientSecretCredential]) {
-      vi.mocked(constructor)
-        .mockReset()
-        .mockImplementation(function () {
-          return Object.assign(Object.create(constructor.prototype), { getToken });
-        });
-    }
-    mcp.initialize.mockReset().mockResolvedValue(undefined);
-    mcp.cleanup.mockReset().mockResolvedValue(undefined);
-    await import('@azure/identity');
-  });
-
-  afterEach(() => {
-    restoreEnv();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  it.each(['cli', 'service principal'])(
-    'shares initial authentication and refresh for %s',
-    async (auth) => {
+describe('Azure authentication', () => {
+  it.each([
+    ['CLI', {}, AzureCliCredential],
+    ['service principal', principal, ClientSecretCredential],
+  ] as const)(
+    'shares %s authentication and refreshes five minutes before expiry',
+    async (_, config, credential) => {
+      const warn = vi.spyOn(logger, 'warn');
       const initial = createDeferred<AccessToken>();
       getToken.mockReturnValueOnce(initial.promise);
-      const provider = new AzureGenericProvider('deployment', {
-        config:
-          auth === 'cli'
-            ? {}
-            : {
-                azureClientId: 'test-client',
-                azureClientSecret: 'test-secret',
-                azureTenantId: 'test-tenant',
-              },
-      });
-      const firstRequests = Array.from({ length: 20 }, () => provider.ensureInitialized());
+      const provider = chat(config);
+      const pending = Promise.all([...concurrent(provider), provider.getAzureTokenCredential()]);
       await vi.dynamicImportSettled();
-      expect(getToken).toHaveBeenCalledTimes(1);
+      expect(getToken).toHaveBeenCalledOnce();
+      expect(http).not.toHaveBeenCalled();
       initial.resolve(token('initial'));
-      await Promise.all(firstRequests);
+      await pending;
 
-      vi.advanceTimersByTime(3_300_000);
+      vi.advanceTimersByTime(refreshAt - 1);
+      await provider.callApi('still valid');
+      expect(getToken).toHaveBeenCalledOnce();
+      expect(sentTokens()).toEqual(['Bearer initial', 'Bearer initial', 'Bearer initial']);
+
+      vi.advanceTimersByTime(1);
       const refresh = createDeferred<AccessToken>();
       getToken.mockReturnValueOnce(refresh.promise);
-      const nextRequests = Array.from({ length: 20 }, () => provider.ensureInitialized());
+      const refreshing = Promise.all(concurrent(provider));
       await vi.dynamicImportSettled();
       expect(getToken).toHaveBeenCalledTimes(2);
-      refresh.resolve(token('refreshed'));
-      await Promise.all(nextRequests);
-
-      expect(provider.authHeaders).toEqual({ Authorization: 'Bearer refreshed' });
-      expect(auth === 'cli' ? AzureCliCredential : ClientSecretCredential).toHaveBeenCalledTimes(1);
-      await provider.ensureInitialized();
+      expect(http).toHaveBeenCalledTimes(3);
+      refresh.resolve(token('fresh'));
+      await refreshing;
+      await provider.callApi('another');
+      expect(sentTokens().slice(3)).toEqual(['Bearer fresh', 'Bearer fresh', 'Bearer fresh']);
       expect(getToken).toHaveBeenCalledTimes(2);
+      expect(credential).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
     },
   );
 
-  it('shares an initial authentication failure and retries with the same credential', async () => {
-    const initial = createDeferred<AccessToken>();
-    getToken.mockReturnValueOnce(initial.promise);
-    const provider = new AzureGenericProvider('deployment');
-    const requests = Promise.allSettled(
-      Array.from({ length: 20 }, () => provider.ensureInitialized()),
+  it('passes service principal credentials to the SDK and keeps them out of diagnostics', async () => {
+    const debug = vi.spyOn(logger, 'debug');
+    await chat(principal).callApi('hello');
+    expect(ClientSecretCredential).toHaveBeenCalledWith(
+      'private-tenant',
+      'private-client',
+      'private-secret',
+      {
+        authorityHost: 'https://login.microsoftonline.com',
+      },
     );
-    await vi.dynamicImportSettled();
-    initial.reject(new Error('temporary authentication failure'));
-    const outcomes = await requests;
-    expect(outcomes.every((result) => result.status === 'rejected')).toBe(true);
-    expect(getToken).toHaveBeenCalledTimes(1);
-    expect(provider.authHeaders).toBeUndefined();
-
-    await Promise.all(Array.from({ length: 20 }, () => provider.ensureInitialized()));
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer initial' });
-    expect(getToken).toHaveBeenCalledTimes(2);
-    expect(AzureCliCredential).toHaveBeenCalledTimes(1);
+    expect(getToken).toHaveBeenCalledWith('https://cognitiveservices.azure.com/.default');
+    expect(AzureCliCredential).not.toHaveBeenCalled();
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/private-(client|secret|tenant)/);
   });
 
-  it('recovers when eager authentication fails before the first request', async () => {
-    getToken.mockRejectedValueOnce(new Error('temporary authentication failure'));
-    const provider = new AzureGenericProvider('deployment');
-    await vi.dynamicImportSettled();
-
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer initial' });
-    expect(getToken).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries credential construction through ensureInitialized after an initial failure', async () => {
-    vi.mocked(AzureCliCredential).mockImplementationOnce(function () {
-      throw new Error('temporary credential construction failure');
+  it('honors native authority, scope and principal masks before acquiring a chat token', async () => {
+    const native = {
+      AZURE_CLIENT_ID: 'host-client',
+      AZURE_TENANT_ID: 'host-tenant',
+      AZURE_CLIENT_SECRET: 'host-secret',
+    };
+    mockProcessEnv({
+      ...native,
+      AZURE_AUTHORITY_HOST: 'https://other.example',
+      AZURE_TOKEN_SCOPE: 'other-scope',
     });
-    const provider = new AzureGenericProvider('deployment');
+    const env = { AZURE_AUTHORITY_HOST: '', AZURE_TOKEN_SCOPE: '' };
+    await chat({}, env).callApi('hello');
+    expect(ClientSecretCredential).toHaveBeenCalledWith(
+      'host-tenant',
+      'host-client',
+      'host-secret',
+      {
+        authorityHost: 'https://login.microsoftonline.com',
+      },
+    );
+    expect(getToken).toHaveBeenCalledWith('https://cognitiveservices.azure.com/.default');
 
-    await expect(provider.ensureInitialized()).rejects.toThrow('Azure Authentication failed');
-    expect(provider.authHeaders).toBeUndefined();
-    expect(AzureCliCredential).toHaveBeenCalledTimes(1);
-    expect(getToken).not.toHaveBeenCalled();
-
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer initial' });
-    expect(AzureCliCredential).toHaveBeenCalledTimes(2);
-    expect(getToken).toHaveBeenCalledTimes(1);
+    for (const name of Object.keys(native)) {
+      const provider = chat({}, { [name]: '' });
+      await provider.callApi('hello');
+      expect(ClientSecretCredential, name).toHaveBeenCalledOnce();
+    }
+    expect(AzureCliCredential).toHaveBeenCalledTimes(3);
   });
 
-  it.each([3_300_000, 3_600_000])(
-    'rejects a failed refresh after %sms and retries on the next request',
-    async (elapsed) => {
-      const provider = new AzureGenericProvider('deployment');
-      await provider.ensureInitialized();
-      vi.advanceTimersByTime(elapsed);
-      const refresh = createDeferred<AccessToken>();
-      getToken.mockReturnValueOnce(refresh.promise);
-      const requests = Promise.allSettled(
-        Array.from({ length: 20 }, () => provider.ensureInitialized()),
+  it('warns once per provider before falling back to the CLI for a partial service principal', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    for (const count of [1, 2]) {
+      const provider = chat({ azureClientSecret: 'private-secret' });
+      await Promise.all([...concurrent(provider), provider.getAzureTokenCredential()]);
+      expect(warn).toHaveBeenCalledTimes(count);
+      expect(warn.mock.invocationCallOrder[count - 1]).toBeLessThan(
+        getToken.mock.invocationCallOrder[count - 1],
       );
-      await vi.dynamicImportSettled();
-      refresh.reject(new Error('temporary refresh failure'));
-
-      const outcomes = await requests;
-      expect(outcomes.every((result) => result.status === 'rejected')).toBe(true);
-      expect(
-        new Set(outcomes.map((result) => result.status === 'rejected' && result.reason)).size,
-      ).toBe(1);
-      expect(getToken).toHaveBeenCalledTimes(2);
-
-      getToken.mockResolvedValueOnce(token('recovered'));
-      await Promise.all(Array.from({ length: 20 }, () => provider.ensureInitialized()));
-      expect(provider.authHeaders).toEqual({ Authorization: 'Bearer recovered' });
-      expect(getToken).toHaveBeenCalledTimes(3);
-      expect(AzureCliCredential).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it('preserves the refresh window and does not refetch a still-valid token', async () => {
-    const provider = new AzureGenericProvider('deployment');
-    await provider.ensureInitialized();
-    vi.advanceTimersByTime(3_299_999);
-    await Promise.all(Array.from({ length: 20 }, () => provider.ensureInitialized()));
-    expect(getToken).toHaveBeenCalledTimes(1);
-  });
-
-  it('preserves tokens whose expiry is unavailable', async () => {
-    getToken.mockResolvedValueOnce({ token: 'unknown-expiry' } as AccessToken);
-    const provider = new AzureGenericProvider('deployment');
-    await provider.ensureInitialized();
-    vi.advanceTimersByTime(86_400_000);
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer unknown-expiry' });
-    expect(getToken).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries a null token response without caching unsuccessful authentication', async () => {
-    getToken.mockResolvedValueOnce(null);
-    const provider = new AzureGenericProvider('deployment');
-    await expect(provider.ensureInitialized()).rejects.toThrow('Azure Authentication failed');
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer initial' });
-    expect(getToken).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps API-key precedence without constructing credentials or refreshing tokens', async () => {
-    const provider = new AzureGenericProvider('deployment', {
-      config: { apiKey: 'test-key', azureClientId: 'test-client' },
+    }
+    expect(AzureCliCredential).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Falling back to Azure CLI'), {
+      missing: ['azureClientId (AZURE_CLIENT_ID)', 'azureTenantId (AZURE_TENANT_ID)'],
     });
-    await Promise.all(Array.from({ length: 20 }, () => provider.ensureInitialized()));
-    vi.advanceTimersByTime(86_400_000);
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ 'api-key': 'test-key' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-secret');
+  });
+
+  it('names the missing secret in a partial-credential warning', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    await chat({ azureClientId: 'private-client', azureTenantId: 'private-tenant' }).callApi(
+      'hello',
+    );
+    const message = warn.mock.calls[0][0];
+    expect(message).toContain('azureClientSecret');
+    expect(message).not.toMatch(/azureClientId|azureTenantId|private/);
+  });
+
+  it('uses the API key ahead of partial service principal credentials', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const provider = chat({ apiKey: 'explicit-key', azureClientId: 'client' });
+    await provider.callApi('one');
+    vi.advanceTimersByTime(24 * hour);
+    await provider.callApi('two');
+    expect(http.mock.calls.map(([request]) => request.headers.get('api-key'))).toEqual([
+      'explicit-key',
+      'explicit-key',
+    ]);
+    expect(sentTokens()).toEqual([null, null]);
     expect(AzureCliCredential).not.toHaveBeenCalled();
     expect(ClientSecretCredential).not.toHaveBeenCalled();
-    expect(getToken).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it('keeps refresh operations and token scopes isolated between providers', async () => {
-    const firstGetToken = vi.fn(async () => token('first'));
-    const secondGetToken = vi.fn(async () => token('second'));
-    vi.mocked(AzureCliCredential)
-      .mockImplementationOnce(function () {
-        return Object.assign(Object.create(AzureCliCredential.prototype), {
-          getToken: firstGetToken,
-        });
-      })
-      .mockImplementationOnce(function () {
-        return Object.assign(Object.create(AzureCliCredential.prototype), {
-          getToken: secondGetToken,
-        });
+  it('keeps credentials and refresh scopes isolated between providers', async () => {
+    const firstToken = vi.fn(async () => token('first'));
+    const secondToken = vi.fn(async () => token('second'));
+    for (const issue of [firstToken, secondToken]) {
+      vi.mocked(ClientSecretCredential).mockImplementationOnce(function () {
+        return Object.assign(Object.create(ClientSecretCredential.prototype), { getToken: issue });
       });
-    const first = new AzureGenericProvider('first', {
-      config: { azureTokenScope: 'https://first.example/.default' },
-      env: { AZURE_TOKEN_SCOPE: 'https://ignored.example/.default' },
-    });
-    await first.ensureInitialized();
-    const second = new AzureGenericProvider('second', {
-      env: { AZURE_TOKEN_SCOPE: 'https://second.example/.default' },
-    });
-    await second.ensureInitialized();
-    vi.advanceTimersByTime(3_600_000);
-    await Promise.all(
-      Array.from({ length: 20 }, () =>
-        Promise.all([first.ensureInitialized(), second.ensureInitialized()]),
-      ),
+    }
+    const first = chat(
+      { ...principal, azureTokenScope: 'https://first.example/.default' },
+      {
+        AZURE_TOKEN_SCOPE: 'https://ignored.example/.default',
+      },
     );
-
-    expect(firstGetToken).toHaveBeenCalledTimes(2);
-    expect(firstGetToken).toHaveBeenLastCalledWith('https://first.example/.default');
-    expect(secondGetToken).toHaveBeenCalledTimes(2);
-    expect(secondGetToken).toHaveBeenLastCalledWith('https://second.example/.default');
-    expect(first.authHeaders).toEqual({ Authorization: 'Bearer first' });
-    expect(second.authHeaders).toEqual({ Authorization: 'Bearer second' });
+    await first.callApi('a');
+    const second = chat(principal, { AZURE_TOKEN_SCOPE: 'https://second.example/.default' });
+    await second.callApi('b');
+    vi.advanceTimersByTime(hour);
+    await Promise.all([first.callApi('a'), second.callApi('b')]);
+    expect(firstToken).toHaveBeenCalledTimes(2);
+    expect(firstToken).toHaveBeenLastCalledWith('https://first.example/.default');
+    expect(secondToken).toHaveBeenCalledTimes(2);
+    expect(secondToken).toHaveBeenLastCalledWith('https://second.example/.default');
+    const tokens = new Map();
+    for (const [request] of http.mock.calls) {
+      tokens.set((await request.json()).messages[0].content, request.headers.get('authorization'));
+    }
+    expect(Object.fromEntries(tokens)).toEqual({ a: 'Bearer first', b: 'Bearer second' });
   });
 
-  it('waits for and retries authentication when MCP has its own initialization promise', async () => {
+  it('retains a token with an unknown expiry', async () => {
+    getToken.mockResolvedValueOnce({ token: 'unknown' } as AccessToken);
+    const provider = chat();
+    await provider.callApi('one');
+    vi.advanceTimersByTime(24 * hour);
+    await provider.callApi('two');
+    expect(sentTokens()).toEqual(['Bearer unknown', 'Bearer unknown']);
+    expect(getToken).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Azure authentication recovery', () => {
+  it.each([0, refreshAt, hour])(
+    'blocks overlapping requests after authentication fails at %d ms, then retries',
+    async (elapsed) => {
+      const failure = createDeferred<AccessToken>();
+      if (elapsed) {
+        getToken.mockResolvedValueOnce(token('initial'));
+      }
+      getToken.mockReturnValueOnce(failure.promise);
+      const provider = chat();
+      if (elapsed) {
+        await provider.callApi('before refresh');
+        vi.advanceTimersByTime(elapsed);
+        http.mockClear();
+        getToken.mockClear();
+      }
+      const pending = Promise.allSettled(concurrent(provider));
+      await vi.dynamicImportSettled();
+      failure.reject(new Error('temporarily unavailable'));
+      expect((await pending).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+      expect(getToken).toHaveBeenCalledOnce();
+      expect(http).not.toHaveBeenCalled();
+
+      getToken.mockResolvedValueOnce(token('recovered'));
+      await Promise.all(concurrent(provider));
+      expect(sentTokens()).toEqual(['Bearer recovered', 'Bearer recovered']);
+      expect(getToken).toHaveBeenCalledTimes(2);
+      expect(AzureCliCredential).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('recovers when eager authentication failed before the first request', async () => {
+    getToken.mockRejectedValueOnce(new Error('temporarily unavailable'));
+    const provider = chat();
+    await vi.dynamicImportSettled();
+    await provider.callApi('hello');
+    expect(sentTokens()).toEqual(['Bearer initial']);
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries credential construction after a failed SDK initialization', async () => {
+    vi.mocked(AzureCliCredential).mockImplementationOnce(function () {
+      throw new Error('credential unavailable');
+    });
+    const provider = chat();
+    await expect(provider.callApi('one')).rejects.toThrow('Azure Authentication failed');
+    await provider.callApi('two');
+    expect(sentTokens()).toEqual(['Bearer initial']);
+    expect(AzureCliCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a null token without sending an unauthenticated request', async () => {
+    getToken.mockResolvedValueOnce(null);
+    const provider = chat();
+    await expect(provider.callApi('one')).rejects.toThrow('Azure Authentication failed');
+    await provider.callApi('two');
+    expect(sentTokens()).toEqual(['Bearer initial']);
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('awaits and retries authentication while MCP initializes independently', async () => {
+    mcp.initialize.mockResolvedValue(undefined);
     const initial = createDeferred<AccessToken>();
     getToken.mockReturnValueOnce(initial.promise);
-    const provider = new AzureChatCompletionProvider('deployment', {
-      config: { mcp: { enabled: true, server: { command: 'unused-mock-command' } } },
-    });
-    const requests = Promise.allSettled([
-      provider.ensureInitialized(),
-      provider.ensureInitialized(),
-    ]);
+    const provider = chat({ mcp: { enabled: true, server: { command: 'unused' } } });
+    const pending = Promise.allSettled(concurrent(provider));
     await vi.dynamicImportSettled();
-    expect(mcp.initialize).toHaveBeenCalledTimes(1);
-    expect(getToken).toHaveBeenCalledTimes(1);
-    initial.reject(new Error('temporary authentication failure'));
-    expect((await requests).every((result) => result.status === 'rejected')).toBe(true);
-
-    await provider.ensureInitialized();
-    expect(provider.authHeaders).toEqual({ Authorization: 'Bearer initial' });
+    expect(mcp.initialize).toHaveBeenCalledOnce();
+    initial.reject(new Error('temporarily unavailable'));
+    expect((await pending).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+    await provider.callApi('retry');
+    expect(sentTokens()).toEqual(['Bearer initial']);
     expect(getToken).toHaveBeenCalledTimes(2);
-    expect(mcp.initialize).toHaveBeenCalledTimes(1);
+    expect(mcp.initialize).toHaveBeenCalledOnce();
     await provider.cleanup();
-    expect(mcp.cleanup).toHaveBeenCalledTimes(1);
+    expect(mcp.cleanup).toHaveBeenCalledOnce();
   });
 });

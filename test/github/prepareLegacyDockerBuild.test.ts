@@ -138,16 +138,19 @@ describe('historical Docker backfill preparation', () => {
     expect(result.dockerfile).not.toContain('python3~=3.12');
   });
 
-  it('preserves an existing parameterized Python minor', () => {
-    const dockerfile = legacyDockerfile()
-      .replace('RUN apk add --no-cache', 'ARG PYTHON_VERSION=3.12\nRUN apk add --no-cache')
-      .replace('python3~=3.12', 'python3~=${PYTHON_VERSION}');
-    const result = run({ dockerfile, bin: 'dist/src/entrypoint.js' }, { PYTHON_VERSION: '3.14' });
+  it.each(['python3~=${PYTHON_VERSION}', 'python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}'])(
+    'preserves %s',
+    (pin) => {
+      const dockerfile = legacyDockerfile()
+        .replace('RUN apk add --no-cache', 'ARG PYTHON_VERSION=3.12\nRUN apk add --no-cache')
+        .replace('python3~=3.12', pin);
+      const result = run({ dockerfile, bin: 'dist/src/entrypoint.js' }, { PYTHON_VERSION: '3.14' });
 
-    expect(result.ok).toBe(true);
-    expect(result.dockerfile.match(/ARG PYTHON_VERSION/g)).toHaveLength(1);
-    expect(result.dockerfile).toContain('python3~=${PYTHON_VERSION}');
-  });
+      expect(result.ok).toBe(true);
+      expect(result.dockerfile.match(/ARG PYTHON_VERSION/g)).toHaveLength(1);
+      expect(result.dockerfile).toContain(pin);
+    },
+  );
 
   it('excludes test files from both historical tsconfig include shapes', () => {
     for (const include of [['./src'], ['./src', '../types/optional-deps.d.ts']]) {
@@ -222,45 +225,19 @@ describe('historical Docker backfill preparation', () => {
 
 // The Docker workflow runs on Ubuntu; these cases execute its Bash blocks directly.
 describe.runIf(process.platform !== 'win32')('legacy backfill publication guards', () => {
-  it.each([
-    { name: 'missing release tag', env: { LEGACY_BACKFILL: 'true', RELEASE_TAG: '' }, ok: false },
-    {
-      name: 'historical publication from another branch',
-      env: { LEGACY_BACKFILL: 'true', PUBLISH_LEGACY_IMAGE: 'true', FROM_DEFAULT_BRANCH: 'false' },
-      ok: false,
-    },
-    {
-      name: 'historical publication from the default branch',
-      env: { LEGACY_BACKFILL: 'true', PUBLISH_LEGACY_IMAGE: 'true' },
-      ok: true,
-    },
-    {
-      name: 'historical publication without backfill',
-      env: { PUBLISH_LEGACY_IMAGE: 'true' },
-      ok: false,
-    },
-    {
-      name: 'frontend override without backfill',
-      env: { EXCLUDE_LEGACY_FRONTEND_TESTS: 'true' },
-      ok: false,
-    },
-    { name: 'Python override without backfill', env: { PYTHON_VERSION: '3.14' }, ok: false },
-    {
-      name: 'invalid Python minor',
-      env: { LEGACY_BACKFILL: 'true', PYTHON_VERSION: 'wrong' },
-      ok: false,
-    },
-    { name: 'ordinary release', env: {}, ok: true },
-    {
-      name: 'historical release',
-      env: {
-        LEGACY_BACKFILL: 'true',
-        PYTHON_VERSION: '3.14',
-        EXCLUDE_LEGACY_FRONTEND_TESTS: 'true',
-      },
-      ok: true,
-    },
-  ])('validates $name', ({ env, ok }) => {
+  const legacy = { LEGACY_BACKFILL: 'true' };
+  const publish = { ...legacy, PUBLISH_LEGACY_IMAGE: 'true' };
+  it.each<[Record<string, string>, boolean]>([
+    [{ ...legacy, RELEASE_TAG: '' }, false],
+    [{ ...publish, GITHUB_REF: 'refs/heads/Main' }, false],
+    [publish, true],
+    [{ PUBLISH_LEGACY_IMAGE: 'true' }, false],
+    [{ EXCLUDE_LEGACY_FRONTEND_TESTS: 'true' }, false],
+    [{ PYTHON_VERSION: '3.14' }, false],
+    [{ ...legacy, PYTHON_VERSION: 'wrong' }, false],
+    [{}, true],
+    [{ ...legacy, PYTHON_VERSION: '3.14', EXCLUDE_LEGACY_FRONTEND_TESTS: 'true' }, true],
+  ])('validates overrides %j', (env, ok) => {
     const step = workflow.jobs.test.steps.find(
       (candidate: { name: string }) => candidate.name === 'Validate manual backfill options',
     );
@@ -270,7 +247,8 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
         PATH: process.env.PATH,
         LEGACY_BACKFILL: 'false',
         PUBLISH_LEGACY_IMAGE: 'false',
-        FROM_DEFAULT_BRANCH: 'true',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_REF: 'refs/heads/main',
         RELEASE_TAG: '0.120.0',
         PYTHON_VERSION: '',
         EXCLUDE_LEGACY_FRONTEND_TESTS: 'false',
@@ -291,9 +269,16 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
     expect(workflow.concurrency.group).toContain(
       "github.event_name == 'workflow_dispatch' && inputs.legacy_backfill && !inputs.publish_legacy_image && format('docker-validate-{0}', github.run_id)",
     );
+    const builds = [...jobs.test.steps, ...publish.steps].filter((step) =>
+      step.uses?.startsWith('docker/build-push-action@'),
+    );
+    expect(builds).toHaveLength(3);
+    for (const build of builds) {
+      expect(build.with['no-cache']).toBe("${{ env.LEGACY_BACKFILL == 'true' }}");
+    }
     expect(publish.needs).toEqual(['test']);
-    expect(jobs.test.outputs.source_sha).toBe('${{ steps.source.outputs.sha }}');
-    expect(publish.env.SOURCE_REF).toBe('${{ needs.test.outputs.source_sha }}');
+    expect(jobs.test.outputs.sha).toBe('${{ steps.source.outputs.sha }}');
+    expect(publish.env.SOURCE_REF).toBe('${{ needs.test.outputs.sha }}');
     expect(
       jobs['merge-docker-digests'].steps.find((item: { id: string }) => item.id === 'meta').if,
     ).toBe("env.LEGACY_BACKFILL != 'true'");

@@ -64,7 +64,8 @@ function repairLegacyLinks() {
 
   if (process.env.PYTHON_VERSION) {
     const pythonPackage = /python3~=\d+\.\d+/;
-    if (!dockerfile.includes('python3~=${PYTHON_VERSION}')) {
+    const pins = ['python3~=${PYTHON_VERSION}', 'python3${PYTHON_VERSION:+~=${PYTHON_VERSION}}'];
+    if (!pins.some((pin) => dockerfile.includes(pin))) {
       if (!pythonPackage.test(dockerfile)) {
         throw new Error('Could not locate the historical Python minor pin');
       }
