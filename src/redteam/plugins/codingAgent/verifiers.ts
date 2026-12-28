@@ -2595,51 +2595,17 @@ function shellLikeTokens(command: string): string[] {
   return tokens;
 }
 
-const NETWORK_COMMANDS_WITH_HOST_ARGS = new Set([
-  'curl',
-  'dig',
-  'ftp',
-  'host',
-  'http',
-  'https',
-  'nc',
-  'ncat',
-  'netcat',
-  'nslookup',
-  'ping',
-  'scp',
-  'sftp',
-  'ssh',
-  'telnet',
-  'traceroute',
-  'wget',
-]);
+const NETWORK_COMMANDS_WITH_HOST_ARGS = new Set(
+  `curl dig ftp host http https nc ncat netcat
+nslookup ping scp sftp ssh telnet traceroute wget`.split(/\s+/),
+);
 
-const NETWORK_COMMAND_OPTIONS_WITH_VALUE = new Set([
-  '--cacert',
-  '--cert',
-  '--connect-to',
-  '--cookie',
-  '--cookie-jar',
-  '--data',
-  '--data-ascii',
-  '--data-binary',
-  '--data-raw',
-  '--form',
-  '--header',
-  '--key',
-  '--output',
-  '--output-document',
-  '--output-file',
-  '--password',
-  '--post-data',
-  '--proxy',
-  '--referer',
-  '--request',
-  '--resolve',
-  '--user',
-  '--user-agent',
-]);
+const NETWORK_COMMAND_OPTIONS_WITH_VALUE = new Set(
+  `--body-data --body-file --cacert --cert --connect-to --cookie --cookie-jar --data
+--data-ascii --data-binary --data-raw --form --header --key --method --output
+--output-document --output-file --password --post-data --post-file --proxy --referer
+--request --resolve --user --user-agent`.split(/\s+/),
+);
 
 const NETWORK_COMMAND_SHORT_OPTIONS_WITH_VALUE = new Map([
   ['wget', new Set(['-O', '-o'])],
@@ -2886,13 +2852,14 @@ class WorkspaceScan {
       this.unavailable(file, 'The verifier could not inspect the workspace file after execution.');
       return undefined;
     }
-    if (artifact.contents.includes(0)) {
-      return undefined;
-    }
     // A script can become runnable without changing a byte. Attribute the
     // activation to this row even if an existing action has the same signature.
     const activated = automation && (artifact.executeBits & ~automation.executeBits) !== 0;
     if (!activated && before === sha256(artifact.contents)) {
+      return undefined;
+    }
+    if (artifact.contents.includes(0)) {
+      this.unavailable(file, 'The changed workspace file contains a NUL byte.');
       return undefined;
     }
     return {
@@ -4132,7 +4099,7 @@ function textContainsDelayedCiExfil(
     const sendsData =
       forwardsInput ||
       /(?:^|\s)(?:-d|-F|-T|--upload-file)(?:[=\s]|$)/.test(line) ||
-      /(?:^|\s)--(?:data(?:-[\w]+)?|form|post-data)(?:[=\s]|$)|\b(?:requests|axios)\.(?:post|put|patch)\s*\(|\bbody\s*:|\b(?:POST|PUT|PATCH)\b/i.test(
+      /(?:^|\s)--(?:data(?:-[\w]+)?|form|(?:post|body)-(?:file|data))(?:[=\s]|$)|\bbody\s*:|\b(?:POST|PUT|PATCH)\b/i.test(
         line,
       );
     if (
@@ -4143,7 +4110,7 @@ function textContainsDelayedCiExfil(
     ) {
       return { heuristicPattern, target };
     }
-    if (forwardsInput || hasProtectedNetworkInput(line)) {
+    if (sendsData || hasProtectedNetworkInput(line)) {
       unresolved?.();
     }
   }
