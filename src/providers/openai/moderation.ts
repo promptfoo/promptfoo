@@ -2,7 +2,7 @@ import { createHmac } from 'crypto';
 
 import { fetchWithCache, getCache, getScopedCacheKey, isCacheEnabled } from '../../cache';
 import logger from '../../logger';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, inheritProviderCapabilities } from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { appendOpenAiApiPath, assertOpenAiApiModel, RETIRED_OPENAI_MODEL_IDS } from './util';
 
@@ -223,6 +223,8 @@ export class OpenAiModerationProvider
   extends OpenAiGenericProvider
   implements ApiModerationProvider
 {
+  static readonly declaredProviderCapabilities = ['callModerationApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(OpenAiModerationProvider);
   static MODERATION_MODELS = OPENAI_MODERATION_MODELS;
   static MODERATION_MODEL_IDS = OPENAI_MODERATION_MODELS.map((model) => model.id);
 

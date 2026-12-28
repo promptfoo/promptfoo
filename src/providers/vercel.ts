@@ -8,7 +8,7 @@ import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { normalizeFinishReason } from '../util/finishReason';
 import { loadOptionalPackage } from '../util/optionalPackage';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import { getRequestTimeoutMs, inheritProviderCapabilities, parseChatPrompt } from './shared';
 import { hasActiveTracingSpan } from './tracing';
 import type { LanguageModelUsage, ProviderMetadata } from 'ai';
 
@@ -562,6 +562,8 @@ export class VercelAiProvider implements ApiProvider {
  * Vercel AI Gateway embedding provider.
  */
 export class VercelAiEmbeddingProvider implements ApiEmbeddingProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(VercelAiEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   public modelName: string;

@@ -640,3 +640,19 @@ export function transformTools(tools: unknown, format: ToolFormat): unknown {
       return tools;
   }
 }
+
+type Capabilities = NonNullable<ApiProvider['promptfooCapabilities']>;
+
+/** Remember which prototype owns the stubs without marking a subclass's explicit list. */
+export function inheritProviderCapabilities(
+  owner: { prototype: object; declaredProviderCapabilities: Capabilities },
+  declared = owner.declaredProviderCapabilities,
+): Capabilities {
+  return Object.defineProperty(
+    [...declared],
+    Symbol.for('promptfoo.inheritedProviderCapabilities'),
+    {
+      value: owner.prototype,
+    },
+  );
+}

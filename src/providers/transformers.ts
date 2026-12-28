@@ -1,5 +1,6 @@
 import logger from '../logger';
 import { providerRegistry } from './providerRegistry';
+import { inheritProviderCapabilities } from './shared';
 import { loadTransformers } from './transformersAvailability';
 
 import type {
@@ -361,6 +362,8 @@ function handleTransformersError(
  * ```
  */
 export class TransformersEmbeddingProvider implements ApiProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(TransformersEmbeddingProvider);
   modelName: string;
   config: TransformersEmbeddingOptions;
   private pipelines = new Set<PipelineEntry>();

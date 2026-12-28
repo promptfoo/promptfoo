@@ -36,6 +36,7 @@ import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
 import { resolveProviderEnv } from '../env';
 import {
   getRequestTimeoutMs,
+  inheritProviderCapabilities,
   parseChatPrompt,
   shouldBustProviderCache,
   transformToolChoice,
@@ -1645,6 +1646,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
 }
 
 export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(VertexEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   modelName: string;

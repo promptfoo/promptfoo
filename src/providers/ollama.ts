@@ -7,6 +7,7 @@ import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
 import {
   getRequestTimeoutMs,
+  inheritProviderCapabilities,
   parseChatPrompt,
   shouldBustProviderCache,
   throwIfAborted,
@@ -816,6 +817,8 @@ export class OllamaChatProvider implements ApiProvider {
 }
 
 export class OllamaEmbeddingProvider extends OllamaCompletionProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(OllamaEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   async callEmbeddingApi(

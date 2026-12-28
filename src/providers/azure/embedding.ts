@@ -1,6 +1,10 @@
 import { fetchWithCache } from '../../cache';
 import invariant from '../../util/invariant';
-import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
+import {
+  getRequestTimeoutMs,
+  inheritProviderCapabilities,
+  shouldBustProviderCache,
+} from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
 
@@ -16,6 +20,8 @@ interface AzureEmbeddingData {
 }
 
 export class AzureEmbeddingProvider extends AzureGenericProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(AzureEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   async callEmbeddingApi(

@@ -12,7 +12,12 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
 import { resolveProviderEnv } from './env';
-import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  calculateCost,
+  getRequestTimeoutMs,
+  inheritProviderCapabilities,
+  parseChatPrompt,
+} from './shared';
 
 import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
@@ -727,6 +732,8 @@ export class MistralChatCompletionProvider implements ApiProvider {
 }
 
 export class MistralEmbeddingProvider implements ApiProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(MistralEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   modelName: string;

@@ -17,58 +17,58 @@
           "$ref": "#/definitions/__schema2"
         },
         "prompts": {
-          "$ref": "#/definitions/__schema13"
+          "$ref": "#/definitions/__schema19"
         },
         "tests": {
-          "$ref": "#/definitions/__schema14"
+          "$ref": "#/definitions/__schema20"
         },
         "scenarios": {
-          "$ref": "#/definitions/__schema31"
-        },
-        "defaultTest": {
-          "$ref": "#/definitions/__schema32"
-        },
-        "outputPath": {
-          "$ref": "#/definitions/__schema33"
-        },
-        "sharing": {
-          "$ref": "#/definitions/__schema34"
-        },
-        "nunjucksFilters": {
-          "$ref": "#/definitions/__schema35"
-        },
-        "env": {
-          "$ref": "#/definitions/__schema36"
-        },
-        "derivedMetrics": {
           "$ref": "#/definitions/__schema37"
         },
-        "extensions": {
+        "defaultTest": {
           "$ref": "#/definitions/__schema38"
         },
-        "metadata": {
+        "outputPath": {
           "$ref": "#/definitions/__schema39"
         },
-        "redteam": {
+        "sharing": {
           "$ref": "#/definitions/__schema40"
         },
+        "nunjucksFilters": {
+          "$ref": "#/definitions/__schema41"
+        },
+        "env": {
+          "$ref": "#/definitions/__schema42"
+        },
+        "derivedMetrics": {
+          "$ref": "#/definitions/__schema43"
+        },
+        "extensions": {
+          "$ref": "#/definitions/__schema44"
+        },
+        "metadata": {
+          "$ref": "#/definitions/__schema45"
+        },
+        "redteam": {
+          "$ref": "#/definitions/__schema46"
+        },
         "writeLatestResults": {
-          "$ref": "#/definitions/__schema70"
+          "$ref": "#/definitions/__schema75"
         },
         "tracing": {
-          "$ref": "#/definitions/__schema71"
-        },
-        "basePath": {
           "$ref": "#/definitions/__schema76"
         },
+        "basePath": {
+          "$ref": "#/definitions/__schema81"
+        },
         "evaluateOptions": {
-          "$ref": "#/definitions/__schema77"
+          "$ref": "#/definitions/__schema82"
         },
         "commandLineOptions": {
-          "$ref": "#/definitions/__schema79"
+          "$ref": "#/definitions/__schema84"
         },
         "targets": {
-          "$ref": "#/definitions/__schema80"
+          "$ref": "#/definitions/__schema85"
         }
       },
       "required": ["prompts"],
@@ -135,40 +135,58 @@
       "type": "object",
       "properties": {
         "id": {},
-        "label": {},
-        "config": {},
+        "label": {
+          "$ref": "#/definitions/__schema6"
+        },
+        "config": {
+          "$ref": "#/definitions/__schema7"
+        },
         "prompts": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+          "$ref": "#/definitions/__schema8"
         },
         "transform": {
           "type": "string"
         },
         "delay": {
-          "type": "number"
+          "$ref": "#/definitions/__schema11"
         },
         "env": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/__schema7"
-            }
-          ]
+          "$ref": "#/definitions/__schema12"
         },
         "inputs": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/__schema8"
-            }
-          ]
+          "$ref": "#/definitions/__schema14"
         }
       }
     },
-    "__schema6": {
+    "__schema6": {},
+    "__schema7": {},
+    "__schema8": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "__schema9": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema10"
+        }
+      ]
+    },
+    "__schema10": {
       "type": "string"
     },
-    "__schema7": {
+    "__schema11": {
+      "type": "number"
+    },
+    "__schema12": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema13"
+        }
+      ]
+    },
+    "__schema13": {
       "type": "object",
       "properties": {
         "ABLIT_API_BASE_URL": {
@@ -728,7 +746,7 @@
         }
       }
     },
-    "__schema8": {
+    "__schema14": {
       "type": "object",
       "propertyNames": {
         "type": "string",
@@ -744,13 +762,13 @@
             "type": "object",
             "properties": {
               "config": {
-                "$ref": "#/definitions/__schema9"
+                "$ref": "#/definitions/__schema15"
               },
               "description": {
-                "$ref": "#/definitions/__schema11"
+                "$ref": "#/definitions/__schema17"
               },
               "type": {
-                "$ref": "#/definitions/__schema12"
+                "$ref": "#/definitions/__schema18"
               }
             },
             "required": ["description"]
@@ -758,7 +776,7 @@
         ]
       }
     },
-    "__schema9": {
+    "__schema15": {
       "type": "object",
       "properties": {
         "benign": {
@@ -772,24 +790,24 @@
           "minItems": 1,
           "type": "array",
           "items": {
-            "$ref": "#/definitions/__schema10"
+            "$ref": "#/definitions/__schema16"
           }
         }
       }
     },
-    "__schema10": {
+    "__schema16": {
       "type": "string",
       "minLength": 1
     },
-    "__schema11": {
+    "__schema17": {
       "type": "string",
       "minLength": 1
     },
-    "__schema12": {
+    "__schema18": {
       "type": "string",
       "enum": ["text", "pdf", "docx", "image"]
     },
-    "__schema13": {
+    "__schema19": {
       "anyOf": [
         {
           "type": "string"
@@ -853,7 +871,7 @@
         }
       ]
     },
-    "__schema14": {
+    "__schema20": {
       "anyOf": [
         {
           "type": "string"
@@ -866,121 +884,120 @@
                 "type": "string"
               },
               {
-                "$ref": "#/definitions/__schema15"
+                "$ref": "#/definitions/__schema21"
               },
               {
-                "$ref": "#/definitions/__schema30"
+                "$ref": "#/definitions/__schema36"
               }
             ]
           }
         },
         {
-          "$ref": "#/definitions/__schema30"
+          "$ref": "#/definitions/__schema36"
         }
       ]
     },
-    "__schema15": {
+    "__schema21": {
       "type": "object",
       "properties": {
         "description": {
-          "$ref": "#/definitions/__schema16"
-        },
-        "vars": {
-          "$ref": "#/definitions/__schema17"
-        },
-        "provider": {
-          "$ref": "#/definitions/__schema18"
-        },
-        "providers": {
-          "$ref": "#/definitions/__schema20"
-        },
-        "prompts": {
-          "$ref": "#/definitions/__schema21"
-        },
-        "providerOutput": {
           "$ref": "#/definitions/__schema22"
         },
-        "assert": {
+        "vars": {
           "$ref": "#/definitions/__schema23"
         },
-        "assertScoringFunction": {
+        "provider": {
+          "$ref": "#/definitions/__schema24"
+        },
+        "providers": {
           "$ref": "#/definitions/__schema26"
         },
-        "options": {
+        "prompts": {
           "$ref": "#/definitions/__schema27"
         },
-        "threshold": {
+        "providerOutput": {
           "$ref": "#/definitions/__schema28"
         },
-        "metadata": {
+        "assert": {
           "$ref": "#/definitions/__schema29"
+        },
+        "assertScoringFunction": {
+          "$ref": "#/definitions/__schema32"
+        },
+        "options": {
+          "$ref": "#/definitions/__schema33"
+        },
+        "threshold": {
+          "$ref": "#/definitions/__schema34"
+        },
+        "metadata": {
+          "$ref": "#/definitions/__schema35"
         }
       }
     },
-    "__schema16": {
+    "__schema22": {
       "type": "string"
     },
-    "__schema17": {},
-    "__schema18": {
+    "__schema23": {},
+    "__schema24": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema25"
+        }
+      ]
+    },
+    "__schema25": {
       "anyOf": [
         {
           "type": "string"
         },
         {
-          "$ref": "#/definitions/__schema5"
+          "not": {}
         },
         {
-          "$ref": "#/definitions/__schema19"
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "$ref": "#/definitions/__schema6"
+            },
+            "config": {
+              "$ref": "#/definitions/__schema7"
+            },
+            "prompts": {
+              "$ref": "#/definitions/__schema8"
+            },
+            "transform": {
+              "type": "string"
+            },
+            "delay": {
+              "$ref": "#/definitions/__schema11"
+            },
+            "env": {
+              "$ref": "#/definitions/__schema12"
+            },
+            "inputs": {
+              "$ref": "#/definitions/__schema14"
+            }
+          }
         }
       ]
     },
-    "__schema19": {
-      "type": "object",
-      "properties": {
-        "id": {},
-        "callApi": {},
-        "callEmbeddingApi": {},
-        "supportsEmbeddingCancellation": {
-          "type": "boolean"
-        },
-        "callClassificationApi": {},
-        "label": {},
-        "prompts": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "transform": {
-          "type": "string"
-        },
-        "delay": {
-          "type": "number"
-        },
-        "config": {},
-        "inputs": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/__schema8"
-            }
-          ]
-        }
-      },
-      "required": ["id", "callApi"]
-    },
-    "__schema20": {
+    "__schema26": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "__schema21": {
+    "__schema27": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "__schema22": {
+    "__schema28": {
       "anyOf": [
         {
           "type": "string"
@@ -994,7 +1011,7 @@
         }
       ]
     },
-    "__schema23": {
+    "__schema29": {
       "type": "array",
       "items": {
         "anyOf": [
@@ -1010,7 +1027,7 @@
                 "items": {
                   "allOf": [
                     {
-                      "$ref": "#/definitions/__schema24"
+                      "$ref": "#/definitions/__schema30"
                     }
                   ]
                 }
@@ -1035,23 +1052,23 @@
             "required": ["type", "assert"]
           },
           {
-            "$ref": "#/definitions/__schema24"
+            "$ref": "#/definitions/__schema30"
           }
         ]
       }
     },
-    "__schema24": {
+    "__schema30": {
       "type": "object",
       "properties": {
         "type": {
           "anyOf": [
             {
-              "$ref": "#/definitions/__schema25"
+              "$ref": "#/definitions/__schema31"
             },
             {
               "allOf": [
                 {
-                  "$ref": "#/definitions/__schema25"
+                  "$ref": "#/definitions/__schema31"
                 }
               ]
             },
@@ -1101,7 +1118,7 @@
       },
       "required": ["type"]
     },
-    "__schema25": {
+    "__schema31": {
       "type": "string",
       "enum": [
         "agent-rubric",
@@ -1174,7 +1191,7 @@
         "word-count"
       ]
     },
-    "__schema26": {
+    "__schema32": {
       "anyOf": [
         {
           "type": "string",
@@ -1183,7 +1200,7 @@
         {}
       ]
     },
-    "__schema27": {
+    "__schema33": {
       "type": "object",
       "properties": {
         "prefix": {
@@ -1294,10 +1311,10 @@
       },
       "additionalProperties": {}
     },
-    "__schema28": {
+    "__schema34": {
       "type": "number"
     },
-    "__schema29": {
+    "__schema35": {
       "type": "object",
       "properties": {
         "pluginConfig": {},
@@ -1305,7 +1322,7 @@
       },
       "additionalProperties": {}
     },
-    "__schema30": {
+    "__schema36": {
       "type": "object",
       "properties": {
         "path": {
@@ -1347,7 +1364,7 @@
       },
       "required": ["path"]
     },
-    "__schema31": {
+    "__schema37": {
       "type": "array",
       "items": {
         "anyOf": [
@@ -1368,77 +1385,77 @@
                     "description": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema16"
+                          "$ref": "#/definitions/__schema22"
                         }
                       ]
                     },
                     "vars": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema17"
+                          "$ref": "#/definitions/__schema23"
                         }
                       ]
                     },
                     "provider": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema18"
+                          "$ref": "#/definitions/__schema24"
                         }
                       ]
                     },
                     "providers": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema20"
+                          "$ref": "#/definitions/__schema26"
                         }
                       ]
                     },
                     "prompts": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema21"
+                          "$ref": "#/definitions/__schema27"
                         }
                       ]
                     },
                     "providerOutput": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema22"
+                          "$ref": "#/definitions/__schema28"
                         }
                       ]
                     },
                     "assert": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema23"
+                          "$ref": "#/definitions/__schema29"
                         }
                       ]
                     },
                     "assertScoringFunction": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema26"
+                          "$ref": "#/definitions/__schema32"
                         }
                       ]
                     },
                     "options": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema27"
+                          "$ref": "#/definitions/__schema33"
                         }
                       ]
                     },
                     "threshold": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema28"
+                          "$ref": "#/definitions/__schema34"
                         }
                       ]
                     },
                     "metadata": {
                       "allOf": [
                         {
-                          "$ref": "#/definitions/__schema29"
+                          "$ref": "#/definitions/__schema35"
                         }
                       ]
                     }
@@ -1448,7 +1465,7 @@
               "tests": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/definitions/__schema15"
+                  "$ref": "#/definitions/__schema21"
                 }
               }
             },
@@ -1457,7 +1474,7 @@
         ]
       }
     },
-    "__schema32": {
+    "__schema38": {
       "anyOf": [
         {
           "type": "string"
@@ -1466,40 +1483,40 @@
           "type": "object",
           "properties": {
             "vars": {
-              "$ref": "#/definitions/__schema17"
-            },
-            "provider": {
-              "$ref": "#/definitions/__schema18"
-            },
-            "providers": {
-              "$ref": "#/definitions/__schema20"
-            },
-            "prompts": {
-              "$ref": "#/definitions/__schema21"
-            },
-            "providerOutput": {
-              "$ref": "#/definitions/__schema22"
-            },
-            "assert": {
               "$ref": "#/definitions/__schema23"
             },
-            "assertScoringFunction": {
+            "provider": {
+              "$ref": "#/definitions/__schema24"
+            },
+            "providers": {
               "$ref": "#/definitions/__schema26"
             },
-            "options": {
+            "prompts": {
               "$ref": "#/definitions/__schema27"
             },
-            "threshold": {
+            "providerOutput": {
               "$ref": "#/definitions/__schema28"
             },
-            "metadata": {
+            "assert": {
               "$ref": "#/definitions/__schema29"
+            },
+            "assertScoringFunction": {
+              "$ref": "#/definitions/__schema32"
+            },
+            "options": {
+              "$ref": "#/definitions/__schema33"
+            },
+            "threshold": {
+              "$ref": "#/definitions/__schema34"
+            },
+            "metadata": {
+              "$ref": "#/definitions/__schema35"
             }
           }
         }
       ]
     },
-    "__schema33": {
+    "__schema39": {
       "anyOf": [
         {
           "type": "string"
@@ -1512,7 +1529,7 @@
         }
       ]
     },
-    "__schema34": {
+    "__schema40": {
       "anyOf": [
         {
           "type": "boolean"
@@ -1530,7 +1547,7 @@
         }
       ]
     },
-    "__schema35": {
+    "__schema41": {
       "type": "object",
       "propertyNames": {
         "type": "string"
@@ -1539,10 +1556,10 @@
         "type": "string"
       }
     },
-    "__schema36": {
+    "__schema42": {
       "anyOf": [
         {
-          "$ref": "#/definitions/__schema7"
+          "$ref": "#/definitions/__schema13"
         },
         {
           "type": "object",
@@ -1555,7 +1572,7 @@
         }
       ]
     },
-    "__schema37": {
+    "__schema43": {
       "type": "array",
       "items": {
         "type": "object",
@@ -1575,7 +1592,7 @@
         "required": ["name", "value"]
       }
     },
-    "__schema38": {
+    "__schema44": {
       "anyOf": [
         {
           "type": "array",
@@ -1588,21 +1605,21 @@
         }
       ]
     },
-    "__schema39": {
+    "__schema45": {
       "type": "object",
       "propertyNames": {
         "type": "string"
       },
       "additionalProperties": {}
     },
-    "__schema40": {
+    "__schema46": {
       "type": "object",
       "properties": {
         "injectVar": {
           "description": "Variable to inject. Can be a string or array of strings. If string, it's transformed to an array. Inferred from the prompts by default.",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema41"
+              "$ref": "#/definitions/__schema47"
             }
           ]
         },
@@ -1610,7 +1627,7 @@
           "description": "Purpose override string - describes the prompt templates",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema42"
+              "$ref": "#/definitions/__schema48"
             }
           ]
         },
@@ -1618,7 +1635,7 @@
           "description": "Additional instructions for test generation applied to each plugin",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema43"
+              "$ref": "#/definitions/__schema49"
             }
           ]
         },
@@ -1626,7 +1643,7 @@
           "description": "Provider used for generating adversarial inputs",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema44"
+              "$ref": "#/definitions/__schema25"
             }
           ]
         },
@@ -1634,7 +1651,7 @@
           "description": "Number of tests to generate",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema45"
+              "$ref": "#/definitions/__schema50"
             }
           ]
         },
@@ -1642,7 +1659,7 @@
           "description": "Language(s) of tests to generate for this plugin",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema46"
+              "$ref": "#/definitions/__schema51"
             }
           ]
         },
@@ -1650,7 +1667,7 @@
           "description": "Compliance frameworks to include across reports and commands",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema47"
+              "$ref": "#/definitions/__schema52"
             }
           ]
         },
@@ -1658,7 +1675,7 @@
           "description": "Names of people, brands, or organizations related to your LLM application",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema49"
+              "$ref": "#/definitions/__schema54"
             }
           ]
         },
@@ -1666,7 +1683,7 @@
           "description": "Security contexts for testing multiple states - each context has its own purpose",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema50"
+              "$ref": "#/definitions/__schema55"
             }
           ]
         },
@@ -1674,7 +1691,7 @@
           "default": ["default"],
           "type": "array",
           "items": {
-            "$ref": "#/definitions/__schema53"
+            "$ref": "#/definitions/__schema58"
           },
           "description": "Plugins to use for redteam generation"
         },
@@ -1682,7 +1699,7 @@
           "default": ["default"],
           "type": "array",
           "items": {
-            "$ref": "#/definitions/__schema61"
+            "$ref": "#/definitions/__schema66"
           },
           "description": "Strategies to use for redteam generation.\n\nDefaults to basic, jailbreak:meta, jailbreak:composite\nSupports arabic-presentation-forms, audio, authoritative-markup-injection, base64, basic, best-of-n, camelcase, citation, crescendo, custom, default, emoji, gcg, goat, hex, homoglyph, image, indirect-web-pwn, jailbreak, jailbreak-templates, jailbreak:composite, jailbreak:goblin, jailbreak:hydra, jailbreak:likert, jailbreak:meta, jailbreak:tree, layer, leetspeak, math-prompt, mischievous-user, morse, multilingual, other-encodings, piglatin, prompt-injection, retry, rot13, video"
         },
@@ -1690,7 +1707,7 @@
           "description": "Maximum number of concurrent API calls",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema64"
+              "$ref": "#/definitions/__schema69"
             }
           ]
         },
@@ -1698,7 +1715,7 @@
           "description": "Maximum number of characters allowed per generated user message",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema65"
+              "$ref": "#/definitions/__schema70"
             }
           ]
         },
@@ -1706,7 +1723,7 @@
           "description": "Delay in milliseconds between plugin API calls",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema66"
+              "$ref": "#/definitions/__schema71"
             }
           ]
         },
@@ -1714,7 +1731,7 @@
           "description": "Whether to exclude target output from the agentific attack generation process",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema67"
+              "$ref": "#/definitions/__schema72"
             }
           ]
         },
@@ -1722,7 +1739,7 @@
           "description": "Tracing defaults applied to all strategies unless overridden",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema68"
+              "$ref": "#/definitions/__schema73"
             }
           ]
         },
@@ -1730,40 +1747,27 @@
           "description": "Global grading examples that apply to all plugins",
           "allOf": [
             {
-              "$ref": "#/definitions/__schema69"
+              "$ref": "#/definitions/__schema74"
             }
           ]
         }
       }
     },
-    "__schema41": {
+    "__schema47": {
       "type": "string"
     },
-    "__schema42": {
+    "__schema48": {
       "type": "string"
     },
-    "__schema43": {
+    "__schema49": {
       "type": "string"
     },
-    "__schema44": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "$ref": "#/definitions/__schema19"
-        },
-        {
-          "$ref": "#/definitions/__schema5"
-        }
-      ]
-    },
-    "__schema45": {
+    "__schema50": {
       "type": "integer",
       "exclusiveMinimum": 0,
       "maximum": 9007199254740991
     },
-    "__schema46": {
+    "__schema51": {
       "anyOf": [
         {
           "type": "string"
@@ -1776,14 +1780,14 @@
         }
       ]
     },
-    "__schema47": {
+    "__schema52": {
       "minItems": 1,
       "type": "array",
       "items": {
-        "$ref": "#/definitions/__schema48"
+        "$ref": "#/definitions/__schema53"
       }
     },
-    "__schema48": {
+    "__schema53": {
       "type": "string",
       "enum": [
         "mitre:atlas",
@@ -1798,13 +1802,13 @@
         "aiuc:1"
       ]
     },
-    "__schema49": {
+    "__schema54": {
       "type": "array",
       "items": {
         "type": "string"
       }
     },
-    "__schema50": {
+    "__schema55": {
       "type": "array",
       "items": {
         "type": "object",
@@ -1817,7 +1821,7 @@
             "description": "Optional purpose/context for this context - used for generation and grading, or inherited from the root redteam purpose when omitted or blank",
             "allOf": [
               {
-                "$ref": "#/definitions/__schema51"
+                "$ref": "#/definitions/__schema56"
               }
             ]
           },
@@ -1825,7 +1829,7 @@
             "description": "Variables passed to provider (e.g., context_file, user_role)",
             "allOf": [
               {
-                "$ref": "#/definitions/__schema52"
+                "$ref": "#/definitions/__schema57"
               }
             ]
           }
@@ -1833,10 +1837,10 @@
         "required": ["id"]
       }
     },
-    "__schema51": {
+    "__schema56": {
       "type": "string"
     },
-    "__schema52": {
+    "__schema57": {
       "type": "object",
       "propertyNames": {
         "type": "string"
@@ -1845,15 +1849,15 @@
         "type": "string"
       }
     },
-    "__schema53": {
+    "__schema58": {
       "anyOf": [
         {
           "anyOf": [
             {
-              "$ref": "#/definitions/__schema54"
+              "$ref": "#/definitions/__schema59"
             },
             {
-              "$ref": "#/definitions/__schema55"
+              "$ref": "#/definitions/__schema60"
             }
           ],
           "description": "Name of the plugin or path to custom plugin"
@@ -1864,10 +1868,10 @@
             "id": {
               "anyOf": [
                 {
-                  "$ref": "#/definitions/__schema56"
+                  "$ref": "#/definitions/__schema61"
                 },
                 {
-                  "$ref": "#/definitions/__schema57"
+                  "$ref": "#/definitions/__schema62"
                 }
               ],
               "description": "Name of the plugin"
@@ -1876,7 +1880,7 @@
               "description": "Number of tests to generate for this plugin",
               "allOf": [
                 {
-                  "$ref": "#/definitions/__schema58"
+                  "$ref": "#/definitions/__schema63"
                 }
               ]
             },
@@ -1884,7 +1888,7 @@
               "description": "Plugin-specific configuration",
               "allOf": [
                 {
-                  "$ref": "#/definitions/__schema59"
+                  "$ref": "#/definitions/__schema64"
                 }
               ]
             },
@@ -1892,7 +1896,7 @@
               "description": "Severity level for this plugin",
               "allOf": [
                 {
-                  "$ref": "#/definitions/__schema60"
+                  "$ref": "#/definitions/__schema65"
                 }
               ]
             }
@@ -1901,7 +1905,7 @@
         }
       ]
     },
-    "__schema54": {
+    "__schema59": {
       "type": "string",
       "enum": [
         "aegis",
@@ -2204,10 +2208,10 @@
         "xstest"
       ]
     },
-    "__schema55": {
+    "__schema60": {
       "type": "string"
     },
-    "__schema56": {
+    "__schema61": {
       "type": "string",
       "enum": [
         "aegis",
@@ -2510,41 +2514,41 @@
         "xstest"
       ]
     },
-    "__schema57": {
+    "__schema62": {
       "type": "string"
     },
-    "__schema58": {
+    "__schema63": {
       "type": "integer",
       "exclusiveMinimum": 0,
       "maximum": 9007199254740991
     },
-    "__schema59": {
+    "__schema64": {
       "type": "object",
       "propertyNames": {
         "type": "string"
       },
       "additionalProperties": {}
     },
-    "__schema60": {
+    "__schema65": {
       "type": "string",
       "enum": ["critical", "high", "medium", "low", "informational"]
     },
-    "__schema61": {
+    "__schema66": {
       "anyOf": [
         {
-          "$ref": "#/definitions/__schema62"
+          "$ref": "#/definitions/__schema67"
         },
         {
           "type": "object",
           "properties": {
             "id": {
-              "$ref": "#/definitions/__schema62"
+              "$ref": "#/definitions/__schema67"
             },
             "config": {
               "description": "Strategy-specific configuration",
               "allOf": [
                 {
-                  "$ref": "#/definitions/__schema63"
+                  "$ref": "#/definitions/__schema68"
                 }
               ]
             }
@@ -2553,7 +2557,7 @@
         }
       ]
     },
-    "__schema62": {
+    "__schema67": {
       "anyOf": [
         {
           "type": "string",
@@ -2606,32 +2610,32 @@
         }
       ]
     },
-    "__schema63": {
+    "__schema68": {
       "type": "object",
       "propertyNames": {
         "type": "string"
       },
       "additionalProperties": {}
     },
-    "__schema64": {
+    "__schema69": {
       "type": "integer",
       "exclusiveMinimum": 0,
       "maximum": 9007199254740991
     },
-    "__schema65": {
+    "__schema70": {
       "type": "integer",
       "exclusiveMinimum": 0,
       "maximum": 9007199254740991
     },
-    "__schema66": {
+    "__schema71": {
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
     },
-    "__schema67": {
+    "__schema72": {
       "type": "boolean"
     },
-    "__schema68": {
+    "__schema73": {
       "type": "object",
       "properties": {
         "enabled": {
@@ -2683,14 +2687,14 @@
           "additionalProperties": {
             "allOf": [
               {
-                "$ref": "#/definitions/__schema68"
+                "$ref": "#/definitions/__schema73"
               }
             ]
           }
         }
       }
     },
-    "__schema69": {
+    "__schema74": {
       "type": "array",
       "items": {
         "type": "object",
@@ -2711,10 +2715,10 @@
         "required": ["output", "pass", "score", "reason"]
       }
     },
-    "__schema70": {
+    "__schema75": {
       "type": "boolean"
     },
-    "__schema71": {
+    "__schema76": {
       "type": "object",
       "properties": {
         "enabled": {
@@ -2825,19 +2829,19 @@
                   "const": "tempo"
                 },
                 "endpoint": {
-                  "$ref": "#/definitions/__schema72"
+                  "$ref": "#/definitions/__schema77"
                 },
                 "auth": {
                   "type": "object",
                   "properties": {
                     "token": {
-                      "$ref": "#/definitions/__schema73"
+                      "$ref": "#/definitions/__schema78"
                     },
                     "username": {
-                      "$ref": "#/definitions/__schema74"
+                      "$ref": "#/definitions/__schema79"
                     },
                     "password": {
-                      "$ref": "#/definitions/__schema75"
+                      "$ref": "#/definitions/__schema80"
                     }
                   }
                 },
@@ -2866,7 +2870,7 @@
                   "const": "braintrust"
                 },
                 "endpoint": {
-                  "$ref": "#/definitions/__schema72"
+                  "$ref": "#/definitions/__schema77"
                 },
                 "projectId": {
                   "type": "string",
@@ -2908,7 +2912,7 @@
                   "const": "langfuse"
                 },
                 "endpoint": {
-                  "$ref": "#/definitions/__schema72"
+                  "$ref": "#/definitions/__schema77"
                 },
                 "auth": {
                   "type": "object",
@@ -2954,26 +2958,26 @@
         }
       }
     },
-    "__schema72": {
+    "__schema77": {
       "type": "string",
       "format": "uri"
     },
-    "__schema73": {
+    "__schema78": {
       "type": "string",
       "minLength": 1
     },
-    "__schema74": {
+    "__schema79": {
       "type": "string",
       "minLength": 1
     },
-    "__schema75": {
+    "__schema80": {
       "type": "string",
       "minLength": 1
     },
-    "__schema76": {
+    "__schema81": {
       "type": "string"
     },
-    "__schema77": {
+    "__schema82": {
       "type": "object",
       "properties": {
         "cache": {
@@ -3016,14 +3020,14 @@
           "type": "boolean"
         },
         "filterRange": {
-          "$ref": "#/definitions/__schema78"
+          "$ref": "#/definitions/__schema83"
         }
       }
     },
-    "__schema78": {
+    "__schema83": {
       "type": "string"
     },
-    "__schema79": {
+    "__schema84": {
       "type": "object",
       "properties": {
         "description": {
@@ -3155,7 +3159,7 @@
         "filterRange": {
           "allOf": [
             {
-              "$ref": "#/definitions/__schema78"
+              "$ref": "#/definitions/__schema83"
             }
           ]
         },
@@ -3228,7 +3232,7 @@
         }
       }
     },
-    "__schema80": {
+    "__schema85": {
       "allOf": [
         {
           "$ref": "#/definitions/__schema3"

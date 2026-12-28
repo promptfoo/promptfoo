@@ -6,7 +6,7 @@ import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, inheritProviderCapabilities } from '../shared';
 import { AzureGenericProvider } from './generic';
 
 import type {
@@ -146,6 +146,8 @@ export function getModerationCacheKey(
 }
 
 export class AzureModerationProvider extends AzureGenericProvider implements ApiModerationProvider {
+  static readonly declaredProviderCapabilities = ['callModerationApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(AzureModerationProvider);
   static MODERATION_MODELS = AZURE_MODERATION_MODELS;
   static MODERATION_MODEL_IDS = AZURE_MODERATION_MODELS.map((model) => model.id);
 

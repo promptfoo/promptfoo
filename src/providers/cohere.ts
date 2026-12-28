@@ -9,7 +9,12 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveProviderApiKey } from './credentials';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
+import {
+  getRequestTimeoutMs,
+  inheritProviderCapabilities,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -947,6 +952,8 @@ export class CohereChatCompletionProvider implements ApiProvider {
 }
 
 export class CohereEmbeddingProvider implements ApiEmbeddingProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(CohereEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   modelName: string;

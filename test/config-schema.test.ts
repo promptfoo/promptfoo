@@ -39,6 +39,15 @@ function declarations(node: SchemaObject, ...path: string[]): SchemaObject[] {
 describe('config-schema.json', () => {
   const baseConfig = { prompts: ['hello'], providers: ['echo'] };
   const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
+  it.each([null, false, 42, [], { id: 42, callApi: 'invalid' }])(
+    'rejects invalid provider values: %j',
+    (provider) => {
+      const config = { prompts: ['hello'], redteam: { provider } };
+      expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
+      expect(ajv.validate(schema, config)).toBe(false);
+    },
+  );
+
   const validate = (config: unknown) => ajv.validate(schema, config);
 
   function expectAccepted(config: unknown) {

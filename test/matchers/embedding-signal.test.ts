@@ -360,3 +360,23 @@ describe('embedding graders receive evaluation cancellation', () => {
     },
   );
 });
+
+it('rejects an excluded embedding operation before generating questions', async () => {
+  const text = { id: () => 'fixture', callApi: vi.fn() };
+  const callEmbeddingApi = vi.fn().mockRejectedValue(new Error('excluded embedding stub'));
+  const provider = {
+    id: () => 'similarity-only',
+    promptfooCapabilities: ['callSimilarityApi'] as const,
+    callApi: vi.fn(),
+    callSimilarityApi: vi.fn().mockResolvedValue({ similarity: 1 }),
+    callEmbeddingApi,
+  };
+
+  await expect(
+    matchesAnswerRelevance('Input text', 'Sample output', 0.5, {
+      provider: { embedding: provider, text: text },
+    }),
+  ).rejects.toThrow('must implement callEmbeddingApi');
+  expect(callEmbeddingApi).not.toHaveBeenCalled();
+  expect(text.callApi).not.toHaveBeenCalled();
+});

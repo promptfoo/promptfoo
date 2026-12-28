@@ -18,6 +18,7 @@ import {
   callGradingProvider,
   callProviderWithContext,
   getAndCheckProvider,
+  hasProviderCapability,
 } from './providers';
 import { loadRubricPrompt, renderLlmRubricPrompt } from './rubric';
 import {
@@ -45,6 +46,10 @@ export async function matchesAnswerRelevance(
     grading?.provider,
     defaults.embeddingProvider,
     'answer relevancy check',
+  );
+  invariant(
+    hasProviderCapability(embeddingProvider, 'callEmbeddingApi'),
+    `Provider ${embeddingProvider.id()} must implement callEmbeddingApi for answer relevance`,
   );
   const textProvider = await getAndCheckProvider(
     'text',
@@ -87,11 +92,6 @@ export async function matchesAnswerRelevance(
     );
     candidateQuestions.push(resp.output);
   }
-
-  invariant(
-    typeof embeddingProvider.callEmbeddingApi === 'function',
-    `Provider ${embeddingProvider.id()} must implement callEmbeddingApi for similarity check`,
-  );
 
   const inputEmbeddingResp = await callGradingProvider(
     embeddingProvider,

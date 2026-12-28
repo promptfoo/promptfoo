@@ -8,6 +8,7 @@ import telemetry from '../telemetry';
 import { getTransformErrorMessage, TransformInputType, transform } from '../util/transform';
 import { StringOrFunctionSchema } from '../validators/shared';
 import { resolveProviderEnv } from './env';
+import { inheritProviderCapabilities } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -854,6 +855,8 @@ export class SageMakerEmbeddingProvider
   extends SageMakerGenericProvider
   implements ApiEmbeddingProvider
 {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(SageMakerEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   async callApi(): Promise<ProviderResponse> {

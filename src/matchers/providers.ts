@@ -1,7 +1,6 @@
 import cliState from '../cliState';
 import logger from '../logger';
 import { loadApiProvider } from '../providers/index';
-import { providerRegistry } from '../providers/providerRegistry';
 import { shouldGenerateRemote } from '../redteam/remoteGeneration';
 import { getCloudTargetIdFromProviders } from '../redteam/remoteGenerationContextFromProviders';
 import {
@@ -9,21 +8,31 @@ import {
   getProviderCallTracingContext,
   runProviderCallWithAbort,
 } from '../scheduler/providerCallExecutionContext';
-import { createProviderRateLimitOptions, isRateLimitWrapped } from '../scheduler/providerWrapper';
-
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  CallApiOptionsParams,
-  CancellableEmbeddingProvider,
-  GradingConfig,
-  ProviderOptions,
-  ProviderResponse,
-  ProviderType,
-  ProviderTypeMap,
-  TestCase,
-  VarValue,
+import { scheduleProviderCall } from '../scheduler/providerWrapper';
+import {
+  type ApiProvider,
+  type CallApiContextParams,
+  type CallApiOptionsParams,
+  type CancellableEmbeddingProvider,
+  type GradingConfig,
+  hasProviderCapability,
+  type ProviderCapability,
+  type ProviderOptions,
+  type ProviderResponse,
+  type ProviderType,
+  type ProviderTypeMap,
+  type TestCase,
+  type VarValue,
 } from '../types/index';
+
+export { hasProviderCapability };
+
+const capabilityByProviderType = {
+  text: 'callApi',
+  embedding: 'callEmbeddingApi',
+  classification: 'callClassificationApi',
+  moderation: 'callModerationApi',
+} satisfies Record<ProviderType, ProviderCapability>;
 
 // These wrappers keep src/matchers' imports of the redteam layer confined to this file.
 // Inlining shouldGenerateRemote (or a context-payload helper) into similarity.ts and
@@ -82,12 +91,10 @@ export function callGradingProvider<T extends ProviderResponse>(
   const { callContext, operationName } = options;
   const executionContext = getProviderCallExecutionContext();
   const tracingContext = getProviderCallTracingContext();
-  const callProvider = (
-    onResponseHeaders?: CallApiOptionsParams['onResponseHeaders'],
-  ): Promise<T> =>
-    providerRegistry.withProvider(
+  const executeCall = () =>
+    scheduleProviderCall(
       provider,
-      async () => {
+      async (onResponseHeaders) => {
         const invokeProvider = (context: CallApiContextParams | undefined) =>
           onResponseHeaders ? invoke(context, onResponseHeaders) : invoke(context);
         return tracingContext
@@ -97,22 +104,9 @@ export function callGradingProvider<T extends ProviderResponse>(
             ) as Promise<T>)
           : invokeProvider(callContext);
       },
+      executionContext?.rateLimitRegistry,
       executionContext?.abortSignal,
     );
-
-  const executeCall = async () => {
-    // Never start a grader after cancellation; queued graders check once they reach the front.
-    executionContext?.abortSignal?.throwIfAborted();
-    if (executionContext?.rateLimitRegistry && !isRateLimitWrapped(provider)) {
-      return executionContext.rateLimitRegistry.execute(
-        provider,
-        callProvider,
-        createProviderRateLimitOptions(executionContext.abortSignal),
-      );
-    }
-
-    return callProvider();
-  };
 
   return runProviderCallWithAbort(
     () =>
@@ -287,38 +281,26 @@ export async function getAndCheckProvider(
         checkName,
         type,
       });
-      return defaultProvider;
-    } else {
-      throw new Error(`No provider of type ${type} found for '${checkName}'`);
+      return getAndCheckProvider(type, defaultProvider, null, checkName);
     }
+    throw new Error(`No provider of type ${type} found for '${checkName}'`);
   }
 
-  let isValidProviderType = true;
-  if (type === 'embedding') {
-    isValidProviderType =
-      'callEmbeddingApi' in matchedProvider || 'callSimilarityApi' in matchedProvider;
-  } else if (type === 'classification') {
-    isValidProviderType = 'callClassificationApi' in matchedProvider;
-  } else if (type === 'moderation') {
-    isValidProviderType = 'callModerationApi' in matchedProvider;
-  }
+  const isValidProviderType: boolean =
+    hasProviderCapability(matchedProvider, capabilityByProviderType[type]) ||
+    (type === 'embedding' && hasProviderCapability(matchedProvider, 'callSimilarityApi'));
 
   if (!isValidProviderType) {
     // If the user explicitly configured a provider that doesn't match the
     // required type, throw rather than silently falling back to a different
     // provider, which could produce results from an unintended model.
-    if (provider) {
-      throw new Error(
-        `Provider ${matchedProvider.id()} is not a valid ${type} provider for '${checkName}'`,
-      );
-    }
-    if (defaultProvider) {
+    if (!provider && defaultProvider && defaultProvider !== matchedProvider) {
       logger.warn('[Grading] Falling back to default provider after type check failed', {
         checkName,
         providerId: matchedProvider.id(),
         type,
       });
-      return defaultProvider;
+      return getAndCheckProvider(type, defaultProvider, null, checkName);
     }
     throw new Error(
       `Provider ${matchedProvider.id()} is not a valid ${type} provider for '${checkName}'`,

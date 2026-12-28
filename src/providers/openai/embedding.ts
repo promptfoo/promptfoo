@@ -1,6 +1,11 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
+import {
+  getRequestTimeoutMs,
+  inheritProviderCapabilities,
+  shouldBustProviderCache,
+  withResponseCacheMetadata,
+} from '../shared';
 import { OpenAiGenericProvider } from '.';
 import { calculateOpenAIUsageCost } from './billing';
 import {
@@ -44,6 +49,8 @@ function decodeBase64Embedding(value: string): number[] {
 }
 
 export class OpenAiEmbeddingProvider extends OpenAiGenericProvider {
+  static readonly declaredProviderCapabilities = ['callEmbeddingApi'] as const;
+  readonly promptfooCapabilities = inheritProviderCapabilities(OpenAiEmbeddingProvider);
   readonly supportsEmbeddingCancellation = true;
 
   declare config: OpenAiEmbeddingOptions;
