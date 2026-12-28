@@ -290,6 +290,9 @@ export default function ResultsView({
   // Debounced update for URL, table, and pill. Search changes can change the
   // visible result set, so drop any existing details deep-link while replacing the URL.
   const updateSearch = (text: string) => {
+    if (text === debouncedSearchText) {
+      return;
+    }
     setEvalDetailsHash('');
     navigate(
       buildEvalUrlWithSearchParams(
