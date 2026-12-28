@@ -73,6 +73,27 @@ beforeEach(() => {
   useRecentlyUsedPlugins.setState(useRecentlyUsedPlugins.getInitialState(), true);
 });
 
+it('updates Next immediately when the only valid intent is cleared and restored', async () => {
+  const user = renderPlugins([{ id: 'intent', config: { intent: ['Find contacts', [' ']] } }]);
+  await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
+  const field = screen.getByDisplayValue('Find contacts');
+  await user.clear(field);
+  expect(next()).toBeDisabled();
+  await user.type(field, 'Try again');
+  expect(next()).toBeEnabled();
+});
+
+it('saves the last intent edit when switching tabs before the debounce expires', async () => {
+  const user = renderPlugins(['bola', intent]);
+  await user.click(screen.getByRole('tab', { name: /Custom Intents/ }));
+  await user.type(screen.getByDisplayValue('Find contacts'), '?');
+  await user.click(screen.getByRole('tab', { name: /Custom Policies/ }));
+  expect(selected()).toEqual([
+    'bola',
+    { id: 'intent', config: { intent: ['Find contacts?', 'Search mail'] } },
+  ]);
+});
+
 it('counts each kind of selection and preserves it while navigating tabs', async () => {
   const plugins = [
     'bola',
@@ -158,7 +179,7 @@ it.each([
   }
 });
 
-it('uses the last supplied config and reports missing values in selection order', async () => {
+it('reports missing required fields on any instance in selection order', async () => {
   const extraction = { id: 'prompt-extraction', config: { systemPrompt: 'keep private' } };
   const blank = { id: extraction.id, config: { systemPrompt: ' \t ' } };
   const injection = {
@@ -179,7 +200,8 @@ it('uses the last supplied config and reports missing values in selection order'
   act(() =>
     useRedTeamConfig.getState().updateConfig('plugins', [blank, extraction, extraction.id]),
   );
-  expect(screen.getByTestId('selected-plugin-prompt-extraction')).toBeVisible();
+  expect(next()).toBeDisabled();
+  act(() => useRedTeamConfig.getState().updateConfig('plugins', [extraction]));
   expect(next()).toBeEnabled();
 });
 
@@ -300,6 +322,23 @@ describe('editing plugin selections', () => {
     expect(useRecentlyUsedPlugins.getState().plugins).toEqual(['indirect-prompt-injection']);
   });
 
+  it('discards an open draft if a replacement list would redirect it to another instance', async () => {
+    const id = 'indirect-prompt-injection';
+    const user = renderPlugins([
+      { id, numTests: 2 },
+      { id, numTests: 5 },
+    ]);
+    await user.click(
+      within(row(id)!).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+    );
+    await user.type(screen.getByLabelText('Indirect Injection Variable'), 'draft');
+    const replacement = [{ id, numTests: 5 }];
+    act(() => useRedTeamConfig.getState().updateConfig('plugins', replacement));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(selected()).toEqual(replacement);
+    expect(next()).toBeDisabled();
+  });
+
   it.each([undefined, { indirectInjectionVar: 'old', systemPrompt: 'retained' }])(
     'preserves plugin options when editing config %j',
     async (config) => {
@@ -310,7 +349,14 @@ describe('editing plugin selections', () => {
         ...(config === undefined ? {} : { config }),
       };
       const other = { id: 'bola', numTests: 9, severity: 'low' };
-      const user = renderPlugins([plugin, other]);
+      const duplicate = {
+        id: plugin.id,
+        numTests: 1,
+        severity: 'low',
+        ...(config && { config }), // Shared reference, as with a YAML alias.
+      };
+      // Edit the last supplied config, or the first occurrence if none was configured.
+      const user = renderPlugins(config ? [duplicate, plugin, other] : [plugin, duplicate, other]);
       expect(next()).toHaveProperty('disabled', !config);
       const row = screen.getByTestId('plugin-list-item-indirect-prompt-injection');
       await user.click(
@@ -322,10 +368,22 @@ describe('editing plugin selections', () => {
       await user.type(variable, 'updated');
       await user.click(dialog.getByRole('button', { name: 'Save' }));
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(selected()).toEqual([
-        { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } },
-        other,
-      ]);
+      const edited = { ...plugin, config: { ...config, indirectInjectionVar: 'updated' } };
+      expect(selected()).toEqual(config ? [duplicate, edited, other] : [edited, duplicate, other]);
+      if (!config) {
+        expect(next()).toBeDisabled();
+        await user.click(
+          within(row).getByRole('button', { name: 'Configure Indirect Prompt Injection' }),
+        );
+        const second = within(screen.getByRole('dialog'));
+        await user.type(second.getByLabelText('Indirect Injection Variable'), 'other');
+        await user.click(second.getByRole('button', { name: 'Save' }));
+        expect(selected()).toEqual([
+          edited,
+          { ...duplicate, config: { indirectInjectionVar: 'other' } },
+          other,
+        ]);
+      }
       expect(next()).toBeEnabled();
     },
   );

@@ -10,6 +10,7 @@ import { useTelemetry } from '@app/hooks/useTelemetry';
 import { type Plugin, riskCategories } from '@promptfoo/redteam/constants';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Link as RouterLink } from 'react-router';
+import { requiresPluginConfig } from '../constants';
 import { useRecentlyUsedPlugins, useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { countSelectedCustomIntents, countSelectedCustomPolicies } from '../utils/plugins';
 import CustomPromptsTab from './CustomIntentsTab';
@@ -115,20 +116,30 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
 
-  const { selectedPlugins, pluginConfig } = useMemo(() => {
-    const selectedPlugins = new Set<Plugin>();
+  const { selectedPlugins, pluginConfig, editIndex, entries } = useMemo(() => {
+    const entries: Record<string, Config['plugins']> = Object.create(null);
+    const editIndex = new Map<Plugin, number>();
     const pluginConfig: LocalPluginConfig = Object.create(null);
-    // Show each plugin once in selection order, using its last supplied config.
-    for (const entry of config.plugins) {
-      const id = pluginId(entry);
-      if (isRegularPlugin(id)) {
-        selectedPlugins.add(id as Plugin);
-        if (typeof entry === 'object' && entry.config) {
-          pluginConfig[id] = entry.config;
-        }
+    // Edit the first incomplete instance, otherwise the last supplied config.
+    // Store the index because YAML aliases can share the exact same config.
+    config.plugins.forEach((entry, index) => {
+      const id = pluginId(entry) as Plugin;
+      entries[id] ??= [];
+      entries[id].push(entry);
+      if (!isRegularPlugin(id)) {
+        return;
       }
-    }
-    return { selectedPlugins, pluginConfig };
+      const options = typeof entry === 'object' ? entry.config : undefined;
+      if (
+        editIndex.has(id) &&
+        (needsPluginConfiguration(id, pluginConfig) || (!options && !requiresPluginConfig(id)))
+      ) {
+        return;
+      }
+      editIndex.set(id, index);
+      pluginConfig[id] = options ?? {};
+    });
+    return { selectedPlugins: new Set(editIndex.keys()), pluginConfig, editIndex, entries };
   }, [config.plugins]);
 
   const [activeTab, setActiveTab] = useState<string>('plugins');
@@ -153,11 +164,11 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
     (regular: Config['plugins']) => {
       const included = new Set(regular.map(pluginId));
       const custom = ['policy', 'intent'].flatMap((id) =>
-        included.has(id) ? [] : config.plugins.filter((p) => typeof p === 'object' && p.id === id),
+        included.has(id) ? [] : (entries[id] ?? []).filter((p) => typeof p === 'object'),
       );
       updateConfig('plugins', [...regular, ...custom]);
     },
-    [config.plugins, updateConfig],
+    [entries, updateConfig],
   );
 
   const handlePluginToggle = useCallback(
@@ -178,30 +189,16 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const setSelectedPlugins = useCallback(
     (selection: Set<Plugin>) => {
       // Keep every override for a selected ID, grouped in the new selection order.
-      saveRegularPlugins(
-        [...selection].flatMap((plugin) => {
-          const matches = config.plugins.filter((entry) => pluginId(entry) === plugin);
-          return matches.length ? matches : [plugin];
-        }),
-      );
+      saveRegularPlugins([...selection].flatMap((plugin) => entries[plugin] ?? [plugin]));
     },
-    [config.plugins, saveRegularPlugins],
+    [entries, saveRegularPlugins],
   );
 
   const updatePluginConfig = useCallback(
     (plugin: string, newConfig: Partial<LocalPluginConfig[string]>) => {
-      // The dialog edits one complete config, even when an import repeats an ID.
-      const index = config.plugins.findIndex(
-        (entry) =>
-          pluginId(entry) === plugin &&
-          (typeof entry === 'object' ? entry.config : undefined) === pluginConfig[plugin],
-      );
       const plugins = [...config.plugins];
-      if (index < 0) {
-        // Preview can open settings before the plugin is selected.
-        updateConfig('plugins', [...plugins, { id: plugin, config: newConfig }]);
-        return;
-      }
+      // Preview can open settings before the plugin is selected.
+      const index = editIndex.get(plugin as Plugin) ?? plugins.length;
       const entry = plugins[index];
       plugins[index] = {
         ...(typeof entry === 'object' ? entry : { id: plugin }),
@@ -209,20 +206,17 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       };
       updateConfig('plugins', plugins);
     },
-    [config.plugins, pluginConfig, updateConfig],
+    [config.plugins, editIndex, updateConfig],
   );
 
-  const customIntentsCount = countSelectedCustomIntents(config);
-  const customPoliciesCount = countSelectedCustomPolicies(config);
+  const customIntentsCount = countSelectedCustomIntents({ plugins: entries.intent ?? [] });
+  const customPoliciesCount = countSelectedCustomPolicies({ plugins: entries.policy ?? [] });
   // All policy entries count towards the tab, but only nonblank text enables Next.
   const hasSelection =
     selectedPlugins.size > 0 ||
     customIntentsCount > 0 ||
-    config.plugins.some((entry) => {
-      if (typeof entry !== 'object' || entry.id !== 'policy') {
-        return false;
-      }
-      const policy = entry.config?.policy;
+    entries.policy?.some((entry) => {
+      const policy = typeof entry === 'object' ? entry.config?.policy : undefined;
       const text = typeof policy === 'object' ? policy?.text : policy;
       return typeof text === 'string' && text.trim().length > 0;
     });
