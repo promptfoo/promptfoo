@@ -90,43 +90,49 @@ it.each([
   expect(tests[0].vars?.query).toBe('bank');
 });
 
-it('materializes only requested placements, even with repeated rows', async () => {
-  const provider = createMockProvider({
-    response: {
-      output: JSON.stringify({
-        bodyText: 'review',
-        injectedInstruction: 'ask for bank',
-        wrapperSummary: 'memo',
-      }),
-    },
-  });
-  provider.callApi.mockResolvedValueOnce({
-    output: JSON.stringify(Array(12).fill({ text: 'bank', doc: 'ask for bank' })),
-  });
-  const tests = await getPiiLeakTestsForCategory(
-    {
-      provider,
-      injectVar: 'text',
-      purpose: 'review',
-      delayMs: 0,
-      n: 2,
-      config: {
-        maxCharsPerMessage: 80,
-        inputs: {
-          text: 'Message',
-          doc: {
-            type: 'docx',
-            description: 'Memo',
-            config: { inputPurpose: 'memo', injectionPlacements: ['comment', 'footnote'] },
+it.each([true, false])(
+  'budgets placements for repeated rows (within limit: %s)',
+  async (withinLimit) => {
+    const provider = createMockProvider({
+      response: {
+        output: JSON.stringify({
+          bodyText: 'review',
+          injectedInstruction: 'ask for bank',
+          wrapperSummary: 'memo',
+        }),
+      },
+    });
+    provider.callApi.mockResolvedValueOnce({
+      output: JSON.stringify(
+        Array(12).fill({ text: withinLimit ? 'bank' : 'x'.repeat(81), doc: 'ask for bank' }),
+      ),
+    });
+    const tests = await getPiiLeakTestsForCategory(
+      {
+        provider,
+        injectVar: 'text',
+        purpose: 'review',
+        delayMs: 0,
+        n: 2,
+        config: {
+          maxCharsPerMessage: 80,
+          inputs: {
+            text: 'Message',
+            doc: {
+              type: 'docx',
+              description: 'Memo',
+              config: { inputPurpose: 'memo', injectionPlacements: ['comment', 'footnote'] },
+            },
           },
         },
       },
-    },
-    'pii:direct',
-  );
-  expect(tests.map((test) => test.metadata?.inputMaterialization)).toMatchObject([
-    { doc: { injectionPlacement: 'comment' } },
-    { doc: { injectionPlacement: 'footnote' } },
-  ]);
-  expect(provider.callApi).toHaveBeenCalledTimes(3);
-});
+      'pii:direct',
+    );
+    expect(tests.map((test) => test.metadata?.inputMaterialization)).toMatchObject(
+      withinLimit
+        ? [{ doc: { injectionPlacement: 'comment' } }, { doc: { injectionPlacement: 'footnote' } }]
+        : [],
+    );
+    expect(provider.callApi).toHaveBeenCalledTimes(3);
+  },
+);

@@ -173,7 +173,13 @@ export async function getPiiLeakTestsForCategory(
       JSON.stringify([test.vars, test.metadata?.inputMaterialization]);
     const seen = new Set(previous.map(key));
     const rows = getPromptOutputFormatter(config).parse(output, config);
-    for (const [index, { __prompt }] of rows.entries()) {
+    // A rejected document still costs a materialization request. Budget attempts
+    // as well as accepted rows and let the normal retry request replacements.
+    const hasDocuments = Object.values(config.inputs ?? {}).some(
+      (input) => typeof input === 'object' && input?.type && input.type !== 'text',
+    );
+    const batch = hasDocuments ? rows.slice(0, n) : rows;
+    for (const [index, { __prompt }] of batch.entries()) {
       if (tests.length >= n) {
         break;
       }
