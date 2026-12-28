@@ -7,7 +7,7 @@ import {
   resolveBedrockMantleRegion,
 } from './mantle';
 import { getGovCloudClaudePricing, selectBedrockTokenRates } from './pricing';
-import { isBedrockRuntimeMessagesModel } from './routing';
+import { isBedrockRuntimeMessagesModel, MANTLE_MESSAGES_REGIONS } from './routing';
 import { BedrockTokenProvider } from './tokenProvider';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { ClientOptions } from '@anthropic-ai/sdk';
@@ -16,14 +16,6 @@ import type { ProviderOptions } from '../../types/providers';
 import type { AnthropicMessageOptions } from '../anthropic/types';
 
 export const DEFAULT_BEDROCK_ANTHROPIC_REGION = 'us-east-1';
-const MANTLE_REGIONS = new Map([
-  ['anthropic.claude-mythos-5', ['us-east-1']],
-  ['anthropic.claude-mythos-preview', ['us-east-1', 'ap-southeast-4']],
-  ['anthropic.claude-fable-5', ['us-east-1', 'eu-north-1']],
-  ['anthropic.claude-fable-5-1', ['us-gov-west-1']],
-  ['anthropic.claude-haiku-5-5', ['us-gov-west-1']],
-  ['anthropic.claude-sonnet-5-5', ['us-gov-west-1']],
-]);
 const BEDROCK_ANTHROPIC_PROTECTED_HEADERS = new Set([
   'authorization',
   'x-api-key',
@@ -32,19 +24,13 @@ const BEDROCK_ANTHROPIC_PROTECTED_HEADERS = new Set([
 const BEDROCK_NATIVE_HOSTNAME =
   /^(?:[a-z0-9-]+\.)?bedrock(?:-mantle|-runtime)?(?:-fips)?\.([a-z0-9-]+)(?:\.vpce)?\.(?:api\.aws|amazonaws\.com(?:\.cn)?)$/;
 
+function nativeRegion(url: URL | null): string | undefined {
+  return url ? BEDROCK_NATIVE_HOSTNAME.exec(url.hostname.replace(/\.+$/, ''))?.[1] : undefined;
+}
+
 function isConfiguredBedrockProxy(apiBaseUrl: string | undefined): boolean {
-  if (!apiBaseUrl) {
-    return false;
-  }
-  try {
-    const { protocol, hostname } = new URL(apiBaseUrl);
-    return (
-      (protocol === 'https:' || protocol === 'http:') &&
-      !BEDROCK_NATIVE_HOSTNAME.test(hostname.replace(/\.+$/, ''))
-    );
-  } catch {
-    return false;
-  }
+  const url = URL.parse(apiBaseUrl ?? '');
+  return (url?.protocol === 'https:' || url?.protocol === 'http:') && !nativeRegion(url);
 }
 
 export function getBedrockAnthropicBaseUrl(region: string, useRuntime = false): string {
@@ -72,14 +58,7 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
   ): number | undefined {
     const modelName =
       typeof config.extra_body?.model === 'string' ? config.extra_body.model : this.modelName;
-    let endpointRegion: string | undefined;
-    try {
-      endpointRegion = BEDROCK_NATIVE_HOSTNAME.exec(
-        new URL(this.getApiBaseUrl() ?? '').hostname.replace(/\.+$/, ''),
-      )?.[1];
-    } catch {
-      // Opaque provisioned endpoints retain the factory's resolved billing region.
-    }
+    const endpointRegion = nativeRegion(URL.parse(this.getApiBaseUrl()));
     const region =
       endpointRegion ??
       resolveBedrockMantleRegion(this.config, this.env, DEFAULT_BEDROCK_ANTHROPIC_REGION);
@@ -218,7 +197,7 @@ function assertMantleRegion(modelName: string, region: string): void {
     );
   }
 
-  const allowed = MANTLE_REGIONS.get(modelName);
+  const allowed = MANTLE_MESSAGES_REGIONS.get(modelName);
   if (allowed && !allowed.includes(region)) {
     throw new Error(
       `Amazon Bedrock model "${modelName}" uses Mantle only in ${allowed.join(' and ')}. ` +

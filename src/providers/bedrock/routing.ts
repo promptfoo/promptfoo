@@ -163,23 +163,24 @@ export function isBedrockRuntimeMessagesModel(modelName: string, region?: string
   return profiles?.includes(modelName.slice(0, separator)) ?? false;
 }
 
+// Bare Messages IDs. A null entry means the adapter has no Mantle region allowlist.
+export const MANTLE_MESSAGES_REGIONS = new Map<string, readonly string[] | null>([
+  ['anthropic.claude-mythos-5', ['us-east-1']],
+  ['anthropic.claude-mythos-preview', ['us-east-1', 'ap-southeast-4']],
+  ['anthropic.claude-fable-5', ['us-east-1', 'eu-north-1']],
+  ['anthropic.claude-fable-5-1', ['us-gov-west-1']],
+  ['anthropic.claude-haiku-5-5', ['us-gov-west-1']],
+  ['anthropic.claude-sonnet-5-5', ['us-gov-west-1']],
+  ['anthropic.claude-haiku-4-5', null],
+  ['anthropic.claude-opus-5-5', null],
+  ['anthropic.claude-opus-4-7', null],
+  ['anthropic.claude-opus-4-8', null],
+  ['anthropic.claude-opus-5', null],
+  ['anthropic.claude-sonnet-5', null],
+]);
+
 export function isBedrockAnthropicMessagesModel(modelName: string): boolean {
-  return (
-    [
-      'anthropic.claude-fable-5',
-      'anthropic.claude-mythos-5',
-      'anthropic.claude-fable-5-1',
-      'anthropic.claude-mythos-preview',
-      'anthropic.claude-haiku-4-5',
-      'anthropic.claude-haiku-5-5',
-      'anthropic.claude-opus-5-5',
-      'anthropic.claude-sonnet-5-5',
-      'anthropic.claude-opus-4-7',
-      'anthropic.claude-opus-4-8',
-      'anthropic.claude-opus-5',
-      'anthropic.claude-sonnet-5',
-    ].includes(modelName) || isBedrockRuntimeMessagesModel(modelName)
-  );
+  return MANTLE_MESSAGES_REGIONS.has(modelName) || isBedrockRuntimeMessagesModel(modelName);
 }
 
 export function isBedrockOpenAiResponsesModel(modelName: string): boolean {
