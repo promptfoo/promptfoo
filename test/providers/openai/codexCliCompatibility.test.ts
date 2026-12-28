@@ -156,6 +156,7 @@ describe('checkCodexCliCompatibility', () => {
       stdout,
       stderr,
       pid: pid ?? undefined,
+      unref: vi.fn(),
       exitCode: null as number | null,
       signalCode: null as NodeJS.Signals | null,
       kill: vi.fn((signal: NodeJS.Signals) => {
@@ -725,7 +726,6 @@ describe('checkCodexCliCompatibility', () => {
       const controller = new AbortController();
       const probe = startProbe(controller.signal);
       probe.child.kill.mockImplementationOnce(() => {
-        probe.exit(null, 'SIGKILL');
         throw new Error('fallback kill failed');
       });
       controller.abort();
@@ -739,6 +739,7 @@ describe('checkCodexCliCompatibility', () => {
           cause: { name: 'AbortError' },
         },
       });
+      expect(probe.child.unref).toHaveBeenCalledOnce();
       await expect(probe.result).rejects.toHaveProperty(
         'cause.message',
         expect.not.stringContaining('relative'),

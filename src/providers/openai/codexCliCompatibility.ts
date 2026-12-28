@@ -342,6 +342,19 @@ function runVersionProbe(options: CompatibilityOptions): Promise<string> {
         .finally(() => {
           child.stdout?.destroy();
           child.stderr?.destroy();
+          if (
+            failure instanceof CodexCliCleanupError &&
+            !child.killed &&
+            child.exitCode === null &&
+            child.signalCode === null
+          ) {
+            // Neither Windows termination attempt succeeded. There may never
+            // be a close event to settle the probe or release the caller.
+            clearTimeout(timeout);
+            options.signal?.removeEventListener('abort', onAbort);
+            child.unref();
+            reject(failure);
+          }
         });
     };
     const timeout = setTimeout(
