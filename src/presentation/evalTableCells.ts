@@ -101,9 +101,9 @@ export function buildTableRows(
   promptCount: number,
   { display, pendingHeaders }: { display?: Map<number, Vars>; pendingHeaders?: boolean } = {},
 ): Map<number, EvaluateTableRow> {
-  // Stored pages can arrive out of order before headers. Grow only the affected
+  // Stored pages and older reports can lack prompt headers. Grow only the affected
   // row and cap undeclared columns at the spreadsheet limit (16,384).
-  const limit = pendingHeaders ? Math.max(promptCount, 16_384) : promptCount;
+  const limit = pendingHeaders || promptCount === 0 ? Math.max(promptCount, 16_384) : promptCount;
   const rows = new Map<number, EvaluateTableRow>();
   for (const result of results) {
     let row = rows.get(result.testIdx);

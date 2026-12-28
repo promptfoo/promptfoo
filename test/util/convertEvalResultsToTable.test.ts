@@ -11,14 +11,14 @@ import type { EvaluateResult } from '../../src/types/index';
 
 const prompts = [createCompletedPrompt('A'), createCompletedPrompt('B')];
 
-function convert(results: Partial<EvaluateResult>[], vars?: string[]) {
+function convert(results: Partial<EvaluateResult>[], vars?: string[], headers = prompts) {
   return convertResultsToTable({
     version: 4,
     createdAt: '2025-01-01',
     config: {},
     author: null,
     vars,
-    prompts,
+    prompts: headers,
     results: createEvaluateSummaryV2({ results: results.map(createEvaluateResult) }),
   });
 }
@@ -135,4 +135,10 @@ it('keeps stripped input cells private when response metadata contains a final p
 
 it.each([-1, 0.5, 1000000000])('rejects an output outside the prompt columns (%s)', (promptIdx) => {
   expect(() => convert([{ promptIdx }])).toThrow('Invalid prompt index');
+});
+
+it('retains result cells for reports that omit the prompt headers', () => {
+  const table = convert([{ promptIdx: 0 }], [], []);
+  expect(table.head.prompts).toEqual([]);
+  expect(table.body[0].outputs[0]).toBeDefined();
 });
