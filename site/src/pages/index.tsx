@@ -168,7 +168,6 @@ function HomepageWalkthrough() {
       id: '#codescanning',
       caption: 'Code Scanning',
       image: '/img/docs/code-scanning/github.png',
-      image2x: '/img/docs/code-scanning/github.png',
       description: (
         <>
           <p className={styles.walkthroughHeading}>Review risky changes in a pull request</p>
@@ -185,7 +184,6 @@ function HomepageWalkthrough() {
       id: '#modelsecurity',
       caption: 'Model Security',
       image: '/img/model-ranking-framed.png',
-      image2x: '/img/model-ranking-framed.png',
       description: (
         <>
           <p className={styles.walkthroughHeading}>Check a model before you switch</p>
@@ -202,7 +200,6 @@ function HomepageWalkthrough() {
       id: '#guardrails',
       caption: 'Guardrails',
       image: '/img/guardrails-framed.png',
-      image2x: '/img/guardrails-framed.png',
       description: (
         <>
           <p className={styles.walkthroughHeading}>
@@ -225,7 +222,6 @@ function HomepageWalkthrough() {
       id: '#mcp',
       caption: 'MCP',
       image: '/img/mcp-proxy-dashboard.png',
-      image2x: '/img/mcp-proxy-dashboard.png',
       description: (
         <>
           <p className={styles.walkthroughHeading}>Control which MCP servers your team can use</p>
@@ -268,7 +264,7 @@ function HomepageWalkthrough() {
               <Link to={selected.destinationUrl}>
                 <img
                   src={image}
-                  srcSet={`${image} 1x, ${image2x} 2x`}
+                  srcSet={image2x && `${image2x} 2x`}
                   alt={selected.caption}
                   className={styles.walkthroughImage}
                 />

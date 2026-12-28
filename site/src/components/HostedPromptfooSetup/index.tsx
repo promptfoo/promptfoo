@@ -26,8 +26,9 @@ export default function HostedPromptfooSetup({
   async function copyRequest() {
     try {
       await navigator.clipboard.writeText(request);
-      setCopyState('copied');
+      if (dialog.current?.open) setCopyState('copied');
     } catch {
+      if (!dialog.current?.open) return;
       message.current?.focus();
       message.current?.select();
       setCopyState('manual');
