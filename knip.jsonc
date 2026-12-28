@@ -52,8 +52,9 @@
         // Optional peer loaded lazily for JKS signature auth and mTLS. Consumers opt
         // in; installed-package fixtures exercise the missing and installed cases.
         "jks-js",
-        // Install-side-effect git-hook tool; never imported.
-        "block-no-verify"
+        // .claude/settings.json runs both contributor checks by CLI path.
+        "block-no-verify",
+        "block-no-verify-compat"
       ],
       "paths": {
         "@promptfoo/*": ["./src/*"]

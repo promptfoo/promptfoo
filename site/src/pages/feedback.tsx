@@ -13,12 +13,7 @@ const FeedbackPageContent = () => {
   const theme = React.useMemo(
     () =>
       createTheme({
-        palette: {
-          mode: colorMode === 'dark' ? 'dark' : 'light',
-          primary: {
-            main: '#0066cc',
-          },
-        },
+        palette: { mode: colorMode === 'dark' ? 'dark' : 'light', primary: { main: '#0066cc' } },
       }),
     [colorMode],
   );
@@ -74,12 +69,10 @@ const FeedbackPageContent = () => {
   );
 };
 
-const Feedback = () => {
-  return (
-    <Layout title="Feedback" description="Share your feedback and help us improve Promptfoo">
-      <FeedbackPageContent />
-    </Layout>
-  );
-};
+const Feedback = () => (
+  <Layout title="Feedback" description="Share your feedback and help us improve Promptfoo">
+    <FeedbackPageContent />
+  </Layout>
+);
 
 export default Feedback;
