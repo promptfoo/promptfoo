@@ -1413,6 +1413,10 @@ function sanitizePlainObject(
     ) {
       const scheme = /^[a-z][a-z\d+.-]*:\/\//i;
       const hasScheme = scheme.test(value);
+      if (!hasScheme && /[?#]/.test(value)) {
+        sanitized[key] = REDACTED;
+        continue;
+      }
       const endpoint = sanitizeUrlForLogging(hasScheme ? value : `https://${value}`);
       const host = hasScheme ? endpoint : endpoint.replace(/^https:\/\//, '');
       const hasPath = value.replace(scheme, '').split(/[?#]/, 1)[0].includes('/');

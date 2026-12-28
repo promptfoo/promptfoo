@@ -226,7 +226,7 @@ describe.each([
   it('cancels a pending credential lookup before starting a video job', async () => {
     const provider = new VideoProvider(model, { config });
     const pending = createDeferred<void>();
-    vi.spyOn(provider, 'getCredentials').mockImplementation(() => {
+    vi.spyOn(provider, 'getIamCredentialOptions').mockImplementation(() => {
       pending.resolve(undefined);
       return new Promise<never>(() => {});
     });

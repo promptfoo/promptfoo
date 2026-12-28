@@ -238,7 +238,7 @@ describe('Veo credentials and routing', () => {
       { ...vertex, credentials: invalidCredentials },
       { credentials: credentials() },
     );
-    expect(result.error).toMatch(/Failed to create video job.*private_key/);
+    expect(result.error).toBe('Failed to create video job: [Google] Could not load credentials');
     expect(http).not.toHaveBeenCalled();
   });
 

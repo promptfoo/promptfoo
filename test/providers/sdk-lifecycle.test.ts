@@ -622,7 +622,11 @@ describe('SDK client lifecycle', () => {
   it('contains destruction failures after abandoned construction succeeds', async () => {
     const provider = new AwsBedrockCompletionProvider('fixture');
     const credentials = createDeferred<{ accessKeyId: string; secretAccessKey: string }>();
-    vi.spyOn(provider, 'getCredentials').mockReturnValueOnce(credentials.promise);
+    const began = createDeferred<void>();
+    vi.spyOn(provider, 'getCredentials').mockImplementationOnce(() => {
+      began.resolve(undefined);
+      return credentials.promise;
+    });
     const failure = new Error('fixture destroy failure');
     vi.spyOn(BedrockRuntime.prototype, 'destroy').mockImplementationOnce(() => {
       throw failure;
@@ -631,6 +635,7 @@ describe('SDK client lifecycle', () => {
     let pending!: ReturnType<typeof provider.getBedrockInstance>;
     await withLifecycle(async () => {
       pending = provider.getBedrockInstance();
+      await began.promise;
     });
     credentials.resolve({ accessKeyId: 'fixture', secretAccessKey: 'fixture' });
     await pending;
