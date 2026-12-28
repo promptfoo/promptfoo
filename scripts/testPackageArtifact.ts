@@ -1747,6 +1747,15 @@ async function main(): Promise<void> {
         values.profile === 'default',
       ),
     );
+    await timeAsyncPhase('check optional Vercel SDK', () =>
+      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+        name: 'Vercel AI',
+        package: 'ai',
+        version: '^6.0.286',
+        script: 'optional-vercel.mjs',
+        env: { PROMPTFOO_CACHE_ENABLED: 'false' },
+      }),
+    );
     await timeAsyncPhase('check optional Slack SDK', () =>
       runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
         name: 'Slack',
@@ -1768,6 +1777,15 @@ async function main(): Promise<void> {
           LANGFUSE_HOST: '',
           LANGFUSE_BASE_URL: '',
         },
+      }),
+    );
+    await timeAsyncPhase('check optional Natural', () =>
+      runOptionalSdkChecks(consumerDir, configDir, consumerNpmEnv, values.profile === 'default', {
+        name: 'Natural',
+        package: 'natural',
+        version: '^8.2.6',
+        script: 'optional-meteor.mjs',
+        env: { PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
       }),
     );
     await timeAsyncPhase('check optional WatsonX SDKs', () =>

@@ -367,6 +367,8 @@ secrets in test variables when traces are retained.
 before they are saved. Spans emitted by Promptfoo's **built-in provider instrumentation**
 are exported in-process and are **not** filtered by `redactAttributes`; values like
 `promptfoo.request.body` and request headers can therefore be stored in the local trace DB.
+Non-finite numeric span attributes are stored as the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`, consistently across local, OTLP JSON, and OTLP protobuf traces. This also applies inside arrays and nested attributes.
+
 The trace store masks URL credentials and sensitive query parameters in span attributes such as
 `url.full`, `url.query`, `http.url`, and `http.target` before storage and when displaying or
 exporting older traces. For credentials in other attributes, including `authorization`,
