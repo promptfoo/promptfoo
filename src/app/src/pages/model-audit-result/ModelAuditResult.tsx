@@ -35,54 +35,44 @@ import type { HistoricalScan } from '../model-audit/stores';
 
 export default function ModelAuditResult() {
   const { id } = useParams<{ id: string }>();
+  // Reset details and dialogs together on navigation. "latest" resolves to a concrete scan ID.
+  return <ScanDetails key={id} id={id} />;
+}
+
+function ScanDetails({ id }: { id?: string }) {
   const navigate = useNavigate();
 
   const { fetchScanById, deleteHistoricalScan } = useModelAuditHistoryStore();
   const startNewScan = useModelAuditConfigStore((state) => state.startNewScan);
 
   const [scan, setScan] = useState<HistoricalScan | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showFilesDialog, setShowFilesDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const currentScan = scan?.id === id ? scan : null;
 
   useEffect(() => {
-    // Clear the previous scan while the next route loads.
-    setScan(null);
-
     if (!id) {
       setError('No scan ID provided');
-      setIsLoading(false);
       return;
     }
 
     const abortController = new AbortController();
-
+    const { signal } = abortController;
     const loadScan = async () => {
-      setIsLoading(true);
-      setError(null);
-
       try {
-        const result = await fetchScanById(id, abortController.signal);
-        if (abortController.signal.aborted) {
+        const result = await fetchScanById(id, signal);
+        if (signal.aborted) {
           return;
         }
-        if (result) {
+        if (result && (result.id === id || id === 'latest')) {
           setScan(result);
         } else {
           setError('Scan not found');
         }
       } catch (err) {
-        if (abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
-          return;
-        }
-        const errorMessage = err instanceof Error ? err.message : 'Failed to load scan';
-        setError(errorMessage);
-      } finally {
-        if (!abortController.signal.aborted) {
-          setIsLoading(false);
+        if (!signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Failed to load scan');
         }
       }
     };
@@ -92,13 +82,13 @@ export default function ModelAuditResult() {
   }, [id, fetchScanById]);
 
   const handleDelete = useCallback(async () => {
-    if (!id) {
+    if (!scan) {
       return;
     }
 
     setIsDeleting(true);
     try {
-      await deleteHistoricalScan(id);
+      await deleteHistoricalScan(scan.id);
       setDeleteDialogOpen(false);
       navigate(MODEL_AUDIT_ROUTES.LIST);
     } catch (err) {
@@ -106,34 +96,32 @@ export default function ModelAuditResult() {
     } finally {
       setIsDeleting(false);
     }
-  }, [id, deleteHistoricalScan, navigate]);
+  }, [scan, deleteHistoricalScan, navigate]);
 
   const handleDownload = useCallback(() => {
-    if (!currentScan?.results) {
+    if (!scan?.results) {
       return;
     }
 
-    const json = JSON.stringify(currentScan.results, null, 2);
+    const json = JSON.stringify(scan.results, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `model-audit-${currentScan.id}.json`;
+    a.download = `model-audit-${scan.id}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [currentScan]);
+  }, [scan]);
 
-  const severityCounts = useSeverityCounts(currentScan?.results?.issues);
-  const hasFindings = currentScan
-    ? currentScan.hasErrors || hasModelAuditFindings(currentScan.results)
-    : false;
+  const severityCounts = useSeverityCounts(scan?.results?.issues);
+  const hasFindings = scan ? scan.hasErrors || hasModelAuditFindings(scan.results) : false;
 
   usePageMeta({
-    title: currentScan?.name || id || 'Model Audit Result',
+    title: scan?.name || id || 'Model Audit Result',
     description: 'View model audit scan results',
   });
 
-  if (isLoading || (scan && !currentScan)) {
+  if (!scan && error === null) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 py-8">
         <div className="container max-w-7xl mx-auto px-4">
@@ -143,7 +131,7 @@ export default function ModelAuditResult() {
     );
   }
 
-  if (error || !currentScan) {
+  if (error || !scan) {
     return (
       <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 py-8">
         <div className="container max-w-2xl mx-auto px-4">
@@ -207,10 +195,10 @@ export default function ModelAuditResult() {
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
       <ScanResultHeader
-        name={currentScan.name || 'Model Security Scan'}
-        modelPath={currentScan.modelPath}
-        createdAt={new Date(currentScan.createdAt).toISOString()}
-        author={currentScan.author ?? undefined}
+        name={scan.name || 'Model Security Scan'}
+        modelPath={scan.modelPath}
+        createdAt={new Date(scan.createdAt).toISOString()}
+        author={scan.author ?? undefined}
         severityCounts={severityCounts}
         hasFindings={hasFindings}
         topBar={topBar}
@@ -220,25 +208,25 @@ export default function ModelAuditResult() {
       <div className="container max-w-7xl mx-auto px-4 py-8">
         <Card className="bg-white dark:bg-zinc-900">
           <CardContent className="pt-6">
-            {currentScan.results && (
+            {scan.results && (
               <ResultsTab
-                scanResults={currentScan.results}
+                scanResults={scan.results}
                 onShowFilesDialog={() => setShowFilesDialog(true)}
-                totalChecks={currentScan.totalChecks}
-                passedChecks={currentScan.passedChecks}
-                failedChecks={currentScan.failedChecks}
+                totalChecks={scan.totalChecks}
+                passedChecks={scan.passedChecks}
+                failedChecks={scan.failedChecks}
               />
             )}
           </CardContent>
         </Card>
 
         {/* Scanned Files Dialog */}
-        {currentScan.results && (
+        {scan.results && (
           <ScannedFilesDialog
             open={showFilesDialog}
             onClose={() => setShowFilesDialog(false)}
-            scanResults={currentScan.results}
-            paths={((currentScan.metadata?.originalPaths as string[] | undefined) ?? []).map(
+            scanResults={scan.results}
+            paths={((scan.metadata?.originalPaths as string[] | undefined) ?? []).map(
               (p: string) => ({
                 path: p,
                 type: p.endsWith('/') ? ('directory' as const) : ('file' as const),

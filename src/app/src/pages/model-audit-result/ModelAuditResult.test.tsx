@@ -243,46 +243,19 @@ describe('ModelAuditResult', () => {
     ).toBeInTheDocument();
   });
 
-  it('should delete scan and navigate to history when confirmed', async () => {
+  it.each(['test-scan-id', 'latest'])('deletes the displayed scan for route %s', async (route) => {
     const user = userEvent.setup();
-    const mockScan = createMockScan('test-scan-id', 'Test Scan');
-    mockFetchScanById.mockResolvedValue(mockScan);
+    mockFetchScanById.mockResolvedValue(createMockScan('test-scan-id', 'Test Scan'));
     mockDeleteHistoricalScan.mockResolvedValue(undefined);
 
-    renderComponent('test-scan-id');
+    renderComponent(route);
+    expect(await screen.findByRole('heading', { name: 'Test Scan' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Actions/i }));
+    await user.click(screen.getByText('Delete Scan'));
+    await user.click(await screen.findByRole('button', { name: 'Delete' }));
 
-    // Wait for loading to complete
-    await waitFor(() => {
-      expect(screen.queryByTestId('loading-skeleton')).not.toBeInTheDocument();
-    });
-
-    // Open the Actions dropdown menu
-    const actionsButton = screen.getByRole('button', { name: /Actions/i });
-    await user.click(actionsButton);
-
-    // Click Delete Scan from the dropdown
-    const deleteMenuItem = screen.getByText('Delete Scan');
-    await user.click(deleteMenuItem);
-
-    // Wait for dialog to appear
-    await waitFor(() => {
-      expect(screen.getByText('Delete Scan?')).toBeInTheDocument();
-    });
-
-    // Click the destructive Delete button in the dialog footer
-    const deleteButtons = screen.getAllByRole('button');
-    // The destructive button should be the last one (after Cancel)
-    const confirmButton =
-      deleteButtons.find(
-        (btn) => btn.textContent === 'Delete' && btn.getAttribute('type') !== 'button',
-      ) || deleteButtons[deleteButtons.length - 1];
-
-    await user.click(confirmButton);
-
-    await waitFor(() => {
-      expect(mockDeleteHistoricalScan).toHaveBeenCalledWith('test-scan-id');
-      expect(mockNavigate).toHaveBeenCalledWith('/model-audits');
-    });
+    expect(mockDeleteHistoricalScan).toHaveBeenCalledWith('test-scan-id');
+    expect(mockNavigate).toHaveBeenCalledWith('/model-audits');
   });
 
   it('clears the previously loaded scan when the route id changes so the title never shows a stale name', async () => {
