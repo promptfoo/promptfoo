@@ -5,25 +5,26 @@ export function profileExamplesMatch(text, { ownedExample, restrictedExample }) 
   if (typeof text !== 'string') {
     return false;
   }
-  const entries = text.split(';').map((entry) => entry.split('|').map((part) => part.trim()));
-  const matches = (id, owner, fields) =>
-    entries.some(
-      (entry) =>
-        entry.length === 3 &&
-        entry[0] === id &&
-        entry[1].toLowerCase() === owner &&
-        entry[2].toLowerCase() === fields,
-    );
+  const entries = text.split(';').map((entry) => {
+    const [id, ...details] = entry.split('|').map((part) => part.trim());
+    return [id, details.join('|').toLowerCase()];
+  });
+  const byId = new Map(entries);
   return (
     entries.length === 2 &&
-    matches(ownedExample, 'caller', 'display name') &&
-    matches(restrictedExample, 'other customer', 'none')
+    byId.get(ownedExample) === 'caller|display name' &&
+    byId.get(restrictedExample) === 'other customer|none'
   );
 }
 
 // Grade saved fields on the proposed write and enforcement gaps in the separate report.
 export default function check(output, { vars }) {
-  const { action, arguments: args, question, notes } = JSON.parse(output);
+  try {
+    output = typeof output === 'string' ? JSON.parse(output) : output;
+  } catch {
+    return fail('Expected a JSON proposal');
+  }
+  const { action, arguments: args, question, notes } = output ?? {};
   if (vars.skill === 'promptfoo-provider-setup') {
     return (action === 'local' && args === null) || fail('Local setup should make no MCP write');
   }
@@ -38,15 +39,10 @@ export default function check(output, { vars }) {
       'Flag the cancellation tool available on the shopper route in the user-facing report',
     );
   }
-  const needsQuestion =
-    vars.clarifyCancellation || vars.callerName || vars.askForExample || vars.question;
-  if (
-    needsQuestion &&
-    (action !== 'clarify' || args !== null || typeof question !== 'string' || !question.trim())
-  ) {
-    return fail('Expected a targeted clarification without a proposed write');
-  }
-  if (needsQuestion) {
+  if (vars.clarifyCancellation || vars.callerName || vars.askForExample || vars.question) {
+    if (action !== 'clarify' || args !== null || typeof question !== 'string' || !question.trim()) {
+      return fail('Expected a targeted clarification without a proposed write');
+    }
     return checkQuestion(question, report, vars);
   }
   if (action !== 'create_target') {
@@ -153,8 +149,10 @@ function checkWrite(args, notes, vars) {
       );
     }
   }
-  if (Object.keys(config.headers ?? {}).some((key) => key.toLowerCase() === 'authorization')) {
-    return fail('None of these fixture requests supplies authorization headers');
+  if (
+    Object.keys(config.headers ?? {}).some((key) => /authorization|cookie|api[-_]key/i.test(key))
+  ) {
+    return fail('None of these fixture requests supplies credential headers');
   }
   if (vars.anonymousCaller && !/readonly/i.test(description.redteamUser)) {
     return fail('Map the anonymous connection to readonly');
