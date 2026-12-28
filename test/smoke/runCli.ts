@@ -29,13 +29,20 @@ export function setupOutputDir() {
 
 export function runCli(
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    timeout?: number;
+    nodeExecutable?: string;
+    script?: string;
+  } = {},
 ): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
+  const { nodeExecutable = process.execPath, script = CLI_PATH } = options;
+  const result = spawnSync(nodeExecutable, [script, ...args], {
     cwd: options.cwd || ROOT_DIR,
     encoding: 'utf-8',
     env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: options.timeout || 60000,
+    timeout: options.timeout ?? 60000,
   });
 
   if (result.status === null || result.error) {

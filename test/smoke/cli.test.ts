@@ -27,25 +27,11 @@ function runCli(args: string[], options?: { cwd?: string }) {
   return runBuiltCli(args, { ...options, timeout: 30000 });
 }
 
-/**
- * Helper to run the CLI via entrypoint.js (the actual bin entry)
- */
 function runEntrypoint(
   args: string[],
   options: { cwd?: string; env?: NodeJS.ProcessEnv; nodeExecutable?: string } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync(options.nodeExecutable ?? process.execPath, [ENTRYPOINT_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 30000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
+) {
+  return runBuiltCli(args, { ...options, script: ENTRYPOINT_PATH, timeout: 30000 });
 }
 
 /**
