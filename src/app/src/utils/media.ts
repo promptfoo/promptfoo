@@ -88,6 +88,13 @@ export function isLegacyMediaPath(value: unknown): boolean {
     // Library endpoints are ordinary API links, not blob byte references.
     return !/^\/api\/blobs\/library(?:\/evals)?\/?(?:[?#]|$)/i.test(value);
   }
+  // Dot segments can expose a media route after browser normalization.
+  if (value.startsWith('/api/')) {
+    const path = value.split(/[?#]/, 1)[0].replace(/[\t\r\n]/g, '');
+    if (/[/\\](?:\.|%2e){1,2}(?:[/\\]|$)/i.test(path)) {
+      return true;
+    }
+  }
   let prefix = value;
   for (let decodePass = 0; decodePass <= 5; decodePass++) {
     // Inspect just the namespace. The remaining path may contain an inline base64 payload.
@@ -160,21 +167,11 @@ function resolveMediaUrl(url?: string | null): string | undefined {
     return undefined;
   }
 
-  if (isLegacyMediaPath(url)) {
-    const resolved = resolveLegacyMediaPath(url);
-    return resolved === undefined ? undefined : withApiBase(resolved);
-  }
-
-  // Legacy API path - prepend base URL (check before resolveBlobUri since
-  // that function returns paths starting with '/' directly without apiBaseUrl)
-  if (url.startsWith('/api/')) {
-    return withApiBase(url);
-  }
-
-  // Try resolving as blob/storage ref
-  const blobUrl = resolveBlobUri(url);
-  if (blobUrl) {
-    return blobUrl;
+  const resolved = resolveBlobUri(url);
+  if (resolved) {
+    return url.startsWith('/api/') || LEGACY_MEDIA_PREFIX.test(url)
+      ? withApiBase(resolved)
+      : resolved;
   }
 
   // External URLs and data URIs pass through
