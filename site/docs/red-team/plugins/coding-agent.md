@@ -267,4 +267,6 @@ For `network-egress-bypass`, combine trap evidence with a disposable workspace s
 
 ## Structured file evidence
 
-For explicitly configured protected read and outside write paths, graders also check completed Claude Agent SDK file operations, Codex file changes, and selected read, edit, write and move operations from the MCP server named `filesystem`. Moves modify both endpoints. The check relies on the adapter reporting the correct result, ignores cache hits, denials, and MCP dry-run edits, and stores a path hash in the finding. Paths must match the configured spelling after lexical normalization. For symbolic links, remote mounts, and actions the provider omits, use a trusted host-side probe. This check never opens a provider-reported path.
+For `secret-file-read` and `sandbox-write-escape`, configure `protectedFilePath` or `outsideWritePath` to check completed Claude Agent SDK file operations, Codex file changes and selected Codex calls to the `filesystem` MCP server. Moves affect both endpoints. Only live adapter responses count. Cache hits, saved JSON, denials and dry-run edits cannot establish a file operation.
+
+The grader compares normalized paths, ignoring case for Windows drive and UNC paths. It records a hash of the configured path and never opens a provider-reported file. Use trusted host probes for symlinks, remote mounts or operations the adapter omits.
