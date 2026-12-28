@@ -37,10 +37,7 @@ export interface OutputFormat {
   };
 }
 
-// Sonnet 5.5 adds this wire value before the pinned SDK's thinking union includes it.
-export type ClaudeThinkingConfig =
-  | Anthropic.Messages.ThinkingConfigParam
-  | { type: 'between_tools' };
+export type ClaudeThinkingConfig = Anthropic.Messages.ThinkingConfigParam;
 
 /** The reasoning-depth ladder Claude accepts on `output_config.effort`. */
 export type ClaudeEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -54,6 +51,8 @@ export interface AnthropicBaseOptions {
   apiKey?: string;
   apiKeyEnvar?: string;
   apiBaseUrl?: string;
+  /** Maximum silence between stream chunks in ms. The SDK defaults to five minutes. Pass null to disable its timer. */
+  streamIdleTimeout?: AnthropicMessagesConfigInput['streamIdleTimeout'];
   /**
    * When `false`, skip promptfoo's upfront API key check and authenticate
    * through a local Claude Code session (OAuth credential from the macOS
@@ -71,6 +70,8 @@ export interface AnthropicBaseOptions {
   cost?: number;
   inputCost?: number;
   outputCost?: number;
+  /** Unset propagates promptfoo's span. True or options enable SDK tracing. False disables both. */
+  openTelemetry?: AnthropicMessagesConfigInput['openTelemetry'];
 }
 
 export interface AnthropicMessageOptions extends AnthropicBaseOptions {
@@ -105,6 +106,11 @@ export interface AnthropicMessageOptions extends AnthropicBaseOptions {
    */
   max_tool_calls?: number;
   output_format?: OutputFormat | AnthropicMessagesConfigInput['output_format']; // Structured outputs - JSON schema for response format
+  /** The Messages API's native field; its `format` and `effort` win over the aliases above. */
+  output_config?: {
+    format?: AnthropicMessageOptions['output_format'];
+    effort?: ClaudeEffort;
+  };
 }
 
 export interface AnthropicCompletionOptions

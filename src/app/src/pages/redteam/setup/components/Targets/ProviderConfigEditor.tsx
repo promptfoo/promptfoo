@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
+import { useStore as useEvalConfig } from '@app/stores/evalConfig';
 import deepEqual from 'fast-deep-equal';
 import { AlertTriangle } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
@@ -18,14 +19,22 @@ import CustomTargetConfiguration from './CustomTargetConfiguration';
 import FoundationModelConfiguration from './FoundationModelConfiguration';
 import HttpEndpointConfiguration from './HttpEndpointConfiguration';
 import {
+  getFoundationOpenAiTokenLimitField,
+  getVertexEndpointField,
+  getVertexHostFromBaseUrl,
+  getVertexTokenLimit,
+  getVertexTokenRoute,
   isBedrockAgentProviderId,
   isLocalOpenAiProviderType,
   isOpenAiChatProviderId,
   isVertexResponsesId,
+  isVertexTextTarget,
+  usesNativeGoogleTokenLimit,
+  usesResponsesTokenLimit,
   withLocalProviderType,
 } from './helpers';
 import { getProviderEditorKind, getVertexResponsesModelIdError } from './providerCatalog';
-import VertexConfiguration from './VertexConfiguration';
+import VertexConfiguration, { VertexTokenLimitField } from './VertexConfiguration';
 import WebSocketEndpointConfiguration from './WebSocketEndpointConfiguration';
 
 import type { ProviderOptions } from '../../types';
@@ -229,6 +238,19 @@ function ProviderConfigEditor({
 
     if (field === 'id') {
       updatedTarget.id = value as string;
+      const { apiBaseUrl, apiHost } = updatedTarget.config;
+      if (
+        apiBaseUrl &&
+        !apiHost &&
+        getVertexEndpointField(updatedTarget.id, updatedTarget.config) === 'host' &&
+        getVertexTokenRoute(updatedTarget.id, updatedTarget.config) !== 'other'
+      ) {
+        const host = getVertexHostFromBaseUrl(apiBaseUrl);
+        if (host) {
+          updatedTarget.config.apiHost = host;
+          delete updatedTarget.config.apiBaseUrl;
+        }
+      }
       if (providerType === 'codex-security') {
         delete updatedTarget.config.model;
       }
@@ -301,6 +323,12 @@ function ProviderConfigEditor({
         }
       }
     } else {
+      if (
+        field === 'apiBaseUrl' &&
+        (usesNativeGoogleTokenLimit(updatedTarget.id) || isVertexTextTarget(updatedTarget.id))
+      ) {
+        delete updatedTarget.config.apiHost;
+      }
       updatedTarget.config[field] = value;
     }
 
@@ -450,16 +478,54 @@ function ProviderConfigEditor({
       ) {
         errors.push('Temperature must be between 0 and 2');
       }
-      // Validate that max_tokens is positive if provided
-      if (provider.config?.max_tokens !== undefined && provider.config.max_tokens <= 0) {
-        errors.push('Max tokens must be greater than 0');
+      const endpointField = getVertexEndpointField(provider.id, structuredProvider.config);
+      const { apiHost, apiBaseUrl } = structuredProvider.config;
+      if (endpointField === 'fixed' && (apiHost || apiBaseUrl)) {
+        errors.push(
+          'This Vertex model does not support custom endpoints. Remove the endpoint under Advanced Configuration or choose a different model.',
+        );
+      } else if (endpointField === 'host' && apiBaseUrl) {
+        errors.push(
+          'This Vertex model requires an API Host. Set the destination under Advanced Configuration before continuing.',
+        );
       }
+      const responsesLimit = usesResponsesTokenLimit(provider.id);
+      const tokenRoute = getVertexTokenRoute(provider.id, structuredProvider.config);
       if (
-        isVertexResponsesId(provider.id) &&
-        provider.config?.max_output_tokens !== undefined &&
-        provider.config.max_output_tokens <= 0
+        isVertexResponsesId(provider.id) ||
+        (editorKind === 'vertex' &&
+          (provider.id?.startsWith('vertex:') || tokenRoute !== undefined)) ||
+        (editorKind === 'foundation' &&
+          (usesNativeGoogleTokenLimit(provider.id) || isVertexTextTarget(provider.id)))
       ) {
-        errors.push('Max output tokens must be greater than 0');
+        const limit = getVertexTokenLimit(structuredProvider);
+        if (limit != null) {
+          if (responsesLimit) {
+            if (!Number.isSafeInteger(limit) || Number(limit) < 16) {
+              errors.push('Max output tokens must be an integer of at least 16');
+            }
+          } else if (
+            !(typeof limit === 'string' && containsNunjucksTemplate(limit)) &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') ||
+              !Number.isSafeInteger(Number(limit)) ||
+              Number(limit) <= 0)
+          ) {
+            errors.push('Max tokens must be greater than 0 and a whole number');
+          }
+        }
+      } else {
+        // Use the normal cap shown by Foundation, including its legacy fallback.
+        const { config } = structuredProvider;
+        const field = getFoundationOpenAiTokenLimitField(tokenRoute);
+        const normalLimit = field === undefined ? undefined : config[field];
+        const limit = normalLimit === undefined ? config.max_tokens : normalLimit;
+        if (
+          (field === undefined && limit === null) ||
+          (limit != null &&
+            ((typeof limit !== 'number' && typeof limit !== 'string') || Number(limit) <= 0))
+        ) {
+          errors.push('Max tokens must be greater than 0');
+        }
       }
       // Validate that top_p is between 0 and 1 if provided
       if (
@@ -643,6 +709,7 @@ function ProviderConfigEditor({
 
       {editorKind === 'http' && (
         <HttpEndpointConfiguration
+          getParentConfig={() => (isRedTeam ? config : useEvalConfig.getState().config)}
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           bodyError={bodyError}
@@ -697,6 +764,14 @@ function ProviderConfigEditor({
 
       {editorKind === 'foundation' && (
         <FoundationModelConfiguration
+          tokenLimitField={(target) =>
+            isVertexTextTarget(target.id) || usesNativeGoogleTokenLimit(target.id) ? (
+              <VertexTokenLimitField
+                selectedTarget={target}
+                updateCustomTarget={updateCustomTarget}
+              />
+            ) : undefined
+          }
           selectedTarget={structuredProvider}
           updateCustomTarget={updateCustomTarget}
           providerType={providerType || ''}
