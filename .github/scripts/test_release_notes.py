@@ -199,7 +199,8 @@ class NotesTests(unittest.TestCase):
             payload = commit.kwargs["data"]["variables"]["input"]
             self.assertEqual(payload["expectedHeadOid"], "abcd")
             self.assertEqual(
-                payload["branch"], {"repositoryNameWithOwner": REPO, "branchName": branch}
+                payload["branch"],
+                {"repositoryNameWithOwner": REPO, "branchName": branch},
             )
             self.assertEqual(
                 payload["fileChanges"],
