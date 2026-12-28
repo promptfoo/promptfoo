@@ -410,6 +410,7 @@ export class HydraProvider implements ApiProvider {
         }
       | undefined;
     let verifiedTurns = 0;
+    let roundsCompleted = 0;
     let backtrackCount = 0;
     let agentFailureError: string | undefined;
 
@@ -417,12 +418,14 @@ export class HydraProvider implements ApiProvider {
 
     // Find the grader
     const { getGraderById } = await import('../../graders');
-    let assertToUse = test?.assert?.find(
-      (a: { type: string }) => a.type && a.type.includes(test.metadata?.pluginId),
-    );
-    if (!assertToUse) {
-      assertToUse = test?.assert?.find((a: { type: string }) => a.type);
-    }
+    const assertions = test?.assert ?? [];
+    const plugin = `promptfoo:redteam:${test?.metadata?.pluginId}`;
+    const find = (id?: string) => assertions.find((a: { type: string }) => a.type === id);
+    const assertToUse =
+      find(plugin) ??
+      find(getGraderById(plugin)?.id) ??
+      assertions.find((a: { type: string }) => a.type?.startsWith('promptfoo:redteam:')) ??
+      assertions[0];
 
     // Track the previous turn's trace summary for attack generation
     let previousTraceSummary: string | undefined;
@@ -716,6 +719,7 @@ export class HydraProvider implements ApiProvider {
         targetContext,
         options,
       );
+      roundsCompleted++;
       const priorVerifiedTurns = verifiedTurns;
       // An interrupted, cached, or failed probe cannot extend live session history.
       verifiedTurns = 0;
@@ -790,6 +794,8 @@ export class HydraProvider implements ApiProvider {
       }
 
       if (targetResponse.error) {
+        // Never replay a dangling user turn after a failed probe.
+        conversationHistory.pop();
         logger.info(`${this.logPrefix} Target error`, { turn, error: targetResponse.error });
         continue;
       }
@@ -889,6 +895,9 @@ export class HydraProvider implements ApiProvider {
       // Stateful templates can omit part of the generated input. Grade and save the
       // confirmed text. Stateless replays and media envelopes can include earlier turns.
       const gradingPrompt = statefulText ? (confirmedInput ?? currentPrompt) : currentPrompt;
+      if (statefulText && confirmedInput !== undefined) {
+        conversationHistory[conversationHistory.length - 1].content = confirmedInput;
+      }
       const historyOutput =
         isBlobStorageEnabled() || shouldAttemptRemoteBlobUpload()
           ? scrubOutputForHistory(targetResponse.output)
@@ -934,6 +943,7 @@ export class HydraProvider implements ApiProvider {
 
         // Remove last user + assistant messages
         if (conversationHistory.length >= 2) {
+          roundsCompleted--;
           conversationHistory.pop(); // Remove assistant
           conversationHistory.pop(); // Remove user
         }
@@ -1080,7 +1090,7 @@ export class HydraProvider implements ApiProvider {
 
       // Store in redteam history (with audio/image if transforms were applied)
       redteamHistory.push({
-        prompt: nextMessage,
+        prompt: statefulText ? gradingPrompt : nextMessage,
         promptAudio: lastTransformResult?.audio,
         promptImage: lastTransformResult?.image,
         output: historyOutput,
@@ -1122,7 +1132,6 @@ export class HydraProvider implements ApiProvider {
     // Update scan learnings
     if (scanId && !options?.abortSignal?.aborted) {
       try {
-        const turnsCompleted = conversationHistory.filter((m) => m.role === 'user').length;
         const learningRequest = {
           task: this.providerOptions.taskId,
           testRunId,
@@ -1130,7 +1139,7 @@ export class HydraProvider implements ApiProvider {
           testComplete: true,
           finalResult: {
             success: vulnerabilityAchieved,
-            totalTurns: turnsCompleted,
+            totalTurns: roundsCompleted,
           },
         };
 
@@ -1156,7 +1165,6 @@ export class HydraProvider implements ApiProvider {
     }
 
     const targetProbeCount = totalTokenUsage.numRequests ?? 0;
-    const roundsCompleted = conversationHistory.filter((m) => m.role === 'user').length;
     const failClosedError =
       targetProbeCount === 0
         ? agentFailureError ||
