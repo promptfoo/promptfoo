@@ -299,6 +299,17 @@ describe('tokenUsageUtils', () => {
   });
 
   describe('accumulateGradingRequest', () => {
+    it('preserves fresh work without reported tokens when the incurred ledger records a request', () => {
+      const assertions = createEmptyAssertions();
+      accumulateGradingRequest(assertions, {
+        total: 0,
+        cached: 12,
+        numRequests: 0,
+        incurredTokenUsage: { numRequests: 1 },
+      });
+      expect(assertions.numRequests).toBe(1);
+    });
+
     it('preserves cumulative requests and token totals', () => {
       const assertions = createEmptyAssertions();
       accumulateGradingRequest(assertions, { total: 9, prompt: 5, completion: 4, numRequests: 3 });
