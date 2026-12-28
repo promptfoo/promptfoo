@@ -74,6 +74,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   // ================================
 
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [recentEvals, setRecentEvals] = useState<ResultLightweightWithLabel[]>([]);
   const filterParam = new URLSearchParams(search).get('filter');
   const discovery = useRef<AbortController | null>(null);
@@ -272,7 +273,7 @@ export default function Eval({ fetchId }: EvalOptions) {
   }, [fetchId, filterParam, showToast]);
 
   // The table owns subsequent page and filter requests.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only a route or server change starts a new eval.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restart on route or server changes and explicit retries.
   useEffect(() => {
     const controller = new AbortController();
     discovery.current = controller;
@@ -308,7 +309,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     };
     void run();
     return () => controller.abort();
-  }, [apiBaseUrl, fetchId]);
+  }, [apiBaseUrl, fetchId, attempt]);
 
   // Changing filters or navigating to a different eval must not reconnect the socket.
   useEffect(() => {
@@ -391,7 +392,14 @@ export default function Eval({ fetchId }: EvalOptions) {
   });
 
   if (failed || (tableError && (!table || activeEvalQuery?.evalId !== evalId))) {
-    return <div className="notice">{tableError ?? 'Unable to load evaluations'}</div>;
+    return (
+      <div className="notice" role="alert">
+        <div>{tableError ?? 'Unable to load evaluations'}</div>
+        <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
   }
 
   if (evalId !== '' && (!table || (fetchId && fetchId !== evalId))) {

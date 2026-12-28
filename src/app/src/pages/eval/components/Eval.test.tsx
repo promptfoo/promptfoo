@@ -549,6 +549,9 @@ it('distinguishes a hosted discovery failure from an empty account', async () =>
   recents = null;
   await visit('/eval');
   expect(screen.getByText('Unable to load evaluations')).toBeVisible();
+  recents = ['first'];
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expectResults('first');
 });
 
 it.each([0, 7])('preserves numeric metadata equality for %s', async (value) => {
