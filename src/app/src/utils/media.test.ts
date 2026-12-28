@@ -10,13 +10,18 @@ import {
   generateMediaFilename,
   getKindLabel,
   hashToNumber,
+  isLegacyMediaPath,
   isMediaRef,
   normalizeMediaText,
   resolveAudioSource,
+  resolveBlobRef,
   resolveBlobUri,
   resolveImageSource,
   resolveVideoSource,
 } from './media';
+
+const blobHash = 'a'.repeat(64);
+const posterHash = 'b'.repeat(64);
 
 afterEach(() => {
   useApiConfig.setState(useApiConfig.getInitialState());
@@ -116,7 +121,7 @@ describe('media references', () => {
   });
 
   it('passes through internal paths and data URIs', () => {
-    expect(resolveBlobUri('/api/blobs/abc')).toBe('/api/blobs/abc');
+    expect(resolveBlobUri(`/api/blobs/${blobHash}`)).toBe(`/api/blobs/${blobHash}`);
     expect(resolveBlobUri('/api/media/a.png')).toBe('/api/media/a.png');
     expect(resolveBlobUri('data:image/png;base64,AA==')).toBe('data:image/png;base64,AA==');
   });
@@ -125,7 +130,7 @@ describe('media references', () => {
     expect(normalizeMediaText('ordinary text')).toBe('ordinary text');
     expect(normalizeMediaText('storageRef:photo')).toBe('/api/media/photo');
     useApiConfig.setState({ apiBaseUrl: '/proxy/' });
-    const a = 'a'.repeat(32);
+    const a = 'a'.repeat(64);
     const b = 'b'.repeat(64);
     const text = `[a](promptfoo://blob/${a}) storageRef:/images/a.png promptfoo://blob/${b} storageRef:b.jpg`;
     expect(normalizeMediaText(text)).toBe(
@@ -144,8 +149,8 @@ describe('resolveVideoSource', () => {
     useApiConfig.setState({ apiBaseUrl: 'https://api.example/proxy/' });
     const url = '/api/output/video/123/video.mp4';
     const storageRef = { key: '/video/clip.mp4' };
-    expect(resolveVideoSource({ url, storageRef, blobRef: { hash: 'abc' } })?.src).toBe(
-      'https://api.example/proxy/api/blobs/abc',
+    expect(resolveVideoSource({ url, storageRef, blobRef: { hash: blobHash } })?.src).toBe(
+      `https://api.example/proxy/api/blobs/${blobHash}`,
     );
     expect(resolveVideoSource({ url, storageRef, thumbnail: 'storageRef:thumb.webp' })).toEqual({
       src: 'https://api.example/proxy/api/media/video/clip.mp4',
@@ -160,18 +165,22 @@ describe('resolveVideoSource', () => {
   });
 
   it('reads blob URIs as objects or strings and honors the video format', () => {
-    const uri = 'promptfoo://blob/clip';
+    const uri = `promptfoo://blob/${blobHash}`;
     expect(
-      resolveVideoSource({ blobRef: { uri }, thumbnail: 'promptfoo://blob/thumb', format: 'webm' }),
+      resolveVideoSource({
+        blobRef: { uri },
+        thumbnail: `promptfoo://blob/${posterHash}`,
+        format: 'webm',
+      }),
     ).toEqual({
-      src: '/api/blobs/clip',
+      src: `/api/blobs/${blobHash}`,
       type: 'video/webm',
-      poster: '/api/blobs/thumb',
+      poster: `/api/blobs/${posterHash}`,
     });
     expect(
       resolveVideoSource({ blobRef: uri, url: '/api/other', storageRef: { key: 'other' } }),
     ).toEqual({
-      src: '/api/blobs/clip',
+      src: `/api/blobs/${blobHash}`,
       type: 'video/mp4',
     });
   });
@@ -208,10 +217,10 @@ describe('resolveVideoSource', () => {
 
 describe('resolveImageSource', () => {
   it('resolves both reference schemes and prefers the structured blob over inline bytes', () => {
-    expect(resolveImageSource('promptfoo://blob/abc')).toBe('/api/blobs/abc');
+    expect(resolveImageSource(`promptfoo://blob/${blobHash}`)).toBe(`/api/blobs/${blobHash}`);
     expect(resolveImageSource('storageRef:images/a.png')).toBe('/api/media/images/a.png');
-    expect(resolveImageSource({ blobRef: 'promptfoo://blob/abc', data: 'AA==' })).toBe(
-      '/api/blobs/abc',
+    expect(resolveImageSource({ blobRef: `promptfoo://blob/${blobHash}`, data: 'AA==' })).toBe(
+      `/api/blobs/${blobHash}`,
     );
   });
 
@@ -236,12 +245,15 @@ describe('resolveImageSource', () => {
 
 describe('resolveAudioSource', () => {
   it('prefers stored audio over inline data and resolves a reference in message content', () => {
-    const blobRef = 'promptfoo://blob/clip';
+    const blobRef = `promptfoo://blob/${blobHash}`;
     expect(resolveAudioSource({ blobRef, format: 'wav', data: 'AA==' })).toEqual({
-      src: '/api/blobs/clip',
+      src: `/api/blobs/${blobHash}`,
       type: 'audio/wav',
     });
-    expect(resolveAudioSource({ blobRef })).toEqual({ src: '/api/blobs/clip', type: 'audio/mpeg' });
+    expect(resolveAudioSource({ blobRef })).toEqual({
+      src: `/api/blobs/${blobHash}`,
+      type: 'audio/mpeg',
+    });
     expect(resolveAudioSource(undefined, 'storageRef:audio/test.mp3')).toEqual({
       src: '/api/media/audio/test.mp3',
       type: 'audio/mpeg',
@@ -276,4 +288,267 @@ describe('resolveAudioSource', () => {
     expect(resolveAudioSource({ data: file, format: 'mp3', blobRef: file })).toBeNull();
     expect(resolveAudioSource({}, file)).toBeNull();
   });
+});
+
+it('does not classify deeply encoded filenames in other site paths as legacy media', () => {
+  expect(isLegacyMediaPath(`/assets/%${'25'.repeat(20)}file.png`)).toBe(false);
+  expect(isLegacyMediaPath(`/api/eval/%${'25'.repeat(20)}id`)).toBe(false);
+});
+
+it.each([
+  '/api/media/video/safe.mp4/../../../eval/private',
+  '/api/%6dedia/video/safe.png/../../../eval/private',
+  '/api/%256Dedia/video/safe.png/../../../eval/private',
+  '/%61pi/%62lobs/safe/../../eval/private',
+  '/api%2fmedia%2fvideo/safe.png/../../../eval/private',
+  '/api/%6d%65%64%69%61/video/safe.png/../../../eval/private',
+  '/api/m%00edia/video/safe.png/../../../eval/private',
+  '/api/me%09dia\\video\\safe.png\\..\\..\\..\\eval/private',
+  '/api/%6dedia/video/%zz/../../../eval/private',
+  '/api/%62lobs/library',
+  `/api/%${'25'.repeat(30)}6dedia/video/../../../eval/private`,
+  `%${'25'.repeat(30)}2fapi/media/video/../../../eval/private`,
+  '/api/./media/%2Fetc',
+  '/api/%2e/blobs/invalid',
+  '/other/../api/%6dedia/%2Fetc',
+  '/api/media/%2e%2e ',
+  '/api/media/..  ',
+  '/api/media/video/%2e%2e/../../eval/private',
+  '/api/media/video/%252e%252e/../../eval/private',
+  '/api/media/video%2f..%2f..%2feval/private',
+  '/api/media/video\\..\\..\\eval/private',
+  '/api/media\\..\\..\\eval/private',
+  '/api\\media\\..\\..\\eval/private',
+  '/api/media%2f..%2f..%2feval/private',
+  '/api/me\tdia/video/../../../eval/private',
+  '/API/MeDiA/video/safe.mp4/../../../eval/private',
+  '/api/media/video/safe.mp4\n/../../../eval/private',
+  '/api/media/video/../private?download=true#preview',
+  `/api/blobs/${'a'.repeat(64)}/../../eval/private`,
+  `/api/BlObS/${'a'.repeat(64)}/../../eval/private`,
+  `/api/blobs/${'a'.repeat(64)}%2f`,
+  '/api/blobs/library/../../eval/private',
+  '/api/blobs/abc123',
+  '/api/blobs/%ff',
+])('rejects a legacy media path before browser normalization: %j', (uri) => {
+  expect(isLegacyMediaPath(uri)).toBe(true);
+  expect(resolveBlobUri(uri)).toBeUndefined();
+  expect(resolveVideoSource({ url: uri })).toBeNull();
+  expect(resolveVideoSource({ blobRef: uri })).toBeNull();
+  expect(resolveImageSource(uri)).toBeUndefined();
+  expect(
+    resolveVideoSource({ url: '/api/output/video/safe.mp4', thumbnail: uri })?.poster,
+  ).toBeUndefined();
+});
+
+it.each([
+  '/api/media/video/safe.mp4?download=1&name=../other#t=0',
+  '/api/media/..%20',
+  '/api/media/video/my%20clip.mp4',
+  '/api/media/video/100%25.mp4#preview',
+  '/api/MeDiA/video/safe.mp4',
+  `/api/blobs/${'a'.repeat(64)}?download=1#preview`,
+  `/api/blobs/${'a'.repeat(64)}/?download=1`,
+])('preserves legacy URL suffixes, encodings, and API base behavior: %s', (uri) => {
+  useApiConfig.setState({ apiBaseUrl: 'https://api.example.com/proxy' });
+  expect(isLegacyMediaPath(uri)).toBe(true);
+  expect(resolveBlobUri(uri)).toBe(uri);
+  expect(resolveVideoSource({ url: uri })?.src).toBe(`https://api.example.com/proxy${uri}`);
+  expect(resolveVideoSource({ url: '/api/output/video/safe.mp4', thumbnail: uri })?.poster).toBe(
+    `https://api.example.com/proxy${uri}`,
+  );
+});
+
+it.each([
+  [`/api/BlObS/${'A'.repeat(64)}`, `/api/BlObS/${'a'.repeat(64)}`],
+  [`/api/blobs/${'%61'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
+  [
+    `/api/blobs/${'%41'.repeat(64)}/?download=MyFile#Preview`,
+    `/api/blobs/${'a'.repeat(64)}/?download=MyFile#Preview`,
+  ],
+  [
+    `/api/blobs/${'AbCdEf01'.repeat(8)}?download=MyFile#Preview`,
+    `/api/blobs/${'abcdef01'.repeat(8)}?download=MyFile#Preview`,
+  ],
+])('canonicalizes a legacy blob hash without changing its URL suffix: %s', (uri, expected) => {
+  useApiConfig.setState({ apiBaseUrl: 'https://api.example.com/proxy' });
+  expect(resolveBlobUri(uri)).toBe(expected);
+  expect(resolveBlobRef({ uri })).toBe(expected);
+  expect(resolveVideoSource({ url: uri, thumbnail: uri })).toEqual({
+    src: `https://api.example.com/proxy${expected}`,
+    poster: `https://api.example.com/proxy${expected}`,
+    type: 'video/mp4',
+  });
+});
+
+it.each([
+  '/api/blobs/library',
+  '/api/blobs/library/evals/?limit=1',
+  '/api/BlObS/LIBRARY/?hash=ABC#Preview',
+  '/api/media/stats',
+  '/api/output/video/legacy.mp4',
+  '/api/eval/private',
+  '/api/media?key=legacy',
+  '/api/output/video/%zz',
+])('preserves other supported API destinations: %s', (uri) => {
+  expect(resolveBlobUri(uri)).toBe(uri);
+  expect(resolveVideoSource({ url: uri })?.src).toBe(uri);
+});
+
+it.each([
+  '../eval/private',
+  '../../eval/private',
+  './video.mp4',
+  'video/../eval/private',
+  'video/./test.mp4',
+  'video/%2e%2e/eval/private',
+  'video/.%2E/eval/private',
+  'video/%2e./eval/private',
+  'video/%252e%252e/eval/private',
+  'video/%25252e%25252e/eval/private',
+  `video/%${'25'.repeat(1000)}2e%${'25'.repeat(1000)}2e/eval/private`,
+  'video%2f..%2f..%2feval/private',
+  'video%252f..%252f..%252feval/private',
+  'video\\..\\..\\eval/private',
+  'video/%5c../eval/private',
+  'video/%255c../eval/private',
+  'video/..\t/../eval/private',
+  'video/..\r\n/../eval/private',
+  'video/%09../eval/private',
+  'video/%250a../eval/private',
+  'video/%00.mp4',
+  'video/%ff.mp4',
+  'video/%.mp4',
+])('rejects unsafe storage paths across media entry points: %j', (path) => {
+  const ref = `storageRef:${path}`;
+  expect(resolveBlobUri(ref)).toBeUndefined();
+  expect(resolveBlobRef({ uri: ref })).toBeUndefined();
+  expect(resolveImageSource(ref)).toBeUndefined();
+  expect(resolveVideoSource({ storageRef: { key: path } })).toBeNull();
+  expect(resolveVideoSource({ url: ref })).toBeNull();
+  expect(
+    resolveVideoSource({ url: '/api/media/video/safe.mp4', thumbnail: ref })?.poster,
+  ).toBeUndefined();
+  expect(normalizeMediaText(`![media](${ref})`)).toBe(`![media](${ref})`);
+});
+
+it.each([
+  '',
+  'abc123',
+  'g'.repeat(64),
+  'a'.repeat(63),
+  'a'.repeat(65),
+  '../eval/private',
+  '%2e%2e/eval/private',
+  `${'a'.repeat(64)}/../../eval/private`,
+  `${'a'.repeat(64)}%2f..%2f..%2feval/private`,
+  `${'a'.repeat(64)}\\..\\..\\eval/private`,
+  `${'a'.repeat(64)}?download=true`,
+  `${'a'.repeat(64)}#fragment`,
+])('rejects invalid blob IDs without rewriting a valid prefix: %j', (hash) => {
+  const ref = `promptfoo://blob/${hash}`;
+  expect(resolveBlobUri(ref)).toBeUndefined();
+  expect(resolveBlobRef({ hash })).toBeUndefined();
+  expect(resolveImageSource({ blobRef: { hash } })).toBeUndefined();
+  expect(resolveAudioSource({ blobRef: { hash } })).toBeNull();
+  expect(resolveVideoSource({ blobRef: { hash } })).toBeNull();
+  expect(normalizeMediaText(`![media](${ref})`)).toBe(`![media](${ref})`);
+});
+
+it.each(['a'.repeat(64), 'ABCDEF0123456789'.repeat(4)])(
+  'canonicalizes supported SHA-256 IDs: %s',
+  (hash) => {
+    const expected = `/api/blobs/${hash.toLowerCase()}`;
+    expect(resolveBlobUri(`promptfoo://blob/${hash}`)).toBe(expected);
+    expect(resolveBlobRef({ hash })).toBe(expected);
+    expect(resolveBlobRef({ uri: `promptfoo://blob/${hash}` })).toBe(expected);
+    expect(resolveImageSource({ blobRef: { hash } })).toBe(expected);
+    expect(resolveAudioSource({ blobRef: { hash } })?.src).toBe(expected);
+    expect(normalizeMediaText(`![media](PROMPTFOO://BLOB/${hash})`)).toBe(`![media](${expected})`);
+  },
+);
+
+it('rejects browser-stripped whitespace in complete references', () => {
+  for (const prefix of ['storageRef:video/safe.mp4', `promptfoo://blob/${'a'.repeat(64)}`]) {
+    expect(resolveBlobUri(`${prefix}\n/../../eval/private`)).toBeUndefined();
+    expect(resolveVideoSource({ url: `${prefix}\t/../../eval/private` })).toBeNull();
+  }
+});
+
+it.each([
+  ['///video/a.mp4', '/api/media/video/a.mp4'],
+  ['tenant/nested/video.mp4', '/api/media/tenant/nested/video.mp4'],
+  ['video/my clip.mp4', '/api/media/video/my%20clip.mp4'],
+  ['video/my%20clip.mp4', '/api/media/video/my%20clip.mp4'],
+  ['video/100%25.mp4', '/api/media/video/100%25.mp4'],
+  ['video/100%2525.mp4', '/api/media/video/100%2525.mp4'],
+  ['video/encoded%2520name.mp4', '/api/media/video/encoded%2520name.mp4'],
+  ['video/a?b#c&d.mp4', '/api/media/video/a%3Fb%23c%26d.mp4'],
+  ['video/caf%C3%A9.mp4', '/api/media/video/caf%C3%A9.mp4'],
+])('keeps legitimate storage keys within the media endpoint: %s', (key, expected) => {
+  const src = resolveBlobUri(`storageRef:${key}`);
+  expect(src).toBe(expected);
+  expect(resolveVideoSource({ storageRef: { key } })?.src).toBe(expected);
+  const parsed = new URL(src!, 'https://example.com');
+  expect(parsed.pathname).toBe(expected);
+  expect(parsed.search).toBe('');
+  expect(parsed.hash).toBe('');
+});
+
+it.each(['.', ',', ':', '!', ';', '?', '...', '?!', ']', '}', '…', '。', '】', '”'])(
+  'normalizes an exact blob hash followed by terminal prose punctuation: %s',
+  (punctuation) => {
+    const hash = 'ABCDEF01'.repeat(8);
+    const ref = `promptfoo://blob/${hash}${punctuation}`;
+    useApiConfig.setState({ apiBaseUrl: 'https://api.example.com/proxy' });
+    expect(normalizeMediaText(`See ${ref} Next sentence.`)).toBe(
+      `See https://api.example.com/proxy/api/blobs/${hash.toLowerCase()}${punctuation} Next sentence.`,
+    );
+    expect(resolveBlobUri(ref)).toBeUndefined();
+  },
+);
+
+it.each([
+  ['[', ']'],
+  ['{', '}'],
+  ['“', '”'],
+])('preserves prose delimiters around a blob reference: %s%s', (open, close) => {
+  const hash = 'a'.repeat(64);
+  expect(normalizeMediaText(`${open}promptfoo://blob/${hash}${close}`)).toBe(
+    `${open}/api/blobs/${hash}${close}`,
+  );
+});
+
+it.each([
+  '/../eval/private',
+  '../eval/private',
+  '.\\..\\eval/private',
+  '.%2f..%2feval/private',
+  '.%252f..%252feval/private',
+  '?download=true',
+  '?../eval/private',
+  ':other',
+  '#fragment',
+  'a.',
+  ']%2f../eval/private',
+  '}%252f../eval/private',
+  '…/../eval/private',
+  ']?download=true',
+])('does not normalize a blob hash prefix followed by URL syntax: %s', (suffix) => {
+  const ref = `promptfoo://blob/${'a'.repeat(64)}${suffix}`;
+  expect(normalizeMediaText(`See ${ref}`)).toBe(`See ${ref}`);
+  expect(resolveBlobUri(ref)).toBeUndefined();
+});
+
+it('normalizes references separated by prose, newlines, and tabs', () => {
+  const hash = 'a'.repeat(64);
+  expect(normalizeMediaText(`promptfoo://blob/${hash}\nnext paragraph`)).toBe(
+    `/api/blobs/${hash}\nnext paragraph`,
+  );
+  expect(normalizeMediaText(`storageRef:video/a.mp4\tpromptfoo://blob/${hash}`)).toBe(
+    `/api/media/video/a.mp4\t/api/blobs/${hash}`,
+  );
+  expect(normalizeMediaText(`![media](<promptfoo://blob/${hash}>)`)).toBe(
+    `![media](</api/blobs/${hash}>)`,
+  );
 });
