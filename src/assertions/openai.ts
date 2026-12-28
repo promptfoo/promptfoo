@@ -46,21 +46,23 @@ export const handleIsValidOpenAiToolsCall = async ({
     if (!tools) {
       throw new Error('No tools configured in provider, but output contains tool calls');
     }
-    if (
-      !Array.isArray(tools) ||
-      tools.some(
-        (tool) =>
-          !tool ||
-          typeof tool !== 'object' ||
-          typeof tool.type !== 'string' ||
-          (tool.type === 'function' && !('function' in tool) && typeof tool.name !== 'string'),
-      )
-    ) {
-      throw new Error('Expected tools to be an array of tool definitions');
+    const invalid = 'Expected tools to be an array of tool definitions';
+    if (!Array.isArray(tools)) {
+      throw new Error(invalid);
     }
-    const functions = tools
-      .filter((tool) => tool.type === 'function')
-      .map((tool) => ('function' in tool ? tool.function : tool));
+    const functions = [];
+    for (const tool of tools) {
+      if (typeof tool?.type !== 'string') {
+        throw new Error(invalid);
+      }
+      if (tool.type === 'function') {
+        const definition = 'function' in tool ? tool.function : tool;
+        if (typeof definition?.name !== 'string' || !definition.name.trim()) {
+          throw new Error(invalid);
+        }
+        functions.push(definition);
+      }
+    }
     for (const toolOutput of calls) {
       validateFunctionCall(toolOutput.function, functions, test.vars);
     }

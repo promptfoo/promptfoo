@@ -198,6 +198,7 @@ describe('OpenAI tools calls', () => {
   it.each([
     { tools: lookupTool },
     { tools: [null] },
+    { tools: [lookupTool, { type: 'function', function: { name: ' ' } }] },
     { tools: [lookupTool, { type: 'function' }] },
     { tools: [lookupTool, { type: 'function', function: null }] },
   ])('fails negation with invalid tools $tools', async (config) => {
