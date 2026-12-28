@@ -186,3 +186,14 @@ it('expands truncated JSON to the full scan when raw output is absent', async ()
   await user.click(dialog.getByRole('button', { name: 'Show Less' }));
   expect(dialog.getByText(/truncated/)).not.toHaveTextContent('tail');
 });
+
+it.each([
+  [0, 2, 0],
+  [2, 0, 0],
+  [0, 0, 2],
+])('shows failures without a total (%i, %i, %i)', (failed_checks, failedChecks, savedCount) => {
+  show({ failed_checks, failedChecks }, { failedChecks: savedCount });
+  expect(screen.getByText('No issue rows returned')).toBeVisible();
+  expect(screen.getByText('Failed: 2')).toBeVisible();
+  expect(screen.queryByText('Total: 0')).not.toBeInTheDocument();
+});

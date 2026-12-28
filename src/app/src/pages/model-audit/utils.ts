@@ -59,26 +59,6 @@ export const isCriticalSeverity = (severity: string): boolean => {
   return severity === 'critical' || severity === 'error';
 };
 
-export const hasModelAuditFindings = (results: {
-  has_errors?: boolean;
-  failed_checks?: number;
-  failedChecks?: number;
-  checks?: Array<{ status?: string }>;
-  issues?: Array<{ severity?: string }>;
-}): boolean => {
-  return Boolean(
-    results.has_errors ||
-      (results.failed_checks ?? results.failedChecks ?? 0) > 0 ||
-      results.checks?.some((check) => check.status === 'failed') ||
-      results.issues?.some(
-        (issue) =>
-          issue.severity === 'critical' ||
-          issue.severity === 'error' ||
-          issue.severity === 'warning',
-      ),
-  );
-};
-
 export function getCheckSummary(
   results: ScanResult,
   counts: Partial<
@@ -93,12 +73,21 @@ export function getCheckSummary(
     results.passed_checks ??
     results.passedChecks ??
     (checks.length ? checks.filter((check) => check.status === 'passed').length : undefined);
-  const failed =
-    counts.failedChecks ??
-    results.failed_checks ??
-    results.failedChecks ??
-    checks.filter((check) => check.status === 'failed').length;
-  const hasFindings = counts.hasErrors || failed > 0 || hasModelAuditFindings(results);
+  // History, scanner aliases, and detail rows describe the same failures.
+  // An absent or stale counter must not hide a reported failure.
+  const reported = [counts.failedChecks, results.failed_checks, results.failedChecks];
+  const failed = Math.max(
+    checks.filter((check) => check.status === 'failed').length,
+    ...reported.filter((count): count is number => Number.isFinite(count)),
+  );
+  const hasFindings = Boolean(
+    counts.hasErrors ||
+      results.has_errors ||
+      failed ||
+      results.issues?.some(
+        ({ severity }) => isCriticalSeverity(severity) || severity === 'warning',
+      ),
+  );
   const allPassed =
     !hasFindings &&
     results.success !== false &&

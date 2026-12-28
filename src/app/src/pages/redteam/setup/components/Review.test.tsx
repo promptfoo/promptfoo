@@ -103,6 +103,21 @@ describe('Review configuration', () => {
     expect(screen.getByDisplayValue('Alice')).toBeVisible();
   });
 
+  it('preserves nested fences and section-like content in the application details preview', async () => {
+    const content =
+      'Example:\n```json\n{"id":"123"}\n```\nKey Features and Capabilities:\n````\nKeep this text too.';
+    const user = userEvent.setup();
+    loadConfig({
+      purpose: `Application Purpose:\n\`\`\`\`\`\n${content}\n\`\`\`\`\` \t\r\n\nKey Features and Capabilities:\n\`\`\`\nReal features\n\`\`\``,
+    });
+    render(review());
+    await user.click(button(/Application Details/));
+    await user.click(button('Application Purpose'));
+    expect(screen.getByText(content, { normalizer: (text) => text })).toBeVisible();
+    await user.click(button('Key Features and Capabilities'));
+    expect(screen.getByText('Real features')).toBeVisible();
+  });
+
   it('keeps indented lines ending with colons inside their purpose section', async () => {
     const user = userEvent.setup();
     const restriction = 'Only disclose statements for the member whose account has been verified.';

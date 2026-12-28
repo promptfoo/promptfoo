@@ -661,9 +661,73 @@ describe('OpenAI dashboard exports', () => {
     expect(body.map((r) => r.test.vars?.item)).toEqual([item, changed, item, numeric.item]);
   });
 
-  it('imports a score-only item as a single JSON object and sanitizes its run ID', async () => {
+  const legacy = (id: string, runIds: string[]) =>
+    Eval.create(
+      { metadata: { openaiEvalsImport: { format: 'dashboard-output-items-jsonl', runIds } } },
+      [],
+      { id: 'openai-evals-' + id },
+    );
+
+  it('replaces only a matching legacy import even if another run occupies the hashed ID', async () => {
+    const run_id = 'evalrun/a';
+    const literal = 'hashed-' + sha256(JSON.stringify(run_id));
+    const collision = await legacy(literal, [literal]);
+    const retry = (...flags: string[]) => importData({ ...row, run_id }, ...flags);
+    expect(await retry('--force')).toBe(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('--new-id'));
+    const original = await legacy('evalrun_a', [run_id]);
+    expect(await retry()).toBe(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining(original.id + ' already exists'),
+    );
+    expect(await retry('--force')).toBe(0);
+    expect(await EvalResult.findManyByEvalId(original.id)).toHaveLength(1);
+    expect((await Eval.findById(collision.id))?.config.metadata?.openaiEvalsImport.runIds).toEqual([
+      literal,
+    ]);
+    expect(await Eval.getMany()).toHaveLength(2);
+  });
+
+  it('compares complete run IDs before replacing a legacy multi-run import', async () => {
+    const original = await legacy('runs-' + sha256('a\nb\nc').slice(0, 24), ['b\nc', 'a']);
+    const retry = (...ids: string[]) =>
+      importData(
+        ids.map((run_id) => ({ ...row, run_id })),
+        '--force',
+      );
+    expect(await retry('a\nb', 'c')).toBe(0);
+    expect(await EvalResult.findManyByEvalId(original.id)).toHaveLength(0);
+    const separate = (await Eval.getMany()).find(({ id }) => id !== original.id)!;
+    expect(separate.id).toMatch(/^openai-evals-runs-encoded-/);
+    expect(await EvalResult.findManyByEvalId(separate.id)).toHaveLength(2);
+    expect(await retry('a', 'b\nc')).toBe(0);
+    expect(await EvalResult.findManyByEvalId(original.id)).toHaveLength(2);
+    expect(await Eval.getMany()).toHaveLength(2);
+  });
+
+  it('preserves distinct runs that previously sanitized to the same ID', async () => {
+    const ids = ['evalrun/a', 'evalrun_a', 'evalrun?a', 'evalrunéa', 'evalrun中a'];
+    for (const run_id of ids) {
+      expect(await importData({ ...row, run_id, sample: { outputs: [{ content: run_id }] } })).toBe(
+        0,
+      );
+    }
+    expect(await importData({ ...row, run_id: ids[0] })).toBe(1);
+    const records = await Eval.getMany();
+    expect(records).toHaveLength(ids.length);
+    for (const record of records) {
+      const [runId] = record.config.metadata!.openaiEvalsImport.runIds;
+      expect(await EvalResult.findManyByEvalId(record.id)).toMatchObject([
+        { response: { output: runId }, metadata: { openai: { runId } } },
+      ]);
+    }
+  });
+
+  it('imports a score-only item as a single JSON object and hashes its unsafe run ID', async () => {
     expect(await importData(row)).toBe(0);
-    const record = (await Eval.findById('openai-evals-evalrun_with_spaces___slashes'))!;
+    const record = (await Eval.findById(
+      `openai-evals-hashed-${sha256(JSON.stringify(row.run_id))}`,
+    ))!;
     expect(record.config.metadata?.openaiEvalsImport).toMatchObject({ runIds: [row.run_id] });
     expect(record.prompts[0].metrics).toMatchObject({
       testPassCount: 1,
