@@ -5,6 +5,14 @@ import bertscore_check
 
 
 class BertscoreAssertionTest(unittest.TestCase):
+    @patch("bertscore_check.BERTScorer")
+    def test_rejects_missing_or_blank_output_without_loading_a_model(self, factory):
+        for output in (None, "  ", {"text": "a"}):
+            result = bertscore_check.get_assert(output, {"vars": {"reference": "a"}})
+            self.assertFalse(result["pass"])
+            self.assertIn("output", result["reason"])
+        factory.assert_not_called()
+
     def test_batches_single_or_multiple_references_in_one_call(self):
         for references in ["a", ["a", "b"]]:
             with self.subTest(references=references):

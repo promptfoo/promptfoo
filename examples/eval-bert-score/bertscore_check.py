@@ -7,7 +7,13 @@ from bert_score import BERTScorer
 
 def get_assert(output, context):
     """Return best-reference F1; report scoring failures instead of hiding them."""
-    variables = context.get("vars", {})
+    if not isinstance(output, str) or not output.strip():
+        return {
+            "pass": False,
+            "score": 0,
+            "reason": "BERTScore requires nonempty text output",
+        }
+    variables = context.get("vars") or {}
     references = variables.get("reference")
     if isinstance(references, str):
         references = [references]
