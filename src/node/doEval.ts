@@ -60,7 +60,7 @@ import { promptfooCommand } from '../util/promptfooCommand';
 import { checkProviderApiKeys } from '../util/provider';
 import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
-import { getProviderTokenUsage } from '../util/tokenUsage';
+import { bindTokenUsage, getProviderTokenUsage, withTokenUsageTracking } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
@@ -975,6 +975,7 @@ async function doEvalWithEnv(
         }
       }
 
+      bindTokenUsage(evalRecord);
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
         restorePromptColumns: Boolean(resumeEval),
@@ -1317,14 +1318,16 @@ async function doEvalWithEnv(
             cliState.withBasePath(undefined, () =>
               cliState.withEnvFileOverrides(runEnvFileOverrides, () =>
                 cliState.withEnv(runEnv, () =>
-                  providerRegistry.withEvaluation(() =>
-                    runEvaluationWithEnv(
-                      runEnv,
-                      runEnvFileOverrides,
-                      runCommand,
-                      runDefaults,
-                      runOptions,
-                      initialization,
+                  withTokenUsageTracking(() =>
+                    providerRegistry.withEvaluation(() =>
+                      runEvaluationWithEnv(
+                        runEnv,
+                        runEnvFileOverrides,
+                        runCommand,
+                        runDefaults,
+                        runOptions,
+                        initialization,
+                      ),
                     ),
                   ),
                 ),

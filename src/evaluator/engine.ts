@@ -4351,7 +4351,7 @@ export function evaluate<
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
             // Include direct engine callers while keeping setup errors above synchronous.
-            withTokenUsageTracking(() => ev.evaluate()),
+            withTokenUsageTracking(() => ev.evaluate(), evalRecord),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),

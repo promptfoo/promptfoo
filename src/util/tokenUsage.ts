@@ -23,8 +23,23 @@ const usage: UsageState = (shared[USAGE] ??= {
   finished: new WeakMap(),
 });
 
+/** Bind an SDK or CLI record so only its own engine call reuses the outer scope. */
+export function bindTokenUsage(evaluation: object): void {
+  const totals = usage.active.getStore()?.totals;
+  if (totals) {
+    usage.finished.set(evaluation, totals);
+  }
+}
+
 /** Own provider accounting for one evaluation, including its async cleanup. */
-export async function withTokenUsageTracking<T extends object>(run: () => Promise<T>): Promise<T> {
+export async function withTokenUsageTracking<T extends object>(
+  run: () => Promise<T>,
+  record?: T,
+): Promise<T> {
+  const active = usage.active.getStore()?.totals;
+  if (record && active && usage.finished.get(record) === active) {
+    return run();
+  }
   const totals: Totals = new Map();
   const state: { totals?: Totals } = { totals };
   try {

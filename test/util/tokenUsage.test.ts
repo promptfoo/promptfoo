@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import logger from '../../src/logger';
 import {
+  bindTokenUsage,
   getProviderTokenUsage,
   trackResponseUsage,
   withTokenUsageTracking,
@@ -141,6 +142,20 @@ describe('evaluation token usage', () => {
     release();
     expect(getProviderTokenUsage(await first).get('shared')?.total).toBe(3);
     expect(getProviderTokenUsage(second).get('shared')?.total).toBe(100);
+  });
+
+  it('keeps a bound engine record active through outer release', async () => {
+    const record = {};
+    await withTokenUsageTracking(async () => {
+      bindTokenUsage(record);
+      await withTokenUsageTracking(async () => {
+        trackResponseUsage('target', { tokenUsage: { total: 3 } });
+        return record;
+      }, record);
+      trackResponseUsage('target', { tokenUsage: { total: 5 } });
+      return record;
+    });
+    expect(getProviderTokenUsage(record).get('target')?.total).toBe(8);
   });
 
   it('starts a new map for a later run of the same evaluation object', async () => {
