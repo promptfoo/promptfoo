@@ -1,3 +1,9 @@
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+
+import { context, propagation, trace } from '@opentelemetry/api';
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database';
@@ -5,8 +11,13 @@ import { spansTable, tracesTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { withGenAISpan } from '../../src/tracing/genaiTracer';
+import { SPAN_ORIGIN_ATTRIBUTE, withSpanOrigins } from '../../src/tracing/otlpOwnership';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
+import { SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
 import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
+import { withTargetSpan } from '../../src/tracing/targetTracer';
+import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { createDeferred } from '../util/utils';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 import { holdPort, reservePort } from './receiverPort';
@@ -239,6 +250,102 @@ describe('trace ingestion', () => {
 });
 
 describe('redaction before storage', () => {
+  it('scrubs nested echoes across spans and rejects grader claims from resources and spans', async () => {
+    await createTrace(traceId, { otlpHttpRedactAttributes: ['private', 'origin'] });
+    const batch = traces([
+      {
+        ...span,
+        name: 'secret',
+        status: { message: 'secret' },
+        attributes: [attr(SPAN_ROLE_ATTRIBUTE, 'grader')],
+      },
+      {
+        ...span,
+        spanId: child,
+        parentSpanId: parent,
+        name: 'partial secret',
+        status: { message: 'secret' },
+      },
+    ]);
+    Object.assign(batch.resourceSpans[0].resource, {
+      attributes: [
+        attr(SPAN_ROLE_ATTRIBUTE, 'grader'),
+        attr(SPAN_ORIGIN_ATTRIBUTE, 'untrusted'),
+        {
+          key: 'private',
+          value: { arrayValue: { values: [{ kvlistValue: { values: [attr('id', 'secret')] } }] } },
+        },
+      ],
+    });
+    await postTraces(batch).expect(200);
+    const spans = await stored();
+    expect(spans.map((s) => s.name).sort()).toEqual(['[REDACTED]', 'partial secret']);
+    for (const received of spans) {
+      expect(received.statusMessage).toBe('[REDACTED]');
+      expect(received.attributes).not.toHaveProperty([SPAN_ROLE_ATTRIBUTE]);
+      expect(received.attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
+    }
+  });
+
+  it.each([true, false])(
+    'authenticates the child before its wrapper (host SDK=%s)',
+    async (host) => {
+      await createTrace(traceId, { otlpHttpRedactAttributes: ['private.alias', 'origin'] });
+      const server = receiver.getApp().listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const exporter = new OTLPTraceExporter({
+        url: `http://127.0.0.1:${port}/v1/traces`,
+        httpAgentOptions: { proxyEnv: {} },
+      });
+      const collector = new SimpleSpanProcessor({ exporter });
+      const provider = new TracerProvider({
+        spanProcessors: [host ? collector : withSpanOrigins(collector)],
+      });
+      try {
+        expect(registerTracerProvider(provider)).toBe(true);
+        await withTargetSpan(
+          {
+            targetType: 'provider',
+            providerId: 'invoke_agent',
+            role: 'grader',
+            traceparent: `00-${traceId}-${parent}-01`,
+          },
+          async (span) => {
+            span.setAttribute('private.alias', 'grader provider invoke_agent');
+            await withGenAISpan(
+              { system: 'test', operationName: 'invoke_agent', model: 'judge', providerId: 'mock' },
+              async (agent) => {
+                agent.updateName('invoke_agent resolved');
+                return { output: 'ok' };
+              },
+            );
+            await provider.forceFlush();
+            expect(await stored()).toMatchObject([
+              { name: 'invoke_agent resolved', attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' } },
+            ]);
+            expect(await store.getSpans(traceId, { includeInternalSpans: false })).toEqual([]);
+          },
+        );
+        await provider.forceFlush();
+        const wrapper = (await stored()).find((span) => span.parentSpanId === parent)!;
+        expect(wrapper).toMatchObject({
+          parentSpanId: parent,
+          name: '[REDACTED]',
+          attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' },
+        });
+        expect(wrapper.attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
+        expect(await store.getSpans(traceId, { includeInternalSpans: false })).toEqual([]);
+      } finally {
+        context.disable();
+        trace.disable();
+        propagation.disable();
+        await provider.shutdown();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
   it.each([json, protobuf])('preserves attribute loss through redaction in %s', async (type) => {
     receiver = new OTLPReceiver({ redactAttributes: [UNRELIABLE_SPAN_ATTRIBUTE] });
     const batch = traces([

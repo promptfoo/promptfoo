@@ -4,14 +4,14 @@ import { asc, eq, sql } from 'drizzle-orm';
 import { getDatabaseLockRetryDelay, getDb, getDbIfExists } from '../database/index';
 import { spansTable, tracesTable } from '../database/tables';
 import logger from '../logger';
-import { sanitizeTraceAttributes } from './sanitizeAttributes';
+import { sanitizeTraceAttributes, UNRELIABLE_SPAN_ATTRIBUTE } from './sanitizeAttributes';
 import { isRelevantSpan, matchesSpanFilter } from './spanFilter';
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
-import type { TraceData } from '../types/tracing';
+import type { TraceData, TraceSpan } from './types';
 
-// A downgrade marker only: its absence never establishes complete or reliable evidence.
-export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
+export { UNRELIABLE_SPAN_ATTRIBUTE } from './sanitizeAttributes';
+
 const UNRELIABLE_SPAN_ATTRIBUTE_PATH = `$."${UNRELIABLE_SPAN_ATTRIBUTE}"`;
 
 interface StoreTraceData extends Omit<TraceData, 'spans'> {
@@ -20,21 +20,8 @@ interface StoreTraceData extends Omit<TraceData, 'spans'> {
   metadata?: Record<string, any>;
 }
 
-export interface SpanData {
-  spanId: string;
-  parentSpanId?: string;
-  name: string;
-  startTime: number;
-  endTime?: number;
-  attributes?: Record<string, any>;
-  statusCode?: number;
-  statusMessage?: string;
-}
-
-export interface ParsedTrace {
-  traceId: string;
-  span: SpanData;
-}
+export type SpanData = TraceSpan;
+export type { ParsedTrace } from './types';
 
 export interface TraceAttributeSanitizationOptions {
   sanitizeAttributes?: boolean;

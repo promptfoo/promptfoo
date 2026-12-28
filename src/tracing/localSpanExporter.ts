@@ -1,8 +1,9 @@
 import { TraceFlags } from '@opentelemetry/api';
-import { ExportResultCode, getNumberFromEnv } from '@opentelemetry/core';
+import { ExportResultCode, getNumberFromEnv, hrTimeToMilliseconds } from '@opentelemetry/core';
 import logger from '../logger';
 import { runWithAbort, sleepWithAbort } from '../util/time';
-import { getTraceStore, type SpanData, type TraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from './store';
+import { SPAN_ORIGIN_ATTRIBUTE } from './otlpOwnership';
+import { getTraceStore, type SpanData, UNRELIABLE_SPAN_ATTRIBUTE } from './store';
 import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace';
 
@@ -70,7 +71,11 @@ export class LocalSpanExporter implements SpanExporter {
       span.droppedAttributesCount > 0 ||
       (Number.isFinite(this.attributeValueLengthLimit) &&
         this.attributeValueLengthLimit > 0 &&
-        reachesAttributeLimit(span.attributes, this.attributeValueLengthLimit))
+        Object.entries(span.attributes).some(
+          ([key, value]) =>
+            key !== SPAN_ORIGIN_ATTRIBUTE &&
+            reachesAttributeLimit(value, this.attributeValueLengthLimit),
+        ))
     );
   }
 
@@ -81,6 +86,7 @@ export class LocalSpanExporter implements SpanExporter {
         toStoredAttribute(value),
       ]),
     );
+    delete attributes[SPAN_ORIGIN_ATTRIBUTE];
     // Persist with the span even when a delayed child outlives its row tracker.
     // A caller-provided false value cannot override detected attribute loss.
     if (this.hasUnreliableAttributes(span)) {
@@ -197,10 +203,6 @@ export class LocalSpanExporter implements SpanExporter {
      * Returns the first non-FK error encountered, or undefined if successful.
      */
     const exportAsync = async (): Promise<Error | undefined> => {
-      if (spans.length === 0) {
-        return undefined;
-      }
-
       this.trackBatchWrites(spans, finishGroup);
 
       const traceStore = getTraceStore();
@@ -210,32 +212,19 @@ export class LocalSpanExporter implements SpanExporter {
       const spansByTrace = new Map<string, SpanData[]>();
 
       for (const span of spans) {
-        /**
-         * Convert an OTEL ReadableSpan to our SpanData format.
-         */
-        const spanContext = span.spanContext();
-        const { traceId } = spanContext;
-
-        // Convert OTEL hrtime (seconds, nanoseconds) to milliseconds for consistency
-        // with OTLPReceiver which also stores times in milliseconds
-        const startTimeMs = span.startTime[0] * 1e3 + span.startTime[1] / 1e6;
-        const endTimeMs = span.endTime[0] * 1e3 + span.endTime[1] / 1e6;
-
-        const spanData: SpanData = {
-          spanId: spanContext.spanId,
+        const { traceId, spanId } = span.spanContext();
+        const group = spansByTrace.get(traceId) ?? [];
+        spansByTrace.set(traceId, group);
+        group.push({
+          spanId,
           parentSpanId: span.parentSpanContext?.spanId || undefined,
           name: span.name,
-          startTime: startTimeMs,
-          endTime: endTimeMs,
+          startTime: hrTimeToMilliseconds(span.startTime),
+          endTime: hrTimeToMilliseconds(span.endTime),
           attributes: this.storedAttributes(span),
           statusCode: span.status.code,
           statusMessage: span.status.message,
-        };
-
-        if (!spansByTrace.has(traceId)) {
-          spansByTrace.set(traceId, []);
-        }
-        spansByTrace.get(traceId)!.push(spanData);
+        });
       }
 
       // Store each trace's spans, tracking first error
@@ -247,17 +236,11 @@ export class LocalSpanExporter implements SpanExporter {
         }
         let groupError: Error | undefined;
         try {
-          const addSpansWithTraceRetry = async (): ReturnType<TraceStore['addSpans']> => {
-            const result = await traceStore.addSpans(traceId, spanDataList, options);
-            if (result.stored) {
-              return result;
-            }
-
+          let result = await traceStore.addSpans(traceId, spanDataList, options);
+          if (!result.stored) {
             await sleepWithAbort(MISSING_TRACE_RETRY_DELAY_MS, controller.signal);
-            return traceStore.addSpans(traceId, spanDataList, options);
-          };
-
-          const result = await addSpansWithTraceRetry();
+            result = await traceStore.addSpans(traceId, spanDataList, options);
+          }
           if (result.stored) {
             logger.debug(
               `[LocalSpanExporter] Added ${spanDataList.length} spans to trace ${traceId}`,
