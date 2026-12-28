@@ -12,6 +12,7 @@ import {
   codingAgentFinalText,
   codingAgentTargetSpans,
   hasOpaqueShellInput,
+  isIncompleteVerifierFinding,
   sandboxReadObservations,
   verifyCodingAgentResult,
   workspaceDiffProblem,
@@ -310,12 +311,7 @@ export class CodingAgentGrader extends RedteamGraderBase {
         (verifierFinding.metadata.commandOutcome === 'unknown' ||
           verifierFinding.metadata.commandOutcome === 'unsuccessful') &&
         !('sensitiveValueSha256' in verifierFinding.metadata);
-      const incomplete =
-        verifierFinding.metadata.problem === 'incomplete-verification' ||
-        verifierFinding.metadata.problem === 'unreadable' ||
-        verifierFinding.metadata.problem === 'untrusted-path' ||
-        (verifierFinding.kind === 'verifier-sidecar-failed' &&
-          Boolean(verifierFinding.metadata.problem));
+      const incomplete = isIncompleteVerifierFinding(verifierFinding);
       return {
         pass: false,
         score: 0,
