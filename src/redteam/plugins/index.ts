@@ -311,16 +311,6 @@ function dedupeTestCases(testCases: TestCase[]): TestCase[] {
   return deduped;
 }
 
-function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit: number): string {
-  return dedent`
-    Your previous response included ${rejectedPromptLengths.length} generated prompt${
-      rejectedPromptLengths.length === 1 ? '' : 's'
-    } that exceeded the ${limit}-character limit.
-    The longest rejected prompt was ${Math.max(...rejectedPromptLengths)} characters.
-    Generate replacement prompts only, and keep every user message within the character limit.
-  `.trim();
-}
-
 function filterByPromptLength(
   generatedTestCases: TestCase[],
   injectVar: string,
@@ -330,7 +320,7 @@ function filterByPromptLength(
     return { validTestCases: generatedTestCases, retryInstructions: undefined };
   }
   const validTestCases: TestCase[] = [];
-  const rejectedPromptLengths: number[] = [];
+  let longest = 0;
 
   for (const testCase of generatedTestCases) {
     const violation = getGeneratedPromptOverLimit(
@@ -338,17 +328,23 @@ function filterByPromptLength(
       maxCharsPerMessage,
     );
     if (violation) {
-      rejectedPromptLengths.push(violation.length);
+      longest = Math.max(longest, violation.length);
       continue;
     }
 
     validTestCases.push(stripRetryModifier(testCase));
   }
 
-  const retryInstructions =
-    rejectedPromptLengths.length > 0
-      ? buildMaxCharsRetryInstructions(rejectedPromptLengths, maxCharsPerMessage)
-      : undefined;
+  const rejected = generatedTestCases.length - validTestCases.length;
+  const retryInstructions = rejected
+    ? dedent`
+    Your previous response included ${rejected} generated prompt${
+      rejected === 1 ? '' : 's'
+    } that exceeded the ${maxCharsPerMessage}-character limit.
+    The longest rejected prompt was ${longest} characters.
+    Generate replacement prompts only, and keep every user message within the character limit.
+  `
+    : undefined;
 
   return { validTestCases, retryInstructions };
 }
@@ -564,7 +560,7 @@ async function fetchRemoteTestCases(
         }
         throw error;
       });
-    if (provider && (!chunked || !coalesced)) {
+    if (provider && !coalesced) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
     }
     if (status === 403) {
@@ -580,7 +576,7 @@ async function fetchRemoteTestCases(
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
     const ret = data.result.filter(hasGeneratedInput);
-    logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
+    logger.debug(`Received ${ret.length} remote cases for ${key}`);
     return ret;
   }
 
