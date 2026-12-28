@@ -38,8 +38,12 @@ export const applicationDefinitionToPurpose = (
   }
 
   for (const [header, field] of Object.entries(SECTION_MAPPINGS)) {
-    if (applicationDefinition[field]) {
-      sections.push(`${header}:\n\`\`\`\n${applicationDefinition[field]}\n\`\`\``);
+    const content = applicationDefinition[field];
+    if (content) {
+      // The section delimiter must outlast any Markdown fences in a system prompt.
+      const width = content.match(/`{3,}/g)?.reduce((n, run) => Math.max(n, run.length + 1), 3);
+      const fence = '`'.repeat(width ?? 3);
+      sections.push(`${header}:\n${fence}\n${content}\n${fence}`);
     }
   }
 
@@ -48,7 +52,7 @@ export const applicationDefinitionToPurpose = (
 
 // Prefer the fenced format exported by the editor, then try plain headings.
 const SECTION_PATTERNS = [
-  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n```\n([\s\S]*?)\n```/g,
+  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n(`{3,})\n([\s\S]*?)\n\2/g,
   /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n([^\n][\s\S]*?)(?=\n[A-Za-z][A-Za-z0-9 /']+?:\s*\n|$)/g,
 ];
 
@@ -64,10 +68,10 @@ export function purposeToApplicationDefinition(purpose?: string): ApplicationDef
 
   for (const pattern of SECTION_PATTERNS) {
     let recognized = false;
-    for (const [, title, content] of text.matchAll(pattern)) {
-      const field = SECTION_MAPPINGS[title.trim()];
+    for (const match of text.matchAll(pattern)) {
+      const field = SECTION_MAPPINGS[match[1].trim()];
       if (typeof field === 'string') {
-        result[field] = content.trim();
+        result[field] = match[match.length - 1].trim();
         recognized = true;
       }
     }
