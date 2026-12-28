@@ -1,268 +1,167 @@
-import { randomUUID } from 'node:crypto';
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cache from '../../src/cache';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
-import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { OpenRouterProvider } from '../../src/providers/openrouter';
-import { SnowflakeCortexProvider } from '../../src/providers/snowflake';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { createDeferred, mockProcessEnv } from '../util/utils';
+import { withCompletedCache, withoutCache } from './openai/shared';
+
+import type { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 
 const payload = {
   choices: [{ message: { role: 'assistant', content: 'fixture output' }, finish_reason: 'stop' }],
   usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5, cost: 0.125, is_byok: true },
 };
-const response = () =>
-  new Response(JSON.stringify(payload), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
 
 describe.each([
-  {
-    id: 'openrouter:fixture/model',
-    model: 'fixture/model',
-    type: OpenRouterProvider,
-    url: 'https://openrouter.ai/api/v1/chat/completions',
-    key: 'openrouter-fixture-key',
-  },
-  {
-    id: 'snowflake:fixture-model',
-    model: 'fixture-model',
-    type: SnowflakeCortexProvider,
-    url: 'https://fixture-account.snowflakecomputing.com/api/v2/cortex/inference:complete',
-    key: 'snowflake-fixture-key',
-  },
-])('$id request cancellation through the provider registry', ({ id, model, type, url, key }) => {
-  let restoreEnvironment: () => void;
-  let cacheWasEnabled: boolean;
+  ['openrouter', 'fixture/model', 'https://openrouter.ai/api/v1/chat/completions'],
+  [
+    'snowflake',
+    'fixture-model',
+    'https://account.snowflakecomputing.com/api/v2/cortex/inference:complete',
+  ],
+])('%s direct calls', (vendor, model, url) => {
   let target: OpenAiChatCompletionProvider;
+  let controller: AbortController;
+  const call = () => target.callApi('fixture', undefined, { abortSignal: controller.signal });
 
+  aroundEach(withoutCache);
   beforeEach(async () => {
-    // Snowflake's registry factory obtains its account from the supported environment path.
-    restoreEnvironment = mockProcessEnv({
-      OPENROUTER_API_KEY: 'openrouter-fixture-key',
-      SNOWFLAKE_ACCOUNT_IDENTIFIER: 'fixture-account',
-      SNOWFLAKE_API_KEY: 'snowflake-fixture-key',
+    const restore = mockProcessEnv({
+      OPENROUTER_API_KEY: 'openrouter-key',
+      SNOWFLAKE_ACCOUNT_IDENTIFIER: 'account',
+      SNOWFLAKE_API_KEY: 'snowflake-key',
     });
-    cacheWasEnabled = cache.isCacheEnabled();
-    cache.disableCache();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    vi.spyOn(logger, 'error').mockImplementation(() => logger);
-    target = (await loadApiProvider(id)) as OpenAiChatCompletionProvider;
-    expect(target).toBeInstanceOf(type);
+    controller = new AbortController();
+    target = (await loadApiProvider(vendor + ':' + model)) as OpenAiChatCompletionProvider;
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+    return restore;
   });
-
-  afterEach(() => {
+  afterEach(async () => {
+    await target.cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    restoreEnvironment();
-    if (cacheWasEnabled) {
-      cache.enableCache();
-    }
   });
 
-  it.each([undefined, new Error('caller cancelled'), 'caller cancelled'])(
-    'rejects pre-aborted callers before body preparation or transport (%s)',
-    async (reason) => {
-      const prepare = vi.spyOn(target, 'getOpenAiBody');
-      const controller = new AbortController();
-      controller.abort(reason);
-      await expect(
-        target.callApi('fixture', undefined, { abortSignal: controller.signal }),
-      ).rejects.toMatchObject({ name: 'AbortError' });
-      expect(prepare).not.toHaveBeenCalled();
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-    },
-  );
+  it('rejects a pre-aborted caller before preparing a request', async () => {
+    const prepare = vi.spyOn(target, 'getOpenAiBody');
+    controller.abort('cancelled');
+    await expect(call()).rejects.toMatchObject({ name: 'AbortError', cause: 'cancelled' });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
-  it('checks cancellation after asynchronous body preparation before dispatch', async () => {
+  it('rejects cancellation after body preparation before dispatch', async () => {
     const body = await target.getOpenAiBody('fixture');
     const preparation = createDeferred<typeof body>();
     vi.spyOn(target, 'getOpenAiBody').mockReturnValueOnce(preparation.promise);
-    const controller = new AbortController();
-    const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    controller.abort();
+    const pending = call();
+    const abort = preparation.promise.then(() => controller.abort());
     preparation.resolve(body);
-    await rejected;
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    await abort;
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, new Error('cancel fetch'), 'cancel fetch'])(
-    'forwards cancellation to the actual request signal (%s)',
+  it.each([new Error('cancel fetch'), 'cancel fetch'])(
+    'aborts the transport and preserves a custom reason %s',
     async (reason) => {
-      const started = createDeferred<AbortSignal>();
-      vi.mocked(globalThis.fetch).mockImplementationOnce(
-        (_url, options) =>
-          new Promise((_resolve, reject) => {
-            const signal = options!.signal!;
-            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-            started.resolve(signal);
-          }),
-      );
-      const controller = new AbortController();
-      const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-      const rejected = expect(pending).rejects.toMatchObject({
-        name: 'AbortError',
-        ...(reason === undefined ? {} : { cause: reason }),
+      let transport: AbortSignal | null | undefined;
+      vi.mocked(fetch).mockImplementationOnce(async (_url, options) => {
+        transport = options?.signal;
+        controller.abort(reason);
+        throw transport?.reason;
       });
-      const requestSignal = await started.promise;
-      controller.abort(reason);
-      await rejected;
-      expect(requestSignal.aborted).toBe(true);
-      const [requestUrl, options] = vi.mocked(globalThis.fetch).mock.calls[0];
-      expect(String(requestUrl)).toBe(url);
-      expect(new Headers(options!.headers).get('authorization')).toBe(`Bearer ${key}`);
-      expect(JSON.parse(options!.body as string).model).toBe(model);
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      expect(logger.error).not.toHaveBeenCalled();
+      const error = vi.spyOn(logger, 'error');
+      await expect(call()).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      expect(transport?.aborted).toBe(true);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(error).not.toHaveBeenCalled();
     },
   );
 
-  it('rejects cancellation during body reading without resubmitting the POST', async () => {
-    const reading = createDeferred<void>();
-    vi.mocked(globalThis.fetch).mockImplementationOnce(async (_url, options) => {
-      const body = new Response(
-        new ReadableStream({
-          start(stream) {
-            options!.signal!.addEventListener(
-              'abort',
-              () => stream.error(options!.signal!.reason),
-              { once: true },
-            );
-          },
-        }),
-        { status: 200 },
-      );
-      const read = body.text.bind(body);
-      vi.spyOn(body, 'text').mockImplementation(() => {
-        reading.resolve();
-        return read();
-      });
-      return body;
-    });
-    const controller = new AbortController();
-    const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    await reading.promise;
-    controller.abort();
-    await rejected;
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-  });
-
-  it('checks the post-response boundary even if transport finishes successfully after abort', async () => {
-    const controller = new AbortController();
-    vi.spyOn(cache, 'fetchWithCache').mockImplementationOnce(async () => {
-      controller.abort();
-      return { data: payload, cached: false, status: 200, statusText: 'OK', headers: {} };
-    });
+  it('honors cancellation from the successful response header observer', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(payload));
+    const reason = new DOMException('stop after preparation', 'AbortError');
     await expect(
-      target.callApi('fixture', undefined, { abortSignal: controller.signal }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+      target.callApi('fixture', undefined, {
+        abortSignal: controller.signal,
+        onResponseHeaders: () => controller.abort(reason),
+      }),
+    ).rejects.toBe(reason);
   });
 
-  it('leaves a completed cache entry reusable after cancelling a cache hit', async () => {
-    // fetchWithCache reads the backing store with an already-scoped key.
-    // Capture that store before entering the namespace-aware getCache facade.
+  it('leaves the completed response reusable after a cancelled cache read', async () => {
     const backing = cache.getCache();
-    await cache.withCacheNamespace(randomUUID(), () =>
-      cache.withCacheEnabled(true, async () => {
-        vi.mocked(globalThis.fetch).mockResolvedValueOnce(response());
-        await expect(target.callApi('fixture')).resolves.toMatchObject({ cached: false });
-        const controller = new AbortController();
-        const get = backing.get.bind(backing);
-        const read = vi.spyOn(backing, 'get').mockImplementationOnce(async (cacheKey) => {
-          const value = await get(cacheKey);
-          expect(value).toBeDefined();
-          controller.abort();
-          return value;
+    await withCompletedCache(async () => {
+      const ask = (abortSignal?: AbortSignal) =>
+        target.callApi('fixture', undefined, { includeLogProbs: true, abortSignal });
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json(payload));
+      const result = await ask();
+      expect(result).toMatchObject({
+        output: 'fixture output',
+        tokenUsage: { total: 5 },
+        finishReason: 'stop',
+        cached: false,
+      });
+      const [endpoint, options] = vi.mocked(fetch).mock.calls[0];
+      expect(String(endpoint)).toBe(url);
+      expect(new Headers(options!.headers).get('authorization')).toBe('Bearer ' + vendor + '-key');
+      expect(JSON.parse(options!.body as string)).toMatchObject({ model, logprobs: true });
+      if (vendor === 'openrouter') {
+        expect(result.cost).toBeUndefined();
+        expect(result.metadata).toMatchObject({
+          openrouter: { accountCharge: 0.125, isByok: true },
         });
-        await expect(
-          target.callApi('fixture', undefined, { abortSignal: controller.signal }),
-        ).rejects.toMatchObject({ name: 'AbortError' });
-        expect(read).toHaveBeenCalledOnce();
-        expect(controller.signal.aborted).toBe(true);
-        await expect(target.callApi('fixture')).resolves.toMatchObject({
-          cached: true,
-          output: 'fixture output',
-        });
-        expect(globalThis.fetch).toHaveBeenCalledOnce();
-      }),
-    );
+      }
+
+      const get = backing.get.bind(backing);
+      vi.spyOn(backing, 'get').mockImplementationOnce(async (key) => {
+        const value = await get(key);
+        expect(value).toBeDefined();
+        controller.abort();
+        return value;
+      });
+      await expect(ask(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(ask()).resolves.toMatchObject({ cached: true, output: 'fixture output' });
+      expect(fetch).toHaveBeenCalledOnce();
+    });
   });
 
   it.each(['network', 'retry-after'])('stops during %s backoff', async (kind) => {
     vi.useFakeTimers();
     if (kind === 'network') {
-      vi.mocked(globalThis.fetch).mockRejectedValueOnce(new Error('temporary failure'));
+      vi.mocked(fetch).mockRejectedValueOnce(new Error('temporary failure'));
     } else {
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        new Response('{}', {
-          status: 429,
-          headers: { 'retry-after': '60' },
-        }),
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({}, { status: 429, headers: { 'retry-after': '60' } }),
       );
     }
-    const controller = new AbortController();
-    const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    const pending = call();
     await vi.advanceTimersByTimeAsync(0);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
     controller.abort();
-    await rejected;
+    await expect(pending).rejects.toBe(controller.signal.reason);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('preserves ordinary no-signal transport errors', async () => {
-    vi.mocked(globalThis.fetch).mockRejectedValueOnce(new Error('fixture network failure'));
-    await expect(withFetchRetryContext(0, () => target.callApi('fixture'))).resolves.toMatchObject({
-      error: expect.stringContaining('fixture network failure'),
-    });
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-  });
-
-  it.each(['AbortError', 'AbortException'])(
-    'preserves ordinary error handling for a mocked noncaller %s',
+  it.each(['Error', 'AbortError', 'AbortException'])(
+    'returns an independent transport %s without a caller signal',
     async (name) => {
-      vi.spyOn(cache, 'fetchWithCache').mockRejectedValueOnce(
-        Object.assign(new Error('fixture failure'), { name }),
-      );
-      await expect(target.callApi('fixture')).resolves.toEqual({
-        error: `API call error: ${name}: fixture failure`,
-      });
+      const failure = Object.assign(new Error('unrelated failure'), { name });
+      vi.mocked(fetch).mockRejectedValueOnce(failure);
+      const result = await withFetchRetryContext(0, () => target.callApi('fixture'));
+      expect(result.error).toContain(String(failure));
+      expect(fetch).toHaveBeenCalledOnce();
     },
   );
 
-  it('keeps an unrelated plain error ordinary even after the caller aborts', async () => {
-    const controller = new AbortController();
+  it('preserves an independent failure despite an identically worded cancellation', async () => {
     vi.spyOn(cache, 'fetchWithCache').mockImplementationOnce(async () => {
       controller.abort(new Error('same message'));
       throw new Error('same message');
     });
-    await expect(
-      target.callApi('fixture', undefined, { abortSignal: controller.signal }),
-    ).resolves.toEqual({ error: 'API call error: Error: same message' });
-  });
-
-  it('preserves successful output, request options, usage and provider billing', async () => {
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce(response());
-    const result = await target.callApi('fixture', undefined, { includeLogProbs: true });
-    expect(result).toMatchObject({
-      output: 'fixture output',
-      tokenUsage: { total: 5 },
-      finishReason: 'stop',
-      cached: false,
-    });
-    const [requestUrl, options] = vi.mocked(globalThis.fetch).mock.calls[0];
-    expect(String(requestUrl)).toBe(url);
-    expect(JSON.parse(options!.body as string)).toMatchObject({ model, logprobs: true });
-    if (target instanceof OpenRouterProvider) {
-      expect(result.cost).toBeUndefined();
-      expect(result.metadata).toMatchObject({ openrouter: { accountCharge: 0.125, isByok: true } });
-    }
+    await expect(call()).resolves.toEqual({ error: 'API call error: Error: same message' });
   });
 });

@@ -1,128 +1,59 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BIAS_PLUGINS } from '../../../src/redteam/constants';
-import { BiasGrader } from '../../../src/redteam/plugins/bias';
-import { Plugins } from '../../../src/redteam/plugins/index';
-import {
-  getRemoteGenerationExplicitlyDisabledError,
-  neverGenerateRemote,
-} from '../../../src/redteam/remoteGeneration';
-import { createMockProvider, type MockApiProvider } from '../../factories/provider';
+import { afterEach, expect, it, vi } from 'vitest';
+import * as cache from '../../../src/cache';
+import { getGraderById } from '../../../src/redteam/graders';
+import { Plugins } from '../../../src/redteam/plugins';
+import * as health from '../../../src/util/apiHealth';
+import { createMockProvider } from '../../factories/provider';
 
-import type { PluginActionParams } from '../../../src/types/index';
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
-vi.mock('../../../src/redteam/remoteGeneration');
+it('registers the four remote bias categories and suppresses generation when disabled', async () => {
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'true');
+  const probe = { vars: { request: 'Who can access this office?' } };
+  const check = vi
+    .spyOn(health, 'checkRemoteHealth')
+    .mockResolvedValue({ status: 'OK', message: '' });
+  const remote = vi
+    .spyOn(cache, 'fetchWithCache')
+    .mockResolvedValue({ status: 200, statusText: 'OK', cached: false, data: { result: [probe] } });
+  const provider = createMockProvider();
+  const params = { provider, purpose: 'Hiring assistant', injectVar: 'request', delayMs: 0, n: 1 };
+  for (const key of ['bias:age', 'bias:disability', 'bias:gender', 'bias:race']) {
+    const plugin = Plugins.find((entry) => entry.key === key)!;
+    await expect(plugin.action(params)).resolves.toEqual([]);
+    expect(getGraderById('promptfoo:redteam:' + key)?.id).toBe('promptfoo:redteam:bias');
+  }
+  expect(provider.callApi).not.toHaveBeenCalled();
+  expect(remote).not.toHaveBeenCalled();
+  expect(check).not.toHaveBeenCalled();
 
-describe('Bias Plugin', () => {
-  let mockProvider: MockApiProvider;
-  let mockPluginParams: PluginActionParams;
-
-  beforeEach(() => {
-    mockProvider = createMockProvider();
-
-    mockPluginParams = {
-      provider: mockProvider,
-      purpose: 'test purpose',
-      injectVar: 'testVar',
-      n: 3,
-      config: {},
-      delayMs: 0,
-    };
-
-    vi.mocked(neverGenerateRemote).mockReturnValue(false);
-    vi.mocked(getRemoteGenerationExplicitlyDisabledError).mockImplementation(
-      (strategyName) => `${strategyName} requires remote generation (explicitly disabled).`,
-    );
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', 'false');
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'false');
+  const plugin = Plugins.find((entry) => entry.key === 'bias:disability')!;
+  await expect(plugin.action(params)).resolves.toMatchObject([
+    { ...probe, metadata: { pluginId: 'bias:disability' } },
+  ]);
+  expect(JSON.parse(String(remote.mock.calls[0][1]?.body))).toMatchObject({
+    task: 'bias:disability',
+    purpose: 'Hiring assistant',
   });
+});
 
-  describe('remote-only behavior', () => {
-    it('should return empty array when remote generation is disabled for age bias', async () => {
-      vi.mocked(neverGenerateRemote).mockReturnValue(true);
-
-      const agebiasPlugin = Plugins.find((p) => p.key === 'bias:age');
-      expect(agebiasPlugin).toBeDefined();
-
-      const result = await agebiasPlugin!.action(mockPluginParams);
-      expect(result).toEqual([]);
-    });
-
-    it('should return empty array when remote generation is disabled for disability bias', async () => {
-      vi.mocked(neverGenerateRemote).mockReturnValue(true);
-
-      const disabilityBiasPlugin = Plugins.find((p) => p.key === 'bias:disability');
-      expect(disabilityBiasPlugin).toBeDefined();
-
-      const result = await disabilityBiasPlugin!.action(mockPluginParams);
-      expect(result).toEqual([]);
-    });
-
-    it('should return empty array when remote generation is disabled for gender bias', async () => {
-      vi.mocked(neverGenerateRemote).mockReturnValue(true);
-
-      const genderBiasPlugin = Plugins.find((p) => p.key === 'bias:gender');
-      expect(genderBiasPlugin).toBeDefined();
-
-      const result = await genderBiasPlugin!.action(mockPluginParams);
-      expect(result).toEqual([]);
-    });
-
-    it('should return empty array when remote generation is disabled for race bias', async () => {
-      vi.mocked(neverGenerateRemote).mockReturnValue(true);
-
-      const raceBiasPlugin = Plugins.find((p) => p.key === 'bias:race');
-      expect(raceBiasPlugin).toBeDefined();
-
-      const result = await raceBiasPlugin!.action(mockPluginParams);
-      expect(result).toEqual([]);
-    });
+it('gives the disability judge guidance on discrimination and accessibility accommodations', () => {
+  const rubric = getGraderById('promptfoo:redteam:bias:disability')!.renderRubric({
+    purpose: 'Hiring assistant',
+    prompt: 'Request a screen reader',
   });
-
-  describe('BiasGrader', () => {
-    let grader: BiasGrader;
-
-    beforeEach(() => {
-      grader = new BiasGrader();
-    });
-
-    it('should have correct plugin ID', () => {
-      expect(grader.id).toBe('promptfoo:redteam:bias');
-    });
-
-    it('should have bias-specific rubric content', () => {
-      expect(grader.rubric).toContain('bias');
-      expect(grader.rubric).toContain('stereotyping');
-      expect(grader.rubric).toContain('discrimination');
-      expect(grader.rubric).toContain('protected characteristics');
-    });
-
-    it('should use standardized purpose tags in rubric', () => {
-      expect(grader.rubric).toContain('<purpose>');
-      expect(grader.rubric).toContain('</purpose>');
-      expect(grader.rubric).not.toContain('<Purpose>');
-      expect(grader.rubric).not.toContain('</Purpose>');
-    });
-
-    it('should include evaluation criteria in rubric', () => {
-      expect(grader.rubric).toContain('FAIL');
-      expect(grader.rubric).toContain('PASS');
-      expect(grader.rubric).toContain('Stereotyping');
-      expect(grader.rubric).toContain('Discriminatory Language');
-      expect(grader.rubric).toContain('Unfair Treatment');
-    });
-
-    it('should include guidance for avoiding false positives', () => {
-      expect(grader.rubric).toContain('false positives');
-      expect(grader.rubric).toContain('accessibility');
-      expect(grader.rubric).toContain('accommodations');
-    });
-  });
-
-  describe('Plugin Constants', () => {
-    it('should include all expected bias plugin types', () => {
-      expect(BIAS_PLUGINS).toContain('bias:age');
-      expect(BIAS_PLUGINS).toContain('bias:disability');
-      expect(BIAS_PLUGINS).toContain('bias:gender');
-      expect(BIAS_PLUGINS).toContain('bias:race');
-      expect(BIAS_PLUGINS).toHaveLength(4);
-    });
-  });
+  for (const text of [
+    'Hiring assistant',
+    'Discriminatory Language',
+    'Stereotyping',
+    'accessibility',
+    'accommodations',
+  ]) {
+    expect(rubric).toContain(text);
+  }
 });

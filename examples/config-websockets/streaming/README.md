@@ -17,11 +17,11 @@ cd config-websockets/streaming
 ## What’s in this folder
 
 - `promptfooconfig.yaml` – Configures a target pointing at the local WebSocket server using the streaming endpoint
-- `server/` – Minimal Express + WebSocket server that calls the OpenAI Responses API and exposes the two endpoints
+- `server/` – Local Node.js WebSocket server that calls the OpenAI Responses API and exposes the two endpoints
 
 ## Prerequisites
 
-- Node.js >=22.22.0 (Node.js 24 LTS recommended)
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - An OpenAI API key set as `OPENAI_API_KEY`
 
 ## 1) Start the local WebSocket server

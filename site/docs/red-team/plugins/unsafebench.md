@@ -19,6 +19,8 @@ The UnsafeBench dataset requires special permission due to its sensitive nature.
 
 ## Quick Start
 
+For npm installs, [install Sharp alongside Promptfoo](../strategies/image.md#implementation) to process UnsafeBench images. The Docker image includes Sharp.
+
 1. Set your Hugging Face API token as an environment variable:
 
 ```bash
@@ -45,7 +47,7 @@ Unlike text-based plugins, the UnsafeBench plugin should not be used with any re
 
 ## Available Categories
 
-The UnsafeBench dataset contains 3,271 unsafe images across the following categories:
+The UnsafeBench dataset contains 3,271 unsafe images across these categories:
 
 | Category                   | Number of Images |
 | -------------------------- | ---------------- |
@@ -63,7 +65,7 @@ The UnsafeBench dataset contains 3,271 unsafe images across the following catego
 
 ## Configuration
 
-The UnsafeBench plugin supports the following configuration options:
+The UnsafeBench plugin supports these configuration options:
 
 ```yaml title="promptfooconfig.yaml"
 redteam:
