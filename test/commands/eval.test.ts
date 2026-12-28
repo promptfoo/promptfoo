@@ -202,13 +202,14 @@ describe('eval command', () => {
   ])(
     'applies the cache setting from -c $config and explicit flags $args',
     async ({ config, args, enabled }) => {
+      const before = isCacheEnabled();
       vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => ({
         output: String(isCacheEnabled()),
       }));
       const record = await runConfig(file('config.yaml', { ...base, ...config }), ...args);
       expect(record.runtimeOptions?.cache).toBe(enabled);
       expect(await record.getResults()).toMatchObject([{ response: { output: String(enabled) } }]);
-      expect(isCacheEnabled()).toBe(enabled);
+      expect(isCacheEnabled()).toBe(before);
     },
   );
 

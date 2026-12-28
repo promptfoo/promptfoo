@@ -485,3 +485,13 @@ describe('cache diagnostics', () => {
     expect(input.headers.get('x-promptfoo-silent')).toBe('true');
   });
 });
+
+it('shares a namespaced view inside a call and isolates nested namespaces', async () => {
+  await withCacheNamespace('outer', async () => {
+    const outer = getCache();
+    await withCacheNamespace('inner', async () => {
+      expect(getCache()).not.toBe(outer);
+    });
+    expect(getCache()).toBe(outer);
+  });
+});

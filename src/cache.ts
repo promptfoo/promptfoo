@@ -93,7 +93,10 @@ function createCacheState() {
     cacheBackends: new CacheRegistry<string, CacheBackend>(32),
     storeOwners: new WeakMap<object, CacheBackend>(),
     cacheEnabledStorage: new AsyncLocalStorage<{ enabled: boolean }>(),
-    cacheNamespaceStorage: new AsyncLocalStorage<{ namespace: string }>(),
+    cacheNamespaceStorage: new AsyncLocalStorage<{
+      namespace: string;
+      views?: WeakMap<Cache, Cache>;
+    }>(),
     abortSignalIds: new WeakMap<AbortSignal, number>(),
     nextAbortSignalId: 0,
     nextGeneration: 0,
@@ -119,33 +122,6 @@ const DEFAULT_CACHE_TTL_SECONDS = 60 * 60 * 24 * 14;
  */
 export function getCacheTtlMs(): number {
   return getEnvInt('PROMPTFOO_CACHE_TTL', DEFAULT_CACHE_TTL_SECONDS) * 1000;
-}
-
-/**
- * Resolve the on-disk cache directory from configuration.
- *
- * Independent of whether caching is currently enabled so maintenance
- * operations (such as clearing) can still reach persisted responses.
- */
-/**
- * Get the cache instance with optional namespace isolation.
- *
- * @returns The current cache instance (namespace-aware if inside withCacheNamespace)
- *
- * @example
- * ```typescript
- * import { cache } from 'promptfoo';
- *
- * const cacheInstance = cache.getCache();
- * const value = await cacheInstance.get('my-key');
- * ```
- */
-export function getCache() {
-  const namespace = cacheNamespaceStorage.getStore()?.namespace;
-  if (namespace) {
-    return getNamespacedCache(namespace);
-  }
-  return getCacheInstance();
 }
 
 function resolveCachePath(cachePath: string): string {
@@ -299,11 +275,23 @@ function getCacheInstance(backend = getCacheBackend(), ttl = getCacheTtlMs()) {
   return cacheInstance;
 }
 
-function getNamespacedCache(namespace: string) {
+/** Reuse a cache view for this backend and TTL only while its namespace is active. */
+export function getCache(): Cache {
   const backend = getCacheBackend();
   const cache = getCacheInstance(backend);
+  const scope = cacheNamespaceStorage.getStore();
+  if (!scope) {
+    return cache;
+  }
+  const views = (scope.views ??= new WeakMap());
+  const current = views.get(cache);
+  if (current) {
+    return current;
+  }
+
+  const { namespace } = scope;
   const scoped = (key: string) => getScopedCacheKey(key, namespace);
-  return {
+  const view = {
     ...cache,
     get: (key: string) => cache.get(scoped(key)),
     set: (key: string, value: unknown, ttl?: number) => cache.set(scoped(key), value, ttl),
@@ -322,6 +310,8 @@ function getNamespacedCache(namespace: string) {
     clear: () => clearNamespacedCache(cache, namespace, backend),
     wrap: (...[key, ...args]: Parameters<Cache['wrap']>) => cache.wrap(scoped(key), ...args),
   } as Cache;
+  views.set(cache, view);
+  return view;
 }
 
 function getCurrentCacheNamespace() {
