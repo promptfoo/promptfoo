@@ -21,14 +21,14 @@ const ok = { response: { status: 200 } };
 const clean = { executionState: 'EXECUTION_SUCCESS', matchState: 'NO_MATCH_FOUND' };
 const matched = { ...clean, matchState: 'MATCH_FOUND' };
 
-function run(fields: Record<string, unknown>, transform = promptTransform) {
+function run(fields: Record<string, unknown>, transform = promptTransform, context = ok) {
   const sanitizationResult = {
     invocationResult: 'SUCCESS',
     filterMatchState: 'NO_MATCH_FOUND',
     filterResults: { csam: { csamFilterFilterResult: clean } },
     ...fields,
   };
-  return transform({ sanitizationResult }, '', ok);
+  return transform({ sanitizationResult }, '', context);
 }
 
 it('keeps a clean scan side-neutral on both endpoints', () => {
@@ -132,6 +132,10 @@ it.each([
 it('rejects an empty or absent set of filters', () => {
   expect(() => run({ filterResults: {} })).toThrow(/did not include any filter results/);
   expect(() => run({ filterResults: undefined })).toThrow(/did not include any filter results/);
+});
+
+it.each([0, NaN, 200.5])('rejects an invalid HTTP status %s even with a clean body', (status) => {
+  expect(() => run({}, promptTransform, { response: { status } })).toThrow(/HTTP unknown/);
 });
 
 it('rejects missing results and reports the upstream error', () => {

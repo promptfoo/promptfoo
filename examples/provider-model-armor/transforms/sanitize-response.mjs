@@ -53,17 +53,15 @@ function matched(name, result) {
   return state === 'MATCH_FOUND';
 }
 
+function entries(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value) : null;
+}
+
 function raiReasons(result, match) {
   const reasons = [];
   const { raiFilterTypeResults = {} } = result;
-  if (
-    !raiFilterTypeResults ||
-    typeof raiFilterTypeResults !== 'object' ||
-    Array.isArray(raiFilterTypeResults)
-  ) {
-    throw new Error('Invalid Model Armor RAI categories');
-  }
-  const types = Object.entries(raiFilterTypeResults);
+  const types = entries(raiFilterTypeResults);
+  if (!types) throw new Error('Invalid Model Armor RAI categories');
   for (const [type, child] of types) {
     if (matched('rai', child)) {
       reasons.push(`RAI: ${RAI_TYPES.get(type.toLowerCase()) ?? 'unknown category'}`);
@@ -101,7 +99,10 @@ function filterReasons([name, envelope]) {
 
 function evaluateSanitizationResult(json, context, direction) {
   const status = context?.response?.status;
-  if ((status && (status < 200 || status >= 300)) || json?.error) {
+  if (
+    (status !== undefined && (!Number.isInteger(status) || status < 200 || status >= 300)) ||
+    json?.error
+  ) {
     const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : 'unknown';
     throw new Error(
       `Model Armor request failed with HTTP ${code}${code === 401 ? ' Unauthorized' : ''}`,
@@ -118,18 +119,11 @@ function evaluateSanitizationResult(json, context, direction) {
     );
   }
 
-  const filterResults = result.filterResults;
-  if (
-    !filterResults ||
-    typeof filterResults !== 'object' ||
-    Array.isArray(filterResults) ||
-    Object.keys(filterResults).length === 0
-  ) {
+  const filters = entries(result.filterResults);
+  if (!filters?.length) {
     throw new Error('Model Armor response did not include any filter results');
   }
-
-  const reasons = Object.entries(filterResults).flatMap(filterReasons);
-
+  const reasons = filters.flatMap(filterReasons);
   const matchState = result.filterMatchState;
   if (!VALID_MATCH_STATES.has(matchState)) {
     throw new Error('Unknown Model Armor filter match state');
