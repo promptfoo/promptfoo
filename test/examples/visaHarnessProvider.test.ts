@@ -350,7 +350,7 @@ describe('VVAH example provider', () => {
         expect(result.error).toContain('could not confirm descendant termination');
         expect(result.error).toContain(cwd);
         expect(result.output).toBeUndefined();
-        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+        expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
         await expect(access(cwd)).resolves.toBeUndefined();
       } finally {
         await rm(cwd, { recursive: true, force: true });
