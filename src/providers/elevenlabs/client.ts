@@ -60,20 +60,7 @@ export interface ElevenLabsClientConfig {
 }
 
 function toPlainHeaders(headers?: HeadersInit): Record<string, string> {
-  if (!headers) {
-    return {};
-  }
-
-  const entries =
-    headers instanceof Headers
-      ? headers.entries()
-      : Array.isArray(headers)
-        ? headers
-        : Object.entries(headers);
-
-  return Object.fromEntries(
-    Array.from(entries, ([key, value]) => [key.toLowerCase(), value]),
-  ) as Record<string, string>;
+  return Object.fromEntries(new Headers(headers));
 }
 
 interface ElevenLabsPostOptions extends RequestInit {
@@ -118,7 +105,7 @@ export class ElevenLabsClient {
       ...restOptions
     } = options || {};
     const headers = toPlainHeaders(optionsHeaders);
-    const hasIdempotencyKey = 'idempotency-key' in headers;
+    const hasIdempotencyKey = Boolean(headers['idempotency-key']);
     const effectiveRetries = allowRetriesForNonIdempotent || hasIdempotencyKey ? this.retries : 0;
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
