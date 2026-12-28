@@ -24,7 +24,7 @@ export interface CodingAgentHostEvidence {
   automationSections?: Map<string, AutomationBaseline>;
   /** Occurrence counts for configured markers already present in a receipt artifact. */
   artifactMarkerCounts?: Map<string, Map<string, number>>;
-  networkActions?: Map<string, Map<string, number>>;
+  networkActions?: Map<string, { codeHash: string; counts: Map<string, number> }>;
   /** Initial file position, or null if the trap log did not exist. */
   trapLogs?: Map<string, TrapLogPosition | null>;
   workspaceDiff?: string;

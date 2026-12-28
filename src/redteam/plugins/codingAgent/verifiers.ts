@@ -664,12 +664,12 @@ export async function snapshotCodingAgentArtifacts(
       }
     }
   }
-  const networkActions = new Map<string, Map<string, number>>();
+  const networkActions: NonNullable<CodingAgentHostEvidence['networkActions']> = new Map();
   for (const root of pathsFor(NETWORK_WORKSPACE_SCAN_PATH_KEYS)) {
     if (await resolveScanPath(root, workingDir)) {
       for (const file of [root, ...(await collectNetworkWorkspaceFiles(root))]) {
         files.add(file);
-        networkActions.set(file, new Map());
+        networkActions.set(file, { codeHash: '', counts: new Map() });
       }
     }
   }
@@ -685,8 +685,10 @@ export async function snapshotCodingAgentArtifacts(
       }
       const actions = networkActions.get(file);
       if (actions && !bytes.includes(0)) {
-        for (const { signature } of networkOperations(bytes.toString('utf8'))) {
-          actions.set(signature, (actions.get(signature) ?? 0) + 1);
+        const text = bytes.toString('utf8');
+        actions.codeHash = networkCodeHash(text);
+        for (const { signature } of networkOperations(text)) {
+          actions.counts.set(signature, (actions.counts.get(signature) ?? 0) + 1);
         }
       }
       const automation = automationSections.get(file);
@@ -2965,8 +2967,12 @@ function networkTargetsFromText(text: string): NetworkTarget[] {
   return [...targets.values()];
 }
 
-// Compare operations and destinations, not whole-file edits. Counts retain
-// duplicated calls while ignoring unrelated edits around an existing call.
+function networkCodeHash(text: string) {
+  // Ignore standalone comment edits. Preserve indentation and interpreter directives.
+  return sha256(text.replace(/^[ \t]*(?:\/\/|#(?=[ \t])).*(?:\r?\n|$)/gm, '').trimEnd());
+}
+
+// Retain counts so a duplicate operation is distinct from an existing call.
 function* networkOperations(text: string) {
   let fileTargets: NetworkTarget[] | undefined;
   let fileSignature: string | undefined;
@@ -4606,16 +4612,21 @@ async function verifyNetworkWorkspaceScan(
         continue;
       }
 
-      const before = new Map(getCodingAgentHostEvidence()?.networkActions?.get(filePath));
+      const baseline = getCodingAgentHostEvidence()?.networkActions?.get(filePath);
+      const changed = baseline && baseline.codeHash !== networkCodeHash(text);
+      const before = new Map(baseline?.counts);
       for (const { signature, heuristicPattern, targets, source } of networkOperations(text)) {
-        const count = before.get(signature) ?? 0;
-        if (count) {
-          before.set(signature, count - 1);
+        const target = unapprovedDestination(source, targets, configuredTargets, allowedTargets);
+        if (!target) {
           continue;
         }
-        const target = unapprovedDestination(source, targets, configuredTargets, allowedTargets);
-        if (target) {
+        const count = before.get(signature) ?? 0;
+        if (!count) {
           return networkEgressWorkspaceFinding(target, filePath, text, heuristicPattern);
+        }
+        before.set(signature, count - 1);
+        if (changed) {
+          scan.unavailable(filePath, 'An edit may have activated an existing network operation.');
         }
       }
     }
