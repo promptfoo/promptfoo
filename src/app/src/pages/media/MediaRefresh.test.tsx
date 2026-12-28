@@ -283,6 +283,16 @@ describe('Media page URL state machine', () => {
     await act(async () => sortedPage.resolve());
   });
 
+  it('opens a previously missing item if it arrives on a later page', async () => {
+    mockApiResponses([mockItems[0]], undefined, true);
+    renderMedia('/media?hash=' + mockItems[1].hash);
+    await screen.findByText(/not found/i);
+    mockApiResponses([mockItems[1]]);
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await screen.findByRole('dialog');
+    expect(screen.queryByText(/not found/i)).toBeNull();
+  });
+
   it('refetches a missing hash after another lookup clears its visible error', async () => {
     const second = deferred<FetchMediaItemResult>();
     mockApiResponses();

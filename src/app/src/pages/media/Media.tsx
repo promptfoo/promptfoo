@@ -292,7 +292,7 @@ export default function Media() {
     if (
       lastInternalSelectionRef.current === 'cleared' ||
       lastInternalSelectionRef.current === hashParam ||
-      lastResolvedDeepLinkRef.current === hashParam
+      (!linkedItem && lastResolvedDeepLinkRef.current === hashParam)
     ) {
       return;
     }
