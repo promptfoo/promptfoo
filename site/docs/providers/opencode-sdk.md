@@ -17,13 +17,15 @@ When you omit `provider_id` and `model`, OpenCode selects the model using its ow
 
 ## Installation
 
-Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. If you previously relied on the bundled SDK, add it to your project or custom image.
+Install the SDK in the project that runs your evals. Default npm installs and the Promptfoo Docker image omit it. For Docker or Helm, [build a custom image](/docs/usage/self-hosting#2-build-the-docker-image) with `--build-arg INCLUDE_OPENCODE_SDK=true`.
 
 ### 1. Install OpenCode CLI
 
 If Promptfoo starts a local server, [install the OpenCode CLI](https://opencode.ai/docs/) and make it available on `PATH`. You can skip this step when connecting to an existing server with `baseUrl`.
 
 ### 2. Install SDK Package
+
+Skip this step for images built with `INCLUDE_OPENCODE_SDK=true`. The image already includes the locked client and dependency overrides.
 
 The SDK pins an older cross-spawn release. Add this scoped override to your project's root `package.json` before installing to keep that dependency on a patched, compatible version:
 

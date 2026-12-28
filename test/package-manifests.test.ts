@@ -202,10 +202,10 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return (
-          args.join(' ') !==
-          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
-        );
+        return ![
+          'delete peerDependenciesMeta.@opencode-ai/sdk',
+          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp',
+        ].includes(args.join(' '));
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';
