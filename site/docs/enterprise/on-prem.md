@@ -25,7 +25,7 @@ A fresh installation lets the first person who reaches setup create the administ
 
 ## Install with Docker Compose
 
-1. Authenticate Docker to the supplied registry. In the extracted bundle directory, copy `.env.example` to `.env`, restrict access with `chmod 600 .env`, and set `PROMPTFOO_IMAGE` and `PROMPTFOO_AUTH_IMAGE` to the supplied digest-pinned image references. Check that `keys/onprem-license-public.pem` contains the supplied verification public key.
+1. Authenticate Docker to the supplied registry. In the extracted bundle directory, create a private configuration with `(umask 077; set -C; cat .env.example > .env)`. If `.env` already exists, keep it and run `chmod 600 .env`. Set `PROMPTFOO_IMAGE` and `PROMPTFOO_AUTH_IMAGE` to the supplied digest-pinned image references. Check that `keys/onprem-license-public.pem` contains the supplied verification public key.
 2. For custom hostnames, set the [application URLs](#application-urls) first. Prepare the configuration and list the resolved images from the bundle directory.
 
    ```bash
