@@ -1,5 +1,6 @@
 import { looksLikeCredentialValue, omitPersistedSensitiveValues } from '@app/stores/evalConfig';
 import { isPlainObject } from '@app/utils/isPlainObject';
+import { redactAzureBlobSasTokens } from '@promptfoo/util/sanitizer';
 import type { UnifiedConfig } from '@promptfoo/types';
 
 import type { Config } from '../types';
@@ -107,7 +108,7 @@ export function getDraftCredentialError(config: Partial<Config>) {
     return 'Re-enter or remove the missing test generation credential, or use an environment variable reference.';
   }
   return needsCredential(provider) ||
-    needsCredential([config.inputs, defaultTest, prompts, plugins, strategies], 'overrides')
+    needsCredential([defaultTest, prompts, plugins, strategies], 'overrides')
     ? RESTORE_OVERRIDE
     : null;
 }
@@ -119,8 +120,7 @@ export function wizardDraft(config: Config): Config | undefined {
     {
       ...rest,
       targets: [{ ...target, inputs: undefined }],
-      // Input keys can be named session_token. Sanitize them as descriptions.
-      redteam: { provider, plugins, strategies, inputs: target?.inputs },
+      redteam: { provider, plugins, strategies },
     } as Partial<UnifiedConfig>,
     INLINE_MISSING,
   );
@@ -128,9 +128,9 @@ export function wizardDraft(config: Config): Config | undefined {
     return undefined;
   }
 
-  const { inputs, ...options } = redteam;
-  const saved = { ...draft, ...options, target: targets[0] } as Config;
-  saved.target.inputs = inputs;
+  const saved = { ...draft, ...redteam, target: targets[0] } as Config;
+  // Input keys like session_token name variables. Scrub their descriptions without dropping keys.
+  saved.target.inputs = redactAzureBlobSasTokens(target?.inputs, INLINE_MISSING);
   markMissing(config, saved);
   return saved;
 }

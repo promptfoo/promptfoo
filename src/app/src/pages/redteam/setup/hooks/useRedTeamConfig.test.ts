@@ -375,7 +375,7 @@ describe('useRedTeamConfig', () => {
 
   it('keeps input names without restoring signed URLs in their descriptions', () => {
     const inputs = { session_token: 'Identifier', file: 'az://container/file?sig=input-secret' };
-    useRedTeamConfig.getState().updateConfig('target', { id: 'http', inputs });
+    useRedTeamConfig.getState().updateConfig('target', { id: 'http', config: {}, inputs });
     expect(window.localStorage.getItem('redTeamConfig')).not.toContain('input-secret');
     expect(readStoredConfig().target.inputs?.session_token).toBe('Identifier');
     expect(getDraftCredentialError(readStoredConfig())).toMatch(/target credential/);
