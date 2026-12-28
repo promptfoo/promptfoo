@@ -17,6 +17,7 @@ import { resolveModelSettings } from './agents-model-settings';
 import type {
   Handoff,
   InputGuardrail,
+  OpenAIConversationsSessionOptions,
   Tool as OpenAiTool,
   OutputGuardrail,
   Session,
@@ -179,12 +180,20 @@ export async function loadOutputGuardrails(
   throw new Error('Invalid output guardrails configuration: expected file:// URL or array');
 }
 
+export type OpenAiAgentsSessionClientFactory = (
+  options?: Pick<
+    OpenAIConversationsSessionOptions,
+    'apiKey' | 'baseURL' | 'organization' | 'project'
+  >,
+) => OpenAIConversationsSessionOptions['client'];
+
 /**
  * Load a persistent conversation session from config, file export, or factory.
  */
 export async function loadSessionDefinition(
   sessionConfig?: OpenAiAgentsSessionConfig,
   context?: any,
+  getClient?: OpenAiAgentsSessionClientFactory,
 ): Promise<Session | undefined> {
   if (!sessionConfig) {
     return undefined;
@@ -196,7 +205,7 @@ export async function loadSessionDefinition(
   }
 
   if (isSessionDefinition(resolved)) {
-    return createSessionFromDefinition(resolved, context);
+    return createSessionFromDefinition(resolved, context, getClient);
   }
 
   throw new Error(
@@ -436,29 +445,12 @@ export async function loadValueFromFile<T>(filePath: string, label: string): Pro
   }
 }
 
-/**
- * Resolve file:// path to absolute file system path
- */
+// Keep session scope and transport overrides tied to the context that resolves agent files.
+export const agentEnvironment: Pick<typeof cliState, 'envScope' | 'withEnv'> = cliState;
+
 function resolveFilePath(filePath: string): string {
-  // Remove file:// prefix
   const cleanPath = filePath.replace(/^file:\/\//, '');
-
-  // If it's already absolute, return it
-  if (path.isAbsolute(cleanPath)) {
-    return cleanPath;
-  }
-
-  // Otherwise, resolve relative to current working directory
-  const basePath = cliState.basePath || process.cwd();
-  const resolvedPath = path.resolve(basePath, cleanPath);
-
-  logger.debug('[AgentsLoader] Resolved file path', {
-    original: filePath,
-    basePath,
-    resolved: resolvedPath,
-  });
-
-  return resolvedPath;
+  return path.isAbsolute(cleanPath) ? cleanPath : path.resolve(cliState.basePath || '', cleanPath);
 }
 
 async function resolveConfigValue<T>(
@@ -505,6 +497,7 @@ function isSessionDefinition(value: unknown): value is OpenAiAgentsSessionDefini
 async function createSessionFromDefinition(
   definition: OpenAiAgentsSessionDefinition,
   context?: any,
+  getClient?: OpenAiAgentsSessionClientFactory,
 ): Promise<Session> {
   switch (definition.type) {
     case 'memory': {
@@ -513,13 +506,21 @@ async function createSessionFromDefinition(
     }
     case 'openai-conversations': {
       const { type: _type, ...options } = definition;
-      return new OpenAIConversationsSession(options);
+      return new OpenAIConversationsSession({
+        ...options,
+        client: options.client ?? getClient?.(options),
+      });
     }
     case 'openai-responses-compaction': {
       const { type: _type, underlyingSession, ...options } = definition;
-      const resolvedUnderlyingSession = await loadSessionDefinition(underlyingSession, context);
+      const resolvedUnderlyingSession = await loadSessionDefinition(
+        underlyingSession,
+        context,
+        getClient,
+      );
       return new OpenAIResponsesCompactionSession({
         ...options,
+        client: options.client ?? getClient?.(),
         ...(resolvedUnderlyingSession ? { underlyingSession: resolvedUnderlyingSession } : {}),
       });
     }

@@ -474,14 +474,18 @@ describe('session history', () => {
     return { entered, release };
   }
 
-  it.each(['memory', 'factory'] as const)(
+  it.each(['memory', 'file', 'direct', 'factory'] as const)(
     'serializes simultaneous first calls sharing a %s session',
     async (source) => {
       const shared = new MemorySession();
       const session =
-        source === 'memory'
-          ? { type: 'memory' as const, sessionId: 'support' }
-          : (c?: typeof context) => (c?.vars.tier === 'gold' ? shared : new MemorySession());
+        source === 'file'
+          ? fixture("{type:'memory', sessionId:'support'}")
+          : source === 'direct'
+            ? shared
+            : source === 'memory'
+              ? { type: 'memory' as const, sessionId: 'support' }
+              : (c?: typeof context) => (c?.vars.tier === 'gold' ? shared : new MemorySession());
       const instance = provider({ session });
       const { entered, release } = holdFirstReply();
       const first = instance.callApi('first question', context);
@@ -496,6 +500,42 @@ describe('session history', () => {
       expect(history).toContain('second question');
     },
   );
+
+  it('cancels a pending session factory before running the agent', async () => {
+    const started = createDeferred<void>();
+    const pending = createDeferred<MemorySession>();
+    const instance = provider({
+      session: () => {
+        started.resolve();
+        return pending.promise;
+      },
+    });
+    const controller = new AbortController();
+    const turn = instance.callApi('cancel', context, { abortSignal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await expect(turn).rejects.toMatchObject({ name: 'AbortError' });
+    pending.resolve(new MemorySession());
+    await nextTurn();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('keeps later session turns behind the running turn when a queued turn is canceled', async () => {
+    const instance = provider({ session: { type: 'memory' } });
+    const { entered, release } = holdFirstReply();
+    const first = instance.callApi('first', context);
+    await entered.promise;
+    const controller = new AbortController();
+    const canceled = instance.callApi('cancel', context, { abortSignal: controller.signal });
+    const later = instance.callApi('later', context);
+    await nextTurn();
+    controller.abort();
+    await expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests).toHaveLength(1);
+    release.resolve();
+    await Promise.all([first, later]);
+    expect(JSON.stringify(requests[1].input)).toContain('first answer');
+  });
 
   it('runs a file session factory per call and keeps different sessions independent', async () => {
     const session = fixture(

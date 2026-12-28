@@ -849,7 +849,10 @@ async function callActiveProvider({
           ? rateLimitRegistry.execute(
               activeProvider,
               callApi,
-              createProviderRateLimitOptions(abortSignal),
+              createProviderRateLimitOptions(
+                abortSignal,
+                activeProvider.usesOriginalProvider ? originalProvider : undefined,
+              ),
             )
           : callApi(),
     );

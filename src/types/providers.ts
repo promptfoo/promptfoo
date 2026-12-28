@@ -160,6 +160,8 @@ export interface ApiProvider extends MinimalApiProvider {
    * replacing that behavior can override this with false to use scheduler retries.
    */
   handlesOwnRetries?: boolean;
+  /** Delegates to context.originalProvider and inherits its retry ownership. */
+  usesOriginalProvider?: boolean;
   getSessionId?: () => string;
   /** Image content format accepted by this adapter for multimodal prompts. */
   getImageInputFormat?: () => 'openai' | 'responses' | 'anthropic' | 'google';

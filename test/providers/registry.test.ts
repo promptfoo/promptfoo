@@ -1875,3 +1875,12 @@ describe('OpenAI text API routing', () => {
     },
   );
 });
+
+it.each(['azure', 'openai:codex-sdk'])('leaves independent proxy keys intact for %s', (id) => {
+  expect(
+    mergeProviderEnv(id, { https_proxy: 'http://suite.example' }, { HTTPS_PROXY: '' }),
+  ).toEqual({
+    https_proxy: 'http://suite.example',
+    HTTPS_PROXY: '',
+  });
+});

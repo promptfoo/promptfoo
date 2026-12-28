@@ -109,7 +109,7 @@ export class OpenAiGenericProvider implements ApiProvider {
       return undefined;
     }
     return (
-      config.organization || this.env?.OPENAI_ORGANIZATION || getEnvString('OPENAI_ORGANIZATION')
+      config.organization ?? this.env?.OPENAI_ORGANIZATION ?? getEnvString('OPENAI_ORGANIZATION')
     );
   }
 
