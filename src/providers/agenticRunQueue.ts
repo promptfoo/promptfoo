@@ -1,4 +1,6 @@
 import { createDeferred } from '../util/deferred';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
+
 export function createAbortError(message: string): Error {
   const error = new Error(message);
   error.name = 'AbortError';
@@ -50,29 +52,14 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
   }
 
   async wait(previousRun: Promise<void>, abortSignal: AbortSignal | undefined): Promise<void> {
-    const previousRunDone = previousRun.catch(() => undefined);
-
-    if (!abortSignal) {
-      await previousRunDone;
-      return;
-    }
-
-    if (abortSignal.aborted) {
-      throw createAbortError(this.#abortMessage);
-    }
-
-    let onAbort: (() => void) | undefined;
-    const abortPromise = new Promise<void>((_, reject) => {
-      onAbort = () => reject(createAbortError(this.#abortMessage));
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-    });
-
+    // A failed predecessor releases its slot. Cancellation only stops this waiter.
     try {
-      await Promise.race([previousRunDone, abortPromise]);
-    } finally {
-      if (onAbort) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
+      await waitForPromiseWithAbort(
+        previousRun.catch(() => undefined),
+        abortSignal,
+      );
+    } catch (error) {
+      throw abortSignal?.aborted ? createAbortError(this.#abortMessage) : error;
     }
   }
 }
