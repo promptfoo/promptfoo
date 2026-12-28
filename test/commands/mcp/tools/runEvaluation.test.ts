@@ -373,6 +373,15 @@ describe('runEvaluation tool', () => {
       expect(result.content[0].text).toContain('No providers matched filter');
     });
 
+    it('protects inputs when an unfiltered evaluation fails before privacy can be determined', async () => {
+      const { doEval } = await import('../../../../src/node/doEval');
+      const { handler } = await getRunEvaluationTool();
+      vi.mocked(doEval).mockRejectedValueOnce(new Error('PRIVATE_TEST_INPUT'));
+      const result = await handler({ configPath: 'test.yaml' });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).not.toContain('PRIVATE_TEST_INPUT');
+    });
+
     it('should return an error when config resolution fails instead of terminating the host', async () => {
       const { ConfigResolutionError, resolveConfigs } = await import(
         '../../../../src/util/config/load'

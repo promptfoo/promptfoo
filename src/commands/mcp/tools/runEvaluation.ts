@@ -366,7 +366,15 @@ export function registerRunEvaluationTool(server: McpServer) {
 
           // Run the evaluation using the existing doEval function
           startTime = Date.now();
-          evalResult = await doEval(cmdObj, defaultConfig, defaultConfigPath, evaluateOptions);
+          // Setup failures may include private inputs before the suite is available.
+          evalResult = await doEval(
+            cmdObj,
+            defaultConfig,
+            defaultConfigPath,
+            evaluateOptions,
+          ).catch(() => {
+            throw new Error('Evaluation failed. Check the configuration and test inputs.');
+          });
         }
 
         const duration = Date.now() - startTime;
