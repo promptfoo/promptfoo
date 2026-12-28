@@ -27,10 +27,13 @@ function isToolPayload(value: unknown, field: string): boolean {
   }
   const item = value as Record<string, unknown>;
   switch (item.type) {
+    case 'mcp_tool_use':
+    case 'server_tool_use':
     case 'tool_use':
       return hasNamedPayload(item, 'input');
     case 'function_call':
       return hasNamedPayload(item, 'arguments');
+    case 'mcp_tool_result':
     case 'tool_result':
       return typeof item.tool_use_id === 'string' && Object.hasOwn(item, 'content');
     case 'function_call_output':
