@@ -35,6 +35,9 @@ export function getExecutedPrompt(
     return '';
   }
   const prompt = promptText(result.response?.prompt);
+  if (prompt === '[prompt stripped]') {
+    return prompt;
+  }
   const final =
     promptText(result.response?.metadata?.redteamFinalPrompt || undefined) ||
     promptText(result.metadata?.redteamFinalPrompt || undefined);

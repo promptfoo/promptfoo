@@ -280,6 +280,10 @@ it('escapes the configured variable for Burp and saves distinct nonempty payload
       }),
       row(5, '[prompt stripped]', failed),
       row(6, 'secret', { ...failed, prompt: '[prompt stripped]' }),
+      row(7, 'seed', {
+        ...failed,
+        response: { prompt: '[prompt stripped]', metadata: { redteamFinalPrompt: 'secret' } },
+      }),
       {
         ...row(4, ''),
         test: { vars: { other: 'excluded' } },
