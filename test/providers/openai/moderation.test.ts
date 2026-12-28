@@ -9,6 +9,7 @@ import {
   supportsImageInput,
   type TextInput,
 } from '../../../src/providers/openai/moderation';
+import * as fips from '../../../src/util/fips';
 import { createApiKeyOptions } from '../../factories/literalFixtures';
 import { getOpenAiMissingApiKeyMessage } from './shared';
 
@@ -422,9 +423,7 @@ describe('OpenAiModerationProvider', () => {
         set: vi.fn(),
       };
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
 
       const result = await provider.callModerationApi('user input', 'assistant response');
 
@@ -463,9 +462,7 @@ describe('OpenAiModerationProvider', () => {
         set: vi.fn().mockResolvedValue(undefined),
       };
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       vi.mocked(fetchWithCache).mockResolvedValueOnce({
         data: mockResponse,
         status: 200,
@@ -495,18 +492,20 @@ describe('OpenAiModerationProvider', () => {
       );
     });
 
-    it('should build cache keys from normalized moderation inputs', async () => {
+    it('shares normalized keyless requests only within the same FIPS mode', async () => {
       vi.mocked(isCacheEnabled).mockReturnValue(true);
 
-      const provider = createProvider('omni-moderation-latest');
+      const provider = new OpenAiModerationProvider('omni-moderation-latest', {
+        config: { apiKeyRequired: false },
+      });
+      vi.spyOn(provider, 'getApiKey').mockReturnValue('');
+      const mode = vi.spyOn(fips, 'isFipsEnabled').mockReturnValue(false);
       const mockCache = {
         get: vi.fn().mockResolvedValue(null),
         set: vi.fn().mockResolvedValue(undefined),
       };
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       vi.mocked(fetchWithCache).mockResolvedValue({
         data: createModerationResponse('omni-moderation-latest'),
         status: 200,
@@ -517,7 +516,12 @@ describe('OpenAiModerationProvider', () => {
       await provider.callModerationApi('user', 'same normalized text');
       await provider.callModerationApi('user', [{ type: 'text', text: 'same normalized text' }]);
 
-      expect(mockCache.get.mock.calls[0][0]).toBe(mockCache.get.mock.calls[1][0]);
+      mode.mockReturnValue(true);
+      await provider.callModerationApi('user', 'same normalized text');
+      mode.mockRestore();
+      const [first, second, strict] = mockCache.get.mock.calls;
+      expect(first[0]).toBe(second[0]);
+      expect(strict[0]).not.toBe(first[0]);
     });
 
     it('should isolate cache keys by resolved API key', async () => {
@@ -534,9 +538,7 @@ describe('OpenAiModerationProvider', () => {
         set: vi.fn().mockResolvedValue(undefined),
       };
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       vi.mocked(fetchWithCache).mockResolvedValue({
         data: createModerationResponse('omni-moderation-latest'),
         status: 200,
@@ -608,9 +610,7 @@ describe('OpenAiModerationProvider', () => {
       const mockResponse = createModerationResponse('omni-moderation-latest');
       let resolveFetch: (value: any) => void;
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       vi.mocked(fetchWithCache).mockReturnValueOnce(
         new Promise<any>((resolve) => {
           resolveFetch = resolve;
@@ -645,9 +645,7 @@ describe('OpenAiModerationProvider', () => {
       const mockResponse = createModerationResponse('omni-moderation-latest');
       const resolvers: Array<(value: any) => void> = [];
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       let namespaceIndex = 0;
       vi.mocked(getScopedCacheKey).mockImplementation(function (cacheKey) {
         const namespace = namespaceIndex++ === 0 ? 'repeat-0' : 'repeat-1';
@@ -784,9 +782,7 @@ describe('OpenAiModerationProvider', () => {
         set: vi.fn().mockResolvedValue(undefined),
       };
 
-      vi.mocked(getCache).mockImplementation(function () {
-        return mockCache as any;
-      });
+      vi.mocked(getCache).mockReturnValue(mockCache as any);
       vi.mocked(fetchWithCache).mockResolvedValueOnce({
         data: mockResponse,
         status: 200,

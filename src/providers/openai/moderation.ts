@@ -87,10 +87,6 @@ function hashModerationCacheValue(value: unknown): string {
   return createHmac('sha256', OPENAI_MODERATION_CACHE_HASH_KEY).update(serialized).digest('hex');
 }
 
-function getOpenAIModerationAuthCacheNamespace(apiKey: string): string {
-  return fingerprintCacheIdentity(apiKey, OPENAI_MODERATION_CACHE_HASH_KEY);
-}
-
 function fetchOpenAIModerationWithDedupe(
   inflightCacheKey: string,
   fetcher: () => Promise<OpenAIModerationFetchResult>,
@@ -192,7 +188,11 @@ function getModerationCacheKey(
         : undefined,
   };
 
-  return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${identity.apiKey ? getOpenAIModerationAuthCacheNamespace(identity.apiKey) : 'no-api-key'}:${hashModerationCacheValue(content)}`;
+  const namespace = fingerprintCacheIdentity(
+    identity.apiKey ?? '',
+    OPENAI_MODERATION_CACHE_HASH_KEY,
+  );
+  return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${namespace}:${hashModerationCacheValue(content)}`;
 }
 
 export function supportsImageInput(modelName: string): boolean {
