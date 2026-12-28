@@ -24,6 +24,9 @@ export const BEDROCK_OPENAI_MANTLE_REGIONS = new Map<string, readonly string[]>(
 
 // Bedrock token prices relative to Standard for models offering these tiers.
 export function bedrockTierMultiplier(tier?: string | null): number | undefined {
+  if (tier == null || tier === 'default' || tier === 'standard') {
+    return 1;
+  }
   return tier === 'priority' ? 1.75 : tier === 'flex' ? 0.5 : undefined;
 }
 

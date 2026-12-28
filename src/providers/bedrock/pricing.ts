@@ -535,9 +535,9 @@ export function calculateBedrockCost(
   if (promptTokens === undefined || completionTokens === undefined) {
     return undefined;
   }
-  // Reserved throughput is billed as fixed monthly capacity per reserved TPM, not per token.
-  // The token-only response shape cannot represent that contract without inventing a rate.
-  if (serviceTier?.type === 'reserved') {
+  // Reserved capacity and unknown tiers have no verified token rate.
+  const serviceTierMultiplier = bedrockTierMultiplier(serviceTier?.type);
+  if (serviceTierMultiplier === undefined) {
     return undefined;
   }
 
@@ -613,7 +613,6 @@ export function calculateBedrockCost(
   const isGlobalEndpoint =
     normalizedModelId.startsWith('global.') || normalizedModelId.includes('/global.');
   const geographicMultiplier = isGlobalEndpoint ? 1 : 1.1;
-  const serviceTierMultiplier = bedrockTierMultiplier(serviceTier?.type) ?? 1;
   // Model cards quote global Standard rates per million tokens. The input count
   // here excludes the separately metered cache reads and writes.
   const profileCost = (

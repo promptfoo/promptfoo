@@ -950,7 +950,8 @@ function getBedrockTextRates(
   const region = endpoint?.region ?? options.region ?? config.region;
   // A system profile also identifies Runtime when its adapter uses a customer proxy.
   const runtime = endpoint ? endpoint.service === 'runtime' : profile !== undefined;
-  const standardTier = [undefined, null, 'default', 'standard'].includes(options.serviceTier);
+  const tierMultiplier = bedrockTierMultiplier(options.serviceTier);
+  const standardTier = tierMultiplier === 1;
   const unpricedCacheWrite =
     usage.cacheWrite12hInputTokens > 0 &&
     config.inputCost === undefined &&
@@ -965,7 +966,6 @@ function getBedrockTextRates(
   };
   const grok = MANTLE_GROK_RATES.get(billingModelName.replace(/^xai\./, ''));
   if (grok) {
-    const tierMultiplier = standardTier ? 1 : bedrockTierMultiplier(options.serviceTier);
     // No cache-write price is published. An explicit input rate covers all input tokens.
     if (
       runtime ||
