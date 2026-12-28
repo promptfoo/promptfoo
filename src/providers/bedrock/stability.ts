@@ -40,8 +40,12 @@ function imageType(value: unknown) {
     return undefined;
   }
   const header = Buffer.from(value.slice(0, 16), 'base64');
-  if (header.toString('hex', 0, 8) === '89504e470d0a1a0a') return 'image/png';
-  if (header.toString('hex', 0, 3) === 'ffd8ff') return 'image/jpeg';
+  if (header.toString('hex', 0, 8) === '89504e470d0a1a0a') {
+    return 'image/png';
+  }
+  if (header.toString('hex', 0, 3) === 'ffd8ff') {
+    return 'image/jpeg';
+  }
   if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') {
     return 'image/webp';
   }
