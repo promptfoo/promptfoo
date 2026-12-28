@@ -1,20 +1,12 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-
 import logger from '../logger';
-import { providerRegistry } from './providerRegistry';
+import { drainProviderCalls, providerRegistry } from './providerRegistry';
 
 import type { ApiProvider } from '../types/providers';
 
-interface ProviderScope {
-  owned: Set<ApiProvider>;
-  cleaned: WeakMap<ApiProvider, Promise<void>>;
-  closed: boolean;
-}
-
-const providerScope = new AsyncLocalStorage<ProviderScope>();
+export { drainProviderCalls };
 
 export function cleanupProvider(provider: ApiProvider): Promise<void> {
-  const cleaned = providerScope.getStore()?.cleaned;
+  const cleaned = providerRegistry.cleanupScope.getStore()?.cleaned;
   const pending = cleaned?.get(provider);
   if (pending) {
     return pending;
@@ -29,9 +21,9 @@ export function cleanupProvider(provider: ApiProvider): Promise<void> {
  * scope so they are disposed even if they finish after cleanup.
  */
 export function createProviderCleanupScope() {
-  const scope: ProviderScope = {
-    owned: new Set(),
-    cleaned: new WeakMap(),
+  const scope = {
+    owned: new Set<ApiProvider>(),
+    cleaned: new WeakMap<ApiProvider, Promise<void>>(),
     closed: false,
   };
   let cleanup: Promise<void> | undefined;
@@ -40,7 +32,7 @@ export function createProviderCleanupScope() {
       if (scope.closed) {
         throw new Error('Provider cleanup scope is closed');
       }
-      const result = await providerScope.run(scope, operation);
+      const result = await providerRegistry.cleanupScope.run(scope, operation);
       if (scope.closed) {
         throw new Error('Provider cleanup scope is closed');
       }
@@ -48,7 +40,7 @@ export function createProviderCleanupScope() {
     },
     cleanup(): Promise<void> {
       scope.closed = true;
-      return (cleanup ??= providerScope.run(scope, async () => {
+      return (cleanup ??= providerRegistry.cleanupScope.run(scope, async () => {
         const owned = [...scope.owned];
         scope.owned.clear();
         const results = await Promise.allSettled(owned.map(cleanupProvider));
@@ -82,25 +74,14 @@ function logCleanupFailure(error: unknown) {
 }
 
 export function trackProvider<T extends ApiProvider>(provider: T): T {
-  const scope = providerScope.getStore();
-  if (scope?.closed) {
+  const scope = providerRegistry.cleanupScope.getStore();
+  if (!scope) {
+    providerRegistry.ownProvider(provider);
+  } else if (scope.closed) {
     // A sibling may finish loading after a failed Promise.all.
     void cleanupProvider(provider).catch(logCleanupFailure);
   } else {
-    scope?.owned.add(provider);
+    scope.owned.add(provider);
   }
   return provider;
-}
-
-/** Give in-flight work one second to settle after a failure without waiting forever. */
-export async function drainProviderCalls(pending: Iterable<Promise<unknown>>) {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timeout = setTimeout(resolve, 1000);
-  });
-  try {
-    await Promise.race([Promise.allSettled(pending), deadline]);
-  } finally {
-    clearTimeout(timeout);
-  }
 }

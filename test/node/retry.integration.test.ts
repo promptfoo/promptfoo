@@ -55,13 +55,13 @@ async function insert(evaluation: Eval, overrides: Partial<Row>[]) {
 }
 
 describe('retry artifact repair', () => {
-  async function prepare(names = ['World'], strip = false) {
+  async function prepare(names = ['World'], strip = false, provider = 'echo') {
     const jsonl = path.join(directory, 'output.JSONL');
     const json = path.join(directory, 'output.json');
     const configFile = path.join(directory, 'retry.json');
     const config = {
       prompts: [prompt.raw],
-      providers: ['echo'],
+      providers: [provider],
       tests: names.map((name) => ({ vars: { name } })),
     };
     const evaluation = await Eval.create({ ...config, outputPath: [jsonl, json] }, [prompt], {
@@ -108,6 +108,22 @@ describe('retry artifact repair', () => {
           .map((line) => JSON.parse(line)),
     };
   }
+
+  it('releases the provider constructed from retry configuration', async () => {
+    const provider = path.join(directory, 'owned.mjs');
+    const marker = path.join(directory, 'release');
+    writeFileSync(
+      provider,
+      `import { appendFileSync } from 'node:fs';
+      export default class {
+        id() { return 'echo'; }
+        async callApi(prompt) { return { output: prompt }; }
+        cleanup() { appendFileSync(${JSON.stringify(marker)}, 'closed'); }
+      }`,
+    );
+    await (await prepare(['World'], false, provider)).run();
+    expect(readFileSync(marker, 'utf8')).toBe('closed');
+  });
 
   it('keeps the committed replacement when deleting a stale error row fails', async () => {
     const { id, run, stored, staleIds, artifact } = await prepare();

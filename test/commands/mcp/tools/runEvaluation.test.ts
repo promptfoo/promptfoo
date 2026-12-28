@@ -1,5 +1,5 @@
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 import { aroundEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { withCacheEnabled } from '../../../../src/cache';
@@ -50,6 +50,25 @@ describe('running evaluations over MCP', () => {
     writeFileSync(configPath, JSON.stringify({ ...config, ...overrides }));
   }
   const run = (args: Record<string, unknown> = {}) => session.call(tool, { configPath, ...args });
+
+  it('cleans configured providers when filtered evaluation setup fails', async () => {
+    const marker = join(dirname(configPath), 'cleanup.txt');
+    const providerPath = join(dirname(configPath), 'provider.mjs');
+    writeFileSync(
+      providerPath,
+      `import { appendFileSync } from 'node:fs';
+      export default class {
+        id() { return 'cleanup-fixture'; }
+        async callApi() { throw new Error('Evaluation should not start'); }
+        cleanup() { appendFileSync(${JSON.stringify(marker)}, 'closed'); }
+      }`,
+    );
+    save({ providers: [providerPath] });
+    expect(await session.error(tool, { configPath, testCaseIndices: 1 })).toContain(
+      'is out of range',
+    );
+    expect(readFileSync(marker, 'utf8')).toBe('closed');
+  });
 
   it.each([false, true])(
     'selects the advertised Anthropic model (also selecting echo: %s)',

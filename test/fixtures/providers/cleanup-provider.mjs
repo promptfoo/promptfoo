@@ -1,5 +1,8 @@
 export default class CleanupProvider {
   constructor(options) {
+    if (options.config.create) {
+      return options.config.create();
+    }
     this.options = options;
     if (options.config.fail) {
       throw new Error('provider load failed');
