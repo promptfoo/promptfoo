@@ -85,7 +85,7 @@ function getRawFilterCoverageError(
   for (const [key, expected] of filters) {
     if (!capture.native && isMissingTraceBodyUncertain(key, attrs, capture.metadata)) {
       reason ??= 'A local span body used by this filter may have been stripped from the export.';
-    } else if (!capture.native && isUncertainTraceAttributeMatch(attrs[key], expected)) {
+    } else if (!capture.native && isUncertainTraceAttributeMatch(key, attrs[key], expected)) {
       reason ??= 'A local span attribute used by this filter may have been truncated or redacted.';
     } else if (
       ARGUMENT_FILTER_KEYS.has(key) &&
@@ -167,7 +167,7 @@ function couldMatchTestCaseRoot(pattern: string, filters: unknown, trace: TraceD
     return (
       !Object.prototype.hasOwnProperty.call(known, key) ||
       known[key] === value ||
-      isUncertainTraceAttributeMatch(known[key], value)
+      isUncertainTraceAttributeMatch(key, known[key], value)
     );
   });
 }

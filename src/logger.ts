@@ -356,7 +356,19 @@ export function setLogger(customLogger: Pick<StrictLogger, 'debug' | 'info' | 'w
   internalLogger = customLogger as StrictLogger;
 }
 
-const URL_ATTRIBUTES = new Set(['url', 'url.full', 'url.original', 'url.path', 'http.target']);
+const URL_ATTRIBUTES = new Set([
+  'url',
+  'url.full',
+  'url.original',
+  'url.path',
+  'http.target',
+  'url.query',
+  'url.fragment',
+]);
+
+export function isUrlAttribute(key: string): boolean {
+  return URL_ATTRIBUTES.has(key) || key.endsWith('.url');
+}
 
 /** Keep non-secret URL components in OpenTelemetry spans and log contexts. */
 export function sanitizeUrlAttribute(key: string, value: string) {
@@ -364,7 +376,7 @@ export function sanitizeUrlAttribute(key: string, value: string) {
     const prefix = /^[?#]/.test(value) ? value[0] : '';
     return prefix + sanitizeUrlEncodedString(value.slice(prefix.length));
   }
-  return URL_ATTRIBUTES.has(key) || key.endsWith('.url') ? sanitizeUrl(value) : value;
+  return isUrlAttribute(key) ? sanitizeUrl(value) : value;
 }
 
 function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> {

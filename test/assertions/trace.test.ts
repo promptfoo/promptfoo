@@ -1245,6 +1245,8 @@ describe('loading assertion traces', () => {
           'promptfoo.span.role': 'target',
           'app.secret': 'fixture value',
           'app.private': 7,
+          'url.full': 'https://example.com/path?api_key=fixture',
+          'service.url': 'https://user:password@example.com/path',
         };
         const saved = JSON.parse(
           JSON.stringify(sanitizeTraceAttributes(original, { redactAttributes: ['app.private'] })),
@@ -1275,7 +1277,13 @@ describe('loading assertion traces', () => {
               ],
             },
           });
-        for (const key of ['promptfoo.prompt.label', 'app.secret', 'app.private'] as const) {
+        for (const key of [
+          'promptfoo.prompt.label',
+          'app.secret',
+          'app.private',
+          'url.full',
+          'service.url',
+        ] as const) {
           const expected = { [key]: original[key] };
           await expect(count(original, expected, { min: 1 })).resolves.toMatchObject({
             pass: true,

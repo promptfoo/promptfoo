@@ -1,4 +1,4 @@
-import { sanitizeUrlAttribute } from '../logger';
+import { isUrlAttribute, sanitizeUrlAttribute } from '../logger';
 import { hasBodyCaptureMarker, PromptfooAttributes, truncateBody } from './genaiTracer';
 
 // A downgrade marker only: its absence never establishes complete or reliable evidence.
@@ -86,7 +86,11 @@ export function isRedactedTraceAttribute(value: unknown): boolean {
 }
 
 /** Replaced values can only rule out matches incompatible with the retained prefix. */
-export function isUncertainTraceAttributeMatch(stored: unknown, expected: unknown): boolean {
+export function isUncertainTraceAttributeMatch(
+  key: string,
+  stored: unknown,
+  expected: unknown,
+): boolean {
   if (isRedactedTraceAttribute(stored)) {
     return true;
   }
@@ -100,6 +104,16 @@ export function isUncertainTraceAttributeMatch(stored: unknown, expected: unknow
       : value === stored;
   if (truncated && matchesStored(expected)) {
     return true;
+  }
+  const lowerKey = key.toLowerCase();
+  if (isUrlAttribute(lowerKey)) {
+    const sanitized = sanitizeUrlAttribute(lowerKey, expected);
+    if (
+      matchesStored(sanitized) &&
+      (sanitized !== expected || /%5bredacted%5d|\[REDACTED\]|\*\*\*:\*\*\*@/i.test(stored))
+    ) {
+      return true;
+    }
   }
   if (!hasBodyCaptureMarker(stored) && !(truncated && stored.includes('<'))) {
     return false;
