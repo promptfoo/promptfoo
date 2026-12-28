@@ -71,7 +71,8 @@ it.each(facades)('reports a %s API error even after partial content', (facade) =
   const data = [
     { candidates: [{ content: { parts: [{ text: 'partial' }] } }] },
     { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } },
-    null, {usageMetadata: {}},
+    null,
+    { usageMetadata: {} },
   ];
   expect(parseGeminiContent(data as GeminiApiResponse, facade)).toEqual({
     kind: 'response',
@@ -142,7 +143,9 @@ describe.each(facades)('%s shared Gemini pipeline', (facade) => {
     expect(parseGeminiContent(data, facade)).toEqual({
       kind: 'content',
       output: 'Hello world',
-      safetyRatings: [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'HIGH', blocked: false }],
+      safetyRatings: [
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'HIGH', blocked: false },
+      ],
       data,
       lastData: data[data.length - 1],
     });
