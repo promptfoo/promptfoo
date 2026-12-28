@@ -64,7 +64,7 @@ export function projectOutputMetadata<T>(
   // Older interrupted rows stored full copies of nested prompts and responses.
   // Keep those out of artifacts, where they bypass the normal field projections.
   const record = asRecord(metadata);
-  if (responseMetadata?.interruptedStrategy === true && record?.completedTargetResponses) {
+  if (record?.completedTargetResponses) {
     const { completedTargetResponses: _responses, ...rest } = record;
     metadata = rest as T;
   }

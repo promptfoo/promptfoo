@@ -1109,16 +1109,17 @@ async function applyRunEvalResponseOutcome({
     return;
   }
 
-  const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse({
-    evalId,
-    prompt,
-    promptIdx,
-    provider,
-    response,
-    test,
-    testIdx,
-    vars,
-  });
+  const { processedResponse, providerTransformedOutput, outputChanged } =
+    await transformRunEvalResponse({
+      evalId,
+      prompt,
+      promptIdx,
+      provider,
+      response,
+      test,
+      testIdx,
+      vars,
+    });
   const traceId = getTraceId(traceContext);
   if (
     traceId &&
@@ -1140,7 +1141,6 @@ async function applyRunEvalResponseOutcome({
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
   }
   ret.response = processedResponse;
-  const outputChanged = !isDeepStrictEqual(providerTransformedOutput, processedResponse.output);
   if (outputChanged) {
     changedGradingOutputs.add(ret);
   }
@@ -1228,6 +1228,7 @@ async function transformRunEvalResponse({
   vars: Vars;
 }): Promise<{
   processedResponse: ProviderResponse;
+  outputChanged: boolean;
   providerTransformedOutput: ProviderResponse['output'];
 }> {
   const processedResponse = { ...response };
@@ -1249,6 +1250,7 @@ async function transformRunEvalResponse({
   }
 
   invariant(processedResponse.output != null, 'Response output should not be null');
+  const outputChanged = !isDeepStrictEqual(providerTransformedOutput, processedResponse.output);
   const blobbedResponse = await extractAndStoreBinaryData(processedResponse, {
     evalId,
     testIdx,
@@ -1256,6 +1258,7 @@ async function transformRunEvalResponse({
   });
 
   return {
+    outputChanged,
     processedResponse: blobbedResponse || processedResponse,
     providerTransformedOutput,
   };
