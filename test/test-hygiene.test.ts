@@ -118,8 +118,8 @@ const allowedSkippedTests: AllowedSkip[] = [
   },
   {
     file: 'examples/integrationGitlabCi.test.ts',
-    kind: 'skip',
-    linePattern: /process\.platform === 'win32' \? describe\.skip : describe/,
+    kind: 'skipIf',
+    linePattern: /^describe\.skipIf\(process\.platform === 'win32'\)\('GitLab job script'/,
     reason: 'GitLab CI integration coverage executes POSIX shell scripts unavailable on Windows',
   },
 ];
