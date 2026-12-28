@@ -1766,14 +1766,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     // Store cleanup function for message handler
     let cleanupMessageHandler: (() => void) | null = null;
 
-    const failTurn = (message: string) => {
+    const failTurn = (error: Error | string) => {
       clearRequestTimeout();
       this.resetAudioState();
       cleanupMessageHandler?.();
       if (pendingFunctionCalls.length) {
         this.cleanup();
       }
-      reject(new Error(message));
+      reject(typeof error === 'string' ? new Error(error) : error);
     };
 
     const resolveResponse = () => {
@@ -1963,19 +1963,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
             if (pendingFunctionCalls.length > 0 && functionCallHandler) {
               if (toolIterations >= maxToolIterations) {
-                clearRequestTimeout();
-                // Detach our message/error/close listeners — without this, the
-                // shared persistent socket keeps invoking this stale handler
-                // for every event on every subsequent turn, recreating the
-                // event-interleaving bug this PR was meant to fix.
-                cleanupMessageHandler?.();
-                // The session still contains an unresolved function_call. Do
-                // not reuse that contaminated socket for later maintainContext
-                // turns; close it and force the next request to reconnect.
-                const conn = this.persistentConnection;
-                this.tearDownPersistentConnection('tool iteration cap reached');
-                conn?.close();
-                reject(
+                failTurn(
                   this.toolIterationCapError(maxToolIterations, {
                     functionCallOccurred,
                     functionCallResults: [...functionCallResults],
@@ -2114,8 +2102,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
 
       // Close connection and reset all cached lifecycle state in one place so
       // a re-used provider instance can open a fresh socket on the next turn.
-      this.persistentConnection.close();
+      const closing = this.persistentConnection;
       this.tearDownPersistentConnection('cleanup() called');
+      closing.close();
     }
   }
 }
