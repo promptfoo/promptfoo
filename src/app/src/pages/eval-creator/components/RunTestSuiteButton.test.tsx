@@ -237,7 +237,7 @@ it.each(['request', 'body'])(
     expect(getCallApiMock()).toHaveBeenCalledTimes(2);
     expect(mockNavigate).not.toHaveBeenCalled();
     await act(async () => pending.resolve({ status: 'in-progress', progress: 1, total: 4 }));
-    expect(screen.getByRole('status')).toHaveTextContent('25% complete');
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 4 cases completed');
     await advance(1000);
     expect(mockNavigate).toHaveBeenCalledExactlyOnceWith('/eval/finished-eval');
     await advance(3000);
