@@ -33,7 +33,11 @@ describe('remote plugin smoke test', () => {
   });
 
   it('limits evaluation to one test per ID without letting duplicates hide missing plugins', () => {
-    const metadata = { ...test.metadata, purpose: 'remote', pluginConfig: { provider: 'other' } };
+    const metadata = {
+      ...test.metadata,
+      purpose: 'remote',
+      pluginConfig: { examples: ['private example'] },
+    };
     expect(
       selectTests(
         ['bola'],
