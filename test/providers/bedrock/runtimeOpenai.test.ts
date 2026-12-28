@@ -208,6 +208,21 @@ describe.each([
     serve({ ...reply, service_tier: tier, usage: { ...counts, total_tokens: input + output } });
   }
 
+  it.each(['global.openai.gpt-6.3-astra', 'us.openai.gpt-6.3-astra'])(
+    'preserves %s without applying OpenAI prices',
+    async (model) => {
+      serveUsage();
+      const result = await call(model, { reasoning_effort: 'max', temperature: 1 });
+      const body = await lastRequest().json();
+      expect(body).toMatchObject({
+        model,
+        ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+      });
+      expect(body).not.toHaveProperty('temperature');
+      expect(result.cost).toBeUndefined();
+    },
+  );
+
   it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
     ['2027-03-01T08:00:00Z', 0.0085536],
