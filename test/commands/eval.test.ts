@@ -1188,6 +1188,7 @@ describe('resume and retry', () => {
           tests: [{ vars: { name: 'Ada' } }],
           ...config,
         },
+        cli,
       );
       const pending = await pendingCopy(original, changedPrompts);
       send.mockImplementation(async (request) => {

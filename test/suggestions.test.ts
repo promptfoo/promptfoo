@@ -162,7 +162,13 @@ describe('evaluation with suggested prompts', () => {
         tests: [{ vars: { text: 'green' } }],
       },
       new Eval({}, { persisted: false }),
-      { eventSource: 'library', maxConcurrency: 1, generateSuggestions: true, ...options },
+      {
+        eventSource: 'library',
+        selectPrompt: ask,
+        maxConcurrency: 1,
+        generateSuggestions: true,
+        ...options,
+      },
     );
   }
   beforeEach(() => {
