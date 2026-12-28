@@ -38,7 +38,7 @@ To rotate a credential, select **Edit**, replace the value and select **Save Cha
 
 Start a new scan to verify the replacement before revoking the old key with your model provider.
 
-The **References** column lists saved targets and enabled team inference providers that block deletion. Replace or remove their references before deleting a secret. Disabled overrides keep their configuration and are hidden from this list. Clear their references while the overrides are enabled to avoid blocking re-enablement after a secret is deleted.
+Before deleting a secret, replace or clear each reference in **References**. This list covers saved targets and enabled team inference providers. Check disabled overrides too. If one still uses the secret, enable it, replace or clear the reference, then disable it again.
 
 ## Team Probe Limits (On-Prem)
 
