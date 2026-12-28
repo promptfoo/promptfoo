@@ -132,20 +132,16 @@ async function collectBlobSizes(
   fullScan: boolean,
 ): Promise<Map<string, number>> {
   const shas = new Set<string>();
-
-  for (const file of files) {
-    if (file.skipReason) {
-      continue; // Skip files already marked for skipping
-    }
-
-    if (file.shaA) {
-      shas.add(file.shaA);
-    }
-    if (file.shaB) {
-      shas.add(file.shaB);
+  for (const { shaA, shaB, skipReason } of files) {
+    if (!skipReason) {
+      if (shaA) {
+        shas.add(shaA);
+      }
+      if (shaB) {
+        shas.add(shaB);
+      }
     }
   }
-
   if (shas.size === 0) {
     return new Map();
   }
@@ -167,21 +163,11 @@ async function collectBlobSizes(
   const sizeMap = new Map<string, number>();
 
   for (const line of output.split('\n')) {
-    if (!line.trim()) {
-      continue;
+    const blob = /^(\S+) blob (\d+)$/.exec(line);
+    if (blob) {
+      sizeMap.set(blob[1], Number(blob[2]));
     }
-
-    const parts = line.split(/\s+/);
-    if (parts.length < 3) {
-      continue;
-    }
-
-    const sha = parts[0];
-    const size = Number.parseInt(parts[2], 10);
-
-    sizeMap.set(sha, size);
   }
-
   return sizeMap;
 }
 
@@ -194,7 +180,11 @@ function attachBlobSizesAndFilter(files: FileRecord[], sizeMap: Map<string, numb
     const beforeSize = file.shaA ? sizeMap.get(file.shaA) : undefined;
     const afterSize = file.shaB ? sizeMap.get(file.shaB) : undefined;
 
-    // Check if either side exceeds threshold
+    // Missing objects and gitlinks have no blob size. Do not treat them as small files.
+    if ((file.shaA && beforeSize === undefined) || (file.shaB && afterSize === undefined)) {
+      return { ...file, skipReason: 'diff error' };
+    }
+
     const tooLarge =
       (beforeSize !== undefined && beforeSize > MAX_BLOB_SIZE_BYTES) ||
       (afterSize !== undefined && afterSize > MAX_BLOB_SIZE_BYTES);

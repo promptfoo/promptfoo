@@ -16,6 +16,19 @@ describe('processDiff', () => {
     vi.resetAllMocks();
   });
 
+  it('counts missing objects without attempting an unbounded read', async () => {
+    const sha = 'f'.repeat(40);
+    mockRunCommand
+      .mockResolvedValueOnce({ stdout: `:000000 100644 ${'0'.repeat(40)} ${sha} A\0file.ts\0` })
+      .mockResolvedValueOnce({ stdout: '1\t0\tfile.ts\0' })
+      .mockResolvedValueOnce({ stdout: `${sha} missing\n` });
+    expect(await processDiff('/repo', 'base', 'head')).toMatchObject({
+      totalFiles: 1,
+      files: [{ skipReason: 'diff error' }],
+    });
+    expect(mockRunCommand).toHaveBeenCalledTimes(3);
+  });
+
   it('skips newly recognized binary formats from binary-extensions 3.2.0', async () => {
     // .dylib is already denylisted and .sqlite is explicitly treated as text.
     const extensions = ['dds', 'msi', 'msp', 'p12', 'pfx', 'sqlite3', 'wasm'];
