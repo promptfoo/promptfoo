@@ -77,11 +77,7 @@ export interface XAIMCPTool {
 }
 
 export type XAIAgentTool =
-  | XAIWebSearchTool
-  | XAIXSearchTool
-  | XAICodeExecutionTool
-  | XAICollectionsSearchTool
-  | XAIMCPTool;
+  XAIWebSearchTool | XAIXSearchTool | XAICodeExecutionTool | XAICollectionsSearchTool | XAIMCPTool;
 
 export interface XAICostConfig {
   /** Custom per-token cost override for both input and output tokens. */
@@ -883,11 +879,7 @@ function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }
 }
 
 type XAIRequestOption =
-  | 'reasoning'
-  | 'reasoning_effort'
-  | 'max_completion_tokens'
-  | 'max_tokens'
-  | 'max_output_tokens';
+  'reasoning' | 'reasoning_effort' | 'max_completion_tokens' | 'max_tokens' | 'max_output_tokens';
 
 export function getXAIRequestOption(
   key: XAIRequestOption | readonly XAIRequestOption[],

@@ -1100,12 +1100,7 @@ export const OPENAI_REALTIME_MODELS = excludeRetiredModels([
 ]);
 
 export type RetiredOpenAiModelRoute =
-  | 'chat'
-  | 'completion'
-  | 'moderation'
-  | 'responses'
-  | 'tts'
-  | 'realtime';
+  'chat' | 'completion' | 'moderation' | 'responses' | 'tts' | 'realtime';
 
 /**
  * Returns the endpoint family historically used by a retired model ID, including gateway prefixes.

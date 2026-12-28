@@ -3,13 +3,7 @@ import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
 export type BedrockApiMode =
-  | 'invoke'
-  | 'converse'
-  | 'responses'
-  | 'chat'
-  | 'messages'
-  | 'runtime-chat'
-  | 'runtime-responses';
+  'invoke' | 'converse' | 'responses' | 'chat' | 'messages' | 'runtime-chat' | 'runtime-responses';
 
 const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
 const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
