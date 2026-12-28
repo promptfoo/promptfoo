@@ -10,6 +10,10 @@ function grade(assertion: Assertion) {
 }
 
 describe('Python assertions', { timeout: 15000 }, () => {
+  it.each(['len(output) > 0\n', 'return True'])('handles a one-line body %s', async (value) => {
+    expect(await grade({ type: 'python', value })).toMatchObject({ pass: true });
+  });
+
   it('records snake_case metrics and legacy nested results from an indented script', async () => {
     const value = `if output == context["vars"]["expected"]:
     return {

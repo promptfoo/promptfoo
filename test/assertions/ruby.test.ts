@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
 describe('inline Ruby assertions', () => {
+  it.each(['!output.empty?\n', 'return true'])('handles a one-line body %s', async (value) => {
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value },
+      test: {},
+      providerResponse: { output: 'ok' },
+    });
+    expect(result.pass).toBe(true);
+  });
+
   it('rejects a partially numeric score', async () => {
     const result = await runAssertion({
       assertion: { type: 'ruby', value: '"0.8 points"' },
