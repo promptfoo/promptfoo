@@ -360,6 +360,14 @@ export class CloudConfig {
     return this.config.appUrl || 'https://www.promptfoo.app';
   }
 
+  /** Read consent and identity together, even if another process changes the login. */
+  getAutoShareSessionId(): string | undefined {
+    const config = this.config;
+    return config.sharing !== false && this.resolveApiKey(config)
+      ? this.getSessionId(config)
+      : undefined;
+  }
+
   getSharing(): boolean | undefined {
     return this.config.sharing;
   }

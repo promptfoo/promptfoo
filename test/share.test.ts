@@ -448,6 +448,12 @@ describe('createShareableUrl', () => {
     process.stdout.isTTY = false;
   });
 
+  it('rejects a session switch before resolving the share destination', async () => {
+    await expect(
+      createShareableUrl(buildMockEval() as Eval, { expectedSessionId: 'old-session' }),
+    ).rejects.toThrow('Cloud login changed during evaluation');
+  });
+
   it('does not initialize remote blob uploads when sharing is globally disabled', async () => {
     vi.mocked(envars.getEnvBool).mockImplementation((key) => key === 'PROMPTFOO_DISABLE_SHARING');
 

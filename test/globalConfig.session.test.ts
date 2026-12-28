@@ -94,7 +94,9 @@ describe('global configuration persistence', () => {
     const first = new CloudConfig();
     const second = new CloudConfig();
     const request = first.getRequestConfig();
+    expect(first.getAutoShareSessionId()).toBe(request.sessionId);
     second.saveValidatedApiToken(session);
+    expect(first.getAutoShareSessionId()).not.toBe(request.sessionId);
     expect(request).toEqual({
       apiHost: 'https://old.example.com',
       appUrl: 'https://old-app.example.com',
@@ -144,6 +146,7 @@ describe('global configuration persistence', () => {
     expect(first.getCurrentOrganizationId()).toBeUndefined();
     first.setCurrentTeamId('future-team', 'future-org');
     expect(readFile()).toEqual({
+      cloudLogoutId: expect.any(String),
       id: 'installation',
       hasHarmfulRedteamConsent: true,
       account: {},
@@ -202,6 +205,7 @@ describe('global configuration persistence', () => {
     }
     expect(after.mode).toBe(before.mode);
     expect(readFile()).toEqual({
+      cloudLogoutId: expect.any(String),
       id: oldConfig.id,
       hasHarmfulRedteamConsent: true,
       account: {},

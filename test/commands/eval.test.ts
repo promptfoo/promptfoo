@@ -83,9 +83,19 @@ vi.mock('../../src/globalConfig/cloud', async (importOriginal) => {
       isEnabled: vi.fn().mockReturnValue(false),
       getApiHost: vi.fn().mockReturnValue('https://api.promptfoo.app'),
       getSharing: vi.fn().mockReturnValue(undefined),
+      getAutoShareSessionId: () =>
+        cloudConfig.isEnabled() && cloudConfig.getSharing() !== false ? 'session' : undefined,
     },
   };
 });
+function expectSilentShare(cloudTeam?: unknown) {
+  expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), {
+    silent: true,
+    cloudTeam,
+    expectedSessionId: cloudConfig.getAutoShareSessionId(),
+  });
+}
+
 vi.mock('../../src/migrate');
 vi.mock('../../src/node/retry', () => ({
   deleteErrorResults: vi.fn(),
@@ -3030,7 +3040,7 @@ describe('evalCommand', () => {
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+    expectSilentShare();
   });
 
   it('should not share when share is explicitly set to false even if config has sharing enabled', async () => {
@@ -3075,7 +3085,7 @@ describe('evalCommand', () => {
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+    expectSilentShare();
   });
 
   it('should share when share is undefined and config has sharing enabled', async () => {
@@ -3098,7 +3108,7 @@ describe('evalCommand', () => {
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+    expectSilentShare();
   });
 
   it('should auto-share when connected to cloud even if sharing is not explicitly enabled', async () => {
@@ -3124,7 +3134,7 @@ describe('evalCommand', () => {
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+    expectSilentShare();
   });
 
   it('should not auto-share when connected to cloud if share is explicitly set to false', async () => {
@@ -3667,7 +3677,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+    expectSilentShare();
   };
 
   const defaultConfigPath = '/path/to/config.yaml';
@@ -3764,7 +3774,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
       process.stdout.isTTY = originalTTY;
     }
 
-    expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true, cloudTeam });
+    expectSilentShare(cloudTeam);
     expect(resolveCloudTeam).not.toHaveBeenCalled();
     expect(getOrgContext).not.toHaveBeenCalled();
   });
@@ -3873,7 +3883,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
 
     it('should share when cmdObj.share = true, overriding commandLineOptions.share = false', async () => {
@@ -3892,7 +3902,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
   });
 
@@ -3938,7 +3948,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
 
     it('should not share when config.sharing = false, overriding cloud enabled', async () => {
@@ -3974,7 +3984,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
   });
 
@@ -3994,7 +4004,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
 
     it('should not share when cloud is disabled and no other settings are specified', async () => {
@@ -4032,7 +4042,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
 
       await doEval(cmdObj, config, defaultConfigPath, {});
 
-      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+      expectSilentShare();
     });
 
     it(
@@ -4198,7 +4208,7 @@ describe('Sharing Precedence - Comprehensive Test Coverage', () => {
           await doEval(cmdObj, config, defaultConfigPath, {});
 
           if (expectedToShare) {
-            expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), { silent: true });
+            expectSilentShare();
           } else {
             expect(createShareableUrl).not.toHaveBeenCalled();
           }

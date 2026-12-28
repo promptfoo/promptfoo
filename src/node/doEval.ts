@@ -375,7 +375,7 @@ async function doEvalWithEnv(
   ) => {
     const startTime = Date.now();
     // Another process can log in during this run. It cannot opt this run into sharing.
-    const allowAutoShare = shouldShareResults({});
+    const autoShareSessionId = cloudConfig.getAutoShareSessionId();
     let config: Partial<UnifiedConfig>;
     let testSuite: TestSuite;
     let _basePath: string | undefined;
@@ -1031,7 +1031,8 @@ async function doEvalWithEnv(
       cliNoShare: cmdObj.noShare,
       configShare: commandLineOptions?.share,
       configSharing: config.sharing,
-      allowAutoShare,
+      allowAutoShare:
+        !!autoShareSessionId && cloudConfig.getAutoShareSessionId() === autoShareSessionId,
     });
     const hasExplicitDisable =
       cmdObj.share === false || cmdObj.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
@@ -1051,7 +1052,11 @@ async function doEvalWithEnv(
         ? Promise.resolve(cloudTeam)
         : resolveCloudTeam(evalRecord.config);
       sharePromise = shareTeamPromise.then((team) =>
-        createShareableUrl(evalRecord, { silent: true, ...(team && { cloudTeam: team }) }),
+        createShareableUrl(evalRecord, {
+          silent: true,
+          cloudTeam: team,
+          expectedSessionId: autoShareSessionId,
+        }),
       );
       // Handle early failures while rendering results; the original promise is reported below.
       void sharePromise.catch(() => {});
