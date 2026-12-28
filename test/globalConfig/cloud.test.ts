@@ -109,6 +109,14 @@ describe('CloudConfig', () => {
     expect(profile.readGlobalConfig()).toEqual(before);
   });
 
+  it('drops verification on a host switch, even for the same email', async () => {
+    profile.writeGlobalConfigPartial({
+      account: { email: identity.user.email, emailValidated: true },
+    });
+    await cloudConfig.validateAndSetApiToken('next', privateApi);
+    expect(profile.readGlobalConfig().account).toEqual({ email: identity.user.email });
+  });
+
   it('saves a validated key and its destination together, even when switching hosts', async () => {
     cloudConfig.setApiKey('previous');
     const save = vi.spyOn(profile, 'writeGlobalConfigPartial');

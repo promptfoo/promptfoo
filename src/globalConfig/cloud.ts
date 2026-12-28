@@ -195,11 +195,12 @@ export class CloudConfig {
   ): void {
     const { account } = readGlobalConfig();
     const host = normalizeApiHost(apiHost);
-    const sameProfile =
-      host === this.getApiHost() && (!account?.email || account.email === user.email);
+    const sameHost = host === this.getApiHost();
+    const sameAccount = sameHost && account?.email === user.email;
+    const initialLogin = sameHost && !account?.email && !this.config.apiKey;
     const cloud: CloudConfigState = {
       // Undefined sharing enables legacy auto-share. Keep it only for the same profile.
-      ...(sameProfile ? this.config : { sharing: false }),
+      ...(sameAccount || initialLogin ? this.config : { sharing: false }),
       apiKey: token,
       apiHost: host,
       authHeaderName,
@@ -228,7 +229,7 @@ export class CloudConfig {
     // Publish the credentials and their identity in one write.
     writeGlobalConfigPartial({
       cloud,
-      account: account?.email === user.email ? account : { email: user.email },
+      account: sameAccount ? account : { email: user.email },
     });
     this.configState = cloud;
   }
