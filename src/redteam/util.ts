@@ -73,7 +73,7 @@ export function extractVariablesFromJson(
   }
   const extractedVars: Record<string, string> = {};
   for (const key of Object.keys(inputs)) {
-    if (Object.hasOwn(parsed, key)) {
+    if (Object.prototype.hasOwnProperty.call(parsed, key)) {
       const value = parsed[key];
       extractedVars[key] =
         typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
