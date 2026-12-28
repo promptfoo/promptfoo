@@ -72,6 +72,7 @@ const createEmptyHttpBody = () => ({
 const createInvalidProviderSecrets = () => ({
   config: {
     apiKey: 'sk-proj-invalid-provider-secret',
+    endpoint: 'https://user:endpoint-secret@example.com',
   },
   headers: {
     Authorization: 'Bearer invalid-provider-secret-token',
@@ -1218,6 +1219,7 @@ describe('loadApiProvider', () => {
     expect(message).toContain('Invalid provider at index 0');
     expect(message).toContain('[REDACTED]');
     expect(message).not.toContain('sk-proj-invalid-provider-secret');
+    expect(message).not.toContain('endpoint-secret');
     expect(message).not.toContain('Bearer invalid-provider-secret-token');
   });
 
@@ -2050,6 +2052,7 @@ describe('getProviderIds', () => {
     expect(message).toContain('Invalid provider at index 0');
     expect(message).toContain('[REDACTED]');
     expect(message).not.toContain('sk-proj-invalid-provider-secret');
+    expect(message).not.toContain('endpoint-secret');
     expect(message).not.toContain('Bearer invalid-provider-secret-token');
   });
 

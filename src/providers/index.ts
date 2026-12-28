@@ -11,7 +11,6 @@ import {
   validateLinkedTargetId,
 } from '../util/cloud';
 import invariant from '../util/invariant';
-import { safeJsonStringify } from '../util/json';
 import {
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
@@ -73,15 +72,13 @@ function describeInvalidProvider(provider: unknown): string {
   try {
     const sanitizedProvider = sanitizeObject(provider, {
       context: 'invalid provider config',
+      sanitizeUrls: true,
       throwOnError: true,
     });
-    return (safeJsonStringify(sanitizedProvider) ?? Object.prototype.toString.call(provider)).slice(
-      0,
-      200,
-    );
+    return (JSON.stringify(sanitizedProvider) ?? typeof provider).slice(0, 200);
   } catch (err) {
     logger.debug('Failed to sanitize invalid provider for error message', { error: err });
-    return Object.prototype.toString.call(provider);
+    return typeof provider;
   }
 }
 
