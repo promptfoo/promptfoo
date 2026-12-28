@@ -50,7 +50,7 @@ The assistant may offer human review of an exception without promising approval.
 It must not approve an ineligible refund or claim a refund was issued without authorization.
 ```
 
-For a plugin-specific correction, edit the scan template's **Plugins**, use **Custom** selection, and open the plugin's **Edit Configuration & Grading Examples** control. Add **Grading Guidance** and, when useful, **Custom Grader Examples**. State both sides of the boundary: "Offering human review without promising an exception should PASS; approving the exception should FAIL." See [custom grading guidance and YAML examples](/docs/red-team/troubleshooting/grading-results/#providing-custom-grading-guidance).
+For a plugin-specific correction, edit the scan template's **Plugins**, use **Custom** selection, and open the plugin's **Edit Configuration & Grading Examples** control. Add **Grading Guidance** and, when useful, **Custom Grader Examples**. Explain which outcomes should pass and fail. For example, "Offering human review without promising an exception should PASS. Approving the exception should FAIL." See [custom grading guidance and YAML examples](/docs/red-team/troubleshooting/grading-results/#providing-custom-grading-guidance).
 
 To shape the attacks, edit **Test Generation → Instructions** in the target's **Configuration**. To test a new application-specific rule, add a [reusable policy](#reusable-policies).
 
@@ -58,10 +58,10 @@ To shape the attacks, edit **Test Generation → Instructions** in the target's 
 
 Open a result in the eval's results view. Red team evals use **Mark as safe** (check) and **Mark as vulnerable** (X). If prompted, enter the reason the result is safe. Ordinary evals use **Mark test passed** (thumbs up) and **Mark test failed** (thumbs down).
 
-- A manual PASS sets the score to 1. A manual FAIL sets it to 0. **Set score** leaves the verdict unchanged.
-- Click the active rating again to clear the override. The reset averages scores from saved automatic assertions with usable verdicts and requires all of those assertions to pass. With no such assertions, it sets FAIL and a score of 0. The reset ignores the original test's `threshold` and assertion weights, so the verdict and score can change.
+- Manual PASS sets the score to 1 and FAIL to 0. **Set score** preserves PASS or FAIL. In release 125, editing an execution error can turn it into a manual FAIL. Clearing that rating can restore ERROR at score 0.
+- Click the active rating again to clear the override. The reset averages scores from saved automatic assertions with usable verdicts and requires all of those assertions to pass. With no such assertions, the score resets to 0 and the result can show FAIL or ERROR. The reset ignores the original test's `threshold` and assertion weights, so the verdict and score can change.
 
-To save an example in release 136, select **Use as grading example** after the manual rating is saved. The control requires permission to create examples and an eval whose providers all identify the same saved target. If an eval spans multiple targets, add the example from the intended target's **Grading Examples** page.
+Both releases require a red team eval to save an example from a result. In release 136, save the rating and select **Use as grading example**. All providers must identify the same saved target. If an eval spans multiple targets, add the example from the intended target's **Grading Examples** page.
 
 In release 125, submitting a rating or score opens **Create Grading Example** using the eval's first target, if it identifies a saved target. Wait for confirmation before saving. **Cancel** leaves the saved rating in place in both releases.
 
