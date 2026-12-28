@@ -13,9 +13,7 @@ export class AuthRedirectError extends Error {
 }
 
 export function unwrapAuthRedirectError(error: unknown): unknown {
-  return error instanceof Error && 'cause' in error && error.cause instanceof AuthRedirectError
-    ? error.cause
-    : error;
+  return error instanceof Error && error.cause instanceof AuthRedirectError ? error.cause : error;
 }
 
 /** Keep native fetch's redirect handling, but bind this authenticated request to its initial origin. */
@@ -24,9 +22,12 @@ export function restrictAuthRedirects(
   scope: 'cloud' | 'provider',
   dispatcher: Pick<Dispatcher, 'dispatch'> = getGlobalDispatcher(),
 ): Pick<Dispatcher, 'dispatch'> {
-  const origin = new URL(url).origin;
+  const origin = URL.parse(url)?.origin;
+  if (!origin || origin === 'null') {
+    throw new AuthRedirectError(scope);
+  }
   const dispatch: Dispatcher['dispatch'] = (options, handler) => {
-    if (!options.origin || new URL(options.origin.toString()).origin !== origin) {
+    if (!options.origin || URL.parse(options.origin.toString())?.origin !== origin) {
       throw new AuthRedirectError(scope);
     }
     return dispatcher.dispatch(options, handler);
@@ -35,11 +36,7 @@ export function restrictAuthRedirects(
   return new Proxy(
     { dispatch },
     {
-      get(target, property) {
-        return property === 'dispatch'
-          ? target.dispatch
-          : Reflect.get(dispatcher, property, dispatcher);
-      },
+      get: (_, key) => (key === 'dispatch' ? dispatch : Reflect.get(dispatcher, key)),
     },
   );
 }
