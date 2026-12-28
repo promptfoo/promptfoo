@@ -126,7 +126,7 @@ Azure provides access to OpenAI models as well as third-party models through Azu
 
 Check [Azure's version and retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) for your region and deployment type. Azure and OpenAI can retire the same model on different dates.
 
-Use `azure:responses:<deployment>` with [`gpt-6.3-astra`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-63) (version `2026-12-11`) for function tools. Azure also accepts text and image inputs on Chat Completions. Set `config.modelName: gpt-6.3-astra` if the deployment has a custom name.
+Use `azure:responses:<deployment>` with [`gpt-6.3-astra`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-63) (version `2026-12-11`) for function tools. Azure also accepts text and image inputs on Chat Completions. For a deployment named `production`, set the provider ID to `azure:responses:production` and `config.modelName` to `gpt-6.3-astra`.
 
 ### Third-Party Models (Azure AI Foundry)
 
@@ -249,9 +249,7 @@ does not select the Azure URL or its API-key authentication.
 
 ### Supported Responses Models
 
-Check [Azure’s supported models](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#supported-models) for the model version behind your deployment.
-
-Use your Azure deployment name in promptfoo, even if it differs from the underlying model ID.
+Use the deployment name in the provider ID. Check [Azure's supported models](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#supported-models) for the model version behind your deployment.
 
 ### Reasoning Effort, Tokens, and Summaries
 
@@ -568,7 +566,7 @@ Azure OpenAI becomes the default provider (used for grading, dataset generation,
 
 The default deployment is taken from `AZURE_OPENAI_DEPLOYMENT_NAME` (`AZURE_DEPLOYMENT_NAME` acts as the opt-in flag). If `AZURE_DEPLOYMENT_NAME` is set but `AZURE_OPENAI_DEPLOYMENT_NAME` is not, Azure is not selected as the default.
 
-On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` endpoints, Promptfoo prefers Responses for these tasks when the deployment name exactly matches a recognized text model ID or dated version, such as `gpt-4.1-mini`, `gpt-5.4`, or `gpt-6.2-sol-2026-11-17`. It sends requests to `/openai/v1/responses` with `store: false`. Promptfoo chooses by name, so check that the underlying model version and resource region support the API. [Azure Responses availability](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions)
+On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` endpoints, Promptfoo prefers Responses for these tasks when the deployment name exactly matches a recognized text model ID or dated version, such as `gpt-6.3-astra` or `gpt-6.3-astra-2026-12-11`. It sends requests to `/openai/v1/responses` with `store: false`. Promptfoo chooses by name, so check that the underlying model version and resource region support the API. [Azure Responses availability](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions)
 
 For these built-in providers, set `max_output_tokens` to control the Responses output limit. Promptfoo also accepts the Chat spellings `max_completion_tokens` and `max_tokens`. A limit in the prompt configuration takes precedence over the provider limit across these spellings.
 
