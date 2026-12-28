@@ -228,7 +228,7 @@ type PluginResult = FailedPluginInfo & {
   policyId?: string;
   policyText?: string;
   language?: string;
-  filters?: RedteamPluginObject['config'];
+  filters?: [string, unknown][];
   generated: number;
   excluded?: boolean;
 };
@@ -254,16 +254,11 @@ function markStrategyExclusions(results: PluginResult[], tests: TestCaseWithPlug
       const storedConfig: Record<string, unknown> = metadata.pluginConfig ?? {};
       const matches = results.filter(
         (row) =>
-          row.generated > 0 &&
           row.pluginId === metadata.pluginId &&
           (!row.policyId || row.policyId === policyId) &&
           (!row.policyText || row.policyText === policyText) &&
           (!row.language || row.language === language) &&
-          Object.entries(row.filters ?? {}).every(
-            ([key, value]) =>
-              ['policy', 'language', 'severity'].includes(key) ||
-              isDeepStrictEqual(value, storedConfig[key]),
-          ),
+          (row.filters ?? []).every(([key, value]) => isDeepStrictEqual(value, storedConfig[key])),
       );
       if (matches.length === 1) {
         covered.add(matches[0]);
@@ -1391,6 +1386,9 @@ async function synthesizeTestCases({
     );
 
     const pluginTests: TestCaseWithPlugin[] = [];
+    const filters = Object.entries(plugin.config ?? {}).filter(
+      ([key]) => !['policy', 'language', 'severity'].includes(key),
+    );
     for (const [index, result] of results.entries()) {
       const lang = languages[index];
       const resultLabel =
@@ -1408,7 +1406,7 @@ async function synthesizeTestCases({
         policyId,
         policyText: getPolicyText(plugin.config?.policy),
         language: lang,
-        filters: plugin.config,
+        filters,
         requested,
         generated: tests.length,
       });
