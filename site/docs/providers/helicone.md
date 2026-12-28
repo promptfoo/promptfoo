@@ -103,7 +103,7 @@ Examples:
 
 ### Supported Models
 
-The Helicone AI Gateway supports 100+ models from various providers. Some popular examples:
+The Helicone AI Gateway supports 100+ models across providers. Some popular examples:
 
 | Provider  | Example Models                                                    |
 | --------- | ----------------------------------------------------------------- |
@@ -242,7 +242,7 @@ override an existing cache layer for one provider request.
 
 ### Rate Limiting
 
-Rate limits are configured on the gateway, not in the promptfoo provider config.
+Gateway rate limits are configured by the operator, not by the Promptfoo provider.
 
 ## Best Practices
 
