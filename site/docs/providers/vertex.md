@@ -259,11 +259,10 @@ To send an image, use a chat message with an `image_url` content part. See the [
 
 ### Meta Muse and xAI Grok
 
-Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). These global endpoints use different paths from the default OpenAI publisher. Set `apiBaseUrl` up to, but excluding, `/responses`.
+Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval` to check both endpoints.
 
-```yaml
-prompts:
-  - Reply with the word hello.
+```yaml title="promptfooconfig.yaml"
+prompts: ['Reply with the word hello.']
 
 providers:
   - id: vertex:responses:muse-wonder-1.0
@@ -276,9 +275,12 @@ providers:
       apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/endpoints/openapi
       omitDefaults: true
       store: false
+
+tests:
+  - assert: [{ type: icontains, value: hello }]
 ```
 
-Use a bare model ID for [Meta Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) and the `xai/` prefix for [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses). Muse requires stateless requests and supports only automatic tool choice. Both examples omit Promptfoo's OpenAI defaults and disable server-side response storage. For token cost estimates, [set custom rates](#openai-models-private-preview).
+Promptfoo appends `/responses` to each base URL. [Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) uses a bare model ID and requires stateless requests with automatic tool choice. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) uses the `xai/` prefix. Both requests omit OpenAI defaults and disable response storage. To estimate token costs, [set custom rates](#openai-models-private-preview).
 
 ### Other hosted open models
 
