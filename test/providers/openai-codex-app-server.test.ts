@@ -3,17 +3,21 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { SpanStatusCode } from '@opentelemetry/api';
+import { context as otelContext, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { ExportResultCode } from '@opentelemetry/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-app-server';
 import { OpenInterpreterProvider } from '../../src/providers/openinterpreter';
 import { providerRegistry } from '../../src/providers/providerRegistry';
+import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
+import { initializeOtel, shutdownOtel, withOtelContext } from '../../src/tracing/otelSdk';
 import { mockProcessEnv } from '../util/utils';
 import { createMockAppServer, type MockAppServer, waitForMessage } from './appServerTestUtils';
 import { interceptSpawn } from './openai/codexFixture';
 import { installTracerSpy } from './openai/tracing';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
 import type { CodexAppServerConfig } from '../../src/providers/openai/codex-app-server';
 import type { CallApiContextParams } from '../../src/types/index';
@@ -117,6 +121,79 @@ async function startMockTurn(
 const flushRequests = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe('OpenAICodexAppServerProvider', () => {
+  it('retains each evaluation tracer and parent across reused-connection notifications', async () => {
+    const spans: ReadableSpan[] = [];
+    vi.spyOn(LocalSpanExporter.prototype, 'export').mockImplementation((batch, done) => {
+      spans.push(...batch);
+      done({ code: ExportResultCode.SUCCESS });
+    });
+    const server = enqueueServer();
+    const provider = createProvider({ thread_cleanup: 'none' });
+    try {
+      for (const [index, serviceName] of ['app-first', 'app-second', 'standalone'].entries()) {
+        const standalone = serviceName === 'standalone';
+        const result = standalone
+          ? provider.callApi('hello')
+          : withOtelContext(async () => {
+              initializeOtel({ enabled: true, localExport: true, debug: false, serviceName });
+              try {
+                return await provider.callApi('hello');
+              } finally {
+                await shutdownOtel();
+              }
+            });
+        // Deliver notifications outside the evaluation async scope, as a persistent transport can.
+        if (index === 0) {
+          await reply(server, 'initialize');
+        }
+        await reply(server, 'thread/start', { thread: { id: serviceName } });
+        await acceptTurn(server, serviceName, serviceName);
+        const sendNotifications = () => {
+          server.send({
+            method: 'item/completed',
+            params: {
+              threadId: serviceName,
+              turnId: serviceName,
+              item: { type: 'agentMessage', id: 'message', text: 'ok' },
+            },
+          });
+          completeTurn(server, serviceName, serviceName);
+        };
+        if (standalone) {
+          await withOtelContext(async () => {
+            initializeOtel({ enabled: true, localExport: true, debug: false, serviceName: 'peer' });
+            try {
+              sendNotifications();
+              expect(await result).toMatchObject({ output: 'ok' });
+            } finally {
+              await shutdownOtel();
+            }
+          });
+          expect(spans.some((span) => span.resource.attributes['service.name'] === 'peer')).toBe(
+            false,
+          );
+          continue;
+        }
+        sendNotifications();
+        expect(await result).toMatchObject({ output: 'ok' });
+        const owned = spans.filter(
+          (span) => span.resource.attributes['service.name'] === serviceName,
+        );
+        const root = owned.find((span) => span.name.startsWith('invoke_agent'))!;
+        expect(root).toBeDefined();
+        for (const name of ['gen_ai.turn 1', 'agent response']) {
+          const child = owned.find((span) => span.name === name)!;
+          expect(child).toBeDefined();
+          expect(child.parentSpanContext).toEqual(root.spanContext());
+        }
+      }
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      trace.disable();
+      otelContext.disable();
+      propagation.disable();
+    }
+  });
   let restoreEnv: () => void;
 
   beforeEach(() => {

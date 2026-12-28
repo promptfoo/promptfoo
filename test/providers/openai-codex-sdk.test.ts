@@ -6,7 +6,8 @@ import path from 'path';
 import { setImmediate } from 'timers/promises';
 
 import { Codex, Thread } from '@openai/codex-sdk';
-import { SpanStatusCode } from '@opentelemetry/api';
+import { context as otelContext, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { ExportResultCode } from '@opentelemetry/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import * as esm from '../../src/esm';
@@ -19,6 +20,8 @@ import {
 } from '../../src/providers/openai/codexDefaults';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import * as genaiTracer from '../../src/tracing/genaiTracer';
+import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
+import { initializeOtel, shutdownOtel, withOtelContext } from '../../src/tracing/otelSdk';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, mockProcessEnv } from '../util/utils';
 import {
@@ -31,6 +34,7 @@ import {
 } from './openai/codexFixture';
 import { installTracerSpy } from './openai/tracing';
 import type { CommandExecutionItem, ThreadItem, Usage } from '@openai/codex-sdk';
+import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
 import type { OpenAICodexSDKConfig } from '../../src/providers/openai/codex-sdk';
 import type { CallApiContextParams } from '../../src/types/index';
@@ -121,6 +125,43 @@ describe('bundled Codex model metadata', () => {
 });
 
 describe('OpenAICodexSDKProvider', () => {
+  it('exports streamed turn and item spans through each evaluation tracer', async () => {
+    const spans: ReadableSpan[] = [];
+    vi.spyOn(LocalSpanExporter.prototype, 'export').mockImplementation((batch, done) => {
+      spans.push(...batch);
+      done({ code: ExportResultCode.SUCCESS });
+    });
+    const provider = new OpenAICodexSDKProvider({
+      config: { enable_streaming: true },
+      env: { OPENAI_API_KEY: 'fixture-key' },
+    });
+    try {
+      for (const serviceName of ['sdk-first', 'sdk-second']) {
+        reply.mockReturnValueOnce(answer('ok', { input_tokens: 1, output_tokens: 1 }));
+        await withOtelContext(async () => {
+          initializeOtel({ enabled: true, localExport: true, debug: false, serviceName });
+          try {
+            expect(await provider.callApi('hello')).toMatchObject({ output: 'ok' });
+          } finally {
+            await shutdownOtel();
+          }
+        });
+        const owned = spans.filter(
+          (span) => span.resource.attributes['service.name'] === serviceName,
+        );
+        const root = owned.find((span) => span.name.startsWith('invoke_agent'))!;
+        expect(root).toBeDefined();
+        expect(owned.some((span) => span.name === 'gen_ai.turn 1')).toBe(true);
+        const item = owned.find((span) => span.attributes['codex.item.type'] === 'agent_message')!;
+        expect(item).toBeDefined();
+        expect(item.parentSpanContext).toEqual(root.spanContext());
+      }
+    } finally {
+      trace.disable();
+      otelContext.disable();
+      propagation.disable();
+    }
+  });
   let originalBasePath: string | undefined;
   let restoreEnv: () => void;
 

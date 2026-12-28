@@ -1,4 +1,4 @@
-import { propagation } from '@opentelemetry/api';
+import { context, createTraceState, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { readGlobalConfig } from '../../src/globalConfig/globalConfig';
@@ -147,6 +147,15 @@ describe('getRemoteGenerationHeaders', () => {
 
   it('propagates W3C trace headers without baggage and respects caller overrides', () => {
     const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const [, traceId, spanId] = traceparent.split('-');
+    vi.spyOn(context, 'active').mockReturnValue(
+      trace.setSpanContext(ROOT_CONTEXT, {
+        traceId,
+        spanId,
+        traceFlags: 1,
+        traceState: createTraceState('vendor=state'),
+      }),
+    );
     vi.spyOn(propagation, 'inject').mockImplementation((_context, carrier) => {
       Object.assign(carrier as Record<string, string>, {
         traceparent,

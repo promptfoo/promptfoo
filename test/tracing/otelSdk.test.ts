@@ -5,13 +5,14 @@ import type { AddressInfo } from 'node:net';
 import { context, DiagLogLevel, diag, propagation, trace } from '@opentelemetry/api';
 import { ExportResultCode } from '@opentelemetry/core';
 import { TracerProvider } from '@opentelemetry/sdk-trace';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, expect, it, vi } from 'vitest';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
 import {
   flushOtel,
   initializeOtel,
   isOtelInitialized,
   shutdownOtel,
+  withOtelContext,
 } from '../../src/tracing/otelSdk';
 import { VERSION } from '../../src/version';
 import { receiveHttp } from '../providers/http/receiver';
@@ -38,6 +39,8 @@ vi.mock('node:module', async (importOriginal) => {
 const config = { enabled: true, serviceName: 'test-service', localExport: true, debug: false };
 const local: ReadableSpan[] = [];
 let restoreEnv: () => void;
+
+aroundEach((runTest) => withOtelContext(runTest));
 
 beforeEach(() => {
   restoreEnv = mockProcessEnv({}, { clearPrefixes: ['OTEL_'] });
@@ -135,6 +138,9 @@ it.each([
     http_proxy: proxy.origin,
     NO_PROXY: '',
     no_proxy: '',
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: proxied
+      ? 'http://127.0.0.1.example.invalid'
+      : collector.origin,
     OTEL_EXPORTER_OTLP_TRACES_HEADERS: 'x-trace-test=fixture',
   });
   try {
