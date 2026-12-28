@@ -74,8 +74,8 @@ it('reads the first known heading after introductory prose and supports mixed se
   expect(result.features).toBe('Order tracking');
 });
 
-it('keeps heading-like lines inside code samples in unfenced sections', () => {
-  const example = 'Example configuration follows.\n```yaml\nIndustry/Domain:\n```';
+it.each(['```', '~~~', '  ```'])('keeps headings inside %s code samples', (fence) => {
+  const example = `Example configuration follows.\n${fence}yaml\nIndustry/Domain:\n${fence}`;
   const result = purposeToApplicationDefinition(
     `Application Purpose:\n${example}\nIndustry/Domain:\nRetail`,
   );

@@ -104,12 +104,12 @@ export function parsePurposeSections(purpose: string) {
 
   for (const [i, line] of lines.entries()) {
     if (delimiter) {
-      if (line.trimEnd() === delimiter) {
+      if (line.trim() === delimiter) {
         delimiter = undefined;
       }
       continue;
     }
-    delimiter = /^(`{3,})[^`]*$/.exec(line)?.[1];
+    delimiter = /^ {0,3}(`{3,}|~{3,})[^`]*$/.exec(line)?.[1];
     if (delimiter) {
       continue;
     }
