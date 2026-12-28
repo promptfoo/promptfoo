@@ -111,6 +111,12 @@ describe('xAI chat requests', () => {
     }
   });
 
+  it('keeps blank base URLs from routing xAI credentials to the OpenAI host', async () => {
+    mockProcessEnv({ OPENAI_API_HOST: 'openai.example' });
+    await provider('grok-4.7', { apiBaseUrl: '', region: 'us' }).callApi(input);
+    expect(request().url).toBe('https://us.api.x.ai/v1/chat/completions');
+  });
+
   it('redacts the top-level key from its serialized config', () => {
     const chat = provider('grok-4.7', { apiKey: 'test-key', temperature: 0.7 });
     const json = chat.toJSON!();

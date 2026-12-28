@@ -2,7 +2,7 @@ import { resolveProviderEnv } from '../env';
 
 export const XAI_DEFAULT_API_URL = 'https://api.x.ai/v1';
 
-export function getXAIRegionalUrl(region?: string): string {
+function getXAIRegionalUrl(region?: string): string {
   if (!region) {
     return XAI_DEFAULT_API_URL;
   }
@@ -22,4 +22,15 @@ export function getXAIBaseUrl(
     resolveProviderEnv(env, ['XAI_API_BASE_URL'])?.value ||
     getXAIRegionalUrl(config.region)
   );
+}
+
+// The OpenAI transport requires a nonempty endpoint to avoid falling back to OPENAI_* URLs.
+export function getXAICompatibleUrl(config: {
+  apiHost?: string;
+  apiBaseUrl?: string;
+  region?: string;
+}) {
+  return config.apiHost
+    ? `https://${config.apiHost}/v1`
+    : config.apiBaseUrl || getXAIRegionalUrl(config.region);
 }

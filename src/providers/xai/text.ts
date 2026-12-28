@@ -9,7 +9,6 @@ import {
   assertXAIServiceTier,
   calculateXAIUsageCost,
   createXAIProvider,
-  getXAIChatApiUrl,
   getXAIOutputLimit,
   getXAIReasoningOption,
   getXAIRequestModel,
@@ -19,6 +18,7 @@ import {
   omitUnsupportedXAISampling,
   XAI_MODELS_BY_NAME,
 } from './chat';
+import { getXAICompatibleUrl } from './endpoint';
 import { resolveXAIReasoning } from './responses';
 
 import type {
@@ -35,7 +35,7 @@ const chatOptions = [...sharedChatOnlyOptions, 'search_parameters', 'top_logprob
 function canUseResponses(modelName: string, config: Record<string, any>) {
   return (
     XAI_MODELS_BY_NAME.get(modelName)?.responses === true &&
-    isNativeXAIEndpoint(config.apiBaseUrl ?? 'https://api.x.ai/v1') &&
+    isNativeXAIEndpoint(getXAICompatibleUrl(config)) &&
     !config.mcp?.enabled &&
     config.apiKeyRequired !== false &&
     config.passthrough?.response_format === undefined &&
@@ -52,10 +52,10 @@ function containsCustomTools(items: unknown) {
 
 /** Request and pricing differences for xAI on the OpenAI-compatible Responses transport. */
 export class XAITextProvider extends OpenAiResponsesProvider {
-  private readonly endpoint = getXAIChatApiUrl(this.config);
+  private readonly endpoint = getXAICompatibleUrl(this.config);
 
   getApiUrl() {
-    return this.config.apiBaseUrl ?? this.endpoint;
+    return this.config.apiBaseUrl || this.endpoint;
   }
 
   getApiKey() {

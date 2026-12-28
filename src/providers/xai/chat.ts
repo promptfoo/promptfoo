@@ -13,7 +13,7 @@ import {
   resolveDirectTestVariable,
   throwIfAborted,
 } from '../shared';
-import { getXAIRegionalUrl } from './endpoint';
+import { getXAICompatibleUrl } from './endpoint';
 
 import type { CallApiContextParams, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
@@ -606,13 +606,6 @@ function hasXAICostOverrides(config?: XAICostConfig): boolean {
 }
 
 /** Keep the existing xai:<model> destination when switching protocols. */
-export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUrl' | 'region'>) {
-  if (config?.apiHost) {
-    return `https://${config.apiHost}/v1`;
-  }
-  return config?.apiBaseUrl ?? getXAIRegionalUrl(config?.region);
-}
-
 export function isNativeXAIEndpoint(baseUrl: string) {
   const url = URL.parse(baseUrl);
   return (
@@ -630,7 +623,7 @@ export function normalizeXAIConfig(options: ProviderOptions['config']): Record<s
   return {
     ...config,
     apiKeyEnvar: 'XAI_API_KEY',
-    apiBaseUrl: getXAIChatApiUrl(config),
+    apiBaseUrl: getXAICompatibleUrl(config),
   };
 }
 
