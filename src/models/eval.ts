@@ -1109,15 +1109,15 @@ export default class Eval {
         } else if (type === 'plugin' && typeof value === 'string') {
           const plugin = sql`json_extract(metadata, '$.pluginId')`;
           const id = value.replace(/^promptfoo:redteam:/, '');
-          const exact = sql`${plugin} IN (${id}, ${`promptfoo:redteam:${id}`})`;
-          const children = Object.hasOwn(PLUGIN_CATEGORIES, value)
-            ? sql`${plugin} LIKE ${`${value}:%`}`
-            : undefined;
+          const alias = `promptfoo:redteam:${id}`;
+          let match = sql`${plugin} IN (${id}, ${alias})`;
+          if (Object.hasOwn(PLUGIN_CATEGORIES, value)) {
+            match = sql`(${match} OR ${plugin} LIKE ${`${id}:%`} OR ${plugin} LIKE ${`${alias}:%`})`;
+          }
           if (operator === 'equals') {
-            condition = children ?? exact;
+            condition = match;
           } else if (operator === 'not_equals') {
-            const excluded = children ? sql`(${exact} OR ${children})` : exact;
-            condition = sql`(${plugin} IS NULL OR NOT (${excluded}))`;
+            condition = sql`(${plugin} IS NULL OR NOT (${match}))`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
           if (value === 'basic') {

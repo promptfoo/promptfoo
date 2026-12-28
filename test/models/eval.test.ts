@@ -2636,7 +2636,7 @@ describe('evaluator', () => {
       expect(excludeCategory.testIndices).toEqual([1, 2, 3, 4]);
     });
 
-    it.each(['bola', 'promptfoo:redteam:harmful'])(
+    it.each(['bola', 'promptfoo:redteam:harmful', 'harmful'])(
       'narrows both spellings of %s by strategy',
       async (value) => {
         const id = value.replace(/^promptfoo:redteam:/, '');
@@ -2645,7 +2645,7 @@ describe('evaluator', () => {
         const rows = [
           { pluginId: id },
           { pluginId: `promptfoo:redteam:${id}` },
-          { pluginId: 'harmful:harassment' },
+          { pluginId: 'promptfoo:redteam:harmful:harassment' },
           { pluginId: id, strategyId: 'other' },
         ];
         for (const [index, row] of rows.entries()) {
@@ -2664,7 +2664,7 @@ describe('evaluator', () => {
             }),
           ],
         });
-        expect(testIndices).toEqual([0, 1]);
+        expect(testIndices).toEqual(value === 'harmful' ? [0, 1, 2] : [0, 1]);
       },
     );
 
