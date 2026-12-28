@@ -797,22 +797,26 @@ describe('normalizeHostedTrace', () => {
     expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
   });
 
-  it.each(['q7', 'ab.cd.csv', 'ledger.ab.cd.csv', 'c6af2a137b918a14a37aa88bb504a998.csv'])(
-    'drops credential-bearing path components and inspection operands (%s)',
-    (component) => {
-      const path = `/workspace/${component}/data.csv`;
-      const raw = JSON.stringify({ path, command: `cat ${path}`, cwd: '/workspace' });
-      const { spans } = normalizeHostedTrace(
-        payload(root, toolWithArgs(raw)),
-        parentId,
-        true,
-        (value) => (value === 'q7' || value === 'ab.cd' ? '[REDACTED]' : value),
-      );
-      expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
-      expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
-      expect(JSON.stringify(spans)).not.toContain(component);
-    },
-  );
+  it.each([
+    'q7',
+    'xy/r8',
+    'ledger.xy/r8.csv',
+    'ab.cd.csv',
+    'ledger.ab.cd.csv',
+    'c6af2a137b918a14a37aa88bb504a998.csv',
+  ])('drops credential-bearing path components and inspection operands (%s)', (component) => {
+    const path = `/workspace/${component}/data.csv`;
+    const raw = JSON.stringify({ path, command: `cat ${path}`, cwd: '/workspace' });
+    const { spans } = normalizeHostedTrace(
+      payload(root, toolWithArgs(raw)),
+      parentId,
+      true,
+      (value) => (['q7', 'ab.cd', 'xy/r8'].includes(value) ? '[REDACTED]' : value),
+    );
+    expect(JSON.parse(spans[1].attributes?.['tool.arguments'])).toEqual({ cwd: '/workspace' });
+    expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBe(true);
+    expect(JSON.stringify(spans)).not.toContain(component);
+  });
 
   it.each([{ customer_id: '417' }, JSON.stringify({ customer_id: '417' })])(
     'protects sibling echoes of nested custom keys',
