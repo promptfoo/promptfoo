@@ -7,6 +7,7 @@ import {
   getPackageName,
   getSourceFiles,
   readLayerConfig,
+  resolveInternalModule,
 } from './architectureUtils';
 
 interface DependencyUsage {
@@ -70,7 +71,10 @@ for (const sourceFile of getSourceFiles(repoRoot, false, config.ignoredRoots, so
 
   for (const specifier of extractModuleSpecifiers(sourceText, sourceFile)) {
     const packageName = getPackageName(specifier);
-    if (!packageName) {
+    if (
+      !packageName ||
+      resolveInternalModule(repoRoot, sourceFile, specifier, config.aliases, sourceRoots)
+    ) {
       continue;
     }
 

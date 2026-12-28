@@ -128,11 +128,12 @@ it('treats peers as required when optional metadata is absent', () => {
 
 it('excludes separately owned packages while reporting root-owned package and configured sources', () => {
   write('packages/unowned/index.ts', "import 'direct-package';");
-  write('internal/runtime.ts', "import 'direct-package';");
+  write('internal/runtime.ts', "import 'direct-package'; import '@project/shared';");
   const config = JSON.parse(
     fs.readFileSync(path.join(fixtureRoot, 'architecture/layers.json'), 'utf8'),
   );
   config.layers[0].roots.push('packages', 'internal');
+  config.aliases = { '@project/shared': 'packages/unowned' };
   write('architecture/layers.json', JSON.stringify(config));
   for (const root of ['packages/owned', 'internal/owned']) {
     write(`${root}/package.json`, JSON.stringify({ dependencies: { 'package-dependency': '*' } }));
@@ -150,4 +151,5 @@ it('excludes separately owned packages while reporting root-owned package and co
   const markdown = runReport();
   expect(markdown).toContain('- missing-package: core');
   expect(markdown).not.toContain('package-dependency');
+  expect(markdown).not.toContain('@project/shared');
 });

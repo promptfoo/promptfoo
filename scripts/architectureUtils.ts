@@ -158,9 +158,7 @@ function validateAliases(repoRoot: string, aliases: Record<string, string> = {})
   }
 }
 
-function validateRootsDoNotOverlap(
-  configuredRoots: Array<{ layerName: string; root: string }>,
-): void {
+function validateRootsDoNotOverlap(configuredRoots: Array<{ layerName: string; root: string }>) {
   for (let index = 0; index < configuredRoots.length; index++) {
     const root = configuredRoots[index];
     for (const otherRoot of configuredRoots.slice(index + 1)) {
@@ -415,12 +413,7 @@ export function extractModuleReferences(sourceText: string, filePath: string): M
     kind: ModuleReferenceKind,
     syntax: ModuleReference['syntax'],
   ) => {
-    references.push({
-      specifier,
-      kind,
-      syntax,
-      line: lineAtOffset(node.start),
-    });
+    references.push({ specifier, kind, syntax, line: lineAtOffset(node.start) });
   };
   new Visitor({
     ImportDeclaration(node) {
@@ -514,8 +507,11 @@ export function resolveInternalModule(
       path.dirname(path.join(repoRoot, importerRelativePath)),
       specifier,
     );
-  } else {
+  } else if (specifier === 'src' || specifier.startsWith('src/')) {
     unresolvedPath = path.resolve(repoRoot, specifier);
+  } else {
+    // A layer root by itself does not define a bare module alias.
+    return undefined;
   }
 
   const runtimeExtension = path.extname(unresolvedPath);
@@ -539,10 +535,17 @@ export function resolveInternalModule(
     if (
       sourceRoots.some((root) => isWithinRoot(relativeCandidate, root)) &&
       !relativeCandidate.split('/').includes('node_modules') &&
-      fs.existsSync(candidate) &&
-      lstatSourcePath(repoRoot, relativeCandidate)?.isFile()
+      fs.existsSync(candidate)
     ) {
-      return relativeCandidate;
+      const entry = lstatSourcePath(repoRoot, relativeCandidate);
+      if (entry?.isSymbolicLink()) {
+        throw new Error(
+          `Import "${specifier}" in ${importerRelativePath} traverses a symbolic link.`,
+        );
+      }
+      if (entry?.isFile()) {
+        return relativeCandidate;
+      }
     }
   }
 
@@ -649,12 +652,8 @@ export function scanArchitectureSources(
     }
   }
 
-  return {
-    sourceFiles,
-    references,
-    computedReferences,
-    includesFacade: options.includeFacade ?? false,
-  };
+  const includesFacade = options.includeFacade ?? false;
+  return { sourceFiles, references, computedReferences, includesFacade };
 }
 
 export function findUnclassifiedFiles(
@@ -723,26 +722,23 @@ export function findViolations(
       continue;
     }
 
-    if (resolvedImport === publicFacade) {
+    const report = (kind: BoundaryViolationKind) => {
       violations.push({
-        kind: 'facade',
+        kind,
         importer,
         importerLayer,
         specifier,
         imported: resolvedImport,
         importedLayer,
       });
+    };
+
+    if (resolvedImport === publicFacade) {
+      report('facade');
     }
 
     if (importerIsLeaf && importedLayer !== importerLayer) {
-      violations.push({
-        kind: 'leaf',
-        importer,
-        importerLayer,
-        specifier,
-        imported: resolvedImport,
-        importedLayer,
-      });
+      report('leaf');
     }
 
     const importerConfig = layersByName.get(importerLayer);
@@ -757,14 +753,7 @@ export function findViolations(
       importerConfig &&
       !allowedLayerDependency
     ) {
-      violations.push({
-        kind: 'layer',
-        importer,
-        importerLayer,
-        specifier,
-        imported: resolvedImport,
-        importedLayer,
-      });
+      report('layer');
     }
 
     if (
@@ -773,14 +762,7 @@ export function findViolations(
       importerConfig?.allowedImportPaths &&
       !importerConfig.allowedImportPaths.includes(resolvedImport)
     ) {
-      violations.push({
-        kind: 'path',
-        importer,
-        importerLayer,
-        specifier,
-        imported: resolvedImport,
-        importedLayer,
-      });
+      report('path');
     }
   }
 
@@ -931,11 +913,7 @@ export interface ForbiddenDependencyViolation {
   path: CrossLayerEdge[];
 }
 
-function findDependencyPath(
-  edgesByFrom: Map<string, CrossLayerEdge[]>,
-  from: string,
-  to: string,
-): CrossLayerEdge[] | undefined {
+function findDependencyPath(edgesByFrom: Map<string, CrossLayerEdge[]>, from: string, to: string) {
   const queue: Array<{ layer: string; path: CrossLayerEdge[] }> = [{ layer: from, path: [] }];
   const visited = new Set([from]);
 

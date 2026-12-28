@@ -139,6 +139,12 @@ path from the allowlist. Avoid adding paths unless the dependency is
 intentionally browser-safe. Allowlist entries are exact files, not directory
 roots.
 
+`src/providers/constants.ts` is the allowed browser metadata surface for provider
+token fields, model families, and explicit endpoint classification. Its queries
+reuse the provider predicates without loading credentials, reading server
+environment state, or making requests. The target editor helpers own the import
+for both the Foundation and Vertex editors.
+
 ## Package Source Coverage
 
 Architecture checks scan `src/`, `packages/`, and every configured layer root.
@@ -147,7 +153,7 @@ import, dependency, and edge-count rules apply to all classified files.
 Nested `node_modules`, declaration files, and `packages/**/dist` output are
 excluded. Add other generated files or directories to `ignoredRoots`. Layer roots
 and ignored roots must be literal, nonempty paths within the repository.
-The scan includes hidden TypeScript files and skips symbolic links.
+The scan includes hidden TypeScript files and skips symbolic links. Imports that traverse a symbolic link are rejected.
 
 When moving a layer into a private workspace, include its implementation root
 and compatibility shims in that layer. An exact source alias such as

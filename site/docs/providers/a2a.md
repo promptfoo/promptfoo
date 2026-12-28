@@ -88,6 +88,8 @@ context, similar to how the MCP provider uses discovered tools.
 | `transformResponse`  | string \| Function           | -        | JavaScript transform for reshaping the final provider response              |
 | `timeoutMs`          | number                       | -        | Per-request HTTP timeout. Defaults to promptfoo's provider request timeout. |
 
+Each task-poll HTTP timeout and wait interval is capped at the remaining `polling.timeoutMs` budget. Cancelling an evaluation interrupts a pending poll interval and prevents another task request.
+
 ## Authentication
 
 Use `auth` for common authentication schemes. Promptfoo applies it to both Agent Card discovery
@@ -206,6 +208,10 @@ providers:
 
 Use `mode: stream` to call `POST /message:stream` and consume Server-Sent Events (SSE). Promptfoo
 returns one final `ProviderResponse` when the stream closes or a terminal task state is reached.
+
+When a terminal task or malformed event ends processing before the stream closes, the provider
+cancels the remaining response body and releases its reader. Cleanup errors do not replace the
+task result or the original stream error.
 
 ```yaml
 providers:
