@@ -1,6 +1,5 @@
-import { prepareCli } from './commands/bootstrap';
+import { launchCli } from './entrypoint';
 
-// The local launcher executes main.ts through tsx.
-if (import.meta.main && prepareCli(new URL('./main.ts', import.meta.url))) {
-  await import('./main.js');
+if (import.meta.main) {
+  await launchCli('main.ts');
 }

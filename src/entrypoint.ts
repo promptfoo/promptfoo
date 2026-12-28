@@ -129,10 +129,25 @@ if (import.meta.main !== false && !isBun && !isDeno) {
   }
 }
 
-// import.meta.main also recognizes an installed bin reached through a symlink.
-if (import.meta.main) {
-  const { prepareCli } = await import('./commands/bootstrap.js');
-  if (prepareCli(new URL('./main.js', import.meta.url))) {
-    await import('./main.js');
+// Keep the installed bin and the development launcher on the same startup path.
+export async function launchCli(main: 'main.ts' | 'main.js') {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '-V')) {
+    const { VERSION } = await import('./version.js');
+    process.stdout.write(`${VERSION}\n`);
+    return;
   }
+  const { requestsStructuredCodeScanOutput } = await import(
+    './codeScan/util/structuredOutputDetect.js'
+  );
+  if (requestsStructuredCodeScanOutput(args)) {
+    Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+  }
+  const { fileURLToPath } = await import('node:url');
+  process.argv[1] = fileURLToPath(new URL(main, import.meta.url));
+  await import('./main.js');
+}
+
+if (import.meta.main) {
+  await launchCli('main.js');
 }

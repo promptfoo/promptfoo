@@ -2,7 +2,6 @@ import { Command } from 'commander';
 import cliState from './cliState';
 import { codeScansCommand } from './codeScan/index';
 import { authCommand } from './commands/auth';
-import { VERSION } from './commands/bootstrap';
 import { cacheCommand } from './commands/cache';
 import { configCommand } from './commands/config';
 import { debugCommand } from './commands/debug';
@@ -49,6 +48,7 @@ import { loadDefaultConfig } from './util/config/default';
 import { ConfigResolutionError, logConfigResolutionError } from './util/config/load';
 import { printErrorInformation } from './util/errors/index';
 import { formatLibsqlBindingErrorMessage } from './util/libsqlBindingErrors';
+import { VERSION } from './version';
 
 async function main() {
   const argv = process.argv.slice(2);
