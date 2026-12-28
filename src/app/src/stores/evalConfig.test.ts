@@ -1038,7 +1038,12 @@ describe('evalConfig store', () => {
             ],
             schema: { password: 'secret' },
             parameters: {
-              properties: { password: 'secret', token: { type: 'bearer', value: 'secret' } },
+              properties: {
+                password: 'secret',
+                token: { type: 'bearer', value: 'secret' },
+                apiKey: { type: 'string', default: 'secret' },
+                authorization: { type: 'string', const: 'secret' },
+              },
             },
           },
         },
