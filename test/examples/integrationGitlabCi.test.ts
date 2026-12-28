@@ -1,6 +1,7 @@
 import assert from 'assert';
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
+import { once } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,15 +18,13 @@ const describeUnix = process.platform === 'win32' ? describe.skip : describe;
 
 describeUnix('GitLab CI integration example', () => {
   let tempDir: string;
-  let binDir: string;
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-gitlab-ci-'));
-    binDir = path.join(tempDir, 'bin');
-    fs.mkdirSync(binDir);
     fs.writeFileSync(
-      path.join(tempDir, 'cli.mjs'),
-      `import fs from 'node:fs';
+      path.join(tempDir, 'promptfoo'),
+      `#!/usr/bin/env node
+const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.writeFileSync('arguments.json', JSON.stringify(args));
 fs.writeFileSync('cli-threshold.txt', process.env.PROMPTFOO_PASS_RATE_THRESHOLD);
@@ -34,44 +33,29 @@ if (process.env.TEST_RESULT !== 'missing') {
 }
 process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
 `,
-    );
-    fs.writeFileSync(
-      path.join(binDir, 'promptfoo'),
-      `#!/bin/sh\nexec '${process.execPath}' '${path.join(tempDir, 'cli.mjs')}' "$@"\n`,
       { mode: 0o755 },
     );
   });
 
   afterEach(() => fs.rmSync(tempDir, { force: true, recursive: true }));
 
-  function run(overrides: NodeJS.ProcessEnv = {}) {
-    return new Promise<{ status: number | null; stdout: string; stderr: string }>(
-      (resolve, reject) => {
-        const child = spawn('/bin/sh', ['-ec', job.script.join('\n')], {
-          cwd: tempDir,
-          env: {
-            ...job.variables,
-            CI_PROJECT_DIR: tempDir,
-            PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-            TEST_RESULT: JSON.stringify({
-              results: { stats: { successes: 1, failures: 0, errors: 0 } },
-            }),
-            ...overrides,
-          },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (chunk) => {
-          stdout += chunk;
-        });
-        child.stderr.on('data', (chunk) => {
-          stderr += chunk;
-        });
-        child.on('error', reject);
-        child.on('close', (status) => resolve({ status, stdout, stderr }));
+  async function run(overrides: NodeJS.ProcessEnv = {}) {
+    const child = spawn('/bin/sh', ['-ec', job.script.join('\n')], {
+      cwd: tempDir,
+      env: {
+        ...job.variables,
+        CI_PROJECT_DIR: tempDir,
+        PATH: `${tempDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        TEST_RESULT: JSON.stringify({
+          results: { stats: { successes: 1, failures: 0, errors: 0 } },
+        }),
+        ...overrides,
       },
-    );
+      stdio: 'ignore',
+    });
+    await once(child, 'close');
+    assert(child.exitCode !== null);
+    return child.exitCode;
   }
 
   it('uses a pinned CLI image with environment templates enabled', () => {
@@ -122,7 +106,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     fs.writeFileSync(path.join(other, 'results.json'), 'keep');
     fs.writeFileSync(path.join(other, 'results.junit.xml'), '<testsuites />');
 
-    expect((await run({ CI_PROJECT_DIR: project })).status).toBe(1);
+    expect(await run({ CI_PROJECT_DIR: project })).toBe(1);
     expect(fs.existsSync(path.join(project, 'arguments.json'))).toBe(false);
     for (const artifact of job.artifacts.paths) {
       expect(fs.existsSync(path.join(project, artifact))).toBe(false);
@@ -132,15 +116,17 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
   });
 
   it.each(['false', 'true'])('passes explicit sharing=%s to the CLI', async (share) => {
-    const result = await run({ PROMPTFOO_SHARE: share });
-    expect(result.status).toBe(0);
+    const config = 'nested files/$(echo config).yaml';
+    const result = await run({ PROMPTFOO_SHARE: share, PROMPTFOO_CONFIG: config });
+    expect(result).toBe(0);
     const args = JSON.parse(fs.readFileSync(path.join(tempDir, 'arguments.json'), 'utf8'));
+    expect(args[args.indexOf('--config') + 1]).toBe(config);
     expect(args).toContain(share === 'true' ? '--share' : '--no-share');
     expect(args.filter((arg: string) => arg === '--output')).toHaveLength(2);
   });
 
   it('bypasses cached responses in scheduled pipelines', async () => {
-    expect((await run({ CI_PIPELINE_SOURCE: 'schedule' })).status).toBe(0);
+    expect(await run({ CI_PIPELINE_SOURCE: 'schedule' })).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(tempDir, 'arguments.json'), 'utf8'))).toContain(
       '--no-cache',
     );
@@ -148,13 +134,13 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
 
   it.each(['yes', '1', ''])('rejects invalid sharing setting %j', async (share) => {
     const result = await run({ PROMPTFOO_SHARE: share });
-    expect(result.status).toBe(1);
+    expect(result).toBe(1);
   });
 
   it.each(['-1', '101', 'NaN', 'Infinity', '', '1e2'])(
     'rejects invalid threshold %j before the CLI runs',
     async (threshold) => {
-      expect((await run({ PROMPTFOO_PASS_RATE_THRESHOLD: threshold })).status).not.toBe(0);
+      expect(await run({ PROMPTFOO_PASS_RATE_THRESHOLD: threshold })).not.toBe(0);
       expect(fs.existsSync(path.join(tempDir, 'arguments.json'))).toBe(false);
     },
   );
@@ -172,7 +158,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
         TEST_RESULT: JSON.stringify({ results: { stats } }),
         PROMPTFOO_PASS_RATE_THRESHOLD: threshold,
       });
-      expect(result.status).toBe(expected);
+      expect(result).toBe(expected);
       expect(fs.readFileSync(path.join(tempDir, 'cli-threshold.txt'), 'utf8')).toBe('0');
     },
   );
@@ -184,15 +170,15 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     JSON.stringify({ results: { stats: { successes: 0, failures: 0, errors: 0 } } }),
     JSON.stringify({ results: { stats: { successes: '1', failures: 0, errors: 0 } } }),
   ])('rejects missing or invalid results %s', async (result) => {
-    expect((await run({ TEST_RESULT: result })).status).not.toBe(0);
+    expect(await run({ TEST_RESULT: result })).not.toBe(0);
   });
 
   it('preserves a nonzero CLI exit status', async () => {
-    expect((await run({ TEST_EXIT_CODE: '7' })).status).toBe(7);
+    expect(await run({ TEST_EXIT_CODE: '7' })).toBe(7);
   });
 
   it('keeps the report paths fixed even if an output directory variable is set', async () => {
-    expect((await run({ PROMPTFOO_OUTPUT_DIR: 'custom-results' })).status).toBe(0);
+    expect(await run({ PROMPTFOO_OUTPUT_DIR: 'custom-results' })).toBe(0);
     expect(fs.existsSync(path.join(tempDir, 'custom-results'))).toBe(false);
     expect(fs.existsSync(path.join(tempDir, job.artifacts.paths[0]))).toBe(true);
   });
@@ -203,7 +189,7 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     fs.writeFileSync(path.join(outputDir, 'previous.json'), '{}');
     fs.mkdirSync(path.join(outputDir, 'results.json'));
     fs.writeFileSync(path.join(outputDir, 'results.junit.xml'), '<testsuites />');
-    expect((await run()).status).toBe(1);
+    expect(await run()).toBe(1);
     expect(fs.existsSync(path.join(tempDir, 'arguments.json'))).toBe(false);
     expect(fs.existsSync(path.join(outputDir, 'results.json'))).toBe(false);
     expect(fs.existsSync(path.join(outputDir, 'results.junit.xml'))).toBe(false);

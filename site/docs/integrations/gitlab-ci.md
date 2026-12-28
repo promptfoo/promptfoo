@@ -40,7 +40,9 @@ For local use, copy the reviewed `gitlab-ci.yml` into the repository and replace
 
 The URL pins the template to a reviewed commit. GitLab 17.9 or later also verifies its SHA-256 integrity value before starting the pipeline. On GitLab 16.11 through 17.8, omit `integrity` and keep the pinned URL. Update the URL and integrity value together when changing template versions.
 
-The job-level `merge_request_event` rule is required for merge request pipelines. To copy a runnable example with a local template instead:
+Keep the merge request rule in your project’s root `.gitlab-ci.yml` so GitLab can enable merge request pipelines. If you also use `workflow:rules`, ensure they allow these pipelines.
+
+You can initialize a runnable example that includes the template locally.
 
 ```bash
 npx promptfoo@latest init --example integration-gitlab-ci
