@@ -529,7 +529,10 @@ export function readGenerationUsage(update: unknown): TokenUsage | undefined {
   const billed = [direct, attack, grades, generated];
   const counters = [logical, ...billed].flatMap(getUsageCounters);
   const ignored = [attacker, assertions, generation].flatMap(getUsageCounters);
-  if (!counters.some((n) => n > 0) || [...counters, ...ignored].some((n) => n < 0)) {
+  if (
+    !counters.some((n) => n > 0) ||
+    [...counters, ...ignored].some((n) => n < 0 || !Number.isSafeInteger(n))
+  ) {
     return undefined;
   }
   if (!incurredTokenUsage) {
