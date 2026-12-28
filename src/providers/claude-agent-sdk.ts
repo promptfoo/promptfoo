@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createSecretKey, type KeyObject } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1462,16 +1462,14 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
   // Could later potentially support Claude Agent SDK via external CLI calls, as well as Bedrock/Vertex providers
   private providerId = 'anthropic:claude-agent-sdk';
   private loadedSdk?: Awaited<ReturnType<typeof loadClaudeCodeSDK>>;
-  readonly #cacheSalt = randomBytes(32);
-  #cacheScope?: { fingerprint: string; id: string };
+  #cacheScope?: { environment: KeyObject; id: string };
 
-  // Credentials can appear under arbitrary environment names. Keep the derived fingerprint
-  // in memory and give each environment a random ID for the persistent cache.
+  // Any env value can be a credential. Compare private, non-JSON-serializable
+  // snapshots in memory. Only a random identifier goes into the persistent cache.
   private getCacheScope(env: Record<string, string>): string {
-    const input = JSON.stringify(env, Object.keys(env).sort());
-    const fingerprint = createHmac('sha256', this.#cacheSalt).update(input).digest('hex');
-    if (this.#cacheScope?.fingerprint !== fingerprint) {
-      this.#cacheScope = { fingerprint, id: crypto.randomUUID() };
+    const environment = createSecretKey(JSON.stringify(env, Object.keys(env).sort()), 'utf8');
+    if (!this.#cacheScope?.environment.equals(environment)) {
+      this.#cacheScope = { environment, id: crypto.randomUUID() };
     }
     return this.#cacheScope.id;
   }
