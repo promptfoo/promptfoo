@@ -44,6 +44,14 @@ describe('Responses stream transport', () => {
     vi.clearAllMocks();
   });
 
+  it('does not silently rewrite malformed UTF-8 in a completed response', async () => {
+    const bytes = new TextEncoder().encode(
+      `data: ${JSON.stringify({ type: 'response.completed', response: completed })}\n\n`,
+    );
+    bytes[bytes.indexOf(0xc3)] = 0xff; // Corrupt the first byte of é.
+    await expect(readResponsesStream(new Response(bytes), 'fixture', logger)).rejects.toThrow();
+  });
+
   it.each(
     ['\n', '\r', '\r\n'].flatMap((ending) =>
       [1, 7, 65536].map((chunkSize) => ({ ending, chunkSize })),

@@ -126,7 +126,7 @@ async function readFrames(
   signal?: AbortSignal,
 ): Promise<void> {
   const reader = body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   const scanBudget = 64 * 1024;
   let frame = '';
   let events = 0;
