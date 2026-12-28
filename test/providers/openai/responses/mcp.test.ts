@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { runAssertion } from '../../../../src/assertions/index';
 import { createResponseMessage } from '../../../factories/literalFixtures';
 import { reply, responses, sentBody } from './setup';
@@ -16,6 +19,29 @@ const lookup = {
 };
 
 describe('Responses MCP tools', () => {
+  it.each([
+    ['openai-mcp/promptfooconfig.yaml', 'deepwiki'],
+    ['openai-mcp/promptfooconfig.authenticated.yaml', 'stripe'],
+    ['openai-responses/promptfooconfig.mcp.yaml', 'deepwiki'],
+  ])('requires successful MCP evidence in %s', async (example, server_label) => {
+    const config = parse(
+      readFileSync(new URL(`../../../../examples/${example}`, import.meta.url), 'utf8'),
+    );
+    const assertion = config.defaultTest.assert[0];
+    const provider = responses({ tools: [{ ...mcp, server_label }] });
+    const call = { ...lookup, server_label, output: 'Page 42', status: 'completed' };
+    const passes = async (...calls: object[]) => {
+      reply({ output: [...calls, createResponseMessage('MCP Tool Result (lookup): Page 42')] });
+      const providerResponse = await provider.callApi('Question');
+      return (await runAssertion({ assertion, provider, providerResponse, test: {} })).pass;
+    };
+    expect(await passes(call)).toBe(true);
+    expect(await passes()).toBe(false);
+    expect(await passes(call, { ...call, error: 'Failed' })).toBe(false);
+    expect(await passes({ ...call, status: 'in_progress' })).toBe(false);
+    expect(await passes({ ...call, server_label: 'other' })).toBe(false);
+  });
+
   it('flattens functions alongside MCP tools and retains per-server access controls', async () => {
     const selective = {
       ...mcp,
