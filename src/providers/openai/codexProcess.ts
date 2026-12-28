@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { getProcessEnv } from '../../envars';
-import { applyApiKeyToCliEnv, type CodexApiKeyGatingConfig } from './codexApiKeyGating';
+import { type CodexApiKeyGatingConfig, shouldInjectApiKey } from './codexApiKeyGating';
 
 const MINIMAL_CLI_ENV_KEYS = [
   'PATH',
@@ -37,43 +37,35 @@ const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [
   'GIT_SSH_COMMAND',
 ] as const;
 
-function getMinimalProcessEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  const processEnv = getProcessEnv();
-  for (const key of MINIMAL_CLI_ENV_KEYS) {
-    const value = processEnv[key];
-    if (typeof value === 'string' && value.length > 0) {
-      env[key] = value;
-    }
-  }
-  return env;
-}
-
 // Resolve and gate credentials on every invocation, including reused providers.
 export function buildCodexCliEnv(
   config: CodexApiKeyGatingConfig & { inherit_process_env?: boolean },
   apiKey: string | undefined,
 ): Record<string, string> {
   const inheritProcessEnv = config.inherit_process_env === true;
-  const cliEnv = Object.fromEntries(
-    Object.entries(config.cli_env ?? {}).map(([key, value]) => [key, String(value)]),
-  );
-  const env = {
-    ...(inheritProcessEnv ? getProcessEnv() : getMinimalProcessEnv()),
-    ...cliEnv,
-  };
-
-  // Sort keys for stable cache key generation
-  const sortedEnv: Record<string, string> = {};
-  for (const key of Object.keys(env).sort()) {
-    const value = env[key];
-    if (value !== undefined) {
-      sortedEnv[key] = value;
+  const source = getProcessEnv();
+  const env: Record<string, string> = Object.create(null);
+  for (const key of inheritProcessEnv ? Object.keys(source) : MINIMAL_CLI_ENV_KEYS) {
+    // Never inherit ambient credentials, even under Windows' case-insensitive spellings.
+    const value = source[key];
+    if (/^(OPENAI|CODEX)_API_KEY$/i.test(key)) continue;
+    if (value !== undefined && (inheritProcessEnv || value)) {
+      env[key] = value;
     }
   }
-
-  applyApiKeyToCliEnv(sortedEnv, config, apiKey);
-  return sortedEnv;
+  for (const [key, value] of Object.entries(config.cli_env ?? {})) {
+    env[key] = String(value);
+  }
+  if (apiKey && shouldInjectApiKey(config, apiKey)) {
+    env.OPENAI_API_KEY = apiKey;
+    env.CODEX_API_KEY = apiKey;
+  }
+  // Sort the final environment so cache identity is independent of credential origin.
+  return Object.fromEntries(
+    Object.keys(env)
+      .sort()
+      .map((key) => [key, env[key]]),
+  );
 }
 
 export function getIgnoredProviderEnvKeys(

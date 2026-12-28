@@ -810,10 +810,11 @@ describe('OpenAICodexAppServerProvider', () => {
   );
 
   it('charges for Bedrock usage without forwarding an ambient OpenAI key via env or login', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: 'ambient-key' });
+    mockProcessEnv({ OPENAI_API_KEY: 'ambient-key', Codex_Api_Key: 'another-ambient-key' });
     const turn = await startMockTurn({
       model: 'openai.gpt-5.6-sol',
       model_provider: 'amazon-bedrock',
+      inherit_process_env: true,
     });
     turn.notify('thread/tokenUsage/updated', {
       tokenUsage: {
@@ -832,6 +833,7 @@ describe('OpenAICodexAppServerProvider', () => {
     const env = spawn.mock.calls[0][2].env;
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.CODEX_API_KEY).toBeUndefined();
+    expect(env.Codex_Api_Key).toBeUndefined();
     expect(turn.sent('account/login/start')).toBeUndefined();
   });
 
