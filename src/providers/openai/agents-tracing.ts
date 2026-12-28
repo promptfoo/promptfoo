@@ -615,6 +615,16 @@ function sanitizeSerializedAttribute(
   if (context && (trimmed.startsWith('[') || trimmed.startsWith('{'))) {
     return '<redacted>'; // A truncated header or argument list can still contain credentials.
   }
+  // Primitive-only interface declarations have no assigned values. Still check
+  // their identifiers, which may themselves contain recognized tokens.
+  if (
+    /^(?:export\s+)?interface\s+\w+\s*\{(?:\s*\w+\??\s*:\s*(?:string|boolean|number)\s*;)+\s*\}$/.test(
+      trimmed,
+    )
+  ) {
+    const names = value.replace(/:/g, ' ');
+    return sanitizeCredentialText(names, true, context) === names ? value : '<redacted>';
+  }
   return sanitizeCredentialText(value, true, context);
 }
 
@@ -679,10 +689,13 @@ function mustWithholdCredentialText(value: string): boolean {
   }
 
   // YAML values can span lines, including flow collections under credential keys.
-  for (const [, , key, scalar] of value.matchAll(
-    /(?:^|[\r\n])[ \t]*(?:-[ \t]+)?(["']?)([A-Za-z_][A-Za-z\d_.-]*)\1[ \t]*:[ \t]*([^\r\n]*)/g,
+  for (const [, explicit, , key, scalar] of value.matchAll(
+    /^[ \t]*(?:-[ \t]+)?(\?[ \t]+)?(["']?)([A-Za-z_][\w.-]*)\2(?:[ \t]*:[ \t]*([^\r\n]*)|(?=[ \t]*(?:#|$)))/gm,
   )) {
-    if (isCredentialAttributeKey(key) && !/^[ \t]*["']/.test(scalar)) {
+    if (
+      (explicit || (scalar !== undefined && !/^["']/.test(scalar))) &&
+      isCredentialAttributeKey(key)
+    ) {
       return true;
     }
   }
@@ -761,9 +774,10 @@ function sanitizeCredentialText(
 
   // PowerShell variables and Docker ENV declarations have environment-specific
   // credential names. Withhold the entire field for multiline operands.
-  for (const [, braced, environment, directive, bare] of value.matchAll(
-    /\$\{(?:\w+:)?([\w.-]+)\}\s*\+?=|\$env:([\w.-]+)\s*\+?=|^[ \t]*ENV[ \t]+([\w.-]+)[ \t]+|(?:^|[\s;"'])(\w+)=/gim,
+  for (const [, braced, environment, directive, shell, dotenv] of value.matchAll(
+    /\$\{(?:\w+:)?([\w.-]+)\}\s*\+?=|\$env:([\w.-]+)\s*\+?=|^[ \t]*ENV[ \t]+([\w.-]+)[ \t]+|(?:^|[\s;"'])(\w+)=|^[ \t]*(?:export[ \t]+)?([\w.-]+)[ \t]*[:=]/gim,
   )) {
+    const bare = shell ?? dotenv;
     if (bare && (bare === 'key' || isCredentialAttributeKey(bare))) {
       continue; // Ordinary assignments are handled by the field masker.
     }
@@ -818,7 +832,7 @@ function sanitizeCredentialText(
         },
       )
       .replace(/\/[\w.%~+=/-]+/g, sanitizePathnameForLogging)
-      .replace(/(\/\/)[^\s/?#]+@/g, (_match, prefix: string) => `${prefix}<redacted>@`)
+      .replace(/(\/\\*\/)[^\s/?#]+@/g, (_match, prefix: string) => `${prefix}<redacted>@`)
       .replace(
         /(["'])(\b(?:Authorization\s*:|Authorization\s*=(?=[ \t]*(?:Bearer|Basic|Token|Api[-_]?Key|Digest|Negotiate|AWS4-HMAC-SHA256)\b)|Cookie\s*:)[ \t]*)(?:\\[^\r\n]|(?!\1)[^\\\r\n])*(?:\1|(?=[\r\n]|$))|(\b(?:Authorization\s*:|Authorization\s*=(?=[ \t]*(?:Bearer|Basic|Token|Api[-_]?Key|Digest|Negotiate|AWS4-HMAC-SHA256)\b)|Cookie\s*:)[ \t]*)[^\r\n]*/gi,
         (match, quote: string | undefined, quotedPrefix: string, prefix: string) =>
@@ -1509,13 +1523,15 @@ function isAmbiguousAssignment(
     if ((prefix === '"' || prefix === "'") && value[end] === prefix) {
       return end + 1 < value.length && !/\s/.test(value[end + 1]); // Quoted shell header.
     }
-    // Keep separated assignments, options and trailing command names.
+    // Only command flags can have a trailing task name. In a bare dotenv
+    // assignment, the final word may still be part of the secret.
     if (end === value.length) {
       return false;
     }
-    const complete = /;|&(?!&)|\s+(?:[-\w.:/]+[ \t]*=|--?[A-Za-z]|[A-Za-z]\w*$|$)/y;
+    const complete = /;|&(?!&)|\s+(?:[-\w.:/]+[ \t]*=|--?[A-Za-z]|([A-Za-z]\w*$)|$)/y;
     complete.lastIndex = end;
-    return !complete.test(value);
+    const suffix = complete.exec(value);
+    return !suffix || (!!suffix[1] && prefix !== '-');
   }
   if (value[start] === '{') {
     // Only a flat brace-delimited ODBC value can use the scalar masker.
@@ -1602,7 +1618,7 @@ function maskAssignedLiterals(value: string, requireMaskedScalars = false): stri
           value,
           start,
           qualified || requireMaskedScalars,
-          value[match.index - 1],
+          token.startsWith('-') ? '-' : value[match.index - 1],
         )
       ) {
         return '<redacted>';

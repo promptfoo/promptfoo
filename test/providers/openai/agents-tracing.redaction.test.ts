@@ -109,6 +109,22 @@ describe('OTLPTracingExporter', () => {
     return { attributes: getAttributes(spans[0]), payload };
   }
 
+  it.each(formats)('withholds multiline and spaced credentials in %s', async (format) => {
+    const declaration = 'interface Options { password: string; region: string; }';
+    const { attributes } = await exportCustomData(format, {
+      yaml: '? password\n: &anchor opaque',
+      comment: '? "password" # YAML comment\n: &anchor opaque',
+      tokenName: 'interface Options { ghp_opaque: string; }',
+      spaced: 'DBPWD = opaque/value',
+      colon: 'DBPWD: opaque/value',
+      words: 'PASSWORD=firstword opaque',
+      quotedUrl: String.raw`Request failed: {"url":"https:\/\/user:opaque@host\/path"}`,
+      headers: { 'x-session-id': 'opaque' },
+      declaration,
+    });
+    expect(attributes.declaration).toBe(declaration);
+  });
+
   it.each(['success', 'status', 'exception'])('omits collector details on %s', async (result) => {
     const endpoint = 'https://trace:opaque@host';
     if (result === 'status') {
