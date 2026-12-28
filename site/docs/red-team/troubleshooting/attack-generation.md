@@ -5,9 +5,7 @@ description: Red team attack generation workflows by validating purpose definiti
 
 # Attack Generation
 
-Sometimes attacks may not be generated as expected. This is usually due to the `Purpose` property not being clear enough.
-
-The `Purpose` property is used to guide the attack generation process. It should be as clear and specific as possible.
+If a scan reports missing tests, check the listed plugins and contexts. Confirm each plugin's configuration and describe the target's purpose precisely. Then run `promptfoo redteam run --force` in the original project with the same settings and filters. This generates new tests and runs a new scan. [Retrying grading errors](./grading-results.md#partial-coverage) cannot recover tests that were never generated.
 
 For example:
 
