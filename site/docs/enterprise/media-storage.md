@@ -9,7 +9,7 @@ description: Configure S3-compatible, Google Cloud, or Azure storage for generat
 
 Organization administrators can configure external storage for generated images, audio, and video under **Organization → Media Storage** in Promptfoo Enterprise On-Prem. Promptfoo Cloud manages its own storage.
 
-With external storage off, the server rejects media file uploads, so the application database holds only media that results embed as base64. Test playback after a database restore. The open-source [self-hosted server](/docs/usage/self-hosting/) also stores files in its configuration directory. Back up that directory when using the open-source server.
+With external storage off, the server rejects new media file uploads. Results can still contain base64 media in the application database. Test playback after a database restore. The open-source [self-hosted server](/docs/usage/self-hosting/) also stores files in its configuration directory. Back up that directory when using the open-source server.
 
 ## Prepare storage
 
