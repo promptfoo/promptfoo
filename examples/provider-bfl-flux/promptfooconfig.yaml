@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Generate a PNG with FLUX 3.1 Image
+
+prompts:
+  - 'A tiny red sailboat on wheels on a windswept salt flat, golden light, wide-angle landscape photograph.'
+
+providers:
+  - id: file://flux.mjs
+    config:
+      model: flux-3.1-image
+
+tests:
+  - assert:
+      - type: javascript
+        value: output.endsWith('.png') && context.providerResponse.metadata.sizeBytes > 8

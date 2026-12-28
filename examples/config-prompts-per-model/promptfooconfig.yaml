@@ -8,11 +8,11 @@ prompts:
     label: My second prompt
 
 providers:
-  - id: openai:chat:gpt-5.4-mini
+  - id: openai:gpt-5.4-mini
     prompts:
       - My first prompt
       - My second prompt
-  - id: openai:chat:gpt-5.5
+  - id: openai:gpt-5.5
     prompts:
       - My first prompt
 

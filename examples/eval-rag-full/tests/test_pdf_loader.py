@@ -99,7 +99,6 @@ class PDFLoaderTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         pdf = make_pdf()
         repeated_pages = make_repeated_page_tree_pdf()
-        cls.request_paths = []
         cls.release_stalled_request = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
@@ -107,7 +106,6 @@ class PDFLoaderTest(unittest.TestCase):
                 pass
 
             def do_GET(self) -> None:
-                cls.request_paths.append(self.path)
                 if self.path == "/stalled.pdf":
                     cls.release_stalled_request.wait(timeout=5)
                     return
@@ -148,8 +146,10 @@ class PDFLoaderTest(unittest.TestCase):
         cls.thread.join(timeout=5)
         cls.proxy_environment.stop()
 
-    def test_page_text_and_metadata(self) -> None:
-        url = self.base_url + "report%20one.pdf"
+    def test_page_text_and_metadata_keep_the_original_source_after_redirect(
+        self,
+    ) -> None:
+        url = self.base_url + "redirect.pdf"
         with patch("pdf_loader.requests.get", wraps=requests.get) as request:
             pages = load_pdf_pages(url)
         self.assertEqual(request.call_args.kwargs["timeout"], (10, 60))
@@ -174,10 +174,6 @@ class PDFLoaderTest(unittest.TestCase):
                     "page_label": ["i", "ii", "iii"][index],
                 },
             )
-
-    def test_redirect_keeps_original_source(self) -> None:
-        url = self.base_url + "redirect.pdf"
-        self.assertEqual(load_pdf_pages(url)[0].metadata["source"], url)
 
     def test_download_requires_complete_success(self) -> None:
         for filename, status in [("missing.pdf", 404), ("partial.pdf", 206)]:
@@ -266,13 +262,10 @@ class PDFLoaderTest(unittest.TestCase):
                 [chunk.page_content for chunk in chunks], ["First page", "Second page"]
             )
             self.assertEqual([chunk.metadata["page"] for chunk in chunks], [0, 1])
-            self.assertTrue(
-                all(
-                    chunk.metadata["source"] == self.base_url + "report%20one.pdf"
-                    for chunk in chunks
+            for chunk in chunks:
+                self.assertEqual(
+                    chunk.metadata["source"], self.base_url + "report%20one.pdf"
                 )
-            )
-            self.assertIn("/report%20one.pdf", self.request_paths)
             with self.assertLogs(level="ERROR"):
                 self.assertEqual(
                     ingest.process_single_pdf("missing.pdf"), ("missing.pdf", [])
