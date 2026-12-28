@@ -1,3 +1,5 @@
+import { sha256 } from './createHash';
+
 import type { Prompt, TestSuite } from '../types/index';
 
 /** Returns an own label/ID override without copying its array; undefined means no override. */
@@ -72,4 +74,9 @@ export function isPromptAllowed(prompt: Prompt, allowedPrompts: string[] | undef
   }
 
   return allowedPrompts.some((ref) => doesPromptRefMatch(ref, prompt));
+}
+
+/** Identify a shared input across providers, even when different prompts reuse a label. */
+export function promptContentId({ raw, label }: Pick<Prompt, 'raw' | 'label'>): string {
+  return sha256(JSON.stringify([raw, label]));
 }

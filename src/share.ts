@@ -23,6 +23,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
+import { promptContentId } from './util/promptMatching';
 import { sanitizeConfigForOutput } from './util/sanitizer';
 
 import type Eval from './models/eval';
@@ -247,9 +248,20 @@ async function sendEvalRecord(
     evalRecord.config,
     stripFlags,
   );
-  if (evalRecord.runtimeOptions?.selection?.promptIndices) {
+  const { oldResults: _oldResults, ...evalFields } = evalRecord;
+  const selection = evalRecord.runtimeOptions?.selection;
+  if (selection?.promptIndices) {
     // Local replay needs the full source list. Share only executed prompts.
-    redactedConfig.prompts = evalRecord.prompts.map(({ raw, label }) =>
+    const columns = new Map(evalRecord.prompts.map((p) => [promptContentId(p), p]));
+    const inputs = selection.promptContentIds;
+    evalFields.runtimeOptions = {
+      ...evalRecord.runtimeOptions,
+      selection: { generationProviderIndices: selection.generationProviderIndices },
+    };
+    const selected = inputs
+      ? inputs.flatMap((id) => columns.get(id) ?? [])
+      : Array.from(columns.values());
+    redactedConfig.prompts = selected.map(({ raw, label }) =>
       projectPrompt({ raw, label }, stripFlags.shouldStripPromptText),
     );
   }
@@ -284,7 +296,6 @@ async function sendEvalRecord(
 
   // Preserve the verified runtime team on server-issued unified configs. For
   // other configs, use the current CLI team to avoid falling back to default.
-  const { oldResults: _oldResults, ...evalFields } = evalRecord;
   let evalData: Record<string, unknown> = {
     ...evalFields,
     config: redactedConfig,

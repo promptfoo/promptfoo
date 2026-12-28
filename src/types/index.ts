@@ -333,6 +333,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Indices into resolved prompts and saved providers for application-selected runs. */
   selection?: {
     promptIndices?: number[];
+    promptContentIds?: string[];
     generationProviderIndices?: number[];
   };
 };

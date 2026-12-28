@@ -3,7 +3,11 @@ import {
   resolveRuntimeGradingProviderReferences,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
-import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
+import {
+  getProviderPromptOverride,
+  isPromptAllowed,
+  promptContentId,
+} from '../util/promptMatching';
 import { doesProviderRefMatch, isProviderAllowed } from '../util/provider';
 
 import type { EvalRuntimeOptions, TestCase, TestSuite, UnifiedConfig } from '../types/index';
@@ -72,6 +76,7 @@ export function applyTestSelection(
   testSuite: TestSuite,
   config: Partial<UnifiedConfig>,
   prepareTestSuite: (suite: TestSuite) => TestSuite,
+  providerSourceIndices?: number[],
 ) {
   const originalProviders = testSuite.providers;
   const originalPrompts = testSuite.prompts;
@@ -89,7 +94,8 @@ export function applyTestSelection(
   // Persist source references, never the credentials expanded from provider files.
   const configs = config.providers;
   invariant(Array.isArray(configs), 'Expected provider references.');
-  if (configs.length !== originalProviders.length) {
+  const sources = providerSourceIndices ?? configs.map((_, index) => index);
+  if (sources.length !== originalProviders.length) {
     throw new Error('Could not preserve the selected provider configurations.');
   }
   // Replay validates each restriction, including defaults overridden by a test.
@@ -111,7 +117,11 @@ export function applyTestSelection(
   const generationProviders = new Set(testSuite.providers);
   const used = new Set(generationProviders);
   const resolvedSuite = resolveGraders(testSuite, originalProviders, used);
-  const savedProviders = originalProviders.filter((provider) => used.has(provider));
+  // Replay expands each retained file in full, including unselected siblings.
+  const selectedSources = new Set(sources.filter((_, index) => used.has(originalProviders[index])));
+  const savedProviders = originalProviders.filter((_, index) =>
+    selectedSources.has(sources[index]),
+  );
   const generationProviderIndices =
     savedProviders.length === generationProviders.size
       ? undefined
@@ -129,7 +139,7 @@ export function applyTestSelection(
   }
   config = {
     ...config,
-    providers: configs.filter((_, index) => used.has(originalProviders[index])),
+    providers: configs.filter((_, index) => selectedSources.has(index)),
     tests: selectedTests,
     defaultTest: forReplay(config.defaultTest),
     scenarios: config.scenarios?.map((scenario) =>
@@ -153,7 +163,11 @@ export function applyTestSelection(
   };
   const selection =
     promptIndices || generationProviderIndices
-      ? { promptIndices, generationProviderIndices }
+      ? {
+          promptIndices,
+          generationProviderIndices,
+          promptContentIds: promptIndices && testSuite.prompts.map(promptContentId),
+        }
       : undefined;
   return { testSuite: resolvedSuite, config, selection };
 }

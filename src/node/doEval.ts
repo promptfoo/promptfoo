@@ -393,6 +393,7 @@ async function doEvalWithEnv(
     let testSuite: TestSuite;
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
+    let providerSourceIndices: number[] | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
     telemetry.record('command_used', {
       name: 'eval - started',
@@ -559,6 +560,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
+        providerSourceIndices,
       } = await resolveConfigs(cmdObj, defaultConfig));
     }
 
@@ -575,7 +577,12 @@ async function doEvalWithEnv(
     // Keep this callback separate from options loaded from user configuration.
     let selection: EvalRuntimeOptions['selection'];
     if (prepareTestSuite) {
-      ({ testSuite, config, selection } = applyTestSelection(testSuite, config, prepareTestSuite));
+      ({ testSuite, config, selection } = applyTestSelection(
+        testSuite,
+        config,
+        prepareTestSuite,
+        providerSourceIndices,
+      ));
     }
 
     const describeReplayAction = (isRetryErrors: boolean | undefined) =>

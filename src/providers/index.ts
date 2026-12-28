@@ -371,15 +371,15 @@ export async function resolveProvider(
  */
 export function resolveProviderConfigs(
   providerPaths: TestSuiteConfig['providers'],
-  options?: { basePath?: string },
+  options?: { basePath?: string; sourceIndices?: number[] },
 ): TestSuiteConfig['providers'];
 export function resolveProviderConfigs(
   providerPaths: ProvidersConfig,
-  options?: { basePath?: string },
+  options?: { basePath?: string; sourceIndices?: number[] },
 ): ProvidersConfig;
 export function resolveProviderConfigs(
   providerPaths: ProvidersConfig,
-  options: { basePath?: string } = {},
+  options: { basePath?: string; sourceIndices?: number[] } = {},
 ): ProvidersConfig {
   const { basePath } = options;
 
@@ -406,7 +406,7 @@ export function resolveProviderConfigs(
 
   const results: ProviderConfig[] = [];
 
-  for (const provider of providerPaths) {
+  for (const [index, provider] of providerPaths.entries()) {
     const descriptor = normalizeProviderRef(provider);
     if (descriptor.kind === 'file') {
       // Resolve file:// references to ProviderOptions[]
@@ -418,6 +418,9 @@ export function resolveProviderConfigs(
       // Keep functions, ProviderOptions, ProviderOptionsMap, and unrecognized objects as-is
       // for downstream validation by loadApiProviders
       results.push(provider);
+    }
+    while (options.sourceIndices && options.sourceIndices.length < results.length) {
+      options.sourceIndices.push(index);
     }
   }
 

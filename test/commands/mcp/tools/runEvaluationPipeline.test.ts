@@ -2,6 +2,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { gunzipSync } from 'node:zlib';
 import type { Server } from 'node:http';
 
 import input from '@inquirer/input';
@@ -412,13 +414,11 @@ describe('MCP evaluation execution contract', () => {
       vi.stubEnv('PROMPTFOO_DISABLE_SHARE_EMAIL_REQUEST', undefined);
       vi.mocked(input).mockReset().mockRejectedValue(new Error('Unexpected interactive prompt'));
       process.stdout.isTTY = true;
-      const requests: string[] = [];
-      let uploaded = '';
+      const requests: { url?: string; body: string }[] = [];
       server = createServer(async (request, response) => {
-        for await (const chunk of request) {
-          uploaded += chunk;
-        }
-        requests.push(request.url!);
+        const bytes = await buffer(request);
+        const body = request.headers['content-encoding'] === 'gzip' ? gunzipSync(bytes) : bytes;
+        requests.push({ url: request.url, body: body.toString('utf8') });
         response.setHeader('Content-Type', 'application/json');
         response.end(JSON.stringify({ id: 'shared-fixture' }));
       });
@@ -429,20 +429,27 @@ describe('MCP evaluation execution contract', () => {
       }
       const localUrl = `http://127.0.0.1:${address.port}`;
       await writeConfig({
-        providers: ['echo'],
+        providers: [
+          { id: 'echo', label: 'One' },
+          { id: 'echo', label: 'Two' },
+        ],
         prompts: filtered ? ['Hello', 'private-canary'] : ['Hello'],
         tests: [{ assert: [{ type: 'equals', value: 'Hello' }] }],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
       const response = await run({
-        ...(filtered ? { promptFilter: '0' } : {}),
+        ...(filtered ? { promptFilter: ['0', '0'] } : {}),
         share: true,
         write: false,
       });
       expect(response.success, response.error).toBe(true);
       expect(input).not.toHaveBeenCalled();
-      expect(requests).toContain('/api/eval');
+      const uploaded = JSON.stringify(requests);
+      const initial = requests.find((req) => req.url === '/api/eval' && req.body);
+      expect(initial).toBeDefined();
       expect(uploaded).not.toContain('private-canary');
+      expect(uploaded).not.toContain('promptContentIds');
+      expect(JSON.parse(initial!.body).config.prompts).toHaveLength(filtered ? 2 : 1);
       expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });
     },
   );
@@ -526,6 +533,28 @@ describe('MCP evaluation execution contract', () => {
     expect(checked.providers).toEqual([allowed]);
     expect(checked.metadata).toEqual({ teamId: 'fixture-team' });
     expect(JSON.stringify(checked.providers)).not.toContain('resolved-fixture-secret');
+  });
+
+  it('retains a single provider file and replays only the selected sibling', async () => {
+    const file = path.join(directory, 'providers.json');
+    await writeFile(
+      file,
+      JSON.stringify([
+        { id: 'echo', label: 'Other' },
+        { id: 'echo', label: 'Allowed', config: { apiKey: 'private-fixture-secret' } },
+      ]),
+    );
+    const reference = `file://${file}`;
+    await writeConfig({
+      providers: ['echo', reference],
+      prompts: ['Hello'],
+      tests: [{ vars: {} }],
+    });
+    const response = await run({ providerFilter: 'Allowed', write: true });
+    expect(response.success, response.error).toBe(true);
+    const saved = await Eval.findById(response.data.eval.id);
+    expect(saved?.config.providers).toEqual([reference]);
+    expect(saved?.runtimeOptions?.selection?.generationProviderIndices).toEqual([1]);
   });
 
   it('keeps the selected provider configuration for sharing and replay', async () => {

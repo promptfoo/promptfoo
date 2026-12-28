@@ -188,6 +188,12 @@ describe('eval command compatibility exports', () => {
   });
 });
 
+beforeEach(() => {
+  vi.mocked(evaluate)
+    .mockReset()
+    .mockImplementation(async (_suite, record) => record as Eval);
+});
+
 describe('evalCommand', () => {
   let program: Command;
   const defaultConfig = {} as UnifiedConfig;
@@ -212,9 +218,6 @@ describe('evalCommand', () => {
     vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
     vi.mocked(getEvalConfigFromCloud).mockReset();
     vi.mocked(generateTable).mockReset();
-    vi.mocked(evaluate)
-      .mockReset()
-      .mockImplementation(async (_suite, record) => record as Eval);
     vi.mocked(resolveConfigs).mockResolvedValue({
       config: defaultConfig,
       testSuite: {
