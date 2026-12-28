@@ -48,6 +48,8 @@ describe('coverage ratchets', () => {
       'src/evaluator/runEval.ts',
       'src/evaluator/progress.ts',
       'src/node/evaluateForCli.ts',
+      'src/node/tracingLifecycle.ts',
+      'src/tracing/otelSdk.ts',
       'src/progress/evaluationProgress.ts',
     ];
     const result = evaluateCoverageRatchets({
