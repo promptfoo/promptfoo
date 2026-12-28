@@ -528,8 +528,11 @@ describe('persistent turns', () => {
       const p = provider({ functionCallHandler: () => held.promise });
       const { ws, pending } = await startResponse(p, 'persistent');
       callLookup(ws);
-      if (reason === 'protocol') ws.receive('error', { message: 'interrupted' });
-      else ws.emit('message', Buffer.from('{'));
+      if (reason === 'protocol') {
+        ws.receive('error', { message: 'interrupted' });
+      } else {
+        ws.emit('message', Buffer.from('{'));
+      }
       expect((await pending).error).toBeTruthy();
       expect(ws.readyState).not.toBe(Socket.OPEN);
       ws.emit('error', new Error('invalid close frame'));

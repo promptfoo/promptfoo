@@ -76,7 +76,7 @@ it('uses the supplied request config for TrueFoundry embedding headers', () => {
   };
   expect(provider.getOpenAiRequestHeaders({ 'X-Fixture': 'request' }, requestConfig)).toEqual({
     'X-Fixture': 'request',
-    'OpenAI-Organization': 'request-org',
+    // The OpenAI client deliberately suppresses its organization default for other vendors.
     'X-OpenAI-Originator': 'promptfoo',
     'X-TFY-METADATA': '{"run":"request"}',
     'X-TFY-LOGGING-CONFIG': '{"enabled":false}',

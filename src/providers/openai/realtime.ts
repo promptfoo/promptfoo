@@ -1770,7 +1770,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       clearRequestTimeout();
       this.resetAudioState();
       cleanupMessageHandler?.();
-      if (pendingFunctionCalls.length) this.cleanup();
+      if (pendingFunctionCalls.length) {
+        this.cleanup();
+      }
       reject(new Error(message));
     };
 
