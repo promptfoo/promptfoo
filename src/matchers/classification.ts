@@ -21,6 +21,10 @@ export async function matchesClassification(
   threshold: number,
   grading?: GradingConfig,
 ): Promise<Omit<GradingResult, 'assertion'>> {
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+    return graderFail('Invalid classification threshold: expected a finite number between 0 and 1');
+  }
+
   const finalProvider = (await getAndCheckProvider(
     'classification',
     grading?.provider,

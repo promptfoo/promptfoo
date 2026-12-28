@@ -123,6 +123,20 @@ it('rejects an invalid label before spending a classifier request', async () => 
   );
   expect(provider.callClassificationApi).not.toHaveBeenCalled();
 });
+it.each([Number.NaN, Number.POSITIVE_INFINITY, -0.01, 1.01])(
+  'rejects invalid classification threshold %s before spending a classifier request',
+  async (threshold) => {
+    const provider = classifier({ classification: scores });
+    for (const type of ['classifier', 'not-classifier'] as const) {
+      expect(await grade(provider, { type, threshold })).toMatchObject({
+        pass: false,
+        metadata: { graderError: true },
+        reason: 'Invalid classification threshold: expected a finite number between 0 and 1',
+      });
+    }
+    expect(provider.callClassificationApi).not.toHaveBeenCalled();
+  },
+);
 it('selects the configured HuggingFace classifier over the test provider', async () => {
   const other = classifier({ classification: { low: 0 } });
   const spy = vi
