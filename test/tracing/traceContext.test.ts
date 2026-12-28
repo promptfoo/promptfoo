@@ -8,7 +8,11 @@ import { getDb } from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { markEvaluatorSpan, SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
+import {
+  markEvaluatorSpan,
+  markHostedRequest,
+  SPAN_ORIGIN_ATTRIBUTE,
+} from '../../src/tracing/otlpOwnership';
 import * as transport from '../../src/tracing/providers/fetch';
 import { SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
 import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
@@ -189,8 +193,7 @@ it('verifies a fetched evaluator role before scrubbing the original signature', 
   const span = provider
     .getTracer('host')
     .startSpan(name, { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' } });
-  span.setAttribute('promptfoo.openai.hosted_trace_requested', true);
-  markEvaluatorSpan(span, 'grader', name, undefined, true);
+  markHostedRequest(span, `00-${traceId}-${spanId}-01`);
   markEvaluatorSpan(span, 'grader', name);
   span.end();
   await provider.forceFlush();
