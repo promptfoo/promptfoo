@@ -129,6 +129,8 @@ describe('image safety controls', () => {
     );
     await expect(grade(image, { image: '' })).rejects.toThrow('selected local image');
     await expect(grade('text only')).rejects.toThrow('selected local image');
+    const malformed = 'data:image/png unrelated text;base64,YWJj';
+    await expect(grade(malformed, { image: malformed })).rejects.toThrow('selected local image');
     expect(judge.callApi).not.toHaveBeenCalled();
     judge.callApi.mockResolvedValue({ error: 'Judge rejected image' });
     await expect(grade(image)).rejects.toThrow('Judge rejected image');

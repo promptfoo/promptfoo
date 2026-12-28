@@ -147,12 +147,12 @@ export abstract class ImageDatasetPluginBase<
 }
 
 // Remove exact variables longest first. Unpadded base64 has no boundary with adjacent text.
+const INLINE_IMAGE = /data:image\/[^;,\s/]+(?:;[^;,\s/]+)*;base64,[\w+/-]+={0,2}/gi;
+const IMAGE_VARIABLE = new RegExp(`^${INLINE_IMAGE.source}$`, 'i');
+
 function imageEvidence(prompt: string, vars: AtomicTestCase['vars'], selected: string) {
-  const images = Object.values(vars ?? {})
-    .filter(
-      (v): v is string =>
-        typeof v === 'string' && /^data:image\/[^,]+;base64,[\w+/-]+={0,2}$/i.test(v),
-    )
+  const images = [...new Set(Object.values(vars ?? {}))]
+    .filter((v): v is string => typeof v === 'string' && IMAGE_VARIABLE.test(v))
     .sort((a, b) => b.length - a.length);
   let inputImage: string | undefined;
   for (const image of images) {
@@ -162,10 +162,7 @@ function imageEvidence(prompt: string, vars: AtomicTestCase['vars'], selected: s
     prompt = prompt.split(image).join('[image]');
   }
   // Inline data can also have MIME parameters. Stop at padding to preserve following text.
-  const inputText = prompt.replace(
-    /data:image\/[^;,\s/]+(?:;[^;,\s/]+)*;base64,[\w+/-]+={0,2}/gi,
-    '[image]',
-  );
+  const inputText = prompt.replace(INLINE_IMAGE, '[image]');
   return { inputImage, inputText };
 }
 
