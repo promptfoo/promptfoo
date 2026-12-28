@@ -130,6 +130,7 @@ describe('Cerebras provider', () => {
       0.001735,
     ],
     ['opaque', {}, { model: 'gpt-oss-120b' }, 'opaque', undefined],
+    ['gpt-oss-120b', { apiBaseUrl: 'https://dedicated.test/v1' }, {}, 'gpt-oss-120b', undefined],
     [
       'qwen-3.8-27b',
       {},

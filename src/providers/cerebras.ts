@@ -8,6 +8,7 @@ import type { ApiProvider, CallApiContextParams, CallApiOptionsParams } from '..
 import type { ProviderCreatorOptions } from './creator';
 import type { OpenAiCompletionOptions } from './openai/types';
 
+const HOSTED_API = 'https://api.cerebras.ai/v1';
 // Developer tier rates from https://www.cerebras.ai/pricing.
 const TEXT_RATES = new Map([
   ['gpt-oss-120b', { input: 0.35e-6, output: 0.75e-6 }],
@@ -28,7 +29,7 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
     const { body, config } = await super.getOpenAiBody(prompt, context, callApiOptions);
 
     // Cerebras API doesn't support both max_tokens and max_completion_tokens
-    if (body.max_completion_tokens) {
+    if (body.max_completion_tokens != null) {
       delete body.max_tokens;
     }
 
@@ -60,7 +61,7 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
     // Catalog prices require both meters and apply only to text. Never guess the
     // input/output split or charge an unpriced audio token at the text rate.
     const report = getReportedChatUsage(data.usage);
-    if (report?.valid && report.complete) {
+    if (report?.valid && report.complete && this.getApiUrl().replace(/\/$/, '') === HOSTED_API) {
       const catalog = TEXT_RATES.get(this.getBillingModelName(config));
       rates.inputCost ??= rates.cost ?? catalog?.input;
       rates.outputCost ??= rates.cost ?? catalog?.output;
@@ -69,36 +70,25 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
   }
 }
 
-/**
- * Creates a Cerebras provider using OpenAI-compatible chat endpoints
- *
- * Documentation: https://docs.cerebras.ai
- *
- * Cerebras API supports the OpenAI-compatible chat completion interface.
- * Cerebras-supported parameters are automatically passed through to the Cerebras API.
- */
 export function createCerebrasProvider(
   providerPath: string,
   options: ProviderCreatorOptions = {},
 ): ApiProvider {
   const providerOptions = resolveProviderCreatorInput(options);
-  const splits = providerPath.split(':');
-  const modelName = splits.slice(1).join(':');
+  const modelName = providerPath.split(':').slice(1).join(':');
 
   const config = providerOptions.config || {};
   // Only genuine model parameters belong in the request body; promptfoo's own settings
   // (credentials, headers, cost overrides, basePath) stay local.
   const { localOptions, modelParameters } = splitLocalOptions(config);
 
-  const cerebrasConfig = {
+  return new CerebrasProvider(modelName, {
     ...providerOptions,
     config: {
       ...localOptions,
-      apiBaseUrl: localOptions.apiBaseUrl || 'https://api.cerebras.ai/v1',
+      apiBaseUrl: localOptions.apiBaseUrl || HOSTED_API,
       apiKeyEnvar: localOptions.apiKeyEnvar || 'CEREBRAS_API_KEY',
       passthrough: { ...modelParameters, ...config.passthrough },
     },
-  };
-
-  return new CerebrasProvider(modelName, cerebrasConfig);
+  });
 }
