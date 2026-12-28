@@ -1,10 +1,13 @@
 const fs = require('node:fs');
 
-const dockerfilePath = 'Dockerfile';
-let dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
+const dockerfile = fs.readFileSync('Dockerfile', 'utf8');
 const oldCliLinks =
   'RUN npm link promptfoo && \\\n    chown promptfoo:promptfoo /app/node_modules/promptfoo && \\';
 const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+if (process.env.RELEASE_TAG && manifest.version !== process.env.RELEASE_TAG) {
+  throw new Error('Tagged package version does not match RELEASE_TAG');
+}
 
 // Read-only validation can exercise older releases. Publication always runs
 // the workflow revision's complete final-image and update-guidance checks.
@@ -23,15 +26,12 @@ if (process.env.RUN_CURRENT_IMAGE_CHECKS === 'true') {
 }
 
 if (dockerfile.includes(oldCliLinks)) {
-  repairLegacyLinks();
-} else {
-  if (process.env.PYTHON_VERSION || process.env.EXCLUDE_LEGACY_FRONTEND_TESTS === 'true') {
-    throw new Error('Build overrides require the historical npm-link stage');
-  }
-  console.log('Building the tagged source without changes');
+  fs.writeFileSync('Dockerfile', repairLegacyLinks(dockerfile));
+} else if (process.env.PYTHON_VERSION || process.env.EXCLUDE_LEGACY_FRONTEND_TESTS === 'true') {
+  throw new Error('Build overrides require the historical npm-link stage');
 }
 
-function repairLegacyLinks() {
+function repairLegacyLinks(dockerfile) {
   // Only these two CLI paths shipped before #9790. Never interpolate arbitrary
   // paths from the tagged package.json into a Dockerfile RUN instruction.
   const cli = manifest.bin?.promptfoo;
@@ -79,7 +79,7 @@ function repairLegacyLinks() {
     // Insert exclude without rewriting historical JSONC comments or include entries.
     const file = 'src/app/tsconfig.app.json';
     const original = fs.readFileSync(file, 'utf8');
-    if (/^\s*"exclude"\s*:/m.test(original)) {
+    if (/"exclude"\s*:/.test(original)) {
       throw new Error(file + ' already declares "exclude"; reconcile the overlap by hand');
     }
     const updated = original.replace(
@@ -93,6 +93,5 @@ function repairLegacyLinks() {
     console.log('Excluded historical test-only frontend dependencies');
   }
 
-  fs.writeFileSync(dockerfilePath, dockerfile);
-  console.log('Linked the historical release CLI from local build artifacts');
+  return dockerfile;
 }

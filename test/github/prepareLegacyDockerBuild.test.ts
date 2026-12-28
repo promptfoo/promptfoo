@@ -213,9 +213,16 @@ describe('historical Docker backfill preparation', () => {
     expect(result.dockerfile).toBe(legacyDockerfile());
   });
 
-  it('refuses to add a duplicate tsconfig exclude', () => {
+  it('rejects mismatched tags before modifying the checkout', () => {
+    expect(run({}, { RELEASE_TAG: '0.121.0' })).toMatchObject({
+      ok: false,
+      dockerfile: legacyDockerfile(),
+    });
+  });
+
+  it.each([0, 2])('refuses a duplicate exclude with indentation %d', (indent) => {
     const result = run(
-      { tsconfig: JSON.stringify({ exclude: ['dist'], include: ['./src'] }, null, 2) },
+      { tsconfig: JSON.stringify({ exclude: ['dist'], include: ['./src'] }, null, indent) },
       { EXCLUDE_LEGACY_FRONTEND_TESTS: 'true' },
     );
     expect(result.ok).toBe(false);
@@ -307,13 +314,20 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
     { name: 'release-era checks', fullChecks: 'false', aliasVersion: '0.120.0', ok: true },
     { name: 'wrong alias version', fullChecks: 'false', aliasVersion: '0.119.0', ok: false },
     { name: 'missing update markers', fullChecks: 'true', aliasVersion: '0.120.0', ok: false },
-  ])('validates $name', ({ fullChecks, aliasVersion, ok }) => {
+    {
+      name: 'incorrect Python minor',
+      fullChecks: 'false',
+      aliasVersion: '0.120.0',
+      python: '3.11',
+      ok: false,
+    },
+  ])('validates $name', ({ fullChecks, aliasVersion, python, ok }) => {
     const step = workflow.jobs.test.steps.find(
       (candidate: { name: string }) => candidate.name === 'Verify Python and promptfoo',
     );
     const bash = `docker() {
       case "$*" in
-        "exec promptfoo-container python --version") echo "Python 3" ;;
+        "exec promptfoo-container python --version") echo "Python 3.12.4" ;;
         "exec promptfoo-container promptfoo --version") printf 'Startup notice\\n0.120.0\\n' ;;
         "exec promptfoo-container pf --version") echo "$FIXTURE_ALIAS_VERSION" ;;
         *) return 1 ;;
@@ -327,6 +341,7 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
         RUN_CURRENT_IMAGE_CHECKS: fullChecks,
         RELEASE_TAG: '0.120.0',
         FIXTURE_ALIAS_VERSION: aliasVersion,
+        PYTHON_VERSION: python ?? '3.12',
       },
     });
     expect(result.error).toBeUndefined();

@@ -356,8 +356,12 @@ jobs:
 
       - name: Verify Python and promptfoo
         run: |
-          echo "Checking Python version:"
-          docker exec promptfoo-container python --version
+          python="$(docker exec promptfoo-container python --version)"
+          echo "$python"
+          if [[ -n "$PYTHON_VERSION" && "$python" != "Python $PYTHON_VERSION."* ]]; then
+            echo "::error::The installed Python version does not match the requested minor"
+            exit 1
+          fi
 
           for cli in promptfoo pf; do
             echo "Checking $cli version:"
