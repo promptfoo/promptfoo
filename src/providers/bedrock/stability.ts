@@ -40,12 +40,8 @@ function imageType(value: unknown) {
     return undefined;
   }
   const header = Buffer.from(value.slice(0, 16), 'base64');
-  if (header.toString('hex', 0, 8) === '89504e470d0a1a0a') {
-    return 'image/png';
-  }
-  if (header.toString('hex', 0, 3) === 'ffd8ff') {
-    return 'image/jpeg';
-  }
+  if (header.toString('hex', 0, 8) === '89504e470d0a1a0a') return 'image/png';
+  if (header.toString('hex', 0, 3) === 'ffd8ff') return 'image/jpeg';
   if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') {
     return 'image/webp';
   }
@@ -62,6 +58,8 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     const price = PRICES.get(this.modelName);
     const usProfile = this.modelName.startsWith('us.');
     const alternate = usProfile ? this.modelName.slice(3) : `us.${this.modelName}`;
@@ -95,8 +93,8 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
       }
     }
 
-    options?.abortSignal?.throwIfAborted();
     const bedrock = await this.getBedrockInstance();
+    signal?.throwIfAborted();
     let response;
     try {
       response = await bedrock.invokeModel(
@@ -106,10 +104,10 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
           accept: 'application/json',
           body: JSON.stringify(params),
         },
-        { abortSignal: options?.abortSignal },
+        { abortSignal: signal },
       );
     } catch (err) {
-      options?.abortSignal?.throwIfAborted();
+      signal?.throwIfAborted();
       // Validation errors can contain the input image. Only surface the HTTP status.
       const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata
         ?.httpStatusCode;
@@ -117,17 +115,17 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
         error: `Bedrock Stability AI invocation failed${Number.isInteger(status) ? ` (HTTP ${status})` : ''}. Check model access, region and request parameters.`,
       };
     }
+    signal?.throwIfAborted();
     let result;
     try {
       result = JSON.parse(response.body.transformToString());
     } catch {
       return { error: 'Invalid JSON in Stability AI response.' };
     }
-    const reasons = result?.finish_reasons;
+    const reasons: unknown[] = Array.isArray(result?.finish_reasons) ? result.finish_reasons : [];
     if (
       result?.['amazon-bedrock-guardrailAction'] === 'INTERVENED' ||
-      (Array.isArray(reasons) &&
-        reasons.some((r) => typeof r === 'string' && r.startsWith('Filter reason:')))
+      reasons.some((r) => typeof r === 'string' && r.startsWith('Filter reason:'))
     ) {
       return {
         error: 'Bedrock Stability AI filtered this request.',
@@ -135,10 +133,9 @@ export class BedrockStabilityProvider extends AwsBedrockGenericProvider implemen
       };
     }
     if (
-      !Array.isArray(reasons) ||
+      !reasons.length ||
       reasons.some((r) => r !== null) ||
       !Array.isArray(result.images) ||
-      !result.images.length ||
       reasons.length !== result.images.length
     ) {
       return { error: 'Stability AI did not report successful image generation.' };
