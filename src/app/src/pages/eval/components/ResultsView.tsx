@@ -186,6 +186,7 @@ export function ResultsChartsSection({
   toggleShowCharts,
   children,
 }: ResultsChartsSectionProps) {
+  const chartsId = React.useId();
   if (isRedteamEval) {
     return <>{children(null)}</>;
   }
@@ -197,7 +198,13 @@ export function ResultsChartsSection({
       window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS);
 
   const toggleButton = (
-    <Button variant="ghost" size="sm" onClick={() => toggleShowCharts(shouldShowCharts)}>
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-controls={chartsId}
+      aria-expanded={shouldShowCharts}
+      onClick={() => toggleShowCharts(shouldShowCharts)}
+    >
       <BarChart className="size-4 mr-2" />
       {shouldShowCharts ? 'Hide Charts' : 'Show Charts'}
     </Button>
@@ -207,6 +214,7 @@ export function ResultsChartsSection({
     <>
       {children(toggleButton)}
       <div
+        id={chartsId}
         aria-hidden={!shouldShowCharts}
         className="overflow-hidden transition-all duration-200 ease-out motion-reduce:transition-none"
         style={{

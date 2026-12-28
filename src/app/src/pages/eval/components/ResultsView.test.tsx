@@ -521,7 +521,8 @@ it('filters results from the user rating count when ratings appear', async () =>
 });
 
 describe('chart availability', () => {
-  const show = () => userEvent.click(screen.getByRole('button', { name: 'Show Charts' }));
+  const show = () =>
+    userEvent.click(screen.getByRole('button', { name: 'Show Charts', expanded: false }));
   const unavailable = () => screen.queryByText('Charts are unavailable for this evaluation');
   beforeEach(() => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
@@ -538,7 +539,7 @@ describe('chart availability', () => {
     await show();
     expect(unavailable()).toBeVisible();
     expect(screen.getByText(reason)).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Hide Charts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hide Charts', expanded: true }));
     expect(unavailable()).not.toBeInTheDocument();
   });
 
@@ -546,10 +547,10 @@ describe('chart availability', () => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
     useTableStore.setState({ table: table([0, 1]) });
     renderView();
-    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Show Charts', expanded: false })).toBeVisible();
     expect(document.querySelector('canvas')).toBeNull();
     await show();
-    expect(screen.getByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Hide Charts', expanded: true })).toBeVisible();
     expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
@@ -567,10 +568,12 @@ describe('chart availability', () => {
   it('opens eligible charts when switching from an ineligible evaluation', async () => {
     useTableStore.setState({ table: table([0]) });
     renderView();
-    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Show Charts', expanded: false })).toBeVisible();
     expect(document.querySelector('canvas')).toBeNull();
     act(() => useTableStore.setState({ evalId: 'next', table: table([0, 1]) }));
-    expect(await screen.findByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(
+      await screen.findByRole('button', { name: 'Hide Charts', expanded: true }),
+    ).toBeVisible();
     expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
