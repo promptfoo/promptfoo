@@ -152,8 +152,8 @@ it('uses a persistent session after a previous stateless call', async () => {
   expect(provider.config.maintainContext).toBe(true);
 });
 
-it.each([NaN, Infinity, -Infinity])(
-  'does not persist a nonfinite conversation ID: %s',
+it.each([NaN, Infinity, -Infinity, '', '  '])(
+  'does not persist an invalid conversation ID: %s',
   async (conversationId) => {
     const provider = new OpenAiRealtimeProvider('gpt-realtime', {
       config: { apiKey: 'fixture-key' },
