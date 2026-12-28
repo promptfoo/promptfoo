@@ -5,6 +5,7 @@ import logger from '../../logger';
 import {
   DATASET_EXEMPT_PLUGINS,
   isMultiTurnStrategy,
+  isStrategyCollection,
   MULTI_INPUT_EXCLUDED_PLUGINS,
   MULTI_INPUT_VAR,
   type MultiTurnStrategy,
@@ -57,6 +58,11 @@ redteamRouter.post('/generate-test', async (req: Request, res: Response): Promis
       stateful,
       count,
     } = parsedBody.data;
+
+    if (isStrategyCollection(strategy.id)) {
+      res.status(400).json({ error: 'Select an individual strategy to preview.' });
+      return;
+    }
 
     const pluginConfigurationError = getPluginConfigurationError(plugin);
     if (pluginConfigurationError) {

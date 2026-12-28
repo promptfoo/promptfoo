@@ -158,6 +158,9 @@ describe('bijection strategy', () => {
     expect(results).toHaveLength(20);
     expect(new Set(results.map((result) => result.vars?.prompt)).size).toBe(20);
     expect(addBijectionTestCases([testCase], 'prompt', config)).toEqual(results);
+    expect(
+      addBijectionTestCases([testCase, testCase], 'prompt', { ...config, numTests: 1 }),
+    ).toEqual([results[0]]);
   });
 
   it('encodes multi-input values without corrupting field names or benign companions', () => {

@@ -380,7 +380,7 @@ export async function runRedteamConversation({
           purpose: test?.metadata?.purpose as string | undefined,
           goal: test?.metadata?.goal as string | undefined,
           inputs,
-          vars,
+          sourcePrompt: inputs ? String(vars[injectVar]) : undefined,
         },
       );
       if (lastTransformResult.tokenUsage) {
@@ -452,13 +452,10 @@ export async function runRedteamConversation({
       ...(currentRenderInputVars || {}),
     };
 
-    targetPrompt = await renderPrompt(
-      prompt,
-      updatedVars,
-      filters,
-      targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-    );
+    targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+      injectVar,
+      ...Object.keys(currentRenderInputVars ?? {}),
+    ]);
 
     const iterationStart = Date.now();
     const targetContext = iterationContext

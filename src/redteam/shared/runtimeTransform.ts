@@ -10,6 +10,7 @@
 
 import logger from '../../logger';
 import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import { MULTI_INPUT_TEXT_LAYERS } from '../constants/strategies';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 
 import type { MediaData } from '../../storage/types';
@@ -64,7 +65,7 @@ export interface RuntimeTransformContext {
   goal?: string;
   /** Multi-input definitions used to preserve the JSON envelope and benign fields. */
   inputs?: Inputs;
-  vars?: TestCaseWithPlugin['vars'];
+  sourcePrompt?: string;
 }
 
 /**
@@ -115,7 +116,7 @@ export async function applyRuntimeTransforms(
   // This reuses the exact same code path as pre-eval transforms
   // Include context metadata so layer strategies (like indirect-web-pwn) can access evalId, purpose, etc.
   let testCase: TestCaseWithPlugin = {
-    vars: { ...context?.vars, [injectVar]: prompt },
+    vars: { [injectVar]: prompt },
     assert: [],
     metadata: {
       pluginId: 'runtime-transform',
@@ -125,7 +126,6 @@ export async function applyRuntimeTransforms(
       purpose: context?.purpose,
       goal: context?.goal,
       ...(context?.inputs && { pluginConfig: { inputs: context.inputs } }),
-      sourceMultiInputPrompt: context?.inputs ? context.vars?.[injectVar] : undefined,
     },
   };
 
@@ -154,16 +154,18 @@ export async function applyRuntimeTransforms(
     }
 
     try {
-      // Call existing strategy action - this REUSES all existing implementation
-      // The strategy expects an array of test cases and returns transformed test cases
-      const result = await strategy.action([testCase], injectVar, {
+      // Only local text transforms need the original envelope for type checks.
+      const input = context?.inputs && MULTI_INPUT_TEXT_LAYERS.has(layerId)
+        ? { ...testCase, metadata: { ...testCase.metadata, sourceMultiInputPrompt: context.sourcePrompt } }
+        : testCase;
+      const result = await strategy.action([input], injectVar, {
         ...layerConfig,
         ...remoteGenerationContextPayload(context?.targetId),
       });
       const transformed = result[0];
 
       if (transformed) {
-        const { runtimeTokenUsage, ...metadata } = transformed.metadata ?? {};
+        const { runtimeTokenUsage, sourceMultiInputPrompt: _source, ...metadata } = transformed.metadata ?? {};
         if (runtimeTokenUsage && typeof runtimeTokenUsage === 'object') {
           tokenUsage ??= {};
           accumulateTokenUsage(tokenUsage, runtimeTokenUsage as TokenUsage, true);
@@ -209,7 +211,7 @@ export async function applyRuntimeTransforms(
   const displayVars: Record<string, string> = {};
   if (testCase.vars) {
     for (const [key, value] of Object.entries(testCase.vars)) {
-      if (key !== injectVar && typeof value === 'string' && value !== context?.vars?.[key]) {
+      if (key !== injectVar && typeof value === 'string') {
         displayVars[key] = value;
       }
     }

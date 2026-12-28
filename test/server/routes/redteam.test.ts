@@ -601,36 +601,21 @@ describe('Redteam Routes', () => {
     });
 
     describe('validation', () => {
-      it('should return 400 for invalid plugin ID', async () => {
+      it.each([
+        ['invalid-plugin-id', 'basic', 'Invalid plugin ID'],
+        ['harmful:hate', 'invalid-strategy', 'Invalid strategy ID'],
+        ['harmful:hate', 'text-mutations', 'individual strategy'],
+      ])('rejects preview of %s with %s before generation', async (plugin, strategy, error) => {
         const response = await request(app)
           .post('/api/redteam/generate-test')
           .send({
-            plugin: {
-              id: 'invalid-plugin-id',
-              config: {},
-            },
-            strategy: createConfigItem('basic'),
+            plugin: { id: plugin, config: {} },
+            strategy: { id: strategy, config: {} },
             config: createAssistantConfig(),
           });
-
         expect(response.status).toBe(400);
-        expect(response.body.error).toContain('Invalid plugin ID');
-      });
-
-      it('should return 400 for invalid strategy ID', async () => {
-        const response = await request(app)
-          .post('/api/redteam/generate-test')
-          .send({
-            plugin: createConfigItem('harmful:hate'),
-            strategy: {
-              id: 'invalid-strategy',
-              config: {},
-            },
-            config: createAssistantConfig(),
-          });
-
-        expect(response.status).toBe(400);
-        expect(response.body.error).toContain('Invalid strategy ID');
+        expect(response.body.error).toContain(error);
+        expect(mockedRedteamProviderManager.getProviderSelection).not.toHaveBeenCalled();
       });
 
       it('should return 400 for plugin configuration error', async () => {

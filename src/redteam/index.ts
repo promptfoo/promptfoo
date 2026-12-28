@@ -32,12 +32,15 @@ import {
   PII_PLUGINS,
   riskCategorySeverityMap,
   Severity,
-  STRATEGY_COLLECTION_MAPPINGS,
   TEEN_SAFETY_PLUGINS,
   TELECOM_PLUGINS,
 } from './constants';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from './constants/codingAgents';
-import { isStrategyCollection } from './constants/strategies';
+import {
+  expandStrategyCollections,
+  matchesStrategy,
+  strategyTestLimit,
+} from './constants/strategies';
 import { extractEntities } from './extraction/entities';
 import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
@@ -657,10 +660,12 @@ async function applyStrategies(
       strategyAction = builtinStrategy.action;
     }
 
-    const targetPlugins = strategy.config?.plugins;
     const applicableTestCases = testCases.filter((t) => {
       // Check plugin matching first
-      if (!pluginMatchesStrategyTargets(t, strategy.id, targetPlugins)) {
+      if (
+        !matchesStrategy(strategy, t.metadata.pluginId) ||
+        !pluginMatchesStrategyTargets(t, strategy.id)
+      ) {
         return false;
       }
 
@@ -675,25 +680,17 @@ async function applyStrategies(
       return true;
     });
 
-    // Apply numTests pre-limit if configured (with defensive check for NaN/Infinity)
-    const numTestsLimit = strategy.config?.numTests;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit >= 0) {
-      // Early exit for numTests=0 - skip strategy entirely
-      if (numTestsLimit === 0) {
-        logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
-        continue;
-      }
+    const numTestsLimit = strategyTestLimit(strategy.config?.numTests);
+    if (numTestsLimit === 0) {
+      logger.warn(`[Strategy] ${strategy.id}: numTests=0 configured, skipping strategy`);
+      continue;
     }
-
-    // Pre-limit test cases before passing to strategy (avoids wasted computation)
     let testCasesToProcess = applicableTestCases;
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (applicableTestCases.length > numTestsLimit) {
-        logger.debug(
-          `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
-        );
-        testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
-      }
+    if (applicableTestCases.length > numTestsLimit) {
+      logger.debug(
+        `[Strategy] ${strategy.id}: Pre-limiting ${applicableTestCases.length} tests to numTests=${numTestsLimit}`,
+      );
+      testCasesToProcess = applicableTestCases.slice(0, numTestsLimit);
     }
 
     const strategyTestCases: (TestCase | undefined)[] = await strategyAction(
@@ -721,13 +718,11 @@ async function applyStrategies(
     );
 
     // Post-cap safety net for strategies that generate more outputs than inputs (1:N fan-out)
-    if (typeof numTestsLimit === 'number' && Number.isFinite(numTestsLimit) && numTestsLimit > 0) {
-      if (resultTestCases.length > numTestsLimit) {
-        logger.warn(
-          `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
-        );
-        resultTestCases = resultTestCases.slice(0, numTestsLimit);
-      }
+    if (resultTestCases.length > numTestsLimit) {
+      logger.warn(
+        `[Strategy] ${strategy.id}: Post-cap safety net applied (${resultTestCases.length} -> ${numTestsLimit}). Strategy generated more tests than input.`,
+      );
+      resultTestCases = resultTestCases.slice(0, numTestsLimit);
     }
 
     resultTestCases = filterOversizedTestCases(
@@ -874,12 +869,7 @@ export function getTestCount(
   }
 
   // Apply numTests cap if configured (for non-retry strategies, with defensive check)
-  const numTestsCap = strategy.config?.numTests;
-  if (typeof numTestsCap === 'number' && Number.isFinite(numTestsCap) && numTestsCap >= 0) {
-    count = Math.min(count, numTestsCap);
-  }
-
-  return count;
+  return Math.min(count, strategyTestLimit(strategy.config?.numTests));
 }
 
 function getScopedTestCount(
@@ -887,12 +877,13 @@ function getScopedTestCount(
   plugins: SynthesizeOptions['plugins'],
   language?: string | string[],
 ): number {
-  const eligible = plugins.filter((plugin) =>
-    pluginMatchesStrategyTargets(
-      { metadata: { pluginId: plugin.id, pluginConfig: plugin.config } },
-      strategy.id,
-      strategy.config?.plugins,
-    ),
+  const eligible = plugins.filter(
+    (plugin) =>
+      matchesStrategy(strategy, plugin.id) &&
+      pluginMatchesStrategyTargets(
+        { metadata: { pluginId: plugin.id, pluginConfig: plugin.config } },
+        strategy.id,
+      ),
   );
   const sourceCount = eligible.reduce((sum, p) => sum + getExpectedPluginTestCount(p, language), 0);
   return getTestCount(strategy, sourceCount, []);
@@ -1130,29 +1121,10 @@ export async function synthesize({
   logger.debug('Validating plugins...');
   plugins = [...new Set(plugins)].filter(validatePlugin);
 
-  const explicitStrategies = strategies.filter(({ id }) => !isStrategyCollection(id));
-  const targetPlugins = (strategy: RedteamStrategyObject) =>
-    Array.isArray(strategy.config?.plugins) ? strategy.config.plugins : [];
-  // Explicit strategies override only the collection targets they cover.
-  strategies = strategies.flatMap((strategy) => {
-    if (!isStrategyCollection(strategy.id)) {
-      return [strategy];
-    }
-    return STRATEGY_COLLECTION_MAPPINGS[strategy.id].flatMap((id) => {
-      const overrides = explicitStrategies.filter((override) => override.id === id);
-      if (overrides.length === 0) {
-        return [{ ...strategy, id }];
-      }
-      const matchingTargets = (pluginId: string, targets: string[]) =>
-        pluginMatchesStrategyTargets({ metadata: { pluginId } }, id, targets);
-      const remaining = [...new Set(plugins.map((plugin) => plugin.id))].filter(
-        (pluginId) =>
-          matchingTargets(pluginId, targetPlugins(strategy)) &&
-          !overrides.some((override) => matchingTargets(pluginId, targetPlugins(override))),
-      );
-      return remaining.length ? [{ id, config: { ...strategy.config, plugins: remaining } }] : [];
-    });
-  });
+  strategies = expandStrategyCollections(
+    strategies,
+    plugins.map((plugin) => plugin.id),
+  );
 
   // Deduplicate after resolving precedence so scoped defaults do not hide explicit settings.
   const keyForStrategy = (s: (typeof strategies)[number]): string => {
@@ -1170,7 +1142,7 @@ export async function synthesize({
         return `layer:${steps.join('->')}`;
       }
     }
-    const plugins = targetPlugins(s);
+    const plugins = s.config?.plugins ?? [];
     return plugins.length ? `${s.id}:${[...plugins].sort().join(',')}` : s.id;
   };
   const seen = new Set<string>();

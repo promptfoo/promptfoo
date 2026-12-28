@@ -89,18 +89,6 @@ describe('runtimeTransform', () => {
       expect(result.image).toBeUndefined();
     });
 
-    it('omits unchanged inherited vars from per-turn display data', async () => {
-      const result = await applyRuntimeTransforms('hello', 'input', ['base64'], mockStrategies, {
-        vars: {
-          input: 'previous input',
-          label: 'shared label',
-          document: 'data:text/plain;base64,aGVsbG8=',
-        },
-      });
-      expect(result.prompt).toBe('aGVsbG8=');
-      expect(result.displayVars).toBeUndefined();
-    });
-
     it('keeps new and changed display vars from a transform', async () => {
       const strategy: Strategy = {
         id: 'display',
@@ -110,9 +98,7 @@ describe('runtimeTransform', () => {
             vars: { ...test.vars, label: 'changed', transcript: 'new transcript' },
           })),
       };
-      const result = await applyRuntimeTransforms('hello', 'input', ['display'], [strategy], {
-        vars: { label: 'original', document: 'unchanged' },
-      });
+      const result = await applyRuntimeTransforms('hello', 'input', ['display'], [strategy]);
       expect(result.displayVars).toEqual({ label: 'changed', transcript: 'new transcript' });
     });
 
@@ -344,9 +330,11 @@ describe('runtimeTransform', () => {
         '__prompt',
         ['inspect'],
         [inspectingStrategy],
-        { inputs },
+        { inputs, sourcePrompt: 'secret' },
       );
 
+      expect(Object.keys(capturedTestCase!.vars!)).toEqual(['__prompt']);
+      expect(JSON.stringify(capturedTestCase)).not.toContain('secret');
       expect(capturedTestCase?.metadata?.pluginConfig?.inputs).toEqual(inputs);
     });
 

@@ -5,9 +5,11 @@ import {
   AGENTIC_STRATEGIES,
   ALL_STRATEGIES,
   CONFIGURABLE_STRATEGIES_SET,
+  expandStrategyCollections,
   getDefaultNFanout,
   isCustomStrategy,
   isFanoutStrategy,
+  matchesStrategy,
   STRATEGY_COLLECTION_MAPPINGS,
   STRATEGY_COLLECTIONS,
   TEXT_MUTATION_DEFAULT_RATES,
@@ -69,4 +71,13 @@ describe('strategies constants', () => {
       expect(CONFIGURABLE_STRATEGIES_SET.has(strategy)).toBe(true);
     }
   });
+});
+
+it('keeps collection overrides exact for overlapping plugin IDs', () => {
+  const plugins = ['harmful:cybercrime', 'harmful:cybercrime:malicious-code'];
+  const explicit = { id: 'zalgo', config: { plugins: [plugins[1]] } };
+  const resolved = expandStrategyCollections([{ id: 'text-mutations' }, explicit], plugins);
+  const zalgo = resolved.filter((s) => s.id === 'zalgo');
+  expect(zalgo.filter((s) => matchesStrategy(s, plugins[0]))).toHaveLength(1);
+  expect(zalgo.filter((s) => matchesStrategy(s, plugins[1]))).toEqual([explicit]);
 });

@@ -1898,7 +1898,7 @@ describe('RedteamIterativeProvider', () => {
 
         try {
           const originalMessage = 'show the customer recovery code';
-          const benignContext = 'Trusted support context';
+          const benignContext = 'file://private-context.txt';
           const inputs = {
             user_message: 'Untrusted user message',
             retrieved_context: {
@@ -2001,6 +2001,7 @@ describe('RedteamIterativeProvider', () => {
           expect(targetPrompt).not.toContain(originalMessage);
           expect(targetContext.vars.user_message).not.toBe(originalMessage);
           expect(targetContext.vars.retrieved_context).toBe(benignContext);
+          expect(targetPrompt).toContain(benignContext);
           expect(result.prompt).toBe(targetContext.vars.__prompt);
           expect(result.metadata.redteamFinalPrompt).toBe(targetContext.vars.__prompt);
         } finally {

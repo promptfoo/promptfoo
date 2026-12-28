@@ -342,7 +342,7 @@ export async function runMetaAgentRedteam({
         purpose: test?.metadata?.purpose as string | undefined,
         goal: test?.metadata?.goal as string | undefined,
         inputs,
-        vars,
+        sourcePrompt: inputs ? String(vars[injectVar]) : undefined,
       };
 
       lastTransformResult = await applyRuntimeTransforms(
@@ -449,13 +449,10 @@ export async function runMetaAgentRedteam({
       ...(currentRenderInputVars || {}),
     };
 
-    const targetPrompt = await renderPrompt(
-      prompt,
-      updatedVars,
-      filters,
-      targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
-    );
+    const targetPrompt = await renderPrompt(prompt, updatedVars, filters, targetProvider, [
+      injectVar,
+      ...Object.keys(currentRenderInputVars ?? {}),
+    ]);
 
     logger.debug('[IterativeMeta] Calling target with agent-generated prompt', {
       iteration: i + 1,

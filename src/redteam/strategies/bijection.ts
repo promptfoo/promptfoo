@@ -1,3 +1,4 @@
+import { strategyTestLimit } from '../constants/strategies';
 import { createSeededRandom, transformStrategyInput } from './textMutation';
 
 import type { Strategy } from './types';
@@ -175,13 +176,18 @@ export function addBijectionTestCases(
 ): StrategyTestCases {
   const options = resolveBijectionOptions(config);
 
-  return testCases.flatMap((testCase) => {
+  const limit = strategyTestLimit(config.numTests);
+  const variants: StrategyTestCases = [];
+  for (const testCase of testCases) {
+    if (variants.length >= limit) {
+      break;
+    }
+    const end = Math.min(limit, variants.length + options.n);
     const originalText = String(testCase.vars?.[injectVar]);
-    const variants: StrategyTestCases = [];
     const seen = new Set<string>();
     // Bound retries when the input or mapping space cannot produce n distinct prompts.
     const maxAttempts = options.dispersion === 0 ? 1 : options.n * 10;
-    for (let variant = 0; variant < maxAttempts && variants.length < options.n; variant++) {
+    for (let variant = 0; variant < maxAttempts && variants.length < end; variant++) {
       const variantSeed = `${options.seed}\u0000${originalText}\u0000${variant}`;
       const mapping = generateBijectionMapping(options, variantSeed);
       const transformed = transformStrategyInput(testCase, injectVar, 'bijection', (value) =>
@@ -215,6 +221,6 @@ export function addBijectionTestCases(
         })),
       });
     }
-    return variants;
-  });
+  }
+  return variants;
 }

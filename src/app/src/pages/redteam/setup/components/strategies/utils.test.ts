@@ -297,12 +297,14 @@ describe('getEstimatedProbes', () => {
   it('should account for configured bijection variants', () => {
     const config = {
       ...baseConfig,
-      numTests: 2,
-      plugins: ['plugin1'],
+      numTests: 1,
+      plugins: ['plugin1', 'plugin2'],
       strategies: [{ id: 'bijection', config: { n: 3 } }],
     } as Config;
 
-    expect(getEstimatedProbes(config)).toBe(8); // 2 basic + (2 * 3) bijection variants
+    expect(getEstimatedProbes(config)).toBe(8);
+    config.strategies = [{ id: 'bijection', config: { n: 3, numTests: 1 } }];
+    expect(getEstimatedProbes(config)).toBe(3);
   });
 
   it('counts a zero-dispersion bijection as one variant', () => {

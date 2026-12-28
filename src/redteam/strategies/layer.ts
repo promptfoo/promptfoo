@@ -1,6 +1,6 @@
 import logger from '../../logger';
 import { MULTI_INPUT_VAR } from '../constants/plugins';
-import { TEXT_MUTATION_STRATEGIES } from '../constants/strategies';
+import { MULTI_INPUT_TEXT_LAYERS, TEXT_MUTATION_STRATEGIES } from '../constants/strategies';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { getAttackProviderFullId, isAttackProvider } from '../shared/attackProviders';
 import { appendMetricSuffix } from './assertions';
@@ -14,11 +14,6 @@ import type { TextMutationStrategy } from '../constants/strategies';
 import type { LayerConfig } from '../shared/runtimeTransform';
 import type { Strategy, StrategyRuntimeContext } from './types';
 
-const MULTI_INPUT_TEXT_LAYERS = new Set<string>([
-  ...TEXT_MUTATION_STRATEGIES,
-  'homoglyph',
-  'bijection',
-]);
 const MULTI_INPUT_TEXT_LAYER_PROVIDERS = new Set([
   'promptfoo:redteam:iterative',
   'promptfoo:redteam:iterative:meta',

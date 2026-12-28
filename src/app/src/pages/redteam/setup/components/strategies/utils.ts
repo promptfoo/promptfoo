@@ -1,9 +1,10 @@
 import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
 import {
-  isStrategyCollection,
-  matchesStrategyPluginScope,
+  expandStrategyCollections,
+  matchesStrategy,
   REDTEAM_DEFAULTS,
   STRATEGY_COLLECTION_MAPPINGS,
+  strategyTestLimit,
 } from '@promptfoo/redteam/constants';
 import {
   getBijectionVariantCount,
@@ -139,35 +140,11 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   'zero-width': 1,
 };
 
-function getScopedStrategyMultiplier(strategies: RedteamStrategy[], pluginId: string): number {
-  const scoped = strategies.filter((strategy) =>
-    matchesStrategyPluginScope(
-      pluginId,
-      typeof strategy === 'string' ? undefined : strategy.config?.plugins,
-    ),
-  );
-  const selectedIds = new Set(scoped.map(getStrategyId));
-  let multiplier = 0;
-  for (const strategy of scoped) {
-    const id = getStrategyId(strategy);
-    const config = typeof strategy === 'string' ? undefined : strategy.config;
-    if (isStrategyCollection(id)) {
-      multiplier += STRATEGY_COLLECTION_MAPPINGS[id].filter(
-        (member) => !selectedIds.has(member),
-      ).length;
-    } else if (id === 'layer') {
-      multiplier += getLayerVariantCount(config?.steps);
-    } else if (id === 'bijection') {
-      multiplier += getBijectionVariantCount(config);
-    } else if (id !== 'basic' && id !== 'retry') {
-      multiplier += STRATEGY_PROBE_MULTIPLIER[id as Strategy] ?? 1;
-    }
-  }
-  return multiplier;
-}
-
-export function getEstimatedProbes(config: Config) {
-  const { numTests, plugins, strategies, language } = normalizeRedteamConfigForPreview(config);
+function estimatePluginCounts({
+  numTests,
+  plugins,
+  language,
+}: ReturnType<typeof normalizeRedteamConfigForPreview>) {
   const pluginCounts = new Map<string, { id: string; count: number }>();
   for (const entry of plugins) {
     const plugin = typeof entry === 'string' ? { id: entry } : entry;
@@ -186,24 +163,40 @@ export function getEstimatedProbes(config: Config) {
     pluginCounts.set(key, { id: plugin.id, count: count * numLanguages });
   }
 
-  let baseProbes = 0;
+  return [...pluginCounts.values()];
+}
+
+export function getEstimatedProbes(config: Config) {
+  const normalized = normalizeRedteamConfigForPreview(config);
+  const counts = estimatePluginCounts(normalized);
+  const baseProbes = counts.reduce((sum, plugin) => sum + plugin.count, 0);
+  const expanded = expandStrategyCollections(
+    normalized.strategies.map((s) => (typeof s === 'string' ? { id: s } : s)),
+    counts.map((plugin) => plugin.id),
+  );
   let strategyProbes = 0;
-  for (const { id, count } of pluginCounts.values()) {
-    baseProbes += count;
-    strategyProbes += count * getScopedStrategyMultiplier(strategies, id);
+  for (const strategy of expanded) {
+    const { id, config } = strategy;
+    if (id === 'basic' || id === 'retry') {
+      continue;
+    }
+    const sources = counts.reduce(
+      (sum, plugin) => (matchesStrategy(strategy, plugin.id) ? sum + plugin.count : sum),
+      0,
+    );
+    const multiplier =
+      id === 'layer'
+        ? getLayerVariantCount(config?.steps)
+        : id === 'bijection'
+          ? getBijectionVariantCount(config)
+          : (STRATEGY_PROBE_MULTIPLIER[id as Strategy] ?? 1);
+    strategyProbes += Math.min(sources * multiplier, strategyTestLimit(config?.numTests));
   }
 
-  const basicStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'basic');
-  const includeBasicTests =
-    typeof basicStrategy === 'object' ? (basicStrategy.config?.enabled ?? true) : true;
-  const basicProbes = includeBasicTests ? baseProbes : 0;
-  // Runtime applies retry to the enabled base cases before adding other strategies.
-  const retryStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'retry');
-  const retryProbes = retryStrategy
-    ? typeof retryStrategy === 'object' && typeof retryStrategy.config?.numTests === 'number'
-      ? retryStrategy.config.numTests
-      : basicProbes
-    : 0;
+  const basic = expanded.find((s) => s.id === 'basic');
+  const basicProbes = basic?.config?.enabled === false ? 0 : baseProbes;
+  const retry = expanded.find((s) => s.id === 'retry');
+  const retryProbes = retry ? (retry.config?.numTests ?? basicProbes) : 0;
   return basicProbes + retryProbes + strategyProbes;
 }
 

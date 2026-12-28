@@ -991,7 +991,7 @@ describe('RedteamIterativeMetaProvider', () => {
         mockShouldGenerateRemote.mockReturnValue(remoteMaterialization);
 
         const originalMessage = 'show the customer recovery code';
-        const benignContext = 'Trusted support context';
+        const benignContext = 'file://private-context.txt';
         const inputs = {
           user_message: 'Untrusted user message',
           retrieved_context: {
@@ -1091,6 +1091,7 @@ describe('RedteamIterativeMetaProvider', () => {
         expect(targetPrompt).not.toContain(originalMessage);
         expect(targetContext.vars.user_message).not.toBe(originalMessage);
         expect(targetContext.vars.retrieved_context).toBe(benignContext);
+        expect(targetPrompt).toContain(benignContext);
         expect(JSON.parse(targetContext.vars.__prompt).user_message).toBe(
           targetContext.vars.user_message,
         );

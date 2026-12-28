@@ -1,3 +1,5 @@
+import type { RedteamStrategyObject } from '../types';
+
 // These are exposed on the frontend under the framework compliance section
 export const FRAMEWORK_COMPLIANCE_IDS = [
   'mitre:atlas',
@@ -24,6 +26,47 @@ export function matchesStrategyPluginScope(pluginId: string, targets: unknown): 
             (pluginId === target || pluginId.startsWith(`${target}:`)),
         )))
   );
+}
+
+type ScopedStrategy = RedteamStrategyObject & { exactTargets?: boolean };
+
+export function matchesStrategy(strategy: ScopedStrategy, pluginId: string) {
+  const targets = strategy.config?.plugins;
+  return strategy.exactTargets
+    ? !!targets?.includes(pluginId)
+    : matchesStrategyPluginScope(pluginId, targets);
+}
+
+/** An explicit member overrides a collection only for its own plugin scope. */
+export function expandStrategyCollections(
+  strategies: RedteamStrategyObject[],
+  pluginIds: string[],
+): ScopedStrategy[] {
+  const plugins = [...new Set(pluginIds)];
+  return strategies.flatMap((strategy) => {
+    if (!isStrategyCollection(strategy.id)) {
+      return [strategy];
+    }
+    return STRATEGY_COLLECTION_MAPPINGS[strategy.id].flatMap((id) => {
+      const overrides = strategies.filter((s) => s.id === id);
+      if (!overrides.length) {
+        return [{ ...strategy, id }];
+      }
+      const remaining = plugins.filter(
+        (pluginId) =>
+          matchesStrategy(strategy, pluginId) &&
+          !overrides.some((s) => matchesStrategy(s, pluginId)),
+      );
+      // Expanding prefixes again here would reintroduce excluded children.
+      return remaining.length
+        ? [{ id, exactTargets: true, config: { ...strategy.config, plugins: remaining } }]
+        : [];
+    });
+  });
+}
+
+export function strategyTestLimit(n: unknown): number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : Infinity;
 }
 
 export const DEFAULT_STRATEGIES = ['basic', 'jailbreak:meta', 'jailbreak:composite'] as const;
@@ -91,6 +134,12 @@ export const TEXT_MUTATION_STRATEGIES = [
   'whitespace-obfuscation',
   'random-case',
 ] as const;
+
+export const MULTI_INPUT_TEXT_LAYERS = new Set<string>([
+  ...TEXT_MUTATION_STRATEGIES,
+  'homoglyph',
+  'bijection',
+]);
 
 export type TextMutationStrategy = (typeof TEXT_MUTATION_STRATEGIES)[number];
 
