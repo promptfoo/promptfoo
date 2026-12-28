@@ -392,10 +392,11 @@ const config: Config = {
         ],
       },
     ],
-    function llmsTxtPlugin({ siteDir, siteConfig }) {
+    function llmsTxtPlugin(context) {
       return {
         name: 'llms-txt-plugin',
         postBuild: async ({ routesPaths, outDir }) => {
+          const { siteDir, siteConfig } = context;
           const entries = await fsPromises.readdir(join(siteDir, 'docs'), {
             recursive: true,
             withFileTypes: true,
