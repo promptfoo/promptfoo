@@ -94,9 +94,17 @@ describe('global configuration persistence', () => {
     const first = new CloudConfig();
     const second = new CloudConfig();
     const request = first.getRequestConfig();
-    expect(first.getAutoShareSessionId()).toBe(request.sessionId);
+    expect(first.getAutoShareSessionId()).toBe(request.autoShareSessionId);
+    second.setCurrentTeamId('old-team', 'new-org');
+    second.setCurrentOrganization('new-org');
+    expect(first.getAutoShareSessionId()).not.toBe(request.autoShareSessionId);
+    second.setCurrentOrganization('old-org');
+    expect(first.getAutoShareSessionId()).toBe(request.autoShareSessionId);
+    second.setCurrentTeamId('another-team', 'old-org');
+    expect(first.getRequestConfig().sessionId).toBe(request.sessionId);
+    expect(first.getAutoShareSessionId()).not.toBe(request.autoShareSessionId);
     second.saveValidatedApiToken(session);
-    expect(first.getAutoShareSessionId()).not.toBe(request.sessionId);
+    expect(first.getAutoShareSessionId()).not.toBe(request.autoShareSessionId);
     expect(request).toEqual({
       apiHost: 'https://old.example.com',
       appUrl: 'https://old-app.example.com',
@@ -104,6 +112,7 @@ describe('global configuration persistence', () => {
       headers: { Authorization: 'Bearer old-token' },
       teamId: 'old-team',
       sessionId: expect.any(String),
+      autoShareSessionId: expect.any(String),
     });
     expect(first.getRequestConfig()).toEqual({
       apiHost: CLOUD_API_HOST,
@@ -112,6 +121,7 @@ describe('global configuration persistence', () => {
       headers: { 'X-Cloud-Key': 'Bearer new-token' },
       teamId: 'new-team',
       sessionId: expect.any(String),
+      autoShareSessionId: undefined,
     });
     expect(first.getRequestConfig().sessionId).not.toBe(request.sessionId);
   });

@@ -48,7 +48,7 @@ interface ShareDestination {
 }
 
 export interface ShareOptions {
-  /** Bind a share authorized before the evaluation to its original session. */
+  /** Bind prior consent to its original login, organization and team. */
   expectedSessionId?: string;
   /** Suppress progress bar and "Sharing to:" messages for async background sharing */
   silent?: boolean;
@@ -839,10 +839,16 @@ export async function createShareableUrl(
   }
 
   const requestConfig = cloudConfig.getRequestConfig();
-  if (options.expectedSessionId && requestConfig.sessionId !== options.expectedSessionId) {
-    throw new Error('Cloud login changed during evaluation. Retry sharing.');
+  if (options.expectedSessionId && requestConfig.autoShareSessionId !== options.expectedSessionId) {
+    throw new Error('Cloud login or sharing destination changed during evaluation. Retry sharing.');
   }
   const cloudTeam = options.cloudTeam ?? (await resolveCloudTeam(evalRecord.config));
+  if (options.expectedSessionId) {
+    const assigned = evalRecord.config.metadata?.configId && evalRecord.config.metadata.teamId;
+    if (cloudTeam?.id !== (assigned || requestConfig.teamId)) {
+      throw new Error('Cloud team changed during evaluation. Retry sharing.');
+    }
+  }
   assertTeamSession(cloudTeam, requestConfig);
   assertSameCloudSession(requestConfig);
 

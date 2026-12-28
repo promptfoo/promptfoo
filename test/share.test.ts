@@ -451,7 +451,22 @@ describe('createShareableUrl', () => {
   it('rejects a session switch before resolving the share destination', async () => {
     await expect(
       createShareableUrl(buildMockEval() as Eval, { expectedSessionId: 'old-session' }),
-    ).rejects.toThrow('Cloud login changed during evaluation');
+    ).rejects.toThrow('Cloud login or sharing destination changed during evaluation');
+  });
+
+  it('rejects a team resolved while another selection was temporarily active', async () => {
+    vi.mocked(cloudConfig.getRequestConfig).mockReturnValueOnce({
+      ...cloudConfig.getRequestConfig(),
+      teamId: 'original',
+      autoShareSessionId: 'consent',
+    });
+    await expect(
+      createShareableUrl(buildMockEval() as Eval, {
+        expectedSessionId: 'consent',
+        cloudTeam: { id: 'other' },
+      }),
+    ).rejects.toThrow('Cloud team changed');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('does not initialize remote blob uploads when sharing is globally disabled', async () => {

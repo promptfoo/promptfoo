@@ -330,23 +330,30 @@ export class CloudConfig {
     apiHost: string;
     appUrl: string;
     sessionId: string;
+    autoShareSessionId?: string;
     authHeaderName: string;
     headers: Record<string, string> | undefined;
     teamId: string | undefined;
   } {
     const token = this.resolveApiKey(config);
     const authHeaderName = this.resolveAuthHeaderName(config);
+    const sessionId = this.getSessionId(config);
+    const selection = this.isCurrentSelection(config) ? config : undefined;
+    const organizationId = selection?.currentOrganizationId;
+    const teamId = organizationId
+      ? config.teams?.[organizationId]?.currentTeamId
+      : selection?.currentTeamId;
     return {
       apiHost: this.resolveApiHost(config),
       appUrl: config.appUrl || 'https://www.promptfoo.app',
-      sessionId: this.getSessionId(config),
+      sessionId,
+      autoShareSessionId:
+        token && config.sharing !== false
+          ? sha256(JSON.stringify([sessionId, organizationId, teamId]))
+          : undefined,
       authHeaderName,
       headers: token ? { [authHeaderName]: `Bearer ${token}` } : undefined,
-      teamId: this.isCurrentSelection(config)
-        ? config.currentOrganizationId
-          ? config.teams?.[config.currentOrganizationId]?.currentTeamId
-          : config.currentTeamId
-        : undefined,
+      teamId,
     };
   }
 
@@ -362,10 +369,7 @@ export class CloudConfig {
 
   /** Read consent and identity together, even if another process changes the login. */
   getAutoShareSessionId(): string | undefined {
-    const config = this.config;
-    return config.sharing !== false && this.resolveApiKey(config)
-      ? this.getSessionId(config)
-      : undefined;
+    return this.getRequestConfig().autoShareSessionId;
   }
 
   getSharing(): boolean | undefined {
