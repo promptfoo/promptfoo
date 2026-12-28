@@ -28,7 +28,7 @@ describe('ElevenLabs transcript cache', () => {
     }).callApi(file);
   }
 
-  it('replays the full response only for the requested WER settings and reference', async () => {
+  it('reuses one paid transcript across WER settings and references', async () => {
     const ungraded = await transcribe({ referenceText: text });
     expect(ungraded.output).toBe(text);
     expect(ungraded.metadata?.wer).toBeUndefined();
@@ -42,7 +42,7 @@ describe('ElevenLabs transcript cache', () => {
       details: { reference: referenceText, hypothesis: text },
     });
     expect(await transcribe(config)).toEqual({ ...mismatch, cached: true });
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it.each([{ cache: false }, { baseUrl: 'https://example.org' }])(
@@ -90,7 +90,8 @@ describe('ElevenLabs transcript cache', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('transcribes a replacement file after its mtime changes', async () => {
+  it('transcribes a replacement file even when mtime is unchanged', async () => {
+    utimesSync(file, 123, 123);
     expect((await transcribe()).output).toBe(text);
     writeFileSync(file, 'new speech');
     utimesSync(file, 123, 123);

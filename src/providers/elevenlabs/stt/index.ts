@@ -29,6 +29,8 @@ import type {
 } from '../../../types/providers';
 import type { ElevenLabsSTTConfig, STTResponse, WERResult } from './types';
 
+type CachedTranscript = { transcription: STTResponse; latency: number };
+
 interface STTCallContext {
   originalProvider?: string;
   vars?: Record<string, any>;
@@ -110,7 +112,6 @@ export class ElevenLabsSTTProvider implements ApiProvider {
    */
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const startTime = Date.now();
-
     try {
       // Determine audio file path
       const audioFilePath = this.resolveAudioFilePath(prompt, context);
@@ -127,31 +128,13 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         this.config.cache !== false &&
         !shouldBustProviderCache(context) &&
         isCacheEnabled();
-      if (useCache) {
-        const cached = await this.getCachedResponse(audioFilePath);
-        if (cached) {
-          logger.debug('[ElevenLabs STT] Cache hit', { audioFilePath });
-          return this.priceResponse(cached);
-        }
-      }
-
-      // Read audio file
       const audioBuffer = await this.readAudioFile(audioFilePath);
-      const audioMetadata = this.getAudioMetadata(audioFilePath, audioBuffer);
-
-      logger.debug('[ElevenLabs STT] Transcribing audio', {
-        audioFilePath,
-        format: audioMetadata.format,
-        size: audioMetadata.size_bytes,
-        diarization: this.config.diarization,
-      });
-
-      // Call STT API
-      const sttResponse = await this.transcribeAudio(
-        audioBuffer,
-        path.basename(audioFilePath),
-        audioMetadata.format,
-      );
+      const {
+        transcription: sttResponse,
+        latency,
+        cached,
+      } = await this.transcribeAudio(audioBuffer, path.basename(audioFilePath), useCache);
+      const cost = transcriptionCost(this.config.modelId, sttResponse);
 
       // Calculate WER if reference text provided
       let werResult: WERResult | undefined;
@@ -164,24 +147,18 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         });
       }
 
-      const response: ProviderResponse = {
+      return {
         output: sttResponse.text,
         metadata: {
           transcription: sttResponse,
-          audio: audioMetadata,
+          audio: this.getAudioMetadata(audioFilePath, audioBuffer),
           wer: werResult,
-          latency: Date.now() - startTime,
+          latency,
           model: this.config.modelId,
         },
-        cached: false,
+        ...(cost === undefined ? {} : { cost }),
+        cached,
       };
-
-      // Cache the response
-      if (useCache) {
-        await this.cacheResponse(audioFilePath, response);
-      }
-
-      return this.priceResponse(response);
     } catch (error) {
       logger.error('[ElevenLabs STT] Transcription failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -195,12 +172,6 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         },
       };
     }
-  }
-
-  // Price the transcript at read time so a rate change also applies to cache hits.
-  private priceResponse(response: ProviderResponse): ProviderResponse {
-    const cost = transcriptionCost(this.config.modelId, response.metadata!.transcription);
-    return cost === undefined ? response : { ...response, cost };
   }
 
   /**
@@ -254,114 +225,57 @@ export class ElevenLabsSTTProvider implements ApiProvider {
     };
   }
 
-  /**
-   * Call ElevenLabs STT API
-   */
-  private async transcribeAudio(
-    audioBuffer: Buffer,
-    fileName: string,
-    _format: string,
-  ): Promise<STTResponse> {
-    const endpoint = '/speech-to-text';
-
-    const additionalFields: Record<string, any> = {
-      model_id: this.config.modelId,
+  private async transcribeAudio(audio: Buffer, fileName: string, useCache: boolean) {
+    const { modelId, language, diarization, maxSpeakers } = this.config;
+    const fields = {
+      model_id: modelId,
+      language_code: language || undefined,
+      diarize: diarization || undefined,
+      num_speakers: (diarization && maxSpeakers) || undefined,
     };
-
-    if (this.config.language) {
-      additionalFields.language_code = this.config.language;
-    }
-
-    if (this.config.diarization) {
-      additionalFields.diarize = true;
-      if (this.config.maxSpeakers) {
-        additionalFields.num_speakers = this.config.maxSpeakers;
+    let key: string | undefined;
+    if (useCache) {
+      // Hash the exact upload. Files can change while a request is in flight.
+      const hash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ fileName, fields }))
+        .update(audio)
+        .digest('hex');
+      key = `elevenlabs:stt:${hash}`;
+      const hit = await this.getCachedTranscript(key);
+      if (hit) {
+        return { ...hit, cached: true };
       }
     }
 
-    const response = await this.client.upload<STTResponse>(
-      endpoint,
-      audioBuffer,
+    const start = Date.now();
+    const transcription = await this.client.upload<STTResponse>(
+      '/speech-to-text',
+      audio,
       fileName,
-      additionalFields,
+      fields,
     );
-
-    return response;
-  }
-
-  /**
-   * Generate cache key for audio file
-   */
-  private async getCacheKey(audioFilePath: string): Promise<string> {
-    const configHash = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify({
-          // Older entries included prices and could come from a custom gateway.
-          requestVersion: 4,
-          modelId: this.config.modelId,
-          language: this.config.language,
-          diarization: this.config.diarization,
-          maxSpeakers: this.config.maxSpeakers,
-          calculateWER: this.config.calculateWER,
-          referenceText: this.config.referenceText,
-        }),
-      )
-      .digest('hex')
-      .slice(0, 16);
-
-    // Include file modification time in cache key
-    const stats = await fs.stat(audioFilePath);
-    const mtime = stats.mtime.getTime();
-
-    const fileHash = crypto
-      .createHash('sha256')
-      .update(`${audioFilePath}:${mtime}`)
-      .digest('hex')
-      .slice(0, 16);
-
-    return `elevenlabs:stt:${configHash}:${fileHash}`;
-  }
-
-  /**
-   * Get cached response
-   */
-  private async getCachedResponse(audioFilePath: string): Promise<ProviderResponse | null> {
-    try {
-      const cache = await getCache();
-      const cacheKey = await this.getCacheKey(audioFilePath);
-      const cached = await cache.get(cacheKey);
-
-      if (cached) {
-        return {
-          ...cached,
-          cached: true,
-        };
-      }
-    } catch (error) {
-      logger.warn('[ElevenLabs STT] Cache retrieval failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+    const entry = { transcription, latency: Date.now() - start };
+    if (key) {
+      await this.cacheTranscript(key, entry);
     }
-
-    return null;
+    return { ...entry, cached: false };
   }
 
-  /**
-   * Cache response
-   */
-  private async cacheResponse(audioFilePath: string, response: ProviderResponse): Promise<void> {
+  private async getCachedTranscript(key: string): Promise<CachedTranscript | undefined> {
     try {
-      const cache = await getCache();
-      const cacheKey = await this.getCacheKey(audioFilePath);
-      const ttlMs = this.config.cacheTTL ? this.config.cacheTTL * 1000 : undefined;
-      await cache.set(cacheKey, response, ttlMs);
-
-      logger.debug('[ElevenLabs STT] Response cached', { audioFilePath });
+      return await getCache().get<CachedTranscript>(key);
     } catch (error) {
-      logger.warn('[ElevenLabs STT] Cache storage failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger.warn('[ElevenLabs STT] Cache retrieval failed', { error });
+    }
+  }
+
+  private async cacheTranscript(key: string, entry: CachedTranscript): Promise<void> {
+    try {
+      const ttlMs = this.config.cacheTTL ? this.config.cacheTTL * 1000 : undefined;
+      await getCache().set(key, entry, ttlMs);
+    } catch (error) {
+      logger.warn('[ElevenLabs STT] Cache storage failed', { error });
     }
   }
 }
