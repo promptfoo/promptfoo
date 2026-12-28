@@ -1026,7 +1026,7 @@ describe('dependency ownership report', () => {
     }
   });
 
-  it('ignores linked installed sources and traversals in type directives', () => {
+  it('ignores linked installed sources and traversals in TypeScript directives', () => {
     write('node_modules/vendor/index.ts', "import 'vendor-private'");
     fs.symlinkSync(
       path.join(root, 'node_modules/vendor/index.ts'),
@@ -1034,7 +1034,10 @@ describe('dependency ownership report', () => {
       'file',
     );
     write('node_modules/other/package.json', '{');
-    write('src/source.ts', '/// <reference types="pkg/../../other" />');
+    write(
+      'src/source.ts',
+      '/// <reference types="pkg/../../other" />\n/// <amd-dependency path="vendor/../other" />',
+    );
     expect(scan().undeclaredUsages).toEqual([]);
   });
 

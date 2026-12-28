@@ -542,7 +542,7 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
         (attribute) => attribute[1] === attributeName,
       );
     const specifier = typeAttribute?.[2] ?? typeAttribute?.[3];
-    if (!specifier) {
+    if (!specifier || specifier.split(/[\\/]/).some((part) => part === '.' || part === '..')) {
       continue;
     }
     const name = getExternalModuleName(specifier);
@@ -554,9 +554,6 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
       if (dependency) {
         references.push({ start: comment.start, specifier, dependency, kind: 'value' });
       }
-      continue;
-    }
-    if (specifier.split(/[\\/]/).some((part) => part === '.' || part === '..')) {
       continue;
     }
     const typesPackage = `@types/${name.startsWith('@') ? name.slice(1).replace('/', '__') : name}`;
