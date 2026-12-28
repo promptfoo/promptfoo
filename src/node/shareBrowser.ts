@@ -87,7 +87,9 @@ export async function requestShareLogin(onStatus: (message: string) => void): Pr
           req.url !== CALLBACK ||
           req.headers.host !== `127.0.0.1:${address.port}` ||
           req.headers.origin !== HOSTED_ORIGIN ||
-          req.headers['content-type'] !== 'application/x-www-form-urlencoded' ||
+          !/^application\/x-www-form-urlencoded(?:;\s*charset=utf-8)?$/i.test(
+            req.headers['content-type'] ?? '',
+          ) ||
           Number(req.headers['content-length']) > MAX_BODY
         ) {
           res.writeHead(403).end('Invalid sign-in request.');

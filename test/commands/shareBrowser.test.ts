@@ -88,7 +88,10 @@ describe('browser approval for share', () => {
     expect(await post({ ...fields, state: 'unrelated' })).toBe(403);
     expect(await post({ ...fields, ciphertext: 'A'.repeat(90) })).toBe(400);
     expect(await post({ token })).toBe(400);
-    expect(await post(fields)).toBe(200);
+    expect(await post(fields, { 'Content-Type': 'text/plain' })).toBe(403);
+    // Fetch sets this media type for a URLSearchParams body.
+    const type = new Response(new URLSearchParams()).headers.get('content-type')!;
+    expect(await post(fields, { 'Content-Type': type })).toBe(200);
     await expect(result).resolves.toBe(token);
     await expect(post(fields)).rejects.toThrow();
     expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain(token);
