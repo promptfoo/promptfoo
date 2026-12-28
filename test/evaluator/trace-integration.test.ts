@@ -676,12 +676,16 @@ describe('required trace evidence', () => {
     async (shortCircuit) => {
       mockProcessEnv({ PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: String(shortCircuit) });
       const provider = createMockProvider({ response: { output: 'ok' } });
+      const sibling = vi.fn(() => true);
       const check = (weight: number) =>
         run(provider, {
           testSuite: { ...suite(provider), tracing: undefined },
           test: {
             threshold: 0.5,
-            assert: [output, { type: 'assert-set', weight, assert: [traceCheck] }],
+            assert: [
+              { type: 'javascript', value: sibling },
+              { type: 'assert-set', weight, assert: [traceCheck] },
+            ],
           },
         });
       expect(await check(1)).toMatchObject({
@@ -691,6 +695,7 @@ describe('required trace evidence', () => {
         failureReason: ResultFailureReason.ERROR,
         error: expect.stringContaining('No trace data'),
       });
+      expect(sibling).not.toHaveBeenCalled();
       expect(await check(0)).toMatchObject({ success: true, score: 1 });
     },
   );

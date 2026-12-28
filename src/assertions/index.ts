@@ -142,12 +142,23 @@ const SCRIPT_RESULT_ASSERTIONS = new Set(['javascript', 'python', 'ruby']);
 
 export class MissingTraceError extends Error {}
 
+function needsLocalTrace(type: string): boolean {
+  return type.startsWith('trace-') || type.startsWith('trajectory:');
+}
+
+function checkMissingTrace(type: string, weight?: number): string | undefined {
+  if (!needsLocalTrace(type)) {
+    return;
+  }
+  const reason = `No trace data available for ${type} assertion`;
+  if (weight !== 0) {
+    throw new MissingTraceError(reason);
+  }
+  return reason;
+}
+
 function isTraceAssertionType(type: string): boolean {
-  return (
-    type.startsWith('trace-') ||
-    type.startsWith('trajectory:') ||
-    type.startsWith('promptfoo:redteam:coding-agent:')
-  );
+  return needsLocalTrace(type) || type.startsWith('promptfoo:redteam:coding-agent:');
 }
 
 export function assertionRequiresTrace(assertion: AssertionOrSet, rejected = false): boolean {
@@ -498,12 +509,9 @@ async function runAssertionInternal({
   const weight = setWeight === 0 && isTraceAssertionType(baseType) ? 0 : assertion.weight;
   const failure = (reason: string): GradingResult =>
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, weight);
-  if (!context.trace && (baseType.startsWith('trace-') || baseType.startsWith('trajectory:'))) {
-    const reason = `No trace data available for ${baseType} assertion`;
-    if (weight !== 0) {
-      throw new MissingTraceError(reason);
-    }
-    return failure(reason);
+  const missingTrace = !context.trace && checkMissingTrace(baseType, weight);
+  if (missingTrace) {
+    return failure(missingTrace);
   }
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
@@ -822,6 +830,15 @@ export async function runAssertions({
     } catch (error) {
       logger.debug(`Failed to preload trace data for assertions: ${error}`);
       preloadedTraceData = null;
+    }
+  }
+
+  // Check prerequisites before dispatching sibling graders that could incur charges.
+  if (!preloadedTraceData) {
+    for (const { assertion, assertResult } of asserts) {
+      if (assertResult.parentAssertionSet?.assertionSet.weight !== 0) {
+        checkMissingTrace(getAssertionBaseType(assertion), assertion.weight);
+      }
     }
   }
 
