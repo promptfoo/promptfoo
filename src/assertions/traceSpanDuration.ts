@@ -1,5 +1,5 @@
 import { traceSpanDurationConfigError } from '../contracts/validators/traceAssertionConfig';
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import { filterTraceSpans, traceVerdict } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -21,13 +21,14 @@ function calculatePercentile(durations: number[], percentile: number, method: Pe
 
   if (method === 'linear') {
     // Linear interpolation between closest ranks (NumPy "linear" / Excel PERCENTILE.INC).
-    const rank = (percentile / 100) * (sorted.length - 1);
+    const position = percentile * (sorted.length - 1);
+    const rank = position / 100;
     const lower = Math.floor(rank);
-    return sorted[lower] + (sorted[Math.ceil(rank)] - sorted[lower]) * (rank - lower);
+    return sorted[lower] + (sorted[Math.ceil(rank)] - sorted[lower]) * ((position % 100) / 100);
   }
 
   // Nearest-rank returns an observed duration.
-  const index = Math.ceil((percentile / 100) * sorted.length) - 1;
+  const index = Math.ceil((percentile * sorted.length) / 100) - 1;
   return sorted[Math.max(0, index)];
 }
 
@@ -78,18 +79,8 @@ export const handleTraceSpanDuration = ({
   });
 
   if (spanDurations.length === 0) {
-    const pass = !inverse && !requirePresence;
-    const reason = inverse
-      ? requirePresence
-        ? `not-trace-span-duration: no spans matched pattern "${pattern}" while requirePresence is true`
-        : `not-trace-span-duration: no spans matched pattern "${pattern}", so the latency budget was satisfied`
-      : `No spans found matching pattern "${pattern}" with complete timing data${requirePresence ? ' (requirePresence: true)' : ''}`;
-    return {
-      pass,
-      score: pass ? 1 : 0,
-      reason: withTraceAttributeFilterContext(reason, attributes),
-      assertion,
-    };
+    const reason = `No spans found matching pattern "${pattern}" with complete timing data${requirePresence ? ' (requirePresence: true)' : ''}`;
+    return traceVerdict(assertion, inverse, true, reason, attributes, requirePresence);
   }
 
   let basePass = true;
@@ -117,36 +108,20 @@ export const handleTraceSpanDuration = ({
     const durations = spanDurations.map((s) => s.duration);
     const percentileValue = calculatePercentile(durations, percentile, method);
 
-    const rounded = percentileValue.toFixed(2);
-    const exceedsThreshold = percentileValue > max;
-    const roundedExceedsThreshold = Number(rounded) > max;
-    const displayDuration =
-      exceedsThreshold === roundedExceedsThreshold ? rounded : String(percentileValue);
-    if (exceedsThreshold) {
+    const detail = `${percentile}th percentile duration (${percentileValue}ms) [${method}]`;
+    if (percentileValue > max) {
       basePass = false;
       const slowestSpans = spanDurations
         .filter((s) => s.duration >= percentileValue)
         .sort((a, b) => b.duration - a.duration)
         .slice(0, 3);
 
-      reason = `${percentile}th percentile duration (${displayDuration}ms, method=${method}) exceeds threshold ${max}ms. `;
+      reason = `${detail} exceeds threshold ${max}ms. `;
       reason += `Slowest spans: ${slowestSpans.map((s) => `${s.name} (${s.duration}ms)`).join(', ')}`;
     } else {
-      reason = `${percentile}th percentile duration (${displayDuration}ms, method=${method}) is within threshold ${max}ms`;
+      reason = `${detail} is within threshold ${max}ms`;
     }
   }
 
-  const pass = inverse ? !basePass : basePass;
-  if (inverse) {
-    reason = basePass
-      ? `not-trace-span-duration: latency budget for pattern "${pattern}" was satisfied, which violates the inverse assertion`
-      : `not-trace-span-duration: latency budget for pattern "${pattern}" was exceeded, which is the expected outcome for the inverse assertion`;
-  }
-
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return traceVerdict(assertion, inverse, basePass, reason, attributes);
 };

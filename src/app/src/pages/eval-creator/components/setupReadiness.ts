@@ -143,13 +143,15 @@ function containsComparisonAssertion(
   return assertions.some((assertion) => assertion.type === type);
 }
 
+function disablesDefaults(test: unknown): boolean {
+  return isRecord(test) && isRecord(test.options) && test.options.disableDefaultAsserts === true;
+}
+
 function getEffectiveAssertions(
   testCase: Record<string, unknown>,
   defaultAssertions: AssertionOrSet[],
 ): AssertionOrSet[] {
-  const disablesDefaultAsserts =
-    isRecord(testCase.options) && testCase.options.disableDefaultAsserts === true;
-  return [...(disablesDefaultAsserts ? [] : defaultAssertions), ...getAssertions(testCase)];
+  return [...(disablesDefaults(testCase) ? [] : defaultAssertions), ...getAssertions(testCase)];
 }
 
 export function getTraceSetupIssue(config: Partial<UnifiedConfig>): string | undefined {
@@ -172,15 +174,7 @@ export function getTraceSetupIssue(config: Partial<UnifiedConfig>): string | und
         return `Test case ${index + 1}: ${error}`;
       }
     }
-    if (
-      config.tests.every(
-        (test) =>
-          isRecord(test) &&
-          'options' in test &&
-          isRecord(test.options) &&
-          test.options.disableDefaultAsserts === true,
-      )
-    ) {
+    if (config.tests.every(disablesDefaults)) {
       return undefined;
     }
   }
@@ -775,14 +769,7 @@ export function getSetupReadiness(config: Partial<UnifiedConfig>): SetupReadines
     ? config.tests.flatMap((testCase, index) => (hasInvalidAssertionValue(testCase) ? [index] : []))
     : [];
   const defaultAssertionsApply =
-    !Array.isArray(config.tests) ||
-    config.tests.some((testCase) => {
-      if (!isRecord(testCase)) {
-        return true;
-      }
-      const options = 'options' in testCase ? testCase.options : undefined;
-      return !isRecord(options) || options.disableDefaultAsserts !== true;
-    });
+    !Array.isArray(config.tests) || !config.tests.every(disablesDefaults);
   const defaultTestHasInvalidAssertions =
     defaultAssertionsApply && hasInvalidAssertionValue(config.defaultTest);
 

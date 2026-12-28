@@ -1,5 +1,5 @@
 import { traceSpanCountBoundsError } from '../contracts/validators/traceAssertionConfig';
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import { filterTraceSpans, traceVerdict } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -70,17 +70,5 @@ export const handleTraceSpanCount = ({
     reason += `. Matched spans: ${spanNames.join(', ')}`;
   }
 
-  const pass = inverse ? !basePass : basePass;
-  if (inverse) {
-    reason = basePass
-      ? `not-trace-span-count: forbidden count ${count} satisfied the range for pattern "${pattern}"`
-      : `not-trace-span-count: count ${count} did not satisfy the forbidden range for pattern "${pattern}"`;
-  }
-
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return traceVerdict(assertion, inverse, basePass, reason, attributes);
 };

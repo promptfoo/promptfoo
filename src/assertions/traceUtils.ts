@@ -1,5 +1,7 @@
 import { traceAttributesError } from '../contracts/validators/traceAssertionConfig';
 
+import type { Assertion, GradingResult } from '../types/index';
+
 /**
  * Shared utilities for trace assertions
  */
@@ -45,14 +47,24 @@ export function renderTraceFilters<T>(config: T, vars: Record<string, unknown>):
   return rendered as T;
 }
 
-export function withTraceAttributeFilterContext(
+/** An absent required span is missing evidence, even for an inverse assertion. */
+export function traceVerdict(
+  assertion: Assertion,
+  inverse: boolean,
+  satisfied: boolean,
   reason: string,
   attributes?: TraceSpanAttributeFilter,
-): string {
+  missingRequired = false,
+): GradingResult {
+  const pass = !missingRequired && (inverse ? !satisfied : satisfied);
+  if (inverse) {
+    reason = `${assertion.type} ${pass ? 'passed' : 'failed'}. ${reason}`;
+  }
   const keys = Object.keys(attributes ?? {});
-  return keys.length > 0
-    ? `${reason}. Attribute filters applied to keys: ${JSON.stringify(keys)}.`
-    : reason;
+  if (keys.length) {
+    reason += `. Attribute filters applied to keys: ${JSON.stringify(keys)}.`;
+  }
+  return { assertion, pass, score: pass ? 1 : 0, reason };
 }
 
 export function filterTraceSpans<T extends { name: string; attributes?: Record<string, unknown> }>(
@@ -82,7 +94,7 @@ export function filterTraceSpans<T extends { name: string; attributes?: Record<s
 
 /**
  * Match a span name against a glob-like pattern.
- * Supports * (any characters) and ? (single character) wildcards.
+ * Supports * (any characters) and ? (single character) wildcards, including line breaks.
  *
  * @param spanName - The span name to match
  * @param pattern - The glob pattern to match against
@@ -99,5 +111,5 @@ function compileSpanPattern(pattern: string): RegExp {
     .replace(/\*+/g, '.*') // Convert * to .*
     .replace(/\?/g, '.'); // Convert ? to .
 
-  return new RegExp(`^${regexPattern}$`, 'i');
+  return new RegExp(`^${regexPattern}$`, 'is');
 }

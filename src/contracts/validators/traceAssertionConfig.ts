@@ -36,16 +36,12 @@ export function traceSpanCountBoundsError(value: {
   if (min === undefined && max === undefined) {
     return 'trace-span-count assertion must include a min or max property';
   }
-  if (min !== undefined) {
-    const error = finiteNonNegativeIntegerError(min, 'trace-span-count assertion min');
-    if (error) {
-      return error;
-    }
-  }
-  if (max !== undefined) {
-    const error = finiteNonNegativeIntegerError(max, 'trace-span-count assertion max');
-    if (error) {
-      return error;
+  for (const [key, bound] of Object.entries({ min, max })) {
+    if (bound !== undefined) {
+      const error = finiteNonNegativeIntegerError(bound, `trace-span-count assertion ${key}`);
+      if (error) {
+        return error;
+      }
     }
   }
   return min !== undefined && max !== undefined && (max as number) < (min as number)
@@ -61,16 +57,12 @@ export function traceSpanDurationConfigError(value: {
   method?: unknown;
   requirePresence?: unknown;
 }): string | undefined {
-  const { pattern = '*', max, percentile, method = 'nearest', requirePresence = false } = value;
-  const maxError = finiteNonNegativeNumberError(max, 'trace-span-duration assertion max');
-  if (maxError) {
-    return maxError;
-  }
-  if (typeof pattern !== 'string' || !pattern.trim()) {
-    return 'trace-span-duration assertion pattern must be a non-empty string';
-  }
-  if (typeof requirePresence !== 'boolean') {
-    return 'trace-span-duration assertion requirePresence must be a boolean';
+  const { pattern, max, percentile, method = 'nearest', requirePresence } = value;
+  const error =
+    finiteNonNegativeNumberError(max, 'trace-span-duration assertion max') ??
+    filterError('trace-span-duration', pattern, requirePresence);
+  if (error) {
+    return error;
   }
   if (percentile !== undefined) {
     if (
@@ -104,33 +96,25 @@ export function traceErrorSpansConfigError(value: unknown): string | undefined {
   const {
     pattern,
     requirePresence,
-    max_count: maxCount,
-    max_percentage: maxPercentage,
+    max_count = 0,
+    max_percentage = 0,
     attributes,
   } = value as Record<string, unknown>;
-  if (pattern !== undefined && (typeof pattern !== 'string' || !pattern.trim())) {
-    return 'trace-error-spans assertion pattern must be a non-empty string';
+  return (
+    filterError('trace-error-spans', pattern, requirePresence) ??
+    finiteNonNegativeIntegerError(max_count, 'trace-error-spans assertion max_count') ??
+    finiteNonNegativeNumberError(max_percentage, 'trace-error-spans assertion max_percentage') ??
+    ((max_percentage as number) > 100
+      ? 'trace-error-spans assertion max_percentage must be between 0 and 100'
+      : traceAttributesError(attributes))
+  );
+}
+
+function filterError(type: string, pattern: unknown = '*', requirePresence: unknown = false) {
+  if (typeof pattern !== 'string' || !pattern.trim()) {
+    return `${type} assertion pattern must be a non-empty string`;
   }
-  if (requirePresence !== undefined && typeof requirePresence !== 'boolean') {
-    return 'trace-error-spans assertion requirePresence must be a boolean';
+  if (typeof requirePresence !== 'boolean') {
+    return `${type} assertion requirePresence must be a boolean`;
   }
-  if (maxCount !== undefined) {
-    const error = finiteNonNegativeIntegerError(maxCount, 'trace-error-spans assertion max_count');
-    if (error) {
-      return error;
-    }
-  }
-  if (maxPercentage !== undefined) {
-    const error = finiteNonNegativeNumberError(
-      maxPercentage,
-      'trace-error-spans assertion max_percentage',
-    );
-    if (error) {
-      return error;
-    }
-    if ((maxPercentage as number) > 100) {
-      return 'trace-error-spans assertion max_percentage must be between 0 and 100';
-    }
-  }
-  return traceAttributesError(attributes);
 }

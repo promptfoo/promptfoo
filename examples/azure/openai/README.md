@@ -1,6 +1,6 @@
 # azure/openai (Azure OpenAI)
 
-This example demonstrates how to use Azure OpenAI with promptfoo, including text generation and vision capabilities.
+This example uses the Azure OpenAI Responses API for text and image prompts. The text eval also checks similarity using a separate embedding deployment.
 
 You can run this example with:
 
@@ -21,16 +21,14 @@ You can set these in a `.env` file or directly in your environment.
 ## Prerequisites
 
 1. An Azure account with access to Azure OpenAI Service
-2. Deployments for one or more Azure OpenAI models:
-   - Text models: gpt-5.1, gpt-4o
-   - Vision models: gpt-4o (or other vision-capable models)
+2. Responses-capable deployments for your chosen eval. The text example uses `gpt-5.1` and a `text-embedding-3-large` deployment. The vision example uses `gpt-5`.
 3. Your Azure OpenAI endpoint URL
 
 ## Setup Instructions
 
 1. Update the `apiHost` in the configuration files to your Azure OpenAI endpoint
 2. Set `AZURE_API_KEY` in your environment
-3. Update the deployment names to match your actual deployments
+3. Replace the names after `azure:responses:` and `azure:embeddings:` with your Azure deployment names. Set `modelName` to the underlying model if you choose a different text or vision model.
 
 ## Available Examples
 
@@ -48,7 +46,7 @@ npx promptfoo@latest eval -c promptfooconfig.yaml
 npx promptfoo@latest eval -c promptfooconfig.vision.yaml
 ```
 
-Demonstrates three ways to provide images to vision models:
+The vision eval loads a local image. You can set the `image_url` variable using any of these formats.
 
 - **URL**: Direct link to an image on the web
 - **Local file**: Using `file://` paths (automatically converted to base64)

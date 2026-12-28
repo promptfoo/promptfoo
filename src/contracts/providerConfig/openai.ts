@@ -188,6 +188,8 @@ const BuiltInTool = z
     type: z.enum([
       'computer',
       'programmatic_tool_calling',
+      'clock',
+      'video_read',
       'image_generation',
       'local_shell',
       'shell',
@@ -420,6 +422,13 @@ export const OpenAiChatConfigInputSchema = ChatFields.describe(
   'Serializable OpenAI Chat Completions configuration',
 );
 export const OpenAiResponsesConfigInputSchema = ConversationFields.extend({
+  reasoning: Reasoning.extend({
+    experimental: z
+      .strictObject({
+        persistent: z.strictObject({ deadline: z.union([z.literal('24h'), Template]) }),
+      })
+      .optional(),
+  }).optional(),
   prompt_cache_options: PromptCacheOptions.extend({
     ttl: z.enum(['30m', '12h']).optional(),
   }).optional(),
@@ -438,6 +447,20 @@ export const OpenAiResponsesConfigInputSchema = ConversationFields.extend({
   stream: z.boolean().optional(),
   truncation: z.enum(['auto', 'disabled']).optional(),
   background: z.boolean().optional(),
+  background_options: z
+    .strictObject({
+      completion_window: z
+        .union([z.enum(['soonest', '2h', '8h']), Template])
+        .optional()
+        .describe(
+          'OpenAI 2h and 8h windows require Standard processing, background: true and streaming disabled on the resolved request',
+        ),
+      continuation_id: z
+        .string()
+        .optional()
+        .describe('Shared identifier for related background requests'),
+    })
+    .optional(),
   webhook_url: z.string().optional(),
 }).describe(
   'Serializable OpenAI Responses configuration; use max_output_tokens for the output limit',

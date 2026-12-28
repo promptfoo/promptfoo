@@ -1,5 +1,5 @@
 import { traceErrorSpansConfigError } from '../contracts/validators/traceAssertionConfig';
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import { filterTraceSpans, traceVerdict } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -56,13 +56,10 @@ function isErrorSpan(span: TraceSpan): boolean {
       }
     }
 
-    // Check for HTTP status codes in attributes (handle both string and number types)
-    const httpStatusCode = span.attributes['http.status_code'];
-    if (httpStatusCode !== undefined && httpStatusCode !== null) {
-      const statusCodeNum = Number(httpStatusCode);
-      if (!isNaN(statusCodeNum) && statusCodeNum >= 400) {
-        return true;
-      }
+    const httpStatusCode =
+      span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
+    if (Number(httpStatusCode) >= 400) {
+      return true;
     }
 
     // Check for OTEL standard error attributes
@@ -104,18 +101,8 @@ export const handleTraceErrorSpans = ({
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
   if (matchingSpans.length === 0) {
-    const pass = !inverse && !requirePresence;
-    const reason = inverse
-      ? requirePresence
-        ? `not-trace-error-spans: no spans matched pattern "${pattern}" while requirePresence is true`
-        : `not-trace-error-spans: no spans matched pattern "${pattern}", so the error budget was satisfied`
-      : `No spans found matching pattern "${pattern}"${requirePresence ? ' (requirePresence: true)' : ''}`;
-    return {
-      pass,
-      score: pass ? 1 : 0,
-      reason: withTraceAttributeFilterContext(reason, attributes),
-      assertion,
-    };
+    const reason = `No spans found matching pattern "${pattern}"${requirePresence ? ' (requirePresence: true)' : ''}`;
+    return traceVerdict(assertion, inverse, true, reason, attributes, requirePresence);
   }
 
   // Find error spans
@@ -128,11 +115,7 @@ export const handleTraceErrorSpans = ({
   const basePass = !countExceeded && !percentageExceeded;
   let reason = '';
 
-  if (inverse) {
-    reason = basePass
-      ? `not-trace-error-spans: error budget was satisfied for pattern "${pattern}" (${errorCount} errors), which violates the inverse assertion`
-      : `not-trace-error-spans: error budget was not satisfied for pattern "${pattern}" (${errorCount} errors), which is the expected outcome for the inverse assertion`;
-  } else if (countExceeded) {
+  if (countExceeded) {
     const errorDetails = errorSpans.slice(0, 3).map((span) => {
       let detail = span.name;
       if (span.statusMessage) {
@@ -165,12 +148,5 @@ export const handleTraceErrorSpans = ({
     }
   }
 
-  const pass = inverse ? !basePass : basePass;
-
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return traceVerdict(assertion, inverse, basePass, reason, attributes);
 };
