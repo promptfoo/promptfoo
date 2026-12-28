@@ -229,7 +229,18 @@ describe('trajectory:tool-sequence', () => {
     [{ steps: 'search_orders' }, 'at least one expected step'],
     [{ steps: [null] }, 'step 1 must be a string or object'],
     [[{ name: 1, args: {} }], 'step 1 needs a string name or pattern'],
-    [[{ name: 'search_orders', args: {}, mode: 'bad' }], 'mode must be'],
+    [
+      ['search_orders', { name: 'compose_reply', args: {}, mode: 'bad' }],
+      `${type} assertion step 2 mode must be`,
+    ],
+    [
+      [{ name: 'search_orders', arguments: {}, defaults: null }],
+      `${type} assertion step 1 defaults must be`,
+    ],
+    [
+      [{ name: 'search_orders', args: {}, ignore: [''] }],
+      `${type} assertion step 1 ignore must be`,
+    ],
     [[{ type: 'tool' }, 'compose_reply'], 'step 1 must include a name or pattern'],
   ])('rejects invalid sequence %j', async (value, message) => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
@@ -321,7 +332,7 @@ describe('trajectory:tool-args-match', () => {
     ['search_orders', 'object value'],
     [{ args: {} }, 'name or pattern'],
     [{ name: 'orders' }, 'args or arguments'],
-    [{ ...order, mode: 'excat' }, 'partial" or "exact'],
+    [{ ...order, mode: 'excat' }, `${type} assertion mode must be "partial" or "exact"`],
     [{ ...order, defaults: null }, invalidDefaults],
     [{ ...order, defaults: ['include_history'] }, invalidDefaults],
     [{ ...order, defaults: 'include_history' }, invalidDefaults],

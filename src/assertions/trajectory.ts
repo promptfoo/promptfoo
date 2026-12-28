@@ -350,7 +350,7 @@ function matchesToolArgs(
   return matchesExpectedArgsPartial(cleanedActual, cleanedExpected);
 }
 
-function resolveToolArgsMatchMode(mode: unknown): ToolArgsMatchMode {
+function resolveToolArgsMatchMode(mode: unknown, context: string): ToolArgsMatchMode {
   if (mode === undefined) {
     return 'partial';
   }
@@ -359,24 +359,27 @@ function resolveToolArgsMatchMode(mode: unknown): ToolArgsMatchMode {
     return mode;
   }
 
-  throw new Error('trajectory:tool-args-match assertion mode must be "partial" or "exact"');
+  throw new Error(`${context} mode must be "partial" or "exact"`);
 }
 
-function resolveToolArgsMatchDefaults(defaults: unknown): ToolArgsDefaults | undefined {
+function resolveToolArgsMatchDefaults(
+  defaults: unknown,
+  context: string,
+): ToolArgsDefaults | undefined {
   if (defaults === undefined) {
     return undefined;
   }
 
   if (!isRecord(defaults)) {
     throw new Error(
-      'trajectory:tool-args-match assertion defaults must be an object mapping argument names to default values',
+      `${context} defaults must be an object mapping argument names to default values`,
     );
   }
 
   return defaults;
 }
 
-function resolveToolArgsMatchIgnore(ignore: unknown): string[] {
+function resolveToolArgsMatchIgnore(ignore: unknown, context: string): string[] {
   if (ignore === undefined) {
     return [];
   }
@@ -385,7 +388,7 @@ function resolveToolArgsMatchIgnore(ignore: unknown): string[] {
   for (const entry of entries) {
     if (typeof entry !== 'string' || entry.trim().length === 0) {
       throw new Error(
-        'trajectory:tool-args-match assertion ignore must be a non-empty string or an array of non-empty strings',
+        `${context} ignore must be a non-empty string or an array of non-empty strings`,
       );
     }
   }
@@ -393,19 +396,17 @@ function resolveToolArgsMatchIgnore(ignore: unknown): string[] {
   return entries as string[];
 }
 
-function resolveArgumentChecks(value: Record<string, unknown>) {
+function resolveArgumentChecks(value: Record<string, unknown>, context: string) {
   const expectedArgs = Object.hasOwn(value, 'args') ? value.args : value.arguments;
   if (expectedArgs === undefined) {
-    throw new Error(
-      'trajectory:tool-args-match assertion must include an args or arguments property',
-    );
+    throw new Error(`${context} must include an args or arguments property`);
   }
 
   return {
     expectedArgs,
-    mode: resolveToolArgsMatchMode(value.mode),
-    defaults: resolveToolArgsMatchDefaults(value.defaults),
-    ignore: resolveToolArgsMatchIgnore(value.ignore),
+    mode: resolveToolArgsMatchMode(value.mode, context),
+    defaults: resolveToolArgsMatchDefaults(value.defaults, context),
+    ignore: resolveToolArgsMatchIgnore(value.ignore, context),
   } as const;
 }
 
@@ -415,7 +416,7 @@ function resolveToolArgsMatchValue(value: unknown) {
   }
   const matcher = normalizeTrajectoryMatcher(value, 'tool');
   requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-args-match');
-  return { matcher, ...resolveArgumentChecks(value) };
+  return { matcher, ...resolveArgumentChecks(value, 'trajectory:tool-args-match assertion') };
 }
 
 function resolveSequenceStep(step: unknown, index: number) {
@@ -434,7 +435,7 @@ function resolveSequenceStep(step: unknown, index: number) {
   }
   const args =
     typeof step !== 'string' && (Object.hasOwn(step, 'args') || Object.hasOwn(step, 'arguments'))
-      ? resolveArgumentChecks(step)
+      ? resolveArgumentChecks(step, `trajectory:tool-sequence assertion step ${index + 1}`)
       : undefined;
   return {
     label: args ? `${name} with matching arguments` : name,
