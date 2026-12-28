@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { formatDuration } from '../../util/formatDuration';
+import { getTokenUsageTotal } from '../tokenUsageUtils';
 
 import type { RepeatStabilitySummary, TokenUsage } from '../../types/index';
 import type { TokenUsageTracker } from '../../util/tokenUsage';
@@ -53,10 +54,6 @@ type TokenUsageBreakdown = Pick<
   TokenUsage,
   'prompt' | 'completion' | 'total' | 'cached' | 'numRequests' | 'completionDetails'
 >;
-
-function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
-  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
-}
 
 function getCompletionMessage({
   completionType,

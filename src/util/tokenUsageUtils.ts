@@ -506,6 +506,10 @@ export function accumulateResponseTokenUsage(
   });
 }
 
+export function getTokenUsageTotal(usage?: TokenUsage): number {
+  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
+}
+
 function getUsageCounters(usage: TokenUsage | undefined): number[] {
   return [...Object.values(usage ?? {}), ...Object.values(usage?.completionDetails ?? {})].filter(
     (value): value is number => typeof value === 'number',
@@ -541,6 +545,9 @@ export function readGenerationUsage(update: unknown): TokenUsage | undefined {
   const incurred: TokenUsage = {};
   for (const part of billed) {
     accumulateTokenUsage(incurred, part);
+  }
+  if (!getUsageCounters(incurred).every(Number.isSafeInteger)) {
+    return undefined;
   }
   return { generation: logical, incurredTokenUsage: { generation: incurred } };
 }

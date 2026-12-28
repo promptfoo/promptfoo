@@ -42,7 +42,11 @@ import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
-import { accumulateTokenUsage, readGenerationUsage } from '../../util/tokenUsageUtils';
+import {
+  accumulateTokenUsage,
+  getTokenUsageTotal,
+  readGenerationUsage,
+} from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
 import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
@@ -861,19 +865,18 @@ async function doGenerateRedteamInternal(
     };
     const billed = usage?.incurredTokenUsage?.generation;
     const requests = tokenUsage?.numRequests || billed?.numRequests;
-    if (requests && tokenUsage) {
-      const {
-        total = 0,
-        prompt = 0,
-        completion = 0,
-        cached = 0,
-      } = !tokenUsage.total && billed?.total ? billed : tokenUsage;
+    const observed = getTokenUsageTotal(tokenUsage) ? tokenUsage : billed;
+    const total = getTokenUsageTotal(observed);
+    if (total) {
+      const { prompt = 0, completion = 0 } = observed ?? {};
+      const count = requests ? ` across ${requests.toLocaleString()} request(s)` : '';
       logger.info(
-        total || prompt || completion || cached
-          ? `Observed generation token usage: ${total.toLocaleString()} total ` +
-              `(${prompt.toLocaleString()} input, ${completion.toLocaleString()} output) across ` +
-              `${requests.toLocaleString()} request(s)`
-          : `Observed generation requests: ${requests.toLocaleString()} (provider did not report token usage)`,
+        `Observed generation token usage: ${total.toLocaleString()} total ` +
+          `(${prompt.toLocaleString()} input, ${completion.toLocaleString()} output)${count}`,
+      );
+    } else if (requests) {
+      logger.info(
+        `Observed generation requests: ${requests.toLocaleString()} (provider did not report token usage)`,
       );
     }
 

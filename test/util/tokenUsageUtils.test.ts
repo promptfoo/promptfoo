@@ -42,6 +42,7 @@ describe('tokenUsageUtils', () => {
     { total: 7, assertions: { total: -1 } },
     { incurredTokenUsage: { numRequests: 0.5 } },
     { total: Number.MAX_VALUE },
+    { incurredTokenUsage: { total: Number.MAX_SAFE_INTEGER, attacker: { total: 1 } } },
     { incurredTokenUsage: { total: -1, numRequests: -1 } },
     { incurredTokenUsage: { total: 10, attacker: { completionDetails: { reasoning: -1 } } } },
     { incurredTokenUsage: { numRequests: 1, completionDetails: { reasoning: Infinity } } },
