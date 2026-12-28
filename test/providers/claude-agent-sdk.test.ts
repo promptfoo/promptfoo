@@ -809,6 +809,14 @@ describe('ClaudeCodeSDKProvider', () => {
       }
     });
 
+    it('validates the gateway even when no prompt override was supplied', async () => {
+      const provider = new ClaudeCodeSDKProvider({
+        config: { apiKey: 'test', env: { ANTHROPIC_BASE_URL: 'file:///fixture' } },
+      });
+      await expect(provider.callApi('Test')).rejects.toThrow('HTTP(S)');
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
+
     it('requires an explicit credential choice when a prompt changes gateway origin', async () => {
       const provider = new ClaudeCodeSDKProvider({
         config: {

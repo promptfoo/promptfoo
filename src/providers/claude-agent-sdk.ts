@@ -2710,10 +2710,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       this.env?.ANTHROPIC_BASE_URL ??
       this.config.env?.ANTHROPIC_BASE_URL ??
       inherited.ANTHROPIC_BASE_URL;
-    if (
-      base !== env.ANTHROPIC_BASE_URL &&
-      gatewayOrigin(base) !== gatewayOrigin(env.ANTHROPIC_BASE_URL)
-    ) {
+    const origin = gatewayOrigin(base);
+    if (base !== env.ANTHROPIC_BASE_URL && origin !== gatewayOrigin(env.ANTHROPIC_BASE_URL)) {
       // A prompt targeting a new gateway must opt in to each credential sent there.
       for (const name of [
         'ANTHROPIC_API_KEY',
