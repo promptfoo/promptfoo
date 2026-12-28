@@ -299,6 +299,7 @@ describe('Bedrock Runtime pricing', () => {
     expect(calculateBedrockCost(id, 100, -1)).toBeUndefined();
     expect(calculateBedrockCost(id, 100, 100, 0.5)).toBeUndefined();
     expect(calculateBedrockCost(id, Number.MAX_SAFE_INTEGER, 100, 1)).toBeUndefined();
+    expect(calculateBedrockCost(id, Number.MAX_SAFE_INTEGER, 1)).toBeUndefined();
   });
 
   it.each(['zai.glm-5.3', 'zai.glm-5.4', 'zai.glm-5.future'])(

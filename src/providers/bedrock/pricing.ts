@@ -544,9 +544,13 @@ export function calculateBedrockCost(
   const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
   const validProfileUsage =
     cacheWrite1hTokens === 0 &&
-    [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].every(
-      (count) => Number.isSafeInteger(count) && count >= 0,
-    );
+    [
+      inputTokens + completionTokens,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+    ].every((count) => Number.isSafeInteger(count) && count >= 0);
   // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
   // list of priced variants and returns no cost for the others.
   const gptProfile =
