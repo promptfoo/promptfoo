@@ -199,9 +199,18 @@ export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<Unifi
     /^#\/(?:providers|targets)\/(?:\d+\/)?(?:[^/]+\/)?config\/(?:functions|tools)\/\d+\/(?:function\/)?parameters$/.test(
       pointer,
     );
+  // Empty YAML config blocks are valid. Only a reference can erase existing options.
+  const droppedConfigs = new Set<unknown>();
   const config = (await $RefParser.dereference(rawConfig, {
     resolveExcludedPathMatcher: inlineSchema,
-    dereference: { excludedPathMatcher: inlineSchema },
+    dereference: {
+      excludedPathMatcher: inlineSchema,
+      onDereference(_ref, value, parent, key) {
+        if (key === 'config' && (value === null || typeof value !== 'object')) {
+          droppedConfigs.add(parent);
+        }
+      },
+    },
   })) as unknown as UnifiedConfig;
 
   // A null reference must not silently drop a provider or its configured endpoint.
@@ -211,8 +220,8 @@ export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<Unifi
         continue;
       }
       const options = provider && ('config' in provider ? provider : Object.values(provider)[0]);
-      if (provider === null || options?.config === null) {
-        throw new TypeError('Provider and provider config cannot resolve to null');
+      if (provider === null || droppedConfigs.has(options)) {
+        throw new TypeError('Invalid provider or provider config reference');
       }
     }
   }
