@@ -756,24 +756,28 @@ function isLiteralPath(value: unknown, policy: ImportPolicy): value is string {
     !/[^\p{L}\p{N}_./-]/u.test(value) &&
     !hasSensitiveOpenAiCachePath(value) &&
     !hasProtectedComponent(value, policy) &&
-    // Short credentials can themselves contain dots. Check every contiguous
-    // component range, with a bound on candidate count per path segment.
-    value.split('/').every((segment) => {
-      const parts = segment.split('.');
-      if (parts.length > 16) {
-        return false;
-      }
-      for (let start = 0; start < parts.length; start++) {
-        for (let end = start + 1; end <= parts.length; end++) {
-          const part = parts.slice(start, end).join('.');
-          if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
-            return false;
-          }
-        }
-      }
-      return true;
-    })
+    value.split('/').every((segment) => segment.split('.').length <= 16) &&
+    !hasPrivatePathPart(value, policy)
   );
+}
+
+function hasPrivatePathPart(path: string, policy: ImportPolicy): boolean {
+  // Short credentials can contain both dots and slashes. Long credentials are
+  // also redacted on the whole field, so bound the number of neighboring parts.
+  const boundaries = [
+    -1,
+    ...Array.from(path.matchAll(/[./]/g), (match) => match.index),
+    path.length,
+  ];
+  for (let start = 0; start < boundaries.length; start++) {
+    for (let end = start + 1; end < boundaries.length && end <= start + 16; end++) {
+      const part = path.slice(boundaries[start] + 1, boundaries[end]);
+      if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 const INSPECTION_FLAGS = new Map([
