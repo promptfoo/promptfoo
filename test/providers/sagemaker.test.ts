@@ -430,6 +430,22 @@ describe('SageMaker completion cache', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('isolates SDK credentials and cached replies between environment files', async () => {
+    const provider = completion();
+    send.mockImplementation(async (_input, client) =>
+      response({ output: (await client.config.credentials()).sessionToken }),
+    );
+    for (const key of ['first', 'second', 'first']) {
+      await cliState.withEnvFileOverrides(
+        { AWS_ACCESS_KEY_ID: key, AWS_SECRET_ACCESS_KEY: key, AWS_SESSION_TOKEN: key },
+        async () => {
+          expect((await provider.callApi(prompt)).output).toBe(key);
+        },
+      );
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('uses the initial region, then reuses the new regional runtime after a change during lookup', async () => {
     const provider = completion();
     duringLookup(() => vi.stubEnv('AWS_REGION', 'us-west-2'));

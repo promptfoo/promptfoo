@@ -35,9 +35,13 @@ describe('embedding transport cancellation', () => {
   beforeEach(() => {
     controller = new AbortController();
     received = undefined;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) =>
-      cancelRequest(options?.signal),
-    );
+    const active = controller;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, options) => {
+      if (active !== controller) {
+        throw new Error('Unexpected fetch from a previous request');
+      }
+      cancelRequest(options?.signal);
+    });
   });
 
   afterEach(() => {
@@ -65,6 +69,8 @@ describe('embedding transport cancellation', () => {
     [
       'SageMaker',
       () => {
+        // Only the SDK transport may abort this request, not an unrelated background fetch.
+        vi.mocked(fetch).mockRejectedValue(new Error('Unexpected fetch'));
         const provider = new SageMakerEmbeddingProvider('endpoint', {
           config: { modelType: 'custom' },
         });
@@ -138,6 +144,23 @@ describe('embedding transport cancellation', () => {
     ).rejects.toBe(reason);
     expect(received?.aborted).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(stage === 'embedding' ? 2 : 1);
+  });
+
+  it('discards a SageMaker response delivered after cancellation', async () => {
+    const controller = new AbortController();
+    const provider = new SageMakerEmbeddingProvider('endpoint', {
+      config: { modelType: 'custom' },
+    });
+    const send = vi.fn(() => {
+      controller.abort(reason);
+      return { Body: Buffer.from('[1]') };
+    });
+    vi.mocked(fetch).mockRejectedValue(new Error('Unexpected fetch'));
+    vi.spyOn(provider, 'getSageMakerRuntimeInstance').mockResolvedValue({ send } as never);
+    await expect(
+      provider.callEmbeddingApi('text', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('cancels the SageMaker request delay before calling the endpoint', async () => {

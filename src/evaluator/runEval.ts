@@ -923,7 +923,7 @@ async function callActiveProvider({
         ...partial,
         error:
           partial.error ??
-          'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
+          'Evaluation paused before the strategy completed. Use --retry-errors to run this case again.',
         metadata: {
           ...partial.metadata,
           interruptedStrategy: true,

@@ -615,8 +615,8 @@ describe('evaluator execution control', () => {
       error: expect.stringContaining('Evaluation timed out after 50ms'),
       failureReason: ResultFailureReason.ERROR,
     });
-    expect(second.response?.output).toBeUndefined();
-    expect(judge.callApi).toHaveBeenCalledOnce();
+    expect(second.response?.output).toBe('answer second');
+    expect(judge.callApi).not.toHaveBeenCalled();
   });
 
   it.each(['retry', 'nested retry', 'grading'] as const)(
@@ -700,7 +700,14 @@ describe('evaluator execution control', () => {
           response: { output: expected.output },
           tokenUsage: { total: expected.total, numRequests: expected.requests },
         });
-        expect(rows[0].gradingResult).toBeFalsy();
+        if (phase === 'grading') {
+          expect(rows[0].gradingResult).toMatchObject({
+            pass: false,
+            metadata: { __promptfoo: { assertionGradingInterrupted: true } },
+          });
+        } else {
+          expect(rows[0].gradingResult).toBeFalsy();
+        }
         expect(summary.stats).toMatchObject({
           errors: 1,
           tokenUsage: { total: expected.total, numRequests: expected.requests },
@@ -1200,15 +1207,11 @@ describe('evaluator execution control', () => {
           output: 'Completed answer',
           tokenUsage: { total: 7, numRequests: 2 },
           incurredCost: 0.25,
-          metadata: {
-            completedTargetResponses: [
-              { prompt: 'previous', response: cached },
-              { prompt: 'follow-up', response: fresh },
-            ],
-          },
+          metadata: { interruptedStrategy: true, completedTargetResponseCount: 2 },
         },
       },
     ]);
+    expect(results[0].response?.metadata).not.toHaveProperty('completedTargetResponses');
     expect(target.callApi).toHaveBeenCalledTimes(2);
     expect(strategy.callApi).toHaveBeenCalledOnce();
   });

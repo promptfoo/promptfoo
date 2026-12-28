@@ -10,7 +10,7 @@ import {
 } from '../../src/optimizer/promptOptimizer';
 import * as defaults from '../../src/providers/defaults';
 import { EchoProvider } from '../../src/providers/echo';
-import * as time from '../../src/util/time';
+import * as cancellation from '../../src/scheduler/cancellation';
 import { createMockProvider } from '../factories/provider';
 
 import type { TestSuite } from '../../src/types/index';
@@ -130,7 +130,7 @@ it('limits concurrent provider calls and applies the configured delay during opt
   const provider = echo();
   let active = 0;
   let peak = 0;
-  const sleep = vi.spyOn(time, 'sleep').mockImplementation(async () => {
+  const sleep = vi.spyOn(cancellation, 'sleepWithAbort').mockImplementation(async () => {
     active++;
     peak = Math.max(peak, active);
     await nextTurn();
