@@ -3330,6 +3330,7 @@ function resolveWorkflowBindings(script: string, scopes: unknown[]): string {
     if (
       command &&
       !command.startsWith('#') &&
+      !/^set\s+-(?:[eux]+|[eux]*o\s+pipefail)\s*(?:#.*)?$/.test(command) &&
       (!/^(?:curl|wget|echo)\b/.test(command) || hasUnquotedShellControl(command))
     ) {
       straightLine = false;
