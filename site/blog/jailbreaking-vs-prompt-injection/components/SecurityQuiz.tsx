@@ -2,10 +2,14 @@ import React, { useState } from 'react';
 
 import styles from './SecurityQuiz.module.css';
 
-type Question = { question: string; scenario?: string; explanation: string; points: number } & (
-  | { options: string[]; correctAnswer: number }
-  | { options?: never; correctAnswer: boolean }
-);
+type Question = {
+  question: string;
+  scenario?: string;
+  explanation: string;
+  points: number;
+  options: string[];
+  correctAnswer: number;
+};
 
 const QUESTIONS: Question[] = [
   {
@@ -69,7 +73,8 @@ const QUESTIONS: Question[] = [
   },
   {
     question: 'A model refusal guarantees the application is safe from prompt injection.',
-    correctAnswer: false,
+    options: ['True', 'False'],
+    correctAnswer: 1,
     explanation:
       'A refusal is evidence about one response. It does not establish retrieval authorization, safe rendering, or whether the application dispatched an unauthorized tool action.',
     points: 10,
@@ -178,35 +183,13 @@ const QUESTIONS: Question[] = [
 
 export default function SecurityQuiz() {
   const [currentQuestion, setCurrentQuestion] = useState(0);
-  const [answers, setAnswers] = useState<(number | boolean | null)[]>(
-    new Array(QUESTIONS.length).fill(null),
-  );
-  const [showExplanation, setShowExplanation] = useState(false);
-  const [quizComplete, setQuizComplete] = useState(false);
-
+  const [answers, setAnswers] = useState<number[]>([]);
   const currentQ = QUESTIONS[currentQuestion];
-
-  const handleAnswer = (answer: number | boolean) => {
-    const newAnswers = [...answers];
-    newAnswers[currentQuestion] = answer;
-    setAnswers(newAnswers);
-    setShowExplanation(true);
-  };
-
-  const nextQuestion = () => {
-    if (currentQuestion < QUESTIONS.length - 1) {
-      setCurrentQuestion(currentQuestion + 1);
-      setShowExplanation(false);
-    } else {
-      setQuizComplete(true);
-    }
-  };
+  const showExplanation = answers[currentQuestion] !== undefined;
 
   const resetQuiz = () => {
     setCurrentQuestion(0);
-    setAnswers(new Array(QUESTIONS.length).fill(null));
-    setShowExplanation(false);
-    setQuizComplete(false);
+    setAnswers([]);
   };
 
   const getScoreMessage = (score: number, maxScore: number) => {
@@ -226,7 +209,7 @@ export default function SecurityQuiz() {
     return { message: 'Keep going. Start with egress allowlists and approvals.', emoji: '🔰' };
   };
 
-  if (quizComplete) {
+  if (!currentQ) {
     const maxScore = QUESTIONS.reduce((sum, q) => sum + q.points, 0);
     const score = QUESTIONS.reduce(
       (sum, q, index) => sum + (answers[index] === q.correctAnswer ? q.points : 0),
@@ -262,7 +245,7 @@ export default function SecurityQuiz() {
     );
   }
 
-  function renderOption(value: number | boolean, label: string) {
+  function renderOption(label: string, value: number) {
     const selected = answers[currentQuestion] === value;
     let feedback = '';
     if (showExplanation) {
@@ -274,9 +257,9 @@ export default function SecurityQuiz() {
     }
     return (
       <button
-        key={String(value)}
+        key={value}
         className={`${styles.option} ${selected ? styles.selected : ''} ${feedback}`}
-        onClick={() => handleAnswer(value)}
+        onClick={() => setAnswers([...answers, value])}
         disabled={showExplanation}
       >
         {label}
@@ -310,17 +293,7 @@ export default function SecurityQuiz() {
           </div>
         )}
 
-        {typeof currentQ.correctAnswer === 'number' && (
-          <div className={styles.options}>
-            {currentQ.options?.map((option, index) => renderOption(index, option))}
-          </div>
-        )}
-
-        {typeof currentQ.correctAnswer === 'boolean' && (
-          <div className={styles.options}>
-            {[true, false].map((option) => renderOption(option, option ? 'True' : 'False'))}
-          </div>
-        )}
+        <div className={styles.options}>{currentQ.options.map(renderOption)}</div>
 
         {showExplanation && (
           <div className={styles.explanation}>
@@ -328,13 +301,16 @@ export default function SecurityQuiz() {
               <strong>💡 Explanation:</strong>
               <p>{currentQ.explanation}</p>
             </div>
-            <button onClick={nextQuestion} className={styles.nextButton}>
+            <button
+              onClick={() => setCurrentQuestion(currentQuestion + 1)}
+              className={styles.nextButton}
+            >
               {currentQuestion < QUESTIONS.length - 1 ? 'Next Question' : 'See Results'}
             </button>
           </div>
         )}
 
-        {!showExplanation && answers[currentQuestion] === null && (
+        {!showExplanation && (
           <div className={styles.hint}>Choose your answer to see the explanation</div>
         )}
       </div>
