@@ -3,7 +3,6 @@ import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
   accumulateGenerationTokenUsage,
-  hasGenerationTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
@@ -48,7 +47,6 @@ describe('tokenUsageUtils', () => {
     { completionDetails: { unknownField: 4 } },
   ])('ignores empty or invalid generation reports (%j)', (usage) => {
     const target = createEmptyTokenUsage();
-    expect(hasGenerationTokenUsage(usage)).toBe(false);
     expect(accumulateGenerationTokenUsage(target, usage)).toBe(false);
     expect(target).toEqual(createEmptyTokenUsage());
   });
@@ -60,7 +58,6 @@ describe('tokenUsageUtils', () => {
   ])('retains partial generation billing (%j)', (incurredTokenUsage) => {
     const target = { ...createEmptyTokenUsage(), total: 10, numRequests: 1 };
     const usage = { total: 0, numRequests: 0, incurredTokenUsage };
-    expect(hasGenerationTokenUsage(usage)).toBe(true);
     expect(accumulateGenerationTokenUsage(target, usage)).toBe(true);
     expect(target).toMatchObject({
       total: 10,

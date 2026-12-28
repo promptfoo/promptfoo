@@ -140,8 +140,11 @@ describe('token usage', () => {
     }
   });
 
-  it('reports an unmetered generation request without a target probe', () => {
-    const output = summary({ isRedteam: true, tokenUsage: { generation: { numRequests: 1 } } });
+  it.each([
+    { generation: { numRequests: 1 } },
+    { generation: { numRequests: 0 }, incurredTokenUsage: { generation: { numRequests: 1 } } },
+  ])('reports unmetered generation without a target probe (%j)', (tokenUsage) => {
+    const output = summary({ isRedteam: true, tokenUsage });
     expect(output).toContain('Total Tokens: 0');
     expect(output).toContain('Generation: token usage unavailable (1 request)');
     expect(output).not.toContain('Probes:');

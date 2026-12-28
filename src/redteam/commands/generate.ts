@@ -42,7 +42,7 @@ import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
-import { accumulateTokenUsage, hasGenerationTokenUsage } from '../../util/tokenUsageUtils';
+import { accumulateTokenUsage, readGenerationUsage } from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
 import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
@@ -849,9 +849,8 @@ async function doGenerateRedteamInternal(
       sharing: config.sharing,
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
-    const tokenUsage = hasGenerationTokenUsage(generationTokenUsage)
-      ? generationTokenUsage
-      : undefined;
+    const usage = readGenerationUsage(generationTokenUsage);
+    const tokenUsage = usage && generationTokenUsage;
     const generationMetadata = {
       ...(tokenUsage && { generationTokenUsage: tokenUsage }),
       generation: {
@@ -860,20 +859,21 @@ async function doGenerateRedteamInternal(
         ...(tokenUsage && { tokenUsage }),
       },
     };
-    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
-    if (tokenUsage && generationRequestCount > 0) {
-      const hasReportedGenerationTokens =
-        (generationTokenUsage.total ?? 0) > 0 ||
-        (generationTokenUsage.prompt ?? 0) > 0 ||
-        (generationTokenUsage.completion ?? 0) > 0 ||
-        (generationTokenUsage.cached ?? 0) > 0;
+    const billed = usage?.incurredTokenUsage?.generation;
+    const requests = tokenUsage?.numRequests || billed?.numRequests;
+    if (requests && tokenUsage) {
+      const {
+        total = 0,
+        prompt = 0,
+        completion = 0,
+        cached = 0,
+      } = !tokenUsage.total && billed?.total ? billed : tokenUsage;
       logger.info(
-        hasReportedGenerationTokens
-          ? `Observed generation token usage: ${(generationTokenUsage.total ?? 0).toLocaleString()} total ` +
-              `(${(generationTokenUsage.prompt ?? 0).toLocaleString()} input, ` +
-              `${(generationTokenUsage.completion ?? 0).toLocaleString()} output) across ` +
-              `${generationRequestCount.toLocaleString()} request(s)`
-          : `Observed generation requests: ${generationRequestCount.toLocaleString()} (provider did not report token usage)`,
+        total || prompt || completion || cached
+          ? `Observed generation token usage: ${total.toLocaleString()} total ` +
+              `(${prompt.toLocaleString()} input, ${completion.toLocaleString()} output) across ` +
+              `${requests.toLocaleString()} request(s)`
+          : `Observed generation requests: ${requests.toLocaleString()} (provider did not report token usage)`,
       );
     }
 

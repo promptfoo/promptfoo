@@ -512,57 +512,40 @@ function getUsageCounters(usage: TokenUsage | undefined): number[] {
   );
 }
 
-function readGenerationUsage(update: unknown) {
+/** Validate reports once and put every billed component in the generation bucket. */
+export function readGenerationUsage(update: unknown): TokenUsage | undefined {
   const parsed = BaseTokenUsageSchema.safeParse(update);
   if (!parsed.success) {
     return undefined;
   }
 
+  const { attacker, assertions, generation, incurredTokenUsage, ...logical } = parsed.data;
   const {
-    attacker: logicalAttacker,
-    assertions: logicalAssertions,
-    generation: logicalGeneration,
-    incurredTokenUsage,
-    ...logical
-  } = parsed.data;
-  const { attacker, assertions, generation, ...direct } = incurredTokenUsage ?? {};
-  const billed = incurredTokenUsage && [direct, attacker, assertions, generation];
-  const counters = [logical, ...(billed ?? [])].flatMap(getUsageCounters);
-  if (
-    !counters.some((value) => value > 0) ||
-    [
-      ...counters,
-      ...[logicalAttacker, logicalAssertions, logicalGeneration].flatMap(getUsageCounters),
-    ].some((value) => value < 0)
-  ) {
+    attacker: attack,
+    assertions: grades,
+    generation: generated,
+    ...direct
+  } = incurredTokenUsage ?? {};
+  const billed = [direct, attack, grades, generated];
+  const counters = [logical, ...billed].flatMap(getUsageCounters);
+  const ignored = [attacker, assertions, generation].flatMap(getUsageCounters);
+  if (!counters.some((n) => n > 0) || [...counters, ...ignored].some((n) => n < 0)) {
     return undefined;
   }
-  return { logical, billed };
-}
-
-export function hasGenerationTokenUsage(usage: unknown): boolean {
-  return Boolean(readGenerationUsage(usage));
-}
-
-/** Attribute all billed generation work to generation, without inflating target probes. */
-export function accumulateGenerationTokenUsage(target: TokenUsage, update: unknown): boolean {
-  const usage = readGenerationUsage(update);
-  if (!usage) {
-    return false;
+  if (!incurredTokenUsage) {
+    return { generation: logical };
   }
-
-  // The generation bucket has no nested breakdown. Include each billed component once.
   const incurred: TokenUsage = {};
-  for (const part of usage.billed ?? []) {
+  for (const part of billed) {
     accumulateTokenUsage(incurred, part);
   }
-  accumulateTokenUsage(target, {
-    generation: usage.logical,
-    ...((target.incurredTokenUsage || usage.billed) && {
-      incurredTokenUsage: { generation: usage.billed ? incurred : usage.logical },
-    }),
-  });
-  return true;
+  return { generation: logical, incurredTokenUsage: { generation: incurred } };
+}
+
+export function accumulateGenerationTokenUsage(target: TokenUsage, update: unknown): boolean {
+  const usage = readGenerationUsage(update);
+  accumulateTokenUsage(target, usage);
+  return Boolean(usage);
 }
 
 /**

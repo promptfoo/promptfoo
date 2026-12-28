@@ -603,7 +603,10 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
   const selectedTargetTokens = targetTokens + attackerTokens + gradingTokens;
   const scanTokenUsage = evalData.results.stats?.tokenUsage;
   const generationTokens = getTokenUsageTotal(scanTokenUsage?.generation);
-  const generationRequests = scanTokenUsage?.generation?.numRequests ?? 0;
+  const generationRequests =
+    scanTokenUsage?.generation?.numRequests ||
+    scanTokenUsage?.incurredTokenUsage?.generation?.numRequests ||
+    0;
   const evaluationTokens = scanTokenUsage
     ? getCombinedTokenUsageTotal(scanTokenUsage) - generationTokens
     : prompts.reduce((total, prompt) => {

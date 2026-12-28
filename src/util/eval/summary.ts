@@ -188,31 +188,22 @@ function getTokenUsageLines(
 ): string[] {
   const primaryTokens = getTokenUsageTotal(tokenUsage);
   const gradingUsageLine = getGradingUsageLine(tokenUsage.assertions);
-  const hasGradingTokens = gradingUsageLine !== undefined;
   const attackerTokens = getTokenUsageTotal(tokenUsage.attacker);
   const generationTokens = getTokenUsageTotal(tokenUsage.generation);
-  const generationRequests = tokenUsage.generation?.numRequests ?? 0;
+  const generationRequests =
+    tokenUsage.generation?.numRequests ||
+    tokenUsage.incurredTokenUsage?.generation?.numRequests ||
+    0;
   const incurredUsage = tokenUsage.incurredTokenUsage;
   const incurredGenerationTokens = getTokenUsageTotal(incurredUsage?.generation);
   const evaluationTokens =
     primaryTokens + attackerTokens + getTokenUsageTotal(tokenUsage.assertions);
 
-  if (
-    primaryTokens === 0 &&
-    !hasGradingTokens &&
-    attackerTokens === 0 &&
-    generationTokens === 0 &&
-    generationRequests === 0 &&
-    incurredGenerationTokens === 0
-  ) {
+  const total = evaluationTokens + generationTokens;
+  if (!total && !gradingUsageLine && !generationRequests && !incurredGenerationTokens) {
     return [];
   }
-
-  const lines = [
-    `${chalk.bold('Total Tokens:')} ${chalk.white.bold(
-      (evaluationTokens + generationTokens).toLocaleString(),
-    )}`,
-  ];
+  const lines = [`${chalk.bold('Total Tokens:')} ${chalk.white.bold(total.toLocaleString())}`];
 
   if (isRedteam && tokenUsage.numRequests) {
     lines.push(
