@@ -79,6 +79,13 @@ function status(value: unknown): CodexSecurityResult['status'] {
   }
 }
 
+export function operationError({ status, error, source }: CodexSecurityResult): string | undefined {
+  if (status === 'failed' || status === 'canceled' || status === 'interrupted') {
+    const prefix = source.kind === 'saved-report' ? 'Recorded ' : '';
+    return error ?? `${prefix}Codex Security operation ${status}.`;
+  }
+}
+
 function findings(value: unknown): CodexSecurityResult['findings'] {
   if (!Array.isArray(value)) {
     return null;

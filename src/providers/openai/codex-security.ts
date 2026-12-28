@@ -15,7 +15,7 @@ import {
   resolvePackageEntryPoint,
 } from './codex-runtime';
 import { createCodexSecurityReplayHeader, readCodexSecurityReport } from './codex-security-report';
-import { normalizeCodexSecurityResult } from './codex-security-result';
+import { normalizeCodexSecurityResult, operationError } from './codex-security-result';
 import type {
   CodexSecurity,
   JsonObject,
@@ -655,12 +655,10 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
           attempt.reportFile,
           callOptions?.abortSignal,
         );
-        const unsuccessful = ['failed', 'canceled', 'interrupted'].includes(summary.status);
+        const error = operationError(summary);
         return {
           ...(raw === null ? {} : { output: JSON.stringify(raw), raw, format: 'json' as const }),
-          ...(unsuccessful
-            ? { error: summary.error ?? `Recorded Codex Security operation ${summary.status}.` }
-            : {}),
+          ...(error !== undefined && { error }),
           cached: false,
           incurredCost: 0,
           retryable: false,
@@ -928,7 +926,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
         manifestPath: result.manifestPath,
       },
     });
-    const unsuccessful = ['failed', 'canceled', 'interrupted'].includes(summary.status);
+    const error = operationError(summary);
 
     return {
       output: JSON.stringify(raw),
@@ -936,9 +934,7 @@ export class OpenAICodexSecurityProvider implements ApiProvider {
       raw,
       cached: false,
       sessionId: result.threadId,
-      ...(unsuccessful
-        ? { error: summary.error ?? `Codex Security operation ${summary.status}.` }
-        : {}),
+      ...(error !== undefined && { error }),
       ...(cost ? { cost: cost.estimatedUsd } : {}),
       ...(tokenUsage ? { tokenUsage } : {}),
       metadata: {

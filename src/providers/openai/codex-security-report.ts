@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod';
 import { CodexSecurityReplaySchema } from '../../contracts/codexSecurity';
-import { normalizeCodexSecurityResult } from './codex-security-result';
+import { normalizeCodexSecurityResult, operationError } from './codex-security-result';
 
 import type { CodexSecurityReplay, CodexSecurityResult } from '../../contracts/codexSecurity';
 
@@ -142,30 +142,26 @@ function payloadSummary(raw: unknown, source: CodexSecurityResult['source']) {
       'Codex Security report_file must contain a serialized ScanResult.toJSON() with matching version 1.0 manifest, findings, and coverage or review evidence, or a validation result with disposition and report.',
     );
   }
-  if (
-    scan?.success &&
-    (scan.data.manifest.scan.id !== scan.data.findings.scanId ||
-      (scan.data.coverage !== undefined &&
-        scan.data.manifest.scan.id !== scan.data.coverage.scanId))
-  ) {
-    throw new Error('Codex Security report_file contains mismatched scan IDs.');
-  }
   if (scan?.success) {
-    const findingIds = new Set<string>();
-    for (const { findingId } of scan.data.findings.findings) {
-      if (findingIds.has(findingId)) {
-        throw new Error('Codex Security report_file contains duplicate finding IDs.');
-      }
-      findingIds.add(findingId);
+    const { manifest, findings, coverage } = scan.data;
+    if (
+      manifest.scan.id !== findings.scanId ||
+      (coverage && manifest.scan.id !== coverage.scanId)
+    ) {
+      throw new Error('Codex Security report_file contains mismatched scan IDs.');
+    }
+    if (
+      new Set(findings.findings.map(({ findingId }) => findingId)).size !== findings.findings.length
+    ) {
+      throw new Error('Codex Security report_file contains duplicate finding IDs.');
     }
   }
-  const summary = normalizeCodexSecurityResult(raw, {
+  return normalizeCodexSecurityResult(raw, {
     source,
     // Coverage describes the target, not the operation that produced it. For example,
     // both standard and deep scans can produce scoped_path coverage.
     ...(validation?.success ? { operation: 'validation', status: 'completed' } : {}),
   });
-  return summary;
 }
 
 /** Pair this compact header with response.raw as payload for offline replay. */
@@ -194,7 +190,7 @@ function assertMatchingEvidence(expected: unknown, actual: unknown): void {
     for (const [key, value] of Object.entries(expected)) {
       assertMatchingEvidence(value, (actual as Record<string, unknown>)[key]);
     }
-  } else if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+  } else if (!isDeepStrictEqual(expected, actual)) {
     throw new Error('Codex Security replay metadata disagrees with its SDK payload.');
   }
 }
@@ -208,7 +204,7 @@ function validateReplay(replay: CodexSecurityReplay): CodexSecurityResult['revie
   if (payload === null) {
     if (
       replay.payloadSha256 !== null ||
-      !['failed', 'canceled', 'interrupted'].includes(result.status) ||
+      operationError(result) === undefined ||
       !result.error ||
       result.findings !== null ||
       result.validation !== null ||
@@ -231,7 +227,7 @@ function validateReplay(replay: CodexSecurityReplay): CodexSecurityResult['revie
   }
   // Required scan fields and derived finding counts must match exactly, including unknowns.
   for (const key of ['scanId', 'status', 'findings', 'coverage', 'validation'] as const) {
-    if (JSON.stringify(intrinsic[key]) !== JSON.stringify(result[key])) {
+    if (!isDeepStrictEqual(intrinsic[key], result[key])) {
       throw new Error('Codex Security replay metadata disagrees with its SDK payload.');
     }
   }
@@ -260,7 +256,8 @@ function validateReplay(replay: CodexSecurityReplay): CodexSecurityResult['revie
   ) {
     throw new Error('Codex Security replay metadata omits recorded warning availability.');
   }
-  if (intrinsic.warnings.some((warning) => !result.warnings.includes(warning))) {
+  const warnings = new Set(result.warnings);
+  if (intrinsic.warnings.some((warning) => !warnings.has(warning))) {
     throw new Error('Codex Security replay metadata omits recorded SDK warnings.');
   }
   if (result.status === 'completed' && result.error !== null) {
