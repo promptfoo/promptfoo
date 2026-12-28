@@ -25,6 +25,7 @@ export type {
   ProviderSimilarityResponse,
 } from '../contracts/providers';
 export type { TokenUsage } from './shared';
+
 // Object spreads in the evaluator retain this key. JSON from a target or cache cannot
 // impersonate a live adapter by supplying the same raw event or metadata fields.
 const fileAdapter = Symbol('fileAdapter');
