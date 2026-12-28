@@ -74,7 +74,9 @@ export async function readTestFiles(
 
   const ret: Record<string, string | string[] | object> = {};
   for (const pathOrGlob of pathOrGlobs) {
-    const paths = matchLocalTestFiles(path.resolve(basePath, pathOrGlob), basePath, false);
+    const resolvedPath = path.resolve(basePath, pathOrGlob);
+
+    const paths = matchLocalTestFiles(resolvedPath, basePath, false);
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
@@ -810,14 +812,13 @@ function resolveStandaloneWorkbook(source: string, basePath: string): string | u
 function usesStandaloneTestsLoader(source: string, basePath: string, scalar: boolean): boolean {
   const local = source.replace(/^file:\/\//, '');
   // A workbook's sheet name may itself end in .yaml or contain glob characters.
-  if (source.startsWith('az://') || resolveStandaloneWorkbook(local, basePath)) {
+  if (isRemoteTestsReference(source) || resolveStandaloneWorkbook(local, basePath)) {
     return true;
   }
   if (scalar && (source.endsWith('yaml') || source.endsWith('yml'))) {
     return false;
   }
   return (
-    isRemoteTestsReference(source) ||
     (scalar && (!hasGlobMagic(local) || fs.existsSync(path.resolve(basePath, local)))) ||
     stripFunctionSuffix(local) !== local ||
     getTestGeneratorPath(local) !== undefined
@@ -831,6 +832,7 @@ async function readTestsWithEnv(
   loadProviders = true,
 ): Promise<TestCase[]> {
   const loadStandalone = async (source: string, config?: Record<string, any>) => {
+    source = renderEnvOnlyInObject(source);
     const tests = await readStandaloneTestsFile(source, basePath, config);
     if (isRemoteTestsReference(source)) {
       // Resolve local provider and vars references only for local sources.
@@ -847,11 +849,10 @@ async function readTestsWithEnv(
   } else if (
     tests &&
     typeof tests === 'object' &&
-    !Array.isArray(tests) &&
     'path' in tests &&
     typeof tests.path === 'string'
   ) {
-    return loadStandalone(renderEnvOnlyInObject(tests.path), tests.config);
+    return loadStandalone(tests.path, tests.config);
   }
   if (!Array.isArray(tests)) {
     if (tests != null) {
@@ -866,45 +867,33 @@ async function readTestsWithEnv(
     return [];
   }
 
-  const ret: TestCase[] = [];
+  const rows: TestCase[] = [];
   for (const entry of tests) {
-    const globOrTest = typeof entry === 'string' ? renderEnvOnlyInObject(entry) : entry;
-    if (typeof globOrTest === 'string') {
-      const standalone = usesStandaloneTestsLoader(globOrTest, basePath, scalar);
-      const rows = standalone
-        ? await loadStandalone(globOrTest)
-        : await loadTestsFromGlobWithEnv(globOrTest, basePath, env, loadProviders);
-      if (scalar && standalone) {
-        return rows;
-      }
-      for (const test of rows) {
-        ret.push(test);
-      }
-    } else if (isRemoteTestCase(globOrTest as TestCase)) {
-      ret.push(globOrTest as TestCase);
-    } else if ('path' in globOrTest) {
-      for (const test of await loadStandalone(
-        renderEnvOnlyInObject(globOrTest.path),
-        globOrTest.config,
-      )) {
-        ret.push(test);
-      }
+    let loaded: TestCase[];
+    if (typeof entry === 'string') {
+      const source = renderEnvOnlyInObject(entry);
+      loaded = usesStandaloneTestsLoader(source, basePath, scalar)
+        ? await loadStandalone(source)
+        : await loadTestsFromGlobWithEnv(source, basePath, env, loadProviders);
+    } else if (isRemoteTestCase(entry as TestCase)) {
+      rows.push(entry as TestCase);
+      continue;
+    } else if ('path' in entry) {
+      loaded = await loadStandalone(entry.path, entry.config);
     } else {
-      // Load individual TestCase
-      ret.push(
-        await readTestWithEnv(
-          globOrTest as TestCaseWithVarsFile,
-          basePath,
-          false,
-          env,
-          loadProviders,
-        ),
+      rows.push(
+        await readTestWithEnv(entry as TestCaseWithVarsFile, basePath, false, env, loadProviders),
       );
+      continue;
+    }
+    // Spreading an entire dataset into push can exceed the engine's argument limit.
+    for (const row of loaded) {
+      rows.push(row);
     }
   }
 
   if (
-    ret.some((testCase) => testCase.vars?.assert) &&
+    rows.some((testCase) => testCase.vars?.assert) &&
     !getEnvBool('PROMPTFOO_NO_TESTCASE_ASSERT_WARNING')
   ) {
     logger.warn(dedent`
@@ -922,7 +911,7 @@ async function readTestsWithEnv(
       To disable this message, set the environment variable PROMPTFOO_NO_TESTCASE_ASSERT_WARNING=1.
     `);
   }
-  return ret;
+  return rows;
 }
 
 /**
