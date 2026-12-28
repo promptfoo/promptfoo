@@ -961,11 +961,13 @@ function getBedrockTextRates(
     endpoint?.service === 'runtime'
       ? getBedrockGptInferenceProfile(modelId, endpoint.region)
       : null;
-  const billingModelName =
+  const model =
     runtimeProfile?.model ??
-    (endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId);
+    getBedrockGpt6BaseModel(
+      endpoint?.service === 'mantle' ? modelId.replace(/^openai\./, '') : modelId,
+    );
   // No Bedrock rates are published for GPT-6.3 Astra.
-  if (GPT_6_3_ASTRA_MODELS.has(billingModelName)) {
+  if (GPT_6_3_ASTRA_MODELS.has(model)) {
     return null;
   }
   const profile = runtimeProfile?.scope ?? options.bedrockProfile;
@@ -985,31 +987,30 @@ function getBedrockTextRates(
     profile,
     govCloud: region ? BEDROCK_GOVCLOUD_REGION.test(region) : profile === 'us-gov',
   };
-  const geoRates = getBedrockGeoRates(billingModelName, usage, route);
+  const geoRates = getBedrockGeoRates(model, usage, route);
   if (geoRates !== undefined) {
     return geoRates;
   }
-  const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
+  const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(model);
   if (
     runtimeGptProfile &&
     !/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol))$/.test(
-      billingModelName,
+      model,
     )
   ) {
     // GPT-5.4 and GPT-5.5 publish Runtime profile IDs but only Mantle In-Region rates.
     return null;
   }
-  const baseModel = getBedrockGpt6BaseModel(billingModelName);
   if (
-    (region && (baseModel === 'gpt-6-sol' || baseModel === 'gpt-6-luna')) ||
+    (region && (model === 'gpt-6-sol' || model === 'gpt-6-luna')) ||
     runtimeGptProfile ||
-    GPT_6_2_MODELS.has(billingModelName) ||
-    billingModelName === 'gpt-6-astra' ||
-    billingModelName === 'gpt-6.1-sol'
+    GPT_6_2_MODELS.has(model) ||
+    model === 'gpt-6-astra' ||
+    model === 'gpt-6.1-sol'
   ) {
-    return getBedrockGptRates(baseModel, usage.totalInputTokens, tier, route, options.createdAt);
+    return getBedrockGptRates(model, usage.totalInputTokens, tier, route, options.createdAt);
   }
-  if (billingModelName === 'gpt-daybreak-blue-5.6-sol') {
+  if (model === 'gpt-daybreak-blue-5.6-sol') {
     if (runtime || region !== 'us-east-2' || !standardTier || unpricedCacheWrite) {
       return null;
     }
@@ -1021,7 +1022,7 @@ function getBedrockTextRates(
   if (runtime || tier !== 'standard' || (!endpoint && !hasBedrockBillingMarker)) {
     return undefined;
   }
-  if (billingModelName === 'gpt-5.6-cyber') {
+  if (model === 'gpt-5.6-cyber') {
     if (
       !region ||
       !standardTier ||
@@ -1032,9 +1033,9 @@ function getBedrockTextRates(
     }
     return BEDROCK_CYBER_RATES.get(region);
   }
-  const baseRates = BEDROCK_MANTLE_TEXT_RATES[billingModelName];
+  const baseRates = BEDROCK_MANTLE_TEXT_RATES[model];
   return baseRates &&
-    GPT_5_6_MODELS.has(billingModelName) &&
+    GPT_5_6_MODELS.has(model) &&
     usage.totalInputTokens > GPT_LONG_CONTEXT_THRESHOLD
     ? { ...applyRateMultiplier(baseRates, 2), output: (baseRates.output ?? 0) * 1.5 }
     : baseRates;
