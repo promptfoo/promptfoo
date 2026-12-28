@@ -275,10 +275,6 @@ export class TempoProvider implements TraceProvider {
           continue;
         }
         for (const span of scopeSpan.spans) {
-          if (spans.length >= MAX_SPANS) {
-            return { spans, incomplete: true };
-          }
-
           try {
             const normalizedSpan = transformSpan(
               span,
@@ -287,6 +283,9 @@ export class TempoProvider implements TraceProvider {
               scopeSpan.scope?.name,
             );
             if (normalizedSpan && !seenSpanIds.has(normalizedSpan.spanId)) {
+              if (spans.length >= MAX_SPANS) {
+                return { spans, incomplete: true };
+              }
               seenSpanIds.add(normalizedSpan.spanId);
               spans.push(normalizedSpan);
             }
