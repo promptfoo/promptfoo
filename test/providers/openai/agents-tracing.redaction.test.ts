@@ -75,7 +75,10 @@ describe('OTLPTracingExporter', () => {
       traceId: 'trace_0123456789abcdef0123456789abcdef',
       spanId: 'span_0123456789abcde' + index,
       spanData,
-      traceMetadata: { ...traceMetadata, 'promptfoo.otlp_format': format },
+      traceMetadata: Object.defineProperties(
+        { 'promptfoo.otlp_format': format },
+        Object.getOwnPropertyDescriptors(traceMetadata ?? {}),
+      ),
       error,
     }));
     // Synthetic spans deliberately include malformed fields the SDK types forbid.
@@ -2640,6 +2643,7 @@ describe('OTLPTracingExporter', () => {
       Object.defineProperty(aggregate, 69, { get: unread });
       const payload = await exportSpans(format, [
         {
+          traceMetadata: Object.defineProperty({}, 'evaluation.id', { value: 'hidden-id' }),
           spanData: {
             type: 'custom',
             name: 'lookup',

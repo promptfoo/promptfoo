@@ -148,7 +148,7 @@ export class OTLPTracingExporter implements TracingExporter {
           : OTLP_SPAN_KIND_INTERNAL,
       startTimeUnixNano: String(startTime * 1_000_000),
       endTimeUnixNano: endTime ? String(endTime * 1_000_000) : undefined,
-      attributes: this.attributesToOTLP(this.getSpanAttributes(span), span),
+      attributes: this.attributesToOTLP(this.getSpanAttributes(span)),
       status: this.getSpanStatus(span),
     };
   }
@@ -274,11 +274,7 @@ export class OTLPTracingExporter implements TracingExporter {
         continue;
       }
 
-      if (TRACE_LINKAGE_ATTRIBUTE_KEYS.has(key)) {
-        attributes[key] = value;
-      } else {
-        attributes[`trace.metadata.${key}`] = value;
-      }
+      attributes[TRACE_LINKAGE_ATTRIBUTE_KEYS.has(key) ? key : `trace.metadata.${key}`] = value;
     }
 
     return attributes;
@@ -344,7 +340,11 @@ export class OTLPTracingExporter implements TracingExporter {
     }
 
     for (const [key, value] of flattenedAttributes(data.data)) {
-      attributes[key] = value;
+      // Only linkage copied from SDK metadata is trusted. A custom field
+      // can have the same name even when metadata is missing or unreadable.
+      attributes[key] = TRACE_LINKAGE_ATTRIBUTE_KEYS.has(key)
+        ? sanitizeAttributeByKey(key, value, data.data)
+        : value;
     }
 
     const command = commandToString(
@@ -373,30 +373,22 @@ export class OTLPTracingExporter implements TracingExporter {
     }
   }
 
-  private attributesToOTLP(attributes: Record<string, unknown>, span: Span<any>): any[] {
+  private attributesToOTLP(attributes: Record<string, unknown>) {
     return Object.entries(attributes)
       .filter(([, value]) => value !== undefined)
-      .map(([key, value]) => {
-        const preserveTraceLinkage =
-          typeof value === 'string' &&
-          TRACE_LINKAGE_ATTRIBUTE_KEYS.has(key) &&
-          Object.prototype.hasOwnProperty.call(span.traceMetadata ?? {}, key);
-        return {
-          key: sanitizeCredentialText(key),
-          value: this.valueToOTLP(
-            preserveTraceLinkage ? value : sanitizeAttributeByKey(key, value, attributes),
-          ),
-        };
-      });
+      .map(([key, value]) => ({
+        key: sanitizeCredentialText(key),
+        value: this.valueToOTLP(
+          typeof value === 'string' && TRACE_LINKAGE_ATTRIBUTE_KEYS.has(key)
+            ? value
+            : sanitizeAttributeByKey(key, value, attributes),
+        ),
+      }));
   }
 
   private valueToOTLP(value: unknown): any {
-    if (value === null || value === undefined) {
-      return { stringValue: '' };
-    }
-
-    if (typeof value === 'string') {
-      return { stringValue: value };
+    if (value == null || typeof value === 'string') {
+      return { stringValue: value ?? '' };
     }
 
     if (typeof value === 'number') {
