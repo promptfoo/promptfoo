@@ -396,7 +396,7 @@ const providerCatalog: ProviderTypeOption[] = [
     label: 'Amazon SageMaker',
     description: 'Custom model endpoints on AWS',
     tag: 'providers',
-    defaultId: 'sagemaker:your-endpoint-name',
+    defaultId: 'sagemaker:custom:your-endpoint-name',
     editor: 'custom',
   },
   {

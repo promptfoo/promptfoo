@@ -227,12 +227,14 @@ providers:
       showThinking: true # Include thinking content in output
 ```
 
+AWS lists [end-of-life dates](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for Claude Opus 4.1 on January 8, 2027 in the listed US Regions, Sonnet 4.5 on April 8 (April 27 in GovCloud), and Opus 4.5 on May 23. Standard estimates may understate extended-access prices.
+
 Claude 4.5 models use manual thinking budgets. Opus 4.6 and Sonnet 4.6 also accept
 them, but [adaptive thinking is recommended](https://platform.claude.com/docs/en/build-with-claude/extended-thinking#migrating-to-adaptive-thinking):
 
 ```yaml
 providers:
-  - id: bedrock:converse:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:converse:us.anthropic.claude-sonnet-4-6
     config:
       region: us-west-2
       maxTokens: 20000
@@ -571,7 +573,7 @@ providers:
     config:
       region: 'us-east-1'
       max_tokens: 256
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
     config:
       region: 'us-east-1'
       temperature: 0.7
@@ -930,7 +932,9 @@ The provider polls for completion automatically.
 
 ### AI21 Models
 
-For AI21 models (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
+Both Jamba 1.5 models reached [end of life in us-east-1](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) on November 26, 2026.
+
+For historical AI21 configurations (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
 
 ```yaml
 config:
@@ -1158,13 +1162,13 @@ config:
   top_k: 50
 ```
 
-Mistral chat-completion models such as `mistral.devstral-2-123b`, `mistral.mistral-large-3-675b-instruct`, and
+Mistral chat-completion models such as `mistral.mistral-large-3-675b-instruct` and
 `mistral.pixtral-large-2502-v1:0` use `messages` requests and support the same
 options except `top_k`.
 
 ### DeepSeek Models
 
-For DeepSeek models, you can use the following configuration options:
+Use `bedrock:deepseek.v3.2` for new evals. AWS lists March 30, 2027 as the end of life for R1 and V3.1 in the affected Regions. For R1, use the following configuration options.
 
 ```yaml
 config:
@@ -2025,19 +2029,14 @@ This usually means you need to use the region-specific model ID. Update your pro
 
 ```yaml
 providers:
-  # Instead of this:
-  - id: bedrock:anthropic.claude-sonnet-4-5-20250929-v1:0
-  # Use this:
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0 # US region
-  # or
-  - id: bedrock:eu.anthropic.claude-sonnet-4-5-20250929-v1:0 # EU region
-  # or
-  - id: bedrock:apac.anthropic.claude-sonnet-4-5-20250929-v1:0 # APAC region
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
+    config:
+      region: us-east-1
 ```
 
 Make sure to:
 
-1. Choose the correct regional prefix (`us.`, `eu.`, or `apac.`) based on your AWS region
+1. Use a profile supported in your source Region, as listed on the model card
 2. Configure the corresponding region in your provider config
 3. Ensure you have model access enabled in your AWS Bedrock console for that region
 
