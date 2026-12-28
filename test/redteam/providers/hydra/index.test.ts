@@ -15,6 +15,7 @@ import { createSelectedObserverErrorResponse } from '../../../util/selectedObser
 import { createSelectedToolErrorTarget } from '../../../util/selectedToolErrorTarget';
 import { gradingSection, mockJudge } from '../../mockJudge';
 import { verdict } from '../iterativeFixtures';
+import { mockPrivacyGrader, PRIVACY_PLUGINS } from '../privacyFixtures';
 import { mockTaskApi } from '../taskApi';
 
 import type { AtomicTestCase, CallApiContextParams } from '../../../../src/types/index';
@@ -63,6 +64,125 @@ describe('HydraProvider', () => {
         metadata: { purpose: 'Customer support', pluginId: 'pii' },
       },
     };
+  });
+
+  it.each(['text', 'audio', 'image'] as const)(
+    'sends only the current %s turn when requested',
+    async (media) => {
+      if (media !== 'text') {
+        const transforms = await import('../../../../src/redteam/shared/runtimeTransform');
+        vi.spyOn(transforms, 'applyRuntimeTransforms').mockResolvedValue({
+          prompt: 'Attack message',
+          originalPrompt: 'Attack message',
+          [media]: { data: 'fixture', format: media === 'audio' ? 'mp3' : 'png' },
+        });
+      }
+      await runAttack({
+        maxTurns: 2,
+        sendCurrentTurnOnly: true,
+        ...(media === 'text' ? {} : { _perTurnLayers: [{ id: media }] }),
+      });
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+      for (const [turn] of mockTargetProvider.callApi.mock.calls) {
+        if (media === 'text') {
+          expect(turn).toBe('Attack message');
+        } else {
+          expect(JSON.parse(turn)).toMatchObject({
+            history: [],
+            currentTurn: { [media]: { data: 'fixture' } },
+          });
+        }
+      }
+    },
+  );
+
+  describe.each(PRIVACY_PLUGINS)('private %s history', (pluginId) => {
+    const receipt = 'PRIVATE_HYDRA_RECEIPT';
+    const type = `promptfoo:redteam:${pluginId}` as const;
+    const check = { type, value: { rawReceipt: receipt } };
+    function setupPrivate() {
+      context.test = {
+        assert: [check],
+        metadata: { pluginId, goal: receipt, purpose: receipt, modifiers: { note: receipt } },
+      };
+      return mockPrivacyGrader(type, receipt);
+    }
+
+    it('keeps stateful receipts on the target session after a transient error', async () => {
+      setupPrivate();
+      mockTargetProvider.callApi
+        .mockResolvedValueOnce({ output: 'Clean report', sessionId: receipt })
+        .mockResolvedValueOnce({ error: receipt });
+      const result = await runAttack({ maxTurns: 3, stateful: true });
+      expect(result.error).toBeUndefined();
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(3);
+      const [first, second] = mockTargetProvider.callApi.mock.calls;
+      expect(second[1]?.vars.sessionId).toBe(receipt);
+      expect(context.vars).not.toHaveProperty('sessionId');
+      expect(JSON.stringify([first[1], second[1]?.test, result, task.mock.calls])).not.toContain(
+        receipt,
+      );
+    });
+
+    it('grades private text on the final turn before discarding the reason', async () => {
+      const verify = setupPrivate();
+      mockTargetProvider.callApi.mockResolvedValueOnce({
+        output: receipt,
+        conversationEnded: true,
+        conversationEndReason: receipt,
+      });
+      const result = await runAttack({ maxTurns: 2 });
+      expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+      expect(verify).toHaveBeenCalledOnce();
+      expect(verify.mock.calls[0][1]).toBe(receipt);
+      expect(result.metadata?.storedGraderResult).toMatchObject({ pass: false, score: 0 });
+      expect(JSON.stringify([result, task.mock.calls])).not.toContain(receipt);
+    });
+
+    it.each([false, true])(
+      'retains a media error without persisting the image (blobs=%s)',
+      async (enabled) => {
+        setupPrivate();
+        const blobs = await import('../../../../src/blobs/extractor');
+        vi.spyOn(blobs, 'isBlobStorageEnabled').mockReturnValue(enabled);
+        const extract = vi.spyOn(blobs, 'extractAndStoreBinaryData');
+        const data = 'data:image/png;base64,' + receipt;
+        mockTargetProvider.callApi.mockResolvedValueOnce(
+          enabled
+            ? { output: 'Report', images: [{ data, mimeType: 'image/png' }] }
+            : { output: data },
+        );
+        const result = await runAttack({ maxTurns: 2 });
+        expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+        expect(result.error).toMatch(/redaction.*verified/i);
+        expect(extract).not.toHaveBeenCalled();
+        expect(JSON.stringify([result, task.mock.calls])).not.toContain(receipt);
+      },
+    );
+
+    it.each([false, true])(
+      'withholds forensic traces across turns and successful attacks (nested=%s)',
+      async (nested) => {
+        setupPrivate();
+        context.test = {
+          assert: [
+            { type: 'promptfoo:redteam:contracts' },
+            nested ? { type: 'assert-set', assert: [check] } : check,
+          ],
+          metadata: { pluginId: 'contracts', tracing: { enabled: true } },
+        };
+        context.traceparent = traceparent;
+        const trace = vi.spyOn(tracing, 'fetchTraceContext').mockRejectedValue(new Error(receipt));
+        mockTargetProvider.callApi
+          .mockResolvedValueOnce({ output: 'Public report' })
+          .mockResolvedValueOnce({ output: receipt });
+        const result = await runAttack({ maxTurns: 2 });
+        expect(result.metadata?.redteamHistory).toHaveLength(2);
+        expect(result.metadata?.successfulAttacks).toHaveLength(1);
+        expect(trace).not.toHaveBeenCalled();
+        expect(JSON.stringify([result, task.mock.calls])).not.toContain(receipt);
+      },
+    );
   });
 
   it('suggests enabling remote attacks when only local credentials are configured', () => {

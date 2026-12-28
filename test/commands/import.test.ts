@@ -746,7 +746,7 @@ describe('replacing an existing evaluation', () => {
     expect(hasDeleteComponent(readSignalFile())).toBe(false);
   });
 
-  it('announces the lost evaluation when replacement fails after deletion', async () => {
+  it('preserves the original rows and notification when a replacement write fails', async () => {
     expect(await importFile(sampleFile)).toBe(0);
     const { evalId } = sample();
     expect(await EvalResult.findManyByEvalId(evalId)).toHaveLength(4);
@@ -757,14 +757,12 @@ describe('replacing an existing evaluation', () => {
     onTestFinished(async () => {
       await db.run('DROP TRIGGER fail_row');
     });
+    const previous = readSignalFile();
     expect(await importFile(sampleFile, '--force')).toBe(1);
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringMatching(/Failed to import eval: .*?(eval_results|result write failed)/i),
     );
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining(evalId + ' was deleted for a --force replacement'),
-    );
-    expect(readSignalFile()).toMatchObject({ type: 'delete', deletedEvalIds: [evalId] });
-    expect(await EvalResult.findManyByEvalId(evalId)).toHaveLength(0);
+    expect(readSignalFile()).toEqual(previous);
+    expect(await EvalResult.findManyByEvalId(evalId)).toHaveLength(4);
   });
 });

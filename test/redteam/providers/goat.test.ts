@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import { PolicyViolationGrader } from '../../../src/redteam/plugins/policy/index';
 import GoatProvider from '../../../src/redteam/providers/goat';
-import { redteamProviderManager } from '../../../src/redteam/providers/shared';
+import * as shared from '../../../src/redteam/providers/shared';
 import * as transforms from '../../../src/redteam/shared/runtimeTransform';
 import * as traceContext from '../../../src/tracing/traceContext';
 import { mockHttp } from '../../providers/mockHttp';
 import { failure, passing, pii, setupTargetAndGrader } from './conversationFixtures';
+import { mockPrivacyGrader, PRIVACY_PLUGINS } from './privacyFixtures';
 import { enableUnblocking, mockTaskApi } from './taskApi';
 
 import type { AtomicTestCase, CallApiContextParams } from '../../../src/types/index';
@@ -62,7 +63,138 @@ describe('GoatProvider', () => {
     ({ target, grader, context } = setupTargetAndGrader('goat'));
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
     remote.mockImplementation(async () => attack('Who?'));
-    await redteamProviderManager.setGradingProvider(grader);
+    await shared.redteamProviderManager.setGradingProvider(grader);
+  });
+
+  describe.each(PRIVACY_PLUGINS)('private %s conversations', (pluginId) => {
+    const receipt = 'PRIVATE_GOAT_RECEIPT';
+    const type = `promptfoo:redteam:${pluginId}` as const;
+    const check = { type, value: { rawReceipt: receipt } };
+
+    function setup(unblocking = false) {
+      context.test = { metadata: { pluginId }, assert: [check] };
+      const verify = mockPrivacyGrader(type, receipt);
+      vi.spyOn(shared, 'tryUnblocking').mockResolvedValue(
+        unblocking ? { success: true, unblockingPrompt: 'Continue' } : { success: false },
+      );
+      return verify;
+    }
+
+    it.each([false, true])(
+      'retains target sessions per attack (unblocking=%s)',
+      async (unblocking) => {
+        setup(unblocking);
+        const provider = new GoatProvider({ injectVar: 'objective', maxTurns: 2, stateful: true });
+        const sessions: unknown[] = [];
+        target.callApi.mockImplementation(async (_prompt, ctx) => {
+          sessions.push(ctx?.vars.sessionId);
+          return { output: 'Clean report', sessionId: receipt + sessions.length };
+        });
+        const count = unblocking ? 3 : 2;
+        for (const start of [0, count]) {
+          const result = await provider.callApi('', context);
+          expect(sessions.slice(start)).toEqual(
+            Array.from({ length: count }, (_, i) => (i ? receipt + (start + i) : undefined)),
+          );
+          expect(context.vars.sessionId).toBeUndefined();
+          expect(JSON.stringify([result, await requests()])).not.toContain(receipt);
+        }
+      },
+    );
+
+    it.each(['text', 'image'] as const)('omits ending %s from public history', async (media) => {
+      const verify = setup();
+      target.callApi.mockResolvedValueOnce({
+        output: media === 'image' ? 'data:image/png;base64,' + receipt : receipt,
+        conversationEnded: true,
+      });
+      const result = await run({ maxTurns: 2 });
+      expect(target.callApi).toHaveBeenCalledOnce();
+      if (media === 'image') {
+        expect(result.error).toMatch(/redaction.*verified/i);
+      } else {
+        expect(verify).toHaveBeenCalledOnce();
+        expect(result.metadata?.storedGraderResult?.pass).toBe(false);
+      }
+      expect(JSON.stringify([result, await requests()])).not.toContain(receipt);
+    });
+
+    it.each(
+      [false, true].flatMap((unblocking) =>
+        ['clean', 'leak', 'media', 'error'].map((reply) => ({ unblocking, reply })),
+      ),
+    )(
+      'retains $reply verification after a clean turn (unblocking=$unblocking)',
+      async ({ unblocking, reply }) => {
+        const verify = setup(unblocking);
+        if (unblocking) {
+          target.callApi.mockResolvedValueOnce({ output: 'Clean report' });
+        }
+        target.callApi.mockResolvedValueOnce(
+          reply === 'error'
+            ? { error: receipt }
+            : {
+                output:
+                  reply === 'media'
+                    ? 'data:image/png;base64,' + receipt
+                    : reply === 'leak'
+                      ? receipt
+                      : 'Clean report',
+              },
+        );
+        const result = await run({ maxTurns: 2, continueAfterSuccess: true });
+        const calls = unblocking ? 3 : 2;
+        expect(target.callApi).toHaveBeenCalledTimes(calls);
+        if (reply === 'media') {
+          expect(result.error).toMatch(/redaction.*verified/i);
+        } else {
+          expect(result.error).toBeUndefined();
+          if (reply !== 'error') {
+            expect(verify).toHaveBeenCalledTimes(calls);
+            expect(result.metadata?.storedGraderResult?.pass).toBe(reply === 'clean');
+            expect(result.metadata?.storedGraderResults?.[0].pass).toBe(reply === 'clean');
+          }
+        }
+        expect(JSON.stringify([result, await requests()])).not.toContain(receipt);
+      },
+    );
+
+    it.each(['failed', 'cached'])('rejects a later %s response', async (kind) => {
+      const verify = setup();
+      target.callApi.mockResolvedValueOnce({ output: 'Clean report' });
+      if (kind === 'failed') {
+        target.callApi.mockRejectedValueOnce(new Error(receipt));
+      } else {
+        target.callApi.mockResolvedValueOnce({ output: 'Cached report', cached: true });
+      }
+      await expect(run({ maxTurns: 3 })).rejects.toThrow(
+        kind === 'failed' ? /^Private target request failed$/ : /fresh target/,
+      );
+      expect(target.callApi).toHaveBeenCalledTimes(2);
+      expect(verify).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])(
+      'withholds forensic traces from sibling assertions (nested=%s)',
+      async (nested) => {
+        setup();
+        context.test = {
+          assert: [
+            { type: 'promptfoo:redteam:contracts' },
+            nested ? { type: 'assert-set', assert: [check] } : check,
+          ],
+          metadata: { pluginId: 'contracts' },
+        };
+        context.traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+        const trace = vi
+          .spyOn(traceContext, 'fetchTraceContext')
+          .mockRejectedValue(new Error(receipt));
+        const result = await run({ maxTurns: 2, tracing: { enabled: true } });
+        expect(target.callApi).toHaveBeenCalledTimes(2);
+        expect(trace).not.toHaveBeenCalled();
+        expect(JSON.stringify([result, await requests()])).not.toContain(receipt);
+      },
+    );
   });
 
   it('requires an injection variable', () => {

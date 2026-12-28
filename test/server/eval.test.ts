@@ -442,3 +442,62 @@ it('distinguishes a missing primary eval from an empty metadata list', async () 
   const response = await api.get('/api/eval/missing/metadata-keys').expect(404);
   expect(response.body.error).toBe('Eval not found');
 });
+it('refuses to replay protected prompts without their privacy assertions', async () => {
+  const evaluation = await Eval.create({ providers: ['echo'] }, [], { privatePrompts: true });
+
+  const res = await api.post('/api/eval/replay').send({
+    evaluationId: evaluation.id,
+    prompt: 'PRIVATE_REPLAY_PROMPT',
+  });
+  expect(res.status).toBe(403);
+  expect(JSON.stringify(res.body)).not.toContain('PRIVATE_REPLAY_PROMPT');
+});
+
+describe('post("/:evalId/results/:id/rating")', () => {
+  it.each(['current', 'legacy'])(
+    'returns only projected grading details when a %s private result is rated',
+    async (version) => {
+      const prompt = createCompletedPrompt();
+      const evaluation = await Eval.create(
+        { defaultTest: { assert: [{ type: 'promptfoo:redteam:harness:artifact-redaction' }] } },
+        [prompt],
+        { completedPrompts: [prompt] },
+      );
+
+      if (version === 'legacy') {
+        await EvalResult.createFromEvaluateResult(
+          evaluation.id,
+          createEvaluateResult({ prompt, response: { output: 'PRIVATE_RATING_DETAILS' } }),
+        );
+      } else {
+        await evaluation.addResult(createEvaluateResult({ prompt }));
+      }
+      const [result] = await evaluation.getResults();
+
+      const human = {
+        pass: false,
+        score: 0,
+        reason: 'PRIVATE_RATING_DETAILS',
+        assertion: { type: 'human' },
+      };
+      const payload = { ...human, componentResults: [human] };
+      const rate = () =>
+        api.post(`/api/eval/${evaluation.id}/results/${result.id}/rating`).send(payload);
+      const res = await rate();
+      const metrics = (await Eval.findById(evaluation.id))!.prompts[0].metrics;
+      expect((await rate()).status).toBe(200);
+      expect((await Eval.findById(evaluation.id))!.prompts[0].metrics).toEqual(metrics);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        id: result.id,
+        evalId: evaluation.id,
+        success: false,
+        score: 0,
+      });
+      expect(JSON.stringify(res.body)).not.toContain('PRIVATE_RATING_DETAILS');
+      expect(JSON.stringify(await EvalResult.findById(result.id!))).not.toContain(
+        'PRIVATE_RATING_DETAILS',
+      );
+    },
+  );
+});

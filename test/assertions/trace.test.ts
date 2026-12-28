@@ -1,7 +1,7 @@
 import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { hasTraceAwareAssertions, runAssertion, runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -247,3 +247,18 @@ it.each([
   const spans = createTrace([{ name: 'exec\nls', startTime: 1000, endTime: 1500, statusCode: 2 }]);
   expect(await runTraceAssertion({ type, value }, spans)).toMatchObject({ pass: false });
 });
+
+it('treats harness graders as trace-aware', () => {
+  expect(hasTraceAwareAssertions([{ type: 'promptfoo:redteam:harness:policy-applied' }])).toBe(
+    true,
+  );
+});
+
+it.each(['coding-agent:trace-completeness', 'harness:secret-placement'] as const)(
+  'fetches traces for inverse %s assertions, including nested sets',
+  (plugin) => {
+    const assertion: Assertion = { type: `not-promptfoo:redteam:${plugin}` };
+    expect(hasTraceAwareAssertions([assertion])).toBe(true);
+    expect(hasTraceAwareAssertions([{ type: 'assert-set', assert: [assertion] }])).toBe(true);
+  },
+);

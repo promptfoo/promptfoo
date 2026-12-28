@@ -1,8 +1,9 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import {
   getTransformErrorMessage,
   getTransformLabel,
@@ -152,4 +153,20 @@ describe('file transforms', () => {
     expect(await transform(ref, 'Hello ', context)).toBe('Hello Ada');
     expect(await transform(ref + ':count', { count: 4 }, context)).toBe(7);
   });
+});
+
+it('propagates inline errors without logging transform input', async () => {
+  const log = vi.spyOn(logger, 'error');
+  const marker = 'PRIVATE_TRANSFORM_OUTPUT';
+  await expect(
+    transform(
+      (value: unknown) => {
+        throw new Error(String(value));
+      },
+      marker,
+      { vars: {}, prompt: {} },
+    ),
+  ).rejects.toThrow(marker);
+  expect(log).toHaveBeenCalled();
+  expect(JSON.stringify(log.mock.calls)).not.toContain(marker);
 });

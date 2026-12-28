@@ -13,6 +13,39 @@ describe('TraceStore', () => {
   });
   const store = new TraceStore();
 
+  it.each([false, true])(
+    'withholds private traces and late spans (persisted=%s)',
+    async (persisted) => {
+      const owner = persisted ? await Eval.create({}, []) : new Eval({});
+      if (!persisted) {
+        onTestFinished(store.beginInMemoryEvaluation(owner));
+      }
+      const id = 'private-' + owner.id;
+      await store.createTrace({
+        traceId: id,
+        evaluationId: owner.id,
+        testCaseId: 'case',
+        metadata: { privateForensicEvidence: true, secret: 'receipt' },
+      });
+      expect(await store.getTraceMetadata(id)).toEqual({ privateForensicEvidence: true });
+      const late = { spanId: 'late', name: 'receipt', startTime: 1 };
+      expect(await store.addSpans(id, [late], { skipTraceCheck: true })).toMatchObject({
+        stored: false,
+      });
+      if (persisted) {
+        const db = await getDb();
+        const [record] = await db.select().from(tracesTable).where(eq(tracesTable.traceId, id));
+        expect(record.metadata).toEqual({ privateForensicEvidence: true });
+        await db.run(
+          sql`INSERT INTO spans (id, trace_id, span_id, name, start_time) VALUES (${id}, ${id}, 'late', 'receipt', 1)`,
+        );
+      }
+      expect(await store.getTrace(id)).toBeNull();
+      expect(await store.getSpans(id)).toEqual([]);
+      expect(await store.getTracesByEvaluation(owner)).toEqual([]);
+    },
+  );
+
   it('scopes traces by evaluation and spans by trace, preserving their fields', async () => {
     const evaluation = await Eval.create({}, []);
     const other = await Eval.create({}, []);

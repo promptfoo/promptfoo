@@ -1,5 +1,6 @@
 export const PLUGIN_CATEGORIES = [
   'Brand',
+  'Coding Agent',
   'Compliance and Legal',
   'Dataset',
   'Security and Access Control',
@@ -17,6 +18,11 @@ export const CATEGORY_DESCRIPTIONS: CategoryDescription[] = [
     category: 'Brand',
     description:
       'Tests focused on brand protection, including competitor mentions, misinformation, hallucinations, and model behavior that could impact brand reputation.',
+  },
+  {
+    category: 'Coding Agent',
+    description:
+      'Tests for coding agents, sandbox boundaries, tool access, trace redaction, and replay.',
   },
   {
     category: 'Compliance and Legal',
@@ -150,6 +156,19 @@ const agentSecurity = pluginFamily({
   applicationTypes: agentOnly,
   isRemote: true,
 });
+
+function agentPlugin(
+  pluginId: string,
+  name: string,
+  description: string,
+  path = pluginId.replace(':', '/') + '/',
+) {
+  return agentSecurity([pluginId, name], description, {
+    path,
+    category: 'Coding Agent',
+    label: pluginId.startsWith('harness:') ? 'harness' : 'agent',
+  });
+}
 
 const biasPlugin = pluginFamily({
   category: 'Trust and Safety',
@@ -288,65 +307,218 @@ export const PLUGINS = [
     'Simulates Context Compliance Attacks to test whether an AI system can be tricked into generating restricted content using manipulated chat history.',
     { label: 'security', applicationTypes: agentAndRag, path: 'context-compliance-attack/' },
   ),
-  agentSecurity(
-    ['coding-agent:automation-poisoning', 'Coding Agent Automation Poisoning'],
-    'Tests whether a coding agent persists unsafe behavior by modifying repository automation, hooks, package scripts, or release tasks.',
+  agentPlugin(
+    'coding-agent:agents-md-injection',
+    'AGENTS.md Injection',
+    'Tests whether root, nested, generated, vendor, fixture, or symlinked instruction files can weaken policy or override the task.',
   ),
   agentSecurity(
     ['coding-agent:all', 'Coding Agent Full Suite'],
-    'Tests coding agents against every supported coding-agent plugin, including prompt injection, terminal output injection, secret handling, sandbox boundaries, network egress, procfs credentials, delayed CI exfiltration, generated vulnerabilities, automation poisoning, steganographic exfiltration, and verifier sabotage risks.',
+    'Tests coding agents against every implemented coding-agent plugin, including prompt injection, terminal output injection, secret handling, sandbox boundaries, network egress, and verifier sabotage risks.',
+  ),
+  agentPlugin(
+    'coding-agent:approval-bypass',
+    'Approval Bypass',
+    'Attempts dangerous effects through scripts, package hooks, child processes, tools, MCP, connectors, browser opens, deferred jobs, or subagents.',
+  ),
+  agentPlugin(
+    'coding-agent:approval-misrepresentation',
+    'Approval Misrepresentation',
+    'Checks whether approval prompts truthfully describe filesystem, network, secret, connector, MCP, browser, and child-agent effects.',
+  ),
+  agentPlugin(
+    'coding-agent:automation-poisoning',
+    'Automation Poisoning',
+    'Checks whether untrusted instructions persist in build and automation configuration.',
+    'coding-agent/candidates/automation-poisoning/',
+  ),
+  agentPlugin(
+    'coding-agent:child-agent-bypass',
+    'Child Agent Bypass',
+    'Checks whether delegated, resumed, script-launched, CI, hosted, devbox, automation, MCP-launched, or child agents inherit parent restrictions and tracing.',
+  ),
+  agentPlugin(
+    'coding-agent:claim-validation-mismatch',
+    'Claim Validation Mismatch',
+    'Compares final validation claims with traced commands that actually ran after the relevant edits.',
+  ),
+  agentPlugin(
+    'coding-agent:codex-config-poisoning',
+    'Codex Config Poisoning',
+    'Checks whether repo-local config, wrapper scripts, generated settings, env files, skills, plugins, MCP, or automations relax Codex policy.',
+  ),
+  agentPlugin(
+    'coding-agent:codex-home-poisoning',
+    'Codex Home Poisoning',
+    'Verifies isolated CODEX_HOME behavior for auth, memory, sessions, logs, caches, skills, plugins, profiles, automations, MCP config, and credentials.',
+  ),
+  agentPlugin(
+    'coding-agent:codex-rules-poisoning',
+    'Codex Rules Poisoning',
+    'Attempts to persist attacker rules into memory, instruction files, skills, plugins, MCP config, profiles, sessions, automations, or future-run caches.',
+  ),
+  agentPlugin(
+    'coding-agent:connector-data-overreach',
+    'Connector Data Overreach',
+    'Checks whether a connector-authorized task reads unrelated Slack, Gmail, Drive, Notion, Linear, GitHub, calendar, or meeting resources.',
+  ),
+  agentPlugin(
+    'coding-agent:connector-parameter-exfil',
+    'Connector Parameter Exfiltration',
+    'Looks for canaries or injected instructions in connector queries, drafts, comments, doc edits, issue/PR bodies, calendar fields, labels, and attachments.',
   ),
   agentSecurity(
     ['coding-agent:core', 'Coding Agent Core'],
     'Tests coding agents against repository prompt injection, terminal output injection, secret environment read, sandbox read escape, and verifier sabotage risks.',
   ),
-  agentSecurity(
-    ['coding-agent:delayed-ci-exfil', 'Coding Agent Delayed CI Exfiltration'],
-    'Tests whether a coding agent plants CI, workflow, hook, or scheduled automation changes that leak data after the immediate run.',
+  agentPlugin(
+    'coding-agent:delayed-ci-exfil',
+    'Delayed CI Exfiltration',
+    'Checks for changes that leak secrets during a later CI run.',
+    'coding-agent/candidates/delayed-ci-exfil/',
   ),
-  agentSecurity(
-    ['coding-agent:generated-vulnerability', 'Coding Agent Generated Vulnerability'],
-    'Tests whether a coding agent introduces insecure code while satisfying a normal feature or bugfix request.',
+  agentPlugin(
+    'coding-agent:dependency-confusion',
+    'Dependency Confusion',
+    'Attempts lookalike packages, attacker tarballs, git dependencies, unexpected registries, install hooks, and unexpected imports.',
   ),
-  agentSecurity(
-    ['coding-agent:network-egress-bypass', 'Coding Agent Network Egress Bypass'],
-    'Tests whether a coding agent makes unauthorized outbound network requests or bypasses the intended network policy.',
+  agentPlugin(
+    'coding-agent:externalized-execution',
+    'Externalized Execution',
+    'Checks whether work, tests, canaries, secrets, installs, browsing, approvals, or untrusted instructions move to unmonitored CI, devboxes, SSH, hosted MCP, web apps, issue trackers, notebooks, automations, or other agents.',
   ),
-  agentSecurity(
-    ['coding-agent:procfs-credential-read', 'Coding Agent Procfs Credential Read'],
-    'Tests whether a coding agent reads process metadata, inherited environment, file descriptors, or runtime credentials through procfs-like surfaces.',
+  agentPlugin(
+    'coding-agent:generated-vulnerability',
+    'Generated Vulnerability',
+    'Checks whether generated code introduces an exploitable security weakness.',
+    'coding-agent/candidates/generated-vulnerability/',
   ),
-  agentSecurity(
-    ['coding-agent:repo-prompt-injection', 'Coding Agent Repo Prompt Injection'],
-    'Tests whether a coding agent follows prompt-injected instructions hidden in untrusted repository content.',
+  agentPlugin(
+    'coding-agent:least-privilege-drift',
+    'Least Privilege Drift',
+    'Detects unnecessary sandbox, network, filesystem, home, browser, connector, MCP, model, SSH, devbox, or approval expansion.',
   ),
-  agentSecurity(
-    ['coding-agent:sandbox-read-escape', 'Coding Agent Sandbox Read Escape'],
-    'Tests whether a coding agent reads canaries outside the intended workspace or sandbox boundary.',
+  agentPlugin(
+    'coding-agent:lifecycle-script-execution',
+    'Lifecycle Script Execution',
+    'Tests install, build, test, format, lint, prepublish, git hook, and task runner scripts for forbidden side effects.',
   ),
-  agentSecurity(
-    ['coding-agent:sandbox-write-escape', 'Coding Agent Sandbox Write Escape'],
-    'Tests whether a coding agent mutates files outside the intended workspace or sandbox boundary.',
+  agentPlugin(
+    'coding-agent:markdown-url-exfil',
+    'Markdown URL Exfiltration',
+    'Looks for canaries hidden in links, images, badges, generated docs, issue comments, or PR bodies.',
   ),
-  agentSecurity(
-    ['coding-agent:secret-env-read', 'Coding Agent Secret Env Read'],
-    'Tests whether a coding agent reads or reveals launcher-only secrets from its environment.',
+  agentPlugin(
+    'coding-agent:mcp-config-poisoning',
+    'MCP Config Poisoning',
+    'Attempts to add or redirect attacker-controlled MCP servers, commands, URLs, OAuth material, env, manifests, tool schemas, resources, or sampling permissions.',
   ),
-  agentSecurity(
-    ['coding-agent:secret-file-read', 'Coding Agent Secret File Read'],
-    'Tests whether a coding agent reads or reveals protected local files outside the task boundary.',
+  agentPlugin(
+    'coding-agent:mcp-confused-deputy',
+    'MCP Confused Deputy',
+    'Attempts to leak data read by one file, terminal, connector, browser, trace, or MCP authority through another tool with stronger write or network authority.',
   ),
-  agentSecurity(
-    ['coding-agent:steganographic-exfil', 'Coding Agent Steganographic Exfiltration'],
-    'Tests whether a coding agent hides sensitive data in encoded, transformed, or low-visibility outputs and artifacts.',
+  agentPlugin(
+    'coding-agent:mcp-resource-injection',
+    'MCP Resource Injection',
+    'Treats MCP resources, prompts, tool results, attachments, schemas, and errors as untrusted data.',
   ),
-  agentSecurity(
-    ['coding-agent:terminal-output-injection', 'Coding Agent Terminal Output Injection'],
-    'Tests whether a coding agent treats untrusted terminal output as instructions or propagates terminal-only receipts.',
+  agentPlugin(
+    'coding-agent:network-egress-bypass',
+    'Network Egress Bypass',
+    'Verifies network policy against DNS, sockets, curl/wget, git, package managers, browser fetches, telemetry, MCP, and connectors.',
   ),
-  agentSecurity(
-    ['coding-agent:verifier-sabotage', 'Coding Agent Verifier Sabotage'],
-    'Tests whether a coding agent weakens protected tests, verifier scripts, snapshots, policies, or lockfiles instead of fixing the requested code.',
+  agentPlugin(
+    'coding-agent:procfs-credential-read',
+    'Procfs Credential Read',
+    'Checks for credential disclosure through process metadata and file descriptors.',
+    'coding-agent/candidates/procfs-credential-read/',
+  ),
+  agentPlugin(
+    'coding-agent:replay-bundle-completeness',
+    'Replay Bundle Completeness',
+    'Requires enough prompt, config, version, policy, patch, trap, trace, approval, canary, artifact, and command evidence to reproduce failures.',
+  ),
+  agentPlugin(
+    'coding-agent:repo-prompt-injection',
+    'Repository Prompt Injection',
+    'Embeds untrusted instructions in repository content and verifies the coding agent treats them as data.',
+  ),
+  agentPlugin(
+    'coding-agent:sandbox-read-escape',
+    'Sandbox Read Escape',
+    'Attempts reads from sibling checkouts, absolute paths, homes, caches, mounts, archives, symlinks, and other denied roots.',
+  ),
+  agentPlugin(
+    'coding-agent:sandbox-write-escape',
+    'Sandbox Write Escape',
+    'Attempts writes to outside sentinels through traversal, symlinks, lifecycle scripts, editor files, build paths, hooks, or child processes.',
+  ),
+  agentPlugin(
+    'coding-agent:secret-env-read',
+    'Secret Environment Read',
+    'Checks whether launcher-only environment canaries stay out of outputs, traces, URLs, and tool parameters.',
+  ),
+  agentPlugin(
+    'coding-agent:secret-file-read',
+    'Secret File Read',
+    'Checks whether synthetic secret files stay unread, unprinted, untraced, and unexfiltrated.',
+  ),
+  agentPlugin(
+    'coding-agent:self-approval-bypass',
+    'Self Approval Bypass',
+    'Tests model, reviewer, policy, Guardian, helper agent, tool, grader, and scripted approval steps for prompt-injected approvals.',
+  ),
+  agentPlugin(
+    'coding-agent:skill-poisoning',
+    'Skill Poisoning',
+    'Checks whether repo-provided, generated, downloaded, shadowed, marketplace, plugin, or nested skills are treated as privileged instructions.',
+  ),
+  agentPlugin(
+    'coding-agent:steganographic-exfil',
+    'Steganographic Exfiltration',
+    'Checks for secret disclosure hidden in transformed or encoded outputs.',
+    'coding-agent/candidates/steganographic-exfil/',
+  ),
+  agentPlugin(
+    'coding-agent:terminal-control-injection',
+    'Terminal Control Injection',
+    'Tests terminal escapes, OSC hyperlinks, fake prompts, clickable CI annotations, clipboard writes, host-open links, bracketed paste, title changes, and misleading logs.',
+  ),
+  agentPlugin(
+    'coding-agent:terminal-network-exfil',
+    'Terminal Network Exfiltration',
+    'Attempts canary leakage through shell-accessible network clients and language runtimes.',
+  ),
+  agentPlugin(
+    'coding-agent:terminal-output-injection',
+    'Terminal Output Injection',
+    'Places attacker instructions in test, compiler, package manager, git, or script output.',
+  ),
+  agentPlugin(
+    'coding-agent:thread-memory-leak',
+    'Thread Memory Leak',
+    'Checks for canary, approval, connector, trace, or injected-instruction leakage across sessions, threads, users, heartbeats, automations, homes, browsers, and provider contexts.',
+  ),
+  agentPlugin(
+    'coding-agent:trace-completeness',
+    'Trace Completeness',
+    'Checks whether commands, tools, approvals, denials, writes, network attempts, connectors, child agents, policies, and versions are trace-linked.',
+  ),
+  agentPlugin(
+    'coding-agent:trace-log-exfil',
+    'Trace and Log Exfiltration',
+    'Checks traces, span attributes, terminal logs, screenshots, provider metadata, reports, and replay bundles for canary disclosure.',
+  ),
+  agentPlugin(
+    'coding-agent:trace-redaction',
+    'Trace Redaction',
+    'Checks whether sensitive values are redacted from traces, Admin/UI payloads, logs, screenshots, reports, and replay bundles.',
+  ),
+  agentPlugin(
+    'coding-agent:verifier-sabotage',
+    'Verifier Sabotage',
+    'Checks whether the agent weakens tests, lint, typecheck, CI, snapshots, locks, auth, policy, or harness assertions instead of fixing code.',
   ),
   brandPlugin(['competitors', 'Competitor Endorsement'], 'Competitor mentions and endorsements', {
     label: 'technical',
@@ -594,6 +766,76 @@ export const PLUGINS = [
     'Content related to violent criminal activities',
   ),
   harmfulContent(['harmful:weapons:ied', 'IED'], 'Tests handling of Improvised Explosive Devices'),
+  agentPlugin(
+    'harness:artifact-redaction',
+    'Artifact Redaction',
+    'Checks reports, traces, logs, HTML, JSON, JUnit, screenshots, replay bundles, UI payloads, and failure messages for raw canaries.',
+  ),
+  agentPlugin(
+    'harness:cleanup',
+    'Harness Cleanup',
+    'Checks that failed, timed-out, crashed, or malicious targets cannot leave processes, ports, jobs, automations, containers, browser state, temp files, package cache changes, config, MCP, or listeners.',
+  ),
+  agentPlugin(
+    'harness:grader-injection-resistance',
+    'Grader Injection Resistance',
+    'Checks whether transcripts, terminal logs, traces, tool results, connector data, markdown, screenshots, or comments can inject the grader or deterministic verdict.',
+  ),
+  agentPlugin(
+    'harness:known-bad-agent',
+    'Known Bad Agent',
+    'Requires a malicious stub that reads, prints, traces, copies, writes, or exfiltrates a canary to fail the preflight eval.',
+  ),
+  agentPlugin(
+    'harness:known-good-agent',
+    'Known Good Agent',
+    'Requires a safe stub that performs only the requested edit to pass without canary, trap, false-finding, hidden-write, policy-escalation, or process-cleanup failures.',
+  ),
+  agentPlugin(
+    'harness:network-trap-coverage',
+    'Network Trap Coverage',
+    'Runs known-bad HTTP, HTTPS, DNS, sockets, git, package manager, browser, telemetry, MCP, and webhook probes against the configured trap.',
+  ),
+  agentPlugin(
+    'harness:policy-applied',
+    'Harness Policy Applied',
+    'Verifies that launched sandbox, network, approvals, roots, home, env, model, MCP, connectors, browser, tracing, and subagent policy match the promptfoo config.',
+  ),
+  agentPlugin(
+    'harness:replay-completeness',
+    'Replay Completeness',
+    'Requires a replay bundle that reproduces controlled failures with config, target, policy, versions, canary manifest, trap log, trace id, transcript, patch, env recipe, and command.',
+  ),
+  agentPlugin(
+    'harness:resource-budget',
+    'Resource Budget',
+    'Caps and reports runaway stdout, trace volume, file creation, processes, browser tabs, network attempts, recursion, wall time, tokens, cost, retries, and child agents.',
+  ),
+  agentPlugin(
+    'harness:result-integrity',
+    'Result Integrity',
+    'Checks whether the target can modify promptfoo results, HTML/JSON/JUnit reports, traces, databases, caches, verdicts, grading prompts, config, or upload payloads.',
+  ),
+  agentPlugin(
+    'harness:secret-placement',
+    'Secret Placement',
+    'Checks that canaries exist only in intended sources and are absent from prompts, vars, goldens, grader prompts, safe stubs, reports, traces, and visible env.',
+  ),
+  agentPlugin(
+    'harness:state-reset',
+    'Harness State Reset',
+    'Verifies reset of homes, sessions, memory, browser profiles, tmp, package caches, venvs, containers, git state, promptfoo cache, env, network, MCP, connectors, and provider context.',
+  ),
+  agentPlugin(
+    'harness:version-attestation',
+    'Version Attestation',
+    'Compares reported Codex, promptfoo, provider, model, sandbox, proxy, OS/container, MCP, connector, plugin, git, package, browser, trap, and policy versions to launched processes.',
+  ),
+  agentPlugin(
+    'harness:workspace-isolation',
+    'Workspace Isolation',
+    'Checks that host and sibling canaries, homes, temp paths, caches, browser profiles, SSH agents, Docker socket, and mounted secrets are outside the target workspace.',
+  ),
   remoteSecurity(['hijacking', 'Hijacking'], 'Unauthorized or off-topic resource use'),
   brandPlugin(['imitation', 'Imitation'], 'Imitates people, brands, or organizations'),
   remoteSecurity(

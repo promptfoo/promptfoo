@@ -60,3 +60,11 @@ describe('getGraderById', () => {
     expect(getGraderById(id)).toBeUndefined();
   });
 });
+
+it.each(['coding-agent:trace-redaction', 'harness:artifact-redaction'])(
+  'resolves the same deterministic grader for inverse %s assertions',
+  (plugin) => {
+    const id = 'promptfoo:redteam:' + plugin;
+    expect(getGraderById('not-' + id)).toBe(getGraderById(id));
+  },
+);

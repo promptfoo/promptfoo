@@ -2,8 +2,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { getDb } from '../../../src/database';
 import { evalsTable } from '../../../src/database/tables';
 import { runDbMigrations } from '../../../src/migrate';
+import Eval from '../../../src/models/eval';
 import { createApp } from '../../../src/server/server';
 import { getTraceStore } from '../../../src/tracing/store';
+import { createEvaluateResult } from '../../factories/eval';
 import { setupTestServer } from '../../util/testServer';
 
 const api = setupTestServer(createApp, runDbMigrations);
@@ -43,4 +45,43 @@ it('reports lookup failures without exposing database details', async () => {
   vi.spyOn(getTraceStore(), 'getTrace').mockRejectedValue(error);
   await api.get(root + 'evaluation/target').expect(500, { error: 'Failed to fetch traces' });
   await api.get(root + 'chosen').expect(500, { error: 'Failed to fetch trace' });
+});
+
+it.each([false, true])(
+  'hides a private row in trace detail and list requests (stored flag: %s)',
+  async (flag) => {
+    const record = await Eval.create({}, []);
+    const traceId = record.id + '-private';
+    const store = getTraceStore();
+    await record.addResult(
+      createEvaluateResult({
+        testIdx: 0,
+        promptIdx: 0,
+        traceId,
+        testCase: { assert: [{ type: 'promptfoo:redteam:coding-agent:trace-redaction' }] },
+      }),
+    );
+    await store.createTrace({
+      traceId,
+      evaluationId: record.id,
+      testCaseId: '0-0',
+      metadata: { privateForensicEvidence: flag },
+    });
+    await api.get(root + traceId).expect(404, { error: 'Trace not found' });
+    await api.get(root + 'evaluation/' + record.id).expect(200, { traces: [] });
+  },
+);
+it('serves only public standalone traces when no eval record exists', async () => {
+  const trace = { evaluationId: 'missing', testCaseId: '0-0', traceId: 'public', spans: [] };
+  const privateTrace = {
+    ...trace,
+    traceId: 'private',
+    metadata: { privateForensicEvidence: true },
+  };
+  const store = getTraceStore();
+  vi.spyOn(store, 'getTracesByEvaluation').mockResolvedValue([trace, privateTrace]);
+  vi.spyOn(store, 'getTrace').mockResolvedValueOnce(trace).mockResolvedValueOnce(privateTrace);
+  await api.get(root + 'evaluation/missing').expect(200, { traces: [trace] });
+  await api.get(root + 'public').expect(200, { trace });
+  await api.get(root + 'private').expect(404, { error: 'Trace not found' });
 });

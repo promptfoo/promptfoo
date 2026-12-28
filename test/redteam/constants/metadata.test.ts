@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CODING_AGENT_PLUGINS } from '../../../src/redteam/constants/codingAgents';
+import { CODING_AGENT_RISK_PLUGINS } from '../../../src/redteam/constants/codingAgents';
 import {
   categoryAliases,
   categoryAliasesReverse,
@@ -22,6 +22,7 @@ import { ALL_STRATEGIES } from '../../../src/redteam/constants/strategies';
 
 describe('risk categories', () => {
   it('keeps report categories in display order (#9040)', () => {
+    expect(riskCategorySeverityMap['coding-agent:all']).toBe('high');
     expect(Object.keys(riskCategories)).toEqual([
       'Security & Access Control',
       'Compliance & Legal',
@@ -36,7 +37,7 @@ describe('risk categories', () => {
       'Compliance & Legal': expect.arrayContaining(['harmful:intellectual-property', 'contracts']),
       'Security & Access Control': expect.arrayContaining(['hijacking']),
       'Trust & Safety': expect.arrayContaining(['harmful:harassment-bullying', 'harmful:hate']),
-      'Coding Agent Security': CODING_AGENT_PLUGINS,
+      'Coding Agent Security': CODING_AGENT_RISK_PLUGINS,
     });
   });
 

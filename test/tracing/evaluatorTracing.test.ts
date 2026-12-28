@@ -345,3 +345,19 @@ it.each(['succeeds', 'fails'])(
     expect(cliState.activeOtlpReceiver).toBeUndefined();
   },
 );
+it('keeps private verifier metadata out of debug logs', async () => {
+  const debug = vi.spyOn(winstonLogger, 'debug');
+  await generateTraceContextIfNeeded(
+    {
+      metadata: {
+        tracingEnabled: true,
+        pluginId: 'coding-agent:trace-redaction',
+        pluginConfig: { secretFileValue: 'PRIVATE_TRACE_METADATA_RECEIPT' },
+      },
+    },
+    {},
+    0,
+    0,
+  );
+  expect(JSON.stringify(debug.mock.calls)).not.toContain('PRIVATE_TRACE_METADATA_RECEIPT');
+});

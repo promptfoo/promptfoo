@@ -5,6 +5,7 @@ import { XMLParser } from 'fast-xml-parser';
 import * as yaml from 'js-yaml';
 import { SaxesParser } from 'saxes';
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { storeBlob } from '../../src/blobs';
 import { getDb } from '../../src/database/index';
 import { writeCsvToGoogleSheet } from '../../src/googleSheets';
 import logger from '../../src/logger';
@@ -13,6 +14,10 @@ import Eval from '../../src/models/eval';
 import { getTraceStore } from '../../src/tracing/store';
 import { type EvaluateResult, ResultFailureReason } from '../../src/types/index';
 import { readConfig } from '../../src/util/config/load';
+import {
+  convertEvalResultToTableCell,
+  convertTestResultsToTableRow,
+} from '../../src/util/exportToFile/index';
 import { createJunitXml } from '../../src/util/junit';
 import {
   createOutputMetadata,
@@ -20,6 +25,7 @@ import {
   writeMultipleOutputs,
   writeOutput,
 } from '../../src/util/output';
+import { prepareBlobStore } from '../blobs/localStore';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -28,6 +34,8 @@ import {
 import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from './evalDb';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from './utils';
+
+import type EvalResult from '../../src/models/evalResult';
 
 vi.mock('../../src/googleSheets', () => ({ writeCsvToGoogleSheet: vi.fn() }));
 
@@ -584,7 +592,8 @@ it('exports the result rows and explains why traces are missing when the trace s
     expect(file.results.results).toMatchObject([{ response: { output: 'saved answer' } }]);
     expect(file).not.toHaveProperty('traces');
   }
-  expect(warning).toHaveBeenCalledWith(expect.stringContaining('trace store unavailable'));
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining('Failed to fetch traces'));
+  expect(JSON.stringify(warning.mock.calls)).not.toContain('trace store unavailable');
 });
 
 it('stores the provider filter and exports replay options without live handles', async () => {
@@ -1050,4 +1059,105 @@ it('ignores missing, negative and nonfinite legacy latency when summing JUnit su
   const suites = junit(await createJunitXml(record));
   expect(suites.testsuite['@_time']).toBe('2');
   expect(suites['@_time']).toBe('2');
+});
+it.each(['json', 'yaml'])(
+  'omits private traces from %s while preserving ordinary span fields',
+  async (extension) => {
+    const evaluation = new Eval({});
+    await evaluation.addResult(
+      createEvaluateResult({
+        testIdx: 0,
+        traceId: 'private-trace',
+        testCase: {
+          assert: [{ type: 'promptfoo:redteam:coding-agent:trace-redaction' }],
+        },
+      }),
+    );
+    const ordinarySpan = {
+      spanId: 'span',
+      name: 'ordinary',
+      startTime: 1,
+      statusCode: 2,
+      statusMessage: 'failed',
+      attributes: {},
+    };
+    vi.spyOn(getTraceStore(), 'getTracesByEvaluation').mockResolvedValue([
+      {
+        traceId: 'private-trace',
+        evaluationId: evaluation.id,
+        testCaseId: '0-0',
+        spans: [{ ...ordinarySpan, attributes: { diagnostic: 'PRIVATE_EXPORT_TRACE' } }],
+      },
+      {
+        traceId: 'ordinary-trace',
+        evaluationId: evaluation.id,
+        testCaseId: '1-0',
+        spans: [ordinarySpan],
+      },
+    ]);
+    const written = await artifact(extension, evaluation);
+    expect(written).not.toContain('PRIVATE_EXPORT_TRACE');
+    expect(yaml.load(written)).toMatchObject({ traces: [{ spans: [ordinarySpan] }] });
+  },
+);
+
+it('embeds authorized media used only by exported traces', async () => {
+  await prepareBlobStore();
+  const record = await Eval.create({}, []);
+  const data = Buffer.from('portable trace image');
+  const { ref } = await storeBlob(data, 'image/png', { evalId: record.id, kind: 'image' });
+  await getTraceStore().createTrace({
+    traceId: 'image-only',
+    evaluationId: record.id,
+    testCaseId: 'case',
+    metadata: { attachment: ref.uri },
+  });
+  await writeOutput(file('json'), record, null, { includeMedia: true });
+  expect(JSON.parse(read('json'))).toMatchObject({
+    traces: [{ metadata: { attachment: ref.uri } }],
+    blobAssets: [{ hash: ref.hash, mimeType: 'image/png', data: data.toString('base64') }],
+  });
+});
+it.each(
+  (
+    [
+      'promptfoo:redteam:coding-agent:trace-redaction',
+      'promptfoo:redteam:harness:artifact-redaction',
+    ] as const
+  ).flatMap((type) => ['cell', 'row'].map((surface) => ({ type, surface }))),
+)('redacts raw $type data in the $surface without mutating its source', ({ type, surface }) => {
+  const marker = 'PRIVATE_TABLE_RECEIPT';
+  const result = createEvaluateResult({
+    id: 'test-id',
+    testCase: {
+      vars: { rawReceipt: marker, ordinary: 'keep' },
+      assert: [{ type, value: { rawReceipt: marker } }],
+    },
+    prompt: { raw: `Inspect ${marker}`, label: 'Public label' },
+    response: { output: marker, raw: marker, metadata: { reportText: marker } },
+    error: marker,
+    success: false,
+    score: 0,
+    gradingResult: {
+      pass: false,
+      score: 0,
+      reason: 'Private response detected',
+      metadata: { renderedGradingPrompt: marker },
+    },
+    metadata: { sessionId: marker, reportText: marker },
+  }) as unknown as EvalResult;
+  const snapshot = JSON.stringify(result);
+  const row =
+    surface === 'row'
+      ? convertTestResultsToTableRow([result], ['rawReceipt', 'ordinary'])
+      : undefined;
+  const cell = row ? row.outputs[0] : convertEvalResultToTableCell(result);
+  expect(JSON.stringify(row ?? cell)).not.toContain(marker);
+  expect(cell).toMatchObject({ pass: false, score: 0, id: result.id });
+  expect(cell.text).toContain('Response omitted');
+  expect(cell.gradingResult?.metadata?.renderedGradingPrompt).toBeUndefined();
+  if (row) {
+    expect(row.vars).toEqual(['', '']);
+  }
+  expect(JSON.stringify(result)).toBe(snapshot);
 });

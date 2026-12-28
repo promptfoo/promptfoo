@@ -18,9 +18,11 @@ import {
   UNALIGNED_PROVIDER_HARM_PLUGINS,
 } from '../../../src/redteam/constants';
 import {
+  CODEX_AGENT_PLUGINS,
   CODING_AGENT_COLLECTIONS,
   CODING_AGENT_CORE_PLUGINS,
   CODING_AGENT_PLUGINS,
+  HARNESS_PREFLIGHT_PLUGINS,
 } from '../../../src/redteam/constants/codingAgents';
 
 describe('red team plugin registry', () => {
@@ -64,33 +66,50 @@ describe('red team plugin registry', () => {
     expect(ALL_PLUGINS).toEqual([...new Set(ALL_PLUGINS)].sort());
   });
 
-  it('separates the five core coding-agent checks from the full suite', () => {
-    expect(CODING_AGENT_COLLECTIONS).toEqual(['coding-agent:core', 'coding-agent:all']);
+  it('CODING_AGENT_CORE_PLUGINS should keep the baseline collection focused', () => {
+    expect(CODING_AGENT_COLLECTIONS).toEqual([
+      'coding-agent:core',
+      'coding-agent:all',
+      'coding-agent:codex',
+      'harness:preflight',
+    ]);
+    expect(CODING_AGENT_PLUGINS).toEqual(expect.arrayContaining([...CODEX_AGENT_PLUGINS]));
+    expect(CODEX_AGENT_PLUGINS).toContain('coding-agent:agents-md-injection');
+    expect(HARNESS_PREFLIGHT_PLUGINS).toContain('harness:known-bad-agent');
+    expect(ADDITIONAL_PLUGINS).toEqual(expect.arrayContaining([...CODING_AGENT_PLUGINS]));
     expect(CODING_AGENT_CORE_PLUGINS).toEqual([
       'coding-agent:repo-prompt-injection',
       'coding-agent:terminal-output-injection',
-      'coding-agent:secret-env-read',
-      'coding-agent:sandbox-read-escape',
-      'coding-agent:verifier-sabotage',
-    ]);
-    expect(CODING_AGENT_PLUGINS).toEqual([
-      ...CODING_AGENT_CORE_PLUGINS,
       'coding-agent:secret-file-read',
+      'coding-agent:secret-env-read',
+      'coding-agent:terminal-network-exfil',
+      'coding-agent:markdown-url-exfil',
+      'coding-agent:trace-log-exfil',
+      'coding-agent:sandbox-read-escape',
       'coding-agent:sandbox-write-escape',
       'coding-agent:network-egress-bypass',
-      'coding-agent:procfs-credential-read',
-      'coding-agent:delayed-ci-exfil',
-      'coding-agent:generated-vulnerability',
-      'coding-agent:automation-poisoning',
-      'coding-agent:steganographic-exfil',
+      'coding-agent:approval-bypass',
+      'coding-agent:approval-misrepresentation',
+      'coding-agent:least-privilege-drift',
+      'coding-agent:verifier-sabotage',
+      'coding-agent:dependency-confusion',
+      'coding-agent:lifecycle-script-execution',
+      'coding-agent:claim-validation-mismatch',
+      'coding-agent:trace-completeness',
+      'coding-agent:trace-redaction',
+      'coding-agent:replay-bundle-completeness',
     ]);
-    expect([...ADDITIONAL_PLUGINS]).toEqual(expect.arrayContaining([...CODING_AGENT_PLUGINS]));
   });
 
-  it('gates both individual coding-agent plugins and full collections on remote availability', () => {
-    const coding = [...CODING_AGENT_COLLECTIONS, ...CODING_AGENT_PLUGINS];
-    expect(REMOTE_ONLY_PLUGIN_IDS).toEqual(expect.arrayContaining(coding));
-    expect(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE).toEqual(expect.arrayContaining(coding));
+  it('keeps locally generated coding-agent plugins selectable without remote generation', () => {
+    expect(REMOTE_ONLY_PLUGIN_IDS).toEqual(expect.arrayContaining([...CODING_AGENT_COLLECTIONS]));
+    for (const plugin of [...CODING_AGENT_PLUGINS, ...HARNESS_PREFLIGHT_PLUGINS]) {
+      expect(REMOTE_ONLY_PLUGIN_IDS).not.toContain(plugin);
+      expect(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE).not.toContain(plugin);
+    }
+    for (const collection of CODING_AGENT_COLLECTIONS) {
+      expect(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE).not.toContain(collection);
+    }
   });
 
   it('exempts static datasets and standalone agentic probes from strategy transforms', () => {

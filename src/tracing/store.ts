@@ -122,7 +122,12 @@ function computeDepth(
 }
 
 export class TraceStore {
-  private db: Awaited<ReturnType<typeof getDb>> | null = null;
+  constructor(
+    private db:
+      | (Pick<Awaited<ReturnType<typeof getDb>>, 'insert' | 'select' | 'transaction'> &
+          Partial<Pick<Awaited<ReturnType<typeof getDb>>, 'batch'>>)
+      | null = null,
+  ) {}
 
   // Exporters and OTLP requests carry IDs, not the evaluator's async context. Route
   // those IDs only until the last flush. Afterwards only the owning eval can read
@@ -163,9 +168,13 @@ export class TraceStore {
     if (this.activeTraces.has(trace.traceId)) {
       return;
     }
+    const metadata =
+      trace.metadata?.privateForensicEvidence === true
+        ? Object.freeze({ privateForensicEvidence: true })
+        : trace.metadata;
     const memory = this.activeEvaluations.get(trace.evaluationId);
     if (memory) {
-      const entry = { trace, spans: new Map<string, SpanData>() };
+      const entry = { trace: { ...trace, metadata }, spans: new Map<string, SpanData>() };
       memory.set(trace.traceId, entry);
       this.activeTraces.set(trace.traceId, entry);
       return;
@@ -182,7 +191,7 @@ export class TraceStore {
           evaluationId: trace.evaluationId,
           testCaseId: trace.testCaseId,
           createdAt: Date.now(),
-          metadata: trace.metadata,
+          metadata,
         })
         .onConflictDoNothing({ target: tracesTable.traceId })
         .run();
@@ -200,6 +209,9 @@ export class TraceStore {
   ): Promise<{ stored: boolean; reason?: string }> {
     const memory = this.activeTraces.get(traceId);
     if (memory) {
+      if (memory.trace.metadata?.privateForensicEvidence === true) {
+        return { stored: false, reason: 'Trace is private' };
+      }
       for (const span of spans) {
         if (!memory.spans.has(span.spanId)) {
           memory.spans.set(span.spanId, { ...span, attributes: attributesForStorage(span) });
@@ -211,29 +223,25 @@ export class TraceStore {
       logger.debug(`[TraceStore] Adding ${spans.length} spans to trace ${traceId}`);
       const db = await this.getDatabase();
 
-      // Only verify trace exists if not skipping the check (for OTLP scenarios)
-      if (options?.skipTraceCheck) {
-        logger.debug(`[TraceStore] Skipping trace existence check for OTLP scenario`);
-      } else {
-        logger.debug(`[TraceStore] Verifying trace ${traceId} exists`);
-        const trace = await db
-          .select()
-          .from(tracesTable)
-          .where(eq(tracesTable.traceId, traceId))
-          .limit(1);
-
-        if (trace.length === 0) {
-          const message =
-            `[TraceStore] Trace ${traceId} not found, skipping ${spans.length} spans. ` +
-            `This may indicate spans arrived before trace was created.`;
-          if (options?.warnIfMissingTrace === false) {
-            logger.debug(message);
-          } else {
-            logger.warn(message);
-          }
-          return { stored: false, reason: `Trace ${traceId} not found` };
+      // Imports and delayed OTLP batches must respect older traces marked as private.
+      const trace = await db
+        .select({ metadata: tracesTable.metadata })
+        .from(tracesTable)
+        .where(eq(tracesTable.traceId, traceId))
+        .limit(1);
+      if (trace[0]?.metadata?.privateForensicEvidence === true) {
+        return { stored: false, reason: 'Trace is private' };
+      }
+      if (!options?.skipTraceCheck && trace.length === 0) {
+        const message =
+          `[TraceStore] Trace ${traceId} not found, skipping ${spans.length} spans. ` +
+          `This may indicate spans arrived before trace was created.`;
+        if (options?.warnIfMissingTrace === false) {
+          logger.debug(message);
+        } else {
+          logger.warn(message);
         }
-        logger.debug(`[TraceStore] Trace ${traceId} found, proceeding with span insertion`);
+        return { stored: false, reason: `Trace ${traceId} not found` };
       }
 
       const spanRecords = spans.map((span) => {
@@ -263,8 +271,11 @@ export class TraceStore {
           .values(spanRecords.slice(offset, offset + batchSize))
           .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
 
-      if (spanRecords.length <= batchSize) {
-        await insert(0).run();
+      if (!db.batch || spanRecords.length <= batchSize) {
+        // Import may supply its open transaction, which already covers all chunks.
+        for (let offset = 0; offset < spanRecords.length; offset += batchSize) {
+          await insert(offset).run();
+        }
       } else {
         // libSQL batches are atomic and retain the connection's lock retry policy.
         const rest = [];
@@ -295,7 +306,9 @@ export class TraceStore {
     if (typeof evaluation !== 'string' && !evaluation.persisted) {
       const traces = this.memoryByOwner.get(evaluation);
       return traces
-        ? Array.from(traces.values(), (t) => serializeMemoryTrace(t, shouldSanitize))
+        ? Array.from(traces.values())
+            .filter((t) => t.trace.metadata?.privateForensicEvidence !== true)
+            .map((t) => serializeMemoryTrace(t, shouldSanitize))
         : [];
     }
     const evaluationId = typeof evaluation === 'string' ? evaluation : evaluation.id;
@@ -306,10 +319,10 @@ export class TraceStore {
         return [];
       }
 
-      const traces = await db
-        .select()
-        .from(tracesTable)
-        .where(eq(tracesTable.evaluationId, evaluationId));
+      // Older stores may already contain private spans. Exclude them in both queries.
+      const visible = sql`${tracesTable.evaluationId}=${evaluationId}
+        AND json_type(${tracesTable.metadata}, '$.privateForensicEvidence') IS NOT 'true'`;
+      const traces = await db.select().from(tracesTable).where(visible);
 
       if (!traces.length) {
         return [];
@@ -330,7 +343,7 @@ export class TraceStore {
         .select({ span: spansTable })
         .from(spansTable)
         .innerJoin(tracesTable, eq(tracesTable.traceId, spansTable.traceId))
-        .where(eq(tracesTable.evaluationId, evaluationId));
+        .where(visible);
       for (const { span } of spans) {
         byId.get(span.traceId)?.spans.push(serializeSpan(span, shouldSanitize));
       }
@@ -349,7 +362,9 @@ export class TraceStore {
 
     const memory = this.activeTraces.get(traceId);
     if (memory) {
-      return serializeMemoryTrace(memory, shouldSanitize);
+      return memory.trace.metadata?.privateForensicEvidence === true
+        ? null
+        : serializeMemoryTrace(memory, shouldSanitize);
     }
     try {
       logger.debug(`[TraceStore] Fetching trace ${traceId}`);
@@ -361,7 +376,7 @@ export class TraceStore {
         .where(eq(tracesTable.traceId, traceId))
         .limit(1);
 
-      if (traces.length === 0) {
+      if (traces.length === 0 || traces[0].metadata?.privateForensicEvidence === true) {
         logger.debug(`[TraceStore] Trace ${traceId} not found`);
         return null;
       }
@@ -397,6 +412,9 @@ export class TraceStore {
         .where(eq(tracesTable.traceId, traceId))
         .limit(1);
 
+      if (traces[0]?.metadata?.privateForensicEvidence === true) {
+        return { privateForensicEvidence: true };
+      }
       return traces.length > 0 ? (traces[0].metadata ?? {}) : undefined;
     } catch (error) {
       logger.error(`[TraceStore] Failed to get trace metadata: ${error}`);
@@ -462,6 +480,9 @@ export class TraceStore {
     try {
       logger.debug(`[TraceStore] Fetching spans for trace ${traceId}`);
       const memory = this.activeTraces.get(traceId);
+      if (memory?.trace.metadata?.privateForensicEvidence === true) {
+        return [];
+      }
       const rows: StoredSpan[] = memory
         ? Array.from(memory.spans.values()).sort(
             (a, b) => a.startTime - b.startTime || a.spanId.localeCompare(b.spanId),
@@ -469,7 +490,10 @@ export class TraceStore {
         : await (await this.getDatabase())
             .select()
             .from(spansTable)
-            .where(eq(spansTable.traceId, traceId))
+            .where(sql`${spansTable.traceId} = ${traceId} AND NOT EXISTS (
+          SELECT 1 FROM ${tracesTable} WHERE ${tracesTable.traceId} = ${traceId}
+          AND json_extract(${tracesTable.metadata}, '$.privateForensicEvidence') = 1
+        )`)
             .orderBy(asc(spansTable.startTime), asc(spansTable.spanId));
 
       const rowsBySpanId = new Map(rows.map((row) => [row.spanId, row]));
