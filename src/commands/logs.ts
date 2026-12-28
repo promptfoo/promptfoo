@@ -11,7 +11,6 @@ import telemetry from '../telemetry';
 import { debounce } from '../util/debounce';
 import { printBorder } from '../util/index';
 import {
-  findLogFile,
   formatFileSize,
   getLogDirectory,
   getLogFiles,
@@ -140,10 +139,6 @@ async function printLogContent(logPath: string, options: PrintOptions): Promise<
   logger.info(output);
 }
 
-// Track active watchers for cleanup
-let activeWatcher: fsSync.FSWatcher | null = null;
-let cleanupHandler: (() => void) | null = null;
-
 /**
  * Follows a log file in real-time (like tail -f)
  */
@@ -172,7 +167,6 @@ async function followLogFile(logPath: string, noColor: boolean): Promise<void> {
 
   // Create watcher with debouncing to handle rapid file changes
   const watcher = fsSync.watch(logPath);
-  activeWatcher = watcher;
 
   const handleChange = debounce(async () => {
     try {
@@ -212,38 +206,17 @@ async function followLogFile(logPath: string, noColor: boolean): Promise<void> {
     logger.warn(`File watcher error: ${error}`);
   });
 
-  // Cleanup function
-  const cleanup = () => {
-    handleChange.clear();
-    if (activeWatcher) {
-      activeWatcher.close();
-      activeWatcher = null;
-    }
-    if (cleanupHandler) {
-      process.removeListener('SIGINT', cleanupHandler);
-      process.removeListener('SIGTERM', cleanupHandler);
-      cleanupHandler = null;
-    }
-  };
-
-  cleanupHandler = () => {
-    cleanup();
-    process.exitCode = 0;
-  };
-
-  // Register cleanup handlers
-  process.once('SIGINT', cleanupHandler);
-  process.once('SIGTERM', cleanupHandler);
-
-  // Keep process alive until interrupted
   await new Promise<void>((resolve) => {
-    // This promise resolves when cleanup is called
-    const checkInterval = setInterval(() => {
-      if (!activeWatcher) {
-        clearInterval(checkInterval);
-        resolve();
-      }
-    }, 100);
+    const stop = () => {
+      handleChange.clear();
+      watcher.close();
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+      process.exitCode = 0;
+      resolve();
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
   });
 }
 
@@ -292,36 +265,50 @@ async function listLogFiles(type: LogType): Promise<void> {
  */
 async function resolveLogPath(file: string | undefined, type: LogType): Promise<string | null> {
   if (file) {
-    return findLogFile(file, type);
-  }
-
-  // Check if current session has a log file
-  if (type === 'all' || type === 'debug') {
-    // Prefer debug log (contains all levels) but fall back to error log
-    if (cliState.debugLogFile) {
-      try {
-        await fs.access(cliState.debugLogFile);
-        return cliState.debugLogFile;
-      } catch {
-        // File doesn't exist, continue
+    if (path.isAbsolute(file) && fsSync.existsSync(file)) {
+      return file;
+    }
+    const fullPath = path.join(getLogDirectory(), file);
+    if (fsSync.existsSync(fullPath)) {
+      return fullPath;
+    }
+  } else {
+    // A session debug log also includes errors, so prefer it when both are requested.
+    for (const kind of ['debug', 'error'] as const) {
+      const session = kind === 'debug' ? cliState.debugLogFile : cliState.errorLogFile;
+      if (session && (type === 'all' || type === kind)) {
+        try {
+          await fs.access(session);
+          return session;
+        } catch {
+          // The session log may have rotated away.
+        }
       }
     }
   }
 
-  if (type === 'all' || type === 'error') {
-    if (cliState.errorLogFile) {
-      try {
-        await fs.access(cliState.errorLogFile);
-        return cliState.errorLogFile;
-      } catch {
-        // File doesn't exist, continue
-      }
-    }
-  }
-
-  // Fall back to most recent log file of the requested type
   const files = await getLogFiles(type);
-  return files.length > 0 ? files[0].path : null;
+  return files.find((entry) => !file || entry.name.includes(file))?.path ?? null;
+}
+
+function validateLogType(type: string): type is LogType {
+  if (type === 'all' || type === 'debug' || type === 'error') {
+    return true;
+  }
+  logger.error(`Invalid log type: ${type}. Must be one of: debug, error, all`);
+  process.exitCode = 1;
+  return false;
+}
+
+function parseLineCount(value: string | undefined, flag: string) {
+  if (value === undefined) {
+    return undefined;
+  }
+  const count = Number(value);
+  if (!Number.isSafeInteger(count) || count <= 0) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return count;
 }
 
 export function logsCommand(program: Command) {
@@ -359,34 +346,13 @@ export function logsCommand(program: Command) {
         });
 
         try {
-          // Validate --type option
-          const validTypes = ['debug', 'error', 'all'] as const;
-          if (!validTypes.includes(cmdObj.type as LogType)) {
-            logger.error(
-              `Invalid log type: ${cmdObj.type}. Must be one of: ${validTypes.join(', ')}`,
-            );
-            process.exitCode = 1;
+          const logType = cmdObj.type;
+          if (!validateLogType(logType)) {
             return;
           }
-          const logType = cmdObj.type as LogType;
 
-          // Validate numeric options
-          if (cmdObj.lines) {
-            const lineCount = parseInt(cmdObj.lines, 10);
-            if (isNaN(lineCount) || lineCount <= 0) {
-              logger.error('--lines must be a positive number');
-              process.exitCode = 1;
-              return;
-            }
-          }
-          if (cmdObj.head) {
-            const headCount = parseInt(cmdObj.head, 10);
-            if (isNaN(headCount) || headCount <= 0) {
-              logger.error('--head must be a positive number');
-              process.exitCode = 1;
-              return;
-            }
-          }
+          const lines = parseLineCount(cmdObj.lines, '--lines');
+          const head = parseLineCount(cmdObj.head, '--head');
 
           // Validate grep pattern
           let grepPattern: RegExp | undefined;
@@ -454,8 +420,8 @@ export function logsCommand(program: Command) {
           await printLogHeader(logPath, isCurrentSession);
 
           await printLogContent(logPath, {
-            lines: cmdObj.lines ? parseInt(cmdObj.lines, 10) : undefined,
-            head: cmdObj.head ? parseInt(cmdObj.head, 10) : undefined,
+            lines,
+            head,
             grep: grepPattern,
             noColor: !cmdObj.color,
           });
@@ -477,12 +443,8 @@ export function logsCommand(program: Command) {
         type: cmdObj.type,
       });
 
-      const validTypes = ['debug', 'error', 'all'] as const;
-      if (!validTypes.includes(cmdObj.type as LogType)) {
-        logger.error(`Invalid log type: ${cmdObj.type}. Must be one of: ${validTypes.join(', ')}`);
-        process.exitCode = 1;
-        return;
+      if (validateLogType(cmdObj.type)) {
+        await listLogFiles(cmdObj.type);
       }
-      await listLogFiles(cmdObj.type as LogType);
     });
 }

@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../../../src/database';
 import { evalsTable } from '../../../../src/database/tables';
+import { cloudConfig } from '../../../../src/globalConfig/cloud';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval, * as evalModel from '../../../../src/models/eval';
+import * as share from '../../../../src/share';
 import { oldStyleEval } from '../../../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../../../factories/eval';
 import EvalFactory from '../../../factories/evalFactory';
@@ -81,6 +83,37 @@ describe('Saved evaluations over MCP', () => {
     vi.spyOn(evalModel, 'getEvalSummaries').mockRejectedValueOnce(new Error(reason));
     expect(await session.error('list_evaluations')).toContain(message);
     expect((await list()).evaluations).toMatchObject([{ evalId: id }]);
+  });
+
+  it('reuses an existing share when the caller defaults to the latest eval', async () => {
+    const record = await Eval.create({}, [], { id });
+    record.prompts = [createCompletedPrompt()];
+    await record.save();
+    vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(true);
+    vi.spyOn(share, 'isSharingEnabled').mockReturnValue(true);
+    vi.spyOn(share, 'hasEvalBeenShared').mockResolvedValue(true);
+    const upload = vi.spyOn(share, 'createShareableUrl').mockResolvedValue(null);
+    expect(await session.call('share_evaluation', {})).toMatchObject({
+      evalId: id,
+      isExisting: true,
+    });
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('keeps sharing lookup failures private without reading cloud credentials', async () => {
+    vi.spyOn(Eval, 'findById').mockRejectedValueOnce(new Error('private lookup details'));
+    const isEnabled = vi.spyOn(cloudConfig, 'isEnabled').mockImplementation(() => {
+      throw new Error('malformed cloud config');
+    });
+    const tool = 'share_evaluation';
+    const response = await session.error(tool, { evalId: id });
+    expect(JSON.parse(response)).toEqual({
+      tool,
+      success: false,
+      timestamp: expect.any(String),
+      error: 'Failed to run share_evaluation. Check the promptfoo logs for details.',
+    });
+    expect(isEnabled).not.toHaveBeenCalled();
   });
 
   it.each(['eval-8h1XyZ-2025-11-15T14:17:18', 'eval-abc123-2024-01-01T00:00:00'])(

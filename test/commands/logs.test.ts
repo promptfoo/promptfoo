@@ -106,6 +106,19 @@ it('reads named and absolute log files and finds the latest partial match of the
   expect((await run('--type', 'error', 'mark')).content).toBe('second');
 });
 
+it('still finds a partial match when another log disappears during lookup', async () => {
+  save(debug, 'kept');
+  const missing = save('promptfoo-debug-b.log', 'removed', 200);
+  const stat = files.stat;
+  vi.spyOn(files, 'stat').mockImplementation(async (filename) => {
+    if (filename === missing) {
+      throw new Error('ENOENT');
+    }
+    return stat(filename);
+  });
+  expect((await run('debug-')).content).toBe('kept');
+});
+
 it('applies the case-insensitive expression to the selected tail and retains matching text', async () => {
   const level = chalk.level;
   onTestFinished(() => {
@@ -135,6 +148,12 @@ it('distinguishes an empty listing, a failed lookup and a readable empty file', 
     stdout: expect.stringContaining('No log files'),
   });
   expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining(dir) });
+  fs.rmdirSync(dir);
+  expect(await run('partial')).toMatchObject({
+    code: 1,
+    error: expect.stringContaining('partial'),
+  });
+  fs.mkdirSync(dir);
   save(debug, '');
   expect(await run('unknown')).toMatchObject({
     code: 1,
@@ -161,6 +180,7 @@ it.each([
   [['--type', 'invalid'], 'Invalid log type'],
   [['list', '--type', 'invalid'], 'Invalid log type'],
   [['--lines', '0'], '--lines'],
+  [['--head', '2.5'], '--head'],
   [['--head', 'invalid'], '--head'],
   [['--grep', '['], 'Invalid grep'],
 ] as const)('rejects invalid log options %j before displaying the file', async (args, reason) => {
@@ -170,7 +190,7 @@ it.each([
   expect(result.stdout).not.toContain('readable');
 });
 
-async function follow() {
+async function follow(stopSignal: 'SIGINT' | 'SIGTERM' = 'SIGINT') {
   save(debug, 'before\n');
   const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
   vi.spyOn(fs, 'watch').mockReturnValue(watcher as unknown as fs.FSWatcher);
@@ -179,11 +199,14 @@ async function follow() {
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const previous = new Set(process.listeners('SIGINT'));
+  const previous = new Set(process.listeners(stopSignal));
+  const handlers = ['SIGINT', 'SIGTERM'] as const;
+  const before = handlers.map((event) => process.listeners(event));
   const following = run('--follow', '--no-color', debug);
-  const signal = () => process.listeners('SIGINT').find((handler) => !previous.has(handler));
+  const signal = () => process.listeners(stopSignal).find((handler) => !previous.has(handler));
   async function stop() {
-    signal()?.('SIGINT');
+    signal()?.(stopSignal);
+    expect(handlers.map((event) => process.listeners(event))).toEqual(before);
     await vi.advanceTimersByTimeAsync(100);
     return following;
   }
@@ -220,7 +243,7 @@ it('coalesces appends into one read and cancels the queued update at shutdown', 
 });
 
 it('continues following after a transient read failure without dropping the missed bytes', async () => {
-  const { output, stop, append } = await follow();
+  const { output, stop, append } = await follow('SIGTERM');
   vi.spyOn(files, 'stat').mockRejectedValueOnce(new Error('file removed'));
   append('one\n');
   await vi.advanceTimersByTimeAsync(100);

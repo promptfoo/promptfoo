@@ -2,13 +2,7 @@ import path from 'node:path';
 
 import { expect, it, onTestFinished } from 'vitest';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
-import {
-  findLogFile,
-  formatFileSize,
-  getLogDirectory,
-  getLogFiles,
-  getLogFilesSync,
-} from '../../src/util/logs';
+import { formatFileSize, getLogDirectory, getLogFiles } from '../../src/util/logs';
 import { createTempDir, mockProcessEnv, removeTempDir } from './utils';
 
 it('uses logs under the configured directory before the first log exists', async () => {
@@ -21,8 +15,6 @@ it('uses logs under the configured directory before the first log exists', async
   setConfigDirectoryPath(dir);
   expect(getLogDirectory()).toBe(path.join(dir, 'logs'));
   expect(await getLogFiles()).toEqual([]);
-  expect(getLogFilesSync()).toEqual([]);
-  expect(findLogFile('partial')).toBeNull();
 });
 
 it('formats binary sizes with fractional units and caps large sizes at TB', () => {

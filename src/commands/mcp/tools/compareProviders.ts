@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import { loadApiProviders } from '../../../providers/index';
-import { createToolResponse, withTimeout } from '../lib/utils';
+import { toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -53,10 +53,8 @@ export function registerCompareProvidersTool(server: McpServer) {
         const apiProviders = await loadApiProviders(providers.map((p) => ({ id: p })));
 
         if (apiProviders.length !== providers.length) {
-          return createToolResponse(
+          return toolError(
             'compare_providers',
-            false,
-            undefined,
             `Failed to load all providers. Loaded ${apiProviders.length} out of ${providers.length}`,
           );
         }
@@ -119,7 +117,7 @@ export function registerCompareProvidersTool(server: McpServer) {
         // Generate comparison analysis
         const analysis = analyzeResults(processedResults, evaluationCriteria);
 
-        return createToolResponse('compare_providers', true, {
+        return toolSuccess('compare_providers', {
           comparison: processedResults,
           analysis,
           summary: {
@@ -134,20 +132,10 @@ export function registerCompareProvidersTool(server: McpServer) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
 
         if (errorMessage.includes('provider')) {
-          return createToolResponse(
-            'compare_providers',
-            false,
-            undefined,
-            'Failed to load one or more providers',
-          );
+          return toolError('compare_providers', 'Failed to load one or more providers');
         }
 
-        return createToolResponse(
-          'compare_providers',
-          false,
-          undefined,
-          `Failed to compare providers: ${errorMessage}`,
-        );
+        return toolError('compare_providers', `Failed to compare providers: ${errorMessage}`);
       }
     },
   );

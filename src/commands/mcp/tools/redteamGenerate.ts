@@ -12,7 +12,7 @@ import {
 } from '../../../redteam/constants';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { RedteamGenerateOptionsSchema } from '../../../validators/redteam';
-import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
+import { DEFAULT_TOOL_TIMEOUT_MS, toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamCliGenerateOptions } from '../../../redteam/types';
@@ -181,10 +181,8 @@ export function registerRedteamGenerateTool(server: McpServer) {
           defaultConfig = result.defaultConfig;
           defaultConfigPath = result.defaultConfigPath;
         } catch (error) {
-          return createToolResponse(
+          return toolError(
             'redteam_generate',
-            false,
-            undefined,
             `Failed to load default config: ${error instanceof Error ? error.message : 'Unknown error'}`,
           );
         }
@@ -213,10 +211,8 @@ export function registerRedteamGenerateTool(server: McpServer) {
         // Validate options
         const optionsParse = RedteamGenerateOptionsSchema.safeParse(options);
         if (!optionsParse.success) {
-          return createToolResponse(
+          return toolError(
             'redteam_generate',
-            false,
-            undefined,
             `Options validation error: ${z.prettifyError(optionsParse.error)}`,
           );
         }
@@ -235,10 +231,8 @@ export function registerRedteamGenerateTool(server: McpServer) {
         const endTime = Date.now();
 
         if (!result) {
-          return createToolResponse(
+          return toolError(
             'redteam_generate',
-            false,
-            undefined,
             'Test case generation completed but no results were returned. This may indicate configuration issues or that no test cases could be generated.',
           );
         }
@@ -322,40 +316,17 @@ export function registerRedteamGenerateTool(server: McpServer) {
           },
         };
 
-        return createToolResponse('redteam_generate', true, generationData);
+        return toolSuccess('redteam_generate', generationData);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
         logger.error(`Redteam generation failed: ${errorMessage}`);
 
         // Handle timeout specifically
         if (errorMessage.includes('timed out')) {
-          return createToolResponse(
-            'redteam_generate',
-            false,
-            undefined,
-            'Redteam test generation timed out',
-          );
+          return toolError('redteam_generate', 'Redteam test generation timed out');
         }
 
-        const errorData = {
-          configuration: {
-            configPath: args.configPath || 'promptfooconfig.yaml',
-            output: args.output,
-            purpose: args.purpose,
-            plugins: args.plugins,
-            numTests: args.numTests,
-          },
-          troubleshooting: {
-            supportedPlugins: Array.from(REDTEAM_DEFAULT_PLUGINS)
-              .concat(Array.from(REDTEAM_ADDITIONAL_PLUGINS))
-              .sort(),
-            supportedStrategies: (
-              [...Array.from(DEFAULT_STRATEGIES), ...Array.from(ADDITIONAL_STRATEGIES)] as string[]
-            ).sort(),
-          },
-        };
-
-        return createToolResponse('redteam_generate', false, errorData);
+        return toolError('redteam_generate');
       }
     },
   );

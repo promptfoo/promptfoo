@@ -220,6 +220,9 @@ describe('generating and validating test cases over MCP', () => {
     expect(await session.error(tool, { ...args, provider, outputPath })).toContain(
       'Path traversal',
     );
+    expect(
+      await session.error('generate_test_cases', { prompt: args.prompt, provider, outputPath }),
+    ).toContain('Path traversal');
     expect(send).not.toHaveBeenCalled();
     expect(readFileSync(allowed, 'utf8')).toBe('prior dataset');
   });

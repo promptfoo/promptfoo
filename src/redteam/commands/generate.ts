@@ -10,18 +10,16 @@ import { withCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import { CLOUD_PROVIDER_PREFIX, DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import {
-  checkEmailStatusAndMaybeExit,
   EmailValidationError,
+  ensureEmailForRemoteGeneration,
   getAuthor,
   getUserEmail,
-  promptForEmailUnverified,
 } from '../../globalConfig/accounts';
 import { cloudConfig } from '../../globalConfig/cloud';
 import logger from '../../logger';
 import { getProviderIds } from '../../providers/index';
 import { isPromptfooSampleTarget } from '../../providers/shared';
 import telemetry from '../../telemetry';
-import { EMAIL_OK_STATUS } from '../../types/email';
 import {
   checkCloudPermissions,
   getCloudDatabaseId,
@@ -428,12 +426,7 @@ async function doGenerateRedteamInternal(
 
   // Validate email for remote generation
   if (!neverGenerateRemote()) {
-    let hasValidEmail = false;
-    while (!hasValidEmail) {
-      const { emailNeedsValidation } = await promptForEmailUnverified();
-      const res = await checkEmailStatusAndMaybeExit({ validate: emailNeedsValidation });
-      hasValidEmail = res === EMAIL_OK_STATUS;
-    }
+    await ensureEmailForRemoteGeneration();
   }
 
   const startTime = Date.now();

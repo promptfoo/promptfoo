@@ -11,7 +11,7 @@ import { registerGenerateDatasetTool } from '../../../../src/commands/mcp/tools/
 import { createTempDir, removeTempDir } from '../../../util/utils';
 
 vi.mock('../../../../src/testCase/synthesis', () => ({
-  synthesizeFromTestSuite: async () => [{ topic: 'gardening' }],
+  synthesize: async () => [{ topic: 'gardening' }],
 }));
 
 const windowsTest = it.runIf(process.platform === 'win32');

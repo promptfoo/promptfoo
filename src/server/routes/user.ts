@@ -124,13 +124,6 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
     // Use the same validation logic as CLI
     const { user, organization, app } = await cloudConfig.validateAndSetApiToken(apiKey, host);
 
-    // Sync email to local config (same as CLI)
-    const existingEmail = getUserEmail();
-    if (existingEmail && existingEmail !== user.email) {
-      logger.info(`Updating local email configuration from ${existingEmail} to ${user.email}`);
-    }
-    setUserEmail(user.email);
-
     // Record telemetry and consent
     await telemetry.record('webui_api', {
       event: 'api_key_login',
@@ -141,23 +134,7 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
       source: 'web_login',
     });
 
-    res.json(
-      UserSchemas.Login.Response.parse({
-        success: true,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-        },
-        organization: {
-          id: organization.id,
-          name: organization.name,
-        },
-        app: {
-          url: app.url,
-        },
-      }),
-    );
+    res.json(UserSchemas.Login.Response.parse({ success: true, user, organization, app }));
   } catch (error) {
     logger.error(
       `Error during API key login: ${error instanceof Error ? error.message : 'Unknown error'}`,
@@ -171,8 +148,7 @@ userRouter.post('/login', async (req: Request, res: Response): Promise<void> => 
 userRouter.post('/logout', async (_req: Request, res: Response): Promise<void> => {
   try {
     // Clear stored email and cloud config (same as CLI logout)
-    setUserEmail('');
-    cloudConfig.delete();
+    cloudConfig.logout();
 
     logger.info('User logged out successfully');
 

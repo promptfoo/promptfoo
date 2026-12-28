@@ -12,6 +12,7 @@ import crypto from 'crypto';
 
 import { io, NodeWebSocket, type Socket } from 'socket.io-client';
 import WebSocket from 'ws';
+import { cloudConfig } from '../../globalConfig/cloud';
 import logger from '../../logger';
 import { resolveBaseAuthCredentials } from './agentAuth';
 
@@ -28,19 +29,6 @@ import type { SocketAuthCredentials } from '../../types/codeScan';
 class AgentWebSocket extends NodeWebSocket {
   override createSocket(...args: Parameters<NodeWebSocket['createSocket']>) {
     return new WebSocket(...args);
-  }
-}
-
-// Import cloud config for default host resolution
-let cloudConfig: { getApiHost(): string } | undefined;
-try {
-  cloudConfig = (await import('../../globalConfig/cloud')).cloudConfig;
-} catch (error: unknown) {
-  // Only swallow MODULE_NOT_FOUND — other errors indicate real problems
-  if (error instanceof Error && 'code' in error && (error as any).code === 'MODULE_NOT_FOUND') {
-    // Cloud config not available — host must be provided explicitly
-  } else {
-    logger.debug(`Unexpected error loading cloud config: ${error}`);
   }
 }
 
@@ -109,7 +97,7 @@ export async function createAgentClient<
 ): Promise<AgentClient<TStartSchema, TCompleteSchema>> {
   const { agent, timeoutMs = 5000 } = opts;
 
-  const host = opts.host ?? cloudConfig?.getApiHost();
+  const host = opts.host ?? cloudConfig.getApiHost();
   if (!host) {
     throw new Error('No API host available. Set PROMPTFOO_CLOUD_API_URL or pass host explicitly.');
   }

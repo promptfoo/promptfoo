@@ -8,7 +8,7 @@ import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import type { SingleBar } from 'cli-progress';
 
-import type { ApiProvider, Assertion, TestCase, TestSuite } from '../types/index';
+import type { ApiProvider, Assertion, TestCase } from '../types/index';
 
 interface SynthesizeOptions {
   instructions?: string;
@@ -527,15 +527,4 @@ async function generateAssertions(
   );
   logger.debug(`Generated ${assertions.length} new assertions`);
   return assertions;
-}
-
-export async function synthesizeFromTestSuite(
-  testSuite: TestSuite,
-  options: Partial<SynthesizeOptions>,
-): Promise<Assertion[]> {
-  return synthesize({
-    ...options,
-    prompts: testSuite.prompts.map((prompt) => prompt.raw),
-    tests: testSuite.tests || [],
-  });
 }

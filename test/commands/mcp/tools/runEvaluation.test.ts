@@ -1,11 +1,12 @@
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-import { aroundEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { withCacheEnabled } from '../../../../src/cache';
+import { aroundEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
 import { formatEvaluationResults } from '../../../../src/commands/mcp/lib/resultFormatter';
 import { runDbMigrations } from '../../../../src/migrate';
+import Eval from '../../../../src/models/eval';
 import { createEvaluateResult, createEvaluateSummaryV2 } from '../../../factories/eval';
 import { mockHttp } from '../../../providers/mockHttp';
 import { clearEvalTables } from '../../../util/evalDb';
@@ -27,7 +28,7 @@ describe('running evaluations over MCP', () => {
   beforeAll(async () => {
     await runDbMigrations();
   });
-  aroundEach((run) => withCacheEnabled(false, run));
+  aroundEach((run) => cache.withCacheEnabled(false, run));
   beforeEach(async () => {
     await clearEvalTables();
     const dir = createTempDir();
@@ -50,6 +51,22 @@ describe('running evaluations over MCP', () => {
     writeFileSync(configPath, JSON.stringify({ ...config, ...overrides }));
   }
   const run = (args: Record<string, unknown> = {}) => session.call(tool, { configPath, ...args });
+
+  it('discovers JSON defaults for both validation and selected runs', async () => {
+    const dir = dirname(configPath);
+    const file = join(dir, 'promptfooconfig.json');
+    writeFileSync(file, JSON.stringify(config));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      const validation = await session.call('validate_promptfoo_config', {});
+      expect(validation.summary.configFiles).toEqual([file]);
+      const data = await session.call(tool, { promptFilter: '0' });
+      expect(data.results.stats.successes).toBe(1);
+      expect(data.configuration.configPath).toBe(file);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
 
   it.each([false, true])(
     'selects the advertised Anthropic model (also selecting echo: %s)',
@@ -88,11 +105,16 @@ describe('running evaluations over MCP', () => {
       prompts: ['unused', 'Hello {{topic}}'],
       tests: ['gardening', 'second', 'third'].map((name) => ({ vars: { topic: name } })),
     });
-    const { results } = await run({
+    const { results, configuration } = await run({
       providerFilter: 'model.v1',
       promptFilter: '1',
       testCaseIndices: indices,
       maxConcurrency: 1,
+    });
+    expect(configuration).toMatchObject({
+      testCases: { total: 3, filtered: outputs.length, filters: { testCaseIndices: indices } },
+      prompts: { total: 2, filtered: 1 },
+      providers: { total: 2, filtered: 1 },
     });
     expect(results.results).toMatchObject(
       outputs.map((output) => ({ provider: { label: 'model.v1' }, response: { output } })),
@@ -106,6 +128,25 @@ describe('running evaluations over MCP', () => {
     });
   });
 
+  it.each([false, true])('honors repeat and write=%s when selecting tests', async (write) => {
+    save({ tests: [{ vars: { topic: 'unused' } }, ...config.tests] });
+    const disable = vi.spyOn(cache, 'disableCache');
+    const { eval: record, results } = await run({
+      testCaseIndices: 1,
+      repeat: 2,
+      write,
+      cache: false,
+    });
+    expect(disable).not.toHaveBeenCalled();
+    disable.mockRestore();
+    expect(results.stats.successes).toBe(2);
+    const saved = await Eval.findById(record.id);
+    expect(Boolean(saved)).toBe(write);
+    if (write) {
+      expect(saved?.config.tests).toMatchObject(config.tests);
+    }
+  });
+
   it('paginates the full run and formats a failed assertion and its truncated output', async () => {
     save({
       tests: [
@@ -115,6 +156,9 @@ describe('running evaluations over MCP', () => {
       ],
     });
     const data = await run({ resultLimit: 1, resultOffset: 1, maxConcurrency: 1 });
+    expect(data.configuration.testCases).toEqual({ total: 3, filters: {} });
+    expect(data.configuration).not.toHaveProperty('prompts');
+    expect(data.configuration).not.toHaveProperty('providers');
     expect(data.results.pagination).toEqual({
       totalResults: 3,
       offset: 1,
@@ -146,6 +190,9 @@ describe('running evaluations over MCP', () => {
     [{ promptFilter: 'missing.*' }, 'No prompts found after applying filter'],
     [{ providerFilter: 'not-configured' }, 'No providers matched filter'],
     [{ resultLimit: 101 }, '100'],
+    [{ testCaseIndices: 0.5 }, 'testCaseIndices'],
+    [{ testCaseIndices: [] }, 'testCaseIndices'],
+    [{ providerFilter: [] }, 'providerFilter'],
   ])('diagnoses invalid selection %j', async (args, message) => {
     save({ providers: ['anthropic:messages:claude-sonnet-5'] });
     expect(await session.error(tool, { configPath, ...args })).toContain(message);

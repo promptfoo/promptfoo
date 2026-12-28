@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import { loadApiProvider, loadApiProviders } from '../../../providers/index';
-import { createToolResponse, withTimeout } from '../lib/utils';
+import { toolError, toolSuccess, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -98,7 +98,7 @@ export function registerTestProviderTool(server: McpServer) {
           // Evaluate response quality (skip correctness check for custom prompts)
           const responseQuality = evaluateResponseQuality(response.output, isCustomPrompt);
 
-          return createToolResponse('test_provider', true, {
+          return toolSuccess('test_provider', {
             providerId: typeof apiProvider.id === 'function' ? apiProvider.id() : apiProvider.id,
             success: true,
             responseTime,
@@ -118,12 +118,7 @@ export function registerTestProviderTool(server: McpServer) {
           });
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-          return createToolResponse(
-            'test_provider',
-            false,
-            undefined,
-            `Provider test failed: ${errorMessage}`,
-          );
+          return toolError('test_provider', `Provider test failed: ${errorMessage}`);
         }
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
@@ -131,29 +126,20 @@ export function registerTestProviderTool(server: McpServer) {
 
         // Provide specific error guidance
         if (errorMessage.includes('credentials')) {
-          return createToolResponse(
+          return toolError(
             'test_provider',
-            false,
-            undefined,
             `Invalid credentials for provider "${providerId}". Check your API keys and configuration.`,
           );
         }
 
         if (errorMessage.includes('not found') || errorMessage.includes('unknown provider')) {
-          return createToolResponse(
+          return toolError(
             'test_provider',
-            false,
-            undefined,
             `Provider "${providerId}" not found. Check the provider ID format.`,
           );
         }
 
-        return createToolResponse(
-          'test_provider',
-          false,
-          undefined,
-          `Failed to test provider: ${errorMessage}`,
-        );
+        return toolError('test_provider', `Failed to test provider: ${errorMessage}`);
       }
     },
   );
