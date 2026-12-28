@@ -42,9 +42,23 @@ export function getBedrockAnthropicBaseUrl(region: string, useRuntime = false): 
 }
 
 export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider {
-  constructor(...args: ConstructorParameters<typeof AnthropicMessagesProvider>) {
-    assertBedrockHttpConfig(args[1]?.config);
-    super(...args);
+  constructor(
+    modelName: string,
+    options: Pick<
+      ProviderOptions<AnthropicMessageOptions & { region?: string }>,
+      'config' | 'id' | 'label' | 'env'
+    > = {},
+  ) {
+    const config = options.config ?? {};
+    assertBedrockHttpConfig(config);
+    const region = resolveBedrockMantleRegion(
+      config,
+      options.env,
+      DEFAULT_BEDROCK_ANTHROPIC_REGION,
+    );
+    const apiBaseUrl = config.apiBaseUrl || messagesUrl(modelName, region);
+    const resolved = { ...config, region, apiBaseUrl };
+    super(modelName, { ...options, config: resolved });
   }
 
   override async callApi(...args: Parameters<AnthropicMessagesProvider['callApi']>) {
@@ -138,10 +152,7 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
       this.env,
       DEFAULT_BEDROCK_ANTHROPIC_REGION,
     );
-    return (
-      this.config.apiBaseUrl ||
-      getBedrockAnthropicBaseUrl(region, isBedrockRuntimeMessagesModel(this.modelName, region))
-    );
+    return this.config.apiBaseUrl || messagesUrl(this.modelName, region);
   }
 
   requiresApiKey(): boolean {
@@ -182,7 +193,10 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
   }
 }
 
-function assertMantleRegion(modelName: string, region: string): void {
+function messagesUrl(modelName: string, region: string): string {
+  if (isBedrockRuntimeMessagesModel(modelName, region)) {
+    return getBedrockAnthropicBaseUrl(region, true);
+  }
   if (
     region === 'us-gov-east-1' &&
     [
@@ -204,27 +218,12 @@ function assertMantleRegion(modelName: string, region: string): void {
         `Set config.region or AWS_BEDROCK_REGION, check the model card for Runtime profiles available in ${region}, or set config.apiBaseUrl for a provisioned endpoint.`,
     );
   }
+  return getBedrockAnthropicBaseUrl(region);
 }
 
 export function createBedrockAnthropicMessagesProvider(
   modelName: string,
   providerOptions: ProviderOptions & { id?: string } = {},
 ): BedrockAnthropicMessagesProvider {
-  const config: Record<string, any> = providerOptions.config ?? {};
-  const region = resolveBedrockMantleRegion(
-    config,
-    providerOptions.env,
-    DEFAULT_BEDROCK_ANTHROPIC_REGION,
-  );
-  const useRuntime = isBedrockRuntimeMessagesModel(modelName, region);
-  if (!config.apiBaseUrl && !useRuntime) {
-    assertMantleRegion(modelName, region);
-  }
-  const apiBaseUrl = config.apiBaseUrl || getBedrockAnthropicBaseUrl(region, useRuntime);
-
-  const resolvedConfig = { ...config, region, apiBaseUrl };
-  return new BedrockAnthropicMessagesProvider(modelName, {
-    ...providerOptions,
-    config: resolvedConfig,
-  });
+  return new BedrockAnthropicMessagesProvider(modelName, providerOptions);
 }

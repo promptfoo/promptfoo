@@ -13,7 +13,7 @@ import {
   claudeThinkingConsumesTokens,
 } from '../../../src/providers/anthropic/util';
 import {
-  type BedrockAnthropicMessagesProvider,
+  BedrockAnthropicMessagesProvider,
   createBedrockAnthropicMessagesProvider as createProvider,
 } from '../../../src/providers/bedrock/anthropicMessages';
 import {
@@ -171,7 +171,10 @@ describe('Bedrock Messages routes and request bodies', () => {
     [fable, 'only in us-east-1 and eu-north-1'],
     [fable51, 'uses Mantle only in us-gov-west-1'],
   ])('rejects %s in us-west-2', (model, error) => {
-    expect(() => createProvider(model, { config: { region: 'us-west-2', apiKey } })).toThrow(error);
+    expect(
+      () =>
+        new BedrockAnthropicMessagesProvider(model, { config: { region: 'us-west-2', apiKey } }),
+    ).toThrow(error);
   });
 
   it('validates the region before interpolating a Runtime hostname', () => {
