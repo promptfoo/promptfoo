@@ -63,7 +63,7 @@ it.each([
 ])('preserves the Vertex error for candidate-free stream %j', ({ data }) => {
   expect(parseGeminiContent(data as GeminiApiResponse, 'vertex')).toEqual({
     kind: 'response',
-    response: { error: `No output found in response: ${JSON.stringify(data)}` },
+    response: { error: 'No output found in response' },
   });
 });
 
@@ -87,7 +87,7 @@ it('rejects malformed Vertex candidates but preserves finish-only frames', () =>
   ] as GeminiApiResponse;
   expect(parseGeminiContent(data, 'vertex')).toMatchObject({
     kind: 'response',
-    response: { error: expect.stringContaining('No output found in response') },
+    response: { error: 'No output found in response' },
   });
   expect(
     parseGeminiContent(

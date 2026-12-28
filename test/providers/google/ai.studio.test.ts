@@ -335,7 +335,7 @@ describe('AIStudioChatProvider', () => {
       const response = await provider.callGemini('test prompt');
 
       expect(response).toEqual({
-        error: 'Error: No output found in response: {"content":{"parts":null}}',
+        error: 'Error: No output found in response',
       });
     });
 

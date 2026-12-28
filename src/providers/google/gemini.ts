@@ -121,9 +121,7 @@ export function parseGeminiContent(
     const current = getCandidate(datum);
     safetyRatings = current.safetyRatings ?? safetyRatings;
     const { finishReason } = current;
-    const failure = isVertex
-      ? getCandidateFailure(datum, finishReason, data, safetyAsOutput)
-      : undefined;
+    const failure = isVertex ? getCandidateFailure(datum, finishReason, safetyAsOutput) : undefined;
     if (failure) {
       return respond(failure);
     }
@@ -131,12 +129,12 @@ export function parseGeminiContent(
       continue;
     }
     if (isVertex && !current.content?.parts) {
-      return respond({ error: `No output found in response: ${JSON.stringify(data)}` });
+      return respond({ error: 'No output found in response' });
     }
     output = mergeParts(output, formatCandidateContents(current));
   }
   if (output === undefined || output === '') {
-    const error = `No output found in response: ${JSON.stringify(data)}`;
+    const error = 'No output found in response';
     if (!isVertex) {
       throw new Error(error);
     }
@@ -200,7 +198,6 @@ function getPromptBlockResponse(datum: GeminiResponseData): ProviderResponse | u
 function getCandidateFailure(
   datum: GeminiResponseData,
   finishReason: ReturnType<typeof getCandidate>['finishReason'],
-  data: GeminiApiResponse | GeminiApiResponse[number],
   safetyAsOutput: boolean,
 ): ProviderResponse | undefined {
   if (!finishReason || finishReason === 'STOP' || finishReason === 'MAX_TOKENS') {
@@ -226,5 +223,5 @@ function getCandidateFailure(
       ? { output: message, tokenUsage: getBlockedTokenUsage(datum), guardrails }
       : { error: message, guardrails };
   }
-  return { error: `Finish reason ${finishReason}: ${JSON.stringify(data)}` };
+  return { error: `Finish reason ${finishReason}` };
 }
