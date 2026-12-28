@@ -10,6 +10,7 @@ import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
 import type { TestCase, TestSuite } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
+import type { trackLocalTrace } from './otelSdk';
 import type { OTLPReceiverTracePolicy } from './otlpReceiver';
 
 // Shared OTLP receiver lifecycle state: whether it is started, the in-flight start/stop
@@ -339,13 +340,22 @@ export function isTracingEnabled(test: TestCase, testSuite?: TestSuite): boolean
  * Generate trace context and create trace record if tracing is enabled
  */
 export interface EvaluationTraceContext {
+  targetSpanId?: string;
   traceparent?: string;
   evaluationId?: string;
   testCaseId?: string;
   rootSpan?: Span;
+  localExport?: ReturnType<typeof trackLocalTrace>;
+  externalTraceCollected?: boolean;
+  traceEvidence?: { traceUnavailable: boolean; traceIncomplete: boolean };
+  setTraceEvidence?: (
+    evidence: 'complete' | 'partial' | 'unavailable',
+    captureSpanIds?: string[],
+  ) => Promise<void>;
 }
 
 interface TraceExecutionMetadata {
+  evalId?: string;
   providerId?: string;
   promptLabel?: string;
   repeatIndex?: number;
@@ -375,7 +385,8 @@ export async function generateTraceContextIfNeeded(
   const traceStore = getTraceStore();
 
   // Get evaluation ID from test metadata (set by Evaluator class)
-  let evaluationId = test.metadata?.evaluationId || evaluateOptions?.eventSource;
+  let evaluationId =
+    executionMetadata.evalId || test.metadata?.evaluationId || evaluateOptions?.eventSource;
   if (!evaluationId) {
     logger.warn(
       '[EvaluatorTracing] No evaluation ID found in test metadata or evaluateOptions, trace will not be linked to evaluation',
@@ -425,6 +436,10 @@ export async function generateTraceContextIfNeeded(
       evaluationId: evaluationId || '',
       testCaseId: testCaseId || '',
       metadata: {
+        // Only the evaluator can confirm that the row's spans were collected.
+        promptfooTraceEvidence: 'partial',
+        // A failed collection write must not expose later graders as target evidence.
+        promptfooTraceSpanIds: [],
         testIdx,
         promptIdx,
         ...(executionMetadata.providerId && { providerId: executionMetadata.providerId }),
@@ -450,5 +465,7 @@ export async function generateTraceContextIfNeeded(
     evaluationId,
     testCaseId,
     ...(rootSpan && { rootSpan }),
+    setTraceEvidence: (evidence, captureSpanIds) =>
+      traceStore.setTraceEvidence(traceId, evidence, captureSpanIds),
   };
 }

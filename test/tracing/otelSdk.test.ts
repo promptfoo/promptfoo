@@ -9,13 +9,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
 import {
   flushOtel,
+  hasLocalSpanExporter,
   initializeOtel,
   isOtelInitialized,
   shutdownOtel,
 } from '../../src/tracing/otelSdk';
 import { VERSION } from '../../src/version';
 import { receiveHttp } from '../providers/http/receiver';
-import { mockProcessEnv } from '../util/utils';
+import { createDeferred, mockProcessEnv } from '../util/utils';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
 const { loadOtlp } = vi.hoisted(() => ({ loadOtlp: vi.fn() }));
@@ -69,11 +70,19 @@ it('leaves the SDK inactive when tracing is disabled', async () => {
 
 it('flushes the registered local provider through repeat initialization and shutdown', async () => {
   const listeners = process.listenerCount('SIGTERM');
-  initializeOtel(config);
+  const first = initializeOtel(config)!;
   expect(isOtelInitialized()).toBe(true);
   trace.getTracer('test').startSpan('first').end();
-  initializeOtel({ ...config, serviceName: 'ignored' });
-  await flushOtel();
+  const second = initializeOtel(config)!;
+  for (const setting of [
+    { serviceName: 'other' },
+    { localExport: false },
+    { endpoint: 'https://collector.test' },
+  ]) {
+    expect(() => initializeOtel({ ...config, ...setting })).toThrow('Cannot share');
+  }
+  await first();
+  await first();
   expect(local).toMatchObject([
     {
       name: 'first',
@@ -82,7 +91,7 @@ it('flushes the registered local provider through repeat initialization and shut
   ]);
   expect(loadOtlp).not.toHaveBeenCalled();
   trace.getTracer('test').startSpan('last').end();
-  await shutdownOtel();
+  await second();
   expect(local.map((span) => span.name)).toEqual(['first', 'last']);
   expect(isOtelInitialized()).toBe(false);
   expect(process.listenerCount('SIGTERM')).toBe(listeners);
@@ -171,4 +180,56 @@ it('contains flush and shutdown failures and clears initialization state', async
   await flushOtel();
   await shutdownOtel();
   expect(isOtelInitialized()).toBe(false);
+});
+
+it('respects host tracing and rejects a different configured collector', async () => {
+  const host = new TracerProvider();
+  trace.setGlobalTracerProvider(host);
+  const endpoint = 'http://localhost:4318';
+  expect(initializeOtel({ ...config, endpoint, inheritedEndpoint: true })).toBeUndefined();
+  expect(() => initializeOtel({ ...config, endpoint })).toThrow('host OpenTelemetry');
+  await shutdownOtel();
+  expect(hasLocalSpanExporter()).toBe(false);
+  expect(trace.getTracer('host').startSpan('test').isRecording()).toBe(true);
+  await host.shutdown();
+});
+
+it('joins an earlier drain without disabling a replacement or losing its listeners', async () => {
+  const listeners = process.listenerCount('SIGTERM');
+  const release = initializeOtel(config)!;
+  const drain = createDeferred<void>();
+  vi.spyOn(TracerProvider.prototype, 'shutdown').mockReturnValueOnce(drain.promise);
+  const pending = shutdownOtel();
+  try {
+    expect(process.listenerCount('SIGTERM')).toBe(listeners + 1);
+    const replacement = initializeOtel(config)!;
+    const finished = vi.fn();
+    const stale = release().then(finished);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(finished).not.toHaveBeenCalled();
+    drain.resolve();
+    await Promise.all([stale, pending]);
+    expect(hasLocalSpanExporter()).toBe(true);
+    expect(process.listenerCount('SIGTERM')).toBe(listeners + 1);
+    await replacement();
+    expect(process.listenerCount('SIGTERM')).toBe(listeners);
+  } finally {
+    drain.resolve();
+    await pending;
+  }
+});
+
+it('applies a single deadline to SDK and outstanding local writes', async () => {
+  vi.useFakeTimers();
+  initializeOtel(config);
+  const localWrite = createDeferred<void>();
+  vi.spyOn(LocalSpanExporter.prototype, 'forceFlush').mockReturnValueOnce(localWrite.promise);
+  try {
+    const flushed = flushOtel();
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(await flushed).toBe(false);
+  } finally {
+    localWrite.resolve();
+    vi.useRealTimers();
+  }
 });

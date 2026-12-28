@@ -6,7 +6,7 @@ import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
-import { getTraceStore } from '../../src/tracing/store';
+import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import { createDeferred } from '../util/utils';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 import { holdPort, reservePort } from './receiverPort';
@@ -239,6 +239,25 @@ describe('trace ingestion', () => {
 });
 
 describe('redaction before storage', () => {
+  it.each([json, protobuf])('preserves attribute loss through redaction in %s', async (type) => {
+    receiver = new OTLPReceiver({ redactAttributes: [UNRELIABLE_SPAN_ATTRIBUTE] });
+    const batch = traces([
+      {
+        ...span,
+        traceId: base64(traceId),
+        spanId: base64(parent),
+        droppedAttributesCount: type === json ? 1 : 0,
+        attributes: [...link(), { key: UNRELIABLE_SPAN_ATTRIBUTE, value: { boolValue: false } }],
+      },
+    ]);
+    if (type === protobuf) {
+      Object.assign(batch.resourceSpans[0].resource, { droppedAttributesCount: 1 });
+    }
+    await postTraces(type === protobuf ? encodeOTLPRequest(batch) : batch, type).expect(200);
+    expect((await store.getTrace(traceId))?.metadata?.promptfooTraceEvidence).toBe('partial');
+    expect(await stored()).toMatchObject([{ attributes: { [UNRELIABLE_SPAN_ATTRIBUTE]: true } }]);
+  });
+
   it.each([json, protobuf])('omits protected data from %s request diagnostics', async (type) => {
     await createTrace(traceId, { otlpHttpRedactAttributes: ['private'] });
     const debug = vi.spyOn(logger, 'debug');
@@ -322,13 +341,14 @@ describe('redaction before storage', () => {
     receiver.registerTracePolicy({ evaluationId });
     const attributes = [...link(), attr('AUTHORIZATION', 'value')];
     await postTraces(traces([{ ...span, attributes }])).expect(200);
-    expect(await store.getTraceMetadata(traceId)).toEqual({});
+    expect(await store.getTraceMetadata(traceId)).toEqual({ promptfooTraceEvidence: 'partial' });
     expect(await stored()).toMatchObject([{ attributes: { AUTHORIZATION: 'value' } }]);
 
     receiver.deregisterTracePolicy(evaluationId);
     const other = 'b'.repeat(32);
     await postTraces(traces([{ ...span, traceId: other, attributes }])).expect(200);
     expect(await store.getTraceMetadata(other)).toEqual({
+      promptfooTraceEvidence: 'partial',
       commandToolNames: ['bash', 'shell'],
       otlpHttpRedactAttributes: ['authorization'],
     });

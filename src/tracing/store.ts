@@ -1,5 +1,7 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { asc, eq, sql } from 'drizzle-orm';
-import { getDb, getDbIfExists } from '../database/index';
+import { getDatabaseLockRetryDelay, getDb, getDbIfExists } from '../database/index';
 import { spansTable, tracesTable } from '../database/tables';
 import logger from '../logger';
 import { sanitizeTraceAttributes } from './sanitizeAttributes';
@@ -7,6 +9,10 @@ import { isRelevantSpan, matchesSpanFilter } from './spanFilter';
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
 import type { TraceData } from '../types/tracing';
+
+// A downgrade marker only: its absence never establishes complete or reliable evidence.
+export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
+const UNRELIABLE_SPAN_ATTRIBUTE_PATH = `$."${UNRELIABLE_SPAN_ATTRIBUTE}"`;
 
 interface StoreTraceData extends Omit<TraceData, 'spans'> {
   evaluationId: string;
@@ -45,6 +51,9 @@ export interface TraceSpanQueryOptions extends TraceAttributeSanitizationOptions
 export interface AddSpansOptions {
   skipTraceCheck?: boolean;
   warnIfMissingTrace?: boolean;
+  abortSignal?: AbortSignal;
+  /** Unix timestamp in milliseconds by which the span insert must finish. */
+  deadline?: number;
 }
 
 type StoredSpan = typeof spansTable.$inferSelect | SpanData;
@@ -198,10 +207,21 @@ export class TraceStore {
     spans: SpanData[],
     options?: AddSpansOptions,
   ): Promise<{ stored: boolean; reason?: string }> {
+    const { abortSignal, deadline } = options ?? {};
+    const checkWrite = () => {
+      abortSignal?.throwIfAborted();
+      if (deadline !== undefined && Date.now() >= deadline) {
+        throw new DOMException('Span write deadline exceeded', 'TimeoutError');
+      }
+    };
+    checkWrite();
     const memory = this.activeTraces.get(traceId);
     if (memory) {
       for (const span of spans) {
-        if (!memory.spans.has(span.spanId)) {
+        const existing = memory.spans.get(span.spanId);
+        if (existing && span.attributes?.[UNRELIABLE_SPAN_ATTRIBUTE] === true) {
+          existing.attributes = { ...existing.attributes, [UNRELIABLE_SPAN_ATTRIBUTE]: true };
+        } else if (!existing) {
           memory.spans.set(span.spanId, { ...span, attributes: attributesForStorage(span) });
         }
       }
@@ -255,29 +275,55 @@ export class TraceStore {
         return { stored: true };
       }
 
-      // Ten parameters per span must fit SQLite's portable limit of 999 per statement.
+      // Keep the first payload, but preserve a loss report from any delivery of the span.
+      // Keep each statement below SQLite's portable variable limit.
       const batchSize = 90;
       const insert = (offset: number) =>
         db
           .insert(spansTable)
           .values(spanRecords.slice(offset, offset + batchSize))
-          .onConflictDoNothing({ target: [spansTable.traceId, spansTable.spanId] });
-
-      if (spanRecords.length <= batchSize) {
-        await insert(0).run();
-      } else {
-        // libSQL batches are atomic and retain the connection's lock retry policy.
-        const rest = [];
-        for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
-          rest.push(insert(offset));
+          .onConflictDoUpdate({
+            target: [spansTable.traceId, spansTable.spanId],
+            set: {
+              attributes: sql`json_set(coalesce(${spansTable.attributes}, '{}'), ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}, json('true'))`,
+            },
+            setWhere: sql`json_type(excluded.attributes, ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}) = 'true'
+            AND json_type(${spansTable.attributes}, ${UNRELIABLE_SPAN_ATTRIBUTE_PATH}) IS NOT 'true'`,
+          });
+      const first = insert(0);
+      const rest = [];
+      for (let offset = batchSize; offset < spanRecords.length; offset += batchSize) {
+        rest.push(insert(offset));
+      }
+      if (abortSignal || deadline !== undefined) {
+        // This idempotent insert can safely replay after a lock at BEGIN or COMMIT.
+        for (let attempt = 1; ; attempt++) {
+          checkWrite();
+          try {
+            await db.runGuardedWrite(rest.length ? [first, ...rest] : first, checkWrite, deadline);
+            break;
+          } catch (error) {
+            checkWrite();
+            const backoff = getDatabaseLockRetryDelay(error, attempt);
+            if (backoff === undefined) {
+              throw error;
+            }
+            await delay(Math.min(backoff, (deadline ?? Infinity) - Date.now()), undefined, {
+              signal: abortSignal,
+            });
+          }
         }
-        await db.batch([insert(0), ...rest]);
+      } else if (rest.length) {
+        await db.batch([first, ...rest]);
+      } else {
+        await first.run();
       }
       logger.debug(
         `[TraceStore] Successfully added ${spanRecords.length} spans to trace ${traceId}`,
       );
       return { stored: true };
     } catch (error) {
+      checkWrite();
       // Preserve the orphan-span signal for the local exporter without its SQL payload.
       if (error instanceof Error && error.message.includes('FOREIGN KEY')) {
         throw new Error('FOREIGN KEY constraint failed');
@@ -381,6 +427,54 @@ export class TraceStore {
     } catch (error) {
       logger.error(`[TraceStore] Failed to get trace: ${error}`);
       throw error;
+    }
+  }
+
+  async setTraceEvidence(
+    traceId: string,
+    evidence: 'complete' | 'partial' | 'unavailable',
+    captureSpanIds?: string[],
+  ): Promise<void> {
+    const memory = this.activeTraces.get(traceId);
+    if (memory) {
+      const metadata = (memory.trace.metadata ??= {});
+      metadata.promptfooTraceEvidence = evidence;
+      if (evidence !== 'unavailable' && captureSpanIds) {
+        metadata.promptfooTraceSpanIds = [...new Set([...memory.spans.keys(), ...captureSpanIds])];
+      } else {
+        delete metadata.promptfooTraceSpanIds;
+      }
+      return;
+    }
+    try {
+      const db = await this.getDatabase();
+      // Capture IDs in the same statement as the status. A failed write cannot certify
+      // completeness without the matching target-call snapshot. Bound stored seeds
+      // independently of the SDK's bounded active-span membership.
+      const initial = sql`coalesce(${tracesTable.metadata}, '{}')`;
+      const stored = sql`SELECT ${spansTable.spanId} AS id FROM ${spansTable}
+        WHERE ${spansTable.traceId} = ${traceId}`;
+      const limit = 10_000;
+      const metadata =
+        evidence !== 'unavailable' && captureSpanIds
+          ? sql`json_set(${initial},
+              '$.promptfooTraceEvidence', CASE WHEN EXISTS (${stored} LIMIT 1 OFFSET ${limit})
+                THEN 'partial' ELSE ${evidence} END,
+              '$.promptfooTraceSpanIds', json((SELECT json_group_array(id) FROM (
+                SELECT id FROM (${stored} LIMIT ${limit})
+                UNION SELECT value FROM json_each(${JSON.stringify(captureSpanIds)})
+              )))
+            )`
+          : sql`json_remove(json_set(${initial}, '$.promptfooTraceEvidence', ${evidence}), '$.promptfooTraceSpanIds')`;
+      const update = db
+        .update(tracesTable)
+        .set({ metadata })
+        .where(eq(tracesTable.traceId, traceId));
+      // Keep the initial partial status if a concurrent writer or reader holds a lock.
+      await db.runGuardedWrite(update, () => {}, Date.now());
+    } catch (error) {
+      // New rows remain partial if their collection status cannot be saved.
+      logger.warn('[TraceStore] Could not save trace collection status', { traceId, error });
     }
   }
 

@@ -364,7 +364,7 @@ it('records a host-cancelled target as an error in an embedded evaluation', asyn
 });
 
 it('flushes spans and drains active calls before re-raising SIGTERM during the JSON export', async () => {
-  const flushed = createDeferred<void>();
+  const flushed = createDeferred<boolean>();
   const drained = createDeferred<void>();
   const closed = createDeferred<void>();
   const flush = vi.spyOn(otel, 'flushOtel').mockReturnValue(flushed.promise);
@@ -380,7 +380,7 @@ it('flushes spans and drains active calls before re-raising SIGTERM during the J
       await tick();
       expect(flush).toHaveBeenCalledOnce();
       expect(drain).not.toHaveBeenCalled();
-      flushed.resolve();
+      flushed.resolve(true);
       await tick();
       expect(drain).toHaveBeenCalledOnce();
       expect(shutdown).not.toHaveBeenCalled();
@@ -389,7 +389,7 @@ it('flushes spans and drains active calls before re-raising SIGTERM during the J
       expect(shutdown).toHaveBeenCalledOnce();
       expect(kill).not.toHaveBeenCalled();
     } finally {
-      flushed.resolve();
+      flushed.resolve(true);
       drained.resolve();
       closed.resolve();
       await tick();
