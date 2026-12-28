@@ -651,6 +651,26 @@ describe('local and persisted grades', () => {
     expect(writes()).toHaveLength(2);
   });
 
+  it.each([false, true])(
+    'rolls back a failed rating unless a newer edit exists (%s)',
+    async (edited) => {
+      renderGrade(high);
+      const current = () => store.getState().table?.body[0].outputs[0];
+      const before = current();
+      const pending = deferred<Response>();
+      request.mockReturnValueOnce(pending.promise);
+      const user = userEvent.setup();
+      await user.click(button(bad));
+      expect(current()).not.toBe(before);
+      if (edited) {
+        await user.click(button(good));
+      }
+      const expected = edited ? current() : before;
+      await act(async () => pending.resolve(new Response(null, { status: 500 })));
+      expect(current()).toBe(expected);
+    },
+  );
+
   it('keeps the highlight on a rating chosen before its save completes', async () => {
     const user = userEvent.setup();
     const comment = 'Check coast';
