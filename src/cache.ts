@@ -87,16 +87,15 @@ class CacheRegistry<Key extends string | number, Value extends object> {
   }
 }
 
+type CacheScope = { namespace: string; views?: WeakMap<Cache, Cache> };
+
 // ESM, CommonJS and CLI copies must not create independent writers for the same file.
 function createCacheState() {
   return {
     cacheBackends: new CacheRegistry<string, CacheBackend>(32),
     storeOwners: new WeakMap<object, CacheBackend>(),
     cacheEnabledStorage: new AsyncLocalStorage<{ enabled: boolean }>(),
-    cacheNamespaceStorage: new AsyncLocalStorage<{
-      namespace: string;
-      views?: WeakMap<Cache, Cache>;
-    }>(),
+    cacheNamespaceStorage: new AsyncLocalStorage<CacheScope>(),
     abortSignalIds: new WeakMap<AbortSignal, number>(),
     nextAbortSignalId: 0,
     nextGeneration: 0,
@@ -277,12 +276,11 @@ function getCacheInstance(backend = getCacheBackend(), ttl = getCacheTtlMs()) {
 
 /** Reuse a cache view for this backend and TTL only while its namespace is active. */
 export function getCache(): Cache {
-  return getCacheView(getCacheBackend());
+  return getCacheView(getCacheBackend(), cacheNamespaceStorage.getStore(), getCacheTtlMs());
 }
 
-function getCacheView(backend: CacheBackend): Cache {
-  const cache = getCacheInstance(backend);
-  const scope = cacheNamespaceStorage.getStore();
+function getCacheView(backend: CacheBackend, scope: CacheScope | undefined, ttl: number): Cache {
+  const cache = getCacheInstance(backend, ttl);
   if (!scope) {
     return cache;
   }
@@ -362,10 +360,13 @@ export function getCacheWriteContext() {
   const enabled = getEffectiveCacheEnabled();
   // Disabled callers can share in-flight requests, but never response storage.
   const backend = getCacheBackend(enabled, undefined, true);
-  const view = enabled ? getCacheView(backend) : undefined;
+  const scope = cacheNamespaceStorage.getStore();
+  const ttl = getCacheTtlMs();
+  // Providers may use only localKey. Open storage lazily under the original scope.
+  const view = () => getCacheView(backend, scope, ttl);
   const generationState = getCacheGeneration(backend);
   const generation = generationState.clearGeneration;
-  const namespace = getCurrentCacheNamespace() ?? '';
+  const namespace = scope?.namespace ?? '';
   return {
     // Local entries and in-flight calls belong to this captured scope, even when
     // a subscriber joins or publishes from a different async environment.
@@ -373,7 +374,7 @@ export function getCacheWriteContext() {
     isCurrent: () => generationState.clearGeneration === generation,
     async get<T>(key: string, signal?: AbortSignal | null): Promise<T | undefined> {
       throwIfAborted(signal);
-      if (!view) {
+      if (!enabled) {
         return;
       }
       const scopedKey = getScopedCacheKey(key, namespace);
@@ -385,12 +386,12 @@ export function getCacheWriteContext() {
       if (generationState.clearGeneration !== generation) {
         return undefined;
       }
-      const value = await waitForPromiseWithAbort(view.get<T>(key), signal);
+      const value = await waitForPromiseWithAbort(view().get<T>(key), signal);
       throwIfAborted(signal);
       return generationState.clearGeneration === generation ? value : undefined;
     },
     set: (key: string, value: unknown) => {
-      if (!view) {
+      if (!enabled) {
         return Promise.resolve();
       }
       return mutateCacheIfCurrent(
@@ -398,7 +399,7 @@ export function getCacheWriteContext() {
         generationState,
         generation,
         getScopedCacheKey(key, namespace),
-        () => view.set(key, value),
+        () => view().set(key, value),
       );
     },
   };

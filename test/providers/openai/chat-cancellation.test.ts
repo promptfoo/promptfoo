@@ -1,5 +1,5 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCache } from '../../../src/cache';
+import { getCache, withCacheEnabled } from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
@@ -196,6 +196,8 @@ describe('OpenAI-compatible Chat transport cancellation', () => {
 });
 
 describe('Chat cache cancellation', () => {
+  aroundEach((run) => withCacheEnabled(true, run));
+
   it.each(['AbortError', 'AbortException'])(
     'returns a cache-local %s without caller cancellation',
     async (name) => {
