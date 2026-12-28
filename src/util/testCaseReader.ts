@@ -74,11 +74,7 @@ export async function readTestFiles(
 
   const ret: Record<string, string | string[] | object> = {};
   for (const pathOrGlob of pathOrGlobs) {
-    const resolvedPath = path.resolve(basePath, pathOrGlob);
-
-    const paths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
+    const paths = matchLocalTestFiles(path.resolve(basePath, pathOrGlob), basePath, false);
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
@@ -973,7 +969,7 @@ function resolveTestsFileReference(
   const resolved = path.resolve(basePath, withoutScheme);
   // Raw vars are YAML paths, not test generators or workbook selectors.
   if (kind === 'vars') {
-    const matches = globSync(resolved, { windowsPathsNoEscape: true });
+    const matches = matchLocalTestFiles(resolved, basePath, false);
     return matches.length ? matches : [resolved];
   }
 

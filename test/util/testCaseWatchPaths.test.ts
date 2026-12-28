@@ -80,14 +80,16 @@ describe('resolveTestsWatchPaths', () => {
   });
 
   it('watches the glob match that a raw vars reference actually loads', async () => {
-    const matched = path.join(base, 'vars1.yaml');
+    const dir = path.join(base, 'suite[blue]');
+    fs.mkdirSync(dir);
+    const matched = path.join(dir, 'vars1.yaml');
     fs.writeFileSync(matched, 'input: matched');
-    fs.writeFileSync(path.join(base, 'vars[1].yaml'), 'input: literal');
-    const source = path.join(base, 'vars-source.yaml');
+    fs.writeFileSync(path.join(dir, 'vars[1].yaml'), 'input: literal');
+    const source = path.join(dir, 'vars-source.yaml');
     fs.writeFileSync(source, '- vars: vars[1].yaml');
 
-    expect(await readTests(source, base)).toMatchObject([{ vars: { input: 'matched' } }]);
-    expect(resolve(source)).toEqual([source, matched]);
+    expect(await readTests(source, dir)).toMatchObject([{ vars: { input: 'matched' } }]);
+    expect(resolveTestsWatchPaths(source, dir)).toEqual([source, matched]);
   });
 
   it('watches the files matched by POSIX punctuation and printable classes', () => {
