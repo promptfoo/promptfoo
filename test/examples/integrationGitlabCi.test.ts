@@ -35,17 +35,22 @@ describe('GitLab CI template', () => {
 
   it('keeps documented remote template integrity values current', () => {
     const integrity = `sha256-${createHash('sha256').update(source.replaceAll('\r\n', '\n')).digest('base64')}`;
-    for (const file of [
-      path.join(exampleDir, 'README.md'),
+    const guide = fs.readFileSync(
       path.join(rootDir, 'site/docs/integrations/gitlab-ci.md'),
-      path.join(rootDir, 'site/docs/integrations/ci-cd.md'),
-    ]) {
-      const documentation = fs.readFileSync(file, 'utf8');
-      expect(documentation).toContain(`integrity: '${integrity}'`);
-      expect(documentation).toMatch(
-        /https:\/\/raw\.githubusercontent\.com\/promptfoo\/promptfoo\/[a-f0-9]{40}\/examples\/integration-gitlab-ci\/gitlab-ci\.yml/,
-      );
-    }
+      'utf8',
+    );
+    const example = guide.split('```yaml title=".gitlab-ci.yml"')[1].split('```')[0];
+    const pipeline = parse(example);
+    expect(pipeline.include).toEqual([
+      {
+        integrity,
+        remote: expect.stringMatching(
+          /^https:\/\/raw\.githubusercontent\.com\/promptfoo\/promptfoo\/[a-f0-9]{40}\/examples\/integration-gitlab-ci\/gitlab-ci\.yml$/,
+        ),
+      },
+    ]);
+    const local = parse(fs.readFileSync(path.join(exampleDir, '.gitlab-ci.yml'), 'utf8'));
+    expect(pipeline['promptfoo-eval']).toMatchObject(local['promptfoo-eval']);
   });
 
   it('runs for every merge request, including application-only changes', () => {

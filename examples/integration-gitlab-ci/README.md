@@ -12,22 +12,7 @@ Commit the downloaded files to a GitLab project to run the bundled echo eval. Th
 
 ## Reusable template
 
-Use a Docker or Kubernetes runner. To include the template without copying it:
-
-```yaml
-include:
-  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/de2b0cb835913d6c086acb64dbdf0cb2f888f1f9/examples/integration-gitlab-ci/gitlab-ci.yml'
-    integrity: 'sha256-kvi2xSnrMbWcOBLwUNzzHpJLYVYRPppKOgdlt90jUY4='
-
-promptfoo-eval:
-  extends: .promptfoo-eval
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-```
-
-For local use, copy the reviewed `gitlab-ci.yml` into the repository and replace the remote include with `include: [{ local: gitlab-ci.yml }]`. Keep `.promptfoo-results` out of your checkout contents, caches, and incoming artifacts.
-
-The URL pins the template to a reviewed commit. GitLab 17.9 or later also verifies `include:integrity`. On GitLab 16.11 through 17.8, omit `integrity` and keep the pinned URL. The template requires GitLab 16.11 for artifact access controls. Update the URL and integrity value together when changing template versions. The template uses a digest-pinned Promptfoo image.
+Use GitLab 16.11 or later with a Docker or Kubernetes runner. Copy both `.gitlab-ci.yml` and `gitlab-ci.yml` to the project root, or use the pinned remote include from the [GitLab CI guide](https://www.promptfoo.dev/docs/integrations/gitlab-ci/). Keep `.promptfoo-results` out of your checkout contents, caches and incoming artifacts.
 
 This template runs trusted project code with the job's permissions. It does not isolate providers or assertions from CI credentials. Keep provider credentials in masked, protected GitLab variables and only make them available to trusted pipelines. Merge request pipelines must meet [GitLab's protected-resource requirements](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners) to receive protected variables.
 

@@ -219,21 +219,7 @@ See also: [Standalone GitHub Action example](https://github.com/promptfoo/prompt
 
 ### GitLab CI
 
-See our [detailed GitLab CI guide](/docs/integrations/gitlab-ci).
-
-```yaml title=".gitlab-ci.yml"
-include:
-  - remote: 'https://raw.githubusercontent.com/promptfoo/promptfoo/de2b0cb835913d6c086acb64dbdf0cb2f888f1f9/examples/integration-gitlab-ci/gitlab-ci.yml'
-    integrity: 'sha256-kvi2xSnrMbWcOBLwUNzzHpJLYVYRPppKOgdlt90jUY4='
-
-promptfoo-eval:
-  extends: .promptfoo-eval
-  variables:
-    PROMPTFOO_CONFIG: promptfooconfig.yaml
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-```
+The reusable GitLab job checks your pass rate and publishes JSON and JUnit reports. Add the pinned include and pipeline rules from the [GitLab CI guide](/docs/integrations/gitlab-ci/) to `.gitlab-ci.yml`.
 
 ### Jenkins
 
