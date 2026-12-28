@@ -40,3 +40,12 @@ describe('cache identity fingerprints', () => {
     expect(fresh.fingerprintCacheIdentity('fixture-secret', 'provider')).not.toBe(first);
   });
 });
+
+it('isolates keyless moderation gateways from the standard cache', () => {
+  const enabled = vi.spyOn(fips, 'isFipsEnabled').mockReturnValue(false);
+  const namespace = () => fingerprintCacheIdentity(undefined, 'moderation');
+  expect(namespace()).toBe('no-api-key');
+  enabled.mockReturnValue(true);
+  expect(namespace()).not.toBe('no-api-key');
+  expect(namespace()).toBe(namespace());
+});

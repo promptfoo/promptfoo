@@ -5,10 +5,12 @@ import { isFipsEnabled } from '../util/fips';
 let fipsCacheKey: Buffer | undefined;
 
 /** Fingerprint sensitive cache identity without persisting the original value. */
-export function fingerprintCacheIdentity(value: string, context: string): string {
+export function fingerprintCacheIdentity(value: string | undefined, context: string): string {
   if (!isFipsEnabled()) {
     // Preserve existing cache namespaces outside FIPS mode.
-    return createHmac('sha256', value).update(context).digest('hex');
+    return value === undefined
+      ? 'no-api-key'
+      : createHmac('sha256', value).update(context).digest('hex');
   }
 
   // Configuration values (including empty headers and short profile names) are

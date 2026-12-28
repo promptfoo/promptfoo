@@ -189,7 +189,7 @@ function getModerationCacheKey(
   };
 
   const namespace = fingerprintCacheIdentity(
-    identity.apiKey ?? '',
+    identity.apiKey || undefined,
     OPENAI_MODERATION_CACHE_HASH_KEY,
   );
   return `openai:moderation:${modelName}:${hashModerationCacheValue(cacheConfig)}:${namespace}:${hashModerationCacheValue(content)}`;
