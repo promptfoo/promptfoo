@@ -42,7 +42,27 @@ export function writeGlobalConfig(config: GlobalConfig): void {
   const mode = existing
     ? existing.mode & (config.cloud?.apiKey ? CONFIG_FILE_MODE : 0o777)
     : CONFIG_FILE_MODE;
-  const fd = fs.openSync(temporary, 'wx', CONFIG_FILE_MODE);
+  let fd: number;
+  try {
+    fd = fs.openSync(temporary, 'wx', CONFIG_FILE_MODE);
+  } catch (error) {
+    // Operator-managed directories may allow editing only the existing file.
+    if (!existing || config.cloud?.apiKey || (error as NodeJS.ErrnoException).code !== 'EACCES') {
+      throw error;
+    }
+    const original = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const current = fs.fstatSync(original);
+      if (current.dev !== existing.dev || current.ino !== existing.ino) {
+        throw error;
+      }
+      fs.writeFileSync(original, contents);
+      fs.ftruncateSync(original, Buffer.byteLength(contents));
+    } finally {
+      fs.closeSync(original);
+    }
+    return;
+  }
   try {
     try {
       if (existing) {

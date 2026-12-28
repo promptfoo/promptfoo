@@ -75,6 +75,8 @@ describe('shouldShareResults', () => {
       vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
       vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
       expect(shouldShareResults({})).toBe(true);
+      expect(shouldShareResults({ allowAutoShare: false })).toBe(false);
+      expect(shouldShareResults({ allowAutoShare: false, cliShare: true })).toBe(true);
     });
 
     it('should return false when cloud is enabled but sharing is false', () => {

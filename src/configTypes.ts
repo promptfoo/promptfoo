@@ -1,5 +1,6 @@
 export interface GlobalConfig {
   id?: string;
+  cloudLogoutId?: string;
   hasHarmfulRedteamConsent?: boolean;
   account?: {
     email?: string;

@@ -181,67 +181,32 @@ describe('CloudConfig', () => {
     });
   });
 
-  describe('setters and getters', () => {
-    it('should set and get apiHost', () => {
-      cloudConfigInstance.setApiHost('https://new.api');
-      expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toMatchObject({
-        cloud: expect.objectContaining({
-          apiHost: 'https://new.api',
-        }),
-      });
-    });
-
-    it('should strip a trailing slash when persisting apiHost', () => {
-      cloudConfigInstance.setApiHost('https://onprem.example.com/');
-      expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toMatchObject({
-        cloud: expect.objectContaining({
-          apiHost: 'https://onprem.example.com',
-        }),
-      });
-    });
-
-    it('should set and get apiKey', () => {
-      cloudConfigInstance.setApiKey('new-key');
-      expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toMatchObject({
-        cloud: expect.objectContaining({
-          apiKey: 'new-key',
-        }),
-      });
-    });
-
-    it('should set and get appUrl', () => {
-      cloudConfigInstance.setAppUrl('https://new.app');
-      expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toMatchObject({
-        cloud: expect.objectContaining({
-          appUrl: 'https://new.app',
-        }),
-      });
-    });
-
-    it('should set and get sharing', () => {
-      cloudConfigInstance.setSharing(true);
-      expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toMatchObject({
-        cloud: expect.objectContaining({
-          sharing: true,
-        }),
-      });
-    });
-
-    it('should return undefined for sharing when not set', () => {
-      vi.mocked(readGlobalConfig).mockReturnValue({
-        id: 'test-id',
-        cloud: {},
-      });
-      const config = new CloudConfig();
-      expect(config.getSharing()).toBeUndefined();
+  it('preserves independent changes and normalizes the saved API host', () => {
+    vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test-id' });
+    expect(cloudConfigInstance.getSharing()).toBeUndefined();
+    cloudConfigInstance.setApiHost('https://new.api');
+    expect(cloudConfigInstance.getApiHost()).toBe('https://new.api');
+    cloudConfigInstance.setApiHost('https://onprem.example.com/');
+    cloudConfigInstance.setApiKey('new-key');
+    cloudConfigInstance.setAppUrl('https://new.app');
+    cloudConfigInstance.setSharing(true);
+    expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0].cloud).toMatchObject({
+      apiHost: 'https://onprem.example.com',
+      apiKey: 'new-key',
+      appUrl: 'https://new.app',
+      sharing: true,
     });
   });
 
   describe('delete', () => {
-    it('should clear cloud config', () => {
+    it('invalidates pending selections even when logging out twice', () => {
       cloudConfigInstance.delete();
+      const pending = cloudConfigInstance.getTeamSelection();
+      cloudConfigInstance.delete();
+      expect(() => cloudConfigInstance.assertTeamSelection(pending)).toThrow('changed');
       expect(vi.mocked(writeGlobalConfig).mock.lastCall?.[0]).toEqual({
         id: 'test-id',
+        cloudLogoutId: expect.any(String),
         account: {},
       });
     });

@@ -374,6 +374,8 @@ async function doEvalWithEnv(
     initialization?: boolean,
   ) => {
     const startTime = Date.now();
+    // Another process can log in during this run. It cannot opt this run into sharing.
+    const allowAutoShare = shouldShareResults({});
     let config: Partial<UnifiedConfig>;
     let testSuite: TestSuite;
     let _basePath: string | undefined;
@@ -1029,6 +1031,7 @@ async function doEvalWithEnv(
       cliNoShare: cmdObj.noShare,
       configShare: commandLineOptions?.share,
       configSharing: config.sharing,
+      allowAutoShare,
     });
     const hasExplicitDisable =
       cmdObj.share === false || cmdObj.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');

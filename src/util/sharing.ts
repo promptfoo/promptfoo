@@ -13,6 +13,7 @@ export interface ShouldShareOptions {
   configShare?: unknown;
   /** Config file sharing setting */
   configSharing?: unknown;
+  allowAutoShare?: boolean;
 }
 
 /**
@@ -33,32 +34,16 @@ export interface ShouldShareOptions {
  * @returns true if results should be shared, false otherwise
  */
 export function shouldShareResults(opts: ShouldShareOptions): boolean {
-  // Check for explicit disable via CLI --no-share, cliShare === false, or env var
-  const hasExplicitDisable =
-    opts.cliNoShare === true || opts.cliShare === false || getEnvBool('PROMPTFOO_DISABLE_SHARING');
-
-  if (hasExplicitDisable) {
+  if (opts.cliNoShare || opts.cliShare === false || getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
     return false;
   }
-
-  // Explicit enable via CLI --share
-  if (opts.cliShare === true) {
-    return true;
+  if (opts.cliShare || opts.configShare !== undefined || opts.configSharing !== undefined) {
+    return (
+      opts.cliShare === true ||
+      Boolean(opts.configShare !== undefined ? opts.configShare : opts.configSharing)
+    );
   }
-
-  // Config file commandLineOptions.share
-  if (opts.configShare !== undefined) {
-    return Boolean(opts.configShare);
-  }
-
-  // Config file sharing setting
-  if (opts.configSharing !== undefined) {
-    return Boolean(opts.configSharing);
-  }
-
-  // Default: auto-share when cloud is enabled and sharing is not explicitly disabled.
-  // sharing=undefined means pre-migration user who hasn't re-authenticated yet,
-  // so we preserve the old auto-share behavior until they re-auth.
-  const sharing = cloudConfig.getSharing();
-  return cloudConfig.isEnabled() && sharing !== false;
+  return (
+    opts.allowAutoShare !== false && cloudConfig.isEnabled() && cloudConfig.getSharing() !== false
+  );
 }

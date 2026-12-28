@@ -211,8 +211,9 @@ export class CloudConfig {
   }
 
   getTeamSelection() {
-    const config = this.config;
+    const { cloud: config = {}, cloudLogoutId } = readGlobalConfig();
     return {
+      cloudLogoutId,
       request: this.resolveRequestConfig(config),
       selection: this.getSelection(config),
       organizationId: this.isCurrentSelection(config) ? config.currentOrganizationId : undefined,
@@ -220,21 +221,23 @@ export class CloudConfig {
     };
   }
 
-  private isTeamSelectionCurrent(
-    config: CloudConfigState,
+  private requireSelection(
+    { cloud = {}, cloudLogoutId }: GlobalConfig,
     expected: ReturnType<CloudConfig['getTeamSelection']>,
-  ): boolean {
-    return (
-      this.getSessionId(config) === expected.request.sessionId &&
-      !!config.apiKey === expected.hasSavedApiKey &&
-      isDeepStrictEqual(this.getSelection(config), expected.selection)
-    );
+    sameDestination = false,
+  ): void {
+    if (
+      cloudLogoutId !== expected.cloudLogoutId ||
+      this.getSessionId(cloud) !== expected.request.sessionId ||
+      !!cloud.apiKey !== expected.hasSavedApiKey ||
+      (!sameDestination && !isDeepStrictEqual(this.getSelection(cloud), expected.selection))
+    ) {
+      throw new CloudSelectionChangedError();
+    }
   }
 
   assertTeamSelection(expected: ReturnType<CloudConfig['getTeamSelection']>): void {
-    if (!this.isTeamSelectionCurrent(this.config, expected)) {
-      throw new CloudSelectionChangedError();
-    }
+    this.requireSelection(readGlobalConfig(), expected);
   }
 
   /** Apply a directory lookup only while its login and selection are still current. */
@@ -266,15 +269,8 @@ export class CloudConfig {
 
     updateGlobalConfig((config) => {
       const cloud = config.cloud ?? {};
-      const current = this.getSelection(cloud);
-      const unchanged = isDeepStrictEqual(current, next);
-      if (
-        this.getSessionId(cloud) !== expected.request.sessionId ||
-        !!cloud.apiKey !== expected.hasSavedApiKey ||
-        (!unchanged && !isDeepStrictEqual(current, expected.selection))
-      ) {
-        throw new CloudSelectionChangedError();
-      }
+      const unchanged = isDeepStrictEqual(this.getSelection(cloud), next);
+      this.requireSelection(config, expected, unchanged);
       // Identical concurrent lookups are harmless, and need no second file replacement.
       if (unchanged) {
         return false;
@@ -381,6 +377,8 @@ export class CloudConfig {
 
   delete(): void {
     updateGlobalConfig((config) => {
+      // Invalidate pending logins even when both snapshots have no saved key.
+      config.cloudLogoutId = crypto.randomUUID();
       delete config.cloud;
       updateAccountEmail(config);
     });
@@ -430,11 +428,8 @@ export class CloudConfig {
       user.createdAt != null && new Date(user.createdAt) < SHARING_CUTOFF_DATE;
     updateGlobalConfig((config) => {
       const cloud = (config.cloud ??= {});
-      if (
-        session.expectedSelection &&
-        !this.isTeamSelectionCurrent(cloud, session.expectedSelection)
-      ) {
-        throw new CloudSelectionChangedError();
+      if (session.expectedSelection) {
+        this.requireSelection(config, session.expectedSelection);
       }
       cloud.apiKey = session.token;
       cloud.apiHost = session.apiHost.replace(/\/+$/, '');
