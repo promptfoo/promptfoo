@@ -1,6 +1,5 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { callApi } from '@app/utils/api';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen, within } from '@testing-library/react';
@@ -449,23 +448,30 @@ it('counts legacy rows with duplicate coordinates and absent grading details', a
 });
 
 it('retries a failed compact report and loads tool definitions on demand', async () => {
+  mockCallApiRoutes([
+    { path: '/results/scan?includeTraces=false&resultProjection=redteamReport', status: 503 },
+  ]);
+  renderWithProviders(report());
+  const retry = await screen.findByText('Try again');
   serveReport('scan', [result(sql, false, 'attack')], [target('First')], undefined, undefined, {
     providers: [
       { id: 'echo', config: { tools: [{ type: 'function', function: { name: 'example' } }] } },
     ],
   });
-  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 503 }));
-  renderWithProviders(report());
-  await userEvent.click(await screen.findByText('Try again'));
+  await userEvent.click(retry);
   const tools = await screen.findByText('Tools:');
-  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const path = '/results/scan/tools';
+  mockCallApiRoutes([
+    { path, status: 503 },
+    {
+      path,
+      response: {
+        data: [{ type: 'function', function: { name: 'example', description: 'Full schema' } }],
+      },
+    },
+  ]);
   await userEvent.click(tools);
   expect(await screen.findByText(/Select Tools to retry/)).toHaveAttribute('role', 'alert');
-  vi.mocked(callApi).mockResolvedValueOnce(
-    Response.json({
-      data: [{ type: 'function', function: { name: 'example', description: 'Full schema' } }],
-    }),
-  );
   await userEvent.click(tools);
   expect(await screen.findByRole('dialog', { name: 'Available Tools' })).toHaveTextContent(
     'Full schema',

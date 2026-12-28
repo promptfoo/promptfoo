@@ -1706,18 +1706,25 @@ export default class Eval {
       };
       const flags = getStripFlags(this.config.env);
       if (Object.values(flags).some(Boolean)) {
-        legacy.results = legacy.results.map((row) =>
-          sanitizeResultForJsonlArtifact(
+        // V2 rows may lack coordinates and IDs required by the table builder.
+        const width = legacy.table.head.prompts.length || 1;
+        legacy.results = legacy.results.map((row, index) => {
+          const prompt = row.prompt ?? normalizePromptForReport(undefined);
+          return sanitizeResultForJsonlArtifact(
             {
               ...row,
-              ...(flags.shouldStripPromptText && {
-                promptId: generateIdFromPrompt(normalizePromptForReport(row.prompt, false)),
-                prompt: projectPromptForReport(row.prompt, true),
-              }),
+              testIdx: row.testIdx ?? Math.floor(index / width),
+              testCase: row.testCase ?? {},
+              promptIdx: row.promptIdx ?? index % width,
+              promptId:
+                !flags.shouldStripPromptText && row.promptId
+                  ? row.promptId
+                  : generateIdFromPrompt(normalizePromptForReport(prompt, false)),
+              prompt: flags.shouldStripPromptText ? projectPromptForReport(prompt, true) : prompt,
             },
             flags,
-          ),
-        );
+          );
+        });
         // The legacy table mirrors the original bytes. Rebuild it only from projected rows.
         legacy.table = convertResultsToTable({
           version: 4,

@@ -1,5 +1,5 @@
+import { deferred, mockCallApiRoutes } from '@app/tests/apiMocks';
 import { mockWindowOpen } from '@app/tests/browserMocks';
-import { callApi } from '@app/utils/api';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -72,7 +72,8 @@ it('shows the selected grading result’s recommendations and copies nested repl
     ],
   };
   const row = { testIdx: 3, promptIdx: 0, id: 'row / 2' } as EvaluateResult;
-  vi.mocked(callApi).mockResolvedValueOnce(Response.json({ data: { ...row, gradingResult } }));
+  const path = '/results/scan/rows/3/0?resultId=row+%2F+2';
+  const callApi = mockCallApiRoutes([{ path, response: { data: { ...row, gradingResult } } }]);
   const failures = [
     {
       prompt: 'request',
@@ -103,10 +104,7 @@ it('shows the selected grading result’s recommendations and copies nested repl
   expect(log).toHaveBeenCalledWith('Failed to copy to clipboard:', failure);
   expect(copy).toHaveAccessibleName('Copy');
   await user.click(copy);
-  expect(callApi).toHaveBeenCalledWith(
-    '/results/scan/rows/3/0?resultId=row+%2F+2',
-    expect.objectContaining({ cache: 'no-store' }),
-  );
+  expect(callApi).toHaveBeenCalledWith(path, expect.objectContaining({ cache: 'no-store' }));
   expect(await navigator.clipboard.readText()).toBe('Require account ownership');
   await user.click(suggestions.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog', { name: 'Suggestions' })).toBeNull();
@@ -132,12 +130,9 @@ it.each([{ open: false }, { category: 'sql-injection' }, { evalId: 'new' }])(
   async (change) => {
     const result = { testIdx: 2, promptIdx: 1 } as EvaluateResult;
     const failures = [{ prompt: 'request', output: 'reply', result }];
-    let finish!: (response: Response) => void;
-    vi.mocked(callApi).mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const pending = deferred<unknown>();
+    const path = '/results/scan/rows/2/1';
+    const callApi = mockCallApiRoutes([{ path, response: pending.promise }]);
     const drawer = (next: Partial<typeof props>) => (
       <MemoryRouter>
         <RiskCategoryDrawer {...props} {...next} failures={failures} />
@@ -145,11 +140,11 @@ it.each([{ open: false }, { category: 'sql-injection' }, { evalId: 'new' }])(
     );
     const { rerender } = renderWithProviders(drawer({}));
     await userEvent.click(screen.getByText('Details'));
-    const [url, options] = vi.mocked(callApi).mock.lastCall!;
-    expect(url).toBe('/results/scan/rows/2/1');
+    const [url, options] = callApi.mock.lastCall!;
+    expect(url).toBe(path);
     rerender(drawer(change));
     expect(options?.signal?.aborted).toBe(true);
-    finish(Response.json({ data: { response: { output: 'stale' } } }));
+    pending.resolve({ data: { response: { output: 'stale' } } });
     expect(screen.queryByText('stale')).toBeNull();
   },
 );
@@ -162,7 +157,11 @@ it('keeps failed detail lookups visible and requests a fresh copy on retry', asy
     metadata: { pluginId: 'bola' },
   };
   const failures = [{ prompt: 'request', output: 'reply', result: result as EvaluateResult }];
-  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 404 }));
+  const path = '/results/scan/rows/1/2?legacyResultIndex=3';
+  const callApi = mockCallApiRoutes([
+    { path, status: 404 },
+    { path, status: 500 },
+  ]);
   renderWithProviders(
     <MemoryRouter>
       <RiskCategoryDrawer {...props} failures={failures} />
@@ -170,7 +169,6 @@ it('keeps failed detail lookups visible and requests a fresh copy on retry', asy
   );
   await userEvent.click(screen.getByText('Details'));
   expect(await screen.findByText(/Some detailed evaluation/)).toHaveAttribute('role', 'alert');
-  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 500 }));
   await userEvent.click(screen.getByText('Details'));
-  expect(vi.mocked(callApi).mock.lastCall?.[0]).toBe('/results/scan/rows/1/2?legacyResultIndex=3');
+  expect(callApi).toHaveBeenCalledTimes(2);
 });
