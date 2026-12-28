@@ -5,23 +5,16 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const rootOwnedPrefixes = ['src/', 'test/', 'scripts/'];
-const externalProjectPrefixes = ['src/app/', 'test/code-scan-action/'];
+// Match root files and root-owned trees, excluding projects with independent typechecks.
+const paths = [':(glob)*', 'src/', 'test/', 'scripts/', ':!src/app/', ':!test/code-scan-action/'];
 
 function getRootTypeScriptFiles(): string[] {
-  return execFileSync('git', ['ls-files', '-z'], {
+  return execFileSync('git', ['ls-files', '-z', '--', ...paths], {
     cwd: repoRoot,
     encoding: 'utf8',
   })
     .split('\0')
-    .filter(
-      (filePath) =>
-        /\.(?:[cm]?ts|tsx)$/.test(filePath) &&
-        (!filePath.includes('/') ||
-          rootOwnedPrefixes.some((prefix) => filePath.startsWith(prefix))) &&
-        !externalProjectPrefixes.some((prefix) => filePath.startsWith(prefix)),
-    )
-    .sort();
+    .filter((file) => /\.(?:[cm]?ts|tsx)$/.test(file));
 }
 
 function getRootProjectFiles(): Set<string> {
@@ -62,7 +55,7 @@ export function runTypeScriptCoverageCheck(): number {
     console.error(`- ${filePath}`);
   }
   console.error(
-    'Add them to the root project, or add the owning subtree to externalProjectPrefixes with a separate typecheck.',
+    'Add them to the root project, or exclude the owning subtree in paths with a separate typecheck.',
   );
   return 1;
 }
