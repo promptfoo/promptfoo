@@ -92,8 +92,10 @@ it.each([
   [{ cost: 0.02, inputCost: 0, outputCost: 0.003 }, 1.5],
 ] as const)('prices the alias DeepSeek-R1 with overrides %j', async (config, cost) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage }));
-  const result = await (await load('DeepSeek-R1', config)).callApi('explain');
-  expect(result.cost).toBeCloseTo(cost, 12);
+  const provider = await load('DeepSeek-R1', config);
+  expect((await provider.callApi('explain')).cost).toBeCloseTo(cost, 12);
+  expect(await provider.callApi('explain')).toMatchObject({ cached: true, cost: 0 });
+  expect(send).toHaveBeenCalledOnce();
 });
 
 it.each([

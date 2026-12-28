@@ -268,7 +268,7 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     cached: boolean,
   ): number | undefined {
     if (cached) {
-      return undefined;
+      return 0;
     }
     return calculateHyperbolicCost(
       this.getBillingModelName(config),
