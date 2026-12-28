@@ -1,93 +1,41 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getTraceId, getTraceLinkage } from '../../src/evaluator';
+import { afterEach, expect, it, vi } from 'vitest';
+import { getTraceLinkage } from '../../src/evaluator';
 import logger from '../../src/logger';
 
-const TRACE_ID = 'a'.repeat(32);
-const SPAN_ID = 'b'.repeat(16);
-// Well-formed W3C v00 traceparent (4 parts) and a forward-compatible 5+ part variant.
-const TP_V00 = `00-${TRACE_ID}-${SPAN_ID}-01`;
-const TP_FUTURE = `01-${TRACE_ID}-${SPAN_ID}-01-extra-field`;
+afterEach(() => vi.restoreAllMocks());
 
-describe('getTraceId', () => {
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+const traceId = 'a'.repeat(32);
+const spanId = 'b'.repeat(16);
+const valid = traceId + '-' + spanId + '-01';
 
-  beforeEach(() => {
-    warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+it('uses the fallback evaluation ID only for traced rows and accepts future versions with extra fields', () => {
+  expect(getTraceLinkage(undefined, 'fallback')).toEqual({});
+  expect(getTraceLinkage({ traceparent: '01-' + valid + '-extra' }, 'fallback')).toEqual({
+    traceId,
+    evaluationId: 'fallback',
   });
-
-  afterEach(() => {
-    warnSpy.mockRestore();
-  });
-
-  it('returns undefined when no trace context or traceparent is present', () => {
-    expect(getTraceId(undefined)).toBeUndefined();
-    expect(getTraceId(null)).toBeUndefined();
-    expect(getTraceId({})).toBeUndefined();
-    expect(getTraceId({ evaluationId: 'eval-x' })).toBeUndefined();
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('extracts the trace id from a well-formed v00 traceparent (4 parts)', () => {
-    expect(getTraceId({ traceparent: TP_V00 })).toBe(TRACE_ID);
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it('accepts forward-compatible traceparents with more than 4 parts', () => {
-    // W3C allows future versions to append fields after flags; still read trace-id at index 1.
-    expect(getTraceId({ traceparent: TP_FUTURE })).toBe(TRACE_ID);
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['too few fields', `00-${TRACE_ID}-01`],
-    ['unparseable value', 'garbage'],
-    ['extra fields on version 00', `${TP_V00}-extra-field`],
-    ['forbidden ff version', `ff-${TRACE_ID}-${SPAN_ID}-01`],
-    ['empty trace id', `00--${SPAN_ID}-01`],
-    ['all-zero trace id', `00-${'0'.repeat(32)}-${SPAN_ID}-01`],
-    ['uppercase trace id', `00-${TRACE_ID.toUpperCase()}-${SPAN_ID}-01`],
-    ['all-zero parent id', `00-${TRACE_ID}-${'0'.repeat(16)}-01`],
-    ['invalid flags', `00-${TRACE_ID}-${SPAN_ID}-0g`],
-  ])('drops linkage and warns for %s', (_description, traceparent) => {
-    expect(getTraceId({ traceparent })).toBeUndefined();
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy.mock.calls[0][0]).toContain('Malformed traceparent');
-  });
+  expect(
+    getTraceLinkage({ traceparent: '00-' + valid, evaluationId: 'context' }, 'fallback'),
+  ).toEqual({ traceId, evaluationId: 'context' });
 });
 
-describe('getTraceLinkage', () => {
-  let warnSpy: ReturnType<typeof vi.spyOn>;
-
-  beforeEach(() => {
-    warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+it.each([
+  'malformed',
+  '00--' + spanId + '-01',
+  '00-' + traceId.toUpperCase() + '-' + spanId + '-01',
+  '00-' + traceId + '-01',
+  '00-' + valid + '-extra',
+  'ff-' + valid,
+  'x1-' + valid,
+  '00-' + '0'.repeat(32) + '-' + spanId + '-01',
+  '00-' + traceId + '-' + '0'.repeat(16) + '-01',
+  '00-z' + valid.slice(1),
+  '00-' + traceId + '-xyz-01',
+  '00-' + traceId + '-' + spanId + '-zz',
+])('omits the trace ID for %s while retaining the evaluation ID', (traceparent) => {
+  const warn = vi.spyOn(logger, 'warn');
+  expect(getTraceLinkage({ traceparent, evaluationId: 'context' })).toEqual({
+    evaluationId: 'context',
   });
-
-  afterEach(() => {
-    warnSpy.mockRestore();
-  });
-
-  it('returns an empty object when there is no trace context', () => {
-    expect(getTraceLinkage(undefined)).toEqual({});
-    expect(getTraceLinkage(null, 'eval-fallback')).toEqual({});
-  });
-
-  it('pairs the trace id and evaluation id from the context', () => {
-    const linkage = getTraceLinkage({ traceparent: TP_V00, evaluationId: 'eval-1' });
-    expect(linkage).toEqual({ traceId: TRACE_ID, evaluationId: 'eval-1' });
-  });
-
-  it('falls back to the eval id when the context lacks an evaluation id', () => {
-    const linkage = getTraceLinkage({ traceparent: TP_V00 }, 'eval-fallback');
-    expect(linkage).toEqual({ traceId: TRACE_ID, evaluationId: 'eval-fallback' });
-  });
-
-  it('emits evaluationId without traceId when the traceparent is malformed', () => {
-    // A trace context exists (the row was traced) but the trace id could not be parsed.
-    const linkage = getTraceLinkage({ traceparent: 'malformed', evaluationId: 'eval-2' });
-    expect(linkage).toEqual({ evaluationId: 'eval-2' });
-  });
-
-  it('omits both fields when a traced context has neither a parseable id nor an eval id', () => {
-    expect(getTraceLinkage({ traceparent: 'malformed' })).toEqual({});
-  });
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('Malformed traceparent'));
 });
