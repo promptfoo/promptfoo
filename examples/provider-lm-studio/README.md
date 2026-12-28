@@ -55,4 +55,4 @@ This example demonstrates how to use Promptfoo with LM Studio for prompt evaluat
    npx promptfoo view
    ```
 
-For more information, see the [Promptfoo documentation](https://www.promptfoo.dev/docs/providers/http) on how to set up a custom HTTP provider.
+See the [Promptfoo documentation](https://www.promptfoo.dev/docs/providers/http) on how to set up a custom HTTP provider.

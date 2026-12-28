@@ -1,16 +1,13 @@
 # config-external-provider-config (External Provider Config)
 
-You can run this example with:
+`promptfooconfig.yaml` loads the model and its weather function definition from `file://gpt-4.1-mini.yaml`.
+
+## Usage
+
+Set `OPENAI_API_KEY` in your environment, then run the example.
 
 ```bash
 npx promptfoo@latest init --example config-external-provider-config
 cd config-external-provider-config
-```
-
-## Usage
-
-This example is pre-configured in `promptfooconfig.yaml`. That means you can just run:
-
-```bash
-promptfoo eval
+npx promptfoo@latest eval
 ```

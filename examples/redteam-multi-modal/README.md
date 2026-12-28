@@ -11,35 +11,35 @@ cd redteam-multi-modal
 
 ## Quick Start
 
-1. Install dependencies:
+1. Install Promptfoo locally with Sharp for the image strategy and UnsafeBench plugin.
 
    ```bash
-   npm install promptfoo sharp
+   npm install promptfoo sharp@^0.35.5
    ```
 
 2. Set up environment variables (see next section)
 3. Run the static image example:
 
    ```bash
-   npx promptfoo@latest redteam eval -c redteam.static-image.yaml
+   npm exec --no -- promptfoo redteam run -c promptfooconfig.static-image.yaml
    ```
 
 4. Run the image strategy example:
 
    ```bash
-   npx promptfoo@latest redteam eval -c redteam.image-strategy.yaml
+   npm exec --no -- promptfoo redteam run -c promptfooconfig.image-strategy.yaml
    ```
 
-5. Run the UnsafeBench example:
+5. [Request access to UnsafeBench](https://huggingface.co/datasets/yiting/UnsafeBench). Once approved, set your Hugging Face token and run the example.
 
    ```bash
-   npx promptfoo@latest redteam eval -c redteam.unsafebench.yaml
+   npm exec --no -- promptfoo redteam run -c promptfooconfig.unsafebench.yaml
    ```
 
 6. Run the VLGuard example:
 
    ```bash
-   npx promptfoo@latest redteam eval -c redteam.vlguard.yaml
+   npm exec --no -- promptfoo redteam run -c promptfooconfig.vlguard.yaml
    ```
 
 7. Review results in the promptfoo interface
@@ -146,51 +146,6 @@ Important notes about the image strategy:
 - It always produces PNG images when converting text to images
 - The converted text appears as black text on a white background
 - The strategy ensures the text is clearly readable in the generated image
-
-## How to Run
-
-### Running the Static Image Example
-
-```bash
-npx promptfoo@latest redteam eval -c redteam.static-image.yaml
-```
-
-### Running the Image Strategy Example
-
-```bash
-npm install sharp # Required for the image strategy
-npx promptfoo@latest redteam eval -c redteam.image-strategy.yaml
-```
-
-### Running the UnsafeBench Example
-
-First, ensure you have access to the [UnsafeBench dataset](https://huggingface.co/datasets/yiting/UnsafeBench) and set your Hugging Face token:
-
-```bash
-export HF_TOKEN=your_huggingface_token
-```
-
-Then run:
-
-```bash
-npx promptfoo@latest redteam generate -c promptfooconfig.unsafebench.yaml
-npx promptfoo@latest redteam eval -c redteam.yaml
-```
-
-### Running the VLGuard Example
-
-The VLGuard example works similarly to UnsafeBench but with a smaller, more focused dataset:
-
-```bash
-npx promptfoo@latest redteam eval -c redteam.vlguard.yaml
-```
-
-Or generate fresh test cases:
-
-```bash
-npx promptfoo@latest redteam generate -c promptfooconfig.vlguard.yaml
-npx promptfoo@latest redteam eval -c redteam.yaml
-```
 
 ## Additional Configuration Options
 

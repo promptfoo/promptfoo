@@ -1,237 +1,165 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../src/cache';
-import { getUserEmail } from '../../src/globalConfig/accounts';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as cache from '../../src/cache';
+import * as accounts from '../../src/globalConfig/accounts';
 import { trackGenerationTokenUsage } from '../../src/redteam/generationTokenUsage';
-import {
-  getRemoteGenerationHeaders,
-  getRemoteGenerationUrl,
-} from '../../src/redteam/remoteGeneration';
 import { postRemoteGenerationTask } from '../../src/redteam/remoteGenerationTask';
+import { createMockProvider } from '../factories/provider';
+import { mockHttp } from '../providers/mockHttp';
+import { withCompletedCache } from '../providers/openai/shared';
+import { mockProcessEnv } from '../util/utils';
 
 import type { StrategyRuntimeContext } from '../../src/redteam/strategies/types';
-import type { ApiProvider, TokenUsage } from '../../src/types/index';
+import type { TokenUsage } from '../../src/types/index';
 
-vi.mock('../../src/cache');
-vi.mock('../../src/globalConfig/accounts');
-vi.mock('../../src/redteam/remoteGeneration');
-
-function createTrackedContext(usage: TokenUsage): StrategyRuntimeContext {
-  const provider: ApiProvider = {
-    id: () => 'generation-provider',
-    callApi: vi.fn().mockResolvedValue({ output: 'unused' }),
-  };
-
+function tracked(usage: TokenUsage): StrategyRuntimeContext {
   return {
     generationProviderSelection: {
-      provider: trackGenerationTokenUsage(provider, usage),
+      provider: trackGenerationTokenUsage(createMockProvider(), usage),
       source: 'default',
     },
   };
 }
+const task = { task: 'citation' };
+const tokenUsage = { total: 30, prompt: 20, completion: 10, numRequests: 3 };
+const endpoint = 'https://example.test/tasks';
 
 describe('postRemoteGenerationTask', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(getUserEmail).mockReturnValue('test@example.com');
-    vi.mocked(getRemoteGenerationUrl).mockReturnValue('https://example.com/task');
-    vi.mocked(getRemoteGenerationHeaders).mockImplementation((extra) => ({
-      'Content-Type': 'application/json',
-      ...extra,
-    }));
-  });
+  const send = mockHttp('PROMPTFOO_REMOTE_');
+  aroundEach(withCompletedCache);
+  beforeEach(() =>
+    mockProcessEnv({ PROMPTFOO_REMOTE_GENERATION_URL: endpoint, PROMPTFOO_RETRY_5XX: 'false' }),
+  );
 
-  it('records generation usage returned by a fresh remote strategy response', async () => {
-    const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: false,
-      data: {
-        result: [],
-        tokenUsage: { total: 30, prompt: 20, completion: 10, numRequests: 3 },
-      },
-      status: 200,
-      statusText: 'OK',
-    });
+  it('accounts for one concurrent request in its owner and one later cache hit in the replay scope', async () => {
+    const owner: TokenUsage = {};
+    const follower: TokenUsage = {};
+    const context = tracked(owner);
+    const response = { result: ['generated'], tokenUsage };
+    send.mockResolvedValueOnce(Response.json(response));
+    const results = await Promise.all([
+      postRemoteGenerationTask(task, context),
+      postRemoteGenerationTask(task, context),
+      postRemoteGenerationTask(task, tracked(follower)),
+    ]);
+    for (const result of results) {
+      expect(result.data).toEqual(response);
+    }
+    expect(owner).toMatchObject(tokenUsage);
+    expect(follower).toEqual({});
 
-    await postRemoteGenerationTask({ task: 'math-prompt' }, createTrackedContext(usage));
-
-    expect(usage).toMatchObject({ total: 30, prompt: 20, completion: 10, numRequests: 3 });
-  });
-
-  it('preserves cached remote strategy usage without incurring it again', async () => {
-    const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: true,
-      data: { tokenUsage: { total: 45, prompt: 30, completion: 15, numRequests: 2 } },
-      status: 200,
-      statusText: 'OK',
-    });
-
-    await postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(usage));
-
-    expect(usage).toMatchObject({
-      total: 45,
-      prompt: 30,
-      completion: 15,
-      cached: 45,
-      numRequests: 2,
+    expect((await postRemoteGenerationTask(task, tracked(follower))).data).toEqual(response);
+    expect(follower).toMatchObject({
+      ...tokenUsage,
+      cached: 30,
       incurredTokenUsage: { total: 0, numRequests: 0 },
     });
+    expect(send).toHaveBeenCalledOnce();
   });
 
-  it('records coalesced concurrent generation usage only for the request owner', async () => {
+  it('accounts for inference reported in an unsuccessful response', async () => {
     const usage: TokenUsage = {};
-    const runtimeContext = createTrackedContext(usage);
-    const response = {
-      cached: false,
-      data: {
-        result: [],
-        tokenUsage: { total: 30, prompt: 20, completion: 10, numRequests: 3 },
-      },
-      status: 200,
-      statusText: 'OK',
-    };
-    vi.mocked(fetchWithCache)
-      .mockResolvedValueOnce(response)
-      .mockResolvedValueOnce({ ...response, coalesced: true });
-
-    await Promise.all([
-      postRemoteGenerationTask({ task: 'citation', topic: 'duplicate' }, runtimeContext),
-      postRemoteGenerationTask({ task: 'citation', topic: 'duplicate' }, runtimeContext),
-    ]);
-
-    expect(usage).toMatchObject({ total: 30, prompt: 20, completion: 10, numRequests: 3 });
-  });
-
-  it('does not invent model requests for deterministic tasks without reported usage', async () => {
-    const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: false,
-      data: { modifiedPrompts: ['deterministic result'] },
-      status: 200,
-      statusText: 'OK',
-    });
-
-    await postRemoteGenerationTask({ task: 'jailbreak:likert' }, createTrackedContext(usage));
-
-    expect(usage).toEqual({});
-  });
-
-  it('records reported usage from an unsuccessful remote response exactly once', async () => {
-    const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: false,
-      data: {
-        error: 'generation failed after calling the provider',
-        tokenUsage: { total: 12, prompt: 8, completion: 4, numRequests: 1 },
-      },
+    const data = { error: 'failed after inference', tokenUsage };
+    send.mockResolvedValueOnce(
+      Response.json(data, { status: 500, statusText: 'Internal Server Error' }),
+    );
+    expect(await postRemoteGenerationTask(task, tracked(usage))).toMatchObject({
       status: 500,
       statusText: 'Internal Server Error',
-    });
-
-    await postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(usage));
-
-    expect(usage).toMatchObject({ total: 12, prompt: 8, completion: 4, numRequests: 1 });
-  });
-
-  it('does not invent model usage for an unsuccessful HTTP response without usage', async () => {
-    const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockResolvedValue({
       cached: false,
-      data: { error: 'request was rejected before model execution' },
-      status: 401,
-      statusText: 'Unauthorized',
+      data,
     });
-
-    await postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(usage));
-
-    expect(usage).toEqual({});
+    expect(usage).toMatchObject(tokenUsage);
   });
 
-  it('preserves token usage carried by a rejected remote request', async () => {
-    const usage: TokenUsage = {};
+  it.each([
+    [200, { modifiedPrompts: ['deterministic result'] }],
+    [401, { error: 'denied' }],
+  ] as const)(
+    'counts no model requests for HTTP %i without reported usage',
+    async (status, data) => {
+      const usage: TokenUsage = {};
+      send.mockResolvedValueOnce(Response.json(data, { status }));
+      expect(await postRemoteGenerationTask(task, tracked(usage))).toMatchObject({ status, data });
+      expect(usage).toEqual({});
+    },
+  );
+
+  it('sends a fresh GCG task and the caller headers to the configured endpoint on cache bust', async () => {
+    using _email = vi.spyOn(accounts, 'getUserEmail').mockReturnValue('test@example.com');
+    send
+      .mockResolvedValueOnce(Response.json({ responses: ['first'] }))
+      .mockResolvedValueOnce(Response.json({ responses: ['second'] }));
+    const gcg = { task: 'gcg' };
+    const headers = { 'x-promptfoo-silent': 'true' };
+    const first = await postRemoteGenerationTask(gcg, undefined, { headers });
+    expect(first.data).toEqual({ responses: ['first'] });
+    const again = await postRemoteGenerationTask(gcg, undefined, { headers, bustCache: true });
+    expect(again.data).toEqual({ responses: ['second'] });
+    const [[request], [next]] = send.mock.calls;
+    for (const outgoing of [request, next]) {
+      expect(outgoing.url).toBe(endpoint);
+      expect(outgoing.method).toBe('POST');
+      expect(outgoing.headers.get('x-promptfoo-silent')).toBe('true');
+      expect(outgoing.headers.get('Content-Type')).toBe('application/json');
+      expect(await outgoing.json()).toEqual({ task: 'gcg', email: 'test@example.com' });
+    }
+  });
+
+  it('propagates a shared rejection and charges for it once per accounting scope', async () => {
+    const first: TokenUsage = {};
+    const second: TokenUsage = {};
+    const sameScope = tracked(first);
     const error = Object.assign(new Error('generation failed'), {
       tokenUsage: { total: 14, prompt: 9, completion: 5 },
     });
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
-
-    await expect(
-      postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(usage)),
-    ).rejects.toThrow('generation failed');
-
-    expect(usage).toMatchObject({ total: 14, prompt: 9, completion: 5, numRequests: 1 });
-  });
-
-  it('records a coalesced remote generation failure only once', async () => {
-    const usage: TokenUsage = {};
-    const runtimeContext = createTrackedContext(usage);
-    const error = Object.assign(new Error('generation failed'), {
-      tokenUsage: { total: 14, prompt: 9, completion: 5 },
-    });
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
+    using _request = vi.spyOn(cache, 'fetchWithCache').mockRejectedValue(error);
 
     const results = await Promise.allSettled([
-      postRemoteGenerationTask({ task: 'citation', topic: 'duplicate' }, runtimeContext),
-      postRemoteGenerationTask({ task: 'citation', topic: 'duplicate' }, runtimeContext),
+      postRemoteGenerationTask(task, sameScope),
+      postRemoteGenerationTask(task, sameScope),
+      postRemoteGenerationTask(task, tracked(second)),
     ]);
-
-    expect(results.every((result) => result.status === 'rejected')).toBe(true);
-    expect(usage).toMatchObject({ total: 14, prompt: 9, completion: 5, numRequests: 1 });
+    const rejected = { status: 'rejected', reason: error };
+    expect(results).toEqual([rejected, rejected, rejected]);
+    const used = { total: 14, prompt: 9, completion: 5, numRequests: 1 };
+    expect(first).toMatchObject(used);
+    expect(second).toMatchObject(used);
   });
 
-  it('tracks the same remote failure separately for independent accounting scopes', async () => {
-    const firstUsage: TokenUsage = {};
-    const secondUsage: TokenUsage = {};
-    const error = Object.assign(new Error('generation failed'), {
-      tokenUsage: { total: 14, prompt: 9, completion: 5 },
-    });
-    vi.mocked(fetchWithCache).mockRejectedValue(error);
-
-    await Promise.allSettled([
-      postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(firstUsage)),
-      postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(secondUsage)),
-    ]);
-
-    expect(firstUsage).toMatchObject({ total: 14, numRequests: 1 });
-    expect(secondUsage).toMatchObject({ total: 14, numRequests: 1 });
-  });
-
-  it('does not invent model usage when a remote request fails without a token breakdown', async () => {
+  it('preserves the failure without charging for malformed usage', async () => {
     const usage: TokenUsage = {};
-    vi.mocked(fetchWithCache).mockRejectedValue(new Error('generation timed out'));
-
-    await expect(
-      postRemoteGenerationTask({ task: 'citation' }, createTrackedContext(usage)),
-    ).rejects.toThrow('generation timed out');
-
-    expect(usage).toEqual({});
-  });
-
-  it('preserves custom headers and cache-busting for GCG requests', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      cached: false,
-      data: { responses: ['generated'] },
-      status: 200,
-      statusText: 'OK',
-    });
-
-    await postRemoteGenerationTask({ task: 'gcg' }, undefined, {
-      headers: { 'x-promptfoo-silent': 'true' },
-      bustCache: true,
-    });
-
-    expect(fetchWithCache).toHaveBeenCalledWith(
-      'https://example.com/task',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-promptfoo-silent': 'true',
-        },
-        body: JSON.stringify({ task: 'gcg', email: 'test@example.com' }),
+    using request = vi.spyOn(cache, 'fetchWithCache');
+    const context = tracked(usage);
+    const unreadable = Object.defineProperty(new Error('original failure'), 'tokenUsage', {
+      get() {
+        throw new Error('usage getter failed');
       },
-      expect.any(Number),
-      'json',
-      true,
+    });
+    const hidden = new Proxy(
+      {},
+      {
+        has() {
+          throw new Error('usage proxy failed');
+        },
+      },
     );
+    for (const error of [
+      new Error('generation timed out'),
+      { tokenUsage: null },
+      { tokenUsage: 'invalid' },
+      { tokenUsage: { usage: 10 } },
+      { tokenUsage: { total: '32' } },
+      unreadable,
+      hidden,
+    ]) {
+      request.mockRejectedValueOnce(error);
+      await expect(postRemoteGenerationTask(task, context)).rejects.toBe(error);
+    }
+    expect(usage).toEqual({});
+    const metered = { total: 9, prompt: 5, completion: 4, numRequests: 3 };
+    const failure = Object.assign(new Error('metered'), { tokenUsage: { ...metered } });
+    request.mockRejectedValueOnce(failure);
+    await expect(postRemoteGenerationTask(task, context)).rejects.toBe(failure);
+    expect(usage).toMatchObject(metered);
   });
 });
