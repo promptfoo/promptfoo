@@ -1204,9 +1204,13 @@ abstract class SageMakerGenericProvider {
             let expected: string | undefined;
             if (previous && ttl !== undefined) {
               await cache.set(key, previous.value, ttl);
-              if (!refresh()) expected = previous.value;
+              if (!refresh()) {
+                expected = previous.value;
+              }
             }
-            if (expected === undefined) await cache.del(key);
+            if (expected === undefined) {
+              await cache.del(key);
+            }
             const stored = (await cache.get<string>(key)) ?? undefined;
             state.untrusted = refresh() || stored !== expected;
           } catch (error) {
