@@ -770,6 +770,11 @@ function hasPrivatePathPart(path: string, policy: ImportPolicy): boolean {
   for (let start = 0; start < boundaries.length; start++) {
     for (let end = start + 1; end < boundaries.length && end <= start + 16; end++) {
       const part = path.slice(boundaries[start] + 1, boundaries[end]);
+      // Never rebuild prefixes. Beyond this length only within-segment suffix
+      // checks add coverage to the redaction performed on the whole field.
+      if (part.length > 16 && part.includes('/')) {
+        break;
+      }
       if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
         return true;
       }
