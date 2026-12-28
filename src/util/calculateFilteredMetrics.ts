@@ -315,20 +315,9 @@ async function aggregateNamedScores(
     SELECT
       prompt_idx,
       score_entries.key as metric_name,
-      SUM(
-        CASE
-          WHEN weight_entries.value IS NOT NULL THEN
-            CAST(score_entries.value AS REAL) * CAST(weight_entries.value AS REAL)
-          ELSE CAST(score_entries.value AS REAL)
-        END
-      ) as metric_sum,
+      SUM(CAST(score_entries.value AS REAL) * COALESCE(weight_entries.value, 1)) as metric_sum,
       COUNT(*) as metric_count,
-      SUM(
-        CASE
-          WHEN weight_entries.value IS NOT NULL THEN CAST(weight_entries.value AS REAL)
-          ELSE 1
-        END
-      ) as metric_weight_total
+      SUM(CAST(COALESCE(weight_entries.value, 1) AS REAL)) as metric_weight_total
     FROM eval_results
     JOIN json_each(eval_results.named_scores) as score_entries
     LEFT JOIN json_each(
@@ -342,6 +331,7 @@ async function aggregateNamedScores(
     ) as weight_entries
       ON weight_entries.key = score_entries.key
     WHERE ${whereSql}
+      AND score_entries.type IN ('real', 'integer')
       AND named_scores IS NOT NULL
       AND json_valid(named_scores)
     GROUP BY prompt_idx, score_entries.key

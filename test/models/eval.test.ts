@@ -1052,7 +1052,11 @@ describe('evaluator', () => {
         { namedScores: { quality: 0.5 } },
         { namedScores: { quality: 1 } },
         { namedScores: { other: 0.5 } },
+        // Some legacy uploads contain a label in place of a numeric score.
+        { namedScores: JSON.parse('{"quality":"ungraded"}') },
       ]);
+      const [metrics] = await evaluation.getFilteredMetrics({});
+      expect(metrics.namedScoresCount.quality).toBe(3);
       const expected = {
         eq: [1],
         neq: [0, 2],
@@ -1060,8 +1064,8 @@ describe('evaluator', () => {
         gte: [1, 2],
         lt: [0],
         lte: [0, 1],
-        is_defined: [0, 1, 2],
-        constructor: [0, 1, 2, 3],
+        is_defined: [0, 1, 2, 4],
+        constructor: [0, 1, 2, 3, 4],
       };
       for (const [operator, indices] of Object.entries(expected)) {
         const filter = JSON.stringify({ type: 'metric', field: 'quality', operator, value: '0.5' });

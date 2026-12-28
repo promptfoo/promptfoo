@@ -1068,7 +1068,7 @@ export default class Eval {
             if (comparison && String(value).trim() && Number.isFinite(threshold)) {
               condition = sql`EXISTS (
                 SELECT 1 FROM json_each(named_scores)
-                WHERE key = ${key} AND CAST(value AS REAL) ${comparison} ${threshold}
+                WHERE key = ${key} AND type IN ('real', 'integer') AND value ${comparison} ${threshold}
               )`;
             }
           }
