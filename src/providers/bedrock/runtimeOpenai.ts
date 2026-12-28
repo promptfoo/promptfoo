@@ -127,7 +127,8 @@ function runtimeCost(
       createdAt,
     });
   }
-  if (!['default', 'priority', 'flex', 'reserved'].includes(serviceTier ?? 'default')) {
+  const multiplier = bedrockTierMultiplier(serviceTier);
+  if (multiplier === undefined) {
     return undefined;
   }
   const input = usage?.input_tokens ?? usage?.prompt_tokens;
@@ -168,11 +169,9 @@ function runtimeCost(
     return undefined;
   }
   // Grok 4.6's native calculator covers Standard; its HTTP APIs also support Priority/Flex.
-  const httpMultiplier = modelName.toLowerCase().endsWith('.xai.grok-4.6')
-    ? bedrockTierMultiplier(serviceTier)
-    : undefined;
+  const httpTier = modelName.toLowerCase().endsWith('.xai.grok-4.6');
   const type = (
-    httpMultiplier ? 'default' : (serviceTier ?? 'default')
+    httpTier || multiplier === 1 ? 'default' : serviceTier
   ) as BedrockServiceTier['type'];
   const catalogCost = (completionTokens?: number) => {
     const cost = calculateBedrockCost(
@@ -184,7 +183,7 @@ function runtimeCost(
       region,
       { type },
     );
-    return cost === undefined ? undefined : cost * (httpMultiplier ?? 1);
+    return httpTier && cost !== undefined ? cost * multiplier : cost;
   };
   let cost = catalogCost(output);
   if (cost !== undefined && (config.inputCost !== undefined || config.outputCost !== undefined)) {

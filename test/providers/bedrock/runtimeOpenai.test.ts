@@ -656,6 +656,14 @@ describe.each([
     },
   );
 
+  it('bills the reported standard tier when a Grok priority request falls back', async () => {
+    serveUsage({ tier: 'standard', write: 0 });
+    const result = await call('global.xai.grok-4.6', {
+      region: 'us-east-1',
+      service_tier: 'priority',
+    });
+    expectCost(result.cost, 0.0077);
+  });
   it.each([
     ['global.xai.grok-4.6', 'priority', { inputCost: 0.01 }, 10.0105],
     ['global.xai.grok-4.6', 'priority', { outputCost: 0.02 }, 20.002975],
