@@ -699,6 +699,41 @@ export interface GradingResult {
     // unscored aggregate root for the same reason as the root roles.
     // Absent when no retained nested list needed recording.
     componentResultsNestedCopyEntries?: Record<string, number[]>;
+    // Copy-to-original provenance for the recorded copy entries
+    // above, written by the same AssertionsResult.testResult() call
+    // that recorded them, while object identity still resolved
+    // exactly. Each entry names a recorded copy by its index path
+    // from this result's component list and the original occurrence
+    // it stands for by its index path in the same list, so a result
+    // reloaded from persistence resolves copy identity positionally
+    // instead of by content matching, which cannot tell identical
+    // evaluations apart. Absent on results stored before this
+    // recording: those keep the recorded indexes, and a null
+    // original path marks a copy with no recorded original, either
+    // a legacy copy carried into a newer aggregate or a copy whose
+    // genuine occurrence was already gone when its roles were
+    // recorded. A legacy copy whose original a later scoring
+    // function removes stays skipped, a bounded undercount confined
+    // to pre-recording results mutated that way. Malformed
+    // provenance is ignored wholesale on read. Like the copy
+    // indexes above, this record is trusted as stored: a nested
+    // aggregate a scoring function returns can carry its own
+    // self-consistent record, and summaries apply it as recorded.
+    // Each wrapping level records paths for its nested copies, so
+    // stored path length grows with nesting depth, bounded by the
+    // copy count at each level.
+    componentResultCopyProvenance?: Array<{
+      copyPath: number[];
+      originalPath: number[] | null;
+    }>;
+    // Index path, from this result's component list, of the retained
+    // component a scoring function promoted to the aggregate root
+    // (see promotedComponentResult). Summaries check that occurrence
+    // directly instead of content matching the root against retained
+    // entries, which cannot tell identical twins apart. Absent on
+    // results stored before this recording, where the content search
+    // remains as the legacy reading.
+    promotedComponentPath?: number[];
     // True only when a custom scoring function selected an existing
     // component as the final verdict, so AssertionsResult
     // .testResult() copied that component's assertion and

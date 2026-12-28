@@ -84,6 +84,7 @@ interface GraderCalibrationGradingResult {
     // classification onto the root while retaining the component
     // itself in the list (see GradingResult).
     promotedComponentResult?: unknown;
+    promotedComponentPath?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
   pass?: boolean;
@@ -504,7 +505,8 @@ export class GraderCalibrationCalculator {
   // with inverse assertions, are counted as excluded.
   // Whether this node is a component a scorer promoted to the
   // aggregate root, with the promoted component itself still in its
-  // list: the root fields then duplicate that child's classifier
+  // retained subtree: the root fields then duplicate that
+  // component's classifier
   // observation, and scoring both counts one execution twice. The
   // match is on the calibration identity alone (assertion,
   // classification, rendered value), so a scorer editing the
@@ -536,12 +538,87 @@ export class GraderCalibrationCalculator {
       });
     };
     const rootKey = calibrationKey(node, assertion);
-    return node.componentResults.some(
-      (child) =>
-        child &&
-        typeof child === 'object' &&
-        calibrationKey(child, child.assertion ?? assertion) === rootKey,
-    );
+    // A recorded promoted path names the retained occurrence
+    // exactly, so no content search runs: identical twins elsewhere
+    // in the subtree cannot settle it either way. The occurrence
+    // must still match the root calibration identity, so a forged
+    // or stale path pointing at a different classifier records
+    // nothing. Results stored before the path was recorded keep
+    // the deep content search below as the legacy reading.
+    const promotedPath = node.metadata?.promotedComponentPath;
+    if (Array.isArray(promotedPath) && promotedPath.length > 0) {
+      let current: GraderCalibrationGradingResult | undefined;
+      let list: unknown = node.componentResults;
+      let inheritedAssertion = assertion;
+      let valid = true;
+      for (const segment of promotedPath) {
+        if (!Number.isInteger(segment) || segment < 0 || !Array.isArray(list)) {
+          valid = false;
+          break;
+        }
+        current = list[segment];
+        if (!current || typeof current !== 'object') {
+          valid = false;
+          break;
+        }
+        inheritedAssertion = current.assertion ?? inheritedAssertion;
+        list = current.componentResults;
+      }
+      if (valid && current) {
+        return calibrationKey(current, inheritedAssertion) === rootKey;
+      }
+    }
+    // The promoted component can remain beneath a retained group,
+    // not only among the immediate children: a scorer selecting a
+    // classifier nested inside a grader group copies it onto the
+    // root while the group holding it stays in the list. The
+    // search therefore walks the whole retained subtree, carrying
+    // the assertion each descendant is scored with, so an
+    // unannotated classifier matches under the assertion it
+    // inherits from its group. A cycle back to an ancestor ends
+    // that branch. A shared subtree is searched once per assertion it is
+    // scored under: the same unannotated child beneath groups
+    // carrying different assertions matches under one of them and
+    // not the other, so identity alone cannot memoize it.
+    const visited = new Map<
+      GraderCalibrationGradingResult,
+      Set<GraderCalibrationGradingResult['assertion']>
+    >();
+    const stack: {
+      component: GraderCalibrationGradingResult;
+      inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
+    }[] = [];
+    for (let index = node.componentResults.length - 1; index >= 0; index--) {
+      stack.push({ component: node.componentResults[index], inheritedAssertion: assertion });
+    }
+    while (stack.length > 0) {
+      const { component, inheritedAssertion } = stack.pop()!;
+      if (!component || typeof component !== 'object') {
+        continue;
+      }
+      const componentAssertion = component.assertion ?? inheritedAssertion;
+      let visitedAssertions = visited.get(component);
+      if (visitedAssertions?.has(componentAssertion)) {
+        continue;
+      }
+      if (!visitedAssertions) {
+        visitedAssertions = new Set();
+        visited.set(component, visitedAssertions);
+      }
+      visitedAssertions.add(componentAssertion);
+      if (calibrationKey(component, componentAssertion) === rootKey) {
+        return true;
+      }
+      if (Array.isArray(component.componentResults)) {
+        for (let index = component.componentResults.length - 1; index >= 0; index--) {
+          stack.push({
+            component: component.componentResults[index],
+            inheritedAssertion: componentAssertion,
+          });
+        }
+      }
+    }
+    return false;
   }
 
   private scoreComponentResult(
