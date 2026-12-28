@@ -1,7 +1,7 @@
 import invariant from '../../util/invariant';
 import { resolveConfiguredApiKey } from '../credentials';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
-import { getReportedChatUsage } from '../openai/util';
+import { getReportedChatUsage, isSafeCost } from '../openai/util';
 import { serializeProvider } from '../serialization';
 import { parseHyperbolicUrl } from './transport';
 
@@ -97,16 +97,16 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
     const inputOverride = config.inputCost ?? config.cost;
     const input = inputOverride ?? (rate && rate[0] / 1e6);
     const output = config.outputCost ?? config.cost ?? (rate && rate[2] / 1e6);
-    if (input === undefined || output === undefined) {
+    if (!isSafeCost(input) || !isSafeCost(output)) {
       return undefined;
     }
     const cachedInput = inputOverride ?? (rate && rate[1] / 1e6) ?? input;
     // Completion tokens already include any reasoning tokens.
-    return (
+    const cost =
       (usage.prompt_tokens - cacheHits) * input +
       cacheHits * cachedInput +
-      usage.completion_tokens * output
-    );
+      usage.completion_tokens * output;
+    return isSafeCost(cost) ? cost : undefined;
   }
 }
 

@@ -77,13 +77,15 @@ it.each([
 
 it.each([
   [{}, 0.0009],
+  [{ inputCost: -1, outputCost: 3 }, undefined],
+  [{ cost: Number.MAX_VALUE }, undefined],
   [{ cost: 0.001 }, 1.5],
   [{ inputCost: 0.001, outputCost: 0.003 }, 2.5],
   [{ cost: 0.02, inputCost: 0, outputCost: 0.003 }, 1.5],
 ] as const)('prices DeepSeek with overrides %j', async (config, cost) => {
   send.mockResolvedValueOnce(Response.json({ choices, usage }));
   const result = await (await load(deepseek, config)).callApi('explain');
-  expect(result.cost).toBeCloseTo(cost, 12);
+  expect(result.cost).toEqual(cost === undefined ? undefined : expect.closeTo(cost, 12));
 });
 
 it.each([

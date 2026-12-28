@@ -1907,3 +1907,5 @@ export function getResponseToolFields(
       : {}),
   };
 }
+
+export { isSafeCost };
