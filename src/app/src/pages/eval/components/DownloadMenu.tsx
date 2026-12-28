@@ -13,7 +13,7 @@ import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/us
 import { useToast } from '../../../hooks/useToast';
 import { toPortableConfig } from '../../../utils/portableConfig';
 import { useTableStore as useResultsViewStore } from './store';
-import type { UnifiedConfig } from '@promptfoo/types';
+import type { EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
 
 interface DownloadMenuItemProps {
   onClick: () => void;
@@ -74,6 +74,10 @@ function CommandBlock({ fileName, helpText, isDownloaded, onCopy }: CommandBlock
 interface DownloadDialogProps {
   open: boolean;
   onClose: () => void;
+}
+
+function hasFailedOutput(row: EvaluateTableRow): boolean {
+  return row.outputs.some((output) => output?.pass === false);
 }
 
 /**
@@ -170,9 +174,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
 
     // Find the failed tests
-    const failedTests = table.body
-      .filter((row) => row.outputs.some((output) => !output?.pass))
-      .map((row) => row.test);
+    const failedTests = table.body.filter(hasFailedOutput).map((row) => row.test);
 
     if (failedTests.length === 0) {
       showToast('No failed tests found', 'info');
@@ -292,7 +294,11 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
         const outputs = row.outputs.filter(Boolean);
         const fallback = promptText(seed);
         return outputs.length
-          ? outputs.map((output) => getExecutedPrompt(output) || fallback)
+          ? outputs.map((output) =>
+              output.prompt === '[prompt stripped]'
+                ? ''
+                : getExecutedPrompt(output, 'replay') || fallback,
+            )
           : [fallback];
       })
       .filter((input) => input && input !== '[prompt stripped]')
@@ -348,11 +354,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
                     onClick={downloadFailedTestsConfig}
                     variant="outline"
                     className="w-full mb-2"
-                    disabled={
-                      !table ||
-                      !table.body ||
-                      table.body.every((row) => row.outputs.every((output) => output?.pass))
-                    }
+                    disabled={!table?.body?.some(hasFailedOutput)}
                   >
                     <Download className="size-4 mr-2" />
                     Download Failed Tests

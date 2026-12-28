@@ -28,16 +28,17 @@ export function promptText(value: unknown): string {
 
 export function getExecutedPrompt(
   result: Pick<EvaluateResult | EvaluateTableOutput, 'prompt' | 'response' | 'metadata'>,
+  mode: 'display' | 'replay' = 'display',
 ): string {
   const rawPrompt = typeof result.prompt === 'string' ? result.prompt : result.prompt?.raw;
   if (rawPrompt === '[prompt stripped]') {
     return '';
   }
-  return (
-    promptText(result.response?.prompt) ||
+  const prompt = promptText(result.response?.prompt);
+  const final =
     promptText(result.response?.metadata?.redteamFinalPrompt || undefined) ||
-    promptText(result.metadata?.redteamFinalPrompt || undefined)
-  );
+    promptText(result.metadata?.redteamFinalPrompt || undefined);
+  return mode === 'replay' ? final || prompt : prompt || final;
 }
 
 /** Build display-only variables without changing stored evaluation results. */
@@ -49,7 +50,7 @@ function projectDisplayVars(result: EvaluateResult, injectVar = 'prompt') {
   if (actualPrompt) {
     const keys = Object.keys(displayVars);
     const target = (keys.length === 1 ? keys : [injectVar, 'prompt', 'query', 'question']).find(
-      (key) => key !== 'harmCategory' && displayVars[key],
+      (key) => key !== 'harmCategory' && (keys.length === 1 || displayVars[key]),
     );
     if (target) {
       promptKey = target;

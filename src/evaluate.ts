@@ -71,7 +71,7 @@ function withSerializableProvider<T extends Record<string, unknown>>(record: T):
   }
   return {
     ...record,
-    provider: toSerializableProviderRef(record.provider),
+    provider: toSerializableProviderRef(record.provider, 'grader'),
   };
 }
 
@@ -179,7 +179,10 @@ function createSerializableUnifiedConfig(
   const config = {
     ...testSuite,
     basePath: cliState.basePath,
-    providers: toSerializableProviderRef(testSuite.providers),
+    providers: toSerializableProviderRef(
+      isApiProvider(testSuite.providers) ? [testSuite.providers] : testSuite.providers,
+      'target',
+    ),
     defaultTest: toSerializableTestCase(testSuite.defaultTest, droppedRef),
     tests: Array.isArray(testSuite.tests)
       ? testSuite.tests.map((t) => toSerializableTestCase(t, droppedRef))
@@ -351,7 +354,14 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
   );
   const author = getAuthor(suiteAuthor);
   const evalRecord = testSuiteConfig.writeLatestResults
-    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, { author })
+    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, {
+        author,
+        runtimeOptions: {
+          providerSelectorMode: 'runtime-first',
+          repeat: options.repeat,
+          filterRange: options.filterRange,
+        },
+      })
     : new Eval(unifiedConfig, { author });
 
   const ret = await cache.withCacheEnabled(options.cache === false ? false : undefined, () =>

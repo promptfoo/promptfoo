@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
 
-import { mockObjectUrl } from '@app/tests/browserMocks';
+import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -13,15 +13,6 @@ type ResultsFile = ComponentProps<typeof ReportDownloadButton>['evalData'];
 vi.mock('@app/hooks/useTelemetry', () => ({
   useTelemetry: () => ({ recordEvent: vi.fn() }),
 }));
-
-function readBlob(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsText(blob);
-  });
-}
 
 describe('ReportDownloadButton', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -173,15 +164,13 @@ describe('ReportDownloadButton', () => {
     for (const result of evalData.results.results) {
       Object.freeze(result.vars);
     }
-    mockObjectUrl('blob:report');
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const downloads = captureDownloads();
     const user = userEvent.setup();
     renderWithProviders(<ReportDownloadButton evalDescription="QA report" evalData={evalData} />);
     const download = async (format: 'CSV' | 'JSON') => {
       await user.click(screen.getByRole('button', { name: 'download report' }));
       await user.click(screen.getByRole('menuitem', { name: format }));
-      const calls = vi.mocked(URL.createObjectURL).mock.calls;
-      return readBlob(calls[calls.length - 1][0] as Blob);
+      return downloads.at(-1)!.blob!.text();
     };
 
     const rows = parse<Record<string, string>>(await download('CSV'), { columns: true });

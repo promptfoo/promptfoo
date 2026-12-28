@@ -275,7 +275,7 @@ function batchToStreamRows(
     testIdx: number;
     promptIdx: number;
     testCase?: { vars?: Record<string, unknown>; description?: string };
-    response?: { output?: string };
+    response?: { output?: unknown };
     success: boolean;
     score?: number;
     namedScores?: Record<string, number>;
@@ -300,8 +300,9 @@ function batchToStreamRows(
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
+    const output = result.response?.output ?? '';
     row.outputs[result.promptIdx] = {
-      text: result.response?.output ?? '',
+      text: typeof output === 'object' ? JSON.stringify(output) : String(output),
       pass: result.success,
       score: result.score,
       namedScores: result.namedScores,
@@ -723,6 +724,8 @@ export async function generateEvalCsv(
  * Options for streaming CSV export.
  */
 export interface StreamCsvOptions {
+  /** Omit variable columns from the header and each row. */
+  stripTestVars?: boolean;
   /** Whether this is a redteam eval */
   isRedteam?: boolean;
   /** Callback to write a chunk of CSV data */
@@ -744,7 +747,7 @@ export interface StreamCsvOptions {
 export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Promise<void> {
   const { isRedteam = false, write } = options;
   const env = eval_.config?.env;
-  const varNames = eval_.vars;
+  const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
   // Derive metric column names from `namedScoresCount` so derived/aggregate-only
@@ -788,7 +791,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   });
   await write(csvStringify(escapeCsvRowsForFormulaInjection([headers], env)));
 
-  for await (const batchResults of eval_.fetchResultsBatched()) {
+  for await (const batchResults of eval_.fetchResultsBatched(100, { groupByTest: true })) {
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
     const csvRows = rows.map((row) =>
       tableRowToCsvValues(row as unknown as EvaluateTableRow, {

@@ -238,7 +238,7 @@ async function validateExecutable(rubyPath: string, isExplicit: boolean): Promis
 export async function runRuby<T = unknown>(
   scriptPath: string,
   method: string,
-  args: (string | number | object | undefined)[],
+  args: readonly unknown[],
   options: { rubyExecutable?: string; abortSignal?: AbortSignal } = {},
 ): Promise<T> {
   options.abortSignal?.throwIfAborted();
