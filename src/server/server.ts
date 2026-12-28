@@ -133,14 +133,14 @@ export function createApp(settings = getServerSettings()) {
 
   const viewerOrigins = settings.origins;
   if (viewerOrigins) {
+    const reflectOrigin = cors({ origin: true, credentials: false });
     app.use((req, res, next) => {
-      const origins = viewerOrigins(req.headers, req.socket.localPort);
-      if (!origins) {
+      if (!viewerOrigins(req.headers, req.socket.localPort)) {
         res.vary('Origin');
         sendError(res, 403, 'Viewer origin or host not allowed');
         return;
       }
-      cors({ origin: origins, credentials: false })(req, res, next);
+      reflectOrigin(req, res, next);
     });
   } else {
     app.use(cors());
@@ -419,12 +419,11 @@ export async function startServer(
     // where browsers do not enforce CORS response headers.
     cors: viewerOrigins
       ? (req, callback) => {
-          const origins = viewerOrigins(req.headers, listeningPort());
-          if (!origins) {
+          if (!viewerOrigins(req.headers, listeningPort())) {
             callback(new Error('Viewer origin or host not allowed'));
             return;
           }
-          callback(null, { origin: origins, credentials: false });
+          callback(null, { origin: true, credentials: false });
         }
       : { origin: '*' },
   });

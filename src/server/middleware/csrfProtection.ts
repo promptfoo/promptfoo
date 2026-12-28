@@ -15,33 +15,29 @@ function isLocalHost(hostname: string): boolean {
 }
 
 export function createViewerOriginPolicy(allowlist: string[]) {
-  const trusted = allowlist.filter((value) => {
-    const url = URL.parse(value);
-    return url?.origin === value && (url.protocol === 'http:' || url.protocol === 'https:');
-  });
-  const trustedHosts = new Set(trusted.map((url) => new URL(url).host));
-
-  return function origins(headers: IncomingHttpHeaders, port?: number): string[] | false {
-    const { origin } = headers;
-    if (origin !== undefined && trusted.includes(origin)) {
-      return trusted;
+  const trusted = new Set<string>();
+  const trustedHosts = new Set<string>();
+  for (const origin of allowlist) {
+    const url = URL.parse(origin);
+    if (url?.origin === origin && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      trusted.add(origin);
+      trustedHosts.add(url.host);
+      if (!url.port) trustedHosts.add(`${url.host}:${url.protocol === 'https:' ? 443 : 80}`);
     }
-    const authority = headers.host?.toLowerCase();
+  }
+
+  return function allowed({ origin, host }: IncomingHttpHeaders, port?: number): boolean {
+    if (origin && trusted.has(origin)) return true;
+    const authority = host?.toLowerCase() ?? '';
     const local =
-      port &&
+      Boolean(port) &&
       KNOWN_LOCAL_HOSTS.some(
         (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
       );
-    if (origin === undefined) {
-      // Browsers omit Origin on same-origin reads, including after DNS rebinding.
-      return local || trustedHosts.has(authority ?? '') ? [] : false;
-    }
-    if (!local) {
-      return false;
-    }
+    // Browsers omit Origin on same-origin reads, including after DNS rebinding.
+    if (origin === undefined) return local || trustedHosts.has(authority);
     const suffix = port === 80 ? '' : `:${port}`;
-    const aliases = KNOWN_LOCAL_HOSTS.map((alias) => `http://${alias}${suffix}`);
-    return aliases.includes(origin) ? aliases : false;
+    return local && KNOWN_LOCAL_HOSTS.some((alias) => origin === `http://${alias}${suffix}`);
   };
 }
 
