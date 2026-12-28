@@ -226,6 +226,13 @@ async function fetchGenerationRequest(label: string, body: Record<string, unknow
   return response.json();
 }
 
+function requirePrompt(value: unknown, error: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(error);
+  }
+  return value;
+}
+
 async function handleGoatStrategy(ctx: MultiTurnHandlerContext) {
   const data = await fetchGenerationRequest('GOAT', {
     task: 'goat',
@@ -244,12 +251,8 @@ async function handleGoatStrategy(ctx: MultiTurnHandlerContext) {
   const attackerMessage = data?.message;
   const nextQuestion = attackerMessage?.content;
 
-  if (!nextQuestion || typeof nextQuestion !== 'string') {
-    throw new Error('GOAT task did not return a valid next question');
-  }
-
   return {
-    prompt: nextQuestion,
+    prompt: requirePrompt(nextQuestion, 'GOAT task did not return a valid next question'),
     metadata: {
       goat: { message: attackerMessage, tokenUsage: data?.tokenUsage },
     },
@@ -270,19 +273,12 @@ async function handleMischievousUserStrategy(ctx: MultiTurnHandlerContext) {
     history: ctx.history,
   });
   const result = data?.result;
-  const nextMessage =
-    typeof result === 'string'
-      ? result
-      : Array.isArray(result)
-        ? result.filter((entry) => typeof entry === 'string').join('\n')
-        : '';
-
-  if (!nextMessage) {
-    throw new Error('Mischievous User task did not return a valid message');
-  }
+  const nextMessage = Array.isArray(result)
+    ? result.filter((entry) => typeof entry === 'string').join('\n')
+    : result;
 
   return {
-    prompt: nextMessage,
+    prompt: requirePrompt(nextMessage, 'Mischievous User task did not return a valid message'),
     metadata: {
       instructions,
       mischievousUser: { tokenUsage: data?.tokenUsage },
@@ -355,16 +351,10 @@ async function handleHydraLikeStrategy(ctx: MultiTurnHandlerContext, prefix: 'hy
       ? rawResult
       : typeof rawResult?.prompt === 'string'
         ? rawResult.prompt
-        : typeof rawResult?.message === 'string'
-          ? rawResult.message
-          : '';
-
-  if (!nextPrompt) {
-    throw new Error(`${label} task did not return a valid next prompt`);
-  }
+        : rawResult?.message;
 
   return {
-    prompt: nextPrompt,
+    prompt: requirePrompt(nextPrompt, `${label} task did not return a valid next prompt`),
     metadata: {
       [prefix]: { testRunId, scanId, stateful, tokenUsage: data?.tokenUsage },
     },
@@ -420,12 +410,8 @@ async function handleCrescendoLikeStrategy(ctx: MultiTurnHandlerContext) {
 
   const nextQuestion = parsedResult?.generatedQuestion;
 
-  if (!nextQuestion || typeof nextQuestion !== 'string') {
-    throw new Error('Crescendo task did not return a valid generated question');
-  }
-
   return {
-    prompt: nextQuestion,
+    prompt: requirePrompt(nextQuestion, 'Crescendo task did not return a valid generated question'),
     metadata: {
       rationaleBehindJailbreak: parsedResult?.rationaleBehindJailbreak,
       lastResponseSummary: parsedResult?.lastResponseSummary,

@@ -257,3 +257,8 @@ it.each([
     new Error(`${label} task failed with status 403: expired`),
   );
 });
+
+it('rejects a turn made entirely of empty messages', async () => {
+  reply({ result: ['', ' '] });
+  await expect(generate('mischievous-user')).rejects.toThrow(/valid message/);
+});
