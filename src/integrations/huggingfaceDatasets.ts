@@ -182,11 +182,11 @@ export async function fetchDatasetJson<T>(dataset: string, url: string, retrySma
     undefined,
     'text',
   );
-  if (retrySmallerPage && response.status === 422) {
-    return undefined;
-  }
   if (response.status !== 200) {
     await response.deleteFromCache?.();
+    if (retrySmallerPage && response.status === 422) {
+      return undefined;
+    }
     throw datasetRequestError(dataset, response);
   }
   try {
@@ -203,7 +203,7 @@ function datasetLimit(queryParams: URLSearchParams, limit?: number) {
   if (userLimit === undefined && queryParamLimit !== null) {
     userLimit = queryParamLimit.trim() === '' ? Number.NaN : Number(queryParamLimit);
   }
-  if (userLimit !== undefined && (!Number.isInteger(userLimit) || userLimit < 0)) {
+  if (userLimit !== undefined && (!Number.isSafeInteger(userLimit) || userLimit < 0)) {
     throw new Error('[HF Dataset] Invalid limit: expected a finite non-negative integer');
   }
   return userLimit;
@@ -227,12 +227,6 @@ export async function fetchHuggingFaceDataset(
   let pageSize = MAX_PAGE_SIZE; // Number of rows per request (adaptive)
   const userLimit = datasetLimit(queryParams, limit);
   let totalNeeded = userLimit ?? Number.POSITIVE_INFINITY;
-
-  // Honor explicit 0 limit and avoid network traffic
-  if (userLimit === 0) {
-    logger.debug('[HF Dataset] User-specified limit is 0; returning no test cases');
-    return [];
-  }
 
   const dataset = `${owner}/${repo}`;
   // The URI path owns the dataset. Duplicate keys can select a different dataset on the server.
@@ -297,7 +291,10 @@ export async function fetchHuggingFaceDataset(
       const requestedLength = Math.min(pageSize, totalNeeded - offset);
       logger.debug(`[HF Dataset] Fetching ${dataset} at offset ${offset}`);
 
-      const response = prefetched.get(offset) ?? (await fetchPage(offset, requestedLength));
+      // A prefetched 422 is stored as undefined. Reduce the page size without resending it.
+      const response = prefetched.has(offset)
+        ? prefetched.get(offset)
+        : await fetchPage(offset, requestedLength);
       prefetched.delete(offset);
       if (!response) {
         prefetched.clear();
@@ -335,7 +332,7 @@ export async function fetchHuggingFaceDataset(
       await prefetch();
     }
 
-    return tests;
+    return tests.length > totalNeeded ? tests.slice(0, totalNeeded) : tests;
   } finally {
     progressBar.stop();
   }

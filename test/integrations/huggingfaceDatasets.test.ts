@@ -106,6 +106,7 @@ it.each([
   ['?limit=+', undefined],
   ['?limit=', undefined],
   ['?limit=1e309', undefined],
+  ['?limit=9007199254740993', undefined],
   ['', -1],
   ['', 1.5],
   ['?limit=2', NaN],
@@ -216,9 +217,11 @@ it('returns an empty dataset without hiding later records', async () => {
 it('recovers from the server rejecting large pages and keeps each row in order', async () => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
-    return length > 40 ? error(422) : page(114, offset, length);
+    return offset > 0 && length > 40 ? error(422) : page(414, offset, length);
   });
-  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(114));
+  expect((await run()).map((t) => t.vars?.n)).toEqual(numbers(414));
+  const retries = fetch.mock.calls.map(([url]) => query(url)).filter((q) => q.offset === 100);
+  expect(retries.map((q) => q.length)).toEqual([100, 50, 25]);
 });
 it('fails when even the smallest request is rejected', async () => {
   fetch.mockImplementation(async () => error(422));
