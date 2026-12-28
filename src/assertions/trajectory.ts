@@ -121,20 +121,13 @@ function resolveToolMatchers(
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const matcher = normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool');
+    const { min, max } = value as TrajectoryCountValue;
+    if ([min, max].some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) {
+      throw new Error('trajectory:tool-used counts must be non-negative integers');
+    }
     return {
       kind: 'count',
-      matcher: {
-        ...matcher,
-        max:
-          typeof (value as TrajectoryCountValue).max === 'number'
-            ? (value as TrajectoryCountValue).max
-            : undefined,
-        min:
-          typeof (value as TrajectoryCountValue).min === 'number'
-            ? (value as TrajectoryCountValue).min
-            : undefined,
-      },
+      matcher: { ...normalizeTrajectoryMatcher(value as TrajectoryStepMatcher, 'tool'), min, max },
     };
   }
 

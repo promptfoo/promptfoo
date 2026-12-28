@@ -2065,6 +2065,12 @@ describe('loading assertion traces', () => {
         ).resolves.toMatchObject({ pass: true });
       });
 
+      it('rejects a negative minimum that would certify missing tool use', async () => {
+        await expect(
+          grade({ type: 'trajectory:tool-used', value: { name: 'delete', min: -1 } }, imported),
+        ).rejects.toThrow('non-negative integers');
+      });
+
       it.each(['', '   ', '{{missing}}'])(
         'rejects an empty rendered tool in a list (%j)',
         async (name) => {
