@@ -275,7 +275,7 @@ A trace ID can exist before any spans arrive. Built-in trace and trajectory chec
 
 For a custom assertion that requires trace evidence, return a failing grade when the spans are missing or empty. [JavaScript example](/docs/configuration/expected-outputs/javascript/#using-trace-data) · [Python example](/docs/configuration/expected-outputs/python/#using-trace-data) · [Ruby example](/docs/configuration/expected-outputs/ruby/#using-trace-data)
 
-For hosted runs, `trace-error-spans` and `trace-span-duration` with no filters grade the target work completed before assertions run. To include the surrounding Promptfoo test-case span, set an explicit filter such as `pattern: '*'`. For `trace-error-spans`, an empty `pattern` with no attribute filters also uses the default target scope. If a selected span has no end time, a duration check can pass only when the known durations establish the bound even with the missing measurement.
+For hosted runs, `trace-error-spans` and `trace-span-duration` with no filters grade the target work completed before assertions run. Keep this default scope for live grading. The test-case span is still open and can prevent a zero-error or maximum-duration check from passing. To include that span when regrading a finished trace, set `pattern: '*'`. For `trace-error-spans`, an empty `pattern` with no attribute filters also uses the default target scope. If a selected span has no end time, a duration check can pass only when the known durations establish the bound even with the missing measurement.
 
 #### Concurrent programmatic evaluations
 

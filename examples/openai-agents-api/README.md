@@ -4,28 +4,21 @@ Each row starts a fresh Agents API session. Start with ticket intake to check yo
 
 ## Setup
 
-Use an OpenAI project key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions. Set `OPENAI_API_KEY` in your terminal, or pass `--env-file .env` to the eval if your key is in that file. Keep the key outside the agent's sandbox.
+Use an OpenAI project key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions. Set `OPENAI_API_KEY` in your terminal, or pass `--env-file .env` to the eval if your key is in that file. Keep the key outside the agent's sandbox. Run the commands from the root of a source checkout containing these examples. A published CLI may lack their trace and artifact support.
 
 ```sh
-npx promptfoo@latest init --example openai-agents-api
-cd openai-agents-api
-npx promptfoo@latest eval -c promptfooconfig.intake.yaml --no-cache -o intake.json
+npm ci
+npm run local -- eval -c examples/openai-agents-api/promptfooconfig.intake.yaml --no-cache -o intake.json
 ```
 
 For the ledger eval, enable trace export for your OpenAI organization. The project key needs `api.traces.read` or `api.agents.read`. The config opts into recording tool arguments for these synthetic files.
 
 ```sh
-npx promptfoo@latest eval -c promptfooconfig.files.yaml --no-cache -o ledger.json
-npx promptfoo@latest view
+npm run local -- eval -c examples/openai-agents-api/promptfooconfig.files.yaml --no-cache -o ledger.json
+npm run local -- view
 ```
 
 Select a ledger result, open **View output and test details**, then **Traces**. Expand `execute_tool command_execution` to inspect the filename and working directory. In **Evaluation**, compare the `LedgerFilename`, `Workspace` and `CommandErrors` checks with the expected answer.
-
-From the repository root, use the local CLI:
-
-```sh
-npm run local -- eval -c examples/openai-agents-api/promptfooconfig.files.yaml --no-cache -o ledger.json
-```
 
 ## What the examples check
 

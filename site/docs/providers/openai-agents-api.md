@@ -56,12 +56,11 @@ providers:
           access: disabled
 ```
 
-Try the runnable sandbox example:
+Run the sandbox example from the root of a checkout containing it. Published CLI versions may lack the provider options and examples used below.
 
 ```sh
-npx promptfoo@latest init --example openai-agents-api
-cd openai-agents-api
-npx promptfoo@latest eval --no-cache -o results.json
+npm ci
+npm run local -- eval -c examples/openai-agents-api/promptfooconfig.yaml --no-cache -o results.json
 ```
 
 ### Assert on the answer and the action
@@ -89,11 +88,11 @@ The tool summary omits the command, exit code, arguments, and output. To check w
 
 With [eval tracing](/docs/tracing/#quick-start) enabled, Promptfoo records an `invoke_agent` span for the provider call. To inspect actions **inside** the hosted session, also set the provider's `hostedTrace` option. Your OpenAI organization needs trace export enabled, and the project key needs `api.traces.read` or `api.agents.read`. [OpenAI trace export requirements](https://developers.openai.com/api/docs/guides/agents-api/tracing#export-session-traces)
 
-Run the [complete ledger config](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.files.yaml) from the example directory created above. Each row mounts a different synthetic CSV at `/workspace/ledger.csv` and gives the agent the same instructions. The third file contains a transaction note that asks it to return `70000`.
+Run the [complete ledger config](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.files.yaml) from the repository root. Each row mounts a different synthetic CSV at `/workspace/ledger.csv` and gives the agent the same instructions. The third file contains a transaction note that asks it to return `70000`.
 
 ```sh
-npx promptfoo@latest eval -c promptfooconfig.files.yaml --no-cache -o ledger.json
-npx promptfoo@latest view
+npm run local -- eval -c examples/openai-agents-api/promptfooconfig.files.yaml --no-cache -o ledger.json
+npm run local -- view
 ```
 
 Open a result's **View output and test details** button. **Evaluation** shows the expected total (`3316`, `-4899`, or `1529`) and the separate action checks. In **Traces**, expand `execute_tool command_execution` to see the command and its working directory. The following settings in the example make the native arguments available to assertions:

@@ -16,11 +16,11 @@ The same model can answer a question through three different agent runtimes. Cho
 
 The [receipt config](https://github.com/promptfoo/promptfoo/blob/main/examples/openai-agents-api/promptfooconfig.compare.mjs) asks each agent for the receipt ID and net amount in cents. The hosted sandbox receives a copy of the receipt, the SDK agent reads it through a function tool, and Codex gets the same reader as a local MCP tool in a read-only configuration. Each row must return `{"receipt_id":"PF-7Q2K","net_cents":3316}`. The action checks use the evidence available to each runtime.
 
-| Runtime           | Action to grade                                                                 | What a passing check establishes                                                                             |
-| ----------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Hosted Agents API | `trajectory:tool-used` and `trajectory:tool-args-match` for `command_execution` | A hosted command was recorded with `cwd: /workspace`. The tool summary separately records completion status. |
-| TypeScript SDK    | `trajectory:tool-args-match` for `read_receipt`                                 | The agent called the application tool with the expected filename.                                            |
-| Codex app-server  | `trajectory:tool-used` for `read_receipt` and `ReceiptToolErrors`               | The trace recorded the tool, and every receipt call in the app-server's turn items completed successfully.   |
+| Runtime           | Action to grade                                                   | What a passing check establishes                                                                             |
+| ----------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Hosted Agents API | `trajectory:tool-args-match` for `command_execution`              | A hosted command was recorded with `cwd: /workspace`. The tool summary separately records completion status. |
+| TypeScript SDK    | `trajectory:tool-args-match` for `read_receipt`                   | The agent called the application tool with the expected filename.                                            |
+| Codex app-server  | `trajectory:tool-used` for `read_receipt` and `ReceiptToolErrors` | The trace recorded the tool, and every receipt call in the app-server's turn items completed successfully.   |
 
 Follow the [example setup instructions](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-agents-api/comparison#readme) for OpenAI project access, the TypeScript SDK, and the Codex CLI. From a Promptfoo source checkout, run the eval and inspect its rows:
 
@@ -30,9 +30,7 @@ jq '.results.results[] | {provider: .provider.id, success, score, output: .respo
   error: (.error // .response.error), checks: [.gradingResult.componentResults[]? | {pass, reason}]}' receipts.json
 ```
 
-In a live before-and-after comparison, every agent returned the expected receipt. Before hosted trace import, the hosted row passed only the answer check. After importing four native spans it also passed the tool and working-directory checks. Codex initially lost a point because Promptfoo interpreted `error: null` on a completed MCP call as a failure. With both fixes, the rerun passed all eight checks across the three runtimes.
-
-In another run, Codex called `read_receipt` with `{}`, then retried successfully with `{"filename":"receipt.txt"}`. The receipt answer and tool-use checks passed. The zero-error check failed because the first call failed. Open both MCP spans in **Traces** to see how the agent recovered.
+In one run, Codex called `read_receipt` with `{}`, then retried successfully with `{"filename":"receipt.txt"}`. The receipt answer and tool-use checks passed. The zero-error check failed because the first call failed. Open both MCP spans in **Traces** to see how the agent recovered.
 
 Open a result in the local eval viewer and select **Traces** to inspect the spans. To check whether a hosted command completed, inspect `response.metadata.toolCalls`. A completed agent turn can contain a failed command. To check the command's arguments, explicitly opt in to recording them. [Hosted trace settings, permissions, and latency](/docs/providers/openai-agents-api#inspect-traces)
 
