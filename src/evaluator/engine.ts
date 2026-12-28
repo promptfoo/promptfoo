@@ -1767,9 +1767,11 @@ async function filterCompletedResumeSteps(
     errors.size === 0,
     'Cannot retry because the evaluation plan excludes recorded ERROR results. Existing errors were preserved.',
   );
+  if (!pending.length) {
+    return pending;
+  }
   // Older evaluations saved the full config even when a filter changed
   // test indices. Validate all rows before making the first provider call.
-  const ambiguous = override ? await ambiguousRetryInputs(runEvalOptions) : undefined;
   const { config } = store;
   const single =
     !config.scenarios?.length &&
@@ -1787,6 +1789,7 @@ async function filterCompletedResumeSteps(
       'Cannot retry because the planned test differs in its variable expansion. Existing errors were preserved.',
     );
   }
+  const ambiguous = override ? await ambiguousRetryInputs(runEvalOptions) : undefined;
   await prepareRetrySteps(pending, prepared);
   for (const [index, row] of selected.entries()) {
     if (index % 256 === 0 && pending[0]?.abortSignal) {
@@ -1849,6 +1852,7 @@ function matchesRetryInput(
   const previous = retryInput(saved);
   const next = retryInput(planned);
   if (edit || (generated?.size && sameTuple && (single || sameSource))) {
+    let recordedUuid: string | undefined;
     for (const [key, value] of Object.entries(next.vars)) {
       const prior = previous.vars[key];
       if (
@@ -1863,7 +1867,9 @@ function matchesRetryInput(
         typeof prior === 'string' &&
         regexes.uuid4.test(prior)
       ) {
-        next.vars[key] = prior;
+        // A transform has one context.uuid. Its saved copies must agree too.
+        recordedUuid ??= prior;
+        next.vars[key] = recordedUuid;
       }
     }
   }

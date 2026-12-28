@@ -268,14 +268,15 @@ it.each([
   { name: 'Other', nonce: oldUuid, _tenant: 'same' },
   { name: 'World', nonce: 'fixed', _tenant: 'same' },
   { name: 'World', nonce: oldUuid, _tenant: 'other' },
+  { name: 'World', nonce: oldUuid, _tenant: 'same', copy: '192c4cd3-4e8a-4a81-8b81-ee70bd609378' },
 ])('does not let a generated UUID mask changed inputs (%j)', async (vars) => {
   const record = await create({
     defaultTest: {
       vars: { _tenant: 'same' },
-      options: { transformVars: '({ nonce: context.uuid })' },
+      options: { transformVars: '({ nonce: context.uuid, copy: context.uuid })' },
     },
   });
-  const id = await seed(record, ERROR, 0, 0, { vars });
+  const id = await seed(record, ERROR, 0, 0, { vars: { copy: oldUuid, ...vars } });
   const target = vi.spyOn(EchoProvider.prototype, 'callApi');
   await expect(retryCommand(record.id, flags)).rejects.toThrow(/planned test differs/);
   expect(target).not.toHaveBeenCalled();
