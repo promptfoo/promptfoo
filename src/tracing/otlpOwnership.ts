@@ -57,13 +57,10 @@ export function markEvaluatorSpan(
   role: PromptfooSpanRole | undefined,
   name: string,
   parentId?: string,
-  hosted = hostedRequests.has(span),
 ): void {
+  const hosted = hostedRequests.has(span);
   if ((!role && !hosted) || origins.get(span) === null || !span.isRecording()) {
     return;
-  }
-  if (hosted) {
-    hostedRequests.add(span);
   }
   const { traceId, spanId } = span.spanContext();
   const signature = origin(traceId, spanId, parentId, name, role, hosted).toString('hex');
@@ -75,8 +72,9 @@ export function markEvaluatorSpan(
 }
 
 export function markHostedRequest(span: Span, traceparent: string): void {
+  hostedRequests.add(span);
   span.setAttribute(HOSTED_REQUEST_ATTRIBUTE, true);
-  markEvaluatorSpan(span, getActiveSpanRole(), 'invoke_agent', traceparent.split('-')[2], true);
+  markEvaluatorSpan(span, getActiveSpanRole(), 'invoke_agent', traceparent.split('-')[2]);
 }
 
 // Verify the original wire tuple. Only remove fields from the destination so
