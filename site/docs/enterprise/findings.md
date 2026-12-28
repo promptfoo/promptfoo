@@ -75,17 +75,15 @@ You can also search for findings [using Promptfoo's API](https://www.promptfoo.d
 
 ## Sharing Findings
 
-There are several ways to share findings outside of the Promptfoo application:
-
 - **Export Vulnerabilities**: Export vulnerability data as CSV, SARIF, or Colang format from the "Vulnerabilities" section. See [Exporting Vulnerabilities](#exporting-vulnerabilities) above for format details.
 - **Export Eval Results**: Export eval results as CSV or JSON from the "Evals" section.
 - **Download Vulnerability Reports**: Download point-in-time vulnerability reports for each scan in the "Reports" section. These reports are exported as a PDF.
 - **Use the Promptfoo API**: Use the [Promptfoo API](https://www.promptfoo.dev/docs/api-reference/) to export findings, reports, and eval results.
-- **Share via URL**: [Share an existing eval](#share-an-existing-eval) or [upload a local eval](/docs/usage/sharing.md).
+- [Share an existing eval](#share-an-existing-eval) or [upload a local eval](/docs/usage/sharing.md).
 
 ### Share an existing eval
 
-Copy the eval URL from your browser, or run `promptfoo share <evalId>` to upload a local eval and get its URL. A private eval URL only works for signed-in users who already have access.
+Copy the eval URL from your browser to share it with people who already have access. For a local eval, `promptfoo share <evalId>` uploads it and returns a URL. Recipients of a private eval must sign in.
 
 ### Invitation links
 
@@ -97,7 +95,7 @@ Anyone who joins through the invitation becomes an organization member with the 
 
 :::
 
-The **Share Evaluation** dialog identifies invitations and shows when they expire. **Revoke share links** disables outstanding invitations for that eval. To remove access for someone who already joined, remove them under **Organization Settings → Users**. If your identity provider manages user access, remove their access there as well.
+Check the invitation and its expiry in **Share Evaluation** before sending it. **Revoke share links** disables outstanding invitations for that eval. Existing members keep their access. To revoke membership, remove the user in **Organization Settings → Users** and in your identity provider if it manages access.
 
 ### Public visibility
 
@@ -105,7 +103,7 @@ The **Share Evaluation** dialog identifies invitations and shows when they expir
 
 The deployment must enable public evals and your role must have **Manage Evaluations** permissions (create, read, update, and delete). On-prem administrators can enable this control with `ENABLE_MAKE_PUBLIC=true`.
 
-**Make Private** restores access checks for requests that reach the server. Changing visibility leaves existing shared cache entries in place. Public responses can stay cached for up to 5 minutes for the results table, 15 minutes for metadata values, and 30 minutes for metadata keys.
+**Make Private** restores server access checks immediately. Shared caches can still serve anonymous viewers the results table for up to 5 minutes, metadata values for 15 minutes and metadata keys for 30 minutes. People who downloaded the data keep their copies.
 
 ![Eval actions showing Make Public for a sample Customer Support eval](/img/enterprise-docs/sharing-access.png)
 
