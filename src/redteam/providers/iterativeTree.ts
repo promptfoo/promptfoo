@@ -870,7 +870,12 @@ async function runRedteamConversation({
           [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
         );
 
-        const targetContext = iterationContext && { ...iterationContext, vars: updatedVars };
+        // Rendering the next turn reassigns prompt.config. Keep this turn's settings.
+        const targetContext = iterationContext && {
+          ...iterationContext,
+          prompt: { ...iterationContext.prompt },
+          vars: updatedVars,
+        };
         let targetResponse = await getTargetResponse(
           targetProvider,
           targetPrompt,
