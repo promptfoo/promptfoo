@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import VariableMarkdownCell from './VariableMarkdownCell';
 
@@ -23,7 +23,7 @@ it('remounts failed blob images after the results refresh', () => {
   const value = '![preview](/api/blobs/late)';
   const { rerender } = render(<VariableMarkdownCell value={value} maxTextLength={100} />);
   const first = screen.getByAltText('preview');
-  fireEvent.error(first);
+  act(() => first.dispatchEvent(new Event('error')));
   rerender(<VariableMarkdownCell value={value} maxTextLength={100} />);
   expect(screen.getByAltText('preview')).not.toBe(first);
 });
