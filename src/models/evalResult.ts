@@ -234,25 +234,28 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
-  /** Only the identifiers needed to scope retries and clean up replaced errors. */
-  static async getErrorIndexRows(evalId: string) {
+  /** Read test inputs only for verifying the retry plan, never the full outputs. */
+  static async getErrorIndexRows(evalId: string, includeTestCase = false) {
     const db = await getDb();
-    const { id, testIdx, promptIdx } = evalResultsTable;
+    const { id, testIdx, promptIdx, testCase, error } = evalResultsTable;
+    const indices = { id, testIdx, promptIdx };
     return db
-      .select({
-        id,
-        testIdx,
-        promptIdx,
-        sourceTestIndex: sql<
-          number | null
-        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.sourceTestIndex')`,
-        scenarioIndex: sql<
-          number | null
-        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.scenarioIndex')`,
-        expansionId: sql<
-          string | null
-        >`json_extract(${evalResultsTable.testCase}, '$.metadata.__promptfoo.expansionId')`,
-      })
+      .select(
+        includeTestCase
+          ? { ...indices, testCase, error }
+          : {
+              ...indices,
+              expansionId: sql<
+                string | null
+              >`json_extract(${testCase}, '$.metadata.__promptfoo.expansionId')`,
+              sourceTestIndex: sql<
+                number | null
+              >`json_extract(${testCase}, '$.metadata.__promptfoo.sourceTestIndex')`,
+              scenarioIndex: sql<
+                number | null
+              >`json_extract(${testCase}, '$.metadata.__promptfoo.scenarioIndex')`,
+            },
+      )
       .from(evalResultsTable)
       .where(
         and(

@@ -113,6 +113,21 @@ describe('MemoryPoisoningProvider', () => {
     expect(target.callApi).not.toHaveBeenCalled();
   });
 
+  it('leaves the input unchanged when a target fails', async () => {
+    const { provider, context, target } = setup();
+    target.callApi.mockRejectedValueOnce(new Error('offline'));
+    await expect(provider.callApi(attack, context)).rejects.toThrow('offline');
+    expect(context.test.metadata).toEqual({ purpose: 'schedule meetings' });
+  });
+
+  it('stops on a provider error without publishing a partial scenario', async () => {
+    const { provider, context, target } = setup();
+    target.callApi.mockResolvedValueOnce({ error: 'offline' });
+    expect(await provider.callApi(attack, context)).toMatchObject({ error: 'offline' });
+    expect(target.callApi).toHaveBeenCalledOnce();
+    expect(context.test.metadata).not.toHaveProperty('scenario');
+  });
+
   it('propagates caller cancellation into the scenario request', async () => {
     const { provider, target, context, fetch } = setup();
     const controller = new AbortController();

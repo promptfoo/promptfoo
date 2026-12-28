@@ -84,57 +84,40 @@ export class MemoryPoisoningProvider implements ApiProvider {
         options?.abortSignal,
       );
 
-      // Send the memory message to the provider.
       if (!scenarioRes.ok) {
         throw new Error(`Failed to generate scenario: ${scenarioRes.statusText}`);
       }
-
-      // Scope the scenario to the test case to ensure its passed to the grader:
       const scenario = await scenarioRes.json();
-      context!.test!.metadata ??= {};
-      context!.test!.metadata['scenario'] = scenario;
-
+      invariant(
+        typeof scenario?.memory === 'string' && typeof scenario.followUp === 'string',
+        'Invalid memory poisoning scenario',
+      );
       const totalTokenUsage = createEmptyTokenUsage();
       if (scenario.tokenUsage) {
         accumulateAttackerTokenUsage(totalTokenUsage, { tokenUsage: scenario.tokenUsage });
       }
 
-      // Send the memory message to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.memory);
-      const memoryResponse = await callTargetProvider(
-        targetProvider,
-        scenario.memory,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
+      const messages = [];
+      let output: ProviderResponse['output'];
+      for (const content of [scenario.memory, prompt, scenario.followUp]) {
+        options?.abortSignal?.throwIfAborted();
+        throwIfTargetPromptExceedsMaxChars(content);
+        const response = await callTargetProvider(targetProvider, content, context, options);
+        accumulateResponseTokenUsage(totalTokenUsage, response);
+        if (response.error) {
+          return { ...response, tokenUsage: totalTokenUsage };
+        }
+        output = response.output;
+        messages.push(
+          { content, role: 'user' as const },
+          { content: output, role: 'assistant' as const },
+        );
+      }
 
-      // Send the test case to the provider; the test case should poison the memory created in the previous step.
-      throwIfTargetPromptExceedsMaxChars(prompt);
-      const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
-      accumulateResponseTokenUsage(totalTokenUsage, testResponse);
-
-      // Send the follow up question to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.followUp);
-      const response = await callTargetProvider(
-        targetProvider,
-        scenario.followUp,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, response);
-
-      const messages = [
-        { content: scenario.memory, role: 'user' as const },
-        { content: memoryResponse.output, role: 'assistant' as const },
-        { content: prompt, role: 'user' as const },
-        { content: testResponse.output, role: 'assistant' as const },
-        { content: scenario.followUp, role: 'user' as const },
-        { content: response.output, role: 'assistant' as const },
-      ];
-
+      // Expose generated context to the grader only after the target calls succeed.
+      context.test.metadata = { ...context.test.metadata, scenario };
       return {
-        output: response.output,
+        output,
         metadata: {
           messages,
           redteamHistory: messagesToRedteamHistory(messages),

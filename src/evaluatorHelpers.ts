@@ -5,6 +5,7 @@ import { globSync } from 'glob/raw';
 import cliState from './cliState';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
+import { canExpandVariable, snapshotHookValue } from './evaluator/runtime';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
 import { getPrompt as getLangfusePrompt } from './integrations/langfuse';
 import { getPrompt as getPortkeyPrompt } from './integrations/portkey';
@@ -914,7 +915,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
 
   logger.debug(`Running ${hookName} hook with ${extensions.length} extension(s)`);
 
-  let updatedContext: ExtensionHookContextMap[HookName] = { ...context };
+  let updatedContext = context;
 
   for (const extension of extensions) {
     invariant(typeof extension === 'string', 'extension must be a string');
@@ -938,6 +939,12 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
         `Skipping extension ${extension} for hook ${hookName} (extension targets ${extensionHookName} only)`,
       );
       continue;
+    }
+
+    // Columns share the authored test. Isolate its mutable fields once, only
+    // when a matching beforeEach hook will actually run.
+    if (updatedContext === context) {
+      updatedContext = hookName === 'beforeEach' ? snapshotHookValue(context) : { ...context };
     }
 
     // Determine calling convention based on function name:
@@ -1080,8 +1087,12 @@ export function buildScenarioTests(
   });
 }
 
+export function isVarExpansionDisabled(test: AtomicTestCase) {
+  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion;
+}
+
 export function getTestVarCombinations(test: AtomicTestCase, mode: 'match' | 'run' = 'run') {
-  return getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || test.options?.disableVarExpansion
+  return isVarExpansionDisabled(test)
     ? [test.vars]
     : generateVarCombinations(test.vars || {}, mode);
 }
@@ -1093,8 +1104,9 @@ export function generateVarCombinations(
   let combinations: Record<string, VarValue>[] = [{}];
   for (const [key, value] of Object.entries(vars)) {
     // Only string arrays expand. Structured inputs stay intact.
-    let values = Array.isArray(value) && typeof value[0] === 'string' ? value : [value];
-    if (typeof value === 'string' && value.startsWith('file://')) {
+    const expandable = canExpandVariable(value);
+    let values = expandable && Array.isArray(value) ? value : [value];
+    if (expandable && typeof value === 'string') {
       const filePath = value.slice('file://'.length);
       const cwd = cliState.basePath || process.cwd();
       const paths = globSync(filePath, { cwd, windowsPathsNoEscape: true });
@@ -1127,13 +1139,11 @@ export async function applyInputTransform(
     return;
   }
 
+  const uuid = crypto.randomUUID();
   const transformedVars = await transform(
     inputTransform,
     testCase.vars,
-    {
-      prompt: {},
-      uuid: crypto.randomUUID(),
-    },
+    { prompt: {}, uuid },
     true,
     TransformInputType.VARS,
   );
@@ -1142,4 +1152,5 @@ export async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   testCase.vars = { ...testCase.vars, ...transformedVars };
+  return uuid;
 }
