@@ -10,6 +10,7 @@ import {
   getExternalModuleName,
   getLayerForFile,
   getPackageName,
+  isWithinRoot,
   normalizePath,
   readLayerConfig,
   resolveInternalModule,
@@ -313,7 +314,19 @@ function readPackage(repoRoot: string, manifest: string): PackageJson {
   return JSON.parse(fs.readFileSync(path.join(repoRoot, manifest), 'utf8')) as PackageJson;
 }
 
+function isRepositoryPath(repoRoot: string, relativePath: string): boolean {
+  const file = path.join(repoRoot, relativePath);
+  return (
+    isWithinRoot(path.normalize(relativePath), '.') &&
+    fs.existsSync(file) &&
+    fs.realpathSync(file) === file
+  );
+}
+
 function discoverManifests(repoRoot: string): string[] {
+  if (!isRepositoryPath(repoRoot, 'package.json')) {
+    throw new Error('The root package.json must be inside the repository.');
+  }
   const root = readPackage(repoRoot, 'package.json');
   const workspaces = Array.isArray(root.workspaces)
     ? root.workspaces
@@ -355,12 +368,12 @@ function discoverManifests(repoRoot: string): string[] {
       ),
     )
     .map((directory) => normalizePath(path.join(directory, 'package.json')))
-    .filter((manifest) => fs.existsSync(path.join(repoRoot, manifest)));
+    .filter((manifest) => isRepositoryPath(repoRoot, manifest));
   return [
     ...new Set([
       'package.json',
       ...manifests,
-      ...(fs.existsSync(path.join(repoRoot, 'code-scan-action/package.json'))
+      ...(isRepositoryPath(repoRoot, 'code-scan-action/package.json')
         ? ['code-scan-action/package.json']
         : []),
     ]),
@@ -380,7 +393,7 @@ function nearestManifest(repoRoot: string, file: string, emitted = false): strin
   let directory = path.posix.dirname(file);
   while (directory !== '.' && path.posix.dirname(directory) !== directory) {
     const manifest = `${directory}/package.json`;
-    if (fs.existsSync(path.join(repoRoot, manifest))) {
+    if (isRepositoryPath(repoRoot, manifest)) {
       // Emitted type-only package markers select ESM or CJS. Other nested
       // manifests define a package boundary even inside a dist directory.
       const pkg = emitted && JSON.parse(fs.readFileSync(path.join(repoRoot, manifest), 'utf8'));
@@ -555,7 +568,10 @@ function discoverFiles(
   }
 
   for (const file of files) {
-    if (!manifests.includes(nearestManifest(repoRoot, file, declarationFiles.has(file)))) {
+    if (
+      !isRepositoryPath(repoRoot, file) ||
+      !manifests.includes(nearestManifest(repoRoot, file, declarationFiles.has(file)))
+    ) {
       files.delete(file);
       declarationFiles.delete(file);
     }
@@ -600,6 +616,9 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
       }
       continue;
     }
+    if (specifier.split(/[\\/]/).some((part) => part === '.' || part === '..')) {
+      continue;
+    }
     const typesPackage = `@types/${name.startsWith('@') ? name.slice(1).replace('/', '__') : name}`;
     const typesSpecifier = typesPackage + specifier.slice(name.length);
     const hasInstalledTypes = (createRequire(file).resolve.paths(typesSpecifier) ?? []).some(
@@ -612,7 +631,11 @@ function leadingReferences(comments: Comment[], firstStatement: number, file: st
         const pkg = fs.existsSync(manifest)
           ? (JSON.parse(fs.readFileSync(manifest, 'utf8')) as { types?: string; typings?: string })
           : {};
-        return fs.existsSync(path.join(candidate, pkg.types ?? pkg.typings ?? 'index.d.ts'));
+        const entry = path.resolve(candidate, pkg.types ?? pkg.typings ?? 'index.d.ts');
+        return (
+          isWithinRoot(path.relative(path.join(directory, typesPackage), entry), '.') &&
+          fs.existsSync(entry)
+        );
       },
     );
     references.push({
@@ -728,7 +751,7 @@ function validateAnnotations(repoRoot: string, ledger: Ledger, packages: Map<str
       );
     }
     for (const evidence of annotation.evidence) {
-      if (!fs.existsSync(path.join(repoRoot, evidence))) {
+      if (!isRepositoryPath(repoRoot, evidence)) {
         annotationErrors.push(`Missing annotation evidence: ${evidence}`);
       }
       const owner = nearestManifest(repoRoot, path.posix.normalize(normalizePath(evidence)));
@@ -756,6 +779,7 @@ export function reportDependencyOwnership(
   repoRoot: string,
   config: LayerConfig = readLayerConfig(repoRoot),
 ) {
+  repoRoot = fs.realpathSync(repoRoot);
   const ledgerPath = path.join(repoRoot, 'architecture/dependency-ownership.json');
   const ledger: Ledger = fs.existsSync(ledgerPath)
     ? ledgerSchema.parse(JSON.parse(fs.readFileSync(ledgerPath, 'utf8')))
@@ -905,13 +929,19 @@ export function reportDependencyOwnership(
       /\.c[jt]s$/.test(file) ||
       (file.endsWith('.js') &&
         (packageType === 'commonjs' || (packageType === undefined && !externalModule)));
-    const requireShadowRanges = getShadowRanges(result.program, 'require', hasCommonJsWrapper);
-    const moduleShadowRanges = getShadowRanges(result.program, 'module', hasCommonJsWrapper);
-    const isRequireShadowed = (offset: number) =>
-      requireShadowRanges.some(([start, end]) => offset >= start && offset < end);
-    const isModuleShadowed = (offset: number) =>
-      moduleShadowRanges.some(([start, end]) => offset >= start && offset < end);
-    const isInlineResolver = getInlineResolverMatcher(result.program);
+    const nativeBinding = (name: string) => {
+      let ranges: ReturnType<typeof getShadowRanges> | undefined;
+      return (node: Node) =>
+        node.type === 'Identifier' &&
+        node.name === name &&
+        !(ranges ??= getShadowRanges(result.program, name, hasCommonJsWrapper)).some(
+          ([start, end]) => start <= node.start && node.start < end,
+        );
+    };
+    const nativeModule = nativeBinding('module');
+    const nativeRequire = nativeBinding('require');
+    const inlineRequire = getInlineResolverMatcher(result.program);
+    const isRequire = (node: Node) => nativeRequire(node) || inlineRequire(node);
     new Visitor({
       ImportDeclaration(node) {
         add(
@@ -969,12 +999,7 @@ export function reportDependencyOwnership(
           return;
         }
         const callee = unwrapTypeScriptExpression(node.callee);
-        if (
-          (callee.type === 'Identifier' &&
-            callee.name === 'require' &&
-            !isRequireShadowed(node.start)) ||
-          isInlineResolver(callee)
-        ) {
+        if (isRequire(callee)) {
           load(node, argument, 'value');
           return;
         }
@@ -987,20 +1012,11 @@ export function reportDependencyOwnership(
           : callee.property.type === 'Identifier'
             ? callee.property.name
             : undefined;
-        if (
-          property === 'require' &&
-          object.type === 'Identifier' &&
-          object.name === 'module' &&
-          !isModuleShadowed(node.start)
-        ) {
+        if (property === 'require' && nativeModule(object)) {
           load(node, argument, 'value');
         } else if (
           property === 'resolve' &&
-          ((object.type === 'Identifier' &&
-            object.name === 'require' &&
-            !isRequireShadowed(node.start)) ||
-            (object.type === 'MetaProperty' && object.meta.name === 'import') ||
-            isInlineResolver(object))
+          (isRequire(object) || (object.type === 'MetaProperty' && object.meta.name === 'import'))
         ) {
           load(node, argument, 'resolve');
         }

@@ -52,6 +52,21 @@ afterEach(() => {
 });
 
 describe('dependency ownership report', () => {
+  it.skipIf(process.platform === 'win32')(
+    'ignores linked installed sources and traversals in type directives',
+    () => {
+      write('node_modules/vendor/index.ts', "import 'vendor-private'");
+      fs.symlinkSync(
+        path.join(root, 'node_modules/vendor/index.ts'),
+        path.join(root, 'src/linked.ts'),
+        'file',
+      );
+      write('node_modules/other/package.json', '{');
+      write('src/source.ts', '/// <reference types="pkg/../../other" />');
+      expect(reportDependencyOwnership(root, config).undeclaredUsages).toEqual([]);
+    },
+  );
+
   it('attributes declarations and undeclared imports to their own workspace', () => {
     write('src/index.ts', "import 'shared';");
     write('src/app/src/index.tsx', "import 'react'; import 'shared/subpath'; import 'missing';");
@@ -1053,13 +1068,13 @@ describe('dependency ownership report', () => {
       'src/loader.mjs',
       `import {createRequire as load} from 'node:module';
       load(import.meta.url).resolve('driver');
-      load(import.meta.url)('plugin');
+      load(import.meta.url)('driver-native');
       load('/other/file').resolve('ignored');
       function inner(load) { load(import.meta.url).resolve('ignored'); }`,
     );
     expect(
       reportDependencyOwnership(root, config).undeclaredUsages.map((row) => row.dependency),
-    ).toEqual(['before', 'driver', 'plugin']);
+    ).toEqual(['before', 'driver', 'driver-native']);
   });
 
   it('recognizes static computed resolve calls but ignores shadowed require', () => {

@@ -324,7 +324,7 @@ function getArchitectureRoots(config: LayerConfig): string[] {
   return config.layers.flatMap((layer) => layer.roots);
 }
 
-function isWithinRoot(relativePath: string, root: string): boolean {
+export function isWithinRoot(relativePath: string, root: string): boolean {
   const normalizedPath = normalizePath(relativePath);
   const normalizedRoot = normalizePath(root);
   if (normalizedRoot === '.') {
