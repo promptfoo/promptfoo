@@ -1,16 +1,16 @@
-import { getEnvString, getProviderEnvString } from '../envars';
 import { getAnthropicEnvHeaderSuppressions } from './anthropic/generic';
 import { AnthropicMessagesProvider } from './anthropic/messages';
+import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
 import { serializeProvider } from './serialization';
 import type { ClientOptions } from '@anthropic-ai/sdk';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
+  CallApiOptionsParams,
   ProviderOptions,
   ProviderResponse,
 } from '../types/index';
@@ -82,8 +82,10 @@ export function resolveKieApiKey(
   config: KieKeyConfig,
   env: EnvOverrides | undefined,
 ): string | undefined {
-  const apiKeyEnvar = (config.apiKeyEnvar || KIE_API_KEY_ENVAR) as EnvVarKey;
-  return config.apiKey || getProviderEnvString(env, apiKeyEnvar) || getEnvString(apiKeyEnvar);
+  if (config.apiKey !== undefined) {
+    return config.apiKey || undefined;
+  }
+  return resolveProviderApiKey(config, env, [KIE_API_KEY_ENVAR]);
 }
 
 function missingKieApiKeyMessage(config: KieKeyConfig): string {
@@ -295,11 +297,12 @@ export class KieMessagesProvider extends AnthropicMessagesProvider {
   override async callApi(
     prompt: string,
     context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       throw new Error(missingKieApiKeyMessage(this.config as KieMessagesConfig));
     }
-    return super.callApi(prompt, context);
+    return super.callApi(prompt, context, options);
   }
 }
 

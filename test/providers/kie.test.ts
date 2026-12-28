@@ -180,6 +180,88 @@ describe('Kie AI provider', () => {
       const provider = await loadApiProvider('kie:gpt-5.4');
       await expect(provider.callApi('Hello')).rejects.toThrow('Kie AI API key is not set');
     });
+
+    it('preserves explicit empty-string credential masking instead of falling back to ambient process env', async () => {
+      const restoreEnv = mockProcessEnv({
+        KIE_API_KEY: 'ambient-kie-key',
+        CUSTOM_KIE_TOKEN: 'ambient-custom-kie-key',
+      });
+      try {
+        const maskedDefault = await loadApiProvider('kie:gpt-5.4', {
+          env: { KIE_API_KEY: '' },
+        });
+        expect((maskedDefault as KieResponsesProvider).getApiKey()).toBeUndefined();
+        await expect(maskedDefault.callApi('Hello')).rejects.toThrow('Kie AI API key is not set');
+
+        const maskedCustom = await loadApiProvider('kie:grok-4-3', {
+          options: {
+            config: { apiKeyEnvar: 'CUSTOM_KIE_TOKEN' },
+            env: { CUSTOM_KIE_TOKEN: '' } as any,
+          },
+        });
+        expect((maskedCustom as KieResponsesProvider).getApiKey()).toBeUndefined();
+        await expect(maskedCustom.callApi('Hello')).rejects.toThrow('CUSTOM_KIE_TOKEN');
+
+        const maskedConfigKey = await loadApiProvider('kie:claude-sonnet-4-6', {
+          options: {
+            config: { apiKey: '' },
+          },
+        });
+        expect((maskedConfigKey as KieMessagesProvider).getApiKey()).toBeUndefined();
+        await expect(maskedConfigKey.callApi('Hello')).rejects.toThrow('Kie AI API key is not set');
+        expect(http).not.toHaveBeenCalled();
+      } finally {
+        restoreEnv();
+      }
+    });
+
+    it('normalizes HTTP 429 rate-limit, 5xx server, and transport timeout failures on Responses transport', async () => {
+      const restoreEnv = mockProcessEnv({
+        KIE_API_KEY: 'kie-live-key',
+        PROMPTFOO_RETRY_5XX: 'false',
+      });
+      try {
+        const provider = await loadApiProvider('kie:gpt-5.4', {
+          options: { config: { stream: false } },
+        });
+
+        http.mockImplementation(async () =>
+          Response.json(
+            { error: { message: 'Rate limit exceeded for model', type: 'rate_limit_error' } },
+            {
+              status: 429,
+              statusText: 'Too Many Requests',
+              headers: { 'retry-after': '0' },
+            },
+          ),
+        );
+        const rateLimited = await provider.callApi('Hello');
+        expect(rateLimited.error).toContain('429');
+        expect(rateLimited.error).toContain('rate_limit_error');
+        http.mockImplementation(async () =>
+          Response.json({ error: 'Unexpected request' }, { status: 400 }),
+        );
+
+        http.mockResolvedValueOnce(
+          Response.json(
+            { error: { message: 'Upstream gateway unavailable' } },
+            { status: 503, statusText: 'Service Unavailable' },
+          ),
+        );
+        const serverErr = await provider.callApi('Hello');
+        expect(serverErr.error).toContain('503');
+        expect(serverErr.error).toContain('Upstream gateway unavailable');
+
+        const timeoutErr = Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        });
+        http.mockRejectedValueOnce(timeoutErr);
+        const timedOut = await provider.callApi('Hello');
+        expect(timedOut.error).toMatch(/aborted|timeout/i);
+      } finally {
+        restoreEnv();
+      }
+    });
   });
 
   describe('Anthropic Messages transport', () => {
@@ -236,6 +318,76 @@ describe('Kie AI provider', () => {
     it('throws a clear error when KIE_API_KEY is missing on Messages transport', async () => {
       const provider = await loadApiProvider('kie:claude-sonnet-4-6');
       await expect(provider.callApi('Hello')).rejects.toThrow('Kie AI API key is not set');
+    });
+
+    it('normalizes HTTP 429, headerless 5xx, and transport timeout failures on Messages transport', async () => {
+      const provider = await loadApiProvider('kie:claude-sonnet-4-6', {
+        options: {
+          config: {
+            apiKey: 'kie-anthropic-token',
+            stream: false,
+          },
+        },
+      });
+
+      http.mockImplementation(async () =>
+        Response.json(
+          {
+            type: 'error',
+            error: { type: 'rate_limit_error', message: 'Kie Anthropic quota exceeded' },
+          },
+          {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'retry-after': '0' },
+          },
+        ),
+      );
+      const rateLimited = await provider.callApi('Hello');
+      expect(rateLimited.error).toContain('429');
+      expect(rateLimited.error).toContain('Kie Anthropic quota exceeded');
+
+      // Headerless 502 error body passing through normalizedFetch
+      http.mockImplementation(
+        async () =>
+          new Response(
+            new TextEncoder().encode(
+              JSON.stringify({
+                type: 'error',
+                error: { type: 'api_error', message: 'Kie upstream 502 failure' },
+              }),
+            ),
+            { status: 502, statusText: 'Bad Gateway' },
+          ),
+      );
+      const serverErr = await provider.callApi('Hello');
+      expect(serverErr.error).toContain('502');
+      expect(serverErr.error).toContain('Kie upstream 502 failure');
+
+      http.mockImplementation(async () => {
+        throw Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
+      });
+      const timedOut = await provider.callApi('Hello');
+      expect(timedOut.error).toMatch(/timed out|Connection error/i);
+    });
+
+    it('forwards CallApiOptionsParams.abortSignal to AnthropicMessagesProvider.callApi', async () => {
+      const provider = await loadApiProvider('kie:claude-sonnet-4-6', {
+        options: {
+          config: {
+            apiKey: 'kie-anthropic-token',
+            stream: false,
+          },
+        },
+      });
+
+      const controller = new AbortController();
+      controller.abort(new Error('Evaluation cancelled'));
+
+      await expect(
+        provider.callApi('Hello', undefined, { abortSignal: controller.signal }),
+      ).resolves.toEqual({ error: 'Operation aborted' });
+      expect(http).not.toHaveBeenCalled();
     });
   });
 
