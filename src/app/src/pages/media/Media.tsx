@@ -288,23 +288,12 @@ export default function Media() {
       return;
     }
 
-    // Skip if user explicitly cleared selection (closed modal, changed filters).
-    // The URL will be updated shortly to remove the hash.
-    if (lastInternalSelectionRef.current === 'cleared') {
-      return;
-    }
-
-    // Skip if this hash matches our last internal selection.
-    // This means the URL is just catching up to what we already selected
-    // via click/navigation, so we don't need to do anything.
-    if (hashParam === lastInternalSelectionRef.current) {
-      return;
-    }
-
-    // Skip if we already resolved this hash (e.g., from a previous deep-link fetch).
-    // Without this guard, changes to `items` or `isLoading` would re-trigger
-    // the fetch for a hash that was already successfully loaded.
-    if (lastResolvedDeepLinkRef.current === hashParam) {
+    // Internal selections update the URL. Only resolve external navigation.
+    if (
+      lastInternalSelectionRef.current === 'cleared' ||
+      lastInternalSelectionRef.current === hashParam ||
+      lastResolvedDeepLinkRef.current === hashParam
+    ) {
       return;
     }
 
@@ -384,13 +373,8 @@ export default function Media() {
 
   // Selection mode handlers
   const handleToggleSelectionMode = useCallback(() => {
-    setIsSelectionMode((prev) => {
-      if (prev) {
-        // Exiting selection mode, clear selections
-        setSelectedHashes(new Set());
-      }
-      return !prev;
-    });
+    setIsSelectionMode((prev) => !prev);
+    setSelectedHashes(new Set());
   }, []);
 
   useEffect(() => {
@@ -475,27 +459,21 @@ export default function Media() {
 
         setDownloadProgress({ current: i + 1, total: itemsToDownload.length, currentFile: '' });
 
-        // Delay between downloads to avoid overwhelming the browser. Resolve early on
-        // abort so a cancel or an unmount does not leave this timer pending.
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 200);
-          signal.addEventListener(
-            'abort',
-            () => {
+        // Keep only one cancel handler alive, and only between downloads.
+        if (i + 1 < itemsToDownload.length && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 200);
+            signal.onabort = () => {
               clearTimeout(timer);
               resolve();
-            },
-            { once: true },
-          );
-        });
+            };
+          });
+          signal.onabort = null;
+        }
       }
     } finally {
-      // Only the loop that still owns downloadAbortRef resets the UI, and only while
-      // mounted. A user cancel keeps the same controller, so it still resets here; a
-      // newer download replaces the controller and owns the state from then on; an
-      // unmount clears isMountedRef and nothing is set at all.
-      const supersededByNewerDownload = downloadAbortRef.current?.signal !== signal;
-      if (isMountedRef.current && !supersededByNewerDownload) {
+      if (isMountedRef.current && downloadAbortRef.current?.signal === signal) {
+        downloadAbortRef.current = null;
         setIsDownloading(false);
         setDownloadProgress({ current: 0, total: 0, currentFile: '' });
         // Exit selection mode after download
