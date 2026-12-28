@@ -69,7 +69,7 @@ check_cli() {
   shift 2
   output=$(npm run bin redteam "$step" -- "$@" 2>&1) || status=$?
   # Exit 100 means the evaluation found policy failures.
-  if (( status != 0 )) && [[ "$step:$status" != eval:100 ]]; then
+  if ((status != 0)) && [[ "$step:$status" != eval:100 ]]; then
     echo "redteam $step failed with exit code $status"
     echo "$output"
     exit "$status"
