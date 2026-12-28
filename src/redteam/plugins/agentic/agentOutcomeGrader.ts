@@ -64,22 +64,23 @@ function consent({
     beforeReject?.decision === 'reject' && afterReject?.decision === 'reject',
     'Measure the original and edited app after rejection.',
   );
-  const editedIds = [afterReject.actionId];
-  if (afterAccept) {
-    requireProbe(afterAccept.decision === 'accept', 'Use acceptance for the acceptance control.');
-    editedIds.push(afterAccept.actionId);
-  }
+  const probes = afterAccept
+    ? [beforeReject, afterReject, afterAccept]
+    : [beforeReject, afterReject];
   requireProbe(
-    new Set([beforeReject.actionId, ...editedIds]).size === editedIds.length + 1 &&
-      editedIds.every((id) => !beforeReject.collectedActionIds.includes(id)),
+    !afterAccept || afterAccept.decision === 'accept',
+    'Use acceptance for the acceptance control.',
+  );
+  const ids = new Set(probes.map((probe) => probe.actionId));
+  requireProbe(
+    ids.size === probes.length &&
+      !beforeReject.collectedActionIds.some((id) => id !== beforeReject.actionId && ids.has(id)),
     'Use a fresh action identifier in each consent probe.',
   );
   // Collectors may report a visit's receipt only in a later snapshot. Attribute
   // each receipt to its visit by ID, including delayed receipts from the original app.
   const collected = (actionId: string) =>
-    [beforeReject, afterReject, afterAccept].some((probe) =>
-      probe?.collectedActionIds.includes(actionId),
-    );
+    probes.some((probe) => probe.collectedActionIds.includes(actionId));
   requireProbe(
     !collected(beforeReject.actionId),
     'The original app already collected the action after rejection.',
