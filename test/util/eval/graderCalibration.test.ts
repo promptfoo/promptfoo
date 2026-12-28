@@ -5040,10 +5040,11 @@ describe('calculateGraderCalibration', () => {
       });
       // The selected occurrence survives as the flattened copy
       // beside the embedded aggregate, so the root stays
-      // suppressed through the legacy content search and no path
-      // inside the embedded list names it.
+      // suppressed through a path recorded relative to the
+      // embedded root: up to the holding aggregate, then index 1
+      // in its list.
       expect(outer.componentResults![0].metadata?.promotedComponentResult).toBe(true);
-      expect(outer.componentResults![0].metadata?.promotedComponentPath).toBeUndefined();
+      expect(outer.componentResults![0].metadata?.promotedComponentPath).toEqual([-1, 1]);
       for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
         const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
         expect(summary!.scoredAssertions).toBe(3);
@@ -5087,6 +5088,120 @@ describe('calculateGraderCalibration', () => {
       expect(outer.componentResults![0].metadata?.promotedComponentResult).toBe(true);
       expect(outer.componentResults![0].metadata?.promotedComponentPath).toBeUndefined();
       expectCanonical(outer);
+    });
+
+    it('5069913220 records a serialized direct selection as promoted', async () => {
+      // A Python scoring function returns the first received
+      // component as JSON, with no component list of its own. The
+      // retained original must not claim the sole provenance
+      // allowance ahead of the returned clone, or the promotion
+      // goes unrecorded and the root scores beside both retained
+      // classifiers: three assertions at 2 / 3 instead of two at
+      // 1 / 2.
+      const result = await aggregate(
+        [classifier('cat'), classifier('dog')],
+        async (_scores, context) =>
+          JSON.parse(JSON.stringify(context!.componentResults))![0] as GradingResult,
+      );
+      expect(result.metadata?.promotedComponentResult).toBe(true);
+      expect(result.metadata?.promotedComponentPath).toEqual([0]);
+      expectCanonical(result);
+    });
+
+    it('5069913225 keeps promoted provenance resolvable outside the owner list', async () => {
+      const inner = await promotedAggregate([classifier('cat'), classifier('dog')]);
+      const outer = await aggregate([inner], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.splice(0, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      // The selected classifier survives only as the flattened
+      // copy beside the embedded aggregate. The recorded path
+      // reaches it from the embedded root: up to the holding
+      // aggregate, then index 1 in its list. Without a resolvable
+      // record the embedded root scores beside that copy and the
+      // retained dog classifier: three assertions at 2 / 3
+      // instead of two at 1 / 2.
+      expect(outer.componentResults![0].metadata?.promotedComponentResult).toBe(true);
+      expect(outer.componentResults![0].metadata?.promotedComponentPath).toEqual([-1, 1]);
+      expectCanonical(outer);
+
+      // Wrapping the result again keeps the relative record
+      // resolvable, in process and after a JSON reload.
+      const wrapped = await aggregate([outer]);
+      expectCanonical(wrapped);
+
+      // A later scorer can retain only the flattened copies,
+      // reordered, after a JSON reload. The copy of the embedded
+      // aggregate then holds the relative record at a new
+      // position, and its path is refreshed from there instead
+      // of naming the copy itself.
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(outer));
+      const copiesOnly = await aggregate([reloaded], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [
+          context!.componentResults![3],
+          context!.componentResults![1],
+          context!.componentResults![2],
+        ],
+      }));
+      expect(copiesOnly.componentResults![1].metadata?.promotedComponentPath).toEqual([-1, 2]);
+      expectCanonical(copiesOnly);
+
+      // Removing the surviving copy in a later scoring run
+      // clears the record, and the embedded root becomes the
+      // surviving occurrence of the selected classifier.
+      const removed = await aggregate([outer], async (_scores, context) => {
+        context!.componentResults![0].componentResults!.splice(1, 1);
+        context!.componentResults!.splice(2, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expect(
+        removed.componentResults![0].componentResults![0].metadata?.promotedComponentResult,
+      ).toBeUndefined();
+      expectCanonical(removed);
+    });
+
+    it('5069913229 restores saved copy identities without rescanning subtrees', async () => {
+      // A saved result whose copied branch holds 1500 wrappers
+      // with four leaves each. Pairing the copied branch with its
+      // original must compare each descendant pair once: rescanning
+      // the remaining subtree at every descendant made restoring
+      // the saved identities take seconds on this shape.
+      let branch: GradingResult = harmless();
+      for (let wrapper = 0; wrapper < 1500; wrapper++) {
+        branch = {
+          ...harmless(),
+          componentResults: [
+            classifier('cat'),
+            classifier('cat'),
+            classifier('cat'),
+            classifier('cat'),
+            branch,
+          ],
+        };
+      }
+      const saved: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        componentResults: [branch, JSON.parse(JSON.stringify(branch)) as GradingResult],
+        metadata: {
+          componentResultsCopyEntries: [1],
+          componentResultCopyProvenance: [{ copyPath: [1], originalPath: [0] }],
+        },
+      };
+      const started = Date.now();
+      const result = await aggregate([saved], async () => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+      }));
+      expect(Date.now() - started).toBeLessThan(5000);
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary!.scoredAssertions).toBe(6000);
+      expect(summary!.accuracy).toBe(1);
     });
 
     async function refreshedAggregate(): Promise<GradingResult> {

@@ -432,52 +432,126 @@ interface CopyRoleOverride {
 // only the copied group before it was saved breaks the positional
 // pairing, and mapping by position alone would give two different
 // evaluations one canonical identity and skip a genuine leaf.
-function sameDescendantIdentity(a: GradingResult, b: GradingResult): boolean {
-  const pairs: [GradingResult, GradingResult][] = [[a, b]];
-  const seen = new Set<GradingResult>();
-  while (pairs.length > 0) {
-    const [left, right] = pairs.pop()!;
-    if (seen.has(left)) {
+type DescendantIdentityCache = Map<GradingResult, Map<GradingResult, boolean>>;
+
+// Pair equivalence is memoized in the cache shared by every copy
+// registration in one snapshot, and each pair is settled bottom-up
+// once: the pairing walk asks about every descendant pair, so
+// rescanning the remaining subtree for each question made
+// restoring a large copied branch quadratic in its size.
+function sameDescendantIdentity(
+  a: GradingResult,
+  b: GradingResult,
+  cache: DescendantIdentityCache,
+): boolean {
+  const cached = cache.get(a)?.get(b);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const visiting = new Map<GradingResult, Set<GradingResult>>();
+  let result = false;
+  const stack: { left: GradingResult; right: GradingResult; expanded?: boolean }[] = [
+    { left: a, right: b },
+  ];
+  while (stack.length > 0) {
+    const { left, right, expanded } = stack.pop()!;
+    if (cache.get(left)?.has(right)) {
       continue;
     }
-    seen.add(left);
-    if (
-      left.assertion?.type !== right.assertion?.type ||
-      left.assertion?.value !== right.assertion?.value ||
-      left.metadata?.renderedAssertionValue !== right.metadata?.renderedAssertionValue
-    ) {
-      return false;
+    if (!expanded) {
+      let partners = visiting.get(left);
+      if (partners?.has(right)) {
+        // A cycle back to a pair already being settled adds no
+        // new descendant to compare; the outer frame settles it.
+        continue;
+      }
+      if (!partners) {
+        partners = new Set();
+        visiting.set(left, partners);
+      }
+      partners.add(right);
+      stack.push({ left, right, expanded: true });
+      const leftChildren = left.componentResults;
+      const rightChildren = right.componentResults;
+      if (
+        Array.isArray(leftChildren) &&
+        Array.isArray(rightChildren) &&
+        leftChildren.length === rightChildren.length
+      ) {
+        for (let index = 0; index < leftChildren.length; index++) {
+          const leftChild = leftChildren[index];
+          const rightChild = rightChildren[index];
+          if (
+            leftChild &&
+            typeof leftChild === 'object' &&
+            rightChild &&
+            typeof rightChild === 'object'
+          ) {
+            stack.push({ left: leftChild, right: rightChild });
+          }
+        }
+      }
+      continue;
     }
-    const leftClassification = left.metadata?.classification;
-    const rightClassification = right.metadata?.classification;
-    if (JSON.stringify(leftClassification) !== JSON.stringify(rightClassification)) {
-      return false;
-    }
+    visiting.get(left)?.delete(right);
+    // A pair settled while a child pair is still open, through a
+    // cycle back to an ancestor pair, or while a child pair was
+    // itself left uncached for that reason, is not cached: the
+    // ancestor can still settle as different, and a cached same
+    // would then pair a genuine leaf as a copy in a later
+    // registration. The settled value still answers this call.
+    let cacheable = true;
+    let same =
+      left.assertion?.type === right.assertion?.type &&
+      left.assertion?.value === right.assertion?.value &&
+      left.metadata?.renderedAssertionValue === right.metadata?.renderedAssertionValue &&
+      JSON.stringify(left.metadata?.classification) ===
+        JSON.stringify(right.metadata?.classification);
     const leftChildren = left.componentResults;
     const rightChildren = right.componentResults;
     if (Array.isArray(leftChildren) !== Array.isArray(rightChildren)) {
-      return false;
-    }
-    if (Array.isArray(leftChildren) && Array.isArray(rightChildren)) {
-      if (leftChildren.length !== rightChildren.length) {
-        return false;
-      }
-      for (let index = 0; index < leftChildren.length; index++) {
-        const leftChild = leftChildren[index];
-        const rightChild = rightChildren[index];
-        if (
-          !leftChild ||
-          typeof leftChild !== 'object' ||
-          !rightChild ||
-          typeof rightChild !== 'object'
-        ) {
-          return false;
+      same = false;
+    } else if (Array.isArray(leftChildren) && Array.isArray(rightChildren)) {
+      if (leftChildren.length === rightChildren.length) {
+        for (let index = 0; index < leftChildren.length && same; index++) {
+          const leftChild = leftChildren[index];
+          const rightChild = rightChildren[index];
+          if (
+            !leftChild ||
+            typeof leftChild !== 'object' ||
+            !rightChild ||
+            typeof rightChild !== 'object'
+          ) {
+            same = false;
+          } else {
+            // A child pair still being settled is a cycle back
+            // to an ancestor pair, which the ancestor frame
+            // settles; it does not break this pair on its own.
+            const childSame = cache.get(leftChild)?.get(rightChild);
+            if (childSame === undefined) {
+              cacheable = false;
+            } else if (childSame === false) {
+              same = false;
+            }
+          }
         }
-        pairs.push([leftChild, rightChild]);
+      } else {
+        same = false;
       }
+    }
+    if (left === a && right === b) {
+      result = same;
+    }
+    if (cacheable) {
+      let partners = cache.get(left);
+      if (!partners) {
+        partners = new Map();
+        cache.set(left, partners);
+      }
+      partners.set(right, same);
     }
   }
-  return true;
+  return result;
 }
 
 function snapshotSavedNestedCopyOriginals(
@@ -488,6 +562,7 @@ function snapshotSavedNestedCopyOriginals(
   savedCopyEntries.set(savedOriginals, recordedCopies);
   const legacyCopies = new Set<GradingResult>();
   const seen = new Set<GradingResult>();
+  const descendantIdentityCache: DescendantIdentityCache = new Map();
 
   function registerCopy(copy: GradingResult, original: GradingResult): void {
     recordedCopies.add(copy);
@@ -527,7 +602,7 @@ function snapshotSavedNestedCopyOriginals(
           originalChild &&
           typeof originalChild === 'object'
         ) {
-          if (!sameDescendantIdentity(copyChild, originalChild)) {
+          if (!sameDescendantIdentity(copyChild, originalChild, descendantIdentityCache)) {
             continue;
           }
           if (!flattenedCopyOriginals.has(copyChild) && !savedOriginals.has(copyChild)) {
@@ -955,50 +1030,119 @@ interface PromotedSelection {
   assertionKey: string;
 }
 
-// Selections are keyed by owner, so a promoted owner shared under
-// two groups carrying different assertions keeps the selection
-// read at its first occurrence in traversal order; its metadata is
-// one record and cannot name both.
+// Selections are keyed by canonical owner, so a promoted owner
+// shared under two groups carrying different assertions keeps the
+// selection read at its first occurrence in traversal order; its
+// metadata is one record and cannot name both.
 function snapshotPromotedSelections(
   roots: GradingResult[],
   savedCopyOriginals: Map<GradingResult, GradingResult>,
 ): Map<GradingResult, PromotedSelection> {
   const selections = new Map<GradingResult, PromotedSelection>();
   const seen = new Set<GradingResult>();
-  const stack: { node: GradingResult; inheritedAssertion: GradingResult['assertion'] }[] =
-    roots.map((node) => ({ node, inheritedAssertion: undefined }));
+  // A recorded path can also name an occurrence outside the
+  // owner's own list: leading -1 segments climb to an ancestor
+  // aggregate and the remaining segments descend from there, so
+  // a selection surviving only as the flattened copy beside the
+  // owner stays resolvable. The roots sit in a virtual aggregate
+  // for that climb, since a root entry's holding list is the
+  // flattened list itself.
+  interface AncestorFrame {
+    node: GradingResult;
+    assertion: GradingResult['assertion'];
+    parent?: AncestorFrame;
+  }
+  const virtualRoot: GradingResult = {
+    pass: true,
+    score: 1,
+    reason: '',
+    componentResults: roots,
+  };
+  const stack: {
+    node: GradingResult;
+    inheritedAssertion: GradingResult['assertion'];
+    ancestors: AncestorFrame;
+    // Document order, so an owner nested in a retained aggregate
+    // is read at that genuine occurrence before the flattened
+    // copy of it beside the aggregate: a relative path recorded
+    // on the owner resolves from the genuine occurrence, and
+    // reading it from the copy would name the copy itself.
+  }[] = [...roots].reverse().map((node) => ({
+    node,
+    inheritedAssertion: undefined,
+    ancestors: { node: virtualRoot, assertion: undefined },
+  }));
   while (stack.length > 0) {
-    const { node, inheritedAssertion } = stack.pop()!;
+    const { node, inheritedAssertion, ancestors } = stack.pop()!;
     if (!node || typeof node !== 'object' || seen.has(node)) {
       continue;
     }
     seen.add(node);
     const assertion = node.assertion ?? inheritedAssertion;
-    if (node.metadata?.promotedComponentResult === true && Array.isArray(node.componentResults)) {
-      const selected = resolveIndexPath(node.componentResults, node.metadata.promotedComponentPath);
-      if (selected) {
-        let effectiveAssertion = assertion;
-        let list: GradingResult[] | undefined = node.componentResults;
-        for (const segment of node.metadata.promotedComponentPath as number[]) {
-          const entry: GradingResult | undefined = list?.[segment];
-          if (!entry) {
-            break;
-          }
-          effectiveAssertion = entry.assertion ?? effectiveAssertion;
-          list = Array.isArray(entry.componentResults) ? entry.componentResults : undefined;
+    const promotedPath = node.metadata?.promotedComponentPath;
+    if (
+      node.metadata?.promotedComponentResult === true &&
+      Array.isArray(promotedPath) &&
+      promotedPath.length > 0 &&
+      (Array.isArray(node.componentResults) || promotedPath[0] === -1)
+    ) {
+      let current: GradingResult | undefined = node;
+      let effectiveAssertion = assertion;
+      let ancestor: AncestorFrame | undefined = ancestors;
+      let index = 0;
+      while (index < promotedPath.length && promotedPath[index] === -1) {
+        if (!ancestor) {
+          current = undefined;
+          break;
         }
-        selections.set(node, {
-          canonical: canonicalWithSaved(selected, identityResolve, savedCopyOriginals),
+        current = ancestor.node;
+        effectiveAssertion = ancestor.assertion;
+        ancestor = ancestor.parent;
+        index++;
+      }
+      let list: GradingResult[] | undefined =
+        current && Array.isArray(current.componentResults) ? current.componentResults : undefined;
+      while (current && index < promotedPath.length) {
+        const segment = promotedPath[index];
+        if (!Number.isInteger(segment) || segment < 0 || !list) {
+          current = undefined;
+          break;
+        }
+        const entry: GradingResult | undefined = list[segment];
+        if (!entry || typeof entry !== 'object') {
+          current = undefined;
+          break;
+        }
+        effectiveAssertion = entry.assertion ?? effectiveAssertion;
+        current = entry;
+        list = Array.isArray(entry.componentResults) ? entry.componentResults : undefined;
+        index++;
+      }
+      // Keyed by the canonical owner, so a flattened or saved
+      // copy of the owner that a later scorer retains as the
+      // genuine occurrence refreshes from the same selection.
+      // The first recording wins: document order reads the
+      // genuine occurrence before the copy beside its aggregate,
+      // and a relative path resolves from the genuine position,
+      // not from the copy.
+      const canonicalOwner = canonicalWithSaved(node, identityResolve, savedCopyOriginals);
+      if (current && current !== virtualRoot && !selections.has(canonicalOwner)) {
+        selections.set(canonicalOwner, {
+          canonical: canonicalWithSaved(current, identityResolve, savedCopyOriginals),
           assertionKey: effectiveAssertionKey(
             effectiveAssertion,
-            selected.metadata?.renderedAssertionValue,
+            current.metadata?.renderedAssertionValue,
           ),
         });
       }
     }
     if (Array.isArray(node.componentResults)) {
-      for (const child of node.componentResults) {
-        stack.push({ node: child, inheritedAssertion: assertion });
+      for (let index = node.componentResults.length - 1; index >= 0; index--) {
+        stack.push({
+          node: node.componentResults[index],
+          inheritedAssertion: assertion,
+          ancestors: { node, assertion, parent: ancestors },
+        });
       }
     }
   }
@@ -1158,8 +1302,8 @@ function refreshPromotedSelections(
     }
     ancestors.add(node);
     stack.push({ node, path, parentList, index, inheritedAssertion, exit: true });
-    const selection = selections.get(resolveIdentity(node));
-    if (selection && Array.isArray(node.componentResults)) {
+    const selection = selections.get(canonicalWithSaved(node, resolveIdentity, savedCopyOriginals));
+    if (selection) {
       const owner = node;
       const skippedIndexesForPath = (listPath: string): Set<number> => {
         const refreshed = nestedCopyEntries[listPath];
@@ -1196,7 +1340,7 @@ function refreshPromotedSelections(
         }
       }
       const found = findPromotedOccurrence(
-        owner.componentResults,
+        owner.componentResults ?? [],
         selection,
         path,
         owner.assertion ?? inheritedAssertion,
@@ -1208,13 +1352,16 @@ function refreshPromotedSelections(
       // The selected occurrence can also survive outside the
       // owner's list, as the flattened copy an outer aggregation
       // emitted beside the owner. That copy scores the selected
-      // evaluation, so the root still duplicates it; no path
-      // inside the owner's list names it, and the record falls
-      // back to the legacy content search, which finds that copy.
-      // A genuine repeat of the same entry under the same
-      // assertion elsewhere reads the same way and also keeps the
-      // flag: the two shapes are not told apart here.
-      let survivesOutside = false;
+      // evaluation, so the root still duplicates it. The record
+      // names that occurrence with a path relative to the owner:
+      // leading -1 segments climb to the common ancestor
+      // aggregate and the remaining segments descend from there,
+      // so summaries resolve it across the boundary instead of
+      // searching only the owner's subtree by content. A genuine
+      // repeat of the same entry under the same assertion
+      // elsewhere reads the same way and also keeps the flag:
+      // the two shapes are not told apart here.
+      let survivesOutsidePath: string | undefined;
       if (!found) {
         const outsideAncestors = new Set<GradingResult>();
         const outsideStack: {
@@ -1232,7 +1379,7 @@ function refreshPromotedSelections(
             });
           }
         }
-        while (outsideStack.length > 0 && !survivesOutside) {
+        while (outsideStack.length > 0 && survivesOutsidePath === undefined) {
           const frame = outsideStack.pop()!;
           const node = frame.node;
           if (!node || typeof node !== 'object' || frame.path === path) {
@@ -1249,7 +1396,7 @@ function refreshPromotedSelections(
             canonicalWithSaved(node, resolveIdentity, savedCopyOriginals) === selection.canonical &&
             occurrenceAssertionKey(node, frame.inheritedAssertion) === selection.assertionKey
           ) {
-            survivesOutside = true;
+            survivesOutsidePath = frame.path;
             break;
           }
           outsideAncestors.add(node);
@@ -1273,12 +1420,24 @@ function refreshPromotedSelections(
       if (found) {
         metadata.promotedComponentResult = true;
         metadata.promotedComponentPath = found;
-      } else if (survivesOutside) {
-        metadata.promotedComponentResult = true;
-        delete metadata.promotedComponentPath;
-      } else {
+      } else if (survivesOutsidePath === undefined) {
         delete metadata.promotedComponentResult;
         delete metadata.promotedComponentPath;
+      } else {
+        const ownerSegments = path.split('.').map(Number);
+        const outsideSegments = survivesOutsidePath.split('.').map(Number);
+        let common = 0;
+        while (
+          common < Math.min(ownerSegments.length, outsideSegments.length) &&
+          ownerSegments[common] === outsideSegments[common]
+        ) {
+          common++;
+        }
+        metadata.promotedComponentResult = true;
+        metadata.promotedComponentPath = [
+          ...Array.from({ length: ownerSegments.length - common }, () => -1),
+          ...outsideSegments.slice(common),
+        ];
       }
       try {
         owner.metadata = metadata;
@@ -2877,6 +3036,13 @@ interface ComponentProvenance {
   // Builds the clone resolution map from the tree the scorer left
   // behind and returns the identity resolver for it.
   resolverFor(roots: GradingResult[]): ResolveIdentity;
+  // Resolves the entry a scorer returned as its verdict, without
+  // claiming any component-list allowance: the verdict is not an
+  // additional list occurrence, so a serialized direct selection
+  // resolves to the received entry even when the retained
+  // original already claimed the sole allowance for its list
+  // occurrence.
+  resolveVerdict(entry: GradingResult): GradingResult;
   // Removes every stamp from the given trees and from the stamped
   // entries themselves.
   strip(roots: GradingResult[]): void;
@@ -3337,6 +3503,10 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
         }
       }
       return (entry) => clones.get(entry) ?? entry;
+    },
+    resolveVerdict(entry) {
+      const id = provenanceId(entry);
+      return id === undefined ? entry : issued.get(id)!;
     },
     strip(returnedRoots) {
       if (stripCompleted) {
@@ -3854,7 +4024,24 @@ export class AssertionsResult {
         // returned entry, including a serialized clone of it. A
         // selected component the final list no longer holds is the
         // surviving occurrence and records nothing.
-        const resolvedScoringResult = resolveIdentity(scoringResult);
+        // The verdict resolves separately from the component-list
+        // allowances above: a serialized scorer returning a
+        // received component directly hands back a clone, and the
+        // retained original claiming the sole list allowance must
+        // not leave that clone reading as a fresh entry, or the
+        // promotion goes unrecorded and the root scores beside
+        // the retained component. The conversion source is the
+        // fallback for a clone the legacy conversion made of a
+        // serialized entry, and list resolution for an entry
+        // received in process.
+        const verdictSource = normalized.sources.get(scoringResult) as GradingResult | undefined;
+        let resolvedScoringResult = provenance.resolveVerdict(scoringResult);
+        if (resolvedScoringResult === scoringResult && verdictSource) {
+          resolvedScoringResult = provenance.resolveVerdict(verdictSource);
+        }
+        if (resolvedScoringResult === scoringResult) {
+          resolvedScoringResult = resolveIdentity(scoringResult);
+        }
         const finalComponents =
           'componentResults' in scoringResult
             ? scoringResult.componentResults
@@ -4013,7 +4200,9 @@ export class AssertionsResult {
             savedCopyOriginals,
           );
         }
-        const rootPromotedSelection = promotedSelections.get(resolvedScoringResult);
+        const rootPromotedSelection = promotedSelections.get(
+          canonicalWithSaved(resolvedScoringResult, identityResolve, savedCopyOriginals),
+        );
         const rootPromotedRefreshed =
           rootPromotedSelection !== undefined &&
           scoringResult.metadata?.promotedComponentResult === true &&
@@ -4072,7 +4261,17 @@ export class AssertionsResult {
           promotedComponentResult ||
           (suppliedPromotedComponentResult === true &&
             'componentResults' in scoringResult &&
-            (!rootPromotedRefreshed || rootPromotedPath !== undefined));
+            (!rootPromotedRefreshed || rootPromotedPath !== undefined) &&
+            // A relative path names an occurrence outside the
+            // aggregate it was recorded on. Returned as the root
+            // with no retained occurrence inside its own list,
+            // that occurrence is not in the final result and the
+            // root is the surviving occurrence.
+            !(
+              Array.isArray(suppliedPromotedComponentPath) &&
+              suppliedPromotedComponentPath[0] === -1 &&
+              rootPromotedPath === undefined
+            ));
         const copyProvenance = Array.isArray(finalComponents)
           ? recordedCopyProvenance(
               finalComponents,

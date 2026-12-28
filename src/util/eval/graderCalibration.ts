@@ -368,6 +368,16 @@ function componentListFlattened(
   );
 }
 
+// One ancestor of the node being scored, with the assertion that
+// ancestor is scored under, so a promoted path recorded relative
+// to its owner can climb to the holding aggregate and descend to
+// the retained occurrence outside the owner's own list.
+interface GraderCalibrationAncestor {
+  node: GraderCalibrationGradingResult;
+  assertion: GraderCalibrationGradingResult['assertion'];
+  parent?: GraderCalibrationAncestor;
+}
+
 export class GraderCalibrationCalculator {
   private scored: ScoredAssertion[] = [];
   private excluded = 0;
@@ -516,8 +526,15 @@ export class GraderCalibrationCalculator {
   private isPromotedComponentResult(
     node: GraderCalibrationGradingResult,
     assertion: GraderCalibrationGradingResult['assertion'],
+    ancestors?: GraderCalibrationAncestor,
   ): boolean {
-    if (node.metadata?.promotedComponentResult !== true || !Array.isArray(node.componentResults)) {
+    const promotedPath = node.metadata?.promotedComponentPath;
+    const relativePath =
+      Array.isArray(promotedPath) && promotedPath.length > 0 && promotedPath[0] === -1;
+    if (
+      node.metadata?.promotedComponentResult !== true ||
+      (!Array.isArray(node.componentResults) && !relativePath)
+    ) {
       return false;
     }
     const calibrationKey = (
@@ -545,13 +562,32 @@ export class GraderCalibrationCalculator {
     // or stale path pointing at a different classifier records
     // nothing. Results stored before the path was recorded keep
     // the deep content search below as the legacy reading.
-    const promotedPath = node.metadata?.promotedComponentPath;
     if (Array.isArray(promotedPath) && promotedPath.length > 0) {
-      let current: GraderCalibrationGradingResult | undefined;
-      let list: unknown = node.componentResults;
+      // Leading -1 segments climb from the owner to an ancestor
+      // aggregate and the remaining segments descend from there:
+      // the retained occurrence can survive outside the owner's
+      // own list, as the flattened copy beside it, and a search
+      // of the owner's subtree alone would score the root beside
+      // that copy. A relative path that does not resolve names
+      // an occurrence no longer in this result, so the root is
+      // the surviving occurrence and no content search runs.
+      let current: GraderCalibrationGradingResult | undefined = node;
       let inheritedAssertion = assertion;
+      let ancestor = ancestors;
+      let index = 0;
+      while (index < promotedPath.length && promotedPath[index] === -1) {
+        if (!ancestor) {
+          return false;
+        }
+        current = ancestor.node;
+        inheritedAssertion = ancestor.assertion;
+        ancestor = ancestor.parent;
+        index++;
+      }
+      let list: unknown = current.componentResults;
       let valid = true;
-      for (const segment of promotedPath) {
+      for (; index < promotedPath.length; index++) {
+        const segment = promotedPath[index];
         if (!Number.isInteger(segment) || segment < 0 || !Array.isArray(list)) {
           valid = false;
           break;
@@ -564,8 +600,11 @@ export class GraderCalibrationCalculator {
         inheritedAssertion = current.assertion ?? inheritedAssertion;
         list = current.componentResults;
       }
-      if (valid && current) {
+      if (valid && current && current !== node) {
         return calibrationKey(current, inheritedAssertion) === rootKey;
+      }
+      if (relativePath) {
+        return false;
       }
     }
     // The promoted component can remain beneath a retained group,
@@ -588,8 +627,9 @@ export class GraderCalibrationCalculator {
       component: GraderCalibrationGradingResult;
       inheritedAssertion?: GraderCalibrationGradingResult['assertion'];
     }[] = [];
-    for (let index = node.componentResults.length - 1; index >= 0; index--) {
-      stack.push({ component: node.componentResults[index], inheritedAssertion: assertion });
+    const retained = Array.isArray(node.componentResults) ? node.componentResults : [];
+    for (let index = retained.length - 1; index >= 0; index--) {
+      stack.push({ component: retained[index], inheritedAssertion: assertion });
     }
     while (stack.length > 0) {
       const { component, inheritedAssertion } = stack.pop()!;
@@ -624,6 +664,7 @@ export class GraderCalibrationCalculator {
   private scoreComponentResult(
     node: GraderCalibrationGradingResult,
     inheritedAssertion?: GraderCalibrationGradingResult['assertion'],
+    ancestors?: GraderCalibrationAncestor,
   ): void {
     // A child without its own assertion inherits its parent's, exactly as
     // AssertionsResult.testResult() annotates the flattened copy: without
@@ -634,7 +675,7 @@ export class GraderCalibrationCalculator {
     if (type !== 'classifier' && type !== 'not-classifier') {
       return;
     }
-    if (this.isPromotedComponentResult(node, assertion)) {
+    if (this.isPromotedComponentResult(node, assertion, ancestors)) {
       return;
     }
     // Inverse assertions are excluded: their retained distribution is
@@ -670,6 +711,7 @@ export class GraderCalibrationCalculator {
       copyEntryIndexes?: Set<number>;
       path?: string;
       nestedCopyEntries?: Map<string, Set<number>>;
+      ancestors?: GraderCalibrationAncestor;
     }[] = [
       {
         node: root,
@@ -691,6 +733,7 @@ export class GraderCalibrationCalculator {
         copyEntryIndexes: copyIndexes,
         path: nodePath,
         nestedCopyEntries: nestedEntries,
+        ancestors: nodeAncestors,
       } = stack.pop()!;
       if (!node || typeof node !== 'object') {
         continue;
@@ -706,7 +749,7 @@ export class GraderCalibrationCalculator {
       // The exit frame only removes the node from the ancestor set,
       // so it carries nothing else.
       stack.push({ node, exit: true });
-      this.scoreComponentResult(node, inherited);
+      this.scoreComponentResult(node, inherited, nodeAncestors);
       const components = node.componentResults;
       if (!Array.isArray(components)) {
         continue;
@@ -762,6 +805,11 @@ export class GraderCalibrationCalculator {
         stack.push({
           node: component,
           inheritedAssertion: childInherited,
+          ancestors: {
+            node,
+            assertion: node.assertion ?? inherited,
+            parent: nodeAncestors,
+          },
           childrenFlattened: componentListFlattened(
             component,
             refreshedCopyIndexes,

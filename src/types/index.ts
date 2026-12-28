@@ -726,13 +726,17 @@ export interface GradingResult {
       copyPath: number[];
       originalPath: number[] | null;
     }>;
-    // Index path, from this result's component list, of the retained
-    // component a scoring function promoted to the aggregate root
-    // (see promotedComponentResult). Summaries check that occurrence
-    // directly instead of content matching the root against retained
-    // entries, which cannot tell identical twins apart. Absent on
-    // results stored before this recording, where the content search
-    // remains as the legacy reading.
+    // Index path of the retained component a scoring function
+    // promoted to the aggregate root (see promotedComponentResult),
+    // from this result's component list. Leading -1 segments climb
+    // to an ancestor aggregate and the remaining segments descend
+    // from there, for a retained occurrence that survives outside
+    // this result's own list, as the flattened copy beside it.
+    // Summaries check that occurrence directly instead of content
+    // matching the root against retained entries, which cannot tell
+    // identical twins apart. Absent on results stored before this
+    // recording, where the content search remains as the legacy
+    // reading.
     promotedComponentPath?: number[];
     // True only when a custom scoring function selected an existing
     // component as the final verdict, so AssertionsResult
