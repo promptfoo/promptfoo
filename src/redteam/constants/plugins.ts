@@ -8,6 +8,10 @@ import type { CodingAgentPlugin } from './codingAgents';
 
 export const DEFAULT_NUM_TESTS_PER_PLUGIN = 5;
 
+export function getPluginVariantKey(id: string, config: unknown, severity?: string) {
+  return JSON.stringify([id, config, severity]);
+}
+
 // Inject variable name used in multi-input mode to prevent namespace collisions
 // with user-defined input variable names
 export const MULTI_INPUT_VAR = '__prompt';

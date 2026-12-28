@@ -8,6 +8,7 @@ import {
   DEFAULT_NUM_TESTS_PER_PLUGIN,
   DEFAULT_STRATEGIES,
   FRAMEWORK_COMPLIANCE_IDS,
+  getPluginVariantKey,
   PLUGIN_COLLECTIONS,
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   ADDITIONAL_STRATEGIES as REDTEAM_ADDITIONAL_STRATEGIES,
@@ -371,18 +372,13 @@ export const RedteamConfigSchema = z
       numTests: number | undefined,
       severity?: Severity,
     ) => {
-      const key = `${id}:${JSON.stringify(config)}:${severity || ''}`;
-      const pluginObject: RedteamPluginObject = { id };
-      if (numTests !== undefined || data.numTests !== undefined) {
-        pluginObject.numTests = numTests ?? data.numTests;
-      }
-      if (config !== undefined) {
-        pluginObject.config = config;
-      }
-      if (severity !== undefined) {
-        pluginObject.severity = severity;
-      }
-      pluginMap.set(key, pluginObject);
+      const count = numTests ?? data.numTests;
+      pluginMap.set(getPluginVariantKey(id, config, severity), {
+        id,
+        ...(count !== undefined && { numTests: count }),
+        ...(config !== undefined && { config }),
+        ...(severity !== undefined && { severity }),
+      });
     };
 
     const selectedIds = new Set(data.plugins.map((p) => (typeof p === 'string' ? p : p.id)));
@@ -397,8 +393,7 @@ export const RedteamConfigSchema = z
           return;
         }
         // Only add the plugin if it doesn't already exist or if the existing one has undefined numTests
-        const existingPlugin = pluginMap.get(`${item}:${JSON.stringify(config)}:${severity || ''}`);
-        if (!existingPlugin || existingPlugin.numTests === undefined) {
+        if (pluginMap.get(getPluginVariantKey(item, config, severity))?.numTests === undefined) {
           addPlugin(item, config, numTests, severity);
         }
       });
