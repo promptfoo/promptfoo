@@ -246,15 +246,27 @@ describe('matchesLlmRubric', () => {
     expect(result.metadata?.graderError).toBeUndefined();
   });
 
-  it.for([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
-    'rejects an invalid score-only verdict: %o',
+  it.for([true, false, null, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
+    'requires an explicit verdict when the score is invalid: %o',
     async (score) => {
+      await expect(grade({ output: { score, pass: true } })).resolves.toMatchObject({
+        pass: true,
+        score: 1,
+      });
       await expect(grade({ output: { score }, tokenUsage })).resolves.toMatchObject({
         pass: false,
         score: 0,
         metadata: { graderError: true },
         tokensUsed: tokenUsage,
       });
+    },
+  );
+
+  it.for([null, 'undetermined', 2, [1], ['yes'], {}])(
+    'rejects ambiguous pass values %o',
+    async (pass) => {
+      const result = await grade({ output: { pass, score: 1 } });
+      expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
     },
   );
 
@@ -934,7 +946,6 @@ it.each([
   { pass: '1', score: 1, expected: true },
   { pass: 0, score: 1, expected: false },
   { pass: '0', score: 1, expected: false },
-  { pass: [1], score: 1, expected: false },
   { pass: 1, score: 0.2, expected: false },
 ])(
   'applies the threshold to explicit verdict $pass at score $score',

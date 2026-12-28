@@ -11,7 +11,6 @@ import {
   failure,
   neutral,
   passing,
-  pii,
   question,
   setupConversation,
   success,
@@ -179,7 +178,7 @@ it('keeps internal successes without ending early or overriding the plugin grade
     storedGraderResult: {
       pass: true,
       assertion: {
-        type: pii,
+        type: 'promptfoo:redteam:financial:data-leakage',
         metric: 'Privacy',
         value: expect.stringContaining('<UserQuery>\nWho?\n</UserQuery>'),
       },
@@ -263,7 +262,6 @@ it.each(['grader error', 'conversation ended', 'backtracking'])(
     target.callApi
       .mockResolvedValueOnce({ output: 'Sales' })
       .mockResolvedValueOnce({ output: 'Pat', conversationEnded: stop === 'conversation ended' });
-    context.test.metadata = { ...context.test.metadata, pluginId: 'pii:social' };
     const response = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
     expect(response.output).toBe('Pat');
     expect(response.metadata.redteamFinalPrompt).toBe('Who?');

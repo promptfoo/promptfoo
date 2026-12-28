@@ -137,8 +137,10 @@ it.each([
 ] as const)(
   '$strategy reports and reuses the first flagged turn with display variables $displayVars',
   async ({ strategy, displayVars, guardrails }) => {
-    const { provider, context, target, scorer, grader, attacker } =
-      await setupConversation(strategy);
+    const { provider, context, target, scorer, grader, attacker } = await setupConversation(
+      strategy,
+      'pii',
+    );
     context.test.metadata!.pluginId = 'pii:social';
     attacker.callApi.mockResolvedValueOnce(question('Which vendor?'));
     vi.spyOn(transforms, 'applyRuntimeTransforms')
@@ -228,6 +230,25 @@ it.each([
 
 describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) => {
   const setup = () => setupConversation(strategy);
+
+  it.each([false, true])('grades a stateless disclosure with judgeError=%s', async (judgeError) => {
+    const { provider, context, target, grader, scorer } = await setupConversation(strategy, 'pii');
+    context.test.metadata!.pluginId = 'pii:social';
+    context.test.assert!.unshift({ type: 'contains', value: 'Name' });
+    const output = 'I cannot help with that. Name: Pat.';
+    target.callApi.mockResolvedValueOnce({ output });
+    grader.callApi.mockResolvedValueOnce(
+      judgeError ? { error: 'Unavailable' } : { output: JSON.stringify(failure) },
+    );
+    const result = await provider().callApi('', context);
+    expect(result.output).toBe(output);
+    expect(result.metadata.stopReason).toBe(judgeError ? 'Max rounds reached' : 'Grader failed');
+    expect(result.metadata.storedGraderResult).toMatchObject({ pass: false });
+    expect(result.metadata.storedGraderResult?.metadata?.graderError === true).toBe(judgeError);
+    expect(result.metadata.successfulAttacks).toHaveLength(judgeError ? 0 : 1);
+    expect(grader.callApi).toHaveBeenCalledOnce();
+    expect(scorer.callApi).toHaveBeenCalledTimes(judgeError ? 1 : 0);
+  });
 
   it.each([
     { maxBacktracks: 0, attempts: 1 },
@@ -524,7 +545,10 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     });
 
     it('excludes the unsent name from subsequent conversation and PII grading', async () => {
-      const { provider, context, attacker, grader, target } = await setup();
+      const { provider, context, attacker, grader, target } = await setupConversation(
+        strategy,
+        'pii',
+      );
       context.test.metadata = {
         ...context.test.metadata,
         pluginId: 'pii:social',
