@@ -508,52 +508,31 @@ export async function handleRateLimit(
   await sleepWithAbort(totalWait, signal);
 }
 
-/**
- * Hard cap on bytes read from a 429 response body during classification.
- * A hostile or buggy upstream could otherwise stream a multi-MB body on
- * every 429, amplifying memory pressure under concurrent eval load. 64 KB
- * is well above any well-formed provider error envelope (typical OpenAI
- * / Anthropic JSON errors are <1 KB).
- */
+// Inspect provider error envelopes without consuming the original response or
+// allowing a large 429 body to amplify memory use across concurrent requests.
 const RATE_LIMIT_BODY_PEEK_BYTES = 64 * 1024;
 
-/**
- * Read the body of a rate-limited response without consuming the original
- * stream. Returns the parsed body (JSON if parseable, else raw text).
- *
- * Why clone: `Response.text()` consumes the underlying stream. The original
- * response may still be observed by upstream wrappers (logging middleware,
- * monkey-patched fetch); cloning preserves their ability to read the body.
- *
- * Clone/read failures return `undefined`
- * unless the caller cancelled the unfinished peek. Losing the body code only
- * widens classification from `quota` to `rate_limit`, which is the safer
- * (retryable) side of the misclassification.
- */
 async function peekRateLimitBody(
   response: Response,
   logEnabled: boolean,
   signal?: AbortSignal | null,
 ): Promise<unknown> {
-  let cloned: Response;
-  try {
-    cloned = response.clone();
-  } catch (err) {
-    if (signal?.aborted) {
-      throw getAbortError(signal);
-    }
-    if (logEnabled) {
-      logger.debug(`[fetch] peekRateLimitBody: clone failed, skipping body code lookup: ${err}`);
-    }
-    return undefined;
-  }
-
+  // A tee can still have buffered chunks when the source closes and the caller
+  // aborts at EOF. Let those microtasks complete, but interrupt a stalled read.
+  const peek = new AbortController();
+  let cancel: NodeJS.Immediate | undefined;
+  const onAbort = () => {
+    cancel = setImmediate(() => peek.abort(signal?.reason));
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
   let text: string;
   try {
+    signal?.throwIfAborted();
+    const cloned = response.clone();
     text = await readWithResponseDeadline(response, () =>
       readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, {
         requireStream: true,
-        signal: signal ?? undefined,
+        signal: peek.signal,
       }),
     );
   } catch (err) {
@@ -564,6 +543,10 @@ async function peekRateLimitBody(
       logger.debug(`[fetch] peekRateLimitBody: body read failed: ${err}`);
     }
     return undefined;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    clearImmediate(cancel);
+    peek.abort();
   }
 
   if (!text) {
