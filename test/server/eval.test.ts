@@ -832,6 +832,26 @@ describe('manual ratings', () => {
     }
   });
 
+  it('isolates ratings when imported evaluations share a result ID', async () => {
+    const first = await EvalFactory.create();
+    const copy = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(first.id);
+    const [other] = await EvalResult.findManyByEvalId(copy.id);
+    const db = await getDb();
+    await db.run(sql`UPDATE eval_results SET id = ${row.id} WHERE id = ${other.id}`);
+    await api.post(ratingUrl(first, row)).send({ pass: false, score: 0 }).expect(200);
+    expect(await EvalResult.findManyByEvalId(first.id)).toContainEqual(
+      expect.objectContaining({ id: row.id, success: false, score: 0 }),
+    );
+    expect(await EvalResult.findManyByEvalId(copy.id)).toContainEqual(
+      expect.objectContaining({ id: row.id, gradingResult: other.gradingResult, success: true }),
+    );
+    expect((await Eval.findById(first.id))?.prompts[row.promptIdx].metrics?.testPassCount).toBe(
+      first.prompts[row.promptIdx].metrics!.testPassCount - 1,
+    );
+    expect((await Eval.findById(copy.id))?.prompts).toEqual(copy.prompts);
+  });
+
   it('reports a storage error when the ownership lookup fails', async () => {
     const record = await EvalFactory.create();
     const [row] = await EvalResult.findManyByEvalId(record.id);
