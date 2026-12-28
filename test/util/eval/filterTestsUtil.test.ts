@@ -382,3 +382,17 @@ it('rejects indistinguishable cases instead of rerunning a passing check', async
   const failing = resultsFile([{ success: false, vars: failed.vars, testCase: tests[1] }]);
   await expect(filterTests({ ...suite, tests }, { failing })).rejects.toThrow(/ambiguous/i);
 });
+
+it('restores runtime-only variables for a current test without authored variables', async () => {
+  const current = {
+    description: 'variable-free',
+    assert: [{ type: 'equals' as const, value: 'updated' }],
+  };
+  const vars = { sessionId: 'saved' };
+  const failing = resultsFile([
+    { success: false, vars, testCase: { description: current.description } },
+  ]);
+  expect(await filterTests({ ...suite, tests: [current] }, { failing })).toEqual([
+    { ...current, vars },
+  ]);
+});
