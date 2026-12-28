@@ -1,4 +1,5 @@
 import { sanitizeUrlAttribute } from '../logger';
+import { hasBodyCaptureMarker, PromptfooAttributes, truncateBody } from './genaiTracer';
 
 // A downgrade marker only: its absence never establishes complete or reliable evidence.
 export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
@@ -15,6 +16,32 @@ export interface AttributeSanitizationOptions {
 
 // Match normalized names; the cookie pattern also covers set-cookie.
 const SENSITIVE_ATTRIBUTE_PATTERN = /authorization|cookie|token|apikey|secret|password|passphrase/;
+
+/** Older exports could remove a body without recording whether the span originally had one. */
+export function isMissingTraceBodyUncertain(
+  key: string,
+  attributes: Record<string, unknown>,
+  metadata?: Record<string, unknown>,
+): boolean {
+  if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+    return false;
+  }
+  const { REQUEST_BODY, RESPONSE_BODY, REQUEST_BODY_STRIPPED, RESPONSE_BODY_STRIPPED } =
+    PromptfooAttributes;
+  if (key !== REQUEST_BODY && key !== RESPONSE_BODY) {
+    return false;
+  }
+  const marker = key === REQUEST_BODY ? REQUEST_BODY_STRIPPED : RESPONSE_BODY_STRIPPED;
+  return (
+    metadata?.localBodyAttributeLossTracked !== true ||
+    Object.prototype.hasOwnProperty.call(attributes, marker)
+  );
+}
+
+// Match normalized names; the cookie pattern also covers set-cookie.
+const MAX_ATTRIBUTE_LENGTH = 400;
+const CUSTOM_REDACTION = '[REDACTED]';
+const SENSITIVE_REDACTION = '<redacted>';
 
 const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.request.max_tokens',
@@ -54,6 +81,38 @@ export function isSensitiveTraceAttribute(
   );
 }
 
+export function isRedactedTraceAttribute(value: unknown): boolean {
+  return value === CUSTOM_REDACTION || value === SENSITIVE_REDACTION;
+}
+
+/** Replaced values can only rule out matches incompatible with the retained prefix. */
+export function isUncertainTraceAttributeMatch(stored: unknown, expected: unknown): boolean {
+  if (isRedactedTraceAttribute(stored)) {
+    return true;
+  }
+  if (typeof stored !== 'string' || typeof expected !== 'string') {
+    return false;
+  }
+  const truncated = stored.length === MAX_ATTRIBUTE_LENGTH + 1 && stored.endsWith('…');
+  const matchesStored = (value: string) =>
+    truncated
+      ? value.length > MAX_ATTRIBUTE_LENGTH && value.startsWith(stored.slice(0, -1))
+      : value === stored;
+  if (truncated && matchesStored(expected)) {
+    return true;
+  }
+  if (!hasBodyCaptureMarker(stored) && !(truncated && stored.includes('<'))) {
+    return false;
+  }
+  // GenAI sanitizes bodies and provider-specific attributes before export shortens them again.
+  // The export may have cut a redaction placeholder after its opening '<'.
+  return (
+    stored === expected ||
+    matchesStored(truncateBody(expected, false)) ||
+    matchesStored(truncateBody(expected))
+  );
+}
+
 export function sanitizeTraceAttributes(
   attributes: Record<string, any> | null | undefined,
   options: AttributeSanitizationOptions = {},
@@ -82,7 +141,9 @@ export function sanitizeTraceAttributes(
     }
     if (typeof value === 'string') {
       const text = sanitizeUrlAttribute(key, value);
-      return truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;
+      return truncateValues && text.length > MAX_ATTRIBUTE_LENGTH
+        ? `${text.slice(0, MAX_ATTRIBUTE_LENGTH)}…`
+        : text;
     }
     if (Array.isArray(value)) {
       return value.map((item) => sanitizeValue(key, item));
@@ -117,10 +178,10 @@ export function sanitizeTraceAttributes(
           preserveHosted && object === attributes && HOSTED_ARGUMENT_KEYS.includes(key);
         if (matches(lowerKey) || (argument && hideArguments)) {
           options.onRedact?.(value);
-          return [key, '[REDACTED]'];
+          return [key, CUSTOM_REDACTION];
         }
         if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(lowerKey)) {
-          return [key, '<redacted>'];
+          return [key, SENSITIVE_REDACTION];
         }
         return [key, argument ? value : sanitizeValue(lowerKey, value)];
       }),

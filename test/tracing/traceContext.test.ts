@@ -144,14 +144,14 @@ it('redacts configured nested and numeric attributes and their echoes before wri
   expect(JSON.stringify(ctx)).not.toMatch(/secret-token|pin 123456/);
 });
 
-it.each([true, false])(
+it.each([undefined, 'grader', 'forged-owner'])(
   'keeps untrusted tool evidence and its loss marker (redaction=%s)',
   async (redact) => {
     network([
       observation('target', 1, {
         name: 'execute_tool delete_record',
         level: 'ERROR',
-        statusMessage: 'grader',
+        statusMessage: redact ?? 'grader',
         metadata: {
           [SPAN_ROLE_ATTRIBUTE]: 'grader',
           [UNRELIABLE_SPAN_ATTRIBUTE]: true,
@@ -161,7 +161,7 @@ it.each([true, false])(
         },
       }),
     ]);
-    const redactAttributes = redact ? ['role', 'unreliable'] : [];
+    const redactAttributes = redact ? ['role', 'unreliable', 'hosted_trace'] : [];
     const result = await query({ includeInternalSpans: false, redactAttributes });
     expect(result?.spans).toHaveLength(1);
     const [tool] = await persisted();

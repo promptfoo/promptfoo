@@ -15,7 +15,9 @@ import {
 import {
   HOSTED_ABSENT_TOOL_ATTRIBUTES,
   HOSTED_CHAT_MODEL_ABSENT,
+  HOSTED_SPAN_OPERATIONS,
   hasUncertainHostedChatName,
+  isHostedSpanIdentifier,
 } from '../../tracing/spanFilter';
 import { HOSTED_DURATION_NS, HOSTED_START_TIME_OFFSET_NS } from '../../tracing/spanTiming';
 import { getNormalizedToolAttributes } from '../../tracing/toolAttributes';
@@ -939,13 +941,10 @@ function safeIdentifier(
   kind: 'model' | 'tool',
   policy: ImportPolicy,
 ): value is string {
-  const pattern = kind === 'model' ? /^(?:[\w.:-]+\/)*[\w.:-]+$/ : /^[\w.:-]+$/;
   const isSensitive =
     kind === 'model' ? hasRecognizableOpenAiCredential : hasSensitiveOpenAiCacheString;
   return (
-    typeof value === 'string' &&
-    value.length <= 256 &&
-    pattern.test(value) &&
+    isHostedSpanIdentifier(kind === 'model' ? 'chat' : 'execute_tool', value) &&
     !hasOpaqueIdentifierComponent(value) &&
     !hasProtectedComponent(value, policy) &&
     canRetainText(value, policy, isSensitive)
@@ -1079,8 +1078,9 @@ function normalizeSpan(
     invalid();
   }
   const attrs = attributeMap(wire.attributes);
-  const operation = wireString(attrs.get('gen_ai.operation.name'));
-  if (operation !== 'execute_tool' && operation !== 'invoke_agent' && operation !== 'chat') {
+  const operationName = wireString(attrs.get('gen_ai.operation.name'));
+  const operation = HOSTED_SPAN_OPERATIONS.find((candidate) => candidate === operationName);
+  if (!operation) {
     // Fail closed if the API introduces new kinds of tool telemetry.
     invalid();
   }

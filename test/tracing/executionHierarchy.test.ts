@@ -1,10 +1,12 @@
 import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import { runEval } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -14,6 +16,7 @@ import {
   getTargetResponse,
   runRedteamGrader,
 } from '../../src/redteam/providers/shared';
+import { generateTraceContextIfNeeded } from '../../src/tracing/evaluatorTracing';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
@@ -37,10 +40,18 @@ import { registerTracerProvider } from '../../src/tracing/tracerProvider';
 import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
 
-import type { ApiModerationProvider, ApiProvider, Assertion } from '../../src/types';
+import type { ApiModerationProvider, ApiProvider, Assertion, TestSuite } from '../../src/types';
 
 const exporter = new InMemorySpanExporter();
-const sdk = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+const sdk = new TracerProvider({
+  resource: resourceFromAttributes({
+    'service.name': 'ledger',
+    'run.label': 'a'.repeat(500),
+    'org.private': 'protected-fixture',
+    'promptfoo.test.score': 17,
+  }),
+  spanProcessors: [new SimpleSpanProcessor({ exporter })],
+});
 const prompt = { raw: 'question', label: 'customer prompt' };
 let evalId: string;
 const role = 'promptfoo.span.role';
@@ -574,3 +585,88 @@ it.each(['target', 'grader'] as const)(
     expect(children.map((s) => s.attributes['promptfoo.span.role'])).toEqual([role, role, role]);
   },
 );
+it('rules out a mismatched live root without persisting its attribute values', async () => {
+  const ctx = await generateTraceContextIfNeeded(
+    { metadata: { tracingEnabled: true, evaluationId: evalId } },
+    {},
+    0,
+    0,
+    { tracing: { otlp: { http: { redactAttributes: ['org.private'] } } } } as TestSuite,
+  );
+  const root = ctx!.rootSpan!;
+  const { traceId, spanId } = root.spanContext();
+  const metadata = (await getTraceStore().getTrace(traceId))!.metadata!;
+  expect(metadata.testCaseSpanId).toBe(spanId);
+  expect(metadata.testCaseSpanAttributeKeys).toEqual(
+    expect.arrayContaining(['service.name', 'promptfoo.test.success', 'otel.scope.name']),
+  );
+  expect(metadata.promptfooTraceEvidence).toBe('partial');
+  expect(JSON.stringify(metadata)).not.toContain('protected-fixture');
+  const check = (attributes: Record<string, string | number>, id = traceId) =>
+    runAssertion({
+      assertion: {
+        type: 'trace-span-count',
+        value: { pattern: 'promptfoo.test_case', attributes, max: 0 },
+      },
+      test: {},
+      traceId: id,
+      traceData: {
+        traceId: id,
+        evaluationId: 'eval',
+        testCaseId: 'test',
+        // Model the completed row flush while its test-case root is still active.
+        metadata: {
+          ...metadata,
+          promptfooTraceEvidence: 'complete',
+          promptfooTraceSpanIds: ['wrapper', 'native'],
+        },
+        spans: [
+          { spanId: 'wrapper', parentSpanId: spanId, name: 'provider', startTime: 0 },
+          {
+            spanId: 'native',
+            parentSpanId: 'wrapper',
+            name: 'execute_tool lookup',
+            startTime: 1,
+            attributes: { 'promptfoo.openai.hosted_trace': 'wrapper' },
+          },
+        ],
+      },
+      providerResponse: {
+        output: 'ok',
+        metadata: {
+          hostedTrace: {
+            source: 'openai:agents-api',
+            status: 'imported',
+            spanCount: 1,
+            parentSpanId: 'wrapper',
+            toolArgumentsComplete: false,
+            includeToolArguments: false,
+          },
+        },
+      },
+    });
+  await withTestCaseSpan(root, async () => {
+    await expect(check({ 'service.name': 'another-service' })).resolves.toMatchObject({
+      pass: true,
+    });
+    const possible: Record<string, string | number>[] = [
+      { 'service.name': 'ledger' },
+      { 'org.private': 'another-value' },
+      { 'run.label': 'a'.repeat(450) },
+      { 'promptfoo.test.score': 1 },
+    ];
+    for (const filter of possible) {
+      await expect(check(filter)).resolves.toMatchObject({
+        pass: false,
+        reason: expect.stringContaining('ancestor'),
+      });
+    }
+    await expect(
+      check({ 'service.name': 'another-service' }, 'other-trace'),
+    ).resolves.toMatchObject({ pass: false });
+  });
+  // Older and stripped exports may have only the root's keys.
+  await expect(check({ 'service.name': 'another-service' })).resolves.toMatchObject({
+    pass: false,
+  });
+});
