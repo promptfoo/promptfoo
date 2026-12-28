@@ -305,6 +305,19 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+/** Resolve the timeout in the active run environment or a filtered suite's environment. */
+export function resolveEvalTimeout(
+  caller?: number,
+  configured?: number,
+  fallback?: number,
+  env?: EnvOverrides,
+) {
+  if (caller !== undefined || configured !== undefined || fallback === undefined) {
+    return caller ?? configured;
+  }
+  return env ? cliState.withEnv(env, () => getEvalTimeoutMs(fallback)) : getEvalTimeoutMs(fallback);
+}
+
 type EvalInvocationOptions = InternalEvaluateOptions & { defaultTimeoutMs?: number };
 
 export async function doEval(
@@ -817,10 +830,11 @@ async function doEvalWithEnv(
     } = evaluateOptions as InternalEvaluateOptions & { providerFilter?: unknown };
     const options: InternalEvaluateOptions = {
       ...safeEvaluateOptions,
-      timeoutMs:
-        callerTimeoutMs ??
-        config.evaluateOptions?.timeoutMs ??
-        (defaultTimeoutMs === undefined ? undefined : getEvalTimeoutMs(defaultTimeoutMs)),
+      timeoutMs: resolveEvalTimeout(
+        callerTimeoutMs,
+        config.evaluateOptions?.timeoutMs,
+        defaultTimeoutMs,
+      ),
       showProgressBar:
         getLogLevel() === 'debug'
           ? false

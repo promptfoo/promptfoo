@@ -1,9 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import cliState from '../../../cliState';
-import { getEvalTimeoutMs } from '../../../envars';
 import logger from '../../../logger';
-import { doEval } from '../../../node/doEval';
+import { doEval, resolveEvalTimeout } from '../../../node/doEval';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
@@ -290,10 +288,12 @@ export function registerRunEvaluationTool(server: McpServer) {
           );
 
           // Run the evaluation
-          const effectiveTimeoutMs =
-            timeoutMs ??
-            config.evaluateOptions?.timeoutMs ??
-            cliState.withEnv(testSuite.env, () => getEvalTimeoutMs(DEFAULT_TIMEOUT_MS));
+          const effectiveTimeoutMs = resolveEvalTimeout(
+            timeoutMs,
+            config.evaluateOptions?.timeoutMs,
+            DEFAULT_TIMEOUT_MS,
+            testSuite.env,
+          );
           const startTime = Date.now();
           const result = await evaluate(filteredTestSuite, evalRecord, {
             maxConcurrency,
