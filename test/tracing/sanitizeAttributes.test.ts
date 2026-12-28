@@ -85,3 +85,27 @@ it('masks URL credentials before truncating span attributes and preserves safe v
     query: 'unchanged',
   });
 });
+
+it('normalizes non-finite attributes recursively without bypassing redaction', () => {
+  const attributes = {
+    finite: 3.25,
+    values: [NaN, Infinity, -Infinity, 0],
+    nested: { value: NaN, authorization: Infinity },
+    text: 'Infinity',
+    secret: NaN,
+  };
+  expect(sanitizeTraceAttributes(attributes)).toEqual({
+    finite: 3.25,
+    values: ['NaN', 'Infinity', '-Infinity', 0],
+    nested: { value: 'NaN', authorization: '<redacted>' },
+    text: 'Infinity',
+    secret: '<redacted>',
+  });
+  expect(sanitizeTraceAttributes(attributes, { sanitizeSensitiveAttributes: false })).toMatchObject(
+    {
+      nested: { value: 'NaN', authorization: 'Infinity' },
+      secret: 'NaN',
+    },
+  );
+  expect(Number.isNaN(attributes.values[0])).toBe(true);
+});
