@@ -246,16 +246,28 @@ describe('ModelAuditResult', () => {
   it.each(['test-scan-id', 'latest'])('deletes the displayed scan for route %s', async (route) => {
     const user = userEvent.setup();
     mockFetchScanById.mockResolvedValue(createMockScan('test-scan-id', 'Test Scan'));
-    mockDeleteHistoricalScan.mockResolvedValue(undefined);
-
-    renderComponent(route);
+    let finish!: () => void;
+    mockDeleteHistoricalScan.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = renderComponent(route);
     expect(await screen.findByRole('heading', { name: 'Test Scan' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Actions/i }));
     await user.click(screen.getByText('Delete Scan'));
     await user.click(await screen.findByRole('button', { name: 'Delete' }));
 
     expect(mockDeleteHistoricalScan).toHaveBeenCalledWith('test-scan-id');
-    expect(mockNavigate).toHaveBeenCalledWith('/model-audits');
+    if (route === 'latest') {
+      view.unmount();
+      finish();
+      await Promise.resolve();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    } else {
+      finish();
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/model-audits'));
+    }
   });
 
   it('clears the previously loaded scan when the route id changes so the title never shows a stale name', async () => {

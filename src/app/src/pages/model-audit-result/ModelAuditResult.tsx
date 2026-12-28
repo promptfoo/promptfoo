@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Alert, AlertContent, AlertDescription } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
@@ -50,6 +50,7 @@ function ScanDetails({ id }: { id?: string }) {
   const [showFilesDialog, setShowFilesDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const pageSignal = useRef<AbortSignal | null>(null);
 
   useEffect(() => {
     if (!id) {
@@ -59,6 +60,7 @@ function ScanDetails({ id }: { id?: string }) {
 
     const abortController = new AbortController();
     const { signal } = abortController;
+    pageSignal.current = signal;
     const loadScan = async () => {
       try {
         const result = await fetchScanById(id, signal);
@@ -89,8 +91,9 @@ function ScanDetails({ id }: { id?: string }) {
     setIsDeleting(true);
     try {
       await deleteHistoricalScan(scan.id);
-      setDeleteDialogOpen(false);
-      navigate(MODEL_AUDIT_ROUTES.LIST);
+      if (!pageSignal.current?.aborted) {
+        navigate(MODEL_AUDIT_ROUTES.LIST);
+      }
     } catch (err) {
       console.error('Failed to delete scan:', err);
     } finally {
