@@ -354,9 +354,8 @@ export function accumulateGradingTokenUsage(
       ? { ...tokensUsed, total: cachedTokens }
       : tokensUsed;
   accumulateGradingRequest(logicalAssertions, logicalTokensUsed, {
-    ...options,
-    cached: cachedResponse ? false : options?.cached,
-    fresh: cachedResponse || options?.fresh,
+    cached: false,
+    fresh: cachedResponse || options?.fresh || !!tokensUsed?.incurredTokenUsage?.numRequests,
   });
 
   const incurredAssertions = createEmptyAssertions();
@@ -427,14 +426,7 @@ export function accumulateGradingRequest(
     return;
   }
 
-  const reportedTotal = tokensUsed.total ?? (tokensUsed.prompt ?? 0) + (tokensUsed.completion ?? 0);
-  const cachedTokens = tokensUsed.cached ?? 0;
-  const inferredCachedResponse =
-    options?.cached === undefined &&
-    tokensUsed.numRequests === 0 &&
-    cachedTokens > 0 &&
-    reportedTotal <= cachedTokens;
-  const cachedResponse = options?.cached === true || inferredCachedResponse;
+  const { reportedTotal, cachedResponse } = getGradingCacheInfo(tokensUsed, options?.cached);
   const hasFreshUsage = options?.fresh === true || reportedTotal > 0;
 
   let numRequests: number;

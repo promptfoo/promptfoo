@@ -4,6 +4,7 @@ import {
   accumulateAttackerTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   accumulateTokenUsage,
   createEmptyAssertions,
@@ -393,4 +394,16 @@ it.each([
   accumulateGradingResponseTokenUsage(total, response);
   expect(total.assertions?.numRequests).toBe(2);
   expect(total.incurredTokenUsage?.assertions?.numRequests).toBe(requests);
+});
+
+it('counts fresh grading alongside avoided cached tokens', () => {
+  const usage = createEmptyTokenUsage();
+  accumulateGradingTokenUsage(usage, {
+    total: 0,
+    cached: 10,
+    numRequests: 0,
+    incurredTokenUsage: { total: 4, numRequests: 1 },
+  });
+  expect(usage.assertions?.numRequests).toBe(1);
+  expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(1);
 });
