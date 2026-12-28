@@ -322,6 +322,7 @@ describe('OpenRouter completed refusals during disk publication', () => {
       onResponseHeaders: observer,
     });
     expect(result.error).toContain('synthetic observer failure');
+    expect(result).toMatchObject({ cost: 0.05, tokenUsage: { numRequests: 1 } });
     expect(result.isRefusal).toBeUndefined();
     expect(observers.isResponseHeadersObserverErrorResponse(result)).toBe(true);
     expect(globalThis.fetch).toHaveBeenCalledOnce();

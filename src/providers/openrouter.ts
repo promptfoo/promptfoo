@@ -341,10 +341,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           if (response.status < 200 || response.status >= 300) {
             return;
           }
+          completedResponse = response;
           if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
             callApiOptions?.onResponseHeaders?.(response.headers);
           }
-          completedResponse = response;
         },
         callApiOptions?.onResponseHeaders
           ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
@@ -402,33 +402,29 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       }
       throwIfAborted(abortSignal);
     } catch (err) {
+      const refusal =
+        completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
+      const observer = callApiOptions?.onResponseHeaders;
       if (
-        !isResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err) &&
+        !isResponseHeadersObserverError(observer, err) &&
         isCallerAbortError(err, abortSignal, {
-          // The publication wait links cancellation to the signal's reason.
           requireReasonMatch: completedResponse !== undefined,
         })
       ) {
-        // A completed refusal still belongs to this call while its cache write
-        // settles independently. Ordinary output remains cancellable.
-        const refusal =
-          completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
         if (refusal) {
           return refusal;
         }
         throwIfAborted(abortSignal);
       }
-      logger.error(`API call error: ${String(err)}`);
-      const rateLimitResponse = getOpenAiRateLimitResponse(err, responseHeaders);
-      if (rateLimitResponse) {
-        return preserveResponseHeadersObserverError(
-          callApiOptions?.onResponseHeaders,
-          err,
-          rateLimitResponse,
-        );
-      }
-      return preserveResponseHeadersObserverError(callApiOptions?.onResponseHeaders, err, {
-        error: `API call error: ${String(err)}`,
+      const error = `API call error: ${String(err)}`;
+      logger.error(error);
+      return preserveResponseHeadersObserverError(observer, err, {
+        ...(getOpenAiRateLimitResponse(err, responseHeaders) ?? { error }),
+        ...(refusal && {
+          cost: refusal.cost,
+          tokenUsage: refusal.tokenUsage,
+          cached: refusal.cached,
+        }),
       });
     }
 

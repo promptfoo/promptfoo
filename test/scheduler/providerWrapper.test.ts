@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  createProviderRateLimitOptions,
   isRateLimitWrapped,
   wrapProvidersWithRateLimiting,
   wrapProviderWithRateLimiting,
@@ -268,6 +269,19 @@ it.each([true, false])(
     ]);
   },
 );
+
+it('charges only the live retry when the completion was shared', () => {
+  const result = createProviderRateLimitOptions().finalizeResult!(
+    { cached: true, isRefusal: true, cost: 0.05 },
+    [{ cost: 0.02 }],
+  );
+  expect(result).toMatchObject({
+    cached: false,
+    isRefusal: true,
+    cost: 0.02,
+    tokenUsage: { numRequests: 1 },
+  });
+});
 
 it('returns safe usage on exhausted availability retries', async () => {
   vi.useFakeTimers();

@@ -150,7 +150,11 @@ export function createProviderRateLimitOptions(
       const tokenUsage: Partial<TokenUsage> = {};
       let combinedCost = 0;
       let hasCost = false;
-      for (const response of [...retryResults, result]) {
+      const attempts = [...retryResults, result];
+      const billed = attempts.filter((response) => !response.cached);
+      // A cached completion may carry a logical replay cost. Account only
+      // for live attempts when the call also incurred real requests.
+      for (const response of billed.length ? billed : attempts) {
         accumulateRetryTokenUsage(tokenUsage, response);
         if (isSafeCost(response.cost)) {
           combinedCost += response.cost;
@@ -161,6 +165,7 @@ export function createProviderRateLimitOptions(
       delete resultWithoutCost.cost;
       return {
         ...resultWithoutCost,
+        ...(result.cached && billed.length > 0 && { cached: false }),
         tokenUsage,
         ...(hasCost && Number.isFinite(combinedCost) && { cost: combinedCost }),
       };
