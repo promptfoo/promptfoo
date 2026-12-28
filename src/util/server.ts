@@ -127,11 +127,10 @@ export async function checkServerFeatureSupport(
 export function getViewerSettings() {
   const host = getEnvBool('PROMPTFOO_VIEWER_LOOPBACK') ? '127.0.0.1' : undefined;
   const strict = getEnvBool('PROMPTFOO_VIEWER_STRICT_ORIGINS');
-  const allowlist = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .sort();
+  const origins = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '')
+    .trim()
+    .split(/\s*,\s*/);
+  const allowlist = [...new Set(origins.filter(Boolean))].sort();
   // Let discovery match the running policy without publishing the allowlist.
   const policy =
     host || strict ? hash('sha256', JSON.stringify([host, strict, allowlist])) : undefined;
@@ -143,12 +142,11 @@ export async function checkServerRunning(port = getDefaultPort()): Promise<boole
   const { host, policy } = getViewerSettings();
   try {
     const response = await fetchWithProxy(`http://${host ?? 'localhost'}:${port}/health`, {
-      headers: {
-        'x-promptfoo-silent': 'true',
-      },
+      headers: { 'x-promptfoo-silent': 'true' },
+      redirect: 'error',
     });
     const data = await response.json();
-    if (data.status !== 'OK' || data.version !== VERSION) {
+    if (!response.ok || data.status !== 'OK' || data.version !== VERSION) {
       return false;
     }
     if (!policy || response.headers.get('x-promptfoo-viewer-policy') === policy) {

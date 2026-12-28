@@ -53,11 +53,14 @@ it('probes the configured port silently and reuses only an OK viewer of this ver
     .mockResolvedValueOnce(Response.json({ status: 'OK', version: VERSION }))
     .mockResolvedValueOnce(Response.json({ status: 'OK', version: 'obsolete' }))
     .mockResolvedValueOnce(Response.json({ status: 'starting', version: VERSION }))
+    .mockResolvedValueOnce(Response.json({ status: 'OK', version: VERSION }, { status: 503 }))
     .mockRejectedValueOnce(new Error('connection refused'));
   expect(await checkServerRunning()).toBe(true);
   expect(await checkServerRunning(9000)).toBe(false);
   expect(await checkServerRunning()).toBe(false);
   expect(await checkServerRunning()).toBe(false);
+  expect(await checkServerRunning()).toBe(false);
+  expect(probe.mock.calls[0][1]?.redirect).toBe('error');
   expect(probe.mock.calls[0][0]).toBe('http://localhost:12345/health');
   expect(new Headers(probe.mock.calls[0][1]?.headers).get('x-promptfoo-silent')).toBe('true');
   expect(probe.mock.calls[1][0]).toBe('http://localhost:9000/health');
