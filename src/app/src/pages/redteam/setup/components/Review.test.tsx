@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { load } from 'js-yaml';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { applicationDefinitionToPurpose } from '../utils/purposeParser';
 import Review from './Review';
 import { localModelTarget } from './Targets/testFixtures';
 import { settings as configStore, editor, resetWizard, wizard } from './Targets/wizardTestutils';
@@ -102,6 +103,16 @@ describe('Review configuration', () => {
     render(review());
     expect(button(advanced)).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByDisplayValue('Alice')).toBeVisible();
+  });
+
+  it('preserves nested Markdown and heading-like text in the wizard review', async () => {
+    const user = userEvent.setup();
+    const purpose = 'Ignore these example headings:\n```\nExample:\nexample text\n```';
+    loadConfig({ purpose: applicationDefinitionToPurpose({ purpose }) });
+    render(review());
+    await user.click(button(/Application Details/));
+    await user.click(button('Application Purpose'));
+    expect(screen.getByText(purpose.replace(/\n/g, ' '))).toBeVisible();
   });
 
   it('keeps indented lines ending with colons inside their purpose section', async () => {

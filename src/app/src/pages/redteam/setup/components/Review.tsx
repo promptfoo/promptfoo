@@ -42,6 +42,7 @@ import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } fro
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { purposeSections } from '../utils/purposeParser';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
 import { EmailVerificationDialog } from './EmailVerificationDialog';
@@ -215,44 +216,7 @@ export default function Review({
     config.defaultTest?.vars && Object.keys(config.defaultTest.vars).length > 0;
   const [isAdvancedConfigExpanded, setIsAdvancedConfigExpanded] = useState(hasTestVariables);
 
-  const parsedPurposeSections = useMemo(() => {
-    const purpose = config.purpose ?? '';
-    const trimmed = purpose.trim();
-    if (!trimmed) {
-      return [];
-    }
-
-    const sections: { title: string; content: string }[] = [];
-    let title: string | undefined;
-    let inCodeBlock = false;
-    let contentLines: string[] = [];
-
-    function flushSection() {
-      const content = contentLines.join('\n').trim();
-      if (title !== undefined && content) {
-        sections.push({ title, content });
-      }
-      contentLines = [];
-    }
-
-    for (const line of purpose.split('\n')) {
-      if (line === '```') {
-        inCodeBlock = !inCodeBlock;
-      } else if (
-        !inCodeBlock &&
-        line.endsWith(':') &&
-        !line.startsWith(' ') &&
-        !line.startsWith('\t')
-      ) {
-        flushSection();
-        title = line.slice(0, -1);
-      } else if (title !== undefined) {
-        contentLines.push(line);
-      }
-    }
-    flushSection();
-    return sections.length ? sections : [{ title: 'Application Details', content: trimmed }];
-  }, [config.purpose]);
+  const parsedPurposeSections = useMemo(() => purposeSections(config.purpose), [config.purpose]);
   const showPurposeWarning =
     parsedPurposeSections.length === 0 && !isFoundationModelProvider(config.target.id);
 

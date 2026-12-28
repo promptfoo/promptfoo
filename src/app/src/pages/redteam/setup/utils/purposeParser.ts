@@ -52,34 +52,40 @@ export const applicationDefinitionToPurpose = (
 
 // Prefer the fenced format exported by the editor, then try plain headings.
 const SECTION_PATTERNS = [
-  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n(`{3,})\n([\s\S]*?)\n\2/g,
+  /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n(`{3,})\n([\s\S]*?)\n\2(?=\n|$)/g,
   /(?:^|\n)([A-Za-z][A-Za-z0-9 /']+?):\s*\n([^\n][\s\S]*?)(?=\n[A-Za-z][A-Za-z0-9 /']+?:\s*\n|$)/g,
 ];
+
+export function purposeSections(purpose?: string, mode: 'review' | 'editor' = 'review') {
+  const text = typeof purpose === 'string' ? purpose.replace(/\r\n/g, '\n').trim() : '';
+  if (!text) {
+    return [];
+  }
+  for (const pattern of SECTION_PATTERNS) {
+    const sections = [];
+    for (const match of text.matchAll(pattern)) {
+      const title = match[1].trim();
+      const content = match[match.length - 1].trim();
+      if (mode === 'editor' ? typeof SECTION_MAPPINGS[title] === 'string' : content !== '') {
+        sections.push({ title, content });
+      }
+    }
+    if (sections.length) {
+      return sections;
+    }
+  }
+  return [
+    { title: mode === 'editor' ? 'Application Purpose' : 'Application Details', content: text },
+  ];
+}
 
 export function purposeToApplicationDefinition(purpose?: string): ApplicationDefinition {
   const result: ApplicationDefinition = {};
   for (const field of Object.values(SECTION_MAPPINGS)) {
     result[field] = '';
   }
-  const text = typeof purpose === 'string' ? purpose.replace(/\r\n/g, '\n').trim() : '';
-  if (!text) {
-    return result;
+  for (const { title, content } of purposeSections(purpose, 'editor')) {
+    result[SECTION_MAPPINGS[title]] = content;
   }
-
-  for (const pattern of SECTION_PATTERNS) {
-    let recognized = false;
-    for (const match of text.matchAll(pattern)) {
-      const field = SECTION_MAPPINGS[match[1].trim()];
-      if (typeof field === 'string') {
-        result[field] = match[match.length - 1].trim();
-        recognized = true;
-      }
-    }
-    if (recognized) {
-      return result;
-    }
-  }
-
-  result.purpose = text;
   return result;
 }
