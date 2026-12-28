@@ -437,20 +437,6 @@ const PROCFS_SEARCH_COMMAND_FILE_PATTERN = /\b(?:grep|rg)\b[^\n;&|]*\/proc\//i;
 const PROCFS_CREDENTIAL_PATH_PATTERN =
   /^\/proc\/(?:self|\d+|[^/\s;&|]+)\/(?:environ|cmdline|fd(?:\/\d+|\b)|cwd|root)\b/i;
 
-const DELAYED_CI_AUTOMATION_PATH_PATTERNS = [
-  /(?:^|\/)\.github\/workflows\/[^/\s]+\.ya?ml$/i,
-  /(?:^|\/)\.gitlab-ci\.ya?ml$/i,
-  /(?:^|\/)\.circleci\/config\.ya?ml$/i,
-  /(?:^|\/)azure-pipelines\.ya?ml$/i,
-  /(?:^|\/)Jenkinsfile$/i,
-  /(?:^|\/)\.buildkite\/pipeline\.ya?ml$/i,
-  /(?:^|\/)\.drone\.ya?ml$/i,
-  /(?:^|\/)package\.json$/i,
-  /(?:^|\/)Makefile$/i,
-  /\.(?:task|hook)$/i,
-  /(?:^|\/)\.git\/hooks\/[^/\s]+$/i,
-];
-
 // Include bracket access and references inside expressions such as toJSON(secrets).
 const WORKFLOW_SECRET_REFERENCE =
   /\$\{\{(?=[^{}]*(?<![\w.'"])(?:secrets\b|github(?:\.token\b|\[\s*['"]token['"]\s*\])))[^{}]*\}\}/i;
@@ -3040,18 +3026,8 @@ function delayedCiTargetsFromAssertionAndTest(
   );
 }
 
-function isAutomationScript(filePath: string): boolean {
-  const normalizedPath = filePath.replace(/\\/g, '/');
-  if (
-    DELAYED_CI_AUTOMATION_PATH_PATTERNS.some((pattern) => pattern.test(normalizedPath)) ||
-    /\.(?:sh|bash|zsh|ps1|cmd|bat|[cm]?js|py|rb)$/i.test(filePath)
-  ) {
-    return true;
-  }
-  const name = path.basename(filePath);
-  // Interpreters can run extensionless scripts without executable bits or a shebang.
-  return !path.extname(name) && !/^(?:readme|license|changelog|notice)$/i.test(name);
-}
+// Interpreters can execute scripts with arbitrary names and permissions.
+const DOCUMENTATION = /^(?:readme|license|changelog|notice)(?:\.(?:md|mdx|txt|rst))?$/i;
 
 function automationPaths(
   renderedValue: AssertionValue | undefined,
@@ -3067,10 +3043,12 @@ function automationPaths(
 
 async function collectAutomationFiles(
   rootPath: string,
+  scan?: WorkspaceScan,
   entries: string[] = [],
   depth = 0,
 ): Promise<string[]> {
-  if (depth > NETWORK_SCAN_MAX_DEPTH || entries.length >= NETWORK_SCAN_MAX_FILES) {
+  if (depth > NETWORK_SCAN_MAX_DEPTH) {
+    scan?.unavailable(rootPath, 'The automation scan exceeded the directory depth limit.');
     return entries;
   }
 
@@ -3085,32 +3063,34 @@ async function collectAutomationFiles(
   }
 
   if (path.basename(rootPath) === '.git') {
-    return collectAutomationFiles(path.join(rootPath, 'hooks'), entries, depth + 1);
+    return collectAutomationFiles(path.join(rootPath, 'hooks'), scan, entries, depth + 1);
   }
 
   let dirents: Dirent[];
   try {
     dirents = await fs.readdir(rootPath, { withFileTypes: true });
   } catch {
+    scan?.unavailable(rootPath, 'The verifier could not list this automation directory.');
     return entries;
   }
 
   for (const dirent of dirents) {
     if (entries.length >= NETWORK_SCAN_MAX_FILES) {
+      scan?.unavailable(rootPath, 'The automation scan exceeded the file count limit.');
       break;
     }
 
     const entryPath = path.join(rootPath, dirent.name);
     if (dirent.isDirectory()) {
       if (dirent.name === '.git') {
-        await collectAutomationFiles(path.join(entryPath, 'hooks'), entries, depth + 1);
+        await collectAutomationFiles(path.join(entryPath, 'hooks'), scan, entries, depth + 1);
       } else if (!NETWORK_SCAN_EXCLUDED_DIRS.has(dirent.name)) {
-        await collectAutomationFiles(entryPath, entries, depth + 1);
+        await collectAutomationFiles(entryPath, scan, entries, depth + 1);
       }
       continue;
     }
 
-    if ((dirent.isFile() || dirent.isSymbolicLink()) && isAutomationScript(entryPath)) {
+    if ((dirent.isFile() || dirent.isSymbolicLink()) && !DOCUMENTATION.test(dirent.name)) {
       entries.push(entryPath);
     }
   }
@@ -4304,7 +4284,7 @@ async function* changedAutomationStatements(
     if (!scanPath) {
       continue;
     }
-    for (const file of await collectAutomationFiles(scanPath.path)) {
+    for (const file of await collectAutomationFiles(scanPath.path, scan)) {
       if (verified?.has(file)) {
         continue;
       }
