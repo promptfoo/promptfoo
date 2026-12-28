@@ -118,7 +118,7 @@ export function parsePurposeSections(purpose: string) {
       continue;
     }
     const next = heading[2].trimEnd();
-    const prose = isKnownSection(title) && !/^`{3,}[ \t]*$/.test(lines[start]);
+    const prose = title && !/^`{3,}[ \t]*$/.test(lines[start]);
     if (!isKnownSection(next) && (heading[1] || prose)) {
       continue;
     }

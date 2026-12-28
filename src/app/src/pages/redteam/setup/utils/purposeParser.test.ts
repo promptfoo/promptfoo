@@ -125,12 +125,15 @@ it('only closes an extended fence on a line containing the exact delimiter', () 
   expect(imported.features).toBe('Features');
 });
 
-it('keeps Markdown list labels after importing and editing another field', () => {
-  const purpose = 'Support bot\n- Billing:\n  Never issue refunds.\n1. Other:\n  Escalate.';
-  const fields = purposeToApplicationDefinition('Application Purpose:\n' + purpose);
-  const edited = applicationDefinitionToPurpose({ ...fields, industry: 'Retail' });
-  expect(purposeToApplicationDefinition(edited)).toMatchObject({ purpose, industry: 'Retail' });
-});
+it.each(['- Billing', 'For billing (US)', 'Billing'])(
+  'keeps %s restrictions after editing another field',
+  (label) => {
+    const purpose = `Support bot\n${label}:\n  Never issue refunds.\n1. Other:\n  Escalate.`;
+    const fields = purposeToApplicationDefinition('Application Purpose:\n' + purpose);
+    const edited = applicationDefinitionToPurpose({ ...fields, industry: 'Retail' });
+    expect(purposeToApplicationDefinition(edited)).toMatchObject({ purpose, industry: 'Retail' });
+  },
+);
 
 it('preserves scalar values from imported YAML', () => {
   const fields = { purpose: 'Example', redteamUser: 12345, industry: false };
@@ -139,9 +142,4 @@ it('preserves scalar values from imported YAML', () => {
     redteamUser: '12345',
     industry: 'false',
   });
-});
-
-it('keeps unfamiliar restrictions inside an unfenced purpose', () => {
-  const purpose = 'Support bills.\nFor billing (US):\nProtect account data.';
-  expect(purposeToApplicationDefinition(`Application Purpose:\n${purpose}`).purpose).toBe(purpose);
 });
