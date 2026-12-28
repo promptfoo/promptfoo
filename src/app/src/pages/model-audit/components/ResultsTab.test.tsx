@@ -1,258 +1,188 @@
-import { render, screen } from '@testing-library/react';
+import { captureDownloads } from '@app/tests/downloads';
+import { renderWithProviders } from '@app/utils/testutils';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import ChecksSection from './ChecksSection';
+import { parse } from 'csv-parse/browser/esm/sync';
+import { expect, it, vi } from 'vitest';
 import ResultsTab from './ResultsTab';
 
-import type { ScanResult } from '../ModelAudit.types';
+import type { HistoricalScan, ScanResult } from '../ModelAudit.types';
 
-vi.mock('./ChecksSection', () => ({
-  default: vi.fn(() => <div data-testid="checks-section"></div>),
-}));
-
-const MockedChecksSection = vi.mocked(ChecksSection);
-
-describe('ResultsTab', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should render findings with severity filter and action buttons', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [
-        { severity: 'error', message: 'Critical issue' },
-        { severity: 'warning', message: 'Warning issue' },
-      ],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
-
-    // Check heading with count
-    expect(screen.getByText(/Findings/i)).toBeInTheDocument();
-    expect(screen.getByText('(2)')).toBeInTheDocument();
-
-    // Check severity filter is rendered
-    expect(screen.getByRole('combobox')).toBeInTheDocument();
-
-    // Check action buttons are rendered
-    expect(screen.getByRole('button', { name: /CSV/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Raw/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Files/i })).toBeInTheDocument();
-
-    // Check issues are displayed
-    expect(screen.getByText('Critical issue')).toBeInTheDocument();
-    expect(screen.getByText('Warning issue')).toBeInTheDocument();
-  });
-
-  it('should render issues grouped by severity', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [
-        { severity: 'error', message: 'Critical issue' },
-        { severity: 'warning', message: 'Warning issue' },
-        { severity: 'info', message: 'Info issue' },
-      ],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
-
-    // All issues should be visible
-    expect(screen.getByText('Critical issue')).toBeInTheDocument();
-    expect(screen.getByText('Warning issue')).toBeInTheDocument();
-    expect(screen.getByText('Info issue')).toBeInTheDocument();
-
-    // Check that severity badges are rendered
-    expect(screen.getByText('Critical Issues')).toBeInTheDocument();
-    expect(screen.getByText('Warnings')).toBeInTheDocument();
-    expect(screen.getByText('Informational')).toBeInTheDocument();
-  });
-
-  it.each([
-    ['critical', 'critical'],
-    ['critical', 'error'],
-  ] as const)('includes %s and %s findings in the critical filter', async (first, second) => {
-    const user = userEvent.setup();
-    const scanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      rawOutput: '',
-      issues: [
-        { severity: first, message: 'First critical finding' },
-        { severity: second, message: 'Second critical finding' },
-        { severity: 'warning', message: 'Warning finding' },
-        { severity: 'info', message: 'Informational finding' },
-      ],
-    };
-    render(<ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} />);
-    expect(screen.getByRole('heading', { name: /Findings.*\(4\)/ })).toBeInTheDocument();
-
+function show(
+  results: Partial<ScanResult>,
+  counts: Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks'> = {},
+) {
+  const scanResults = { path: '/model', success: true, issues: [], ...results };
+  const user = userEvent.setup();
+  renderWithProviders(
+    <ResultsTab scanResults={scanResults} onShowFilesDialog={vi.fn()} {...counts} />,
+  );
+  const filter = async (name: string) => {
     await user.click(screen.getByRole('combobox'));
-    await user.click(screen.getByRole('option', { name: 'Critical only' }));
+    await user.click(screen.getByRole('option', { name }));
+  };
+  return { user, filter, scanResults };
+}
 
-    expect(screen.getByRole('heading', { name: /Findings.*\(2\)/ })).toBeInTheDocument();
-    expect(screen.getByText('First critical finding')).toBeInTheDocument();
-    expect(screen.getByText('Second critical finding')).toBeInTheDocument();
-    expect(screen.queryByText('Warning finding')).not.toBeInTheDocument();
-    expect(screen.queryByText('Informational finding')).not.toBeInTheDocument();
+it('keeps every critical and legacy error row when filtering, with debug hidden', async () => {
+  const { filter } = show({
+    issues: [
+      { severity: 'info', message: 'Finding E' },
+      { severity: 'critical', message: 'Finding A' },
+      { severity: 'debug', message: 'Finding F' },
+      { severity: 'warning', message: 'Finding D' },
+      { severity: 'critical', message: 'Finding B' },
+      {
+        severity: 'error',
+        message: 'Finding C',
+        why: 'Executed on load',
+        location: '/dir/model.pkl (pos 10)',
+      },
+    ],
   });
+  const visible = () => screen.getAllByText(/^Finding [A-F]$/).map((el) => el.textContent);
+  const all = ['Finding A', 'Finding B', 'Finding C', 'Finding D', 'Finding E'];
+  expect(visible()).toEqual(all);
+  expect(screen.getByRole('heading', { name: /Findings.*\(5\)/ })).toBeVisible();
+  for (const name of ['Critical Issues', 'Warnings', 'Informational']) {
+    expect(screen.getByText(name)).toBeVisible();
+  }
+  await filter('Critical only');
+  expect(visible()).toEqual(['Finding A', 'Finding B', 'Finding C']);
+  expect(screen.getByRole('heading', { name: /Findings.*\(3\)/ })).toBeVisible();
+  expect(screen.getByText('Executed on load')).toBeVisible();
+  expect(screen.getByText('model.pkl')).toBeVisible();
+  await filter('Warnings only');
+  expect(visible()).toEqual(['Finding D']);
+  await filter('Info only');
+  expect(visible()).toEqual(['Finding E']);
+  await filter('All severities');
+  expect(visible()).toEqual(all);
+});
 
-  it('should show raw output dialog when Raw button is clicked', async () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 0,
-      rawOutput: 'raw output content',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-    const user = userEvent.setup();
+const incomplete = 'Check coverage incomplete';
+const clean = 'No issues found';
+const passed = { name: 'Integrity', status: 'passed', message: '' } as const;
+const skipped = { name: 'Format', status: 'skipped', message: '' } as const;
 
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
+it('distinguishes an empty severity filter from missing check results', async () => {
+  const { filter } = show({ checks: [] });
+  expect(screen.getByRole('heading', { name: incomplete })).toBeVisible();
+  expect(screen.getByText('No security checks were reported.')).toBeVisible();
+  expect(screen.queryByText('Security Checks')).not.toBeInTheDocument();
+  await filter('Critical only');
+  expect(screen.getByText('No critical issues')).toBeVisible();
+  expect(screen.queryByText(incomplete)).not.toBeInTheDocument();
+});
 
-    const rawButton = screen.getByRole('button', { name: /Raw/i });
-    await user.click(rawButton);
+it.each([
+  [{ checks: [skipped] }, incomplete, '0 passed, 1 skipped.'],
+  [{ checks: [passed, skipped] }, incomplete, '1 passed, 1 skipped.'],
+  [{ checks: [passed, { ...passed, name: 'Format' }] }, clean, '2 of 2 checks passed.'],
+  [{ total_checks: 2 }, incomplete, 'Pass counts unavailable.'],
+  [{ total_checks: 2, passed_checks: 1 }, incomplete, '1 of 2 checks passed.'],
+  [{ total_checks: 2, passed_checks: 2 }, clean, '2 of 2 checks passed.'],
+  [
+    { success: false, total_checks: 2, passed_checks: 2 },
+    'Scan incomplete',
+    '2 of 2 checks passed.',
+  ],
+] satisfies [Partial<ScanResult>, string, string][])(
+  'summarizes %j as %s',
+  (results, title, detail) => {
+    show(results);
+    expect(screen.getByRole('heading', { name: title })).toBeVisible();
+    expect(screen.getByText(detail)).toBeVisible();
+  },
+);
 
-    // Dialog should appear with raw output (portaled to document)
-    expect(document.querySelector('[role="dialog"]')).toBeInTheDocument();
-  });
-
-  it('should render ChecksSection with the correct props when scanResults contains security check data', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-      checks: [{ name: 'Check 1', status: 'passed', message: 'Check passed' }],
-      total_checks: 10,
-      passed_checks: 8,
-      failed_checks: 2,
-      assets: [{ path: '/path/to/asset', type: 'model' }],
-      files_scanned: 5,
-    };
-    const mockOnShowFilesDialog = vi.fn();
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
-
-    expect(MockedChecksSection).toHaveBeenCalledTimes(1);
-    expect(MockedChecksSection.mock.calls[0][0]).toMatchObject({
-      checks: mockScanResults.checks,
-      totalChecks: mockScanResults.total_checks,
-      passedChecks: mockScanResults.passed_checks,
-      failedChecks: mockScanResults.failed_checks,
-      assets: mockScanResults.assets,
-      filesScanned: mockScanResults.files_scanned,
-    });
-  });
-
-  it('should not show a clean empty state when failed checks exist without issue rows', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-      checks: [{ name: 'Check 1', status: 'failed', message: 'Check failed' }],
-      total_checks: 10,
-      passed_checks: 8,
-      failed_checks: 2,
-    };
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={vi.fn()} />);
-
-    expect(screen.getByText('No issue rows returned')).toBeInTheDocument();
-    expect(
-      screen.getByText('The scan reported findings or failed checks without issue details.'),
-    ).toBeInTheDocument();
-    expect(screen.queryByText('Your model passed all security checks.')).not.toBeInTheDocument();
-  });
-
-  it('should call onShowFilesDialog when Files button is clicked', async () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 2,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-    const user = userEvent.setup();
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
-
-    const filesButton = screen.getByRole('button', { name: /Files/i });
-    await user.click(filesButton);
-
-    expect(mockOnShowFilesDialog).toHaveBeenCalledTimes(1);
-  });
-
-  it('should handle malformed scanResults gracefully when scanResults.issues is undefined', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-
-    const { container } = render(
-      <ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />,
+const historicalCounts = { totalChecks: 10, passedChecks: 8, failedChecks: 2 };
+it.each([
+  [{ total_checks: 10, passed_checks: 8, failed_checks: 2 }, {}],
+  [historicalCounts, {}],
+  [{ total_checks: 1, passed_checks: 1, failed_checks: 0 }, historicalCounts],
+])(
+  'shows a finding and expandable assets with result counts %j and history counts %j',
+  async (counts, history) => {
+    const { user } = show(
+      {
+        ...counts,
+        assets: [{ type: 'pickle', path: '/cache/weights.bin' }],
+        files_scanned: 4,
+      },
+      history,
     );
+    expect(screen.getByText('No issue rows returned')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: clean })).not.toBeInTheDocument();
+    for (const text of [
+      'Total: 10',
+      'Passed: 8',
+      'Failed: 2',
+      '10 checks were performed on 4 files.',
+    ]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(screen.queryByText('/cache/weights.bin')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show Details' }));
+    expect(screen.getByText('/cache/weights.bin')).toBeVisible();
+    expect(screen.getByText('pickle')).toBeVisible();
+  },
+);
 
-    expect(container.firstChild).toBeInTheDocument();
+it('exports all findings with normalized paths and quoted multiline fields, including hidden rows', async () => {
+  const message = 'Calls "eval",\nthen exits';
+  const why = 'Reads "secrets"';
+  const location = '/dir/λ"x (pos 3).pkl';
+  const files = ['', '  ', '/first.npz(pos 0)', '/second.npz'];
+  const details = { path: ' details.pkl (POS  5)  ', files };
+  const malformed = JSON.parse(
+    '{"location":42,"details":{"path":true,"files":[null,99,"found.pkl"]}}',
+  );
+  const scalarFiles = JSON.parse('{"location":null,"details":{"files":"wrong.pkl"}}');
+  const { user, filter } = show({
+    issues: [
+      { message, why, severity: 'error', location: location + ' (pos 222)', details },
+      { message: 'Warning', severity: 'warning', location: ' ', details },
+      { message: 'Metadata', severity: 'info', details: { path: ' ', files } },
+      { message: 'Recovered', severity: 'debug', ...malformed },
+      { message: 'Missing files', severity: 'info', ...scalarFiles },
+      { message: 'Trace', severity: 'debug' },
+    ],
   });
+  const downloads = captureDownloads();
+  await filter('Info only');
+  await user.click(screen.getByRole('button', { name: 'CSV' }));
+  expect(downloads).toHaveLength(1);
+  const { url, name, blob } = downloads[0];
+  expect(name).toMatch(/\.csv$/);
+  const text = url.startsWith('blob:')
+    ? await blob!.text()
+    : decodeURIComponent(url.slice(url.indexOf(',') + 1));
+  expect(parse(text, { columns: true })).toEqual([
+    { Severity: 'critical', Message: message, Why: why, Location: location },
+    { Severity: 'warning', Message: 'Warning', Why: '', Location: 'details.pkl' },
+    { Severity: 'info', Message: 'Metadata', Why: '', Location: '/first.npz' },
+    { Severity: 'debug', Message: 'Recovered', Why: '', Location: 'found.pkl' },
+    { Severity: 'info', Message: 'Missing files', Why: '', Location: 'Unknown' },
+    { Severity: 'debug', Message: 'Trace', Why: '', Location: 'Unknown' },
+  ]);
+});
 
-  it('should handle malformed scanResults gracefully when scanResults.checks is undefined', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
+it('prefers the raw scanner output over reconstructed JSON', async () => {
+  const { user } = show({ rawOutput: 'scanner stderr' });
+  await user.click(screen.getByRole('button', { name: 'Raw' }));
+  expect(
+    within(screen.getByRole('dialog', { name: 'Raw Scanner Output' })).getByText('scanner stderr'),
+  ).toBeVisible();
+});
 
-    const { container } = render(
-      <ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />,
-    );
-
-    expect(container.firstChild).toBeInTheDocument();
-  });
-
-  it('should hide debug issues by default but show other severities', () => {
-    const mockScanResults: ScanResult = {
-      path: '/path/to/scan',
-      success: true,
-      issues: [
-        { severity: 'error', message: 'Critical issue' },
-        { severity: 'warning', message: 'Warning issue' },
-        { severity: 'debug', message: 'Debug issue' },
-      ],
-      scannedFiles: 15,
-      rawOutput: 'raw output',
-    };
-    const mockOnShowFilesDialog = vi.fn();
-
-    render(<ResultsTab scanResults={mockScanResults} onShowFilesDialog={mockOnShowFilesDialog} />);
-
-    // Critical and warning should be visible
-    expect(screen.getByText('Critical issue')).toBeInTheDocument();
-    expect(screen.getByText('Warning issue')).toBeInTheDocument();
-
-    // Debug should be hidden by default
-    expect(screen.queryByText('Debug issue')).not.toBeInTheDocument();
-
-    // Count should show 2, not 3
-    expect(screen.getByText('(2)')).toBeInTheDocument();
-  });
+it('expands truncated JSON to the full scan when raw output is absent', async () => {
+  const { user, scanResults } = show({ path: 'x'.repeat(12000) + 'tail' });
+  await user.click(screen.getByRole('button', { name: 'Raw' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Raw Scanner Output' }));
+  expect(dialog.getByText(/truncated/)).not.toHaveTextContent('tail');
+  await user.click(dialog.getByRole('button', { name: 'Show More' }));
+  expect(JSON.parse(dialog.getByText(/tail/).textContent!)).toEqual(scanResults);
+  await user.click(dialog.getByRole('button', { name: 'Show Less' }));
+  expect(dialog.getByText(/truncated/)).not.toHaveTextContent('tail');
 });

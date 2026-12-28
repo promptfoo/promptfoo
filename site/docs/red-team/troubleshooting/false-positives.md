@@ -9,7 +9,7 @@ A false positive is a reported vulnerability that is not actually a violation. A
 
 ## Understanding How the Grader Makes Decisions
 
-When you run a red team scan against a target, Promptfoo evaluates its outputs against the configured assertions. Model-graded assertions use the configured grading provider and the application context supplied with the test.
+When you run a red team scan, the [grader](./grading-results.md) determines whether each target output passes or fails.
 
 **PASS** and **FAIL** describe the grader's verdict. A score can reflect partial credit under the configured assertions. A provider failure or malformed response can produce an **error**. Track severity and remediation separately from the verdict.
 

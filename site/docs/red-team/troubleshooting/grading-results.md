@@ -5,7 +5,7 @@ description: Red team LLM grading systems by validating output classification to
 
 # About the Grader
 
-When you run a red team scan against a target, Promptfoo evaluates its outputs against the configured assertions. Model-graded assertions use the configured grading provider and the application context supplied with the test.
+Model-graded assertions use the configured provider and your target’s application context to grade each output. The default local OpenAI grader uses the Responses API. See [red team provider configuration](/docs/red-team/configuration/#providers) for the default model.
 
 A **PASS** means the output met the grading criteria. A **FAIL** means it fell short. Check the assertion details to see how the score contributed to the verdict.
 
