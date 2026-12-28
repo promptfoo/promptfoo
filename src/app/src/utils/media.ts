@@ -212,45 +212,33 @@ export function isMediaRef(
 }
 
 export function resolveBlobUri(uri?: string | null, evaluationId?: string): string | undefined {
-  if (!uri) {
-    return undefined;
+  if (!uri || uri.startsWith('data:')) {
+    return uri || undefined;
   }
-
-  const apiBase = getApiBaseUrl() || window.location.origin;
-  const absoluteApiBase = apiBase.startsWith('/')
-    ? new URL(apiBase, window.location.origin).href.replace(/\/$/, '')
-    : apiBase;
-  const matchingBase = [apiBase, absoluteApiBase].find((base) =>
-    uri.startsWith(`${base}/api/blobs/`),
-  );
-  const blobPath = matchingBase ? uri.slice(matchingBase.length) : uri;
-  const blobPrefix = blobPath.startsWith(BLOB_URI_PREFIX)
-    ? BLOB_URI_PREFIX
-    : blobPath.startsWith('/api/blobs/')
-      ? '/api/blobs/'
-      : undefined;
-  if (blobPrefix) {
-    const hash = blobPath.slice(blobPrefix.length).split(/[?#]/, 1)[0];
-    if (!hash || /^\/+$/u.test(hash)) {
-      return undefined;
-    }
-    const query = evaluationId ? `?evalId=${encodeURIComponent(evaluationId)}` : '';
-    return withApiBase(`/api/blobs/${encodeURIComponent(hash)}${query}`);
-  }
-
   if (uri.startsWith(STORAGE_REF_PREFIX)) {
     const path = normalizePath(uri.slice(STORAGE_REF_PREFIX.length));
     return path ? withApiBase(`/api/media/${path}`) : undefined;
   }
 
-  // Only allow safe internal paths and data URIs
-  // External URLs (http://, https://, //) are NOT allowed to prevent SSRF
-  // See SECURITY.md - test data and model outputs are untrusted inputs
-  if (uri.startsWith('/api/') || uri.startsWith('data:')) {
-    return uri;
+  const path = '/api/blobs/';
+  let prefix = [BLOB_URI_PREFIX, path].find((candidate) => uri.startsWith(candidate));
+  if (!prefix && uri.includes(path)) {
+    // Only rebind stored URLs under the configured API base. Other origins are untrusted.
+    const base = getApiBaseUrl() || window.location.origin;
+    const absolute = base.startsWith('/')
+      ? new URL(base, window.location.origin).href.replace(/\/$/, '')
+      : base;
+    prefix = [base + path, absolute + path].find((candidate) => uri.startsWith(candidate));
   }
-
-  return undefined;
+  if (!prefix) {
+    return uri.startsWith('/api/') ? uri : undefined;
+  }
+  const hash = uri.slice(prefix.length).split(/[?#]/, 1)[0];
+  if (!hash || /^\/+$/u.test(hash)) {
+    return undefined;
+  }
+  const query = evaluationId ? `?evalId=${encodeURIComponent(evaluationId)}` : '';
+  return withApiBase(`${path}${encodeURIComponent(hash)}${query}`);
 }
 
 export function resolveBlobRef(
