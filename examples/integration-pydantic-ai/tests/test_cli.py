@@ -140,6 +140,9 @@ class EnvironmentIsolationTests(unittest.TestCase):
             )
 
 
+TEMPERATURES = {"London": "18°C", "New York": "22°C", "Tokyo": "16°C"}
+
+
 class ModelFixture(http.server.BaseHTTPRequestHandler):
     tool_calls: ClassVar[list[str]] = []
 
@@ -173,11 +176,6 @@ class ModelFixture(http.server.BaseHTTPRequestHandler):
         else:
             inputs = request.get("input", [])
             prompt = json.dumps(inputs).lower()
-            city = (
-                "New York"
-                if "new york" in prompt
-                else ("Tokyo" if "tokyo" in prompt else "London")
-            )
             result = next(
                 (
                     item
@@ -188,6 +186,9 @@ class ModelFixture(http.server.BaseHTTPRequestHandler):
                 None,
             )
             if result is None:
+                city = next(
+                    (name for name in TEMPERATURES if name.lower() in prompt), "Unknown"
+                )
                 name, arguments = "get_weather", {"location": city}
                 self.tool_calls.append(city)
             else:
@@ -278,16 +279,16 @@ class ExampleCliTests(unittest.TestCase):
                 self.assertEqual(data["stats"]["errors"], 0)
                 rows = data["results"]
                 self.assertEqual(len(rows), 3)
-                expected = {"London": "18°C", "New York": "22°C", "Tokyo": "16°C"}
                 for row in rows:
                     self.assertTrue(row["success"], row)
                     self.assertEqual(row["score"], 1, row)
                     self.assertFalse(row.get("error"), row)
                     weather = row["response"]["output"]
+                    self.assertIn(weather["location"], row["vars"]["query"])
                     self.assertEqual(
-                        weather["temperature"], expected[weather["location"]]
+                        weather["temperature"], TEMPERATURES[weather["location"]]
                     )
-                self.assertCountEqual(ModelFixture.tool_calls, expected.keys())
+                self.assertCountEqual(ModelFixture.tool_calls, TEMPERATURES.keys())
         finally:
             server.shutdown()
             server.server_close()

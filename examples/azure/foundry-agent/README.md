@@ -11,7 +11,7 @@ npm install promptfoo
 az login
 ```
 
-A standard install includes the Azure packages for the local CLI. If you omitted optional dependencies, Promptfoo 0.125.1 and other builds that load `@azure/ai-projects` need `npm install @azure/ai-projects @azure/identity`. For builds that load the REST client instead, use `npm install @azure-rest/core-client @azure/identity` in the same directory.
+A standard Promptfoo installation includes the Azure dependencies. If you omitted optional dependencies, Promptfoo 0.125.1 and other builds that load `@azure/ai-projects` need `npm install @azure/ai-projects @azure/identity`. For builds that load the REST client instead, use `npm install @azure-rest/core-client @azure/identity` in the same directory.
 
 In `promptfooconfig.yaml`, replace `my-foundry-agent` with your agent's name and `config.projectUrl` with the endpoint from your Foundry project overview.
 

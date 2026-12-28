@@ -1,81 +1,78 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import { DebuggingPanel } from './DebuggingPanel';
+import { captureDownloads } from '@app/tests/downloads';
+import { renderWithProviders } from '@app/utils/testutils';
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { expect, it, vi } from 'vitest';
+import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 
-vi.mock('../../../components/traces/TraceView', () => ({
-  default: ({
-    evaluationId,
-    testCaseId,
-    testIndex,
-    promptIndex,
-  }: {
-    evaluationId?: string;
-    testCaseId?: string;
-    testIndex?: number;
-    promptIndex?: number;
-  }) => (
-    <div data-testid="mock-trace-view">
-      <span>Evaluation ID: {evaluationId}</span>
-      <span>Test Case ID: {testCaseId}</span>
-      <span>Test Index: {testIndex}</span>
-      <span>Prompt Index: {promptIndex}</span>
-    </div>
-  ),
-}));
+const trace = (testCaseId: string | number | undefined, name: string) => ({
+  traceId: 'id-' + name,
+  testCaseId,
+  spans: [{ spanId: 'span-' + name, name, startTime: 1, endTime: 2 }],
+});
+const exact = [trace('case-id', 'initial'), trace('case-id', 'retry')];
+const indexed = [trace('2-0', 'first'), trace('2-0', 'second')];
+const reversed = [trace('0-2', 'start'), trace('0-2', 'finish')];
+const traces = [
+  exact[0],
+  indexed[0],
+  reversed[0],
+  trace('2-2', 'last cell'),
+  trace('0-0', 'first cell'),
+  trace('0-2x', 'malformed'),
+  trace(2, 'numeric'),
+  trace(undefined, 'unscoped'),
+  exact[1],
+  indexed[1],
+  reversed[1],
+];
 
-describe('DebuggingPanel', () => {
-  it('should render the Trace Timeline header and TraceView when evaluationId is provided', () => {
-    const props = {
-      evaluationId: 'eval-123',
-      testCaseId: 'test-456',
-      testIndex: 1,
-      promptIndex: 0,
-    };
+function show(testCaseId?: string, evaluationId?: string, testIndex = 2, promptIndex = 0) {
+  const fetchTraces = vi.fn().mockResolvedValue(traces);
+  renderWithProviders(
+    <EvalOutputPromptDialog
+      open
+      onClose={() => {}}
+      prompt="prompt"
+      evaluationId={evaluationId}
+      testCaseId={testCaseId}
+      testIndex={testIndex}
+      promptIndex={promptIndex}
+      fetchTraces={fetchTraces}
+    />,
+  );
+  return fetchTraces;
+}
 
-    render(<DebuggingPanel {...props} />);
+const missingId = '550e8400-e29b-41d4-a716-446655440000';
+it.each([
+  { id: 'case-id', testIndex: 2, promptIndex: 0, expected: exact },
+  { id: 'unknown', testIndex: 2, promptIndex: 0, expected: indexed },
+  { id: missingId, testIndex: 0, promptIndex: 2, expected: reversed },
+  { id: undefined, testIndex: 0, promptIndex: 2, expected: reversed },
+])(
+  'shows and exports all matches for $id with indices $testIndex-$promptIndex',
+  async ({ id, testIndex, promptIndex, expected }) => {
+    const user = userEvent.setup();
+    const files = captureDownloads();
+    show(id, 'evaluation', testIndex, promptIndex);
+    await user.click(await screen.findByRole('tab', { name: 'Traces' }));
+    expect(screen.getByRole('heading', { name: 'Trace Timeline' })).toBeVisible();
+    expect(screen.getAllByText(/^Trace ID:/)).toHaveLength(expected.length);
+    for (const { traceId } of expected) {
+      expect(screen.getByText('Trace ID: ' + traceId)).toBeVisible();
+    }
+    await user.click(screen.getByRole('button', { name: 'Export Traces' }));
+    expect(files[0].blob).toBeDefined();
+    const payload = JSON.parse(await files[0].blob!.text());
+    expect(payload).toMatchObject({ evaluationId: 'evaluation', traces: expected });
+    expect(payload.testCaseId).toBe(id);
+    expect(files).toHaveLength(1);
+    expect(files[0].name).toBe(id ? 'traces-evaluation-' + id + '.json' : 'traces-evaluation.json');
+  },
+);
 
-    expect(screen.getByText('Trace Timeline')).toBeInTheDocument();
-
-    const traceView = screen.getByTestId('mock-trace-view');
-    expect(traceView).toBeInTheDocument();
-
-    expect(screen.getByText('Evaluation ID: eval-123')).toBeInTheDocument();
-    expect(screen.getByText('Test Case ID: test-456')).toBeInTheDocument();
-    expect(screen.getByText('Test Index: 1')).toBeInTheDocument();
-    expect(screen.getByText('Prompt Index: 0')).toBeInTheDocument();
-  });
-
-  it('should not render anything when evaluationId is not provided', () => {
-    const props = {
-      testCaseId: 'test-456',
-      testIndex: 1,
-      promptIndex: 0,
-    };
-
-    render(<DebuggingPanel {...props} />);
-
-    expect(screen.queryByText('Trace Timeline')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('mock-trace-view')).not.toBeInTheDocument();
-  });
-
-  it('should always show TraceView when evaluationId exists (no display gating)', () => {
-    const props = {
-      evaluationId: 'eval-123',
-      testCaseId: 'test-456',
-      testIndex: 2,
-      promptIndex: 1,
-    };
-
-    render(<DebuggingPanel {...props} />);
-
-    const traceTimelineElement = screen.getByText('Trace Timeline');
-    expect(traceTimelineElement).toBeInTheDocument();
-
-    const traceViewElement = screen.getByTestId('mock-trace-view');
-    expect(traceViewElement).toBeInTheDocument();
-
-    // Check that the parent container does not have display: none
-    const parentContainer = traceTimelineElement.parentElement;
-    expect(parentContainer).not.toHaveStyle('display: none');
-  });
+it.each([undefined, ''])('omits traces when the drawer has no evaluation id (%s)', (id) => {
+  expect(show('case-id', id)).not.toHaveBeenCalled();
+  expect(screen.queryByRole('tab', { name: 'Traces' })).not.toBeInTheDocument();
 });
