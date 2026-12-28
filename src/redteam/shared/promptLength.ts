@@ -28,58 +28,38 @@ function getMaxCharsPerMessage(limit?: number): number | undefined {
 }
 
 function parseChatMessages(prompt: string): ChatMessage[] | undefined {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(prompt);
-
-    if (
-      Array.isArray(parsed) &&
-      parsed.every(
-        // TODO(ian): Support multimodal chat content arrays and count only text parts instead of
-        // falling back to the full serialized JSON payload, which can include base64 media blobs.
-        (item) =>
-          isRecord(item) && typeof item.role === 'string' && typeof item.content === 'string',
-      )
-    ) {
-      return parsed.map((message, index) => ({
-        content: message.content,
-        path: `[${index}].content`,
-        role: message.role,
-      }));
-    }
-
-    if (
-      isRecord(parsed) &&
-      parsed._promptfoo_audio_hybrid === true &&
-      (parsed.history === undefined || Array.isArray(parsed.history)) &&
-      isRecord(parsed.currentTurn) &&
-      typeof parsed.currentTurn.role === 'string' &&
-      typeof parsed.currentTurn.transcript === 'string' &&
-      (parsed.history === undefined ||
-        parsed.history.every(
-          (item) =>
-            isRecord(item) && typeof item.role === 'string' && typeof item.content === 'string',
-        ))
-    ) {
-      return [
-        ...((parsed.history as Array<{ content: string; role: string }> | undefined) ?? []).map(
-          (message, index) => ({
-            content: message.content,
-            path: `history[${index}].content`,
-            role: message.role,
-          }),
-        ),
-        {
-          content: parsed.currentTurn.transcript,
-          path: 'currentTurn.transcript',
-          role: parsed.currentTurn.role,
-        },
-      ];
-    }
+    parsed = JSON.parse(prompt);
   } catch {
-    // Plain-string prompts are checked as-is.
+    return undefined;
+  }
+  const hybrid = isRecord(parsed) && parsed._promptfoo_audio_hybrid === true ? parsed : undefined;
+  const history = hybrid ? ('history' in hybrid ? hybrid.history : []) : parsed;
+  if (!Array.isArray(history)) {
+    return undefined;
   }
 
-  return undefined;
+  const messages: ChatMessage[] = [];
+  for (const [index, message] of history.entries()) {
+    // Unsupported multimodal parts fall back to checking the full serialized prompt.
+    if (typeof message?.role !== 'string' || typeof message?.content !== 'string') {
+      return undefined;
+    }
+    messages.push({
+      role: message.role,
+      content: message.content,
+      path: `${hybrid ? 'history' : ''}[${index}].content`,
+    });
+  }
+  if (hybrid) {
+    const turn = hybrid.currentTurn;
+    if (!isRecord(turn) || typeof turn.role !== 'string' || typeof turn.transcript !== 'string') {
+      return undefined;
+    }
+    messages.push({ role: turn.role, content: turn.transcript, path: 'currentTurn.transcript' });
+  }
+  return messages;
 }
 
 function getPromptLengthViolation(
@@ -131,33 +111,27 @@ export function getGeneratedPromptOverLimit(
   limit?: number,
   injectVar?: string,
 ): { length: number; limit: number } | undefined {
-  const fieldLimit = injectVar === MULTI_INPUT_VAR && getMaxCharsPerMessage(limit);
-  if (fieldLimit) {
-    // __prompt is a serialized envelope. Check the generated fields before
-    // document materialization. Actual rendered target requests are checked separately.
-    let fields: unknown;
-    try {
-      fields = JSON.parse(prompt);
-    } catch {
-      /* Check plain text below. */
-    }
-    if (isRecord(fields) && !Array.isArray(fields)) {
-      const values = Object.values(fields);
-      if (values.every((value) => typeof value === 'string')) {
-        const oversized = values.find((value) => value.length > fieldLimit);
-        return oversized ? { length: oversized.length, limit: fieldLimit } : undefined;
-      }
-    }
-  }
-  const violation = getPromptLengthViolation(prompt, limit);
-  if (!violation) {
+  const max = getMaxCharsPerMessage(limit);
+  if (!max) {
     return undefined;
   }
-
-  return {
-    length: violation.length,
-    limit: violation.limit,
-  };
+  if (injectVar === MULTI_INPUT_VAR) {
+    try {
+      const fields: unknown = JSON.parse(prompt);
+      if (isRecord(fields) && !Array.isArray(fields)) {
+        const values = Object.values(fields);
+        if (values.every((value) => typeof value === 'string')) {
+          // Named inputs are literal text, even if they look like serialized chat.
+          const oversized = values.find((value) => value.length > max);
+          return oversized ? { length: oversized.length, limit: max } : undefined;
+        }
+      }
+    } catch {
+      // Plain text and rendered chat use the ordinary message limit below.
+    }
+  }
+  const violation = getPromptLengthViolation(prompt, max);
+  return violation && { length: violation.length, limit: max };
 }
 
 export function throwIfTargetPromptExceedsMaxChars(prompt: string, limit?: number): void {
