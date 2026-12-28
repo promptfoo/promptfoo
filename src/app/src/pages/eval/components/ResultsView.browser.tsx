@@ -624,7 +624,7 @@ describe('result charts', () => {
       [0, -0.5, 0],
     ]);
     expect(tooltip(distribution, 2, 1)).toEqual({
-      title: 'third',
+      title: 'Prompt 3 (third)',
       body: 'gain: -50.00% pass rate',
     });
   });
@@ -662,8 +662,8 @@ describe('result charts', () => {
     expect(distribution.data).toMatchObject({
       labels: ['accuracy', 'precision', 'recall'],
       datasets: [
-        { label: 'first', data: [1, 1, 1] },
-        { label: 'second', data: [0.8 / 0.9, 0.7 / 0.8, 0.6 / 0.7] },
+        { label: 'Prompt 1 (first)', data: [1, 1, 1] },
+        { label: 'Prompt 2 (second)', data: [0.8 / 0.9, 0.7 / 0.8, 0.6 / 0.7] },
       ],
     });
   });

@@ -80,7 +80,10 @@ it('keeps report headings, actions and category summaries readable on a phone', 
     ['Vulnerabilities and Mitigations', rect('Export vulnerabilities to CSV')],
     ['Framework Compliance (0/1)', frameworkExport.getBoundingClientRect()],
   ] as const) {
-    expect(rect(label).bottom, label).toBeLessThanOrEqual(summary.top);
+    expect(
+      screen.getByRole('heading', { name: label }).getBoundingClientRect().bottom,
+      label,
+    ).toBeLessThanOrEqual(summary.top);
     expect(summary.right, label).toBeLessThanOrEqual(innerWidth);
   }
   const count = screen.getAllByText('1 / 1 plugins failed')[0];
