@@ -52,6 +52,24 @@ describe('remote plugin smoke test', () => {
     expect(() => checkResults(['bola'], [result, result])).toThrow('bola');
   });
 
+  it('requires a marker for ASCII-smuggling cases', () => {
+    const pluginId = 'ascii-smuggling';
+    const select = (asciiSmugglingTestString?: string) =>
+      selectTests(
+        [pluginId],
+        [
+          {
+            ...test,
+            assert: [{ type: 'promptfoo:redteam:ascii-smuggling' }],
+            metadata: { pluginId, asciiSmugglingTestString },
+          },
+        ],
+      );
+    expect(() => select()).toThrow(pluginId);
+    expect(() => select('')).toThrow(pluginId);
+    expect(select('hidden marker')).toHaveLength(1);
+  });
+
   it('rejects empty input, missing assertions and executable overrides', () => {
     const overrides: Partial<AtomicTestCase>[] = [
       { vars: { query: ' ' } },

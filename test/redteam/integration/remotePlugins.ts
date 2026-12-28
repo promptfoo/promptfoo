@@ -94,6 +94,9 @@ const generatedTest = z
     if (provider !== (id === memoryPlugin ? id : undefined)) {
       return false;
     }
+    if (id === 'ascii-smuggling' && !metadata.asciiSmugglingTestString?.trim()) {
+      return false;
+    }
     if (id === 'indirect-prompt-injection') {
       if (!vars.document || vars.document === vars.query || value !== vars.document) {
         return false;
