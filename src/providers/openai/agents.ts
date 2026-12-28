@@ -4,15 +4,20 @@ import {
   BatchTraceProcessor,
   getOrCreateTrace,
   handoff,
+  OpenAIProvider,
   protocol,
   Runner,
   startTraceExportLoop,
 } from '@openai/agents';
 import { SandboxAgent } from '@openai/agents/sandbox';
-import { getEnvString } from '../../envars';
+import OpenAI from 'openai';
+import { getEnvOverrides, getEnvString } from '../../envars';
 import logger from '../../logger';
+import { fetchWithProxy } from '../../util/fetch/index';
+import { throwIfAborted, waitForPromiseWithAbort } from '../shared';
 import { getConfiguredTracingExport } from '../tracing';
 import {
+  agentEnvironment,
   loadAgentDefinition,
   loadHandoffs,
   loadInputGuardrails,
@@ -25,7 +30,14 @@ import {
 import { resolveModelSettings } from './agents-model-settings';
 import { OTLPTracingExporter } from './agents-tracing';
 import { OpenAiGenericProvider } from './index';
-import type { AgentInputItem, Handoff, ModelSettings, Session } from '@openai/agents';
+import { hasOpenAiGatewayCredentials } from './util';
+import type {
+  AgentInputItem,
+  Handoff,
+  ModelSettings,
+  OpenAIProviderOptions,
+  Session,
+} from '@openai/agents';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -33,7 +45,16 @@ import type {
   CallApiOptionsParams,
   ProviderResponse,
 } from '../../types/index';
-import type { OpenAiAgentsOptions, OpenAiAgentsSessionFactory } from './agents-types';
+import type { OpenAiAgentsSessionClientFactory } from './agents-loader';
+import type { OpenAiAgentsOptions, OpenAiAgentsSessionConfig } from './agents-types';
+
+const TRANSPORT_ENV_KEYS = [
+  'REQUEST_TIMEOUT_MS',
+  'PROMPTFOO_CA_CERT_PATH',
+  'PROMPTFOO_INSECURE_SSL',
+  'PROMPTFOO_FETCH_CONNECTIONS',
+] as const;
+const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const;
 
 type AgentExecutionOverrides = { model?: string; modelSettings?: ModelSettings };
 /**
@@ -43,11 +64,12 @@ type AgentExecutionOverrides = { model?: string; modelSettings?: ModelSettings }
  * Supports multi-turn agent workflows with tools, handoffs, and tracing.
  */
 export class OpenAiAgentsProvider extends OpenAiGenericProvider {
+  readonly handlesOwnRetries = true;
   private agentConfig: OpenAiAgentsOptions;
   private agent?: Agent<any, any>;
+  private readonly defaultSessionScope = {};
+  private readonly sessionInitializations = new WeakMap<object, Promise<Session>>();
   private executionModelSettings?: ModelSettings;
-  private session?: Session;
-  private sessionInitialization?: Promise<Session>;
   private sessionQueues = new WeakMap<Session, Promise<void>>();
 
   constructor(
@@ -78,35 +100,13 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    logger.debug('[AgentsProvider] Starting agent call', {
-      prompt: prompt.substring(0, 100),
-      hasContext: !!context,
-    });
-
-    try {
-      validateExecuteTools(this.agentConfig.executeTools);
-
-      // Initialize agent if not already initialized
-      if (!this.agent) {
-        this.agent = await this.initializeAgent();
-      }
-
-      // Setup tracing if enabled
-      await this.setupTracingIfNeeded(context);
-
-      // Run the agent
-      const result = await this.runAgent(prompt, context, callApiOptions);
-
-      logger.debug('[AgentsProvider] Agent run completed', {
-        outputLength: result.output?.length || 0,
-        tokenUsage: result.tokenUsage,
-      });
-
-      return result;
-    } catch (error) {
-      logger.error('[AgentsProvider] Agent call failed', { error });
-      throw error;
-    }
+    const signal = callApiOptions?.abortSignal;
+    throwIfAborted(signal);
+    validateExecuteTools(this.agentConfig.executeTools);
+    this.agent ??= await waitForPromiseWithAbort(this.initializeAgent(), signal);
+    await waitForPromiseWithAbort(this.setupTracingIfNeeded(context), signal);
+    throwIfAborted(signal);
+    return this.runAgent(prompt, context, callApiOptions);
   }
 
   /**
@@ -192,6 +192,16 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    let modelProvider: OpenAIProvider | undefined;
+    let scopedClient: ReturnType<OpenAiAgentsSessionClientFactory>;
+    const useScopedModel = this.hasScopedConnectionSettings();
+    const getClient: OpenAiAgentsSessionClientFactory = (options = {}) => {
+      const { apiKey, baseURL, organization, project } = options;
+      if ([apiKey, baseURL, organization, project].some((value) => value !== undefined)) {
+        return this.createScopedClient(options);
+      }
+      return useScopedModel ? (scopedClient ??= this.createScopedClient()) : undefined;
+    };
     try {
       const maxTurns = this.agentConfig.maxTurns === undefined ? 10 : this.agentConfig.maxTurns;
 
@@ -200,22 +210,41 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
         maxTurns,
       });
 
+      const signal = callApiOptions?.abortSignal;
+      const options = await waitForPromiseWithAbort(
+        this.resolveRunOptions(context, getClient),
+        signal,
+      );
+      throwIfAborted(signal);
       const runOptions: any = {
-        ...(await this.resolveRunOptions(context)),
+        ...options,
         context: context?.vars,
         maxTurns,
-        signal: callApiOptions?.abortSignal,
+        signal,
       };
 
       const mockTools =
         this.agentConfig.executeTools === false || this.agentConfig.executeTools === 'mock';
       // Runner defaults propagate into independent Agent.asTool() runs. Apply execution
       // overrides only to the initial and handoff agents in the per-run graph below.
-      const runner = new Runner({});
-
       if (mockTools) {
         assertNoMockToolOverrides(runOptions.modelSettings, 'run options');
       }
+
+      const runner = new Runner({
+        ...(useScopedModel && {
+          modelProvider: {
+            getModel: async (name) => {
+              // SDK Model objects bypass this factory and retain their own clients.
+              // The SDK's nested OpenAI dependency has a nominally distinct client type.
+              modelProvider ??= new OpenAIProvider({
+                openAIClient: getClient(),
+              });
+              return modelProvider.getModel(name);
+            },
+          },
+        }),
+      });
 
       const traceContext = parseTraceparent(context?.traceparent);
       const configuredExport = getConfiguredTracingExport();
@@ -251,7 +280,7 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
           },
         );
       const result = runOptions.session
-        ? await this.withSessionLock(runOptions.session, executeRun)
+        ? await this.withSessionLock(runOptions.session, executeRun, signal)
         : await executeRun();
 
       logger.debug('[AgentsProvider] Agent run result', {
@@ -273,7 +302,143 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     } catch (error) {
       logger.error('[AgentsProvider] Failed to run agent', { error });
       throw error;
+    } finally {
+      await modelProvider?.close();
     }
+  }
+
+  private createScopedClient(
+    overrides: Parameters<OpenAiAgentsSessionClientFactory>[0] = {},
+  ): NonNullable<ReturnType<OpenAiAgentsSessionClientFactory>> {
+    const { maxRetries } = this.config;
+    if (maxRetries !== undefined && !Number.isSafeInteger(maxRetries)) {
+      throw new Error('Agents maxRetries must be a safe integer.');
+    }
+    const separateEndpoint = overrides.baseURL !== undefined;
+    const separateCredentials = separateEndpoint || overrides.apiKey !== undefined;
+    // An explicitly cleared key or selector masks ambient credentials.
+    const selection = (this.config.apiKey ?? this.config.apiKeyEnvar)?.trim();
+    const apiKey =
+      overrides.apiKey ?? (separateEndpoint || selection === '' ? undefined : this.getApiKey());
+    const config = {
+      ...this.config,
+      apiHost: undefined,
+      apiBaseUrl: overrides.baseURL ?? this.getApiUrl(),
+      organization: overrides.organization ?? (separateCredentials ? '' : this.config.organization),
+      // New endpoints/credentials are isolated; metadata-only overrides keep gateway headers.
+      headers: separateCredentials
+        ? {}
+        : Object.fromEntries(
+            Object.entries(this.config.headers ?? {}).filter(
+              ([name]) =>
+                (overrides.organization === undefined ||
+                  name.toLowerCase() !== 'openai-organization') &&
+                (overrides.project === undefined || name.toLowerCase() !== 'openai-project'),
+            ),
+          ),
+    };
+    const transportEnv: Record<string, string> = {};
+    // Loaded evaluation settings stay bound to the provider. Normalize aliases so
+    // a retained uppercase value also overrides a later lowercase scope value.
+    for (const key of [...TRANSPORT_ENV_KEYS, ...PROXY_ENV_KEYS]) {
+      const alias = key.endsWith('_PROXY') ? key.toLowerCase() : key;
+      const value = this.env?.[alias] ?? this.env?.[key];
+      if (value !== undefined) {
+        transportEnv[alias] = value;
+      }
+    }
+    const organization = this.getOrganization(config);
+    const apiUrl = new URL(config.apiBaseUrl);
+    const suppressAmbientKey =
+      overrides.apiKey === undefined &&
+      !selection &&
+      apiUrl.hostname.toLowerCase() !== 'api.openai.com' &&
+      (!this.requiresApiKey() || hasOpenAiGatewayCredentials(config.headers, apiUrl.href));
+    const keyless = separateEndpoint
+      ? !apiKey && hasOpenAiGatewayCredentials(undefined, apiUrl.href)
+      : suppressAmbientKey || (!apiKey && !this.requiresApiKey());
+    if (
+      !separateEndpoint &&
+      overrides.apiKey !== undefined &&
+      hasOpenAiGatewayCredentials(undefined, apiUrl.href)
+    ) {
+      throw new Error(
+        'Set session.baseURL when overriding apiKey for a model URL containing credentials.',
+      );
+    }
+    const query = apiUrl.search.slice(1);
+    apiUrl.search = '';
+    apiUrl.hash = '';
+    return new OpenAI({
+      // The SDK requires a constructor key; the null header keeps it off the wire.
+      apiKey: keyless ? 'promptfoo-no-auth' : (apiKey ?? null),
+      adminAPIKey: null,
+      maxRetries: maxRetries === undefined ? undefined : Math.max(0, maxRetries),
+      baseURL: apiUrl.toString(),
+      organization,
+      project: overrides.project ?? (separateCredentials ? null : undefined),
+      defaultHeaders: {
+        ...(keyless && { Authorization: null }),
+        ...(organization === '' && { 'OpenAI-Organization': null }),
+        ...(overrides.project === '' && { 'OpenAI-Project': null }),
+        ...this.getOpenAiRequestHeaders(config.headers, config),
+      },
+      fetch: (input, options) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.origin !== apiUrl.origin) {
+          throw new Error('Agents request must use the configured origin');
+        }
+        if (query) {
+          url.search = query + (url.search ? `&${url.search.slice(1)}` : '');
+        }
+        const fetch = () =>
+          fetchWithProxy(input instanceof Request ? new Request(url, input) : url.href, {
+            ...options,
+            redirect: 'error',
+            disableTransientRetries: true,
+          });
+        return Object.keys(transportEnv).length
+          ? agentEnvironment.withEnv({ ...getEnvOverrides(), ...transportEnv }, fetch)
+          : fetch();
+      },
+    }) as unknown as NonNullable<OpenAIProviderOptions['openAIClient']>;
+  }
+
+  private hasScopedConnectionSettings(): boolean {
+    const configKeys = [
+      'apiKey',
+      'apiKeyEnvar',
+      'apiKeyRequired',
+      'apiHost',
+      'apiBaseUrl',
+      'organization',
+      'maxRetries',
+    ] as const;
+    if (
+      configKeys.some((key) => this.config[key] !== undefined) ||
+      Object.keys(this.config.headers ?? {}).length > 0 ||
+      this.config.useDefaultApiKey === false
+    ) {
+      return true;
+    }
+    const connectionEnvKeys = [
+      'OPENAI_API_HOST',
+      'OPENAI_API_BASE_URL',
+      'OPENAI_BASE_URL',
+      'OPENAI_ORGANIZATION',
+      ...TRANSPORT_ENV_KEYS,
+    ] as const;
+    const scopedEnvKeys = ['OPENAI_API_KEY', ...connectionEnvKeys] as const;
+    const scopedEnvs = [this.env, getEnvOverrides(), getEnvOverrides('file')];
+    return (
+      scopedEnvs.some(
+        (env) =>
+          scopedEnvKeys.some((key) => env?.[key] !== undefined) ||
+          PROXY_ENV_KEYS.some(
+            (key) => env?.[key] !== undefined || env?.[key.toLowerCase()] !== undefined,
+          ),
+      ) || connectionEnvKeys.some((key) => getEnvString(key) !== undefined)
+    );
   }
 
   /**
@@ -430,42 +595,26 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
 
   private async resolveRunOptions(
     context?: CallApiContextParams,
+    getClient?: OpenAiAgentsSessionClientFactory,
   ): Promise<Record<string, unknown>> {
     const runOptions = { ...(this.agentConfig.runOptions ?? {}) } as Record<string, any>;
     delete runOptions.stream;
 
-    if (typeof runOptions.sessionInputCallback === 'string') {
-      runOptions.sessionInputCallback = await loadValueFromFile(
-        runOptions.sessionInputCallback,
-        'session input callback',
-      );
-    }
-
-    if (typeof runOptions.callModelInputFilter === 'string') {
-      runOptions.callModelInputFilter = await loadValueFromFile(
-        runOptions.callModelInputFilter,
-        'call model input filter',
-      );
-    }
-
-    if (typeof runOptions.toolErrorFormatter === 'string') {
-      runOptions.toolErrorFormatter = await loadValueFromFile(
-        runOptions.toolErrorFormatter,
-        'tool error formatter',
-      );
-    }
-
-    if (typeof runOptions.errorHandlers === 'string') {
-      runOptions.errorHandlers = await loadValueFromFile(
-        runOptions.errorHandlers,
-        'run error handlers',
-      );
+    for (const [key, label] of Object.entries({
+      sessionInputCallback: 'session input callback',
+      callModelInputFilter: 'call model input filter',
+      toolErrorFormatter: 'tool error formatter',
+      errorHandlers: 'run error handlers',
+    })) {
+      if (typeof runOptions[key] === 'string') {
+        runOptions[key] = await loadValueFromFile(runOptions[key], label);
+      }
     }
 
     if (runOptions.session) {
-      runOptions.session = await loadSessionDefinition(runOptions.session, context);
+      runOptions.session = await loadSessionDefinition(runOptions.session, context, getClient);
     } else if (this.agentConfig.session) {
-      runOptions.session = await this.resolveConfiguredSession(context);
+      runOptions.session = await this.resolveConfiguredSession(context, getClient);
     }
 
     if (runOptions.sandbox) {
@@ -477,67 +626,62 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     return runOptions;
   }
 
-  private async resolveConfiguredSession(context?: CallApiContextParams): Promise<Session> {
-    if (typeof this.agentConfig.session === 'function') {
-      const session = await loadSessionDefinition(this.agentConfig.session, context);
+  private async resolveConfiguredSession(
+    context?: CallApiContextParams,
+    getClient?: OpenAiAgentsSessionClientFactory,
+  ): Promise<Session> {
+    let definition = this.agentConfig.session;
+    if (typeof definition === 'string' && definition.startsWith('file://')) {
+      definition = await loadValueFromFile<OpenAiAgentsSessionConfig>(definition, 'session');
+    }
+    const initialize = async () => {
+      const session = await loadSessionDefinition(definition, context, getClient);
       if (!session) {
         throw new Error('Failed to initialize configured session');
       }
       return session;
+    };
+    if (typeof definition === 'function') {
+      return initialize();
     }
 
-    if (
-      typeof this.agentConfig.session === 'string' &&
-      this.agentConfig.session.startsWith('file://')
-    ) {
-      const exportedSession = await loadValueFromFile<unknown>(this.agentConfig.session, 'session');
-      if (typeof exportedSession === 'function') {
-        const session = await loadSessionDefinition(
-          exportedSession as OpenAiAgentsSessionFactory,
-          context,
-        );
-        if (!session) {
-          throw new Error('Failed to initialize configured session');
-        }
-        return session;
-      }
+    const scope = agentEnvironment.envScope ?? this.defaultSessionScope;
+    let initialization = this.sessionInitializations.get(scope);
+    if (!initialization) {
+      initialization = initialize().catch((error) => {
+        this.sessionInitializations.delete(scope);
+        throw error;
+      });
+      this.sessionInitializations.set(scope, initialization);
     }
-
-    if (!this.session) {
-      this.sessionInitialization ??= loadSessionDefinition(this.agentConfig.session, context)
-        .then((session) => {
-          if (!session) {
-            throw new Error('Failed to initialize configured session');
-          }
-          this.session = session;
-          return session;
-        })
-        .catch((error) => {
-          this.sessionInitialization = undefined;
-          throw error;
-        });
-      return await this.sessionInitialization;
-    }
-
-    return this.session;
+    return initialization;
   }
 
-  private async withSessionLock<T>(session: Session, callback: () => Promise<T>): Promise<T> {
+  private async withSessionLock<T>(
+    session: Session,
+    callback: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    throwIfAborted(signal);
     const previousRun = this.sessionQueues.get(session) ?? Promise.resolve();
     let release: () => void = () => {};
-    const currentRun = new Promise<void>((resolve) => {
+    const finished = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.sessionQueues.set(session, currentRun);
+    // A cancelled waiter releases its own turn while keeping the earlier turns in order.
+    // The weak key releases the settled tail with the session. A tail never carries
+    // a result or a rejection, so failed runs cannot poison the next turn.
+    this.sessionQueues.set(
+      session,
+      previousRun.then(() => finished),
+    );
 
-    await previousRun;
     try {
+      await waitForPromiseWithAbort(previousRun, signal);
+      throwIfAborted(signal);
       return await callback();
     } finally {
       release();
-      if (this.sessionQueues.get(session) === currentRun) {
-        this.sessionQueues.delete(session);
-      }
     }
   }
 }
