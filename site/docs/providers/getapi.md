@@ -1,7 +1,7 @@
 ---
 title: GetAPI
 sidebar_label: GetAPI
-description: 'Use GetAPI with Promptfoo to evaluate OpenAI-compatible and native Anthropic Messages models with configurable apiBaseUrl, prompt caching, and /v1/generation billing receipts.'
+description: 'Use GetAPI with Promptfoo to evaluate OpenAI-compatible and native Anthropic Messages models with apiBaseUrl, prompt caching, and /v1/generation receipts.'
 ---
 
 # GetAPI
