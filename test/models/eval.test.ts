@@ -1091,6 +1091,17 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filters: [metadata('note', 'not_contains', 'keep')] }, [2, 3]);
     });
 
+    it('matches numeric and padded metadata using the suggested strings', async () => {
+      const evaluation = await storedRows(
+        [42, '  hello  '].map((value) => ({ metadata: { tag: value } })),
+      );
+      const choices = await EvalQueries.getMetadataValuesFromEval(evaluation.id, 'tag');
+      expect(choices).toEqual(['42', 'hello']);
+      for (const [index, value] of choices.entries()) {
+        await expectPage(evaluation, { filters: [metadata('tag', 'equals', value)] }, [index]);
+      }
+    });
+
     it('binds punctuation and SQL-looking text as literal metadata keys and values', async () => {
       const field = String.raw`path.to\\key"'; DROP TABLE eval_results; --`;
       const value = "quote' OR 1=1 --";
@@ -1100,6 +1111,7 @@ describe('evaluator', () => {
         { metadata: { [field]: 'other' } },
         { metadata: { other: value } },
       ]);
+      expect(await EvalQueries.getMetadataValuesFromEval(evaluation.id, field)).toContain(value);
       await expectPage(evaluation, { filters: [metadata(field, 'equals', value)] }, [0]);
       await expectPage(evaluation, { filters: [metadata(field, 'exists')] }, [0, 1]);
       expect(await EvalQueries.getMetadataValuesFromEval(evaluation.id, optionKey)).toEqual([

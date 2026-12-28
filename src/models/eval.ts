@@ -242,6 +242,9 @@ export function combineFilterConditions(
   }, filterConditions[0].condition);
 }
 
+// Metadata suggestions and predicates must agree on SQLite's textual scalar values.
+const metadataValue = sql`trim(cast(json_each.value AS text), char(9, 10, 13, 32))`;
+
 export class EvalQueries {
   // Comparison tables use the base page's exact indices, including an empty page.
   static async getTableRows(evaluation: Eval, testIndices: number[]) {
@@ -379,27 +382,15 @@ export class EvalQueries {
     }
 
     try {
-      const jsonPath = buildSafeJsonPath(trimmedKey);
-
-      const query = sql`
-        SELECT DISTINCT
-          json_extract(${evalResultsTable.metadata}, ${jsonPath}) AS value
-        FROM ${evalResultsTable}
+      const rows = await db.all<{ value: string }>(sql`
+        SELECT DISTINCT ${metadataValue} AS value
+        FROM ${evalResultsTable}, json_each(${evalResultsTable.metadata})
         WHERE ${evalResultsTable.evalId} = ${evalId}
-          AND ${evalResultsTable.metadata} IS NOT NULL
-          AND ${evalResultsTable.metadata} != '{}'
           AND json_valid(${evalResultsTable.metadata})
-          AND json_extract(${evalResultsTable.metadata}, ${jsonPath}) IS NOT NULL
-        ORDER BY value
-        LIMIT 1000
-      `;
-
-      const rows = await db.all<{ value: string }>(query);
-      const values = rows
-        .map(({ value }) => String(value).trim())
-        .filter((value) => value.length > 0);
-
-      return Array.from(new Set(values));
+          AND json_each.key = ${trimmedKey} AND ${metadataValue} != ''
+        ORDER BY value LIMIT 1000
+      `);
+      return rows.map(({ value }) => value);
     } catch (error) {
       logger.error(
         `Error fetching metadata values for eval ${evalId} and key ${trimmedKey}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1073,29 +1064,18 @@ export default class Eval {
             }
           }
         } else if (type === 'metadata' && field) {
+          let predicate: SQL | undefined;
           if (operator === 'equals') {
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND json_each.value = ${value}
-            )`;
-          } else if (operator === 'contains' || operator === 'not_contains') {
-            const contains = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND instr(lower(json_each.value), lower(${String(value)})) > 0
-            )`;
-            condition = operator === 'contains' ? contains : sql`NOT ${contains}`;
+            predicate = sql`${metadataValue} = ${String(value).trim()}`;
           } else if (operator === 'exists') {
-            // For exists, check if the field is present AND not empty
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND LENGTH(TRIM(COALESCE(json_each.value, ''))) > 0
-            )`;
+            predicate = sql`${metadataValue} != ''`;
+          } else if (operator === 'contains' || operator === 'not_contains') {
+            predicate = sql`instr(lower(json_each.value), lower(${String(value)})) > 0`;
+          }
+          if (predicate) {
+            const matches = sql`EXISTS (SELECT 1 FROM json_each(metadata)
+              WHERE json_each.key = ${field} AND ${predicate})`;
+            condition = operator === 'not_contains' ? sql`NOT ${matches}` : matches;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
           const plugin = sql`json_extract(metadata, '$.pluginId')`;
