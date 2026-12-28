@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { validateHeaderValue } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -26,6 +27,8 @@ export default class MuseVideo {
       if (body && process.env.VIDEO_IDEMPOTENCY_KEY) {
         headers['Idempotency-Key'] = process.env.VIDEO_IDEMPOTENCY_KEY;
       }
+      // Fetch includes malformed header values in errors. Validate without echoing the key.
+      for (const [name, value] of Object.entries(headers)) validateHeaderValue(name, value);
       const response = await fetch(url, {
         method: body ? 'POST' : 'GET',
         headers,

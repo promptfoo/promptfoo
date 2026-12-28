@@ -31,6 +31,18 @@ describe('custom video examples', () => {
     },
   );
 
+  it('does not reveal malformed OpenRouter credentials in fetch errors', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'private\nkey');
+    vi.stubEnv('ALLOW_VIDEO_CHARGES', 'yes');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const { default: Muse } = await load('muse-video.mjs');
+    const result = await new Muse().callApi('pond');
+    expect(result.error).toContain('Authorization');
+    expect(result.error).not.toContain('private');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     { polling_url: 'https://other.example/api/v1/videos/job' },
     { unsigned_urls: ['https://other.example/movie'] },
