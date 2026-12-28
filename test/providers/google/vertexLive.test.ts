@@ -539,7 +539,7 @@ describe('VertexLiveProvider', () => {
   });
 
   it.each(['provider', 'suite', 'file'] as const)(
-    'preserves explicit %s ADC diagnostics before connecting',
+    'sanitizes explicit %s ADC diagnostics before connecting',
     async (source) => {
       for (const filename of ['', '/fixture/missing-adc.json']) {
         const env = { GOOGLE_APPLICATION_CREDENTIALS: filename };
@@ -553,7 +553,7 @@ describe('VertexLiveProvider', () => {
             : source === 'file'
               ? cliState.withEnvFileOverrides(env, call)
               : call();
-        await expect(result).rejects.toBe(error);
+        await expect(result).rejects.toThrow('Vertex Live requires Google Cloud OAuth credentials');
         expect(WebSocket).not.toHaveBeenCalled();
       }
     },

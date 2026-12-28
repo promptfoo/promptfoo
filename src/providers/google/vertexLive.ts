@@ -1,4 +1,3 @@
-import { getEnvOverrides } from '../../envars';
 import { resolveProviderEnv } from '../env';
 import { GoogleAuthManager } from './auth';
 import { GoogleLiveProvider } from './live';
@@ -44,22 +43,7 @@ export class VertexLiveProvider extends GoogleLiveProvider {
         keyFilename: config.keyFilename,
         scopes: config.scopes,
       }));
-    } catch (error) {
-      if (
-        !config.credentials &&
-        !config.keyFilename &&
-        !config.googleAuthOptions?.credentials &&
-        !config.googleAuthOptions?.authClient &&
-        !config.googleAuthOptions?.keyFilename &&
-        !config.googleAuthOptions?.keyFile &&
-        !config.googleAuthOptions?.apiKey &&
-        !config.googleAuthOptions?.clientOptions?.apiKey &&
-        [this.env, getEnvOverrides(), getEnvOverrides('file')].some(
-          (layer) => layer?.GOOGLE_APPLICATION_CREDENTIALS !== undefined,
-        )
-      ) {
-        throw error;
-      }
+    } catch {
       throw new Error(
         'Vertex Live requires Google Cloud OAuth credentials. Run gcloud auth application-default login, or configure service account credentials. Gemini API keys are not supported.',
       );

@@ -217,7 +217,7 @@ describe('Google scoped ADC inputs', () => {
       } as unknown as GoogleAuth;
     });
     await cliState.withEnv({ GOOGLE_APPLICATION_CREDENTIALS: 'scoped.json' }, async () => {
-      await expect(getGoogleAccessToken()).rejects.toThrow('temporary credentials failure');
+      await expect(getGoogleAccessToken()).rejects.toThrow('Google OAuth authentication failed');
       expect(await getGoogleAccessToken()).toBe('scoped.json');
       expect(await getGoogleAccessToken()).toBe('scoped.json');
       expect(GoogleAuth).toHaveBeenCalledTimes(2);
@@ -231,7 +231,7 @@ describe('Google scoped ADC inputs', () => {
       const { GoogleLiveProvider } = await import('../../../src/providers/google/live');
       for (const [filename, error] of [
         ['', 'Scoped GOOGLE_APPLICATION_CREDENTIALS is empty'],
-        ['missing.json', 'fixture absent'],
+        ['missing.json', 'Google OAuth authentication failed'],
       ]) {
         const env = { GOOGLE_APPLICATION_CREDENTIALS: filename };
         const provider = new GoogleLiveProvider('gemini-3.8-live', {
@@ -546,4 +546,10 @@ describe('Google scoped ADC inputs', () => {
       );
     },
   );
+});
+
+it('rejects non-regular ADC inputs before reading them', async () => {
+  await expect(
+    GoogleAuthManager.getOAuthClient({ env: { GOOGLE_APPLICATION_CREDENTIALS: process.cwd() } }),
+  ).rejects.toThrow('regular file');
 });

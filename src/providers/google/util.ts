@@ -1325,13 +1325,15 @@ export async function getGoogleAccessToken(
     const { client } = await cached.result;
     const tokenResponse = await client.getAccessToken();
     return tokenResponse.token || undefined;
-  } catch (error) {
+  } catch {
     if (scopedAdc !== undefined) {
-      throw error;
+      throw new Error(
+        scopedAdc === '' && !credentials
+          ? 'Scoped GOOGLE_APPLICATION_CREDENTIALS is empty'
+          : 'Google OAuth authentication failed. Check credentials and GOOGLE_APPLICATION_CREDENTIALS.',
+      );
     }
-    logger.debug('[GoogleAuth] Could not get access token', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logger.debug('[GoogleAuth] Could not get access token');
     return undefined;
   }
 }

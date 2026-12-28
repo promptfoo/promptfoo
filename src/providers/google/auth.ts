@@ -47,7 +47,13 @@ function getScopedAdcFilename(env?: EnvOverrides): string | undefined {
 }
 
 async function readAdcCredentials(filename: string): Promise<object> {
-  const content = await fs.promises.readFile(filename, 'utf8');
+  if (fs.statSync(filename, { throwIfNoEntry: false })?.isFile() === false) {
+    throw new Error('[Google] GOOGLE_APPLICATION_CREDENTIALS must point to a regular file.');
+  }
+  const content = await fs.promises.readFile(filename, {
+    encoding: 'utf8',
+    flag: fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+  });
   let credentials: unknown;
   try {
     credentials = JSON.parse(content);
@@ -540,17 +546,14 @@ export class GoogleAuthManager {
       let parsedCredentials;
       try {
         parsedCredentials = JSON.parse(processedCredentials);
-      } catch (parseError) {
-        const errorMsg = parseError instanceof Error ? parseError.message : String(parseError);
-        throw new Error(`[Google] Invalid credentials JSON format: ${errorMsg}`);
+      } catch {
+        throw new Error('[Google] Invalid credentials JSON format');
       }
 
       try {
         client = await auth.fromJSON(parsedCredentials);
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        logger.error(`[Google] Could not load credentials: ${errorMsg}`);
-        throw new Error(`[Google] Could not load credentials: ${errorMsg}`);
+      } catch {
+        throw new Error('[Google] Could not load credentials');
       }
     } else {
       client = await auth.getClient();

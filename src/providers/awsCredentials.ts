@@ -1,3 +1,4 @@
+import { constants, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -259,25 +260,21 @@ export function getAwsCredentialCacheNamespace(
 export function getAwsEndpointCacheNamespace(env?: EnvOverrides): string | undefined {
   const scoped = getMergedEnvOverrides(env);
   const fileSelectors = ['AWS_PROFILE', 'AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE'];
-  const settings = Object.entries(scoped)
-    .filter(
-      ([key, value]) =>
-        value !== undefined &&
-        (key === 'AWS_USE_FIPS_ENDPOINT' ||
-          key === 'AWS_USE_DUALSTACK_ENDPOINT' ||
-          key === 'AWS_IGNORE_CONFIGURED_ENDPOINT_URLS' ||
-          key === 'AWS_ENDPOINT_URL' ||
-          key.startsWith('AWS_ENDPOINT_URL_')),
-    )
-    .sort(([left], [right]) => left.localeCompare(right));
-  if (!settings.length && !fileSelectors.some((key) => scoped[key] !== undefined)) {
+  const isEndpoint = (key: string) =>
+    /^AWS_(?:USE_FIPS_ENDPOINT|USE_DUALSTACK_ENDPOINT|IGNORE_CONFIGURED_ENDPOINT_URLS|ENDPOINT_URL(?:_.*)?)$/.test(
+      key,
+    );
+  if (!Object.keys(scoped).some((key) => isEndpoint(key) || fileSelectors.includes(key))) {
     return undefined;
   }
+  const settings = Object.entries({ ...process.env, ...scoped })
+    .filter(([key, value]) => value !== undefined && isEndpoint(key))
+    .sort(([left], [right]) => left.localeCompare(right));
   const options = getAwsCredentialProviderOptions(env);
   // Files can contain endpoint credentials. Partition by public selectors and
   // revisions only; direct endpoint values receive an opaque process-local ID.
   const files = getCredentialCacheNamespace(
-    [scoped.AWS_PROFILE ?? getEnvString('AWS_PROFILE') ?? 'default'],
+    fileSelectors.map((key) => scoped[key] ?? getEnvString(key)),
     [
       options.configFilepath ??
         resolveSharedFilePath(getEnvString('AWS_CONFIG_FILE') ?? '', 'config'),
@@ -339,33 +336,20 @@ function getScopedCredentialCacheNamespace(
   }
   const options = getAwsCredentialProviderOptions(env);
   const scoped = getMergedEnvOverrides(env);
-  const profileSourceAccessKey =
-    source !== config &&
-    source.profile &&
-    ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'].some(
-      (key) => scoped[key] !== undefined,
-    )
-      ? (scoped.AWS_ACCESS_KEY_ID ?? getEnvString('AWS_ACCESS_KEY_ID'))
-      : undefined;
-  // A selected profile can use Environment credentials or fall through when
-  // their key pair is unavailable. Partition that choice without persisting a
-  // secret or its hash; whitespace-only selected keys instead fail terminally.
-  const sourceAccessKey = scoped.AWS_ACCESS_KEY_ID ?? getEnvString('AWS_ACCESS_KEY_ID');
-  const sourceSecretKey = scoped.AWS_SECRET_ACCESS_KEY ?? getEnvString('AWS_SECRET_ACCESS_KEY');
-  const profileSourceAvailability =
-    source !== config && source.profile
-      ? !sourceAccessKey || !sourceSecretKey
-        ? 'source-unavailable'
-        : !sourceAccessKey.trim() || !sourceSecretKey.trim()
-          ? 'source-invalid'
-          : 'source-available'
+  // An Environment role source can inherit the entire key tuple.
+  const keys = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'].map(
+    (key) => scoped[key] ?? getEnvString(key),
+  );
+  const profileIdentity =
+    source !== config && source.profile && keys.some(Boolean)
+      ? getOpaqueCredentialCacheNamespace(JSON.stringify(keys))
       : undefined;
   // A scoped profile can fall through to the SDK's ambient web-identity link.
   // Include its public selectors and file revision in this new scoped namespace.
   const webIdentityTokenFile =
     options.webIdentityTokenFile ??
     (source !== config && source.profile ? getEnvString('AWS_WEB_IDENTITY_TOKEN_FILE') : undefined);
-  const files = [options.filepath, options.configFilepath, webIdentityTokenFile];
+  const files = [options.filepath, options.configFilepath];
   // The SDK combines a scoped token file with an inherited role ARN. Keep that
   // public account/role selector in the same response-cache identity.
   const roleArn =
@@ -383,15 +367,27 @@ function getScopedCredentialCacheNamespace(
         resolveSharedFilePath(getEnvString('AWS_CONFIG_FILE') ?? '', 'config'),
     );
   }
+  // Include referenced token revisions even for profiles reached via source_profile.
+  for (const file of new Set(files)) {
+    if (!file || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      continue;
+    }
+    const ini = readFileSync(file, {
+      encoding: 'utf8',
+      flag: constants.O_RDONLY | constants.O_NONBLOCK,
+    });
+    for (const [, value] of ini.matchAll(/^\s*web_identity_token_file\s*=([^\r\n]+)/gim)) {
+      files.push(
+        value
+          .trim()
+          .split(/\s+[;#]/, 1)[0]
+          .replace(/^["']|["']$/g, ''),
+      );
+    }
+  }
+  files.push(webIdentityTokenFile);
   return getCredentialCacheNamespace(
-    [
-      source.accessKeyId,
-      source.profile,
-      roleArn,
-      roleSessionName,
-      profileSourceAccessKey,
-      ...(profileSourceAvailability ? [profileSourceAvailability] : []),
-    ],
+    [source.accessKeyId, source.profile, roleArn, roleSessionName, profileIdentity],
     [...new Set(files.filter((file): file is string => file !== undefined))],
   );
 }

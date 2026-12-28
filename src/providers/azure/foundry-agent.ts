@@ -73,6 +73,7 @@ type ResponseFunctionCallItem = Extract<
 type EffectiveFoundryConfig = AzureAssistantOptions & Record<string, any>;
 type FunctionToolCallbacks = AzureAssistantOptions['functionToolCallbacks'];
 interface FoundryClientState {
+  projectUrl: string;
   projectClient?: Promise<FoundryProjectClient>;
   agentPromise?: Promise<FoundryAgent>;
   resolvedAgent?: FoundryAgent;
@@ -307,6 +308,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     authorityHost?: string;
   };
   private readonly getClientState = createEnvironmentScopedState<FoundryClientState>(() => ({
+    projectUrl: this.getProjectUrl(),
     cacheNamespace: this.selectResponseCacheNamespace(),
   }));
   private warnedUnsupportedFields = new Set<string>();
@@ -437,7 +439,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
             },
           )
         : await createAzureCredential(this.config, this.env);
-      const projectClient = new FoundryProjectClient(this.getProjectUrl(), credential);
+      const projectClient = new FoundryProjectClient(this.getClientState().projectUrl, credential);
       logger.debug('Azure AI Project client initialized successfully');
       return projectClient;
     } catch (error) {
@@ -480,7 +482,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     }
 
     throw new Error(
-      `Azure Foundry agent '${this.deploymentName}' was not found by name or legacy ID in project '${this.getProjectUrl()}'. Foundry resolves agents by name. Update the provider to use azure:foundry-agent:<agent-name>, or keep using the legacy ID format and ensure the agent still exists in this project.`,
+      `Azure Foundry agent '${this.deploymentName}' was not found by name or legacy ID in project '${this.getClientState().projectUrl}'. Foundry resolves agents by name. Update the provider to use azure:foundry-agent:<agent-name>, or keep using the legacy ID format and ensure the agent still exists in this project.`,
     );
   }
 
@@ -1163,7 +1165,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       return { error: configError };
     }
     const maxToolIterations = resolveMaxToolIterations(effectiveConfig.maxToolIterations);
-    const projectScope = hashFoundryAgentCacheValue(this.getProjectUrl());
+    const projectScope = hashFoundryAgentCacheValue(this.getClientState().projectUrl);
     const cacheNamespace = this.getResponseCacheNamespace();
     const cacheKey = `azure_foundry_agent:${this.deploymentName}:${cacheNamespace ? `${cacheNamespace}:` : ''}${projectScope}:${hashFoundryRequest(body, effectiveConfig)}`;
 

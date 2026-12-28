@@ -147,7 +147,7 @@ describe('scoped credential-process response caching', () => {
 
   it('retains public profile/file-only namespaces without introducing an opaque process selector', () => {
     const expected = getCredentialCacheNamespace(
-      [undefined, 'fixture', undefined, undefined, undefined, 'source-unavailable'],
+      [undefined, 'fixture', undefined, undefined, undefined],
       [filepath, configFilepath],
     );
     const namespace = getAwsCredentialCacheNamespace({}, selected());

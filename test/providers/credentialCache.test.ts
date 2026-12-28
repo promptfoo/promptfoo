@@ -356,3 +356,30 @@ describe('scoped SDK response cache compatibility', () => {
     }
   });
 });
+
+it('tracks inherited credentials, service routes and profile-selected token revisions', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aws-role-'));
+  const token = path.join(dir, 'token');
+  const env = { AWS_PROFILE: 'role', AWS_CONFIG_FILE: path.join(dir, 'config') };
+  restore = mockProcessEnv({
+    AWS_ACCESS_KEY_ID: 'access',
+    AWS_SECRET_ACCESS_KEY: 'secret',
+    AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME: 'https://one.test',
+  });
+  try {
+    fs.writeFileSync(env.AWS_CONFIG_FILE, `[profile role]\nweb_identity_token_file = ${token}\n`);
+    fs.writeFileSync(token, 'first');
+    const identity = () => getAwsCredentialCacheNamespace({}, env);
+    const first = identity();
+    process.env.AWS_SECRET_ACCESS_KEY = 'rotated';
+    const second = identity();
+    expect(second).not.toBe(first);
+    process.env.AWS_ENDPOINT_URL_SAGEMAKER_RUNTIME = 'https://two.test';
+    const third = identity();
+    expect(third).not.toBe(second);
+    fs.writeFileSync(token, 'replacement');
+    expect(identity()).not.toBe(third);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
