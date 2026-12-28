@@ -1,5 +1,6 @@
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { appendOpenAiApiPath } from './openai/util';
 
 import type { ProviderOptions } from '../types/providers';
 import type { OpenAiCompletionOptions } from './openai/types';
@@ -62,10 +63,9 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
   // Unity Gateway spells GPT versions with hyphens. Normalize for request rules
   // only, preserving the service name on the wire and for billing.
   protected override normalizeCapabilityModelName(modelName: string): string {
-    if (!modelName.startsWith('system.ai.gpt-')) {
-      return modelName;
-    }
-    return modelName.slice('system.ai.'.length).replace(/^(gpt-\d+)-(\d{1,2})(?=-|$)/, '$1.$2');
+    return modelName.startsWith('system.ai.gpt-')
+      ? modelName.slice('system.ai.'.length).replace(/^(gpt-\d+)-(\d{1,2})(?=-|$)/, '$1.$2')
+      : modelName;
   }
 
   protected override isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
@@ -95,7 +95,7 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
         ...config,
         apiKeyEnvar: config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
         apiHost: undefined,
-        apiBaseUrl: `${workspaceUrl.replace(/\/+$/, '')}/${route}`,
+        apiBaseUrl: appendOpenAiApiPath(workspaceUrl, route),
         ...(usageContext && { passthrough: { ...passthrough, usage_context: usageContext } }),
       },
     });

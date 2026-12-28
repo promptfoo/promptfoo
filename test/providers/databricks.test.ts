@@ -41,11 +41,11 @@ describe('Databricks chat endpoints', () => {
     'routes %s through Unity Gateway with model defaults',
     async (model) => {
       const provider = await loadApiProvider('databricks:' + model, {
-        options: { env: providerEnv },
+        options: { env: providerEnv, config: { workspaceUrl: 'https://provider.test/?tenant=1' } },
       });
       expect((await provider.callApi('hello')).output).toBe('answer');
       const [sent] = request.mock.calls[0];
-      expect(sent.url).toBe('https://provider.test/ai-gateway/mlflow/v1/chat/completions');
+      expect(sent.url).toBe('https://provider.test/ai-gateway/mlflow/v1/chat/completions?tenant=1');
       expect(sent.headers.get('authorization')).toBe('Bearer provider-token');
       const body = await sent.json();
       expect(body.model).toBe(model);
