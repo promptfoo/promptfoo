@@ -123,7 +123,10 @@ function initialThrottle(err: APIError, error: string): ProviderResponse {
       return { error, metadata: { rateLimitRetryable: false } };
     }
   }
-  const quota = /\bquota exceeded\b/i.test(error);
+  const quota =
+    /\b(?:quota exceeded|exceeded your current quota|reached your configured usage limit)\b/i.test(
+      err.apiMessage ?? '',
+    );
   return { error, metadata: { rateLimitKind: quota ? 'quota' : 'rate_limit' } };
 }
 
@@ -1342,9 +1345,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }
         : response;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      logger.error(`Anthropic Messages API call error: ${message}`);
-      let error = `API call error: ${message}`;
+      let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
       const lastResponse = responses[responses.length - 1];
       const api = err instanceof APIError ? err : undefined;
       const veto = api?.headers?.get('x-should-retry')?.toLowerCase() === 'false';

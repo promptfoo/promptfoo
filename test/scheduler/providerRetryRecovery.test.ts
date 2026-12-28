@@ -301,7 +301,8 @@ describe('scheduler recovery outside provider transport retries', () => {
       retry: false,
     },
     { reason: 'quota message', message: 'Quota exceeded: billing limit', retry: false },
-    { reason: 'lowercase quota message', message: 'quota exceeded.', retry: false },
+    { reason: 'usage cap', message: 'You have reached your configured usage limit.', retry: false },
+    { reason: 'gateway quota', message: 'You exceeded your current quota.', retry: false },
     { reason: 'gateway veto', message: 'Rate limit exceeded', veto: true, retry: false },
   ])(
     'handles an explicit Anthropic $reason before message_start',
