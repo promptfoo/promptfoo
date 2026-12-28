@@ -241,15 +241,11 @@ export abstract class AwsBedrockGenericProvider {
 
   // The SDK memoizes the credential provider and the profile on a client. Rebuild
   // it when the caller selects another source, even for calls with caching off.
-  private clientSettings(runtime: boolean) {
+  private clientSettings() {
     const { accessKeyId, secretAccessKey, sessionToken, endpoint } = this.config;
     const explicit = accessKeyId && secretAccessKey;
     const region = this.getRegion();
-    const {
-      apiKey,
-      scopedCredentials,
-      profile = process.env.AWS_PROFILE,
-    } = runtime ? this.getRuntimeAuth() : { apiKey: this.getApiKey() };
+    const { apiKey, scopedCredentials, profile = process.env.AWS_PROFILE } = this.getRuntimeAuth();
     const authContext = fingerprintBedrockIdentity(
       region,
       endpoint,
@@ -282,8 +278,8 @@ export abstract class AwsBedrockGenericProvider {
     return { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials };
   }
 
-  protected isCurrentClient(client: object, runtime = false): boolean {
-    return isCurrentBedrockClient(client, this.clientSettings(runtime).clientScope);
+  protected isCurrentClient(client: object): boolean {
+    return isCurrentBedrockClient(client, this.clientSettings().clientScope);
   }
 
   private async createClient<Client extends BedrockRuntime | BedrockAgentRuntimeClient>(
@@ -291,7 +287,7 @@ export abstract class AwsBedrockGenericProvider {
     makeClient: (options: ClientOptions) => Client,
   ): Promise<Client> {
     const { authContext, clientScope, region, apiKey, profile, endpoint, scopedCredentials } =
-      this.clientSettings(kind === 'runtime');
+      this.clientSettings();
     const environmentCredentials = profile || apiKey ? undefined : readEnvironmentCredentials();
     const configuredCredentials = scopedCredentials ?? (await this.getCredentials(apiKey));
     if (kind !== 'runtime' && (configuredCredentials || apiKey)) {
@@ -344,7 +340,7 @@ export abstract class AwsBedrockGenericProvider {
   }
 
   async getBedrockInstance() {
-    if (!this.bedrock || !this.isCurrentClient(this.bedrock, true)) {
+    if (!this.bedrock || !this.isCurrentClient(this.bedrock)) {
       const { BedrockRuntime } = await import('@aws-sdk/client-bedrock-runtime').catch((err) => {
         logger.error('Error loading @aws-sdk/client-bedrock-runtime', { error: err });
         throw new Error(
