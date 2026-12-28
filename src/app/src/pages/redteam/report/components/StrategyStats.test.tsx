@@ -228,6 +228,19 @@ describe('StrategyStats', () => {
       expect(successfulTab).toHaveClass('whitespace-normal', 'text-xs', 'sm:text-sm');
     });
 
+    it('treats prototype names as ordinary plugin IDs', async () => {
+      render(
+        <StrategyStats
+          strategyStats={strategyStats}
+          failuresByPlugin={{ constructor: failuresByPlugin['plugin-A'] }}
+          passesByPlugin={{}}
+          plugins={[]}
+        />,
+      );
+      await openStrategyDrawer('prompt-injection');
+      expect(within(await screen.findByRole('table')).getByText('constructor')).toBeInTheDocument();
+    });
+
     it('should display a table of plugin performance for the selected strategy in the drawer', async () => {
       render(
         <StrategyStats
