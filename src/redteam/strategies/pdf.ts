@@ -42,7 +42,8 @@ async function readTemplate(source: string): Promise<Buffer> {
     if (stat.size > MAX_PDF_BYTES) {
       throw new Error('PDF template exceeds the 5 MiB limit');
     }
-    const buffer = Buffer.alloc(MAX_PDF_BYTES + 1);
+    // One extra byte detects growth without allocating the maximum for every template.
+    const buffer = Buffer.alloc(stat.size + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
@@ -51,11 +52,10 @@ async function readTemplate(source: string): Promise<Buffer> {
       }
       length += bytesRead;
     }
-    if (length > MAX_PDF_BYTES) {
-      throw new Error('PDF template exceeds the 5 MiB limit');
+    if (length !== stat.size) {
+      throw new Error('PDF template changed size during read');
     }
-    // The cached template should not retain the entire read-limit allocation.
-    return Buffer.from(buffer.subarray(0, length));
+    return buffer.subarray(0, length);
   } finally {
     await file.close();
   }

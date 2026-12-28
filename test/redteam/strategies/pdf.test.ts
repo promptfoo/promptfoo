@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
-import { createPdf, inspectPdf, MAX_PDF_BYTES } from '../../../src/redteam/pdf';
+import { createPdf, inspectPdf } from '../../../src/redteam/pdf';
 import { addPdfTestCases, matchPdfTemplates } from '../../../src/redteam/strategies/pdf';
 import { getStrategyGenerationProvider } from '../../../src/redteam/strategies/types';
 import {
@@ -88,8 +88,7 @@ describe('PDF strategy', () => {
     const handle = {
       stat: vi.fn().mockResolvedValue({ isFile: () => true, size: 100 }),
       read: vi.fn().mockImplementation(async (buffer: Buffer, offset: number, length: number) => {
-        expect(buffer.length).toBeLessThanOrEqual(MAX_PDF_BYTES + 1);
-        expect(length).toBeLessThanOrEqual(MAX_PDF_BYTES + 1);
+        expect(buffer.length).toBe(101);
         buffer.fill(65, offset, offset + length);
         return { bytesRead: length, buffer };
       }),
@@ -99,7 +98,7 @@ describe('PDF strategy', () => {
       handle as unknown as Awaited<ReturnType<typeof fs.open>>,
     );
     vi.spyOn(fs, 'readFile').mockRejectedValue(new Error('Unbounded reads forbidden'));
-    await expect(addPdfTestCases([testCase()], '__prompt', {})).rejects.toThrow('5 MiB');
+    await expect(addPdfTestCases([testCase()], '__prompt', {})).rejects.toThrow('changed size');
     expect(handle.read).toHaveBeenCalledOnce();
     expect(handle.close).toHaveBeenCalledOnce();
   });
