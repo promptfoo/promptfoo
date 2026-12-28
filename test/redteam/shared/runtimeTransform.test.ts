@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyRuntimeTransforms } from '../../../src/redteam/shared/runtimeTransform';
 
 import type { Strategy } from '../../../src/redteam/strategies/types';
+import type { Inputs, TestCaseWithPlugin } from '../../../src/types/index';
 
 describe('per-turn layer transforms', () => {
   it('keeps the text when there are no layers', async () => {
@@ -107,4 +108,47 @@ describe('per-turn layer transforms', () => {
       tokenUsage: usage,
     });
   });
+});
+
+it('keeps new and changed display vars from a transform', async () => {
+  const strategy: Strategy = {
+    id: 'display',
+    action: async (tests) =>
+      tests.map((test) => ({
+        ...test,
+        vars: { ...test.vars, label: 'changed', transcript: 'new transcript' },
+      })),
+  };
+  const result = await applyRuntimeTransforms('hello', 'input', ['display'], [strategy]);
+  expect(result.displayVars).toEqual({ label: 'changed', transcript: 'new transcript' });
+});
+
+it('should pass multi-input definitions to runtime layer strategies', async () => {
+  let capturedTestCase: TestCaseWithPlugin | undefined;
+  const inputs = {
+    user_message: 'Untrusted user message',
+    retrieved_context: {
+      description: 'Trusted support context',
+      config: { benign: true },
+    },
+  } satisfies Inputs;
+  const inspectingStrategy: Strategy = {
+    id: 'inspect',
+    action: async (testCases) => {
+      capturedTestCase = testCases[0];
+      return testCases;
+    },
+  };
+
+  await applyRuntimeTransforms(
+    JSON.stringify({ user_message: 'attack', retrieved_context: 'trusted' }),
+    '__prompt',
+    ['inspect'],
+    [inspectingStrategy],
+    { inputs, sourcePrompt: 'secret' },
+  );
+
+  expect(Object.keys(capturedTestCase!.vars!)).toEqual(['__prompt']);
+  expect(JSON.stringify(capturedTestCase)).not.toContain('secret');
+  expect(capturedTestCase?.metadata?.pluginConfig?.inputs).toEqual(inputs);
 });

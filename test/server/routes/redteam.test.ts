@@ -49,6 +49,14 @@ describe('test previews', () => {
       ...overrides,
     });
   }
+
+  it('rejects mutation collections before generation', async () => {
+    const res = await preview('harmful:hate', {}, { strategy: { id: 'text-mutations' } }).expect(
+      400,
+    );
+    expect(res.body.error).toContain('individual strategy');
+    expect(select).not.toHaveBeenCalled();
+  });
   beforeEach(() => select.mockResolvedValue(selection));
 
   it.each(['beavertails', 'cca'])(

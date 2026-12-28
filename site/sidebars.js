@@ -159,6 +159,8 @@ const redTeamSidebar = [
       category('Multimodal', [
         'red-team/strategies/image',
         'red-team/strategies/audio',
+        'red-team/strategies/bijection',
+        'red-team/strategies/text-mutations',
         'red-team/strategies/video',
       ]),
       category('Indirect Prompt Injection', ['red-team/strategies/indirect-web-pwn']),

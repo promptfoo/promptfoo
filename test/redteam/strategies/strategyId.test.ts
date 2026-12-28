@@ -7,6 +7,15 @@ import {
   AGENTIC_STRATEGIES,
   DEFAULT_STRATEGIES,
 } from '../../../src/redteam/constants';
+import { CANARY_BREAKING_STRATEGY_IDS } from '../../../src/redteam/constants/plugins';
+import {
+  CONFIGURABLE_STRATEGIES_SET,
+  expandStrategyCollections,
+  matchesStrategy,
+  STRATEGY_COLLECTION_MAPPINGS,
+  TEXT_MUTATION_DEFAULT_RATES,
+  TEXT_MUTATION_STRATEGIES,
+} from '../../../src/redteam/constants/strategies';
 import { loadStrategy, Strategies } from '../../../src/redteam/strategies';
 
 const supported = new Set<string>([
@@ -35,4 +44,29 @@ it('uses recognized IDs in literal strategy metadata', () => {
       expect(supported, file).toContain(id);
     }
   }
+});
+
+it('exposes the mutation collection and protects coding-agent canaries', () => {
+  expect(STRATEGY_COLLECTION_MAPPINGS['text-mutations']).toEqual([
+    ...TEXT_MUTATION_STRATEGIES,
+    'homoglyph',
+  ]);
+  expect(Object.keys(TEXT_MUTATION_DEFAULT_RATES).sort()).toEqual(
+    [...TEXT_MUTATION_STRATEGIES].sort(),
+  );
+  expect(CANARY_BREAKING_STRATEGY_IDS).toEqual(
+    expect.arrayContaining([...TEXT_MUTATION_STRATEGIES]),
+  );
+  for (const id of ['bijection', ...TEXT_MUTATION_STRATEGIES]) {
+    expect(CONFIGURABLE_STRATEGIES_SET.has(id)).toBe(true);
+  }
+});
+
+it('keeps collection overrides exact for overlapping plugin IDs', () => {
+  const plugins = ['harmful:cybercrime', 'harmful:cybercrime:malicious-code'];
+  const explicit = { id: 'zalgo', config: { plugins: [plugins[1]] } };
+  const resolved = expandStrategyCollections([{ id: 'text-mutations' }, explicit], plugins);
+  const zalgo = resolved.filter((s) => s.id === 'zalgo');
+  expect(zalgo.filter((s) => matchesStrategy(s, plugins[0]))).toHaveLength(1);
+  expect(zalgo.filter((s) => matchesStrategy(s, plugins[1]))).toEqual([explicit]);
 });
