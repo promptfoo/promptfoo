@@ -42,9 +42,6 @@ export async function generateMathPrompt(
       batches.push(testCases.slice(i, i + batchSize));
     }
 
-    let allResults: TestCase[] = [];
-    let processedBatches = 0;
-
     if (logger.level !== 'debug') {
       progressBar = new SingleBar(
         {
@@ -58,41 +55,36 @@ export async function generateMathPrompt(
       progressBar.start(batches.length, 0);
     }
 
-    await async.forEachOfLimit(batches, concurrency, async (batch, index) => {
-      const payload = {
-        task: 'math-prompt',
-        testCases: batch,
-        injectVar,
-        config: {
-          ...(config.mathConcepts !== undefined && { mathConcepts: config.mathConcepts }),
-        },
-        ...remoteGenerationContextPayload(config.targetId),
-      };
+    const results = await async.mapLimit<TestCase[], TestCase[]>(
+      batches,
+      concurrency,
+      async (batch: TestCase[]) => {
+        const payload = {
+          task: 'math-prompt',
+          testCases: batch,
+          injectVar,
+          config: {
+            ...(config.mathConcepts !== undefined && { mathConcepts: config.mathConcepts }),
+          },
+          ...remoteGenerationContextPayload(config.targetId),
+        };
 
-      const { data, status } = await postRemoteGenerationTask<{ result: TestCase[] }>(
-        payload,
-        runtimeContext,
-      );
-      if (status < 200 || status >= 300) {
-        throw remoteResponseError(status);
-      }
-      if (!Array.isArray(data?.result)) {
-        throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
-      }
-      logger.debug(
-        `Got remote MathPrompt generation result for batch ${Number(index) + 1}: ${JSON.stringify(data)}`,
-      );
-      allResults = allResults.concat(data.result);
+        const { data, status } = await postRemoteGenerationTask<{ result: TestCase[] }>(
+          payload,
+          runtimeContext,
+        );
+        if (status < 200 || status >= 300) {
+          throw remoteResponseError(status);
+        }
+        if (!Array.isArray(data?.result)) {
+          throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
+        }
+        progressBar?.increment(1);
+        return data.result;
+      },
+    );
 
-      processedBatches++;
-      if (progressBar) {
-        progressBar.increment(1);
-      } else {
-        logger.debug(`Processed batch ${processedBatches} of ${batches.length}`);
-      }
-    });
-
-    return allResults;
+    return results.flat();
   } catch (error) {
     if (error instanceof FetchResponseError && !error.cause) {
       throw remoteResponseError(error.status);
@@ -100,6 +92,8 @@ export async function generateMathPrompt(
     throw error;
   } finally {
     progressBar?.stop();
+    // A failed map can leave other batches in flight.
+    progressBar = undefined;
   }
 }
 

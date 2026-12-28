@@ -66,9 +66,13 @@ it.each([
   [200, '<html>private</html>', 'Remote MathPrompt generation returned invalid JSON (HTTP 200).'],
   [503, '{"result":[]}', 'Remote MathPrompt generation failed (HTTP 503).'],
   [200, '{}', 'Invalid remote MathPrompt response: expected an array of test cases.'],
-] as const)('preserves the sanitized HTTP %s failure if fallback fails', async (status, body, message) => {
-  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
-  http.mockResolvedValueOnce(new Response(body, {status}))
-    .mockResolvedValueOnce(Response.json(createCompletedResponse('invalid json')));
-  await expect(addMathPrompt(seeds, 'query', {})).rejects.toMatchObject({message});
-});
+] as const)(
+  'preserves the sanitized HTTP %s failure if fallback fails',
+  async (status, body, message) => {
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
+    http
+      .mockResolvedValueOnce(new Response(body, { status }))
+      .mockResolvedValueOnce(Response.json(createCompletedResponse('invalid json')));
+    await expect(addMathPrompt(seeds, 'query', {})).rejects.toMatchObject({ message });
+  },
+);
