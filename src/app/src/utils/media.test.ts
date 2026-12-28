@@ -554,3 +554,11 @@ it('normalizes references separated by prose, newlines, and tabs', () => {
     `![media](</api/blobs/${hash}>)`,
   );
 });
+
+it.each(['/api/blobs/' + 'z'.repeat(64), 'storageRef:../secret', 'promptfoo://blob/invalid'])(
+  'does not reinterpret a rejected reference as inline media: %s',
+  (uri) => {
+    expect(resolveAudioSource(undefined, uri)).toBeNull();
+    expect(resolveImageSource(uri)).toBeUndefined();
+  },
+);

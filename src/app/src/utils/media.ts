@@ -250,7 +250,7 @@ export function resolveAudioSource(
   }
 
   const data = audio?.data || fallbackContent;
-  if (!data || data.startsWith('file://')) {
+  if (!data || data.startsWith('file://') || isMediaRef(data) || isLegacyMediaPath(data)) {
     return null;
   }
 
@@ -273,7 +273,11 @@ export function resolveImageSource(
     }
     // Allow base64-ish payloads that are purely non-whitespace and use common base64/url-safe chars
     // Require a minimum length to avoid misclassifying short strings (e.g., session IDs) as images.
-    if (image.length >= 60 && /^[A-Za-z0-9+/=_-]+$/.test(image)) {
+    if (
+      image.length >= 60 &&
+      !LEGACY_MEDIA_PREFIX.test(image) &&
+      /^[A-Za-z0-9+/=_-]+$/.test(image)
+    ) {
       return `data:image/png;base64,${image}`;
     }
     return undefined;
