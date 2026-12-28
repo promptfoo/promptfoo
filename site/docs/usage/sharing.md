@@ -24,11 +24,15 @@ Replace `my-eval-id` with the ID of the eval you want to upload. Without an ID, 
 
 ## Web Interface Sharing
 
+### Share an Eval via Web Interface
+
 In the local viewer, review the eval and your sharing destination **before** selecting **Eval actions → Share**. Once the destination check passes, the upload starts automatically. The dialog shows the URL or setup instructions.
 
 ![Share button location in web interface](/img/docs/usage/sharing-webui.png)
 
-For hosted evals, see [link access and public visibility](/docs/enterprise/findings.md#share-an-existing-eval).
+### Sharing Behavior by Setup Type
+
+The local viewer uploads a copy to the configured sharing service. For hosted evals, see [link access and public visibility](/docs/enterprise/findings.md#share-an-existing-eval).
 
 ## Sharing Specific Evals
 
