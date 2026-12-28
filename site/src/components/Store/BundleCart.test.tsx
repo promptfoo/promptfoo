@@ -186,7 +186,7 @@ it.each([
 });
 
 it('changes only the selected bundle and displays the final replacement subtotal', async () => {
-  const other = group('group-2', 3, [
+  const other = group('individual', 3, [
     variant('shirt-small-other', 'Medium'),
     variant('sticker-large-other', 'Medium'),
   ]);

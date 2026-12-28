@@ -47,18 +47,13 @@ export const storage = {
 
 // Input validation helpers
 function validateVariantId(variantId: string): void {
-  if (!variantId || typeof variantId !== 'string' || variantId.trim() === '') {
+  if (typeof variantId !== 'string' || !variantId.trim()) {
     throw new Error('Invalid variant ID');
   }
 }
 
 function validateQuantity(quantity: number): void {
-  if (
-    typeof quantity !== 'number' ||
-    quantity < 1 ||
-    quantity > 99 ||
-    !Number.isInteger(quantity)
-  ) {
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
     throw new Error('Quantity must be an integer between 1 and 99');
   }
 }
@@ -171,7 +166,7 @@ export function useCart() {
       setError(null);
       try {
         const updatedCart = await addItems(items, cart?.id);
-        if (!cart) storage.setItem(CART_STORAGE_KEY, updatedCart.id);
+        if (cart?.id !== updatedCart.id) storage.setItem(CART_STORAGE_KEY, updatedCart.id);
         setCart(updatedCart);
         return updatedCart;
       } finally {
@@ -202,11 +197,11 @@ export function useCart() {
   const replaceBundle = useCallback(
     async (groupedId: string, quantity: number) => {
       if (!cart) return;
-      const batches = new Map<string, FourthwallCartRequestItem[]>();
+      const batches = new Map<string | undefined, FourthwallCartRequestItem[]>();
       for (const item of cart.items) {
         const nextQuantity = item.groupedBy?.groupedId === groupedId ? quantity : item.quantity;
         if (nextQuantity === 0) continue;
-        const key = item.groupedBy?.groupedId ?? 'individual';
+        const key = item.groupedBy?.groupedId;
         const items = batches.get(key) ?? [];
         items.push({
           variantId: item.variant.id,
@@ -214,11 +209,6 @@ export function useCart() {
           ...(item.groupedBy ? { bundleId: item.groupedBy.bundleId } : {}),
         });
         batches.set(key, items);
-      }
-      if (batches.size === 0) {
-        storage.removeItem(CART_STORAGE_KEY);
-        setCart(null);
-        return;
       }
       // Each bundle configuration needs its own request. Publish the new cart ID
       // only after every batch succeeds so a failure leaves the original intact.
@@ -228,8 +218,10 @@ export function useCart() {
       }
       if (replacement) {
         storage.setItem(CART_STORAGE_KEY, replacement.id);
-        setCart(replacement);
+      } else {
+        storage.removeItem(CART_STORAGE_KEY);
       }
+      setCart(replacement ?? null);
       return replacement;
     },
     [cart],
