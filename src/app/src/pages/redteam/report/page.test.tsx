@@ -8,7 +8,9 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ReportPage from './page';
 
-vi.mock('./components/Report', () => ({ default: () => <h1>Selected report</h1> }));
+vi.mock('./components/Report', () => ({
+  default: ({ evalId }: { evalId: string }) => <h1 data-id={evalId}>Selected report</h1>,
+}));
 vi.mock('./components/ReportIndex', () => ({ default: () => <h1>All reports</h1> }));
 
 const email = 'reader@example.com';
@@ -35,7 +37,9 @@ it('follows same-page selection and clearing of the report ID', async () => {
   visit('/reports');
   await screen.findByText('All reports');
   await act(() => router.navigate('/reports?evalId=custom-id!'));
-  await screen.findByText('Selected report');
+  expect(await screen.findByText('Selected report')).toHaveAttribute('data-id', 'custom-id!');
+  await act(() => router.navigate('/reports?evalId=next'));
+  expect(screen.getByText('Selected report')).toHaveAttribute('data-id', 'next');
   expect(screen.queryByText('All reports')).not.toBeInTheDocument();
   await act(() => router.navigate('/reports?evalId='));
   await screen.findByText('All reports');

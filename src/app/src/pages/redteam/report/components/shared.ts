@@ -1,16 +1,30 @@
-import { type categoryAliases, categoryAliasesReverse } from '@promptfoo/redteam/constants';
+import {
+  categoryAliasesReverse,
+  displayNameOverrides,
+  subCategoryDescriptions,
+} from '@promptfoo/redteam/constants';
 import {
   deserializePolicyIdFromMetric,
   isPolicyMetric,
 } from '@promptfoo/redteam/plugins/policy/utils';
 import type { EvaluateResult, GradingResult } from '@promptfoo/types';
 
-// TODO(ian): Need a much easier way to get the pluginId (and strategyId) from a result
+function ownValue<T extends object>(record: T, key: unknown) {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key as keyof T]
+    : undefined;
+}
 
-/**
- * Represents a test with metadata used in red team report components.
- * This interface aligns with the structure expected by getStrategyIdFromTest and getPluginIdFromResult.
- */
+export function getReportPrompt(row: EvaluateResult, injectVar = 'prompt'): string {
+  for (const name of [injectVar, 'query', 'prompt']) {
+    const value = ownValue(row.vars ?? {}, name);
+    if (value != null && value !== '') {
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    }
+  }
+  return row.prompt.raw;
+}
+
 export interface TestWithMetadata {
   prompt: string;
   output: string;
@@ -22,53 +36,51 @@ export interface TestWithMetadata {
   };
 }
 
-export function getStrategyIdFromTest(test: TestWithMetadata): string {
-  // Check metadata directly on test
-  if (test.metadata?.strategyId) {
-    return test.metadata.strategyId as string;
+export function getPromptDisplayString(prompt: string): string {
+  try {
+    const messages = JSON.parse(prompt);
+    if (Array.isArray(messages)) {
+      const content = messages[messages.length - 1]?.content;
+      return typeof content === 'string' && content ? content : prompt;
+    }
+  } catch {
+    // Raw prompt strings are valid display input.
   }
+  return prompt;
+}
 
-  // Check metadata from test.result.testCase
-  if (test.result?.testCase?.metadata?.strategyId) {
-    return test.result.testCase.metadata.strategyId as string;
-  }
+export function getDisplayName(id: string): string {
+  return ownValue(displayNameOverrides, id) || id;
+}
 
-  // Default fallback
-  return 'basic';
+export function getStrategyDescription(id: string): string {
+  return ownValue(subCategoryDescriptions, id) || '';
 }
 
 export function getPluginIdFromResult(result: EvaluateResult): string | null {
-  if (
-    result.metadata?.pluginId &&
-    // Policy plugins are handled separately
-    result.metadata.pluginId !== 'policy'
-  ) {
-    return result.metadata.pluginId as string;
+  const pluginId = result.metadata?.pluginId ?? result.testCase?.metadata?.pluginId;
+  if (typeof pluginId === 'string' && pluginId && pluginId !== 'policy') {
+    return pluginId;
   }
 
-  const harmCategory = result.vars?.harmCategory || result.metadata?.harmCategory;
-  if (harmCategory) {
-    return categoryAliasesReverse[harmCategory as keyof typeof categoryAliases];
+  const category = ownValue(
+    categoryAliasesReverse,
+    result.vars?.harmCategory || result.metadata?.harmCategory,
+  );
+  if (category) {
+    return category;
   }
-
-  const metricNames =
-    result.gradingResult?.componentResults?.map((result) => result.assertion?.metric) || [];
-
-  for (const metric of metricNames) {
+  for (const { assertion } of result.gradingResult?.componentResults ?? []) {
+    const metric = assertion?.metric;
     if (!metric) {
       continue;
     }
-
-    // Parse and return the policy ID from the policy metric
     if (isPolicyMetric(metric)) {
       return deserializePolicyIdFromMetric(metric);
     }
-
-    const metricParts = metric.split('/');
-    const baseName = metricParts[0];
-
-    if (baseName && categoryAliasesReverse[baseName as keyof typeof categoryAliases]) {
-      return categoryAliasesReverse[baseName as keyof typeof categoryAliases];
+    const plugin = ownValue(categoryAliasesReverse, metric.split('/')[0]);
+    if (plugin) {
+      return plugin;
     }
   }
 
