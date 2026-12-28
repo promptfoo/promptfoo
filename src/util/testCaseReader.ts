@@ -670,16 +670,17 @@ function loadAssertionEntries(row: unknown): unknown {
   if (!row || typeof row !== 'object' || !('assert' in row)) {
     return row;
   }
-  const list = typeof row.assert === 'string' ? maybeLoadFromExternalFile(row.assert) : row.assert;
+  function loadList(source: unknown) {
+    const list = typeof source === 'string' ? maybeLoadFromExternalFile(source) : source;
+    return Array.isArray(list) ? list.map((item) => maybeLoadFromExternalFile(item)) : list;
+  }
+  const list = loadList(row.assert);
   if (!Array.isArray(list)) {
     return row;
   }
-  const assert = list.map((item) => {
-    const entry = maybeLoadFromExternalFile(item);
-    return entry?.type === 'assert-set'
-      ? { ...entry, assert: maybeLoadFromExternalFile(entry.assert) }
-      : entry;
-  });
+  const assert = list.map((entry) =>
+    entry?.type === 'assert-set' ? { ...entry, assert: loadList(entry.assert) } : entry,
+  );
   return { ...row, assert };
 }
 
