@@ -73,7 +73,7 @@ function isSecretParameterName(name: string): boolean {
   });
 }
 
-function isSecretParameter(name: string, value: string | undefined): boolean {
+export function isSecretParameter(name: string, value: string | undefined): boolean {
   // Boolean controls such as includeCredentials are settings, not credential values.
   if (
     /^(?:true|false)$/i.test(value ?? '') &&

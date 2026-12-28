@@ -38,6 +38,19 @@ const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.usage.cache_creation_input_tokens',
 ]);
 
+/** Preserve recognized token-count fields even when extending credential-name detection. */
+export function isSensitiveTraceAttribute(
+  key: string,
+  additionalCheck?: (key: string) => boolean,
+): boolean {
+  const lowerKey = key.toLowerCase();
+  return (
+    !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
+    (SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, '')) ||
+      additionalCheck?.(key) === true)
+  );
+}
+
 export function sanitizeTraceAttributes(
   attributes: Record<string, any> | null | undefined,
   options: AttributeSanitizationOptions = {},
@@ -85,11 +98,7 @@ export function sanitizeTraceAttributes(
           options.onRedact?.(value);
           return [key, '[REDACTED]'];
         }
-        if (
-          sanitizeSensitiveAttributes &&
-          !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
-          SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
-        ) {
+        if (sanitizeSensitiveAttributes && isSensitiveTraceAttribute(lowerKey)) {
           return [key, '<redacted>'];
         }
         return [key, sanitizeValue(lowerKey, value)];
