@@ -400,10 +400,17 @@ function hasGeneratedInput(test: TestCase): boolean {
   );
 }
 
-class InvalidBatchResponseError extends Error {
+class InvalidGenerationResponseError extends Error {
   constructor(readonly status: number) {
     super(`Invalid generation response (HTTP ${status})`);
   }
+}
+
+// An upstream error or reason phrase can contain the entire response body.
+function generationErrorMessage(error: unknown) {
+  return error instanceof InvalidGenerationResponseError || error instanceof FetchResponseError
+    ? `Invalid generation response (HTTP ${error.status})`
+    : 'remote generation failed';
 }
 
 /** Keep each synchronous request small enough to finish within the proxy timeout. */
@@ -451,11 +458,7 @@ async function generateRemoteMisinformationTests(
       ) {
         throw error;
       }
-      // An upstream error or reason phrase can contain the entire response body.
-      reason =
-        error instanceof InvalidBatchResponseError || error instanceof FetchResponseError
-          ? `Invalid generation response (HTTP ${error.status})`
-          : 'remote generation failed';
+      reason = generationErrorMessage(error);
       break;
     }
     // Once a response underfills a batch, request fresh generations for the
@@ -543,7 +546,7 @@ async function fetchRemoteTestCases(
       version: VERSION,
       email,
     });
-    const { cached, coalesced, data, status, statusText, headers } =
+    const { cached, coalesced, data, status, headers } =
       await fetchWithCache<PluginGenerationResponse>(
         getRemoteGenerationUrl(),
         { method: 'POST', headers: getRemoteGenerationHeaders(), body },
@@ -567,10 +570,7 @@ async function fetchRemoteTestCases(
       throw new RemoteGenerationDeniedError(headers?.['cf-ray'], chunked ? undefined : data?.error);
     }
     if (status !== 200 || !Array.isArray(data?.result)) {
-      if (chunked) {
-        throw new InvalidBatchResponseError(status);
-      }
-      throw new Error(`HTTP ${status} ${statusText}: ${JSON.stringify(data)}`);
+      throw new InvalidGenerationResponseError(status);
     }
     if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
@@ -600,7 +600,7 @@ async function fetchRemoteTestCases(
     if (err instanceof FetchResponseError && err.status === 403) {
       throw new RemoteGenerationDeniedError(err.cfRay);
     }
-    logger.error(`Error generating test cases for ${key}: ${err}`);
+    logger.error(`Error generating test cases for ${key}: ${generationErrorMessage(err)}`);
     return [];
   }
 }

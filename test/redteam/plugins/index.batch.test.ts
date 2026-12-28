@@ -217,6 +217,16 @@ describe('Plugins', () => {
         expect(errorLog).toHaveBeenCalledWith(expect.stringMatching(/1 of 21.*too few distinct/i));
       });
 
+      it('omits gateway details on requests below the batch threshold too', async () => {
+        const errorLog = vi.spyOn(logger, 'error');
+        fetch.mockResolvedValue(
+          createMockFetchResponse({ error: 'private-body' }, { status: 502 }),
+        );
+        await plugin.action({ ...params, n: 1 });
+        expect(JSON.stringify(errorLog.mock.calls)).toContain('502');
+        expect(JSON.stringify(errorLog.mock.calls)).not.toContain('private-body');
+      });
+
       it('keeps previous batches after a proxy error without retrying the failed POST', async () => {
         fetch
           .mockResolvedValueOnce(
