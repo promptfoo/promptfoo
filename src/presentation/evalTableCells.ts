@@ -83,7 +83,8 @@ export function tableVariables(
   indent?: number,
 ) {
   return names.map((name) => {
-    const value = vars?.[name] ?? '';
+    const value =
+      vars && Object.prototype.hasOwnProperty.call(vars, name) ? (vars[name] ?? '') : '';
     if (name === 'sessionId' && value === '') {
       for (const cell of row.outputs) {
         const session = sessionFromMetadata(cell);

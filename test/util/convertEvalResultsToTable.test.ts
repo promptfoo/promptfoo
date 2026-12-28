@@ -112,3 +112,16 @@ it('keeps skipped columns and uses the first usable session in prompt order with
   expect(table.body[0].outputs[1]).toBeUndefined();
   expect(table.body[1].vars[table.head.vars.indexOf('sessionId')]).toBe('0');
 });
+
+it('aligns display variables named like object properties without inheriting missing cells', () => {
+  const table = convert([
+    {
+      testIdx: 0,
+      vars: {},
+      response: { metadata: { transformDisplayVars: { constructor: 'a' } } },
+    },
+    { testIdx: 1, vars: {} },
+  ]);
+  expect(table.head.vars).toEqual(['constructor']);
+  expect(table.body.map((row) => row.vars)).toEqual([['a'], ['']]);
+});

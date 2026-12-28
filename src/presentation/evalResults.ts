@@ -12,7 +12,7 @@ import type {
 } from '../types/index';
 
 function displayVariables(result: EvaluateResult) {
-  const vars = { ...result.vars };
+  const vars: Vars = Object.assign(Object.create(null), result.vars);
   const actualPrompt =
     getActualPrompt(result.response) || (result.metadata?.redteamFinalPrompt as string);
   if (actualPrompt) {
