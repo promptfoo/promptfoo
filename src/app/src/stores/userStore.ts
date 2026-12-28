@@ -53,28 +53,28 @@ export const useUserStore = create<UserState>((set, getState) => ({
     }
   },
   fetchUserId: async () => {
-    if (getState().userId) {
+    const { authVersion, userId } = getState();
+    if (userId) {
       return;
     }
     try {
-      const userId = await fetchUserId();
-      set({ userId: userId || null });
+      const id = await fetchUserId();
+      if (getState().authVersion === authVersion && !getState().userId) {
+        set({ userId: id || null });
+      }
     } catch (error) {
       console.error('Error fetching user ID:', error);
-      set({ userId: null });
     }
   },
   logout: async () => {
-    const response = await callApi('/user/logout', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
+    const { authVersion } = getState();
+    const response = await callApi('/user/logout', { method: 'POST' });
     if (!response.ok) {
       throw new Error('Logout failed. Please try again.');
     }
-    getState().clearUser();
+    if (getState().authVersion === authVersion) {
+      getState().clearUser();
+    }
   },
   clearUser: () =>
     set((state) => ({

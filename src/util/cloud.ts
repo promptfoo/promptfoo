@@ -29,7 +29,9 @@ export interface ResolvedCloudTeam {
   autoShareDiscovery?: { initial: string; selected: string };
 }
 
-const pendingTeamRecovery = new Map<string, Promise<void>>();
+// Retain only a guarded first discovery, scoped to the evaluation that requested it.
+export const teamDiscovery = new AsyncLocalStorage<Pick<ResolvedCloudTeam, 'autoShareDiscovery'>>();
+const pendingTeamRecovery = new Map<string, ReturnType<typeof resolveCloudTeam>>();
 
 /** Recover a pending team selection before an unscoped Cloud task starts. */
 export async function ensureCloudTeamContext(url?: string, targetId?: string): Promise<void> {
@@ -42,13 +44,17 @@ export async function ensureCloudTeamContext(url?: string, targetId?: string): P
   }
   let pending = pendingTeamRecovery.get(request.sessionId);
   if (!pending) {
-    pending = resolveCloudTeam().then(() => undefined);
+    pending = resolveCloudTeam();
     pendingTeamRecovery.set(request.sessionId, pending);
   }
   try {
-    await pending;
+    const team = await pending;
     if (cloudConfig.getRequestConfig().sessionId !== request.sessionId) {
       throw new Error('Cloud login changed while selecting a team. Retry the operation.');
+    }
+    const scope = teamDiscovery.getStore();
+    if (scope && team?.autoShareDiscovery) {
+      scope.autoShareDiscovery ??= team.autoShareDiscovery;
     }
   } finally {
     if (pendingTeamRecovery.get(request.sessionId) === pending) {

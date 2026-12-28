@@ -385,10 +385,12 @@ describe('cloud config sources', () => {
   });
 
   it('blocks target dispatch when the project is denied', async () => {
-    const metadata = { project: 'restricted' };
+    const metadata = { project: 'restricted', configId: uuid, teamId: 'tenant' };
     const local = file('config.yaml', { ...base, providers: [targetProvider], metadata });
-    http.mockImplementation(async () =>
-      Response.json({ error: 'Missing license' }, { status: 403 }),
+    http.mockImplementation(async ({ url }) =>
+      url === host + '/version'
+        ? Response.json({ buildDate: '2025-09-03T14:49:11Z' })
+        : Response.json({ error: 'Missing license' }, { status: 403 }),
     );
     const denied = run({ config: [local] });
     await expect(denied).rejects.toBeInstanceOf(cloud.ConfigPermissionError);

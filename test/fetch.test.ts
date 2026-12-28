@@ -31,13 +31,7 @@ vi.mock('../src/logger', () => ({
   logRequestResponse: vi.fn(),
 }));
 vi.mock('../src/globalConfig/cloud', () => ({
-  cloudConfig: {
-    getApiHost: vi.fn(),
-    getApiKey: vi.fn(),
-    getAuthHeaderName: vi.fn(),
-    getCurrentOrganizationId: vi.fn(),
-    getCurrentTeamId: vi.fn(),
-  },
+  cloudConfig: { getRequestConfig: vi.fn() },
 }));
 
 vi.mock('undici', async (importOriginal) => {
@@ -58,8 +52,14 @@ beforeEach(() => {
     ...Object.fromEntries(PROXY_ENV_KEYS.map((key) => [key, undefined])),
     REQUEST_TIMEOUT_MS: undefined,
   });
-  vi.mocked(cloudConfig.getApiHost).mockReturnValue('https://api.promptfoo.dev');
-  vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('Authorization');
+  vi.mocked(cloudConfig.getRequestConfig).mockReturnValue({
+    apiHost: 'https://api.promptfoo.dev',
+    appUrl: 'https://app.example',
+    authHeaderName: 'Authorization',
+    headers: undefined,
+    sessionId: 'session',
+    teamId: undefined,
+  });
   vi.useFakeTimers({ now: start, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setTimerTickMode('nextTimerAsync');
   transport.mockResolvedValue(new Response());
@@ -236,7 +236,7 @@ describe('fetchWithProxy', () => {
     { host: 'api.promptfoo.dev', skip: true, expected: null },
     { host: 'api.promptfoo.dev.evil.example', skip: undefined, expected: null },
   ])('applies saved Cloud auth at $host with skip=$skip', async ({ host, skip, expected }) => {
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue('old-saved-key');
+    cloudConfig.getRequestConfig().headers = { Authorization: 'Bearer old-saved-key' };
     await fetchWithProxy(`https://${host}/api/v1/task`, {
       headers: { 'X-Custom-Auth': 'Bearer candidate' },
       skipCloudAuthInjection: skip,

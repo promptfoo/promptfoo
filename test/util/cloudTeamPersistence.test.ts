@@ -10,6 +10,7 @@ import {
   resolveCloudTeam,
   resolveTeamFromIdentifier,
   resolveTeamId,
+  teamDiscovery,
 } from '../../src/util/cloud';
 import { getConfigDirectoryPath, setConfigDirectoryPath } from '../../src/util/config/manage';
 import { fetchWithProxy } from '../../src/util/fetch/index';
@@ -369,6 +370,18 @@ describe('team resolution with persisted preferences and environment credentials
     } finally {
       snapshot.mockRestore();
     }
+  });
+
+  it('retains first-discovery consent only for the evaluation that requested recovery', async () => {
+    vi.spyOn(cloudConfig, 'hasPendingTeamSelection').mockReturnValueOnce(true);
+    const initial = cloudConfig.getAutoShareSessionId();
+    await teamDiscovery.run({}, async () => {
+      await ensureCloudTeamContext();
+      const selected = cloudConfig.getAutoShareSessionId();
+      expect(selected).not.toBe(initial);
+      expect(teamDiscovery.getStore()?.autoShareDiscovery).toEqual({ initial, selected });
+    });
+    expect(teamDiscovery.getStore()).toBeUndefined();
   });
 
   it('binds first-run sharing to the team discovered for an environment credential', async () => {

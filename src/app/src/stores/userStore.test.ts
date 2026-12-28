@@ -70,13 +70,30 @@ it.each([
   ['success', async () => new Response()],
   ['HTTP error', async () => new Response(null, { status: 500 })],
   networkError,
-] as const)('posts logout and clears both local identifiers on %s', async (_outcome, respond) => {
+] as const)('keeps the local identity consistent with logout on %s', async (outcome, respond) => {
   const fetchApi = vi.spyOn(globalThis, 'fetch').mockImplementation(respond);
   useUserStore.setState(account);
-  await state().logout();
+  const pending = state().logout();
+  if (outcome === 'success') {
+    await pending;
+    expect(state()).toMatchObject(signedOut);
+  } else {
+    await expect(pending).rejects.toThrow();
+    expect(state()).toMatchObject(account);
+  }
   expect(fetchApi).toHaveBeenCalledExactlyOnceWith(
     '/api/user/logout',
     expect.objectContaining({ method: 'POST' }),
   );
-  expect(state()).toMatchObject(signedOut);
+});
+
+it('discards a pending ID lookup and logout when a new session starts', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: account.userId }))
+    .mockResolvedValueOnce(new Response());
+  state().setEmail(account.email);
+  const pending = Promise.all([state().fetchUserId(), state().logout()]);
+  state().setEmail('other@example.org');
+  await pending;
+  expect(state()).toMatchObject({ email: 'other@example.org', userId: null });
 });

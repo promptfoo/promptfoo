@@ -29,12 +29,6 @@ describe('global config permissions', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it.skipIf(process.platform === 'win32')('rejects special files before reading', () => {
-    fs.mkdirSync(configDir, { recursive: true });
-    fs.symlinkSync('/dev/null', file);
-    expect(readGlobalConfig).toThrow('regular file');
-  });
-
   it('creates and persists an ID on first read', () => {
     const { id } = readGlobalConfig();
     expect(id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
@@ -61,6 +55,12 @@ describe('global config permissions', () => {
   });
 
   describe.skipIf(process.platform === 'win32')('POSIX credential targets', () => {
+    it('rejects special files before reading', () => {
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.symlinkSync('/dev/null', file);
+      expect(readGlobalConfig).toThrow('regular file');
+    });
+
     it('keeps a dangling config symlink intact', () => {
       fs.mkdirSync(configDir);
       fs.symlinkSync('missing.yaml', file);

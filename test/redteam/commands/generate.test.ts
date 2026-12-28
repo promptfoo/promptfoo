@@ -719,9 +719,10 @@ describe('synthesis inputs', () => {
     vi.mocked(resolveTeamId).mockImplementation(async (team) => ({
       id: team ?? 'calling-team',
       name: 'Travel',
+      organizationId: 'org',
     }));
     vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(true);
-    vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://cloud.example.com');
+    vi.stubEnv('PROMPTFOO_CLOUD_API_URL', 'https://cloud.example.com');
     const http = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json([
         { ...custom, severity: Severity.Low },

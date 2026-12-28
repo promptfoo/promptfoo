@@ -37,6 +37,7 @@ import {
   getEvalConfigFromCloud,
   getOrgContext,
   resolveCloudTeam,
+  teamDiscovery,
 } from '../util/cloud';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
@@ -1057,7 +1058,7 @@ async function doEvalWithEnv(
 
     // First team discovery during preflight or sharing can establish the consent destination.
     const consentFor = (team: Awaited<ReturnType<typeof resolveCloudTeam>>) => {
-      const discovery = team?.autoShareDiscovery;
+      const discovery = team?.autoShareDiscovery ?? teamDiscovery.getStore()?.autoShareDiscovery;
       return discovery && discovery.initial === expectedSessionId
         ? discovery.selected
         : expectedSessionId;
@@ -1377,13 +1378,15 @@ async function doEvalWithEnv(
               cliState.withEnvFileOverrides(runEnvFileOverrides, () =>
                 cliState.withEnv(runEnv, () =>
                   providerRegistry.withEvaluation(() =>
-                    runEvaluationWithEnv(
-                      runEnv,
-                      runEnvFileOverrides,
-                      runCommand,
-                      runDefaults,
-                      runOptions,
-                      initialization,
+                    teamDiscovery.run({}, () =>
+                      runEvaluationWithEnv(
+                        runEnv,
+                        runEnvFileOverrides,
+                        runCommand,
+                        runDefaults,
+                        runOptions,
+                        initialization,
+                      ),
                     ),
                   ),
                 ),

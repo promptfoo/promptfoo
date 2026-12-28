@@ -18,8 +18,12 @@ beforeEach(() => {
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue('https://tenant.invalid');
-  vi.spyOn(cloudConfig, 'getAuthHeaders').mockReturnValue({ 'X-Promptfoo-Api-Key': 'synthetic' });
+  vi.spyOn(cloudConfig, 'getRequestConfig').mockReturnValue({
+    ...cloudConfig.getRequestConfig(),
+    apiHost: 'https://tenant.invalid',
+    headers: { 'X-Promptfoo-Api-Key': 'synthetic' },
+    teamId: 'fixture',
+  });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(response));
 });
 
@@ -40,6 +44,7 @@ it.each([
     expect(String(url)).toBe('https://tenant.invalid/api/v1/task');
     expect(options?.method).toBe('POST');
     expect(new Headers(options?.headers).get('x-promptfoo-api-key')).toBe('synthetic');
+    expect(new Headers(options?.headers).get('x-promptfoo-team-id')).toBe('fixture');
     expect(JSON.parse(String(options?.body))).toMatchObject({
       task: 'promptfoo:model',
       model: 'selected',
@@ -53,7 +58,7 @@ it('uses the alternate model and requires a model name and a credential before s
   const fallback = new PromptfooModelProvider('', { model: 'fallback' });
   expect(fallback.id()).toBe('promptfoo:model:fallback');
   expect(() => new PromptfooModelProvider('')).toThrow('Model name is required');
-  vi.mocked(cloudConfig.getAuthHeaders).mockReturnValue(undefined);
+  cloudConfig.getRequestConfig().headers = undefined;
   await expect(fallback.callApi('hi')).rejects.toThrow('promptfoo auth login');
   expect(fetch).not.toHaveBeenCalled();
 });
