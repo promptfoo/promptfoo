@@ -259,7 +259,7 @@ To send an image, use a chat message with an `image_url` content part. See the [
 
 ### Meta Muse and xAI Grok
 
-Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval` to check both endpoints.
+Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval --no-cache --no-share` to check both endpoints. Both requests may incur charges.
 
 ```yaml title="promptfooconfig.yaml"
 prompts: ['Reply with exactly hello in lowercase, without punctuation.']
