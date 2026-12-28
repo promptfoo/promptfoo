@@ -115,7 +115,12 @@ function findLastStatementSemicolon(code: string): number {
  */
 export function buildFunctionBody(code: string): string {
   // Remove trailing semicolons and whitespace for consistent handling
-  const trimmed = code.trim().replace(/;+\s*$/, '');
+  const source = code.trim();
+  let end = source.length;
+  while (source[end - 1] === ';') {
+    end--;
+  }
+  const trimmed = source.slice(0, end);
 
   // Check if the assertion starts with a variable declaration
   if (/^(const|let|var)\s/.test(trimmed)) {
