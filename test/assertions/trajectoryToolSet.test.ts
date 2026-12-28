@@ -49,7 +49,7 @@ describe('trajectory:tool-set', () => {
     );
     expect(result.pass).toBe(false);
     expect(result.reason).toContain('Missing: ["missing"]');
-    expect(result.reason).toContain('Unexpected: ["summarize","exec_command"]');
+    expect(result.reason).toContain('Unexpected tools: 2');
     expect(result.reason).not.toContain('ordinary fixture text');
     expect(check(['lookup'], spans, true).pass).toBe(true);
   });
@@ -70,17 +70,18 @@ describe('trajectory:tool-set', () => {
     expect(check(['look*'], spans).pass).toBe(false);
   });
 
-  it('quotes observed names in diagnostic text', () => {
+  it('omits untrusted observed names from grading reasons', () => {
     const name = 'line one\n"line two"';
     const result = check([], [span('tool call', { 'tool.name': name })]);
-    expect(result.reason).toContain(`Unexpected: ${JSON.stringify([name])}`);
-    expect(result.reason).not.toContain(name);
+    expect(result.reason).toContain('Unexpected tools: 1');
+    expect(result.reason).not.toContain('line one');
   });
 
   it.each([
     'trajectory:tool-set:["{{ tool }}"]',
     'trajectory:tool-set:file://expected.json',
     'not-trajectory:tool-set:[]',
+    'not-trajectory:tool-set:["file://lookup"]',
   ])('grades the CSV cell %s', async (cell) => {
     using _file = vi.spyOn(utils, 'processFileReference').mockReturnValue(['{{ tool }}']);
     const result = await runAssertion({
@@ -96,5 +97,6 @@ describe('trajectory:tool-set', () => {
       },
     });
     expect(result.pass).toBe(true);
+    expect(_file).toHaveBeenCalledTimes(cell.endsWith('file://expected.json') ? 1 : 0);
   });
 });

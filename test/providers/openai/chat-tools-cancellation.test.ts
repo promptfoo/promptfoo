@@ -1,568 +1,317 @@
 import { getEventListeners } from 'node:events';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../src/cache';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as esm from '../../../src/esm';
 import logger from '../../../src/logger';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import * as shared from '../../../src/providers/shared';
-import { createDeferred, mockProcessEnv } from '../../util/utils';
+import { createDeferred } from '../../util/utils';
+import { withoutCache } from './shared';
 
-import type { OpenAiCompletionOptions } from '../../../src/providers/openai/types';
+import type { OpenAiChatConfig } from '../../../src/providers/openai/config';
 
-// Flush promise continuations while the callback or SDK request stays held.
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const calls = ['first', 'second'].map((name) => ({
+  id: 'call-' + name,
+  type: 'function',
+  function: { name, arguments: '{}' },
+}));
+const both = { tool_calls: calls };
 
-function toolCall(name: string) {
-  return { id: `call-${name}`, type: 'function', function: { name, arguments: '{}' } };
+function provider(config: OpenAiChatConfig) {
+  return new OpenAiChatCompletionProvider('fixture', {
+    config: { apiKey: 'key', maxRetries: 0, ...config },
+  });
 }
 
-function toolResponse(names: string[], legacy = false) {
-  return new Response(
-    JSON.stringify({
-      choices: [
-        {
-          message: {
-            role: 'assistant',
-            content: null,
-            ...(legacy
-              ? { function_call: { name: names[0], arguments: '{}' } }
-              : { tool_calls: names.map(toolCall) }),
-          },
-          finish_reason: 'tool_calls',
-        },
-      ],
+function ask(target: OpenAiChatCompletionProvider, signal: AbortSignal, message: object = both) {
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+    Response.json({
+      choices: [{ message, finish_reason: 'tool_calls' }],
       usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 },
     }),
-    { status: 200, headers: { 'content-type': 'application/json' } },
   );
+  return target.callApi('fixture', undefined, { abortSignal: signal });
 }
 
-function provider(config: OpenAiCompletionOptions) {
-  return new OpenAiChatCompletionProvider('fixture', {
-    config: { apiKey: 'fixture-key', maxRetries: 0, ...config },
-  });
-}
-
-describe('Chat post-response callback cancellation', () => {
-  let restoreEnvironment: () => void;
-  let cacheWasEnabled: boolean;
-
-  beforeEach(() => {
-    restoreEnvironment = mockProcessEnv();
-    cacheWasEnabled = cache.isCacheEnabled();
-    cache.disableCache();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-    vi.spyOn(logger, 'error').mockImplementation(() => logger);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    restoreEnvironment();
-    if (cacheWasEnabled) {
-      cache.enableCache();
-    }
-  });
-
-  it.each(['two tools', 'final tool', 'legacy function'])(
-    'rejects while the active callback stays held and prevents later dispatch (%s)',
-    async (shape) => {
-      const started = createDeferred<void>();
-      const result = createDeferred<string>();
-      const first = vi.fn(() => {
-        started.resolve();
-        return result.promise;
-      });
-      const second = vi.fn(async () => 'second result');
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        toolResponse(
-          shape === 'two tools' ? ['first', 'second'] : ['first'],
-          shape === 'legacy function',
-        ),
-      );
-      const target = provider({ functionToolCallbacks: { first, second } });
-      const controller = new AbortController();
-      const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-      const rejected = vi.fn();
-      const resolved = vi.fn();
-      const done = pending.then(resolved, rejected);
-      await started.promise;
-      try {
-        controller.abort();
-        await nextTurn();
-        expect(rejected).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: 'AbortError' }),
-        );
-        expect(resolved).not.toHaveBeenCalled();
-        expect(second).not.toHaveBeenCalled();
-        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-      } finally {
-        result.resolve('first result');
-        await done;
-        await nextTurn();
-      }
-      expect(first).toHaveBeenCalledOnce();
-      expect(second).not.toHaveBeenCalled();
-      expect(globalThis.fetch).toHaveBeenCalledOnce();
-      expect(logger.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([new Error('caller stopped callback'), 'caller stopped callback'])(
-    'propagates caller cancellation before the held callback rejects with its reason (%s)',
-    async (reason) => {
-      const started = createDeferred<void>();
-      const result = createDeferred<string>();
-      const first = vi.fn(() => {
-        started.resolve();
-        return result.promise;
-      });
-      const second = vi.fn(async () => 'second result');
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
-      const controller = new AbortController();
-      const pending = provider({ functionToolCallbacks: { first, second } }).callApi(
-        'fixture',
-        undefined,
-        { abortSignal: controller.signal },
-      );
-      const rejected = vi.fn();
-      const done = pending.then(vi.fn(), rejected);
-      await started.promise;
-      try {
-        controller.abort(reason);
-        await nextTurn();
-        expect(rejected).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: 'AbortError', cause: reason }),
-        );
-        expect(second).not.toHaveBeenCalled();
-      } finally {
-        result.reject(reason);
-        await done;
-        await nextTurn();
-      }
-      expect(rejected).toHaveBeenCalledOnce();
-      expect(second).not.toHaveBeenCalled();
-      expect(logger.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it('rejects while callback import stays held and never invokes it for the cancelled caller', async () => {
-    const loading = createDeferred<void>();
-    const module = createDeferred<Function>();
-    const callback = vi.fn(async () => 'loaded result');
-    const importModule = vi.spyOn(esm, 'importModule').mockImplementationOnce(() => {
-      loading.resolve();
-      return module.promise;
-    });
-    vi.mocked(globalThis.fetch)
-      .mockResolvedValueOnce(toolResponse(['loaded']))
-      .mockResolvedValueOnce(toolResponse(['loaded']));
-    const target = provider({ functionToolCallbacks: { loaded: 'file://cancel-callback.js' } });
-    const controller = new AbortController();
-    const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-    const rejected = vi.fn();
-    const done = pending.then(vi.fn(), rejected);
-    await loading.promise;
-    try {
-      controller.abort();
-      await nextTurn();
-      expect(rejected).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ name: 'AbortError' }),
-      );
-      expect(callback).not.toHaveBeenCalled();
-    } finally {
-      module.resolve(callback);
-      await done;
-      await nextTurn();
-    }
-    expect(callback).not.toHaveBeenCalled();
-
-    await expect(target.callApi('survivor')).resolves.toMatchObject({ output: 'loaded result' });
-    expect(importModule).toHaveBeenCalledOnce();
-    expect(callback).toHaveBeenCalledOnce();
-  });
-
-  it.each(['Error', 'AbortError', 'AbortException'])(
-    'preserves the completed callback-local %s fallback when the caller later aborts',
-    async (name) => {
-      const started = createDeferred<void>();
-      const result = createDeferred<string>();
-      const controller = new AbortController();
-      const callbackError = Object.assign(new Error('independent callback failure'), {
-        name,
-        cause: new Error('callback-local operation failed'),
-      });
-      const first = vi.fn(() => {
-        started.resolve();
-        return result.promise;
-      });
-      const second = vi.fn(async () => 'second result');
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
-      const pending = provider({ functionToolCallbacks: { first, second } }).callApi(
-        'fixture',
-        undefined,
-        { abortSignal: controller.signal },
-      );
-      const preserved = expect(pending).resolves.toMatchObject({
-        output: [toolCall('first'), toolCall('second')],
-        metadata: { http: { status: 200 } },
-      });
-      await started.promise;
-      result.reject(callbackError);
-      await preserved;
-      controller.abort(new Error('independent caller cancellation'));
-      await expect(pending).resolves.toMatchObject({
-        output: [toolCall('first'), toolCall('second')],
-      });
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('independent callback failure'),
-      );
-      expect(second).not.toHaveBeenCalled();
-    },
-  );
-
-  it('keeps caller cancellation when the held callback later fails independently', async () => {
-    const started = createDeferred<void>();
-    const result = createDeferred<string>();
-    const first = vi.fn(() => {
+function hold<T>() {
+  const started = createDeferred<void>();
+  const result = createDeferred<T>();
+  return {
+    start() {
       started.resolve();
       return result.promise;
-    });
-    const second = vi.fn(async () => 'second result');
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
+    },
+    started: started.promise,
+    result: result.promise,
+    resolve: result.resolve,
+    reject: result.reject,
+  };
+}
+
+async function cancel(controller: AbortController, pending: Promise<unknown>, cause: unknown) {
+  controller.abort(cause);
+  await expect(Promise.race([pending, nextTurn()])).rejects.toMatchObject({
+    name: 'AbortError',
+    cause,
+  });
+  expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+}
+
+aroundEach(withoutCache);
+beforeEach(() => {
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
+  vi.spyOn(logger, 'error').mockImplementation(() => logger);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('Chat function callback cancellation', () => {
+  it.each([
+    [both, 'success'],
+    [both, 'independent failure'],
+    [{ tool_calls: [calls[0]] }, 'caller failure'],
+    [{ function_call: calls[0].function }, 'success'],
+  ] as const)('rejects before the callback in %j settles with %s', async (message, outcome) => {
+    const first = hold<string>();
+    const second = vi.fn();
+    const target = provider({ functionToolCallbacks: { first: first.start, second } });
     const controller = new AbortController();
-    const reason = new Error('caller stopped callback');
-    const rejected = vi.fn();
-    const resolved = vi.fn();
-    const done = provider({ functionToolCallbacks: { first, second } })
-      .callApi('fixture', undefined, { abortSignal: controller.signal })
-      .then(resolved, rejected);
-    await started.promise;
+    const pending = ask(target, controller.signal, message);
+    const cause = new Error('Stop callback');
+    await first.started;
     try {
-      controller.abort(reason);
-      await nextTurn();
-      expect(rejected).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ name: 'AbortError', cause: reason }),
-      );
-      expect(second).not.toHaveBeenCalled();
+      await cancel(controller, pending, cause);
+      if (outcome === 'independent failure') {
+        first.reject(new Error('Late failure'));
+      } else if (outcome === 'caller failure') {
+        first.reject(cause);
+      }
     } finally {
-      result.reject(new Error('independent late callback failure'));
-      await done;
+      first.resolve('Late success');
       await nextTurn();
     }
-    expect(rejected).toHaveBeenCalledOnce();
-    expect(resolved).not.toHaveBeenCalled();
     expect(second).not.toHaveBeenCalled();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('preserves ordinary callback failure fallback and successful callback output', async () => {
-    vi.mocked(globalThis.fetch)
-      .mockResolvedValueOnce(toolResponse(['first']))
-      .mockResolvedValueOnce(toolResponse(['first', 'second']));
-    const first = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('ordinary callback failure'))
-      .mockResolvedValueOnce('first result');
-    const second = vi.fn(async () => 'second result');
-    const target = provider({ functionToolCallbacks: { first, second } });
-    await expect(target.callApi('fallback')).resolves.toMatchObject({
-      output: [toolCall('first')],
-    });
-    await expect(target.callApi('success')).resolves.toMatchObject({
-      output: 'first result\nsecond result',
-      tokenUsage: { total: 5 },
-    });
-    expect(second).toHaveBeenCalledOnce();
-  });
-
-  it.each(['two tools', 'final tool'])(
-    'rejects while the real MCP client SDK request stays held (%s)',
-    async (shape) => {
-      vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-      vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
-        tools: ['first', 'second'].map((name) => ({
-          name,
-          inputSchema: { type: 'object' as const },
-        })),
-      });
-      const started = createDeferred<void>();
-      const toolResult = createDeferred<{
-        content: { type: 'text'; text: string }[];
-        isError?: boolean;
-      }>();
-      const callTool = vi.spyOn(Client.prototype, 'callTool').mockImplementationOnce(() => {
-        started.resolve();
-        return toolResult.promise;
-      });
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(
-        toolResponse(shape === 'two tools' ? ['first', 'second'] : ['first']),
-      );
-      const target = provider({
-        mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] },
-      });
+  it.each(['success', 'failure'])(
+    'runs the callback only for the next caller after an abandoned import (late %s)',
+    async (outcome) => {
+      const module = hold<() => string>();
+      const callback = vi.fn(() => 'Loaded');
+      const load = vi
+        .spyOn(esm, 'importModule')
+        .mockImplementationOnce(module.start)
+        .mockResolvedValue(callback);
+      const target = provider({ functionToolCallbacks: { first: 'file://callback.js' } });
       const controller = new AbortController();
-      const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-      const rejected = vi.fn();
-      const resolved = vi.fn();
-      const done = pending.then(resolved, rejected);
-      await started.promise;
+      const pending = ask(target, controller.signal);
+      await module.started;
       try {
-        controller.abort();
-        await nextTurn();
-        expect(rejected).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: 'AbortError' }),
-        );
-        expect(resolved).not.toHaveBeenCalled();
-        expect(callTool).toHaveBeenCalledOnce();
-        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+        await cancel(controller, pending, 'stop');
       } finally {
-        toolResult.resolve({ content: [{ type: 'text', text: 'first result' }] });
-        await done;
-        await nextTurn();
-        await target.cleanup();
-      }
-      expect(callTool).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(['returned error', 'rejection'])(
-    'preserves the selected MCP %s when abort precedes its outer continuation',
-    async (settlement) => {
-      vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-      vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
-        tools: ['first', 'second'].map((name) => ({
-          name,
-          inputSchema: { type: 'object' as const },
-        })),
-      });
-      const content = [{ type: 'text' as const, text: 'selected tool failure' }];
-      const toolResult = { content, isError: true };
-      const failure = new Error('selected SDK failure');
-      const callTool = vi.spyOn(Client.prototype, 'callTool').mockResolvedValue({ content: [] });
-      if (settlement === 'returned error') {
-        callTool.mockResolvedValueOnce(toolResult);
-      } else {
-        callTool.mockRejectedValueOnce(failure);
-      }
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
-      const target = provider({
-        mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] },
-      });
-      const controller = new AbortController();
-      const reason = new Error('caller stopped after SDK outcome selection');
-      const selected = vi.fn();
-      const realWait = shared.waitForPromiseWithAbort;
-      vi.spyOn(shared, 'waitForPromiseWithAbort').mockImplementation(
-        <T>(promise: PromiseLike<T>, signal?: AbortSignal | null): Promise<T> => {
-          const waiting = realWait(promise, signal);
-          // Return the exact real promise; abort only after its outcome is selected.
-          void waiting.then(
-            (value) => {
-              if (value === toolResult) {
-                selected(value);
-                controller.abort(reason);
-              }
-            },
-            (error: unknown) => {
-              if (error === failure) {
-                selected(error);
-                controller.abort(reason);
-              }
-            },
-          );
-          return waiting;
-        },
-      );
-
-      try {
-        const response = await target.callApi('fixture', undefined, {
-          abortSignal: controller.signal,
-        });
-        expect(selected).toHaveBeenCalledExactlyOnceWith(
-          settlement === 'returned error' ? toolResult : failure,
-        );
-        expect(controller.signal.reason).toBe(reason);
-        expect(response).toMatchObject({
-          error:
-            settlement === 'returned error'
-              ? `MCP Tool Error (first): ${JSON.stringify(content)}`
-              : 'MCP Tool Error (first): selected SDK failure',
-          metadata: { http: { status: 200 } },
-        });
-        if (settlement === 'returned error') {
-          expect(response).toMatchObject({
-            tokenUsage: { total: 5 },
-            metadata: {
-              toolCalls: [
-                {
-                  id: 'call-first',
-                  name: 'first',
-                  input: {},
-                  output: JSON.stringify(content),
-                  is_error: true,
-                },
-              ],
-            },
-          });
-        }
-        expect(callTool).toHaveBeenCalledOnce();
-        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-      } finally {
-        await target.cleanup();
-      }
-    },
-  );
-
-  it('preserves completed MCP tool failure metadata when the caller later aborts', async () => {
-    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-    vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
-      tools: ['first', 'second'].map((name) => ({
-        name,
-        inputSchema: { type: 'object' as const },
-      })),
-    });
-    const started = createDeferred<void>();
-    const toolResult = createDeferred<{
-      content: { type: 'text'; text: string }[];
-      isError: boolean;
-    }>();
-    const callTool = vi.spyOn(Client.prototype, 'callTool').mockImplementationOnce(() => {
-      started.resolve();
-      return toolResult.promise;
-    });
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first']));
-    const target = provider({
-      mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] },
-    });
-    const controller = new AbortController();
-    const pending = target.callApi('fixture', undefined, { abortSignal: controller.signal });
-    const content = [{ type: 'text' as const, text: 'independent tool failure' }];
-    const errorMessage = JSON.stringify(content);
-    const preserved = expect(pending).resolves.toMatchObject({
-      output: `MCP Tool Error (first): ${errorMessage}`,
-      tokenUsage: { total: 5 },
-      metadata: {
-        http: { status: 200 },
-        toolCalls: [
-          {
-            id: 'call-first',
-            name: 'first',
-            input: {},
-            output: errorMessage,
-            is_error: true,
-          },
-        ],
-      },
-    });
-    await started.promise;
-    toolResult.resolve({ content, isError: true });
-    await preserved;
-    controller.abort(new Error('independent caller cancellation'));
-    await expect(pending).resolves.toMatchObject({
-      output: `MCP Tool Error (first): ${errorMessage}`,
-    });
-    expect(callTool).toHaveBeenCalledOnce();
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    await target.cleanup();
-  });
-
-  it.each(['returned error', 'rejection'])(
-    'keeps caller cancellation when the held SDK request later settles with %s',
-    async (settlement) => {
-      vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-      vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
-        tools: ['first', 'second'].map((name) => ({
-          name,
-          inputSchema: { type: 'object' as const },
-        })),
-      });
-      const started = createDeferred<void>();
-      const result = createDeferred<{
-        content: { type: 'text'; text: string }[];
-        isError: boolean;
-      }>();
-      const callTool = vi.spyOn(Client.prototype, 'callTool').mockImplementationOnce(() => {
-        started.resolve();
-        return result.promise;
-      });
-      vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
-      const target = provider({
-        mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] },
-      });
-      const controller = new AbortController();
-      const reason = 'caller stopped MCP';
-      const rejected = vi.fn();
-      const resolved = vi.fn();
-      const done = target
-        .callApi('fixture', undefined, { abortSignal: controller.signal })
-        .then(resolved, rejected);
-      await started.promise;
-      try {
-        controller.abort(reason);
-        await nextTurn();
-        expect(rejected).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: 'AbortError', cause: reason }),
-        );
-        expect(callTool).toHaveBeenCalledOnce();
-        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-        expect(callTool.mock.calls[0][2]?.signal).toBe(controller.signal);
-      } finally {
-        if (settlement === 'returned error') {
-          result.resolve({
-            content: [{ type: 'text', text: 'independent late tool failure' }],
-            isError: true,
-          });
+        if (outcome === 'success') {
+          module.resolve(callback);
         } else {
-          result.reject(new Error('independent late SDK failure'));
+          module.reject(new Error('late import failure'));
         }
-        await done;
         await nextTurn();
-        await target.cleanup();
       }
-      expect(rejected).toHaveBeenCalledOnce();
-      expect(resolved).not.toHaveBeenCalled();
-      expect(callTool).toHaveBeenCalledOnce();
+      expect(callback).not.toHaveBeenCalled();
+      expect((await ask(target, new AbortController().signal)).output).toBe('Loaded');
+      expect(load).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 2);
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['resolve', 'reject'])(
+    'honors cancellation initiated by a callback before %s',
+    async (settlement) => {
+      const controller = new AbortController();
+      const reason = new Error('stopped');
+      const second = vi.fn();
+      const late = hold<string>();
+      const first = () => {
+        controller.abort(reason);
+        return late.start();
+      };
+      const target = provider({ functionToolCallbacks: { first, second } });
+      const pending = ask(target, controller.signal);
+      await late.started;
+      try {
+        await expect(Promise.race([pending, nextTurn()])).rejects.toMatchObject({
+          name: 'AbortError',
+          message: reason.message,
+          cause: reason,
+        });
+        if (settlement === 'reject') {
+          late.reject(new Error('callback observed cancellation', { cause: reason }));
+        }
+      } finally {
+        late.resolve('completed');
+        await nextTurn();
+      }
+      expect(second).not.toHaveBeenCalled();
       expect(logger.error).not.toHaveBeenCalled();
     },
   );
 
-  it('preserves ordinary MCP tool errors, successful results and tool metadata', async () => {
-    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+  it.each(['Error', 'AbortError', 'AbortException'])(
+    'reports the independent %s when another observer aborts upon callback rejection',
+    async (name) => {
+      const controller = new AbortController();
+      const first = hold<string>();
+      const second = vi.fn();
+      const failure = Object.assign(new Error('callback failed'), { name });
+      const target = provider({ functionToolCallbacks: { first: first.start, second } });
+      const pending = ask(target, controller.signal);
+      await first.started;
+      const abort = first.result.catch(() => controller.abort());
+      first.reject(failure);
+      await abort;
+      expect(await pending).toMatchObject({
+        error: expect.stringContaining(String(failure)),
+        metadata: { errorOrigin: 'tool', http: { status: 200 } },
+        tokenUsage: { total: 5 },
+      });
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+      expect(second).not.toHaveBeenCalled();
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    },
+  );
+
+  it('falls back to the original calls and stops dispatch after a callback-local abort', async () => {
+    const first = vi.fn().mockRejectedValue(new DOMException('Local failure', 'AbortError'));
+    const second = vi.fn();
+    const controller = new AbortController();
+    const result = await ask(
+      provider({ functionToolCallbacks: { first, second } }),
+      controller.signal,
+    );
+    expect(result).toMatchObject({ output: calls, metadata: { http: { status: 200 } } });
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Local failure'));
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+});
+
+const failed = { content: [{ type: 'text' as const, text: 'Denied' }], isError: true };
+const succeeded = { content: [{ type: 'text' as const, text: 'Ready' }] };
+const firstOutput = '[{"type":"text","text":"Denied"}]';
+const secondOutput = '[{"type":"text","text":"Ready"}]';
+const failureEntry = {
+  id: 'call-first',
+  name: 'first',
+  input: {},
+  output: firstOutput,
+  is_error: true,
+};
+
+describe('Chat MCP tool cancellation', () => {
+  let target: OpenAiChatCompletionProvider;
+  beforeEach(() => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue();
     vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({
       tools: ['first', 'second'].map((name) => ({
         name,
         inputSchema: { type: 'object' as const },
       })),
     });
-    vi.spyOn(Client.prototype, 'callTool')
-      .mockResolvedValueOnce({
-        content: [{ type: 'text', text: 'ordinary failure' }],
-        isError: true,
-      })
-      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'second result' }] });
-    vi.mocked(globalThis.fetch).mockResolvedValueOnce(toolResponse(['first', 'second']));
-    const target = provider({
-      mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] },
-    });
-    const firstOutput = JSON.stringify([{ type: 'text', text: 'ordinary failure' }]);
-    const secondOutput = JSON.stringify([{ type: 'text', text: 'second result' }]);
+    target = provider({ mcp: { enabled: true, servers: [{ url: 'https://mcp.fixture.test' }] } });
+  });
+  afterEach(async () => {
+    await target.cleanup();
+  });
+
+  it.each([
+    [calls, 'success'],
+    [calls, 'failure'],
+    [[calls[0]], 'rejection'],
+  ] as const)('cancels the SDK before %j settles with %s', async (tool_calls, outcome) => {
+    const first = hold<typeof succeeded>();
+    const call = vi.spyOn(Client.prototype, 'callTool').mockImplementationOnce(first.start);
     const controller = new AbortController();
-    await expect(
-      target.callApi('fixture', undefined, { abortSignal: controller.signal }),
-    ).resolves.toMatchObject({
-      output: `MCP Tool Error (first): ${firstOutput}\nMCP Tool Result (second): ${secondOutput}`,
+    const pending = ask(target, controller.signal, { tool_calls });
+    await first.started;
+    const signal = call.mock.calls[0][2]?.signal;
+    try {
+      expect(signal?.aborted).toBe(false);
+      await cancel(controller, pending, 'stop');
+      expect(signal?.aborted).toBe(true);
+      if (outcome === 'rejection') {
+        first.reject(new Error('Late SDK failure'));
+      } else if (outcome === 'failure') {
+        first.resolve(failed);
+      }
+    } finally {
+      first.resolve(succeeded);
+      await nextTurn();
+    }
+    expect(call).toHaveBeenCalledOnce();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it.each([failed, new Error('SDK failed')])(
+    'preserves an SDK failure selected just before the caller aborts (%j)',
+    async (failure) => {
+      const call = vi.spyOn(Client.prototype, 'callTool').mockImplementationOnce(async () => {
+        if (failure instanceof Error) {
+          throw failure;
+        }
+        return failure;
+      });
+      const controller = new AbortController();
+      // Interleave after the SDK wait has settled and before MCP consumes that result.
+      const realWait = shared.waitForPromiseWithAbort;
+      const stopAfterFailure = (value: unknown) => {
+        if (value === failure) {
+          controller.abort();
+        }
+      };
+      vi.spyOn(shared, 'waitForPromiseWithAbort').mockImplementation(
+        <T>(promise: PromiseLike<T>, signal?: AbortSignal | null) => {
+          const wait = realWait(promise, signal);
+          void wait.then(stopAfterFailure, stopAfterFailure);
+          return wait;
+        },
+      );
+
+      const result = await ask(target, controller.signal);
+      expect(controller.signal.aborted).toBe(true);
+      const output = failure instanceof Error ? 'SDK failed' : firstOutput;
+      expect(result).toMatchObject({
+        error: 'MCP Tool Error (first): ' + output,
+        tokenUsage: { total: 5 },
+        metadata: { http: { status: 200 }, toolCalls: [{ ...failureEntry, output }] },
+      });
+      expect(call).toHaveBeenCalledOnce();
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    },
+  );
+
+  it('continues after a tool failure for a live caller, recording each result', async () => {
+    vi.spyOn(Client.prototype, 'callTool')
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce(succeeded);
+    const controller = new AbortController();
+    const result = await ask(target, controller.signal);
+    expect(result).toMatchObject({
+      output:
+        'MCP Tool Error (first): ' + firstOutput + '\nMCP Tool Result (second): ' + secondOutput,
       metadata: {
+        http: { status: 200 },
         toolCalls: [
-          { id: 'call-first', name: 'first', input: {}, output: firstOutput, is_error: true },
+          failureEntry,
           { id: 'call-second', name: 'second', input: {}, output: secondOutput, is_error: false },
         ],
       },
       tokenUsage: { total: 5 },
     });
     expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-    await target.cleanup();
   });
 });

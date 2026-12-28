@@ -13,6 +13,15 @@ describe('processDiff with real git blobs', () => {
   let repoPath: string;
   let files: Awaited<ReturnType<typeof processDiff>>;
   const text = 'const message = "scan this text";\n'.repeat(200);
+  const binaries = [
+    'fixture.dds',
+    'fixture.msi',
+    'fixture.msp',
+    'fixture.p12',
+    'fixture.pfx',
+    'fixture.sqlite3',
+    'fixture.wasm',
+  ];
   const unusualPaths = [
     'name\twith-tab.ts',
     'name\nwith-newline.ts',
@@ -51,6 +60,7 @@ describe('processDiff with real git blobs', () => {
     const fixtures = [
       ['known.ts', text],
       ['name with spaces;literal.ts', text],
+      ...binaries.map((filename) => [filename, 'text'] as const),
       ...unusualPaths.map((filename) => [filename, text] as const),
       [renamedPath, originalText.replace('const value0 = 0;', 'const value0 = 100;')],
       ['large-patch.ts', 'line\n'.repeat(45_000)],
@@ -120,6 +130,19 @@ describe('processDiff with real git blobs', () => {
     await expect(processDiff(repoPath, 'missing-base', 'missing-head')).rejects.toThrow(
       'Failed to process diff:',
     );
+  });
+
+  it('excludes known binary extensions even when their blobs look like text', () => {
+    for (const filename of binaries) {
+      const file = files.find((entry) => entry.path === filename);
+      expect(file, filename).toMatchObject({
+        isText: false,
+        skipReason: 'binary',
+        linesAdded: 1,
+        linesRemoved: 0,
+      });
+      expect(file?.patch).toBeUndefined();
+    }
   });
 
   it('still excludes binary content with an unknown extension', () => {

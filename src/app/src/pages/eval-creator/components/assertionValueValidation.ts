@@ -103,13 +103,13 @@ const REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES = new Set<AssertionType>([
   'icontains',
   'not-contains',
   'not-icontains',
+  'starts-with',
+  'not-starts-with',
 ]);
 
 const REQUIRED_STRING_ASSERTION_TYPES = new Set<AssertionType>([
-  'starts-with',
   'regex',
   'webhook',
-  'not-starts-with',
   'not-regex',
   'not-webhook',
   'context-recall',
@@ -399,19 +399,12 @@ export function hasInvalidToolSet(test: unknown): boolean {
   return (
     isRecord(test) &&
     Array.isArray(test.assert) &&
-    test.assert.some(
-      (assertion) =>
-        isRecord(assertion) &&
-        typeof assertion.type === 'string' &&
-        (assertion.type === 'assert-set'
-          ? hasInvalidToolSet(assertion)
-          : toolSetError({ type: assertion.type, value: assertion.value })),
+    test.assert.some((assertion) =>
+      assertion?.type === 'assert-set'
+        ? hasInvalidToolSet(assertion)
+        : assertion && toolSetError(assertion),
     )
   );
-}
-
-function testsHaveInvalidToolSet(tests: unknown): boolean {
-  return Array.isArray(tests) && tests.some(hasInvalidToolSet);
 }
 
 export function configHasInvalidToolSet({
@@ -419,23 +412,18 @@ export function configHasInvalidToolSet({
   tests,
   scenarios,
 }: Partial<UnifiedConfig>): boolean {
+  const invalid = (cases: unknown) => Array.isArray(cases) && cases.some(hasInvalidToolSet);
   return (
     hasInvalidToolSet(defaultTest) ||
-    testsHaveInvalidToolSet(tests) ||
+    invalid(tests) ||
     (Array.isArray(scenarios) &&
       scenarios.some(
-        (scenario) =>
-          isRecord(scenario) &&
-          (testsHaveInvalidToolSet(scenario.config) || testsHaveInvalidToolSet(scenario.tests)),
+        (scenario) => isRecord(scenario) && (invalid(scenario.config) || invalid(scenario.tests)),
       ))
   );
 }
 
 function getStructuredValueError(assertion: Assertion): string | undefined {
-  if (isToolSet(assertion.type)) {
-    return toolSetError(assertion);
-  }
-
   if (
     OPTIONAL_SQL_CONFIGURATION_TYPES.has(assertion.type) &&
     assertion.value !== undefined &&
@@ -635,6 +623,7 @@ export function getRunnableAssertionValueError(assertion: Assertion): string | u
   return (
     getThresholdError(assertion) ||
     getWordCountError(assertion) ||
+    toolSetError(assertion) ||
     getStructuredValueError(assertion) ||
     getExpectedValueError(assertion)
   );

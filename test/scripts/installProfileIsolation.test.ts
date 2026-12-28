@@ -1,23 +1,22 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertIsolatedConsumerRoot } from '../../scripts/installProfileIsolation';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 describe('assertIsolatedConsumerRoot', () => {
   let temporaryRoot: string;
   let checkout: string;
 
   beforeEach(() => {
-    temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'install-profile-isolation-'));
-    checkout = path.join(temporaryRoot, 'checkout');
-    fs.mkdirSync(checkout);
+    temporaryRoot = createTempDir('install-profile-isolation-');
+    checkout = directory('checkout');
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    removeTempDir(temporaryRoot);
   });
 
   function directory(relativePath: string): string {
@@ -26,80 +25,46 @@ describe('assertIsolatedConsumerRoot', () => {
     return result;
   }
 
-  it('accepts a fresh external temporary consumer despite checkout dependencies', () => {
-    const consumer = directory('consumer');
-    directory('checkout/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
-  });
-
-  it('rejects the checkout itself', () => {
-    expect(() => assertIsolatedConsumerRoot(checkout, checkout)).toThrow('outside the checkout');
-  });
-
-  it('rejects a TMPDIR nested in the checkout with ancestor dependencies', () => {
-    const consumer = directory('checkout/tmp/consumer');
-    directory('checkout/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
-  });
-
-  it('rejects descendants of the checkout even without installed dependencies', () => {
-    const consumer = directory('checkout/tmp/consumer');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
-  });
-
-  it('accepts a sibling sharing the checkout name prefix', () => {
+  it('accepts an installed consumer in a sibling directory sharing the checkout prefix', () => {
     const consumer = directory('checkout-consumer');
-
+    directory('checkout-consumer/node_modules');
+    directory('checkout/node_modules');
     expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
   });
 
-  it('rejects an external ancestor installation beyond the immediate parent', () => {
-    const consumer = directory('external/tmp/nested/consumer');
-    const nodeModules = directory('external/node_modules');
+  it.each(['checkout', 'checkout/tmp/consumer'])(
+    'rejects %s even without a checkout installation',
+    (relative) => {
+      const consumer = directory(relative);
+      expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow('outside the checkout');
+    },
+  );
 
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow(
-      `Consumer root has an ancestor node_modules entry: ${fs.realpathSync(nodeModules)}`,
-    );
-  });
+  it.each(['directory', 'dangling symlink', 'regular file'])(
+    'rejects a node_modules %s beyond the immediate parent',
+    (kind) => {
+      const consumer = directory('external/tmp/nested/consumer');
+      const nodeModules = path.join(fs.realpathSync(temporaryRoot), 'external/node_modules');
+      if (kind === 'directory') {
+        fs.mkdirSync(nodeModules);
+      } else if (kind === 'dangling symlink') {
+        fs.symlinkSync(path.join(temporaryRoot, 'missing-target'), nodeModules, 'dir');
+      } else {
+        fs.writeFileSync(nodeModules, 'unexpected entry');
+      }
+      expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow(
+        'Consumer root has an ancestor node_modules entry: ' + nodeModules,
+      );
+    },
+  );
 
-  it('rejects an ancestor node_modules symlink, including a dangling target', () => {
-    const consumer = directory('external/tmp/consumer');
-    const nodeModules = path.join(temporaryRoot, 'external/node_modules');
-    fs.symlinkSync(path.join(temporaryRoot, 'missing-target'), nodeModules, 'dir');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow(
-      'ancestor node_modules entry',
-    );
-  });
-
-  it('rejects an ancestor node_modules entry even when it is a regular file', () => {
-    const consumer = directory('external/consumer');
-    fs.writeFileSync(path.join(temporaryRoot, 'external/node_modules'), 'unexpected entry');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).toThrow(
-      'ancestor node_modules entry',
-    );
-  });
-
-  it('resolves a symlinked consumer path before checking checkout containment', () => {
-    const actualConsumer = directory('checkout/tmp/consumer');
+  it('checks containment using both canonical paths', () => {
+    const nested = directory('checkout/tmp/consumer');
     const alias = path.join(temporaryRoot, 'external-alias');
-    fs.symlinkSync(actualConsumer, alias, 'dir');
-
-    expect(() => assertIsolatedConsumerRoot(alias, checkout)).toThrow('outside the checkout');
-  });
-
-  it('resolves a symlinked checkout path before checking containment', () => {
-    const consumer = directory('checkout/tmp/consumer');
     const checkoutAlias = path.join(temporaryRoot, 'checkout-alias');
+    fs.symlinkSync(nested, alias, 'dir');
     fs.symlinkSync(checkout, checkoutAlias, 'dir');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkoutAlias)).toThrow(
-      'outside the checkout',
-    );
+    expect(() => assertIsolatedConsumerRoot(alias, checkoutAlias)).toThrow('outside the checkout');
   });
 
   it('checks the real ancestors of a symlinked consumer outside the checkout', () => {
@@ -111,13 +76,6 @@ describe('assertIsolatedConsumerRoot', () => {
     expect(() => assertIsolatedConsumerRoot(alias, checkout)).toThrow(
       'ancestor node_modules entry',
     );
-  });
-
-  it('allows the measured consumer installation itself', () => {
-    const consumer = directory('consumer');
-    directory('consumer/node_modules');
-
-    expect(() => assertIsolatedConsumerRoot(consumer, checkout)).not.toThrow();
   });
 
   it('rejects a consumer path that has not been created', () => {
