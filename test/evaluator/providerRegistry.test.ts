@@ -20,6 +20,35 @@ function deferred() {
   return { promise, resolve };
 }
 
+it.each([true, false])(
+  'preserves parent cancellation in nested calls (child signal=%s)',
+  async (ownSignal) => {
+    const registry = new ProviderRegistry(false);
+    const parent = new AbortController();
+    const child = ownSignal ? new AbortController().signal : undefined;
+    const provider = {
+      id: () => 'shared',
+      callApi: async () => ({ output: 'ok' }),
+      cleanup: vi.fn(),
+    };
+    await registry.withProvider(
+      provider,
+      async () => {
+        await registry.withProvider(
+          provider,
+          async () => {
+            parent.abort(new Error('parent cancelled'));
+            expect(() => registry.throwIfResourceUseAborted()).toThrow('parent cancelled');
+          },
+          child,
+        );
+        await expect(registry.useProvider(provider, child)).rejects.toThrow('parent cancelled');
+      },
+      parent.signal,
+    );
+  },
+);
+
 it.each([
   [false, false],
   [false, true],

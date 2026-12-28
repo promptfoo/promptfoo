@@ -112,8 +112,16 @@ export class ProviderRegistry {
     });
   }
 
+  private callerSignal(signal?: AbortSignal): AbortSignal | undefined {
+    const parent = this.currentProvider.getStore()?.signal;
+    return signal && parent && signal !== parent
+      ? AbortSignal.any([signal, parent])
+      : (signal ?? parent);
+  }
+
   /** Reserve a known provider during setup without taking ownership of a caller-supplied instance. */
   useProvider(provider: IdleCleanupProvider, signal?: AbortSignal): Promise<void> | undefined {
+    signal = this.callerSignal(signal);
     const scope = this.evaluation.getStore();
     if (signal?.aborted) {
       return Promise.reject(signal.reason);
@@ -134,6 +142,7 @@ export class ProviderRegistry {
     run: () => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
+    signal = this.callerSignal(signal);
     const scope = this.evaluation.getStore();
     signal?.throwIfAborted();
     if (this.processShuttingDown) {
@@ -269,11 +278,9 @@ export class ProviderRegistry {
     if (scope) {
       this.claimResource(scope, state);
     }
-    const callerSignal =
-      signal && current?.signal && signal !== current.signal
-        ? AbortSignal.any([signal, current.signal])
-        : (signal ?? current?.signal);
-    return state.release && this.waitForScope(scope, state.release.promise, callerSignal);
+    return (
+      state.release && this.waitForScope(scope, state.release.promise, this.callerSignal(signal))
+    );
   }
 
   register(resource: CleanupProvider): void {
