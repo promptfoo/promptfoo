@@ -59,7 +59,7 @@ export async function generateMathPrompt(
     const results = await async.mapLimit<TestCase[], TestCase[]>(
       batches,
       concurrency,
-      async (batch) => {
+      async (batch: TestCase[]) => {
         if (errors.length) {
           return [];
         }
