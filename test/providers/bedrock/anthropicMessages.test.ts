@@ -297,6 +297,9 @@ describe('Opus 4.8 Messages billing', () => {
         config: { apiKey, apiBaseUrl, ...(model && { extra_body: { model } }) },
       });
       const result = await provider.callApi('hello');
+      if (apiBaseUrl === gov || apiBaseUrl === mantle) {
+        expect(provider.config.region).toBe(new URL(apiBaseUrl).hostname.split('.')[1]);
+      }
       expect(sent().body.model).toBe(model ?? opus48);
       expect(result.cost).toBeCloseTo(cost, 12);
     },

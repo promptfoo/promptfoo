@@ -42,6 +42,7 @@ export function getBedrockAnthropicBaseUrl(region: string, useRuntime = false): 
 }
 
 export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider {
+  declare config: AnthropicMessageOptions & { region: string };
   constructor(
     modelName: string,
     options: Pick<
@@ -51,11 +52,9 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
   ) {
     const config = options.config ?? {};
     assertBedrockHttpConfig(config);
-    const region = resolveBedrockMantleRegion(
-      config,
-      options.env,
-      DEFAULT_BEDROCK_ANTHROPIC_REGION,
-    );
+    const region =
+      nativeRegion(URL.parse(config.apiBaseUrl ?? '')) ??
+      resolveBedrockMantleRegion(config, options.env, DEFAULT_BEDROCK_ANTHROPIC_REGION);
     const apiBaseUrl = config.apiBaseUrl || messagesUrl(modelName, region);
     const resolved = { ...config, region, apiBaseUrl };
     super(modelName, { ...options, config: resolved });
@@ -73,9 +72,7 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
     const modelName =
       typeof config.extra_body?.model === 'string' ? config.extra_body.model : this.modelName;
     const endpointRegion = nativeRegion(URL.parse(this.getApiBaseUrl()));
-    const region =
-      endpointRegion ??
-      resolveBedrockMantleRegion(this.config, this.env, DEFAULT_BEDROCK_ANTHROPIC_REGION);
+    const region = endpointRegion ?? this.config.region;
     // The Haiku 4.5 model card lists Mantle in GovCloud West, but the AWS pricing table
     // does not publish a corresponding Standard rate. Accept a complete explicit estimate.
     if (
@@ -115,8 +112,7 @@ export class BedrockAnthropicMessagesProvider extends AnthropicMessagesProvider 
 
   protected override buildAnthropicClientOptions(options: ClientOptions): ClientOptions {
     const config = this.config;
-    const region = resolveBedrockMantleRegion(config, this.env, DEFAULT_BEDROCK_ANTHROPIC_REGION);
-    const tokens = new BedrockTokenProvider(config, this.env, region);
+    const tokens = new BedrockTokenProvider(config, this.env, config.region);
     const isolated = buildIsolatedAnthropicClientOptions(options, this.env, undefined);
     const fetch = options.fetch ?? globalThis.fetch;
     return {
