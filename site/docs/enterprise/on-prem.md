@@ -7,20 +7,18 @@ description: Install Promptfoo Enterprise On-Prem with the supplied Docker Compo
 
 # Install and operate Promptfoo Enterprise On-Prem
 
-For **Enterprise release 125**, obtain the Compose bundle and matching Promptfoo and FusionAuth image digests from your Promptfoo contact. For Kubernetes, request the matching `promptfoo-enterprise-helm` chart separately. For other releases, use their supplied instructions. For the open-source edition, see [self-hosting](/docs/usage/self-hosting/).
+This guide covers **Enterprise release 125**. Other releases have their own installation instructions. For the open-source edition, see [self-hosting](/docs/usage/self-hosting/).
 
-The supplied Compose stack runs Promptfoo, FusionAuth, and PostgreSQL 16, with separate `promptfoo` and `fusionauth` databases. An external PostgreSQL service is also supported through the packaged external-database configuration. Use the database requirements and configuration delivered with your release.
-
-In this deployment, the scan runner is bundled with the Promptfoo service. Server scans start worker processes inside the Promptfoo container or pod; no separate runner image is required. Give that container or pod network access to your targets and inference providers, and complete the [server scan verification](#verify-a-server-scan).
+Compose runs Promptfoo, FusionAuth, and PostgreSQL 16 with separate `promptfoo` and `fusionauth` databases. The bundle also supports external PostgreSQL. Server scans run inside the Promptfoo container or pod, so it needs network access to targets and inference providers.
 
 ## Before installing
 
 :::warning Protect first-time setup
 
-A fresh installation lets the first person who reaches setup create the administrator. Before starting Compose or applying Kubernetes resources, restrict access to the operator. Cover the application and authentication services, including direct access to published ports and NodePorts as well as ingress. Keep those restrictions until you finish setup and verify administrator sign-in.
+A fresh installation lets the first person who reaches setup create the administrator. Before starting Compose or applying Kubernetes resources, restrict access to the operator. Cover the application and authentication services, including direct access to published ports and NodePorts as well as ingress. From a second machine outside the allowed network, verify that both services are unreachable. Keep the restrictions until you verify administrator sign-in.
 :::
 
-- Obtain the release bundle, image digests, registry access instructions, deployment key, and deployment-key verification public key from Promptfoo. Treat the deployment key as a secret; it can contain prefilled setup credentials. The verification public key is a separate value.
+- Obtain the Compose bundle or matching Helm chart, image digests, registry access instructions, deployment key, and deployment-key verification public key from Promptfoo. Keep the deployment key secret because it can contain setup credentials.
 - Install Docker Engine with the Compose plugin, Bash, and OpenSSL for the Compose installation.
 - Prepare application and authentication hostnames, DNS, and TLS for access beyond localhost.
 - Make model credentials and network access available for the inference providers and targets you intend to use.
@@ -218,7 +216,7 @@ Back up this key securely with the configuration required to restore the databas
 
 ## API reference
 
-Use the OpenAPI specification for your installed Enterprise release. The [interactive API reference](/docs/api-reference/) uses the [public OpenAPI specification](https://api.promptfoo.app/static/openapi.json), which may differ from your release.
+Request the OpenAPI specification matching your installed Enterprise release from your Promptfoo contact. The [interactive API reference](/docs/api-reference/) uses the [public OpenAPI specification](https://api.promptfoo.app/static/openapi.json), which may differ from your release.
 
 Global provider configuration is documented under **Server Settings**; see **Get an on-prem server setting** and **Update an on-prem server setting** for the supported keys and value schemas.
 
