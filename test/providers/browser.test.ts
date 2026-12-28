@@ -1,17 +1,324 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserProvider, createTransformResponse } from '../../src/providers/browser';
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { BrowserProvider } from '../../src/providers/browser';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { createDeferred } from '../util/utils';
-import type { Page } from 'playwright';
-import type { Mock, Mocked } from 'vitest';
 
-const createDebugBrowserOptions = () => ({
-  config: {
-    connectOptions: {
-      debuggingPort: 9222,
+const cleanupExportFixture = vi.hoisted(() => ({ active: false, value: undefined as unknown }));
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return {
+    ...actual,
+    createRequire: (filename: string | URL) => {
+      const require = actual.createRequire(filename);
+      if (
+        !cleanupExportFixture.active ||
+        !String(filename).includes('puppeteer-extra-plugin-user-data-dir')
+      ) {
+        return require;
+      }
+      // Model the 2.4.1 child export without requiring an installed rimraf package.
+      return Object.assign(
+        (id: string) => (id === 'rimraf' ? cleanupExportFixture.value : require(id)),
+        require,
+      );
     },
-    steps: [],
+  };
+});
+vi.mock('../../src/util/packageVersion', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/util/packageVersion')>();
+  return {
+    ...actual,
+    getPackageVersion: (name: string, entry: string) =>
+      cleanupExportFixture.active && name === 'puppeteer-extra-plugin-user-data-dir'
+        ? '2.4.1'
+        : actual.getPackageVersion(name, entry),
+  };
+});
+vi.mock('playwright-extra', () => ({ addExtra: () => chromium }));
+const create = (steps: object[], config: object = {}) =>
+  new BrowserProvider('browser', { config: { steps, ...config } });
+const page = {
+  goto: vi.fn(),
+  click: vi.fn(),
+  fill: vi.fn(),
+  press: vi.fn(),
+  waitForSelector: vi.fn(() => ({})),
+  waitForTimeout: vi.fn(),
+  screenshot: vi.fn(),
+  waitForFunction: vi.fn(),
+  $$eval: (selector: string, fn: (elements: Element[]) => number) =>
+    fn(Array.from(document.querySelectorAll(selector))),
+  content: () => '<main>reply</main>',
+  isClosed: vi.fn(() => false),
+};
+const context = { newPage: vi.fn(() => page), close: vi.fn(), addCookies: vi.fn() };
+const browser = { contexts: () => [], newContext: () => context, close: vi.fn() };
+const chromium = {
+  use: () => {},
+  plugins: { setDependencyResolution: vi.fn() },
+  launch: vi.fn((): object => browser),
+  connect: vi.fn((): object => browser),
+  connectOverCDP: vi.fn(),
+};
+
+afterEach(async () => {
+  await providerRegistry.shutdownAll();
+  vi.resetAllMocks();
+});
+
+it.each([
+  [{}, 1000, 30000],
+  [{ delay: 15, timeout: 900 }, 15, 900],
+] as const)('waits for a new direct child with options %j', async (timing, delay, timeout) => {
+  document.body.innerHTML = '<main id="answers"><div><span>reply</span></div><div></div></main>';
+  const target = create([
+    { action: 'wait', args: { ms: 42 } },
+    { action: 'waitForNewChildren', args: { parentSelector: '#answers', ...timing } },
+  ]);
+  await target.callApi('example');
+  expect(page.waitForTimeout.mock.calls).toEqual([[42], [delay]]);
+  const [predicate, args, options] = page.waitForFunction.mock.calls[0];
+  expect(options).toEqual({ timeout, polling: 'raf' });
+  document.querySelector('div')!.appendChild(document.createElement('span'));
+  expect(predicate(args)).toBe(false);
+  document.querySelector('main')!.appendChild(document.createElement('div'));
+  expect(predicate(args)).toBe(true);
+});
+
+it('continues after an optional selector timeout and closes a launched browser on success and failure', async () => {
+  const click = { action: 'click', args: { selector: '#submit' } };
+  const optional = { ...click, args: { ...click.args, optional: true } };
+  page.waitForSelector.mockRejectedValue(new Error('timeout'));
+  const screenshot = { action: 'screenshot', args: { path: '{{prompt}}.png', fullPage: true } };
+  const target = create([optional, screenshot], { timeoutMs: 420, headless: false });
+  expect(await target.callApi('p')).toEqual({ output: '<main>reply</main>' });
+  expect(chromium.launch).toHaveBeenCalledWith(expect.objectContaining({ headless: false }));
+  expect(page.waitForSelector).toHaveBeenCalledWith('#submit', { timeout: 420 });
+  expect(page.screenshot).toHaveBeenCalledWith({ path: 'p.png', fullPage: true });
+  expect(browser.close).toHaveBeenCalledOnce();
+  expect((await create([click, screenshot]).callApi('p')).error).toContain(
+    'Element not found: #submit',
+  );
+  expect(page.click).not.toHaveBeenCalled();
+  page.waitForSelector.mockReturnValueOnce({});
+  page.click.mockRejectedValueOnce(new Error('Button detached'));
+  expect((await create([click, screenshot]).callApi('p')).error).toContain('Button detached');
+  expect(page.screenshot).toHaveBeenCalledOnce();
+  expect(browser.close).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  [{ action: 'unknown' }, 'Unknown action type: unknown'],
+  [{ action: 'extract', args: { selector: '#title' } }, "'name'"],
+  [{ action: 'extract', name: 'title' }, "'selector' or 'script'"],
+] as const)('rejects malformed steps %j', async (step, message) => {
+  expect((await create([step]).callApi('p')).error).toContain(message);
+});
+
+it('runs setup once across two prompts on a persisted page', async () => {
+  const wsEndpoint = 'ws://browser.example/devtools/browser/123';
+  const cookies = [{ name: 'session', value: 'id', domain: 'tenant.example', path: '/' }];
+  const target = create(
+    [
+      { action: 'click', args: { selector: '#start' }, runOnce: true },
+      { action: 'type', args: { selector: '#input', text: '{{prompt}}' } },
+    ],
+    {
+      persistSession: true,
+      connectOptions: { mode: 'websocket', wsEndpoint },
+      cookies,
+      transformResponse: '[extracted, finalHtml]',
+    },
+  );
+  expect(await target.callApi('first')).toEqual({ output: [{}, '<main>reply</main>'] });
+  expect(page.click).toHaveBeenCalledWith('#start');
+  await target.callApi('second');
+  expect(chromium.connect).toHaveBeenCalledExactlyOnceWith({ wsEndpoint });
+  expect(context.addCookies).toHaveBeenCalledExactlyOnceWith(cookies);
+  expect(context.newPage).toHaveBeenCalledOnce();
+  expect(page.click).toHaveBeenCalledOnce();
+  expect(page.fill.mock.calls).toEqual([
+    ['#input', 'first'],
+    ['#input', 'second'],
+  ]);
+});
+
+it('types the terminal key in a connected WebSocket session and replaces a closed page', async () => {
+  const target = create([{ action: 'type', args: { selector: '#input', text: '{{prompt}}' } }], {
+    persistSession: true,
+    connectOptions: { mode: 'websocket', wsEndpoint: 'ws://browser.example' },
+    transformResponse: 'finalHtml.toUpperCase()',
+  });
+  expect(await target.callApi('hello<ENTER>')).toEqual({ output: '<MAIN>REPLY</MAIN>' });
+  expect(page.fill.mock.calls).toEqual([['#input', 'hello']]);
+  expect(page.press).toHaveBeenCalledWith('#input', 'Enter');
+  const replacement = { ...page, fill: vi.fn(), press: vi.fn() };
+  context.newPage.mockReturnValue(replacement);
+  page.isClosed.mockReturnValue(true);
+  await target.callApi('next<enter>');
+  expect(replacement.fill).toHaveBeenCalledWith('#input', 'next');
+  expect(replacement.press).toHaveBeenCalledWith('#input', 'Enter');
+});
+
+it('passes parsed cookie pairs to the browser and returns its validation error', async () => {
+  context.addCookies.mockRejectedValue(new Error('Failed to set cookie'));
+  const visit = { action: 'navigate', args: { url: 'https://tenant.example' } };
+  const response = await create([visit], { cookies: 'id=alice; mode=demo' }).callApi('p');
+  expect(response.error).toContain('Failed to set cookie');
+  expect(context.addCookies.mock.calls[0][0]).toMatchObject([
+    { name: 'id', value: 'alice' },
+    { name: 'mode', value: 'demo' },
+  ]);
+});
+
+it('reads a templated URL in the existing CDP context and closes only its new tab', async () => {
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ Browser: 'Chrome' }));
+  onTestFinished(() => {
+    fetch.mockRestore();
+    document.body.replaceChildren();
+  });
+  const html = '<main><h1>Results</h1><ul><li>A</li><li>B</li></ul></main>';
+  const tab = {
+    ...page,
+    goto: vi.fn(() => {
+      document.body.innerHTML = html;
+    }),
+    content: () => document.body.innerHTML,
+    $eval: (selector: string, fn: (element: Element) => unknown) =>
+      fn(document.querySelector(selector)!),
+    evaluate: (fn: (script: string) => unknown, script: string) => fn(script),
+    close: vi.fn(),
+  };
+  const caller = { contexts: () => [{ newPage: () => tab }], newContext: vi.fn(), close: vi.fn() };
+  chromium.connectOverCDP.mockResolvedValueOnce(caller);
+  const target = create(
+    [
+      { action: 'navigate', args: { url: 'https://search.example/{{prompt}}' } },
+      { action: 'extract', name: 'heading', args: { selector: 'h1' } },
+      {
+        action: 'extract',
+        name: 'count',
+        args: { script: 'return document.querySelectorAll("li").length' },
+      },
+    ],
+    {
+      connectOptions: { debuggingPort: 9333 },
+      transformResponse: (extracted: Record<string, unknown>, finalHtml: string) => ({
+        output: extracted,
+        metadata: { html: finalHtml },
+        tokenUsage: { total: 7, prompt: 3, completion: 4 },
+      }),
+    },
+  );
+
+  expect(await target.callApi('books')).toEqual({
+    output: { heading: 'Results', count: 2 },
+    metadata: { html },
+    tokenUsage: { total: 7, prompt: 3, completion: 4 },
+  });
+  expect(chromium.connectOverCDP).toHaveBeenCalledWith('http://localhost:9333');
+  expect(tab.goto).toHaveBeenCalledWith('https://search.example/books');
+  expect(caller.newContext).not.toHaveBeenCalled();
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(caller.close).toHaveBeenCalledOnce();
+});
+
+it('explains how to start Chrome when the debugging endpoint is unreachable or returns HTML', async () => {
+  const target = create([], { connectOptions: { debuggingPort: 9333 } });
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  onTestFinished(() => fetch.mockRestore());
+  fetch
+    .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+    .mockResolvedValueOnce(new Response('not json', { status: 404 }));
+  for (let i = 0; i < 2; i++) {
+    const result = await target.callApi('p');
+    expect(result.error).toContain('http://localhost:9333');
+    expect(result.error).toContain('--remote-debugging-port=9333');
+  }
+  expect(fetch.mock.calls[0][0]).toBe('http://localhost:9333/json/version');
+  expect(chromium.connectOverCDP).not.toHaveBeenCalled();
+});
+
+function mockMetadata(name: string, version: string | Error) {
+  const id = name + '/package.json';
+  vi.doMock(id, () => ({
+    get default() {
+      if (version instanceof Error) {
+        throw version;
+      }
+      return { version };
+    },
+  }));
+  onTestFinished(() => {
+    vi.doUnmock(id);
+  });
+}
+
+it.each(['playwright', 'playwright-extra', 'puppeteer-extra-plugin-stealth'])(
+  'explains co-installation when the browser is missing %s',
+  async (name) => {
+    mockMetadata(name, new Error("Cannot find package '" + name + "'"));
+    const { error } = await create([]).callApi('p');
+    expect(error).toMatch(
+      /setup.cjs --project .*npm pkg set .*user-preferences.*user-data-dir.*npm install promptfoo/,
+    );
+    expect(error).toMatch(
+      /npm install promptfoo .*playwright-extra.*puppeteer-extra-plugin-stealth.*npx playwright install chromium/,
+    );
+    expect(error).toMatch(
+      /pnpm-workspace.yaml.*user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm add .*playwright.*playwright-extra.*puppeteer-extra-plugin-stealth.*pnpm exec playwright install chromium/,
+    );
+    expect(chromium.launch).not.toHaveBeenCalled();
   },
+);
+
+it.each([
+  ['playwright-extra', '4.3.5'],
+  ['puppeteer-extra-plugin-stealth', '2.11.1'],
+  ['playwright', '1.62.0'],
+  ['playwright', 'invalid'],
+])('rejects incompatible %s %s before launching the browser', async (name, version) => {
+  mockMetadata(name, version);
+  const { error } = await create([]).callApi('p');
+  expect(error).toContain('installed ' + name + ' package (' + version + ') is incompatible');
+  expect(chromium.launch).not.toHaveBeenCalled();
+});
+
+it('reports the broken transitive package to the browser caller', async () => {
+  const message =
+    "Cannot find package 'broken-transitive' imported from /node_modules/playwright/index.mjs";
+  mockMetadata('playwright', Object.assign(new Error(message), { code: 'ERR_MODULE_NOT_FOUND' }));
+  expect((await create([]).callApi('p')).error).toBe(message);
+});
+
+it.each([function legacyCallback() {}, null, undefined])(
+  'rejects incompatible 2.4.1 fixture cleanup exports before launching',
+  async (incompatible) => {
+    onTestFinished(() => {
+      cleanupExportFixture.active = false;
+      cleanupExportFixture.value = undefined;
+    });
+    cleanupExportFixture.active = true;
+    cleanupExportFixture.value = incompatible;
+    const response = await create([]).callApi('p');
+    expect(response.error).toContain('cleanup requires the compatibility package');
+    expect(response.error).toContain('ordinary npm update');
+    expect(response.error).toMatch(
+      /pnpm-workspace.yaml.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm install/,
+    );
+    expect(chromium.launch).not.toHaveBeenCalled();
+  },
+);
+
+it('reports browser close failure alongside the original execution error', async () => {
+  browser.close.mockRejectedValueOnce(new Error('close failed'));
+  const response = await create([{ action: 'unknown' }]).callApi('p');
+  expect(response.error).toContain('Unknown action type');
+  expect(response.error).toContain('Browser cleanup error');
+  expect(response.error).toContain('close failed');
 });
 
 const createNavigateStep = () => ({
@@ -24,754 +331,42 @@ const createPromptTypingStep = () => ({
   args: { selector: '#input', text: '{{prompt}}' },
 });
 
-let mockPage: Mocked<Page>;
-
-const openPages = new Set<Mocked<Page>>();
-const mockBrowser = {
-  contexts: vi.fn(() => []),
-  newContext: vi.fn(async () => {
-    const pages: Mocked<Page>[] = [];
-    return {
-      newPage: vi.fn(async () => {
-        const page = mockPage;
-        page.isClosed ||= vi.fn();
-        page.isClosed.mockReturnValue(false);
-        page.close.mockImplementation(async () => {
-          page.isClosed.mockReturnValue(true);
-          openPages.delete(page);
-        });
-        pages.push(page);
-        openPages.add(page);
-        return page;
-      }),
-      addCookies: vi.fn(
-        async (
-          cookies: { name: string; value: string; url?: string; domain?: string; path?: string }[],
-        ) => {
-          for (const cookie of cookies) {
-            if (!(cookie.url || (cookie.domain && cookie.path))) {
-              throw new Error('Cookie should have a url or a domain/path pair');
-            }
-            if (cookie.url && (cookie.domain || cookie.path)) {
-              throw new Error('Cookie should have either url or domain/path');
-            }
-          }
-        },
-      ),
-      close: vi.fn(async () => {
-        await Promise.all(pages.map((page) => page.close()));
-      }),
-    };
-  }),
-  close: vi.fn(async () => {
-    await Promise.all([...openPages].map((page) => page.close()));
-  }),
-};
-
-beforeEach(() => {
-  vi.clearAllMocks();
-});
-
-afterEach(async () => {
-  await providerRegistry.shutdownAll();
-  openPages.clear();
-  vi.clearAllMocks();
-});
-
-vi.mock('playwright-extra', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    chromium: {
-      use: vi.fn(),
-      launch: vi.fn().mockImplementation(function () {
-        return Promise.resolve(mockBrowser);
-      }),
-      connectOverCDP: vi.fn().mockImplementation(function () {
-        return Promise.resolve(mockBrowser);
-      }),
-      connect: vi.fn().mockImplementation(function () {
-        return Promise.resolve(mockBrowser);
-      }),
-    },
-  };
-});
-
-vi.mock('puppeteer-extra-plugin-stealth', () => ({
-  default: vi.fn(),
-}));
-
-describe('BrowserProvider', () => {
-  beforeEach(() => {
-    mockPage = {
-      goto: vi.fn(),
-      click: vi.fn(),
-      fill: vi.fn(),
-      waitForSelector: vi.fn().mockResolvedValue({} as never),
-      waitForTimeout: vi.fn(),
-      waitForFunction: vi.fn(),
-      screenshot: vi.fn(),
-      $eval: vi.fn(),
-      $$eval: vi.fn(),
-      content: vi.fn(),
-      press: vi.fn(),
-      close: vi.fn(),
-    } as unknown as Mocked<Page>;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-  });
-
-  it('should execute navigate action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.goto).toHaveBeenCalledWith('https://example.com');
-  });
-
-  it('should execute click action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'click',
-            args: { selector: '#button' },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.click).toHaveBeenCalledWith('#button');
-  });
-
-  it('should execute type action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'type',
-            args: { selector: '#input', text: 'test text' },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.fill).toHaveBeenCalledWith('#input', 'test text');
-  });
-
-  it('should handle special keys in type action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'type',
-            args: { selector: '#input', text: 'test<enter>' },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.fill).toHaveBeenCalledWith('#input', 'test');
-    expect(mockPage.press).toHaveBeenCalledWith('#input', 'Enter');
-  });
-
-  it('should execute extract action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'extract',
-            args: { selector: '#content' },
-            name: 'content',
-          },
-        ],
-      },
-    });
-
-    mockPage.$eval.mockResolvedValue('extracted text');
-    await provider.callApi('test');
-
-    expect(mockPage.$eval).toHaveBeenCalledWith('#content', expect.any(Function));
-  });
-
-  it('should execute waitForNewChildren action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'waitForNewChildren',
-            args: { parentSelector: '#parent' },
-          },
-        ],
-      },
-    });
-
-    mockPage.$$eval.mockResolvedValue(2);
-    await provider.callApi('test');
-
-    expect(mockPage.waitForFunction).toHaveBeenCalledWith(
-      expect.any(Function),
-      { parentSelector: '#parent', initialChildCount: 2 },
-      { timeout: 30000, polling: 'raf' },
-    );
-  });
-
-  it('should handle screenshot action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'screenshot',
-            args: { path: 'test.png', fullPage: true },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.screenshot).toHaveBeenCalledWith({
-      fullPage: true,
-      path: 'test.png',
-    });
-  });
-
-  it('should handle wait action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'wait',
-            args: { ms: 1000 },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(mockPage.waitForTimeout).toHaveBeenCalledWith(1000);
-  });
-
-  it('should handle errors gracefully', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'click',
-            args: { selector: '#nonexistent' },
-          },
-        ],
-      },
-    });
-
-    mockPage.waitForSelector.mockResolvedValue(null);
-    const result = await provider.callApi('test');
-
-    expect(result.error).toBeDefined();
-  });
-
-  it('should throw error for unknown action', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'unknown',
-            args: {},
-          },
-        ],
-      },
-    });
-
-    const result = await provider.callApi('test');
-    expect(result.error).toBeDefined();
-    expect(result.error).toContain('Unknown action type');
-  });
-
-  it('should use transformResponse function', async () => {
-    const transform = vi.fn().mockReturnValue({ foo: 'bar' });
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        transformResponse: transform,
-      },
-    });
-
-    mockPage.content.mockResolvedValue('<html></html>');
-    const result = await provider.callApi('test');
-    expect(transform).toHaveBeenCalledWith({}, '<html></html>');
-    expect(result.output).toEqual({ foo: 'bar' });
-  });
-
-  it('should use transformResponse string', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        transformResponse: '({foo: extracted, html: finalHtml})',
-      },
-    });
-
-    mockPage.content.mockResolvedValue('<html></html>');
-    const result = await provider.callApi('test');
-    expect(result.output).toHaveProperty('foo');
-    expect(result.output).toHaveProperty('html');
-  });
-
-  it('should render args with nunjucks', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'navigate',
-            args: { url: 'https://{{ prompt }}.com' },
-          },
-        ],
-      },
-    });
-
-    await provider.callApi('hello');
-    expect(mockPage.goto).toHaveBeenCalledWith('https://hello.com');
-  });
-
-  it('should handle cookies as array', async () => {
-    const cookies = [{ name: 'foo', value: 'bar', url: 'https://example.com' }];
-    const provider = new BrowserProvider('test', {
-      config: { steps: [createNavigateStep()], cookies },
-    });
-
-    const result = await provider.callApi('test');
-    const context = await mockBrowser.newContext.mock.results[0].value;
-    expect(context.addCookies).toHaveBeenCalledExactlyOnceWith(cookies);
-    expect(result.error).toBeUndefined();
-  });
-
-  it('should handle cookies as string', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        cookies: 'foo=bar==; baz=qux;',
-      },
-    });
-
-    const result = await provider.callApi('test');
-    const context = await mockBrowser.newContext.mock.results[0].value;
-    expect(context.addCookies).toHaveBeenCalledExactlyOnceWith([
-      { name: 'foo', value: 'bar==', url: 'https://example.com/' },
-      { name: 'baz', value: 'qux', url: 'https://example.com/' },
-    ]);
-    expect(result.error).toBeUndefined();
-  });
-
-  it('renders the first navigation once for both cookie scope and the actual request', async () => {
-    const route = { path: 'chat' };
-    const context = await mockBrowser.newContext();
-    context.addCookies.mockImplementationOnce(async () => {
-      route.path = 'other';
-    });
-    mockBrowser.newContext.mockResolvedValueOnce(context);
-    const provider = new BrowserProvider('test', {
-      config: {
-        cookies: 'session=abc==',
-        steps: [
-          {
-            action: 'navigate',
-            args: { url: 'https://tenant.example.com/{{route.path}}/start?secret=unused#fragment' },
-          },
-        ],
-      },
-    });
-    const result = await provider.callApi('test', {
-      prompt: { raw: '', label: '' },
-      vars: { route },
-    });
-    expect(result.error).toBeUndefined();
-    expect(context.addCookies).toHaveBeenCalledExactlyOnceWith([
-      { name: 'session', value: 'abc==', url: 'https://tenant.example.com/chat/start' },
-    ]);
-    expect(mockPage.goto).toHaveBeenCalledExactlyOnceWith(
-      'https://tenant.example.com/chat/start?secret=unused#fragment',
-    );
-  });
-
-  it.each([
-    undefined,
-    '/relative',
-    'ftp://example.com',
-    'data:text/html,hello',
-    'https://{{prompt}}/chat',
-  ])('rejects unscoped string cookies for navigation %s', async (url) => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        cookies: 'secret=value',
-        steps: url ? [{ action: 'navigate', args: { url } }] : [],
-      },
-    });
-    const result = await provider.callApi('test');
-    const context = await mockBrowser.newContext.mock.results[0].value;
-    expect(result.error).toContain(
-      'String browser cookies require a first navigate step with an absolute HTTP(S) URL',
-    );
-    expect(result.error).not.toContain('secret=value');
-    expect(context.addCookies).not.toHaveBeenCalled();
-    expect(context.newPage).not.toHaveBeenCalled();
-    expect(mockBrowser.close).toHaveBeenCalledOnce();
-  });
-
-  it.each(['missing-value', '=secret'])(
-    'rejects malformed cookie pairs without exposing their contents',
-    async (cookies) => {
-      const provider = new BrowserProvider('test', {
-        config: { cookies, steps: [createNavigateStep()] },
-      });
-      const result = await provider.callApi('test');
-      expect(result.error).toContain('Invalid browser cookie: expected name=value');
-      expect(result.error).not.toContain(cookies);
-      expect(mockBrowser.close).toHaveBeenCalledOnce();
-    },
-  );
-
-  it('reports Playwright rejection of cookie objects without an explicit scope', async () => {
-    const provider = new BrowserProvider('test', {
-      config: { cookies: [{ name: 'session', value: 'abc' }], steps: [createNavigateStep()] },
-    });
-    expect((await provider.callApi('test')).error).toContain(
-      'Cookie should have a url or a domain/path pair',
-    );
-    expect(mockBrowser.close).toHaveBeenCalledOnce();
-  });
-
-  it('preserves explicit domain and path cookie scopes', async () => {
-    const cookies = [{ name: 'session', value: 'abc=', domain: 'example.com', path: '/chat' }];
-    const provider = new BrowserProvider('test', {
-      config: { cookies, steps: [createNavigateStep()] },
-    });
-    const result = await provider.callApi('test');
-    const context = await mockBrowser.newContext.mock.results[0].value;
-    expect(result.error).toBeUndefined();
-    expect(context.addCookies).toHaveBeenCalledExactlyOnceWith(cookies);
-  });
-
-  it('should throw error if extract action missing name', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'extract',
-            args: { selector: '#content' },
-          },
-        ],
-      },
-    });
-
-    mockPage.$eval.mockResolvedValue('val');
-    const result = await provider.callApi('test');
-    expect(result.error).toBeDefined();
-  });
-
-  it('should warn and continue if waitForSelector times out and optional is true', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'click',
-            args: { selector: '#notfound', optional: true },
-          },
-        ],
-      },
-    });
-
-    mockPage.waitForSelector.mockResolvedValue(null);
-    mockPage.content.mockResolvedValue('<html>page content</html>');
-    const result = await provider.callApi('test');
-    expect(result.output).toBeDefined();
-  });
-
-  it('should default to output: finalHtml if no transformResponse', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-      },
-    });
-
-    mockPage.content.mockResolvedValue('final-html');
-    const result = await provider.callApi('test');
-    expect(result.output).toEqual('final-html');
-  });
-
-  it('should not double-wrap when transformResponse returns a full ProviderResponse', async () => {
-    const transformFn = vi.fn().mockReturnValue({
-      output: 'transformed output',
-      metadata: { custom: 'data' },
-      tokenUsage: { total: 100, prompt: 50, completion: 50 },
-    });
-
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        transformResponse: transformFn,
-      },
-    });
-
-    mockPage.content.mockResolvedValue('<html>test</html>');
-    const result = await provider.callApi('test');
-
-    expect(transformFn).toHaveBeenCalledWith({}, '<html>test</html>');
-    expect(result).toEqual({
-      output: 'transformed output',
-      metadata: { custom: 'data' },
-      tokenUsage: { total: 100, prompt: 50, completion: 50 },
-    });
-  });
-
-  it('should wrap raw string values from transformResponse', async () => {
-    const transformFn = vi.fn().mockReturnValue('just a string');
-
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        transformResponse: transformFn,
-      },
-    });
-
-    mockPage.content.mockResolvedValue('<html>test</html>');
-    const result = await provider.callApi('test');
-
-    expect(result).toEqual({
-      output: 'just a string',
-    });
-  });
-
-  it('should wrap raw array values from transformResponse', async () => {
-    const transformFn = vi.fn().mockReturnValue(['item1', 'item2']);
-
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [createNavigateStep()],
-        transformResponse: transformFn,
-      },
-    });
-
-    mockPage.content.mockResolvedValue('<html>test</html>');
-    const result = await provider.callApi('test');
-
-    expect(result).toEqual({
-      output: ['item1', 'item2'],
-    });
-  });
-});
-
-describe('createTransformResponse', () => {
-  it('should use function as transform', () => {
-    const fn = vi.fn().mockReturnValue('val');
-    const tr = createTransformResponse(fn);
-    expect(tr({}, 'html')).toBe('val');
-  });
-
-  it('should use string as transform', () => {
-    const tr = createTransformResponse('({foo: 1, html: finalHtml})');
-    const result = tr({ a: 2 }, 'bar');
-    expect(result).toEqual({ foo: 1, html: 'bar' });
-  });
-
-  it('should default to returning finalHtml', () => {
-    const tr = createTransformResponse(undefined);
-    const result = tr({}, 'baz');
-    expect(result).toEqual({ output: 'baz' });
-  });
-});
-
-describe('BrowserProvider - Multi-turn Session Persistence', () => {
-  beforeEach(() => {
-    mockPage = {
-      goto: vi.fn(),
-      click: vi.fn(),
-      fill: vi.fn(),
-      waitForSelector: vi.fn().mockResolvedValue({} as never),
-      waitForTimeout: vi.fn(),
-      waitForFunction: vi.fn(),
-      screenshot: vi.fn(),
-      $eval: vi.fn(),
-      $$eval: vi.fn(),
-      content: vi.fn().mockResolvedValue('<html></html>'),
-      press: vi.fn(),
-      close: vi.fn(),
-      isClosed: vi.fn().mockReturnValue(false),
-      evaluate: vi.fn(),
-    } as unknown as Mocked<Page>;
-  });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-  });
-
-  it('should reuse page when persistSession is enabled', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        persistSession: true,
-        steps: [createNavigateStep(), createPromptTypingStep()],
-      },
-    });
-
-    const first = await provider.callApi('first prompt');
-    const second = await provider.callApi('second prompt');
-    expect(first.error).toBeUndefined();
-    expect(second.error).toBeUndefined();
-    expect(mockBrowser.newContext).toHaveBeenCalledTimes(1);
-    const context = await mockBrowser.newContext.mock.results[0].value;
-    expect(context.newPage).toHaveBeenCalledTimes(1);
-    expect(mockPage.fill).toHaveBeenNthCalledWith(1, '#input', 'first prompt');
-    expect(mockPage.fill).toHaveBeenNthCalledWith(2, '#input', 'second prompt');
-    expect(mockPage.close).not.toHaveBeenCalled();
-    expect(mockBrowser.close).not.toHaveBeenCalled();
-    await provider.cleanup();
-    expect(mockBrowser.close).toHaveBeenCalledOnce();
-    expect(mockPage.isClosed()).toBe(true);
-    expect(providerRegistry.has(provider)).toBe(false);
-  });
-
-  it('should skip runOnce steps on subsequent calls', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        persistSession: true,
-        steps: [
-          {
-            action: 'navigate',
-            runOnce: true,
-            args: { url: 'https://example.com' },
-          },
-          {
-            action: 'wait',
-            runOnce: true,
-            args: { ms: 1000 },
-          },
-          createPromptTypingStep(),
-        ],
-      },
-    });
-
-    // First call - should run all steps including runOnce
-    await provider.callApi('first prompt');
-    expect(mockPage.goto).toHaveBeenCalledTimes(1);
-    expect(mockPage.waitForTimeout).toHaveBeenCalledTimes(1);
-    expect(mockPage.fill).toHaveBeenCalledWith('#input', 'first prompt');
-
-    // Reset mocks
-    vi.clearAllMocks();
-
-    // Second call - should skip runOnce steps
-    await provider.callApi('second prompt');
-    expect(mockPage.goto).not.toHaveBeenCalled(); // runOnce - skipped
-    expect(mockPage.waitForTimeout).not.toHaveBeenCalled(); // runOnce - skipped
-    expect(mockPage.fill).toHaveBeenCalledWith('#input', 'second prompt'); // always run
-  });
-
-  it('should execute extract action with custom script', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'extract',
-            args: { script: 'return document.body.innerText' },
-            name: 'bodyText',
-          },
-        ],
-        transformResponse: 'extracted.bodyText',
-      },
-    });
-
-    mockPage.evaluate.mockResolvedValue('Hello World');
-    const result = await provider.callApi('test');
-
-    expect(mockPage.evaluate).toHaveBeenCalledWith(
-      expect.any(Function),
-      'return document.body.innerText',
-    );
-    expect(result.output).toBe('Hello World');
-  });
-
-  it('should throw error if extract action missing both selector and script', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        steps: [
-          {
-            action: 'extract',
-            args: {},
-            name: 'result',
-          },
-        ],
-      },
-    });
-
-    const result = await provider.callApi('test');
-    expect(result.error).toBeDefined();
-    expect(result.error).toContain("'selector' or 'script'");
-  });
-
-  it('should create new page if persisted page is closed', async () => {
-    const provider = new BrowserProvider('test', {
-      config: {
-        persistSession: true,
-        steps: [{ ...createNavigateStep(), runOnce: true }],
-      },
-    });
-
-    const originalPage = mockPage;
-    const first = await provider.callApi('first');
-    originalPage.isClosed.mockReturnValue(true);
-    mockPage = {
-      ...originalPage,
-      goto: vi.fn(),
-      content: vi.fn().mockResolvedValue('<html>replacement</html>'),
-      close: vi.fn(),
-      isClosed: vi.fn().mockReturnValue(false),
-    };
-
-    const second = await provider.callApi('second');
-    expect(first.error).toBeUndefined();
-    expect(second).toEqual({ output: '<html>replacement</html>' });
-    expect(mockBrowser.close).toHaveBeenCalledOnce();
-    expect(mockBrowser.newContext).toHaveBeenCalledTimes(2);
-    for (const call of mockBrowser.newContext.mock.results) {
-      expect((await call.value).newPage).toHaveBeenCalledTimes(1);
-    }
-    expect(originalPage.goto).toHaveBeenCalledExactlyOnceWith('https://example.com');
-    expect(mockPage.goto).toHaveBeenCalledExactlyOnceWith('https://example.com');
-  });
-});
-
 describe('BrowserProvider lifecycle', () => {
-  const makePage = () =>
-    ({
-      goto: vi.fn(),
-      fill: vi.fn(),
-      waitForSelector: vi.fn().mockResolvedValue({}),
-      content: vi.fn().mockResolvedValue('<html>session</html>'),
-      close: vi.fn(),
-      isClosed: vi.fn().mockReturnValue(false),
-    }) as unknown as Mocked<Page>;
+  const persistent = (
+    steps: object[] = [{ ...createNavigateStep(), runOnce: true }],
+    options = {},
+  ) => create(steps, { persistSession: true, ...options });
+  const connectOptions = { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' };
+  const makePage = () => ({
+    goto: vi.fn(),
+    fill: vi.fn(),
+    waitForSelector: vi.fn().mockResolvedValue({}),
+    content: vi.fn().mockResolvedValue('<html>session</html>'),
+    close: vi.fn((): void => {
+      mockPage.isClosed.mockReturnValue(true);
+    }),
+    isClosed: vi.fn().mockReturnValue(false),
+  });
 
+  let mockPage: ReturnType<typeof makePage>;
+  const close = async () => {
+    await mockPage.close();
+  };
+  const mockBrowser = {
+    newContext: vi.fn(async () => ({
+      newPage: vi.fn(async () => mockPage),
+      addCookies: vi.fn(),
+      close: vi.fn(close),
+    })),
+    close: vi.fn(close),
+  };
   beforeEach(() => {
     mockPage = makePage();
+    chromium.launch.mockImplementation(() => mockBrowser);
   });
 
   it('cleans up after an evaluation and reruns initialization on reuse', async () => {
-    const provider = new BrowserProvider('test', {
-      config: { persistSession: true, steps: [{ ...createNavigateStep(), runOnce: true }] },
-    });
+    const provider = persistent();
     await providerRegistry.withEvaluation(async () => {
       expect((await provider.callApi('one')).error).toBeUndefined();
       expect((await provider.callApi('two')).error).toBeUndefined();
@@ -791,9 +386,7 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('serializes overlapping first turns without a cancelled waiter releasing the page', async () => {
-    const provider = new BrowserProvider('test', {
-      config: { persistSession: true, steps: [{ ...createNavigateStep(), runOnce: true }] },
-    });
+    const provider = persistent();
     const started = createDeferred<void>();
     const resume = createDeferred<void>();
     mockPage.content.mockImplementationOnce(async () => {
@@ -824,9 +417,7 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('retains a reused session between turns in overlapping evaluation scopes', async () => {
-    const provider = new BrowserProvider('test', {
-      config: { persistSession: true, steps: [{ ...createNavigateStep(), runOnce: true }] },
-    });
+    const provider = persistent();
     const firstReady = createDeferred<void>();
     const secondReady = createDeferred<void>();
     const finishFirst = createDeferred<void>();
@@ -864,7 +455,7 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('keeps an active direct call alive when a concurrent evaluation ends', async () => {
-    const provider = new BrowserProvider('test', { config: { persistSession: true, steps: [] } });
+    const provider = persistent([]);
     const ready = createDeferred<void>();
     const finishEvaluation = createDeferred<void>();
     const directStarted = createDeferred<void>();
@@ -904,7 +495,7 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('does not create a replacement session after concurrent cleanup', async () => {
-    const provider = new BrowserProvider('test', { config: { persistSession: true, steps: [] } });
+    const provider = persistent([]);
     expect((await provider.callApi('seed')).error).toBeUndefined();
     mockPage.isClosed.mockReturnValue(true);
     const replacement = provider.callApi('replacement');
@@ -966,13 +557,6 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('waits for every session teardown before reporting a cleanup failure', async () => {
-    const { chromium } = await import('playwright-extra');
-    const { default: stealth } = await import('puppeteer-extra-plugin-stealth');
-    const dependencies = await import('../../src/providers/browserDependencies');
-    // Both concurrent launches must use the same mocked Playwright boundary.
-    const loadDependencies = vi
-      .spyOn(dependencies, 'loadBrowserProviderDependencies')
-      .mockResolvedValue({ chromium, stealth });
     const sessions = [makePage(), makePage()].map((page) => ({
       page,
       browser: {
@@ -984,15 +568,11 @@ describe('BrowserProvider lifecycle', () => {
     }));
     const finishLaunch = createDeferred<void>();
     for (const { browser } of sessions) {
-      vi.mocked(chromium.launch).mockImplementationOnce(async () => {
-        await finishLaunch.promise;
-        return browser as never;
-      });
+      chromium.launch.mockReturnValueOnce(finishLaunch.promise.then(() => browser));
     }
     const provider = new BrowserProvider('test', { config: { steps: [] } });
     const calls = Promise.all([provider.callApi('first'), provider.callApi('second')]);
     await vi.waitFor(() => expect(chromium.launch).toHaveBeenCalledTimes(2));
-    loadDependencies.mockRestore();
     const failure = new Error('First browser could not close');
     sessions[0].browser.close.mockRejectedValueOnce(failure);
     const finishSecond = createDeferred<void>();
@@ -1035,7 +615,7 @@ describe('BrowserProvider lifecycle', () => {
   it.each(['direct', 'evaluation', 'owned evaluation'] as const)(
     'rejects cancelled %s calls before manual cleanup finishes',
     async (mode) => {
-      const provider = new BrowserProvider('test', { config: { persistSession: true, steps: [] } });
+      const provider = persistent([]);
       expect((await provider.callApi('seed')).error).toBeUndefined();
       const closing = createDeferred<void>();
       const originalClose = mockBrowser.close.getMockImplementation()!;
@@ -1125,7 +705,6 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('preserves a transformed error response when connected context cleanup fails', async () => {
-    const { chromium } = await import('playwright-extra');
     const context = await mockBrowser.newContext();
     context.close.mockRejectedValueOnce(new Error('Browser closed during context cleanup'));
     const connected = {
@@ -1133,18 +712,23 @@ describe('BrowserProvider lifecycle', () => {
       newContext: vi.fn().mockResolvedValue(context),
       close: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(chromium.connect).mockResolvedValueOnce(connected as never);
+    chromium.connect.mockReturnValueOnce(connected);
     const response = { error: 'Original target error', metadata: { target: 'evidence' } };
     const provider = new BrowserProvider('test', {
       config: {
         persistSession: true,
-        connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
+        connectOptions,
         steps: [],
         transformResponse: () => response,
       },
     });
     try {
-      expect(await provider.callApi('test')).toEqual(response);
+      expect(await provider.callApi('test')).toEqual({
+        ...response,
+        error: expect.stringMatching(
+          /Original target error.*Browser closed during context cleanup/,
+        ),
+      });
       expect(context.close).toHaveBeenCalled();
       expect(connected.close).toHaveBeenCalled();
     } finally {
@@ -1154,8 +738,7 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('includes a just-started call in immediate cleanup', async () => {
-    const { chromium } = await import('playwright-extra');
-    const provider = new BrowserProvider('test', { config: { persistSession: true, steps: [] } });
+    const provider = persistent([]);
     const pending = provider.callApi('test');
     await provider.cleanup();
     expect((await pending).error).toContain('Browser session was closed during initialization');
@@ -1164,15 +747,14 @@ describe('BrowserProvider lifecycle', () => {
   });
 
   it('closes a browser that finishes launching during cleanup', async () => {
-    const { chromium } = await import('playwright-extra');
-    const launch = createDeferred<Awaited<ReturnType<typeof chromium.launch>>>();
-    vi.mocked(chromium.launch).mockReturnValueOnce(launch.promise);
-    const provider = new BrowserProvider('test', { config: { persistSession: true, steps: [] } });
+    const launch = createDeferred<typeof mockBrowser>();
+    chromium.launch.mockReturnValueOnce(launch.promise);
+    const provider = persistent([]);
     const pending = provider.callApi('test');
     await vi.waitFor(() => expect(chromium.launch).toHaveBeenCalled());
     expect(providerRegistry.has(provider)).toBe(true);
     const cleanup = provider.cleanup();
-    launch.resolve(mockBrowser as unknown as Awaited<ReturnType<typeof chromium.launch>>);
+    launch.resolve(mockBrowser);
     await cleanup;
     expect((await pending).error).toContain('Browser session was closed during initialization');
     expect(mockBrowser.close).toHaveBeenCalledOnce();
@@ -1183,20 +765,13 @@ describe('BrowserProvider lifecycle', () => {
   it('closes an owned context when page creation fails in a connected browser', async () => {
     const context = await mockBrowser.newContext();
     context.newPage.mockRejectedValueOnce(new Error('Cannot create page'));
-    const { chromium } = await import('playwright-extra');
     const connected = {
       contexts: vi.fn(() => []),
       newContext: vi.fn().mockResolvedValue(context),
       close: vi.fn(),
     };
-    vi.mocked(chromium.connect).mockResolvedValueOnce(connected as never);
-    const provider = new BrowserProvider('test', {
-      config: {
-        persistSession: true,
-        steps: [],
-        connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
-      },
-    });
+    chromium.connect.mockReturnValueOnce(connected);
+    const provider = persistent([], { connectOptions });
     expect((await provider.callApi('test')).error).toContain('Cannot create page');
     expect(context.close).toHaveBeenCalledOnce();
     expect(connected.close).toHaveBeenCalledOnce();
@@ -1205,21 +780,16 @@ describe('BrowserProvider lifecycle', () => {
 
   it('isolates two cookie jars from a connected browser profile', async () => {
     const borrowed = await mockBrowser.newContext();
-    const { chromium } = await import('playwright-extra');
     const connected = { ...mockBrowser, contexts: () => [borrowed] };
-    const providers = ['A', 'B'].map(
-      (value) =>
-        new BrowserProvider(value, {
-          config: {
-            steps: [createNavigateStep()],
-            persistSession: true,
-            cookies: `user=${value}`,
-            connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
-          },
-        }),
+    const providers = ['A', 'B'].map((value) =>
+      create([createNavigateStep()], {
+        persistSession: true,
+        cookies: `user=${value}`,
+        connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
+      }),
     );
     for (const provider of providers) {
-      vi.mocked(chromium.connect).mockResolvedValueOnce(connected as never);
+      chromium.connect.mockResolvedValueOnce(connected);
       expect((await provider.callApi('one')).error).toBeUndefined();
     }
     const contexts = await Promise.all(
@@ -1236,20 +806,13 @@ describe('BrowserProvider lifecycle', () => {
     async (existing) => {
       const context = await mockBrowser.newContext();
       mockBrowser.newContext.mockClear();
-      const { chromium } = await import('playwright-extra');
       const connected = {
         contexts: vi.fn(() => (existing ? [context] : [])),
         newContext: vi.fn().mockResolvedValue(context),
         close: vi.fn(),
       };
-      vi.mocked(chromium.connect).mockResolvedValueOnce(connected as never);
-      const provider = new BrowserProvider('test', {
-        config: {
-          persistSession: true,
-          steps: [],
-          connectOptions: { mode: 'websocket', wsEndpoint: 'ws://localhost:9222' },
-        },
-      });
+      chromium.connect.mockReturnValueOnce(connected);
+      const provider = persistent([], { connectOptions });
       expect((await provider.callApi('one')).error).toBeUndefined();
       await provider.cleanup();
       expect(connected.close).toHaveBeenCalledOnce();
@@ -1260,209 +823,49 @@ describe('BrowserProvider lifecycle', () => {
   );
 });
 
-describe('BrowserProvider - Connect to Existing Session', () => {
-  let mockFetch: ReturnType<typeof vi.spyOn>;
-
-  beforeEach(() => {
-    mockFetch = vi.spyOn(global, 'fetch').mockImplementation(function () {
-      return Promise.resolve({
-        json: () => Promise.resolve({ Browser: 'Chrome/120.0.0.0' }),
-      } as Response);
-    });
+it('isolates supplied cookies from the shared context and renders the first navigation once', async () => {
+  const borrowed = { addCookies: vi.fn() };
+  const route = { path: 'chat' };
+  chromium.connect.mockReturnValueOnce({ ...browser, contexts: () => [borrowed] });
+  context.addCookies.mockImplementationOnce(() => {
+    route.path = 'other';
   });
-
-  afterEach(() => {
-    mockFetch.mockRestore();
-  });
-
-  it('should connect via CDP when configured', async () => {
-    const { chromium } = await import('playwright-extra');
-
-    const provider = new BrowserProvider('test', {
-      config: {
-        connectOptions: {
-          debuggingPort: 9222,
-        },
-        steps: [createNavigateStep()],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(chromium.connectOverCDP).toHaveBeenCalledWith('http://localhost:9222');
-  });
-
-  it('should connect via WebSocket when configured', async () => {
-    const { chromium } = await import('playwright-extra');
-
-    const provider = new BrowserProvider('test', {
-      config: {
-        connectOptions: {
-          mode: 'websocket',
-          wsEndpoint: 'ws://localhost:9222/devtools/browser/123',
-        },
-        steps: [],
-      },
-    });
-
-    await provider.callApi('test');
-
-    expect(chromium.connect).toHaveBeenCalledWith({
-      wsEndpoint: 'ws://localhost:9222/devtools/browser/123',
-    });
-  });
-
-  it('should use existing context when connecting to existing browser', async () => {
-    const mockPage = {
-      goto: vi.fn(),
-      content: vi.fn(() => Promise.resolve('<html></html>')),
-      click: vi.fn(),
-      type: vi.fn(),
-      waitForSelector: vi.fn(),
-      $$: vi.fn(),
-      screenshot: vi.fn(),
-      waitForTimeout: vi.fn(),
-      close: vi.fn(),
-    };
-
-    const mockContext = {
-      newPage: vi.fn(() => Promise.resolve(mockPage)),
-      addCookies: vi.fn(),
-      close: vi.fn(),
-    };
-
-    const mockExistingBrowser = {
-      contexts: vi.fn(() => [
-        {
-          newPage: vi.fn(() => Promise.resolve(mockPage)),
-          addCookies: vi.fn(),
-          close: vi.fn(),
-        },
-      ]),
-      newContext: vi.fn(() => Promise.resolve(mockContext)),
-      close: vi.fn(),
-    };
-
-    const playwrightExtra = await import('playwright-extra');
-    vi.mocked(playwrightExtra.chromium.connectOverCDP).mockResolvedValueOnce(
-      mockExistingBrowser as any,
-    );
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    await provider.callApi('test');
-
-    expect(mockExistingBrowser.contexts).toHaveBeenCalled();
-    expect(mockExistingBrowser.newContext).not.toHaveBeenCalled();
-  });
-
-  it('disconnects a connected client without closing the existing context', async () => {
-    const { chromium } = await import('playwright-extra');
-    const mockCloseFn = vi.fn();
-    const mockPageClose = vi.fn();
-    const sharedContextClose = vi.fn();
-
-    const mockConnectedBrowser = {
-      contexts: vi.fn(() => [
-        {
-          newPage: vi.fn(() =>
-            Promise.resolve({
-              goto: vi.fn(),
-              content: vi.fn(),
-              close: mockPageClose,
-            }),
-          ),
-          addCookies: vi.fn(),
-          close: sharedContextClose,
-        },
-      ]),
-      newContext: vi.fn(),
-      close: mockCloseFn,
-    };
-
-    (chromium.connectOverCDP as Mock).mockImplementationOnce(function () {
-      return Promise.resolve(mockConnectedBrowser);
-    });
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    await provider.callApi('test');
-
-    expect(mockPageClose).toHaveBeenCalled();
-    expect(mockCloseFn).toHaveBeenCalledOnce();
-    expect(sharedContextClose).not.toHaveBeenCalled();
-  });
-
-  it('should handle connection failures gracefully', async () => {
-    mockFetch.mockRejectedValue(new Error('Connection refused'));
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('Cannot connect to Chrome');
-    expect(result.error).toContain('--remote-debugging-port=9222');
-  });
-
-  it('should handle 404 error when Chrome debugging port is not available', async () => {
-    mockFetch.mockImplementation(function () {
-      return Promise.resolve({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        json: () => Promise.reject(new Error('Not Found')),
-      } as Response);
-    });
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('Cannot connect to Chrome');
-    expect(result.error).toContain('--remote-debugging-port=9222');
-  });
-
-  it('should handle 500 server error from Chrome debugging port', async () => {
-    mockFetch.mockImplementation(function () {
-      return Promise.resolve({
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        json: () => Promise.reject(new Error('Server Error')),
-      } as Response);
-    });
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('Cannot connect to Chrome');
-  });
-
-  it('should handle network timeouts when connecting to Chrome', async () => {
-    // Simulate timeout
-    const timeoutError = new Error('Request timed out after 5000ms');
-    mockFetch.mockRejectedValue(timeoutError);
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('Cannot connect to Chrome');
-    // The error will be wrapped in the standard Chrome connection error message
-    expect(result.error).toContain('Make sure Chrome is running');
-  });
-
-  it('should handle ECONNREFUSED errors specifically', async () => {
-    const connError = new Error('connect ECONNREFUSED 127.0.0.1:9222');
-    (connError as any).code = 'ECONNREFUSED';
-    mockFetch.mockRejectedValue(connError);
-
-    const provider = new BrowserProvider('test', createDebugBrowserOptions());
-
-    const result = await provider.callApi('test');
-
-    expect(result.error).toContain('Cannot connect to Chrome');
-    expect(result.error).toContain('Make sure Chrome is running');
-  });
+  const target = create(
+    [{ action: 'navigate', args: { url: 'https://app.example/{{route.path}}/start?preview#tab' } }],
+    {
+      connectOptions: { mode: 'websocket', wsEndpoint: 'ws://browser.example' },
+      cookies: 'session=abc==;mode=compact;',
+    },
+  );
+  const result = await target.callApi('p', { prompt: { raw: '', label: '' }, vars: { route } });
+  expect(result.error).toBeUndefined();
+  expect(borrowed.addCookies).not.toHaveBeenCalled();
+  expect(context.addCookies).toHaveBeenCalledExactlyOnceWith([
+    { name: 'session', value: 'abc==', url: 'https://app.example/chat/start' },
+    { name: 'mode', value: 'compact', url: 'https://app.example/chat/start' },
+  ]);
+  expect(page.goto).toHaveBeenCalledWith('https://app.example/chat/start?preview#tab');
+  expect(context.close).toHaveBeenCalledOnce();
 });
+
+it.each([undefined, '/relative', 'ftp://host', 'data:text/plain,test', 'https://{{prompt}}/chat'])(
+  'refuses to install string cookies for %s',
+  async (url) => {
+    const result = await create(url ? [{ action: 'navigate', args: { url } }] : [], {
+      cookies: 'secret=value',
+    }).callApi('tenant.example');
+    expect(result.error).toContain('fixed origin');
+    expect(result.error).not.toContain('secret');
+    expect(context.addCookies).not.toHaveBeenCalled();
+    expect(context.newPage).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['missing-value', '=secret'])(
+  'rejects malformed pairs without exposing contents',
+  async (cookies) => {
+    const result = await create([createNavigateStep()], { cookies }).callApi('p');
+    expect(result.error).toContain('expected name=value');
+    expect(result.error).not.toContain(cookies);
+  },
+);

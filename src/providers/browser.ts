@@ -86,11 +86,8 @@ interface CookieNavigation {
 }
 
 interface BrowserSession {
-  browser?: Browser;
-  context?: BrowserContext;
   page?: Page;
-  ownsBrowser: boolean;
-  ownsContext: boolean;
+  release: Set<() => Promise<void>>;
   closed: boolean;
   initialization?: Promise<void>;
   cleanup?: Promise<void>;
@@ -186,6 +183,7 @@ export class BrowserProvider implements ApiProvider {
     const generation = this.cleanupGeneration;
     const vars = { ...(context?.vars || {}), prompt };
     let session = this.persistedSession;
+    let result: ProviderResponse;
 
     try {
       if (session?.page?.isClosed()) {
@@ -201,7 +199,7 @@ export class BrowserProvider implements ApiProvider {
           : undefined;
       const navigation = step && { step, args: this.renderArgs(step.args ?? {}, vars) };
       if (!session) {
-        session = { ownsBrowser: !this.config.connectOptions, ownsContext: false, closed: false };
+        session = { closed: false, release: new Set() };
         this.sessions.add(session);
         // Register before async launch so process shutdown also owns pending initialization.
         providerRegistry.register(this);
@@ -216,69 +214,67 @@ export class BrowserProvider implements ApiProvider {
         }
       }
 
-      const result = await this.executeSteps(session, vars, isNewSession, navigation);
-      if (!this.config.persistSession || result.error) {
-        try {
-          await this.closeSession(session);
-        } catch (cleanupError) {
-          if (!result.error) {
-            throw cleanupError;
-          }
-          logger.warn('[Browser] Failed to close browser session', { error: cleanupError });
-        }
-      }
-      return result;
+      result = await this.executeSteps(session, vars, isNewSession, navigation);
     } catch (error) {
-      if (session) {
-        try {
-          await this.closeSession(session);
-        } catch (cleanupError) {
-          logger.warn('[Browser] Failed to close browser session', { error: cleanupError });
-        }
-      }
       const hint =
         error instanceof Error && error.message.includes("Executable doesn't exist")
           ? ` ${CHROMIUM_INSTALL_HINT}`
           : '';
-      return { error: `Browser execution error: ${error}${hint}` };
+      result = {
+        error:
+          session && !session.release.size && error instanceof Error
+            ? error.message
+            : `Browser execution error: ${error}${hint}`,
+      };
     }
+    if (session && (!this.config.persistSession || result.error)) {
+      try {
+        await this.closeSession(session);
+      } catch (error) {
+        const message = `Browser cleanup error: ${error}`;
+        return { ...result, error: result.error ? `${result.error}; ${message}` : message };
+      }
+    }
+    return result;
   }
 
   private async initializeSession(
     session: BrowserSession,
     navigation?: CookieNavigation,
   ): Promise<void> {
-    const { chromium, stealth } = await loadBrowserProviderDependencies();
+    const { chromium, cleanup } = await loadBrowserProviderDependencies();
+    session.release.add(cleanup);
     if (session.closed) {
       return;
     }
-    chromium.use(stealth());
-    session.browser = this.config.connectOptions
+    const connected = !!this.config.connectOptions;
+    const browser: Browser = connected
       ? await this.connectToExistingBrowser(chromium)
       : await chromium.launch({
           headless: this.headless,
           args: ['--ignore-certificate-errors'],
         });
+    // For connected browsers, close only disconnects the client transport.
+    session.release.add(() => browser.close());
     if (session.closed) {
       return;
     }
 
-    // Configured credentials must never mutate a connected browser's profile.
-    const existingContext =
-      this.config.connectOptions && !this.config.cookies?.length
-        ? session.browser!.contexts()[0]
-        : undefined;
-    session.ownsContext = !existingContext;
-    session.context =
-      existingContext || (await session.browser!.newContext({ ignoreHTTPSErrors: true }));
-    if (session.closed) {
-      return;
+    // Never install provider credentials into an external user's shared cookie jar.
+    const existing = connected && !this.config.cookies?.length && browser.contexts()[0];
+    const context = existing || (await browser.newContext({ ignoreHTTPSErrors: true }));
+    if (connected && !existing) {
+      session.release.add(() => context.close());
     }
-    if (this.config.cookies?.length) {
-      await this.setCookies(session.context, navigation);
+    if (!session.closed && this.config.cookies?.length) {
+      await this.setCookies(context, navigation);
     }
     if (!session.closed) {
-      session.page = await session.context.newPage();
+      const page = await context.newPage();
+      session.page = page;
+      if (existing) {
+        session.release.add(() => page.close());
+      }
     }
   }
 
@@ -292,14 +288,20 @@ export class BrowserProvider implements ApiProvider {
     }
     session.cleanup = (async () => {
       await session.initialization?.catch(() => {});
-      try {
-        if (!session.ownsBrowser) {
-          await (session.ownsContext ? session.context : session.page)?.close();
+      // Release in reverse acquisition order. Only failed operations need a retry.
+      const failures: unknown[] = [];
+      for (const release of [...session.release].reverse()) {
+        try {
+          await release();
+          session.release.delete(release);
+        } catch (error) {
+          failures.push(error);
         }
-      } finally {
-        // For connected browsers, close() disconnects this client transport without
-        // terminating the external browser or its existing contexts.
-        await session.browser?.close();
+      }
+      if (failures.length) {
+        throw failures.length === 1
+          ? failures[0]
+          : new AggregateError(failures, failures.join('; '));
       }
       this.sessions.delete(session);
       if (this.sessions.size === 0) {
@@ -402,10 +404,6 @@ export class BrowserProvider implements ApiProvider {
         );
       }
       // Cookie scope needs only the target host and directory, never URL credentials or query data.
-      url.username = '';
-      url.password = '';
-      url.search = '';
-      url.hash = '';
       const cookies = cookiePairs.map((pair) => {
         const separator = pair.indexOf('=');
         invariant(
@@ -415,7 +413,7 @@ export class BrowserProvider implements ApiProvider {
         return {
           name: pair.slice(0, separator).trim(),
           value: pair.slice(separator + 1),
-          url: url.href,
+          url: url.origin + url.pathname,
         };
       });
       await browserContext.addCookies(cookies);

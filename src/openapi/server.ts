@@ -495,6 +495,7 @@ export function createServerOpenApiRegistry() {
     responses: {
       200: jsonResponse(EvalSchemas.Update.Response),
       400: jsonResponse(ErrorResponseSchema, 'Validation error'),
+      404: jsonResponse(ErrorResponseSchema, 'Evaluation not found'),
       500: jsonResponse(ErrorResponseSchema, 'Server error'),
     },
   });
@@ -578,6 +579,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'addEvalResults',
     tags: ['Eval'],
     summary: 'Append results to an evaluation',
+    description:
+      'Appends rows to an existing evaluation and preserves stored prompt metrics. Each row needs the prompt, testCase, and provider objects of an exported result; rows without them are accepted, but the evaluation then fails to load. For chunked uploads, send complete prompt metrics in the v4 payload to POST /api/eval. Summaries of legacy v3 evaluations omit appended rows.',
     request: {
       params: EvalSchemas.AddResults.Params,
       body: jsonBody(EvalSchemas.AddResults.Request),

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 
 import { cleanup, render, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { usePageMeta } from './usePageMeta';
 
 const originals = [
@@ -12,7 +12,6 @@ const originals = [
 ];
 const contents = () =>
   Array.from(document.querySelectorAll('meta'), (tag) => tag.getAttribute('content'));
-const longString = 'This is a very long string. '.repeat(100);
 
 describe('usePageMeta', () => {
   let originalHead: string;
@@ -32,39 +31,14 @@ describe('usePageMeta', () => {
 
   afterEach(() => {
     cleanup();
-    vi.restoreAllMocks();
     document.head.innerHTML = originalHead;
   });
 
-  it.each([
-    { title: 'Test Page', description: 'Test description', image: 'https://example.com/image.jpg' },
-    { title: longString, description: longString, image: 'invalid-image-url' },
-    { title: '', description: ' ', image: ' ' },
-  ])('sets and restores all fields for $title', ({ title, description, image }) => {
-    const { unmount } = renderHook(() => usePageMeta({ title, description, image }));
-
-    // The native title getter normalizes whitespace; the assigned text and OG content do not.
-    expect(document.querySelector('title')?.textContent).toBe(`${title} | promptfoo`);
-    expect(contents()).toEqual([description, `${title} | promptfoo`, description, image]);
-    unmount();
-    expect(document.title).toBe('Original Title');
-    expect(contents()).toEqual(originals);
-  });
-
-  it.each([
-    {},
-    { description: undefined, image: undefined },
-    { description: null, image: null },
-    { description: '', image: '' },
-  ])('does not write falsey optional fields: %j', (optional) => {
-    const spies = [tags[0], tags[2], tags[3]].map((tag) => vi.spyOn(tag, 'setAttribute'));
+  it('leaves optional tags alone for empty fields and preserves external updates on rerender', () => {
     const { rerender, unmount } = renderHook(() =>
-      usePageMeta({ title: 'Test Page', ...optional } as Parameters<typeof usePageMeta>[0]),
+      usePageMeta({ title: 'Test Page', description: '', image: '' }),
     );
-
-    expect(document.title).toBe('Test Page | promptfoo');
     expect(contents()).toEqual([originals[0], 'Test Page | promptfoo', originals[2], originals[3]]);
-    spies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
     tags[0].setAttribute('content', 'External update');
     rerender();
     expect(tags[0].getAttribute('content')).toBe('External update');

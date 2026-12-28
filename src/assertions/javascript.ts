@@ -1,4 +1,4 @@
-import { Parser, type TokenType, tokTypes, type YieldExpression } from 'acorn';
+import { Parser, tokTypes, type YieldExpression } from 'acorn';
 import { type GradingResult } from '../types/index';
 import invariant from '../util/invariant';
 import { getProcessShim } from '../util/processShim';
@@ -11,44 +11,19 @@ import {
 
 import type { AssertionParams } from '../types/index';
 
-/**
- * Acorn's property-name token context can misclassify following operators.
- * Treat names after . or ?. as identifiers so following operators and calls do not
- * interpret them as keywords. Assertion source and token offsets remain unchanged.
- */
 const assertionParser = Parser.extend((BaseParser) => {
-  const tokenizerPrototype = BaseParser.prototype as Parser & {
-    updateContext(previousType: TokenType): void;
-    next(ignoreEscapeSequenceInKeyword: boolean): void;
+  const parserPrototype = BaseParser.prototype as Parser & {
     parseYield(forInit: boolean): YieldExpression;
   };
 
   return class extends BaseParser {
-    declare type: TokenType;
     declare exprAllowed: boolean;
 
     parseYield(forInit: boolean): YieldExpression {
       // Acorn's lexical context can miss async generators and generator methods.
       // The grammar has identified yield here, so its operand can start a regex.
       this.exprAllowed = true;
-      return tokenizerPrototype.parseYield.call(this, forInit);
-    }
-
-    next(): void {
-      // Escaped keywords are valid property names. Leave their syntax validation
-      // to the unchanged Function body rather than the lexical keyword guard.
-      tokenizerPrototype.next.call(this, true);
-    }
-
-    updateContext(previousType: TokenType): void {
-      if (
-        (previousType === tokTypes.dot || previousType === tokTypes.questionDot) &&
-        (this.type.keyword || this.type === tokTypes.name)
-      ) {
-        this.type = tokTypes.name;
-        previousType = tokTypes.dot;
-      }
-      tokenizerPrototype.updateContext.call(this, previousType);
+      return parserPrototype.parseYield.call(this, forInit);
     }
   };
 });

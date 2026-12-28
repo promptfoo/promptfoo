@@ -70,9 +70,9 @@ This will ensure that the output is valid JSON that contains the required fields
 
 ## Ensuring the validity of specific JSON fields
 
-To assert on specific fields of a JSON output, use the `javascript` assertion type. This allows you to write custom JavaScript code to perform logical checks on the JSON fields.
+To assert on specific fields of a JSON output, use the `javascript` assertion type. This lets you write custom JavaScript code to perform logical checks on the JSON fields.
 
-Here's an example configuration that demonstrates how to assert that `color` equals "Yellow" and `countries` contains "Ecuador":
+This configuration shows how to assert that `color` equals "Yellow" and `countries` contains "Ecuador":
 
 ```yaml
 prompts:
