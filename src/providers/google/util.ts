@@ -29,7 +29,7 @@ import {
   transformTools,
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
-import { loadCredentials } from './auth';
+import { GoogleAuthManager, loadCredentials } from './auth';
 import {
   GEMINI_4_MODELS,
   GEMINI_4_XHIGH_MODELS,
@@ -1283,51 +1283,26 @@ export {
   resolveProjectId,
 } from './auth';
 
-// Separate cached auth client for Generative Language API with specific scopes
-let cachedGenerativeLanguageAuth: InstanceType<
-  typeof import('google-auth-library').GoogleAuth
-> | null = null;
-
-/**
- * Gets an OAuth2 access token for Google APIs.
- * Used by providers that need to authenticate via OAuth2 instead of API keys.
- * @param credentials - Optional credentials JSON string or file:// path
- * @param scopes - Optional scopes to use. Defaults to cloud-platform + generative-language scopes
- * @returns The access token string, or undefined if authentication fails
- */
+// Keep the Live API client local. A process-wide client caches the first
+// invocation's credentials and can reuse that identity in another evaluation.
 export async function getGoogleAccessToken(credentials?: string): Promise<string | undefined> {
   try {
-    // Try with generative-language scopes first (required for Live API)
-    if (!cachedGenerativeLanguageAuth) {
-      let GoogleAuth;
-      try {
-        const importedModule = await import('google-auth-library');
-        GoogleAuth = importedModule.GoogleAuth;
-        cachedGenerativeLanguageAuth = new GoogleAuth({
-          scopes: [
-            'https://www.googleapis.com/auth/cloud-platform',
-            'https://www.googleapis.com/auth/generative-language.retriever',
-            'https://www.googleapis.com/auth/generative-language.tuning',
-          ],
-        });
-      } catch {
-        throw new Error(
-          'The google-auth-library package is required as a peer dependency. Please install it in your project or globally.',
-        );
-      }
+    const json = loadCredentials(credentials);
+    const keyFilename = json ? undefined : GoogleAuthManager.getAdcFilename();
+    if (keyFilename !== undefined && !keyFilename.trim()) {
+      return undefined;
     }
-
-    const processedCredentials = loadCredentials(credentials);
-
-    let client;
-    if (processedCredentials) {
-      client = await cachedGenerativeLanguageAuth.fromJSON(JSON.parse(processedCredentials));
-    } else {
-      client = await cachedGenerativeLanguageAuth.getClient();
-    }
-
-    const tokenResponse = await client.getAccessToken();
-    return tokenResponse.token || undefined;
+    const { GoogleAuth } = await import('google-auth-library');
+    const auth = new GoogleAuth({
+      credentials: json ? JSON.parse(json) : undefined,
+      keyFilename,
+      scopes: [
+        'https://www.googleapis.com/auth/cloud-platform',
+        'https://www.googleapis.com/auth/generative-language.retriever',
+        'https://www.googleapis.com/auth/generative-language.tuning',
+      ],
+    });
+    return (await auth.getAccessToken()) || undefined;
   } catch (error) {
     logger.debug('[GoogleAuth] Could not get access token', {
       error: error instanceof Error ? error.message : String(error),
