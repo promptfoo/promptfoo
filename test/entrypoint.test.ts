@@ -105,7 +105,7 @@ it.each(launchers)('%s ignores version flags belonging to its importer', (entry)
   const result = spawnSync(
     process.execPath,
     ['--import', 'tsx', '--input-type=module', '-e', script],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: { ...process.env, ...spoofedNodeVersionEnv(previousMajor) } },
   );
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe('');

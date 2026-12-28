@@ -14,9 +14,6 @@ type NodeEngineComparator = {
   operator: '' | NodeEngineComparatorOperator;
   version: string;
 };
-type ParseNodeEngineVersionOptions = {
-  allowPrerelease?: boolean;
-};
 
 // Build-time constants injected by tsdown from package.json engines field
 declare const __PROMPTFOO_NODE_ENGINE_RANGE__: string | undefined;
@@ -45,41 +42,27 @@ const nodeEngineComparatorSets =
     : __PROMPTFOO_NODE_ENGINE_COMPARATOR_SETS__;
 function parseNodeEngineVersion(
   version: string,
-  options: ParseNodeEngineVersionOptions = {},
+  allowPrerelease = false,
 ): NodeEngineVersionTuple | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(version);
-  if (!match) {
-    return null;
-  }
-  if (!options.allowPrerelease && match[4]) {
-    return null;
-  }
-
-  return [
-    Number.parseInt(match[1], 10),
-    Number.parseInt(match[2], 10),
-    Number.parseInt(match[3], 10),
-  ];
-}
-
-function compareNodeEngineVersion(
-  left: NodeEngineVersionTuple,
-  right: NodeEngineVersionTuple,
-): number {
-  const index = left.findIndex((part, index) => part !== right[index]);
-  return index === -1 ? 0 : left[index] > right[index] ? 1 : -1;
+  return !match || (!allowPrerelease && match[4])
+    ? null
+    : [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
 function satisfiesNodeEngineComparator(
   currentVersion: NodeEngineVersionTuple,
   comparator: NodeEngineComparator,
 ): boolean {
-  const comparatorVersion = parseNodeEngineVersion(comparator.version, { allowPrerelease: true });
+  const comparatorVersion = parseNodeEngineVersion(comparator.version, true);
   if (!comparatorVersion) {
     return false;
   }
 
-  const comparison = compareNodeEngineVersion(currentVersion, comparatorVersion);
+  const comparison =
+    currentVersion[0] - comparatorVersion[0] ||
+    currentVersion[1] - comparatorVersion[1] ||
+    currentVersion[2] - comparatorVersion[2];
   switch (comparator.operator || '=') {
     case '=':
       return comparison === 0;
@@ -133,7 +116,8 @@ function formatMalformedNodeVersionMessage(currentVersion: string): string {
 const isBun = typeof (globalThis as Record<string, unknown>).Bun !== 'undefined';
 const isDeno = typeof (globalThis as Record<string, unknown>).Deno !== 'undefined';
 
-if (!isBun && !isDeno) {
+// Old Node releases lack import.meta.main and still need the diagnostic.
+if (import.meta.main !== false && !isBun && !isDeno) {
   const isSupportedVersion = isSupportedNodeEngineVersion(process.version);
   if (isSupportedVersion === null) {
     console.error(formatMalformedNodeVersionMessage(process.version));
