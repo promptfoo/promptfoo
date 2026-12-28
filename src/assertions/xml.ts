@@ -10,57 +10,20 @@ type XmlTag =
 
 type OpenXmlTag = { name: string; start: number };
 type XmlCandidate = { start: number; end: number; parentStart?: number };
-function getCodePointLength(codePoint: number): number {
-  return codePoint > 0xffff ? 2 : 1;
-}
 
-function isXmlNameStartCodePoint(codePoint: number | undefined): codePoint is number {
-  return (
-    codePoint !== undefined &&
-    (codePoint === 0x3a ||
-      codePoint === 0x5f ||
-      (codePoint >= 0x41 && codePoint <= 0x5a) ||
-      (codePoint >= 0x61 && codePoint <= 0x7a) ||
-      (codePoint >= 0xc0 && codePoint <= 0xd6) ||
-      (codePoint >= 0xd8 && codePoint <= 0xf6) ||
-      (codePoint >= 0xf8 && codePoint <= 0x2ff) ||
-      (codePoint >= 0x370 && codePoint <= 0x37d) ||
-      (codePoint >= 0x37f && codePoint <= 0x1fff) ||
-      (codePoint >= 0x200c && codePoint <= 0x200d) ||
-      (codePoint >= 0x2070 && codePoint <= 0x218f) ||
-      (codePoint >= 0x2c00 && codePoint <= 0x2fef) ||
-      (codePoint >= 0x3001 && codePoint <= 0xd7ff) ||
-      (codePoint >= 0xf900 && codePoint <= 0xfdcf) ||
-      (codePoint >= 0xfdf0 && codePoint <= 0xfffd) ||
-      (codePoint >= 0x10000 && codePoint <= 0xeffff))
-  );
-}
-
-function isXmlNameCodePoint(codePoint: number | undefined): codePoint is number {
-  return (
-    isXmlNameStartCodePoint(codePoint) ||
-    codePoint === 0x2d ||
-    codePoint === 0x2e ||
-    (codePoint !== undefined && codePoint >= 0x30 && codePoint <= 0x39) ||
-    codePoint === 0xb7 ||
-    (codePoint !== undefined && codePoint >= 0x300 && codePoint <= 0x36f) ||
-    (codePoint !== undefined && codePoint >= 0x203f && codePoint <= 0x2040)
-  );
-}
+// XML 1.0 (Fifth Edition), productions [4] and [4a]. Sticky matching starts
+// exactly at the tag name and reports the end in UTF-16 code units.
+const nameStart =
+  ':A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff' +
+  '\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd' +
+  '\u{10000}-\u{effff}';
+const nameChar = `${nameStart}.0-9\u00b7\u0300-\u036f\u203f-\u2040-`;
+const xmlName = new RegExp(`[${nameStart}][${nameChar}]*`, 'uy');
 
 function readXmlName(input: string, start: number): { name: string; end: number } | undefined {
-  const firstCodePoint = input.codePointAt(start);
-  if (!isXmlNameStartCodePoint(firstCodePoint)) {
-    return undefined;
-  }
-
-  let end = start + getCodePointLength(firstCodePoint);
-  for (let codePoint = input.codePointAt(end); isXmlNameCodePoint(codePoint); ) {
-    end += getCodePointLength(codePoint);
-    codePoint = input.codePointAt(end);
-  }
-
-  return { name: input.slice(start, end), end };
+  xmlName.lastIndex = start;
+  const match = xmlName.exec(input);
+  return match ? { name: match[0], end: xmlName.lastIndex } : undefined;
 }
 
 function hasDoctypeInternalSubset(doctype: string): boolean {
