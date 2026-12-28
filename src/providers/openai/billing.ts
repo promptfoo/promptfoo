@@ -737,7 +737,9 @@ export function getBedrockGptInferenceProfile(modelId: string, region?: string) 
   const [, partition, arnRegion, scope, model] = match;
   if (arnRegion) {
     const gov = scope === 'us-gov';
-    if (region && arnRegion !== region) return null;
+    if (region && arnRegion !== region) {
+      return null;
+    }
     if ((partition === 'aws-us-gov') !== gov || arnRegion.startsWith('us-gov-') !== gov) {
       return null;
     }
