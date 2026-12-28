@@ -218,33 +218,11 @@ describe('LiteLLM Provider', () => {
     });
 
     describe('Config handling', () => {
-      it('should not override default apiBaseUrl with falsy values', () => {
-        const provider1 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: null as any,
-            },
-          },
+      it.each([null, undefined, ''])('keeps the LiteLLM proxy for base URL %s', (apiBaseUrl) => {
+        const provider = createLiteLLMProvider('litellm:chat:gpt-4', {
+          config: { config: { apiBaseUrl } },
         });
-        expect(provider1.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
-
-        const provider2 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: undefined,
-            },
-          },
-        });
-        expect(provider2.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
-
-        const provider3 = createLiteLLMProvider('litellm:chat:gpt-4', {
-          config: {
-            config: {
-              apiBaseUrl: '',
-            },
-          },
-        });
-        expect(provider3.config.apiBaseUrl).toBe('');
+        expect(provider.config.apiBaseUrl).toBe('http://0.0.0.0:4000');
       });
 
       it('should override default apiBaseUrl with truthy values', createNestedLiteLlmUrlCheck());
