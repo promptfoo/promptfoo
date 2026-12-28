@@ -914,12 +914,12 @@ export async function runAssertions({
     const result = await subAssertResult.testResult();
     const {
       index,
-      assertionSet: { metric, weight },
+      assertionSet: { metric, weight, threshold },
     } = subAssertResult.parentAssertionSet!;
 
     mainAssertResult.addResult({
       index,
-      result: applyAssertionWeight(result, weight),
+      result: threshold === undefined ? applyAssertionWeight(result, weight) : result,
       metric: renderMetricName(metric, vars || test.vars || {}),
       weight,
     });
