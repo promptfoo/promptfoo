@@ -13,7 +13,11 @@ import { getTransformErrorMessage, TransformInputType, transform } from '../util
 import { StringOrFunctionSchema } from '../validators/shared';
 import { resolveProviderEnv } from './env';
 import { getOpaqueCredentialCacheNamespace } from './opaqueCredentialCache';
-import { shouldBustProviderCache, withResponseCacheMetadata } from './shared';
+import {
+  shouldBustProviderCache,
+  waitForPromiseWithAbort,
+  withResponseCacheMetadata,
+} from './shared';
 import type { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime';
 import type {
   AwsCredentialIdentity,
@@ -1183,45 +1187,38 @@ abstract class SageMakerGenericProvider {
         state.previous = previous === undefined ? undefined : { value: previous, expires };
       }
       signal.throwIfAborted();
-      let writeFailed = false;
-      let writeError: unknown;
       try {
         await cache.set(key, value);
-      } catch (error) {
-        writeFailed = true;
-        writeError = error;
-      }
-      const cleared = refresh();
-      if (signal.aborted || cleared) {
-        state.untrusted = true;
-        try {
-          const previous = state.previous;
-          const ttl = previous && remainingCacheTtl(previous);
-          if (cleared || !previous || ttl === undefined) {
-            await cache.del(key);
-          } else {
-            await cache.set(key, previous.value, ttl);
-            if (refresh()) {
-              await cache.del(key);
+        if (state.untrusted && (await cache.get(key)) !== value) {
+          throw new Error('SageMaker cache replacement was not confirmed');
+        }
+        state.untrusted = false;
+      } finally {
+        // Keyv can resolve writes/deletes even after a backend failure. Keep
+        // cancelled publications quarantined until the stored value is verified.
+        if (refresh() || signal.aborted) {
+          state.untrusted = true;
+          try {
+            const previous = state.previous;
+            const ttl = previous && remainingCacheTtl(previous);
+            let expected: string | undefined;
+            if (previous && ttl !== undefined) {
+              await cache.set(key, previous.value, ttl);
+              if (!refresh()) expected = previous.value;
             }
+            if (expected === undefined) await cache.del(key);
+            const stored = (await cache.get<string>(key)) ?? undefined;
+            state.untrusted = refresh() || stored !== expected;
+          } catch (error) {
+            logger.warn('Failed to roll back a cancelled or cleared SageMaker cache write', {
+              error,
+            });
           }
-          state.untrusted = false;
-        } catch (error) {
-          logger.warn('Failed to roll back a cancelled or cleared SageMaker cache write', {
-            error,
-          });
+          signal.throwIfAborted();
+        } else if (!state.untrusted) {
+          state.previous = undefined;
         }
-        signal.throwIfAborted();
-        if (writeFailed) {
-          throw writeError;
-        }
-        return;
       }
-      if (writeFailed) {
-        throw writeError;
-      }
-      state.previous = undefined;
-      state.untrusted = false;
     });
   }
 
@@ -1387,12 +1384,11 @@ abstract class SageMakerGenericProvider {
       captured.deploymentEndpoint,
       this.retryCredentialScopeId(scope),
     ]);
-    let retry = this.runtimeRetryStates.get(retryKey);
-    if (!retry || retry.maxAttempts !== maxAttempts) {
-      retry = { maxAttempts };
-      this.runtimeRetryStates.set(retryKey, retry);
-    }
-    const retryState = retry;
+    const retry = this.runtimeRetryStates.get(retryKey);
+    const retryState: RuntimeRetryState =
+      retry && retry.maxAttempts === maxAttempts ? retry : { maxAttempts };
+    this.runtimeRetryStates.delete(retryKey);
+    this.runtimeRetryStates.set(retryKey, retryState);
     const defaultsInputs = [
       ...DEFAULTS_ENV_VARS.map((name) => environment[name]),
       files.filepath,
@@ -1670,15 +1666,12 @@ abstract class SageMakerGenericProvider {
       : controller.signal;
     signal.throwIfAborted();
     this.activeRequests.add(controller);
-    let onAbort!: () => void;
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(signal.reason);
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
     try {
-      return await Promise.race([run(this.runtimeGeneration, signal), aborted]);
+      return await waitForPromiseWithAbort(run(this.runtimeGeneration, signal), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
     } finally {
-      signal.removeEventListener('abort', onAbort);
       this.activeRequests.delete(controller);
       // Share clients only while requests overlap; no global evaluation owns them.
       if (this.activeRequests.size === 0) {
@@ -1714,6 +1707,10 @@ abstract class SageMakerGenericProvider {
     const clients = [...this.runtimeClients];
     this.runtimeClients.clear();
     this.#runtimeInitializations.length = 0;
+    // Active clients can share an adaptive budget. Evict only at idle, oldest signer first.
+    while (this.runtimeRetryStates.size > 256) {
+      this.runtimeRetryStates.delete(this.runtimeRetryStates.keys().next().value!);
+    }
     if (clients.includes(this.sagemakerRuntime)) {
       this.sagemakerRuntime = undefined;
     }

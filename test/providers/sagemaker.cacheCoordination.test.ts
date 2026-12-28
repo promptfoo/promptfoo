@@ -98,6 +98,24 @@ describe('SageMaker cache coordination across clears', () => {
     },
   );
 
+  it('hides cancelled writes when a store silently declines deletion', async () => {
+    const cache = await scopedCache('silent-delete');
+    const backing = getCache();
+    const probe = new CacheProbe();
+    const paused = pausePublication(backing, 'silent-delete:entry');
+    const abort = new AbortController();
+    const result = probe.write(cache, 'entry', 'stale', abort.signal);
+    await paused.entered;
+    vi.spyOn(backing.stores[0], 'delete').mockResolvedValue(false);
+    abort.abort();
+    paused.release();
+    await expect(result).rejects.toBe(abort.signal.reason);
+    expect(await cache.get('entry')).toBe('stale');
+    expect(await probe.read(cache, 'entry')).toBeUndefined();
+    await probe.write(cache, 'entry', 'fresh');
+    expect(await probe.read(cache, 'entry')).toBe('fresh');
+  });
+
   it('keeps a cancelled publication quarantined when rollback and a later clear both fail', async () => {
     const namespace = 'sagemaker-failed-rollback-and-clear';
     const cache = await scopedCache(namespace);
