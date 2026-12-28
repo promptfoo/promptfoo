@@ -78,7 +78,7 @@ it('keeps report headings, actions and category summaries readable on a phone', 
   for (const [label, summary] of [
     ['Risk Categories', rect('(1/3 tests defended)')],
     ['Vulnerabilities and Mitigations', rect('Export vulnerabilities to CSV')],
-    ['Framework Compliance (0/1)', frameworkExport.getBoundingClientRect()],
+    ['Framework Compliance (0/1 tested)', frameworkExport.getBoundingClientRect()],
   ] as const) {
     expect(rect(label).bottom, label).toBeLessThanOrEqual(summary.top);
     expect(summary.right, label).toBeLessThanOrEqual(innerWidth);
