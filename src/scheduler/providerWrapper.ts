@@ -304,7 +304,7 @@ export function wrapProviderWithRateLimiting(
   // Copy remaining own properties without reading accessors for excluded operations.
   for (const key of Reflect.ownKeys(provider)) {
     const descriptor = Object.getOwnPropertyDescriptor(provider, key);
-    if (descriptor?.enumerable && !Object.hasOwn(wrappedProvider, key)) {
+    if (descriptor?.enumerable && !Object.prototype.hasOwnProperty.call(wrappedProvider, key)) {
       Object.defineProperty(wrappedProvider, key, descriptor);
     }
   }
