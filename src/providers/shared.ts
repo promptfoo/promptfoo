@@ -170,15 +170,9 @@ export function calculateCost(
   return calculateCachedTokenCost(rates, config, promptTokens, completionTokens);
 }
 
-/**
- * Clamp reported cached prompt tokens to [0, promptTokens] for cost billing.
- *
- * Providers occasionally report cached token counts that exceed prompt tokens
- * (rounding) or values that are negative or non-finite; billing those raw would
- * produce negative or NaN costs.
- */
+/** Discount only whole, nonnegative tokens within the reported prompt. */
 export function clampCachedTokens(cachedTokens: number | undefined, promptTokens: number): number {
-  return Number.isFinite(cachedTokens) ? Math.min(Math.max(cachedTokens!, 0), promptTokens) : 0;
+  return isSafeTokenCount(cachedTokens) ? Math.min(cachedTokens, promptTokens) : 0;
 }
 
 /** Convert prices quoted per million tokens to per-token rates. */
@@ -205,7 +199,8 @@ export function calculateCachedTokenCost(
   if (!isSafeCost(input) || !isSafeCost(output) || !isSafeCost(readRate)) {
     return undefined;
   }
-  return (promptTokens - reads) * input + reads * readRate + completionTokens * output;
+  const cost = (promptTokens - reads) * input + reads * readRate + completionTokens * output;
+  return isSafeCost(cost) ? cost : undefined;
 }
 
 /**

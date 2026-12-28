@@ -110,16 +110,16 @@ describe('calculateCost', () => {
     expect(calculateCost('model', {}, 10, Infinity, models)).toBeUndefined();
     expect(calculateCost('model', {}, Number.MAX_SAFE_INTEGER, 2, models)).toBeUndefined();
     expect(calculateCost('model', { cost: -1 }, 10, 2, models)).toBeUndefined();
+    expect(calculateCost('model', { cost: Number.MAX_VALUE }, 10, 2, models)).toBeUndefined();
   });
 });
 
 it('limits cache discounts to finite hits within the billed prompt', () => {
   expect(clampCachedTokens(3, 10)).toBe(3);
   expect(clampCachedTokens(15, 10)).toBe(10);
-  expect(clampCachedTokens(-5, 10)).toBe(0);
-  expect(clampCachedTokens(undefined, 10)).toBe(0);
-  expect(clampCachedTokens(Number.NaN, 10)).toBe(0);
-  expect(clampCachedTokens(Infinity, 10)).toBe(0);
+  for (const invalid of [-5, 1.5, undefined, Number.NaN, Infinity]) {
+    expect(clampCachedTokens(invalid, 10)).toBe(0);
+  }
 });
 
 it('recognizes both sample domains among configured targets', () => {
