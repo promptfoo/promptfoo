@@ -1784,9 +1784,13 @@ async function filterCompletedResumeSteps(
   for (const row of selected) {
     const target = byPair.get(getResultIndexKey(row));
     const source = row.testCase?.metadata?.__promptfoo;
+    if (!target || !source) {
+      continue;
+    }
+    const planned = target.test.metadata?.__promptfoo;
     invariant(
-      !target || (['expansionId', 'sourceTestIndex', 'scenarioIndex'] as const).every(
-        (field) => source?.[field] == null || source[field] === target.test.metadata?.__promptfoo?.[field],
+      (['expansionId', 'sourceTestIndex', 'scenarioIndex'] as const).every(
+        (field) => source[field] == null || source[field] === planned?.[field],
       ),
       'Cannot retry because the planned test differs in test order or variable expansion. Existing errors were preserved.',
     );
