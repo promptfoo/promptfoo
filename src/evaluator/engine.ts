@@ -1660,24 +1660,25 @@ async function runGroupedGradingForRows(
   providerCallQueue: ProviderGroupedCallQueue,
   onRowGraded: (entry: GroupedRow) => Promise<void>,
 ) {
-  const gradingPromises: Promise<void>[] = [];
+  // Drain every already-collected row, even if its sibling fails while saving.
+  // takeNextGroup removes jobs from the queue, so throwing inside the loop
+  // would strand jobs and leave their grading promises pending.
+  let failure: { error: unknown } | undefined;
+  const remember = (error: unknown) => {
+    failure ??= { error };
+  };
+  let pendingCount = 0;
   for (const { row } of entries) {
-    const gradingPromise = deferredGradingPromises.get(row);
-    if (gradingPromise) {
-      gradingPromises.push(
-        gradingPromise.finally(() => {
-          deferredGradingPromises.delete(row);
-          if (--pendingCount === 0) {
-            providerCallQueue.notifyChange();
-          }
-        }),
-      );
+    const grading = deferredGradingPromises.get(row);
+    if (grading) {
+      pendingCount++;
+      void grading.catch(remember).then(() => {
+        deferredGradingPromises.delete(row);
+        if (--pendingCount === 0) {
+          providerCallQueue.notifyChange();
+        }
+      });
     }
-  }
-
-  let pendingCount = gradingPromises.length;
-  if (pendingCount === 0) {
-    return;
   }
   let nextEntryIndex = 0;
 
@@ -1688,7 +1689,7 @@ async function runGroupedGradingForRows(
         break;
       }
       nextEntryIndex++;
-      await onRowGraded(entry);
+      await onRowGraded(entry).catch(remember);
     }
   };
 
@@ -1707,8 +1708,10 @@ async function runGroupedGradingForRows(
     }
   }
 
-  await Promise.all(gradingPromises);
   await processReadyEntries();
+  if (failure) {
+    throw failure.error;
+  }
 }
 
 function createTimeoutResult(
@@ -2346,10 +2349,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       processedIndices.add(index);
       await flushPromptMetrics();
     };
-    const flushGroupedRows = async () => {
-      await runGroupedGradingForRows(groupedRows, providerCallQueue, processGroupedRow);
-      groupedRows.length = 0;
-    };
+    const flushGroupedRows = () =>
+      runGroupedGradingForRows(groupedRows.splice(0), providerCallQueue, processGroupedRow);
 
     try {
       for (const idx of groupedIndices) {

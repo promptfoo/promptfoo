@@ -38,6 +38,27 @@ function rubric(provider: ApiProvider): Assertion {
   return { type: 'llm-rubric', value: 'valid', provider };
 }
 
+it('finishes collected rows once when a progress listener fails', async () => {
+  const judge = createMockProvider({ id: 'judge', callApi: async () => success() });
+  const progress: number[] = [];
+  const failure = new Error('listener stopped');
+  await expect(
+    evaluateSuite(suite([rubric(judge)]), {
+      ...serial,
+      progressCallback: (complete) => {
+        if (complete) {
+          progress.push(complete);
+          if (complete === 1) {
+            throw failure;
+          }
+        }
+      },
+    }),
+  ).rejects.toBe(failure);
+  expect(progress).toEqual([1, 2]);
+  expect(judge.callApi).toHaveBeenCalledTimes(2);
+});
+
 it('drains asynchronous judges by id across rows and nested assertions', async () => {
   const order: string[] = [];
   const info = vi.spyOn(logger, 'info');
