@@ -210,7 +210,7 @@ describe.each([
       expect.any(Object),
       undefined,
       undefined,
-      { providerResponse: { output, images: [image] } },
+      { providerResponse: { output, images: context.imageOutputs ?? [image] } },
     );
   });
 
