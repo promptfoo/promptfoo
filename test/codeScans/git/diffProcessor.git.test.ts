@@ -181,6 +181,37 @@ describe('full-scan diff data sharing', () => {
       { cwd: repo, input, encoding: 'utf8' },
     ).trim();
 
+  it('counts ignored gitlinks without exposing them in either scan mode', async () => {
+    const repo = await mkdtemp(path.join(tmpdir(), 'promptfoo-gitlink-'));
+    try {
+      git(repo, ['init', '--quiet', '--template=']);
+      await writeFile(
+        path.join(repo, '.gitmodules'),
+        '[submodule "vendor"]\npath=vendor\nignore=all\n',
+      );
+      git(repo, ['add', '.gitmodules']);
+      git(repo, ['commit', '-qm', 'base']);
+      const base = git(repo, ['rev-parse', 'HEAD']);
+      git(repo, ['update-index', '--add', '--cacheinfo', `160000,${base},vendor`]);
+      git(repo, ['commit', '-qm', 'vendor']);
+      await writeFile(path.join(repo, 'ok.ts'), 'visible');
+      git(repo, ['add', 'ok.ts']);
+      git(repo, ['commit', '-qm', 'source']);
+      for (const fullScan of [false, true]) {
+        expect(await processDiff(repo, base, 'HEAD~1', fullScan)).toEqual({
+          totalFiles: 1,
+          files: [],
+        });
+        expect(await processDiff(repo, base, 'HEAD', fullScan)).toMatchObject({
+          totalFiles: 2,
+          files: [{ path: 'ok.ts' }],
+        });
+      }
+    } finally {
+      await rm(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it('counts an entirely excluded full scan without exposing any private paths or patches', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'promptfoo-skipped-diff-'));
     try {

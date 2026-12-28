@@ -16,6 +16,7 @@ import {
   FilesystemMcpError,
   type PullRequestContext,
   type ScanResponse,
+  ScanResponseSchema,
 } from '../../types/codeScan';
 import { loadConfigOrDefault, mergeConfigWithOptions, resolveGuidance } from '../config/loader';
 import { countUncommittedFiles, getDefaultBaseBranch, validateOnBranch } from '../git/diff';
@@ -344,7 +345,9 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       spinner,
       abortController,
     });
-    scanResponse.skippedFiles = Math.max(scanResponse.skippedFiles ?? 0, skippedFileCount);
+    // Validate before merging. Math.max would coerce fabricated values into a clean count.
+    const skipped = ScanResponseSchema.shape.skippedFiles.parse(scanResponse.skippedFiles);
+    scanResponse.skippedFiles = Math.max(skipped ?? 0, skippedFileCount);
 
     // Stop spinner silently
     if (spinner) {

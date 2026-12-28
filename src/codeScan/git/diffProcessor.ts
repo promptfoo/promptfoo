@@ -83,30 +83,20 @@ async function discoverChangedFiles(
   fullScan: boolean,
 ): Promise<ProcessedDiff> {
   const range = `${base}...${compare}`;
-  // Scope to this checkout directory but retain repository-relative paths for GitHub comments.
-  const scope = fullScan
-    ? ['--no-renames', '--no-relative', '--no-textconv', '--no-ext-diff', range, '--', '.']
-    : [range];
-  // Run git diff --raw and --numstat in parallel
-  const [raw, numstat] = await Promise.all([
+  // Count every gitlink even if the PR's .gitmodules marks it ignored.
+  const diff = (...format: string[]) =>
     runGit(repoPath, [
       ...(fullScan ? ['--no-replace-objects'] : []),
       'diff',
-      '--raw',
+      ...format,
       '-z',
       '--no-color',
       '--no-ext-diff',
-      '--no-abbrev',
-      ...scope,
-    ]),
-    runGit(repoPath, [
-      ...(fullScan ? ['--no-replace-objects'] : []),
-      'diff',
-      '--numstat',
-      '-z',
-      ...scope,
-    ]),
-  ]);
+      '--no-textconv',
+      '--ignore-submodules=none',
+      ...(fullScan ? ['--no-renames', '--no-relative', range, '--', '.'] : [range]),
+    ]);
+  const [raw, numstat] = await Promise.all([diff('--raw', '--no-abbrev'), diff('--numstat')]);
 
   const rawFiles = parseRawDiff(raw, fullScan).filter(
     (file) => !fullScan || isShareablePath(file.path),
@@ -117,10 +107,7 @@ async function discoverChangedFiles(
   const files = rawFiles.map((file) => {
     const stats = numstatMap.get(file.path);
     return {
-      path: file.path,
-      status: file.status,
-      shaA: file.shaA,
-      shaB: file.shaB,
+      ...file,
       linesAdded: stats?.linesAdded,
       linesRemoved: stats?.linesRemoved,
       ...(stats?.binary && { isText: false }),

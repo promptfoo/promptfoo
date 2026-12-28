@@ -50,20 +50,20 @@ describe('processDiff', () => {
       ),
     );
     expect(mockRunCommand).toHaveBeenCalledTimes(3);
-    expect(mockRunCommand).toHaveBeenNthCalledWith(
-      1,
-      'git',
-      ['diff', '--raw', '-z', '--no-color', '--no-ext-diff', '--no-abbrev', 'base...head'],
-      { cwd: '/repo' },
-    );
-    expect(mockRunCommand).toHaveBeenNthCalledWith(
-      2,
-      'git',
-      ['diff', '--numstat', '-z', 'base...head'],
-      {
-        cwd: '/repo',
-      },
-    );
+    for (const format of ['--raw', '--numstat']) {
+      expect(mockRunCommand).toHaveBeenCalledWith(
+        'git',
+        expect.arrayContaining([
+          'diff',
+          format,
+          '-z',
+          '--no-ext-diff',
+          '--ignore-submodules=none',
+          'base...head',
+        ]),
+        { cwd: '/repo' },
+      );
+    }
     expect(mockRunCommand).toHaveBeenNthCalledWith(
       3,
       'git',

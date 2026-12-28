@@ -86,37 +86,39 @@ const EXACT_SEMVER_PATTERN = new RegExp(
 // semver's own MAX_LENGTH; also bounds regex work on hostile input.
 const MAX_VERSION_LENGTH = 256;
 
-const SUBPROCESS_ENV_EXCLUSIONS = [
+const SUBPROCESS_ENV_EXCLUSIONS = new Set([
   'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
   'ACTIONS_ID_TOKEN_REQUEST_URL',
+  'ACTIONS_RUNTIME_TOKEN',
+  'NPM_CONFIG_BEFORE',
   'GH_TOKEN',
   'GITHUB_OIDC_TOKEN',
   'GITHUB_TOKEN',
   'INPUT_GITHUB-TOKEN',
   'INPUT_GITHUB_TOKEN',
-] as const;
+]);
 
-function createSubprocessEnv(): Record<string, string> {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter((entry): entry is [string, string] => {
-      return typeof entry[1] === 'string';
-    }),
-  );
-
-  delete env.NPM_CONFIG_BEFORE;
-  delete env.npm_config_before;
-
-  // Earlier steps can persist Git and module-loader settings through GITHUB_ENV.
-  for (const name of Object.keys(env)) {
-    if (/^(?:LD_|DYLD_|GIT_|NODE_OPTIONS$|NODE_PATH$|BASH_ENV$|ENV$)/i.test(name)) {
-      delete env[name];
+function createSubprocessEnv(step: 'install' | 'scan'): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const name = key.toUpperCase();
+    // Earlier steps can persist credentials, Git overrides and loader options.
+    if (
+      value === undefined ||
+      SUBPROCESS_ENV_EXCLUSIONS.has(name) ||
+      /^(?:LD_|DYLD_|GIT_|NODE_OPTIONS$|NODE_PATH$|BASH_ENV$|ENV$)/.test(name)
+    ) {
+      continue;
     }
+    // Only the scanner needs workflow npm settings and scanner credentials.
+    if (
+      step === 'install' &&
+      /^(?:NPM_CONFIG_|NPM_TOKEN$|NODE_AUTH_TOKEN$|PROMPTFOO_API_KEY$)/.test(name)
+    ) {
+      continue;
+    }
+    env[key] = value;
   }
-
-  for (const key of SUBPROCESS_ENV_EXCLUSIONS) {
-    delete env[key];
-  }
-
   return env;
 }
 
@@ -201,17 +203,7 @@ async function installPromptfooCli(promptfooVersion: string, installDir: string)
   // Isolate npm configuration from the checkout and runner. Separate empty user
   // and global config paths prevent npm from reading either config file.
   // Keep workflow npm settings available to the scanner's nested npx calls.
-  const env = createSubprocessEnv();
-  // The isolated install always uses the public registry; inherited private-registry
-  // credentials are unnecessary here but remain available to the scanner's nested npx.
-  delete env.PROMPTFOO_API_KEY;
-  delete env.NODE_AUTH_TOKEN;
-  delete env.NPM_TOKEN;
-  for (const key of Object.keys(env)) {
-    if (key.toLowerCase().startsWith('npm_config_')) {
-      delete env[key];
-    }
-  }
+  const env = createSubprocessEnv('install');
   const npmCliPath = resolveNpmCliPath();
 
   core.info(`📦 Installing promptfoo@${promptfooVersion}...`);
@@ -311,17 +303,6 @@ function isPathWithinOrEqualTo(child: string, parent: string): boolean {
   return child === parent || child.startsWith(pWithSep);
 }
 
-function lstatOrNull(p: string): fs.Stats | null {
-  try {
-    return fs.lstatSync(p);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return null;
-    }
-    throw error;
-  }
-}
-
 function emitSarifOutput(scanResponse: ScanResponse, rawPath: string): void {
   // SARIF output is supplementary — never sink an otherwise-successful scan over a write failure.
   let resolved: string;
@@ -379,7 +360,7 @@ function emitSarifOutput(scanResponse: ScanResponse, rawPath: string): void {
 
     // Defense before write: if `resolved` already exists as a symlink, refuse —
     // writeFileSync follows symlinks and would write through to the link target.
-    if (lstatOrNull(resolved)?.isSymbolicLink()) {
+    if (fs.lstatSync(resolved, { throwIfNoEntry: false })?.isSymbolicLink()) {
       throw new Error(
         `sarif-output-path "${resolved}" is an existing symlink; refusing to overwrite`,
       );
@@ -984,7 +965,7 @@ async function runCodeScan(): Promise<void> {
 
         let scanOutput = '';
         let scanError = '';
-        const scanEnv = Object.assign(createSubprocessEnv(), gitEnv(workspace), {
+        const scanEnv = Object.assign(createSubprocessEnv('scan'), gitEnv(workspace), {
           PATH: [path.dirname(git), path.dirname(process.execPath)].join(path.delimiter),
         });
         if (oidcToken) {

@@ -289,11 +289,7 @@ function setupMocks() {
   );
   mocks.fs.realpathSync.mockImplementation((p: string) => p);
   // Default: target file does not exist yet, so writeSarifFile won't trip the symlink check.
-  mocks.fs.lstatSync.mockImplementation(() => {
-    const error = new Error('ENOENT') as NodeJS.ErrnoException;
-    error.code = 'ENOENT';
-    throw error;
-  });
+  mocks.fs.lstatSync.mockReturnValue(undefined);
 
   mocks.exec.exec.mockImplementation(
     async (
@@ -468,6 +464,7 @@ function mockInheritedActionAuthEnv() {
     GH_TOKEN: 'inherited-gh-token',
     GITHUB_OIDC_TOKEN: 'stale-oidc-token',
     GITHUB_TOKEN: 'inherited-github-token',
+    ACTIONS_RUNTIME_TOKEN: 'runtime-token',
     'INPUT_GITHUB-TOKEN': 'input-github-token',
     INPUT_GITHUB_TOKEN: 'input-github-token-compat',
   });
@@ -478,6 +475,7 @@ function expectNoActionAuthEnv(options: PromptfooExecCall['options'] | NpmExecCa
   expect(options?.env?.ACTIONS_ID_TOKEN_REQUEST_URL).toBeUndefined();
   expect(options?.env?.GH_TOKEN).toBeUndefined();
   expect(options?.env?.GITHUB_TOKEN).toBeUndefined();
+  expect(options?.env?.ACTIONS_RUNTIME_TOKEN).toBeUndefined();
   expect(options?.env?.['INPUT_GITHUB-TOKEN']).toBeUndefined();
   expect(options?.env?.INPUT_GITHUB_TOKEN).toBeUndefined();
 }

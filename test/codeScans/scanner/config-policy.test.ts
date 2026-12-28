@@ -180,72 +180,67 @@ describe('scanner config policy boundary', () => {
     expect(disconnect).toHaveBeenCalled();
   });
 
-  it('loads an explicitly selected config, including relative guidance', async () => {
-    const configPath = writeSelectedConfig();
-    mockScannerBoundaries();
+  it.each([false, true])(
+    'loads selected config and respects explicit workflow overrides (%s)',
+    async (workflow) => {
+      const configPath = writeSelectedConfig();
+      mockScannerBoundaries();
 
+      const { executeScan } = await import('../../../src/codeScan/scanner/index');
+      const { startFilesystemMcpServer } = await import('../../../src/codeScan/mcp/filesystem');
+      const { createAgentClient } = await import('../../../src/util/agent/agentClient');
+      const { buildScanRequest } = await import('../../../src/codeScan/scanner/request');
+      const { displayScanResults } = await import('../../../src/codeScan/scanner/output');
+
+      const githubPr = workflow ? 'test-owner/test-repo#123' : undefined;
+      const apiHost = workflow ? 'https://api.promptfoo.app' : undefined;
+      await executeScan(repoPath, {
+        apiHost,
+        githubPr,
+        base: 'main',
+        compare: workflow ? 'compare123' : 'HEAD',
+        config: configPath,
+        json: true,
+      });
+
+      expect(createAgentClient).toHaveBeenCalledWith(
+        expect.objectContaining({ host: apiHost ?? 'https://scanner.example' }),
+      );
+      expect(startFilesystemMcpServer).not.toHaveBeenCalled();
+      expect(displayScanResults).toHaveBeenCalledWith(
+        { success: true, comments: [], skippedFiles: 0 },
+        expect.any(Number),
+        { format: CodeScanOutputFormat.JSON, githubPr },
+      );
+      expect(buildScanRequest).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.any(Object),
+        expect.objectContaining({ minimumSeverity: 'critical', diffsOnly: true }),
+        'test-session-id',
+        workflow
+          ? { owner: 'test-owner', repo: 'test-repo', number: 123, sha: 'compare123' }
+          : undefined,
+        'Review authentication boundaries.',
+      );
+    },
+  );
+
+  it('fails closed before displaying a malformed hosted skip count', async () => {
+    mockScannerBoundaries();
     const { executeScan } = await import('../../../src/codeScan/scanner/index');
-    const { startFilesystemMcpServer } = await import('../../../src/codeScan/mcp/filesystem');
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-    const { buildScanRequest } = await import('../../../src/codeScan/scanner/request');
+    const { executeScanRequestWithRetry } = await import('../../../src/codeScan/scanner/request');
     const { displayScanResults } = await import('../../../src/codeScan/scanner/output');
-
-    await executeScan(repoPath, {
-      base: 'main',
-      compare: 'HEAD',
-      config: configPath,
-      json: true,
+    const { default: cliState } = await import('../../../src/cliState');
+    vi.mocked(executeScanRequestWithRetry).mockResolvedValue({
+      success: true,
+      comments: [],
+      skippedFiles: -1,
     });
-
-    expect(createAgentClient).toHaveBeenCalledWith(
-      expect.objectContaining({ host: 'https://scanner.example' }),
-    );
-    expect(startFilesystemMcpServer).not.toHaveBeenCalled();
-    expect(displayScanResults).toHaveBeenCalledWith(
-      { success: true, comments: [], skippedFiles: 0 },
-      expect.any(Number),
-      { format: CodeScanOutputFormat.JSON, githubPr: undefined },
-    );
-    expect(buildScanRequest).toHaveBeenCalledWith(
-      expect.any(Array),
-      expect.any(Object),
-      expect.objectContaining({ minimumSeverity: 'critical', diffsOnly: true }),
-      'test-session-id',
-      undefined,
-      'Review authentication boundaries.',
-    );
-  });
-
-  it('keeps selected config policy while an explicit workflow host wins', async () => {
-    const configPath = writeSelectedConfig();
-    mockScannerBoundaries();
-
-    const { executeScan } = await import('../../../src/codeScan/scanner/index');
-    const { startFilesystemMcpServer } = await import('../../../src/codeScan/mcp/filesystem');
-    const { createAgentClient } = await import('../../../src/util/agent/agentClient');
-    const { buildScanRequest } = await import('../../../src/codeScan/scanner/request');
-
-    await executeScan(repoPath, {
-      apiHost: 'https://api.promptfoo.app',
-      base: 'main',
-      compare: 'compare123',
-      config: configPath,
-      githubPr: 'test-owner/test-repo#123',
-      json: true,
-    });
-
-    expect(createAgentClient).toHaveBeenCalledWith(
-      expect.objectContaining({ host: 'https://api.promptfoo.app' }),
-    );
-    expect(startFilesystemMcpServer).not.toHaveBeenCalled();
-    expect(buildScanRequest).toHaveBeenCalledWith(
-      expect.any(Array),
-      expect.any(Object),
-      expect.objectContaining({ minimumSeverity: 'critical', diffsOnly: true }),
-      'test-session-id',
-      { owner: 'test-owner', repo: 'test-repo', number: 123, sha: 'compare123' },
-      'Review authentication boundaries.',
-    );
+    await executeScan(repoPath, { json: true, diffsOnly: true });
+    expect(executeScanRequestWithRetry).toHaveBeenCalledOnce();
+    expect(displayScanResults).not.toHaveBeenCalled();
+    await cliState.postActionCallback?.();
+    expect(process.exitCode).toBe(1);
   });
 
   it('emits an empty JSON response when every changed file is skipped', async () => {
