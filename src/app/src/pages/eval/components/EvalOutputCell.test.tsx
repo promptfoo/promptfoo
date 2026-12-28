@@ -48,7 +48,7 @@ function cell(output: Partial<EvaluateTableOutput>, props: Props = {}) {
     <ShiftKeyProvider>
       <EvalOutputCell
         output={{ ...baseline, ...output }}
-        onRating={() => {}}
+        onRating={async () => true}
         rowIndex={7}
         promptIndex={2}
         maxTextLength={100}

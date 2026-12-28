@@ -947,75 +947,42 @@ function buildManualGradingResult({
   return gradingResult;
 }
 
-function buildRatingTableUpdate({
-  head,
-  body,
-  rowIndex,
-  promptIndex,
-  ratingUpdate,
-  gradingResult,
-}: {
-  head: EvaluateTable['head'];
-  body: EvaluateTable['body'];
-  rowIndex: number;
-  promptIndex: number;
-  ratingUpdate: ManualRatingUpdate;
-  gradingResult: GradingResult;
-}): EvaluateTable {
-  const updatedData = [...body];
-  const updatedRow = { ...updatedData[rowIndex] };
-  const updatedOutputs = [...updatedRow.outputs];
-
-  updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
-    pass: ratingUpdate.pass,
-    score: ratingUpdate.score,
-    gradingResult,
-  };
-  updatedRow.outputs = updatedOutputs;
-  updatedData[rowIndex] = updatedRow;
-
-  return {
-    head,
-    body: updatedData,
-  };
+function replaceOutput(
+  table: EvaluateTable,
+  rowIndex: number,
+  promptIndex: number,
+  output: EvaluateTable['body'][number]['outputs'][number],
+): EvaluateTable {
+  const body = [...table.body];
+  const outputs = [...body[rowIndex].outputs];
+  outputs[promptIndex] = output;
+  body[rowIndex] = { ...body[rowIndex], outputs };
+  return { ...table, body };
 }
 
 async function saveManualRating({
   evalId,
   resultId,
   version,
-  gradingResult,
+  rating,
   table,
 }: {
   evalId: string | null;
   resultId: string;
   version: number | null | undefined;
-  gradingResult: GradingResult;
+  rating: Pick<GradingResult, 'pass' | 'score' | 'comment'> & { commentOnly?: true };
   table: EvaluateTable;
-}): Promise<void> {
+}) {
   invariant(evalId, 'Cannot save manual rating without an evaluation ID');
-
-  const response =
-    version && version >= 4
-      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ...gradingResult }),
-        })
-      : await callApi(EVAL_ROUTES.DETAIL(evalId), {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ table }),
-        });
-
-  if (!response.ok) {
-    throw new Error('Network response was not ok');
-  }
+  const modern = version && version >= 4;
+  return callApi(
+    modern ? EVAL_ROUTES.RESULT_RATING(evalId, resultId) : EVAL_ROUTES.DETAIL(evalId),
+    {
+      method: modern ? 'POST' : 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(modern ? rating : { table }),
+    },
+  );
 }
 
 function renderPromptMetricDetails({
@@ -1376,7 +1343,10 @@ function renderResultsTableCell({
 }): React.ReactNode {
   const columnId = cell.column.id;
   const isMetadataCol = isMetadataColumn(columnId);
-  const renderedCellContent = flexRender(cell.column.columnDef.cell, cell.getContext());
+  // These column callbacks return elements. Treating each newly memoized
+  // callback as a component remounts the editor and loses unsaved drafts.
+  const render = cell.column.columnDef.cell;
+  const renderedCellContent = typeof render === 'function' ? render(cell.getContext()) : render;
   const value = cell.getValue();
   const renderedImgSrc =
     typeof renderedCellContent === 'string' ? resolveImageSource(renderedCellContent) : undefined;
@@ -1697,33 +1667,57 @@ function ResultsTable({
         score,
         comment,
       });
-      const newTable = buildRatingTableUpdate({
-        head,
-        body,
-        rowIndex,
-        promptIndex,
-        ratingUpdate,
+      const commentOnly = isPass === undefined && score === undefined;
+      const optimistic = {
+        ...existingOutput,
+        pass: ratingUpdate.pass,
+        score: ratingUpdate.score,
         gradingResult,
-      });
-
+      };
+      const newTable = replaceOutput({ head, body }, rowIndex, promptIndex, optimistic);
       setTable(newTable);
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
-      } else {
-        try {
-          await saveManualRating({
-            evalId,
-            resultId,
-            version,
-            gradingResult,
-            table: newTable,
-          });
-        } catch (error) {
-          console.error('Failed to update table:', error);
-        }
+        return true;
       }
+
+      let restored = existingOutput;
+      try {
+        const response = await saveManualRating({
+          evalId,
+          resultId,
+          version,
+          table: newTable,
+          rating: commentOnly
+            ? { commentOnly: true, pass: existingOutput.pass, score: existingOutput.score, comment }
+            : gradingResult,
+        });
+        if (response.ok) {
+          return true;
+        }
+        if (commentOnly && response.status === 409) {
+          const { current } = await response.json();
+          if (current) {
+            restored = {
+              ...existingOutput,
+              pass: current.pass,
+              score: current.score,
+              gradingResult: current.gradingResult,
+            };
+          }
+        }
+      } catch (error) {
+        console.error('Failed to save rating:', error);
+      }
+      // A later edit or page load owns the cell once this object has been replaced.
+      const latest = useTableStore.getState().table;
+      if (latest?.body[rowIndex]?.outputs[promptIndex] === optimistic) {
+        setTable(replaceOutput(latest, rowIndex, promptIndex, restored));
+      }
+      showToast('Changes were not saved. Check the current grade and retry.', 'error');
+      return false;
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, version, inComparisonMode, showToast],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.
