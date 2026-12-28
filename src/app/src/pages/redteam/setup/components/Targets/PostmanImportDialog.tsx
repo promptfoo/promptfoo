@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from '@app/components/ui/select';
 import { Textarea } from '@app/components/ui/textarea';
+import { isRecord } from '@app/utils/isRecord';
 import { Upload } from 'lucide-react';
 
 interface PostmanCollectionItem {
@@ -102,27 +103,30 @@ function getPostmanUrl(url: PostmanRequest['request']['url']): string {
   return base + (query ? `?${query}` : '') + hash;
 }
 
+function enabledFields(fields: unknown): Record<string, string> {
+  const entries: [string, string][] = [];
+  for (const field of Array.isArray(fields) ? fields : []) {
+    if (isRecord(field) && typeof field.key === 'string' && field.key && !field.disabled) {
+      entries.push([field.key, String(field.value ?? '')]);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
 function getPostmanBody(source: PostmanRequest['request']['body']): string {
   let body = '';
   if (source?.mode === 'raw') {
     body = source.raw || '';
   } else if (source?.mode === 'formdata' || source?.mode === 'urlencoded') {
     const fields = source[source.mode];
-    if (!fields) {
-      return '';
-    }
-    const form: Record<string, string> = {};
-    for (const item of Array.isArray(fields) ? fields : []) {
-      if (typeof item === 'object' && item !== null && 'key' in item && !item.disabled) {
-        form[item.key] = item.value || '';
-      }
-    }
-    body = JSON.stringify(form, null, 2);
+    body = fields ? JSON.stringify(enabledFields(fields), null, 2) : '';
   }
 
-  // A single Postman variable represents the prompt.
+  // A single Postman variable may be used more than once in the request.
   const variables = body.match(/\{\{[^}]+\}\}/g);
-  return variables?.length === 1 ? body.replace(variables[0], '{{prompt}}') : body;
+  return variables && new Set(variables).size === 1
+    ? body.replaceAll(variables[0], '{{prompt}}')
+    : body;
 }
 
 const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogProps) => {
@@ -237,19 +241,10 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
       if (typeof url !== 'string' || !url.trim()) {
         throw new Error('Request URL is required');
       }
-      const headersObj: Record<string, string> = {};
-      if (Array.isArray(request.header)) {
-        for (const h of request.header) {
-          if (h.key && !h.disabled) {
-            headersObj[h.key] = h.value || '';
-          }
-        }
-      }
-
       onImport({
         url,
         method: request.method || 'POST',
-        headers: headersObj,
+        headers: enabledFields(request.header),
         body: getPostmanBody(request.body),
       });
 
