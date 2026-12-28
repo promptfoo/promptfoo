@@ -65,15 +65,13 @@ export function validateFallbackChains(
         `${here}: fallback sources require literal string or number values and cannot use scripts or transforms`,
       );
     }
-    if (
-      assertion.weight !== undefined &&
-      (!Number.isFinite(assertion.weight) || assertion.weight <= 0)
-    ) {
+    const { weight = 1 } = assertion;
+    if (!Number.isFinite(weight) || weight <= 0) {
       throw new AssertValidationError(`${here}: fallback sources require a positive weight`);
     }
     const next = assertions[index + 1];
     const nextType = typeof next?.type === 'string' ? next.type.replace(/^not-/, '') : '';
-    if (!nextType || !FALLBACK_TARGETS.has(nextType) || nextType === 'guardrails') {
+    if (!FALLBACK_TARGETS.has(nextType) || nextType === 'guardrails') {
       throw new AssertValidationError(
         `${here}: fallback requires a following ordinary assertion in the same list; sets, comparisons and redteam checks are unsupported`,
       );
