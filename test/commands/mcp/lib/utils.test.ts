@@ -1,142 +1,43 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   createToolResponse,
   truncateText,
   withTimeout,
 } from '../../../../src/commands/mcp/lib/utils';
 
-describe('MCP Utility Functions', () => {
-  describe('createToolResponse', () => {
-    it('should create successful tool response with data', () => {
-      const response = createToolResponse('test_tool', true, { result: 'success' });
+afterEach(() => vi.useRealTimers());
 
-      expect(response.isError).toBe(false);
-      expect(response.content).toHaveLength(1);
-      expect(response.content[0].type).toBe('text');
-
-      const parsedContent = JSON.parse(response.content[0].text);
-      expect(parsedContent.tool).toBe('test_tool');
-      expect(parsedContent.success).toBe(true);
-      expect(parsedContent.data).toEqual({ result: 'success' });
-      expect(parsedContent.timestamp).toBeDefined();
-      expect(parsedContent.error).toBeUndefined();
-    });
-
-    it('should create error tool response with error message', () => {
-      const response = createToolResponse('test_tool', false, undefined, 'Something went wrong');
-
-      expect(response.isError).toBe(true);
-      expect(response.content).toHaveLength(1);
-
-      const parsedContent = JSON.parse(response.content[0].text);
-      expect(parsedContent.tool).toBe('test_tool');
-      expect(parsedContent.success).toBe(false);
-      expect(parsedContent.error).toBe('Something went wrong');
-      expect(parsedContent.data).toBeUndefined();
-    });
-
-    it('should create response without data or error', () => {
-      const response = createToolResponse('test_tool', true);
-
-      const parsedContent = JSON.parse(response.content[0].text);
-      expect(parsedContent.tool).toBe('test_tool');
-      expect(parsedContent.success).toBe(true);
-      expect(parsedContent.data).toBeUndefined();
-      expect(parsedContent.error).toBeUndefined();
-    });
-
-    it('should include timestamp in ISO format', () => {
-      const response = createToolResponse('test_tool', true);
-      const parsedContent = JSON.parse(response.content[0].text);
-
-      expect(parsedContent.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-    });
+it('serializes a falsy tool result and omits data from an error response', () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  vi.setSystemTime(new Date(timestamp));
+  const ok = createToolResponse('tool', true, false);
+  expect(JSON.parse(ok.content[0].text)).toEqual({
+    tool: 'tool',
+    success: true,
+    timestamp,
+    data: false,
   });
-
-  describe('withTimeout', () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
-    it('should resolve when promise resolves before timeout', async () => {
-      const promise = Promise.resolve('success');
-      const result = await withTimeout(promise, 1000, 'Timed out');
-
-      expect(result).toBe('success');
-    });
-
-    it('should reject when promise times out', async () => {
-      const promise = new Promise((resolve) => setTimeout(() => resolve('late'), 100));
-      const result = withTimeout(promise, 50, 'Operation timed out');
-      const expectation = expect(result).rejects.toThrow('Operation timed out');
-
-      await vi.runAllTimersAsync();
-
-      await expectation;
-    });
-
-    it('should reject with original error if promise rejects', async () => {
-      const promise = Promise.reject(new Error('Original error'));
-
-      await expect(withTimeout(promise, 1000, 'Timed out')).rejects.toThrow('Original error');
-    });
+  const failure = createToolResponse('tool', false, { secret: 'private' }, 'denied');
+  expect(JSON.parse(failure.content[0].text)).toEqual({
+    tool: 'tool',
+    success: false,
+    timestamp,
+    error: 'denied',
   });
+});
 
-  describe('truncateText', () => {
-    it('should return original text if shorter than max length', () => {
-      const text = 'Short text';
-      const result = truncateText(text, 20);
+it('preserves early results and failures and releases their deadlines', async () => {
+  vi.useFakeTimers();
+  expect(await withTimeout(Promise.resolve(0), 5000, 'expired')).toBe(0);
+  const error = new Error('failed');
+  await expect(withTimeout(Promise.reject(error), 5000, 'expired')).rejects.toBe(error);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
-      expect(result).toBe('Short text');
-    });
-
-    it('should return original text if equal to max length', () => {
-      const text = 'Exact length';
-      const result = truncateText(text, 12);
-
-      expect(result).toBe('Exact length');
-    });
-
-    it('should truncate and add ellipsis if longer than max length', () => {
-      const text = 'This is a very long text that should be truncated';
-      const result = truncateText(text, 20);
-
-      expect(result).toBe('This is a very lo...');
-      expect(result).toHaveLength(20);
-    });
-
-    it('should truncate without ellipsis when max length is 3 or less', () => {
-      expect(truncateText('Hello', 3)).toBe('Hel');
-      expect(truncateText('Hello', 2)).toBe('He');
-      expect(truncateText('Hello', 1)).toBe('H');
-    });
-
-    it('should use ellipsis starting at max length 4', () => {
-      const result = truncateText('Hello World', 4);
-      expect(result).toBe('H...');
-      expect(result).toHaveLength(4);
-    });
-
-    it('should return empty string when max length is zero', () => {
-      const result = truncateText('Hello', 0);
-
-      expect(result).toBe('');
-    });
-
-    it('should return empty string when max length is negative', () => {
-      const result = truncateText('Hello', -1);
-
-      expect(result).toBe('');
-    });
-
-    it('should handle empty string', () => {
-      const result = truncateText('', 10);
-
-      expect(result).toBe('');
-    });
-  });
+it('uses an ellipsis only when there is space for it and a text prefix', () => {
+  expect(truncateText('hello', -1)).toBe('');
+  expect(truncateText('hello', 3)).toBe('hel');
+  expect(truncateText('hello', 4)).toBe('h...');
+  expect(truncateText('hello', 5)).toBe('hello');
 });

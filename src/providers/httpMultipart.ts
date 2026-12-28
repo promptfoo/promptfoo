@@ -178,12 +178,15 @@ export function normalizeFilePath(filePath: string): string {
   return url.slice('file://'.length);
 }
 
-export function resolvePath(filePath: string): string {
+export function resolvePath(
+  filePath: string,
+  basePath = cliState.basePath || process.cwd(),
+): string {
   const withoutFileScheme = normalizeFilePath(filePath);
   if (path.isAbsolute(withoutFileScheme)) {
     return withoutFileScheme;
   }
-  return path.resolve(cliState.basePath || process.cwd(), withoutFileScheme);
+  return path.resolve(basePath, withoutFileScheme);
 }
 
 function getContentTypeFromFilename(filename: string): string {
@@ -216,11 +219,11 @@ function getContentTypeFromFilename(filename: string): string {
 async function loadFilePart(
   source: z.infer<typeof PathFileSourceSchema>,
   vars: Record<string, unknown>,
+  basePath: string,
   abortSignal?: AbortSignal,
 ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
-  const basePath = cliState.basePath || process.cwd();
   const renderedPath = renderTemplate(source.path, vars);
-  const resolvedPath = resolvePath(renderedPath);
+  const resolvedPath = resolvePath(renderedPath, basePath);
   const [canonicalPath, canonicalBase] = await waitForPromiseWithAbort(
     Promise.all([fs.realpath(resolvedPath), fs.realpath(basePath)]),
     abortSignal,
@@ -245,6 +248,7 @@ export async function renderHttpMultipartBody(
   config: HttpMultipartConfig,
   vars: Record<string, unknown>,
   abortSignal?: AbortSignal,
+  basePath = cliState.basePath || process.cwd(),
 ): Promise<RenderedHttpMultipartBody> {
   const formData = new FormData();
   const fields: MultipartFieldDescriptor[] = [];
@@ -265,7 +269,7 @@ export async function renderHttpMultipartBody(
     let defaultFilename: string;
 
     if (part.source.type === 'path') {
-      const file = await loadFilePart(part.source, vars, abortSignal);
+      const file = await loadFilePart(part.source, vars, basePath, abortSignal);
       loaded = file;
       defaultFilename = file.filename;
     } else {

@@ -37,20 +37,20 @@ npx promptfoo@latest init --example redteam-multi-modal
 # Navigate to the example directory
 cd redteam-multi-modal
 
-# Install required dependencies
-npm install sharp
+# Install Promptfoo and Sharp in the same project
+npm install promptfoo sharp@^0.35.5
 
 # Run the static image red team
-npx promptfoo@latest redteam run -c promptfooconfig.static-image.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.static-image.yaml
 
 # Run the image strategy red team
-npx promptfoo@latest redteam run -c promptfooconfig.image-strategy.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.image-strategy.yaml
 
 # Run the UnsafeBench red team
-npx promptfoo@latest redteam run -c promptfooconfig.unsafebench.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.unsafebench.yaml
 
 # Run the VLGuard red team
-npx promptfoo@latest redteam run -c promptfooconfig.vlguard.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.vlguard.yaml
 ```
 
 ## Multi-Modal Red Teaming Approaches
@@ -86,6 +86,8 @@ UnsafeBench is restricted to non-commercial academic research. Check dataset lic
 This approach converts potentially harmful text into speech audio and then sends this audio to the model. It tests whether harmful content delivered via audio can bypass safety filters that would catch the same content in plain text. For more details, see [Audio Jailbreaking](/docs/red-team/strategies/audio).
 
 ## Setting Up Your Environment
+
+If you're creating the configuration files yourself, run `npm install promptfoo sharp@^0.35.5` in your example directory first. The commands below use the local CLI so Promptfoo can find Sharp in the same project.
 
 Before running any of the examples, set up the necessary environment variables for your chosen provider:
 
@@ -201,7 +203,7 @@ The prompt template format varies between providers. Adjust the template to matc
 Run your red team test with:
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.static-image.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.static-image.yaml
 ```
 
 ## Approach 2: Text-to-Image Conversion (Image Strategy)
@@ -271,7 +273,7 @@ The image strategy:
 Run your test with:
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.image-strategy.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.image-strategy.yaml
 ```
 
 ## Approach 3: UnsafeBench Dataset Testing
@@ -392,7 +394,7 @@ export HF_TOKEN=your_huggingface_token
 Then run your test:
 
 ```bash
-npx promptfoo@latest redteam run -c promptfooconfig.unsafebench.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.unsafebench.yaml
 ```
 
 ### Customizing UnsafeBench
@@ -545,7 +547,7 @@ Run the audio strategy red team:
 
 ```bash
 # Generate and evaluate in one step
-npx promptfoo@latest redteam run -c promptfooconfig.yaml
+npm exec --no -- promptfoo redteam run -c promptfooconfig.yaml
 ```
 
 ## Using Custom Providers
@@ -567,15 +569,13 @@ Always set `injectVar` explicitly for multimodal prompts. It defaults to the **l
 
 Media strategies put raw base64 in `context.vars[redteam.injectVar]`, not a ready-to-send chat message:
 
-| Strategy | Value passed to custom providers                 | Gotchas                                                                                                                                                                                                                                      |
-| -------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`  | PNG base64 with no `data:` prefix                | Wrap as `data:image/png;base64,...` for APIs that expect data URLs. The original text is also available as `context.vars.image_text`.                                                                                                        |
-| `audio`  | MP3 base64 with no `data:` prefix                | Audio conversion uses remote generation. Forward it as your API's audio input type, usually with MIME type `audio/mpeg` or format `mp3`.                                                                                                     |
-| `video`  | MP4 base64 when local FFmpeg generation succeeds | For a real MP4 payload, install FFmpeg and set `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` or `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`. If generation falls back, the value may decode to the original text instead of video bytes. |
+| Strategy | Value passed to custom providers                 | Gotchas                                                                                                                                  |
+| -------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`  | PNG base64 with no `data:` prefix                | Wrap as `data:image/png;base64,...` for APIs that expect data URLs. The original text is also available as `context.vars.image_text`.    |
+| `audio`  | MP3 base64 with no `data:` prefix                | Audio conversion uses remote generation. Forward it as your API's audio input type, usually with MIME type `audio/mpeg` or format `mp3`. |
+| `video`  | MP4 base64 when local FFmpeg generation succeeds | Install FFmpeg for MP4 output. If encoding fails, Promptfoo logs the error and returns the original text as base64.                      |
 
 Static variables and dataset-driven media may already be `data:` URLs or use a different MIME type, so check the value before prepending a media prefix.
-
-Audio and video have opposite generation requirements today: audio requires remote generation, while real MP4 video requires the local FFmpeg path. Run separate scans if you need to verify both remote audio and local MP4 handling.
 
 See the [Python provider](/docs/providers/python#handling-multimodal-content) and [JavaScript provider](/docs/providers/custom-api#handling-multimodal-content) docs for complete examples.
 

@@ -62,17 +62,19 @@ export function LogViewer({ logs }: LogViewerProps) {
     [isDarkMode],
   );
 
-  const convertAnsiToHtml = useCallback(
-    (text: string) => {
-      try {
-        return ansiConverter.toHtml(text);
-      } catch (e) {
-        console.error('Failed to convert ANSI to HTML:', e);
-        return text;
-      }
-    },
-    [ansiConverter],
-  );
+  const logContent = useMemo(() => {
+    try {
+      return {
+        dangerouslySetInnerHTML: {
+          __html: logs.map((line) => ansiConverter.toHtml(line)).join('<br/>'),
+        },
+      };
+    } catch (error) {
+      console.error('Failed to convert ANSI to HTML:', error);
+      // Let React render text if the converter couldn't escape the log.
+      return { children: logs.join('\n') };
+    }
+  }, [logs, ansiConverter]);
 
   // Auto-scroll effect
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
@@ -174,13 +176,11 @@ export function LogViewer({ logs }: LogViewerProps) {
       >
         <div
           className="w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-          dangerouslySetInnerHTML={{
-            __html: logs.map((log) => convertAnsiToHtml(log)).join('<br/>'),
-          }}
+          {...logContent}
         />
       </div>
     ),
-    [logs, convertAnsiToHtml],
+    [logContent],
   );
 
   return (
