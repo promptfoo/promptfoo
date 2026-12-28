@@ -80,7 +80,7 @@ export async function generateMathPrompt(
           if (!Array.isArray(data?.result)) {
             throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
           }
-          progressBar?.increment();
+          progressBar?.increment(1);
           return data.result;
         } catch (error) {
           failure ??= { error };
