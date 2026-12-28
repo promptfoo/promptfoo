@@ -30,7 +30,7 @@ export const DEFAULT_GRADING_PROMPT = JSON.stringify([
 ]);
 
 export const BINARY_RUBRIC_INSTRUCTIONS =
-  'Return exactly one JSON object with a boolean "pass" and a nonblank string "reason". Do not include a score, Markdown, or other text.';
+  'Return exactly one JSON object with a boolean "pass" and a nonblank string "reason". Do not include Markdown or other text.';
 
 export const DEFAULT_BINARY_GRADING_PROMPT = JSON.stringify([
   {

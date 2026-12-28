@@ -190,6 +190,27 @@ it.each([
   },
 );
 
+it('allows the required tool score but grades a binary rubric by pass alone', async () => {
+  reply(graded);
+  const result = await cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
+    matchesLlmRubric(
+      'Includes citations',
+      'No sources.',
+      {},
+      {},
+      {
+        type: 'llm-rubric',
+        gradingMode: 'binary',
+      },
+    ),
+  );
+  const body = await request().json();
+  expectGradingTool(body);
+  expect(body.system[0].text).toContain('boolean "pass"');
+  expect(body.system[0].text).not.toContain('Do not include a score');
+  expect(result).toMatchObject({ pass: false, score: 0, reason: grade.reason });
+});
+
 it('keeps the served model when the default rubric matcher returns a Claude verdict', async () => {
   const verdict = { pass: true, score: 1, reason: 'Mentions the refund window' };
   reply({ ...message([{ ...tool, input: verdict }], 'tool_use'), model: servedModel });
