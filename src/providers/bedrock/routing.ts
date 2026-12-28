@@ -240,6 +240,14 @@ export function requiresBedrockAnthropicMessagesModel(modelName: string): boolea
   );
 }
 
+const EXPLICIT_MODES = new Map<string, BedrockApiMode>([
+  ['completion', 'invoke'],
+  ['converse', 'converse'],
+  ['responses', 'responses'],
+  ['mantle', 'chat'],
+  ['messages', 'messages'],
+]);
+
 /** Resolve text API aliases, not model availability or regional access. */
 export function getBedrockTextRoute(id: string):
   | {
@@ -257,30 +265,14 @@ export function getBedrockTextRoute(id: string):
       ? { apiMode: api === 'chat' ? 'runtime-chat' : 'runtime-responses', modelId: model.join(':') }
       : undefined;
   }
-  const explicitModes: Record<string, BedrockApiMode> = {
-    completion: 'invoke',
-    converse: 'converse',
-    responses: 'responses',
-    mantle: 'chat',
-    messages: 'messages',
-  };
-  const explicitMode = Object.prototype.hasOwnProperty.call(explicitModes, subtype)
-    ? explicitModes[subtype]
-    : undefined;
+  const explicitMode = EXPLICIT_MODES.get(subtype);
   const modelId = explicitMode ? parts.join(':') : id.slice('bedrock:'.length);
-  if (explicitMode === 'responses' || explicitMode === 'chat' || explicitMode === 'messages') {
-    return { apiMode: explicitMode, modelId };
-  }
-  const implicitMode = getImplicitMantleMode(modelId);
-  if (implicitMode) {
-    return { apiMode: explicitMode ?? implicitMode, modelId };
-  }
-  // Legacy completion/converse aliases select Responses for OpenAI frontier and Grok.
-  if ((explicitMode || parts.length === 0) && isBedrockMantleResponsesModel(modelId)) {
+  // Only frontier and Grok accept completion/converse as legacy Responses aliases.
+  if (
+    (explicitMode === 'invoke' || explicitMode === 'converse' || !parts.length) &&
+    (isBedrockOpenAiResponsesModel(modelId) || isBedrockGrokModel(modelId))
+  ) {
     return { apiMode: 'responses', modelId };
-  }
-  if (requiresBedrockAnthropicMessagesModel(modelId)) {
-    return { apiMode: explicitMode ?? 'messages', modelId };
   }
   if (explicitMode) {
     return { apiMode: explicitMode, modelId };
@@ -290,5 +282,8 @@ export function getBedrockTextRoute(id: string):
   if (parts.length > 0 && !subtype.includes('.') && subtype !== 'arn') {
     return undefined;
   }
-  return { apiMode: 'invoke', modelId };
+  const apiMode =
+    getImplicitMantleMode(modelId) ??
+    (requiresBedrockAnthropicMessagesModel(modelId) ? 'messages' : 'invoke');
+  return { apiMode, modelId };
 }

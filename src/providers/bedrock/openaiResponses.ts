@@ -227,12 +227,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
     if (this.usesRuntimeApi()) {
       return super.getOpenAiBody(prompt, context, callApiOptions);
     }
-    if (
-      isBedrockOpenAiResponsesModel(model) !== isBedrockOpenAiResponsesModel(this.modelName) ||
-      isBedrockGemma4Model(model) !== isBedrockGemma4Model(this.modelName) ||
-      isBedrockGrokModel(model) !== isBedrockGrokModel(this.modelName) ||
-      isBedrockGptOssResponsesModel(model) !== isBedrockGptOssResponsesModel(this.modelName)
-    ) {
+    if (model !== this.modelName && responsesRoute(model) !== responsesRoute(this.modelName)) {
       throw new Error(
         `Bedrock model ${model} cannot use the ${this.modelName} Responses provider. Configure a separate provider using bedrock:responses:${model}.`,
       );
@@ -328,15 +323,7 @@ export class BedrockOpenAiResponsesProvider extends OpenAiResponsesProvider {
 
 /** Gemma 4, GPT OSS and Grok accept temperature and top_p alongside reasoning effort on Mantle. */
 class BedrockReasoningResponsesProvider extends BedrockOpenAiResponsesProvider {
-  protected override isReasoningModel(): boolean {
-    return true;
-  }
-
   protected override isReasoningCapabilityModel(_modelName: string): boolean {
-    return true;
-  }
-
-  protected override supportsTemperature(): boolean {
     return true;
   }
 
@@ -431,24 +418,30 @@ function getBedrockResponsesBaseUrl(
     : getBedrockMantleResponsesBaseUrl(region);
 }
 
+// Keep dispatch and model override validation on the same family boundaries.
+const responsesRoutes = [
+  { test: isBedrockGptOssResponsesModel, Provider: BedrockGptOssResponsesProvider },
+  { test: isBedrockGrokModel, Provider: BedrockGrokResponsesProvider, omitDefaults: true },
+  { test: isBedrockGemma4Model, Provider: BedrockReasoningResponsesProvider, omitDefaults: true },
+  { test: isBedrockOpenAiResponsesModel, Provider: BedrockOpenAiResponsesProvider },
+];
+
+function responsesRoute(model: string) {
+  return responsesRoutes.find((route) => route.test(model));
+}
+
 export function createBedrockOpenAiResponsesProvider(
   modelName: string,
   providerOptions: ProviderOptions = {},
 ): OpenAiResponsesProvider {
-  if (isBedrockGptOssResponsesModel(modelName)) {
-    return new BedrockGptOssResponsesProvider(modelName, providerOptions);
-  }
-  if (isBedrockGemma4Model(modelName) || isBedrockGrokModel(modelName)) {
-    const Provider = isBedrockGrokModel(modelName)
-      ? BedrockGrokResponsesProvider
-      : BedrockReasoningResponsesProvider;
-    return new Provider(modelName, {
-      ...providerOptions,
-      config: { ...providerOptions.config, omitDefaults: true },
-    });
-  }
-  if (isBedrockOpenAiResponsesModel(modelName)) {
-    return new BedrockOpenAiResponsesProvider(modelName, providerOptions);
+  const route = responsesRoute(modelName);
+  if (route) {
+    return new route.Provider(
+      modelName,
+      route.omitDefaults
+        ? { ...providerOptions, config: { ...providerOptions.config, omitDefaults: true } }
+        : providerOptions,
+    );
   }
   throw new Error(
     `Amazon Bedrock model "${modelName}" is not a supported Mantle Responses model. ` +
