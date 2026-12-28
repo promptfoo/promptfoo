@@ -63,10 +63,7 @@ To speed triage, also include:
 
 ## Responsible Disclosure Guidelines
 
-When researching or disclosing vulnerabilities:
-
-- Do not exploit beyond minimal testing needed to demonstrate the issue
-- Allow reasonable time for investigation and remediation
+Limit testing to what you need to demonstrate the issue. Allow reasonable time for investigation and remediation, and follow the [coordinated disclosure terms](#coordinated-disclosure) before sharing details.
 
 ## Coordinated Disclosure
 
