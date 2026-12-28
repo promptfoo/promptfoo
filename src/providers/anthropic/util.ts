@@ -996,11 +996,11 @@ export function calculateAnthropicCost(
       : undefined);
   const totalInputTokens =
     (promptTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0);
-  const tierModel =
-    registeredModel?.cost.longContext &&
-    totalInputTokens > registeredModel.cost.longContext.threshold
-      ? { ...registeredModel, cost: registeredModel.cost.longContext }
-      : registeredModel;
+  const rates = registeredModel?.cost;
+  const tier =
+    rates?.longContext && totalInputTokens > rates.longContext.threshold
+      ? rates.longContext
+      : rates;
   // A model name that normalizeAnthropicModelName rewrote carries a Bedrock
   // prefix. Bare and geo-prefixed Bedrock IDs bill at the regional premium;
   // only the `global.` endpoint bills at base rate.
@@ -1027,16 +1027,10 @@ export function calculateAnthropicCost(
   const rateMultiplier =
     (usesFastMode ? CLAUDE_FAST_MODE_MULTIPLIER : 1) *
     (usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1);
-  const modelInfo =
-    tierModel && rateMultiplier !== 1
-      ? {
-          id: tierModel.id,
-          cost: {
-            input: tierModel.cost.input * rateMultiplier,
-            output: tierModel.cost.output * rateMultiplier,
-          },
-        }
-      : tierModel;
+  const modelInfo = tier && {
+    id: pricingModelName,
+    cost: { input: tier.input * rateMultiplier, output: tier.output * rateMultiplier },
+  };
 
   // An explicit flat `cost` (with no separate input/output rates) intentionally overrides
   // tier-specific and cache pricing, so it short-circuits straight to the base calculation.
@@ -1046,7 +1040,6 @@ export function calculateAnthropicCost(
     effectiveConfig.outputCost == null;
   const cacheRead = cacheReadTokens ?? 0;
   const cacheCreation = cacheCreationTokens ?? 0;
-  const cacheCreation1h = cacheCreation1hTokens ?? 0;
 
   // Haiku 5.5 tiers are selected above. Explicit input/output rates still take precedence,
   // and cache pricing is applied whenever cache tokens are present.
@@ -1070,7 +1063,7 @@ export function calculateAnthropicCost(
         cacheRead,
         cacheCreation,
         pricingModelName,
-        cacheCreation1h,
+        cacheCreation1hTokens,
       ) +
         completionTokens * outputCost,
     );
