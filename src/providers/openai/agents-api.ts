@@ -440,25 +440,22 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       options,
     );
     this.modelOverride = modelName;
-    for (const key of ['timeoutMs', 'pollIntervalMs', 'cleanupTimeoutMs'] as const) {
+    for (const key of [
+      'timeoutMs',
+      'pollIntervalMs',
+      'cleanupTimeoutMs',
+      'usageTimeoutMs',
+    ] as const) {
       const value = config[key];
+      const minimum = key === 'usageTimeoutMs' ? 0 : 1;
       if (
         value !== undefined &&
-        (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_MS)
+        (!Number.isSafeInteger(value) || value < minimum || value > MAX_TIMER_MS)
       ) {
         throw new Error(
-          `Agents API ${key} must be a positive integer no greater than ${MAX_TIMER_MS}`,
+          `Agents API ${key} must be a ${minimum ? 'positive' : 'non-negative'} integer no greater than ${MAX_TIMER_MS}`,
         );
       }
-    }
-    const { usageTimeoutMs } = config;
-    if (
-      usageTimeoutMs !== undefined &&
-      (!Number.isSafeInteger(usageTimeoutMs) || usageTimeoutMs < 0 || usageTimeoutMs > MAX_TIMER_MS)
-    ) {
-      throw new Error(
-        `Agents API usageTimeoutMs must be a non-negative integer no greater than ${MAX_TIMER_MS}`,
-      );
     }
     if (config.environment && !['none', 'openai_hosted'].includes(config.environment.type)) {
       throw new Error('Agents API environment.type must be "none" or "openai_hosted"');
@@ -980,6 +977,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const subagentUsageMetadata = hasSubagents
         ? await this.getSubagentUsageMetadata(endpoint, headers, signal, options?.abortSignal)
         : {};
+      options?.abortSignal?.throwIfAborted();
       const model = agent?.model ?? completedSession.agent.model;
       result.output = output;
       result.tokenUsage = usage ? toTokenUsage(usage) : undefined;
