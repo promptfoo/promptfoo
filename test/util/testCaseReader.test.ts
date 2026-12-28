@@ -184,8 +184,10 @@ describe('local tabular test files', () => {
       'file://xlsx-{date-formats,xml-entities}.xlsx',
       path.join(__dirname, '../fixtures'),
     );
-    // #12731 stores 45293 three times. The first date format spells each y as _x0079_.
+    // The date formats share serial 45293 with the numeric cell. #12731 escapes y as _x0079_.
     const date = String(new Date(Date.UTC(2024, 0, 2)));
+    // A time alone is on day zero in Excel's 1900 date system.
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
@@ -194,9 +196,10 @@ describe('local tabular test files', () => {
           plain_date: date,
           number: '45293',
           iso_date: date,
-          // In Excel's 1900 date system, serial 1 is January 1. A time alone is on day zero.
-          time_only: String(new Date(Date.UTC(1899, 11, 31, 6))),
+          time_only: time,
           first_day: String(new Date(Date.UTC(1900, 0, 1))),
+          compact_date: date, // yyyymmdd
+          compact_time: time, // hhmm
         },
         // #10249 left entities escaped in both the header and cell values.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
