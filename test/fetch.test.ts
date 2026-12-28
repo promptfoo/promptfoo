@@ -311,7 +311,7 @@ describe('fetchWithProxy dispatchers', () => {
     vi.stubEnv('PROMPTFOO_CA_CERT_PATH', 'ca.pem');
     const read = vi.spyOn(fs.promises, 'readFile');
     syncBuiltinESMExports();
-    const dispatcher = { close: vi.fn() };
+    const dispatcher = { close: vi.fn(), dispatch: vi.fn() };
     try {
       const options = { dispatcher, method: 'GET' };
       await fetchWithProxy(endpoint, options);
