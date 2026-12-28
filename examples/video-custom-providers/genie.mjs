@@ -78,7 +78,10 @@ export async function capture(interactions, prompt, abortSignal) {
   } finally {
     if (!completed) {
       // The bounded HTTP request confirms cancellation. Never wait for a stalled socket.
-      const bestEffort = (close) => Promise.resolve().then(close).catch(() => {});
+      const bestEffort = (close) =>
+        Promise.resolve()
+          .then(close)
+          .catch(() => {});
       void bestEffort(() => session?.cancel());
       try {
         await interactions.cancel(id, {}, options);
