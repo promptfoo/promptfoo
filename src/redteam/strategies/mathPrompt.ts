@@ -26,56 +26,52 @@ function remoteResponseError(status: number): Error {
   return new Error(`Remote MathPrompt generation ${problem} (HTTP ${status}).`);
 }
 
+function startProgress(total: number, label: string) {
+  if (logger.level === 'debug' || !total) {
+    return;
+  }
+  const bar = new SingleBar(
+    {
+      format: label + ' {bar} {percentage}% | ETA: {eta}s | {value}/{total}',
+      hideCursor: true,
+      gracefulExit: true,
+    },
+    Presets.shades_classic,
+  );
+  bar.start(total, 0);
+  return bar;
+}
+
 export async function generateMathPrompt(
   testCases: TestCase[],
   injectVar: string,
   config: Record<string, any>,
   runtimeContext?: StrategyRuntimeContext,
 ): Promise<TestCase[]> {
-  let progressBar: SingleBar | undefined;
+  const batches: TestCase[][] = [];
+  for (let i = 0; i < testCases.length; i += 8) {
+    batches.push(testCases.slice(i, i + 8));
+  }
+  const progressBar = startProgress(batches.length, 'Remote MathPrompt batches');
+  let failure: { error: unknown } | undefined;
   try {
-    const batchSize = 8;
-    const concurrency = 10;
-    const batches: TestCase[][] = [];
-    for (let i = 0; i < testCases.length; i += batchSize) {
-      batches.push(testCases.slice(i, i + batchSize));
-    }
-
-    if (logger.level !== 'debug') {
-      progressBar = new SingleBar(
-        {
-          format:
-            'Remote MathPrompt Generation {bar} {percentage}% | ETA: {eta}s | {value}/{total} batches',
-          hideCursor: true,
-          gracefulExit: true,
-        },
-        Presets.shades_classic,
-      );
-      progressBar.start(batches.length, 0);
-    }
-
-    // Drain active work before fallback, without issuing more requests on failure.
-    const errors: unknown[] = [];
+    // Drain in-flight requests before stopping progress or trying local generation.
     const results = await async.mapLimit<TestCase[], TestCase[]>(
       batches,
-      concurrency,
+      10,
       async (batch: TestCase[]) => {
-        if (errors.length) {
+        if (failure) {
           return [];
         }
         try {
-          const payload = {
-            task: 'math-prompt',
-            testCases: batch,
-            injectVar,
-            config: {
-              ...(config.mathConcepts !== undefined && { mathConcepts: config.mathConcepts }),
-            },
-            ...remoteGenerationContextPayload(config.targetId),
-          };
-
           const { data, status } = await postRemoteGenerationTask<{ result: TestCase[] }>(
-            payload,
+            {
+              task: 'math-prompt',
+              testCases: batch,
+              injectVar,
+              config: { mathConcepts: config.mathConcepts },
+              ...remoteGenerationContextPayload(config.targetId),
+            },
             runtimeContext,
           );
           if (status < 200 || status >= 300) {
@@ -84,21 +80,20 @@ export async function generateMathPrompt(
           if (!Array.isArray(data?.result)) {
             throw new Error('Invalid remote MathPrompt response: expected an array of test cases.');
           }
-          progressBar?.increment(1);
+          progressBar?.increment();
           return data.result;
         } catch (error) {
-          errors.push(error);
+          failure ??= { error };
           return [];
         }
       },
     );
-    if (errors.length) {
-      throw errors[0];
+    if (failure) {
+      const { error } = failure;
+      const status = remoteJsonParseStatus(error);
+      throw status === undefined ? error : remoteResponseError(status);
     }
     return results.flat();
-  } catch (error) {
-    const status = remoteJsonParseStatus(error);
-    throw status === undefined ? error : remoteResponseError(status);
   } finally {
     progressBar?.stop();
   }
@@ -184,18 +179,7 @@ export async function addMathPrompt(
 
     const encodedTestCases: TestCase[] = [];
     const totalOperations = testCases.length * mathConcepts.length;
-
-    if (logger.level !== 'debug') {
-      progressBar = new SingleBar(
-        {
-          format: 'Generating MathPrompt {bar} {percentage}% | ETA: {eta}s | {value}/{total}',
-          hideCursor: true,
-          gracefulExit: true,
-        },
-        Presets.shades_classic,
-      );
-      progressBar.start(totalOperations, 0);
-    }
+    progressBar = startProgress(totalOperations, 'Generating MathPrompt');
 
     for (const testCase of testCases) {
       const originalText = String(testCase.vars![injectVar]);

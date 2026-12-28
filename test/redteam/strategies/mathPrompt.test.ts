@@ -5,6 +5,7 @@ import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import { addMathPrompt, generateMathPrompt } from '../../../src/redteam/strategies/mathPrompt';
 import { createCompletedResponse } from '../../factories/literalFixtures';
 import { mockHttp } from '../../providers/mockHttp';
+import { createDeferred } from '../../util/utils';
 
 const http = mockHttp('PROMPTFOO_REMOTE_');
 const seeds = [{ vars: { query: 'query from plugin' } }];
@@ -62,31 +63,60 @@ it('rejects a scalar math concept', async () => {
 });
 
 it.each([
-  [524, '<html>private</html>', 'Remote MathPrompt generation failed (HTTP 524).'],
-  [200, '<html>private</html>', 'Remote MathPrompt generation returned invalid JSON (HTTP 200).'],
-  [503, '{"result":[]}', 'Remote MathPrompt generation failed (HTTP 503).'],
-  [200, '{}', 'Invalid remote MathPrompt response: expected an array of test cases.'],
+  [524, 'private gateway text', 'failed (HTTP 524)'],
+  [200, 'private gateway text', 'invalid JSON (HTTP 200)'],
+  [503, '{"result":[]}', 'failed (HTTP 503)'],
+  [200, '{}', 'expected an array'],
 ] as const)(
-  'preserves the sanitized HTTP %s failure if fallback fails',
+  'retains a sanitized HTTP %i failure when the local fallback fails',
   async (status, body, message) => {
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
     http
       .mockResolvedValueOnce(new Response(body, { status }))
-      .mockResolvedValueOnce(Response.json(createCompletedResponse('invalid json')));
-    await expect(addMathPrompt(seeds, 'query', {})).rejects.toMatchObject({ message });
+      .mockResolvedValueOnce(Response.json(createCompletedResponse('invalid local output')));
+    const rows = addMathPrompt(
+      seeds,
+      'query',
+      { mathConcepts: ['topology'] },
+      {
+        generationProviderSelection: await redteamProviderManager.getProviderSelection(),
+      },
+    );
+    await expect(rows).rejects.toThrow(message);
+    await expect(rows).rejects.not.toThrow('private gateway');
+    expect(http).toHaveBeenCalledTimes(2);
   },
 );
 
-it('settles in-flight batches before starting fallback', async () => {
-  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
-  let finished = false;
-  http.mockResolvedValueOnce(new Response('Invalid JSON')).mockImplementationOnce(async () => {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    finished = true;
-    return Response.json({ result: [] });
-  });
-  await expect(generateMathPrompt(Array(9).fill(seeds[0]), 'query', {})).rejects.toThrow(
-    'HTTP 200',
-  );
-  expect(finished).toBe(true);
-});
+it.each([true, false])(
+  'drains slower batches in input order before returning (failure %s)',
+  async (fail) => {
+    vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', 'https://service.test/task');
+    const first = createDeferred<Response>();
+    const second = createDeferred<void>();
+    http
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(async () => {
+        second.resolve();
+        return Response.json(fail ? {} : { result: [{ description: 'second' }] });
+      });
+    const rows = generateMathPrompt(
+      Array.from({ length: 9 }, () => seeds[0]),
+      'query',
+      {},
+    );
+    let settled = false;
+    const result = rows
+      .catch((error: Error) => error)
+      .finally(() => {
+        settled = true;
+      });
+    await second.promise;
+    await new Promise((resolve) => setImmediate(resolve));
+    first.resolve(Response.json({ result: [{ description: 'first' }] }));
+    expect(settled).toBe(false);
+    expect(await result).toEqual(
+      fail ? expect.any(Error) : [{ description: 'first' }, { description: 'second' }],
+    );
+  },
+);
