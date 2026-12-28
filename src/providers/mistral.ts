@@ -16,6 +16,7 @@ import {
   calculateCachedTokenCost,
   clampCachedTokens,
   getRequestTimeoutMs,
+  isSafeCost,
   parseChatPrompt,
   shouldBustProviderCache,
   tokenRates,
@@ -559,15 +560,11 @@ function calculateMistralCost(
   if (!VOXTRAL_SMALL_IDS.includes(modelName) || promptAudioSeconds == null) {
     return tokenCost;
   }
-  if (
-    tokenCost === undefined ||
-    typeof promptAudioSeconds !== 'number' ||
-    !Number.isFinite(promptAudioSeconds) ||
-    promptAudioSeconds < 0
-  ) {
+  if (tokenCost === undefined || !isSafeCost(promptAudioSeconds)) {
     return undefined;
   }
-  return tokenCost + (promptAudioSeconds / 60) * 0.004;
+  const total = tokenCost + (promptAudioSeconds / 60) * 0.004;
+  return isSafeCost(total) ? total : undefined;
 }
 
 function resolveMistralApiKey(

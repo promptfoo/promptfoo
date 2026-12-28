@@ -259,6 +259,7 @@ describe('Mistral chat', () => {
     ['null', 0.00022],
     ['-1', undefined],
     ['1e999', undefined],
+    [String(Number.MAX_VALUE), undefined, Number.MAX_VALUE / 1400.01],
     ['"60"', undefined],
   ])('prices Voxtral audio seconds %s at %s', async (seconds, cost, override) => {
     http.mockResolvedValueOnce(
