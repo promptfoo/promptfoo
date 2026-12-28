@@ -900,13 +900,14 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
     const index = parsed.map((message) => message.role).lastIndexOf('user');
     const user = parsed[index];
     const format = getMultimodalPromptFormat(provider);
-    if (format === 'google' && parsed.every((message) => Array.isArray(message.parts))) {
-      const instruction = { text: BINARY_RUBRIC_INSTRUCTIONS };
-      if (user && Array.isArray(user.parts)) {
-        user.parts = [...user.parts, instruction];
-      } else {
-        parsed.push({ role: 'user', parts: [instruction] });
-      }
+    if (format === 'google' && user?.content == null && Array.isArray(user?.parts)) {
+      user.parts = [...user.parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
+    } else if (
+      !user &&
+      format === 'google' &&
+      parsed.every((message) => Array.isArray(message.parts))
+    ) {
+      parsed.push({ role: 'user', parts: [{ text: BINARY_RUBRIC_INSTRUCTIONS }] });
     } else if (!user) {
       parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
     } else if (typeof user.content === 'string') {

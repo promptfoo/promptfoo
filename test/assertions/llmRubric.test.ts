@@ -310,6 +310,31 @@ describe('llm-rubric assertions', () => {
       ]);
     });
 
+    it('keeps Gemini user parts after a system message with content', async () => {
+      const provider = createMockProvider({
+        id: 'google:interactions:gemini-3-flash-preview',
+        response: accepted,
+      });
+      const system = { role: 'system', content: 'Evaluate the answer' };
+      const image = { inlineData: { mimeType: 'image/png', data: 'AQID' } };
+      const rubricPrompt = JSON.stringify([
+        system,
+        { role: 'user', parts: [{ text: 'Check {{output}}' }, image] },
+      ]);
+      await grade({ ...direct, rubricPrompt }, provider);
+      expect(JSON.parse(provider.callApi.mock.calls[0][0])).toEqual([
+        system,
+        {
+          role: 'user',
+          parts: [
+            { text: 'Check A robin' },
+            image,
+            { text: expect.stringContaining('Return exactly one JSON object') },
+          ],
+        },
+      ]);
+    });
+
     it.each(['user', 'model'])('keeps native Gemini parts with a %s message', async (role) => {
       const provider = createMockProvider({ id: 'vertex:gemini-pro', response: accepted });
       const part = { text: 'Evaluate the answer' };
