@@ -22,12 +22,16 @@ export function createViewerOriginPolicy(allowlist: string[]) {
     if (url?.origin === origin && (url.protocol === 'http:' || url.protocol === 'https:')) {
       trusted.add(origin);
       trustedHosts.add(url.host);
-      if (!url.port) trustedHosts.add(`${url.host}:${url.protocol === 'https:' ? 443 : 80}`);
+      if (!url.port) {
+        trustedHosts.add(`${url.host}:${url.protocol === 'https:' ? 443 : 80}`);
+      }
     }
   }
 
   return function allowed({ origin, host }: IncomingHttpHeaders, port?: number): boolean {
-    if (origin && trusted.has(origin)) return true;
+    if (origin && trusted.has(origin)) {
+      return true;
+    }
     const authority = host?.toLowerCase() ?? '';
     const local =
       Boolean(port) &&
@@ -35,7 +39,9 @@ export function createViewerOriginPolicy(allowlist: string[]) {
         (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
       );
     // Browsers omit Origin on same-origin reads, including after DNS rebinding.
-    if (origin === undefined) return local || trustedHosts.has(authority);
+    if (origin === undefined) {
+      return local || trustedHosts.has(authority);
+    }
     const suffix = port === 80 ? '' : `:${port}`;
     return local && KNOWN_LOCAL_HOSTS.some((alias) => origin === `http://${alias}${suffix}`);
   };
