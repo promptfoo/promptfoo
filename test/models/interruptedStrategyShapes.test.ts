@@ -767,6 +767,31 @@ describe('interrupted checkpoint JSON and media shapes', () => {
     expect(response.images.every((image) => image.data === outputData)).toBe(true);
   });
 
+  it('preserves the previous row when restored inline media exceeds the JSON limit', async () => {
+    const input = createEvaluateResult({ response: { output: 'original' } });
+    const record = await Eval.create({ env: { PROMPTFOO_INLINE_MEDIA: 'true' } }, [input.prompt], {
+      id: randomUUID(),
+    });
+    const row = await EvalResult.createFromEvaluateResult(record.id, input);
+    row.metadata = {
+      interruptedStrategy: true,
+      completedTargetResponses: Array.from({ length: 16 }, () => ({
+        response: { output: outputData },
+      })),
+    };
+    const stringify = JSON.stringify;
+    vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+      const json = Reflect.apply(stringify, JSON, [value, ...args]);
+      if (json?.includes(outputData) && json.length >= outputData.length * 16) {
+        throw new RangeError('Invalid string length');
+      }
+      return json;
+    });
+    await expect(row.save()).rejects.toThrow();
+    vi.restoreAllMocks();
+    expect((await EvalResult.findById(row.id))!.metadata.interruptedStrategy).toBeUndefined();
+  });
+
   it('keeps inputs and accounting on media-bearing response and turn records', async () => {
     const response = {
       ...outputRef,

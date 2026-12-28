@@ -59,29 +59,12 @@ export default class EvalResult {
       gradingResult,
       namedScores,
       cost,
-      metadata,
       failureReason,
       testCase,
-      traceId,
-      evaluationId,
-      repeatIndex,
-      repeatGroupId,
     } = serializeResultProviderRefs(result);
 
-    // Persist trace and repeat linkage inside a private metadata namespace so they
-    // survive EvalResult round-trips without a Drizzle schema migration.
-    const persistedMetadata = persistTraceMetadata(
-      persistRepeatMetadata(metadata, repeatIndex, repeatGroupId),
-      traceId,
-      evaluationId,
-    );
-
-    // In-memory evaluations and failed-write reconstruction have no persisted
-    // parent guaranteed to own blob references. Keep their media inline.
-    const fields = {
-      response: snapshotForMediaExtraction(result.response),
-      metadata: snapshotForMediaExtraction(persistedMetadata),
-    };
+    // In-memory evaluations have no persisted parent to own blob references.
+    const fields = snapshot(result);
     const processed = persist
       ? await extractAndStoreResultMedia(fields, {
           evalId,
@@ -108,13 +91,13 @@ export default class EvalResult {
       error: error?.toString(),
       success,
       score: score == null ? 0 : score,
-      response: sanitizeForDb(processed.response || null),
+      response: processed.response ?? null,
       gradingResult: sanitizeForDb(gradingResult || null),
       namedScores: sanitizeForDb(namedScores),
       provider: sanitizeProvider(provider),
       latencyMs,
       cost,
-      metadata: sanitizeForDb(processed.metadata),
+      metadata: processed.metadata,
       failureReason,
     };
     if (persist) {
@@ -140,15 +123,14 @@ export default class EvalResult {
     const returnResults: EvalResult[] = [];
     const processedResults: EvaluateResult[] = [];
     for (const result of results) {
+      const fields = snapshot(result);
       const processed = isBlobStorageEnabled()
-        ? await extractAndStoreResultMedia(
-            {
-              response: snapshotForMediaExtraction(result.response),
-              metadata: snapshotForMediaExtraction(result.metadata),
-            },
-            { evalId, testIdx: result.testIdx, promptIdx: result.promptIdx },
-          )
-        : { response: result.response, metadata: result.metadata };
+        ? await extractAndStoreResultMedia(fields, {
+            evalId,
+            testIdx: result.testIdx,
+            promptIdx: result.promptIdx,
+          })
+        : fields;
       processedResults.push({
         ...serializeResultProviderRefs(result),
         response: processed.response ?? undefined,
@@ -174,15 +156,9 @@ export default class EvalResult {
           testCase: sanitizeForDbWithSecrets(result.testCase),
           prompt: sanitizeForDbWithSecrets(result.prompt),
           ...redactSensitiveResultFieldsForDb({
-            response: sanitizeForDb(result.response),
+            response: result.response,
             gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(
-              persistTraceMetadata(
-                persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
-                result.traceId,
-                result.evaluationId,
-              ),
-            ),
+            metadata: result.metadata,
           }),
           namedScores: sanitizeForDb(result.namedScores),
           provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
@@ -409,16 +385,7 @@ export default class EvalResult {
       ...rest
     } = serializeResultProviderRefs(this);
     const processed = await extractAndStoreResultMedia(
-      {
-        response: snapshotForMediaExtraction(rest.response),
-        metadata: snapshotForMediaExtraction(
-          persistTraceMetadata(
-            persistRepeatMetadata(this.metadata, this.repeatIndex, this.repeatGroupId),
-            this.traceId,
-            this.evaluationId,
-          ),
-        ),
-      },
+      snapshot(this),
       { evalId: this.evalId, testIdx: this.testIdx, promptIdx: this.promptIdx },
       async () => {
         // Later updates run outside the evaluation's scoped env. Read its current
@@ -443,9 +410,9 @@ export default class EvalResult {
       ...rest,
       error: this.error ?? null,
       ...redactSensitiveResultFieldsForDb({
-        response: sanitizeForDb(processed.response),
+        response: processed.response,
         gradingResult: sanitizeForDb(rest.gradingResult),
-        metadata: sanitizeForDb(processed.metadata),
+        metadata: processed.metadata,
       }),
     };
     //check if this exists in the db
@@ -568,3 +535,17 @@ export {
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,
 } from '../evaluator/resultProcessing';
+
+// Detach JSON fields once before extraction. Sanitizing them again afterwards
+// can silently truncate oversized inline media via safeJsonStringify's fallback.
+function snapshot(result: EvalResult | EvaluateResult) {
+  const metadata = persistTraceMetadata(
+    persistRepeatMetadata(result.metadata, result.repeatIndex, result.repeatGroupId),
+    result.traceId,
+    result.evaluationId,
+  );
+  return {
+    response: snapshotForMediaExtraction(result.response),
+    metadata: snapshotForMediaExtraction(metadata),
+  };
+}

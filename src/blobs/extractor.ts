@@ -610,8 +610,7 @@ export async function extractAndStoreResultMedia<T>(
   context: BlobContext,
   storageEnabled: StoragePolicy = isBlobStorageEnabled(),
 ): Promise<{ response: ProviderResponse | null | undefined; metadata: T }> {
-  assertCheckpointBounds(fields.metadata);
-  assertCheckpointBounds(undefined, fields.response);
+  assertCheckpointBounds(fields.metadata, fields.response);
   const storeOnce = createStoreOnce(context, storageEnabled);
   const response = await extractResponseBinaryData(fields.response, context, storeOnce, 'response');
   const metadata = await externalizeCompletedTargetResponses(
