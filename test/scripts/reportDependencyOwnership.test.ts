@@ -1278,6 +1278,7 @@ ${call}('external');`,
     "declare class require {} require('driver');",
     "import type require from './loader'; require('driver');",
     "import { type Loader as require } from './loader'; require('driver');",
+    "declare module 'node:http' { import { Buffer as require } from 'node:buffer'; } require('driver');",
     "import type require = require('./loader'); require('driver');",
   ])('does not treat erased ambient declarations as runtime loader shadows: %s', (source) => {
     write('src/ambient.cts', source);

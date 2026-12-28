@@ -252,7 +252,7 @@ function getShadowRanges(
             (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type'),
         )
       ) {
-        ranges.push([0, Number.POSITIVE_INFINITY]);
+        ranges.push(scopeFor(node.start, lexicalScopes));
       }
     },
     TSImportEqualsDeclaration(node) {
