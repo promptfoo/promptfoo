@@ -70,8 +70,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const code = value.trim().toUpperCase();
-      setCouponCode(code);
-      storage.setItem(COUPON_STORAGE_KEY, code);
+      if (code) {
+        setCouponCode(code);
+        storage.setItem(COUPON_STORAGE_KEY, code);
+      }
       // Keep the encoded pathname, browser entry metadata and PUSH action that
       // Docusaurus uses to reset focus. Router v4 shares this location with listeners.
       const url = new URL(window.location.href);

@@ -222,11 +222,11 @@ describe('cart coupon routing', () => {
     expect(window.location.hash).toBe('#details');
   });
 
-  it('preserves whitespace-coupon normalization and removes the parameter', () => {
+  it('removes a whitespace-only coupon without storing an empty code', () => {
     visit('/store?coupon=%20%20#details');
     const { result } = setup();
-    expect(result.current.cart.couponCode).toBe('');
-    expect(localStorage.getItem(couponKey)).toBe('');
+    expect(result.current.cart.couponCode).toBeNull();
+    expect(localStorage.getItem(couponKey)).toBeNull();
     expect(window.location.search).toBe('');
     expect(window.location.hash).toBe('#details');
   });
