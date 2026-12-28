@@ -1,5 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
+import { responseChunks } from '../../util/fetch/responseBody';
+
 import type { ResponseOutputItem } from './types';
 
 export class IncompleteResponsesStreamError extends Error {
@@ -125,13 +127,11 @@ async function readFrames(
   dispatch: (frame: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const scanBudget = 64 * 1024;
   let frame = '';
   let events = 0;
   let bytes = 0;
-  let reads = 0;
   let scanned = 0;
   let pendingNewline = false;
   let skipLF = false;
@@ -175,48 +175,28 @@ async function readFrames(
     append(text.slice(start, pendingNewline ? -1 : undefined));
   }
 
-  // Cancellation on a tee can wait indefinitely for its other reader.
-  const cancel = () => void reader.cancel().catch(() => {});
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    while (true) {
-      signal?.throwIfAborted();
-      const { done, value } = await reader.read();
-      signal?.throwIfAborted();
-      if (done) {
-        break;
-      }
-      bytes += value.byteLength;
-      if (bytes > MAX_STREAM_BYTES) {
-        throw new Error(`${providerName} streaming response exceeds 64 MiB`);
-      }
-      // Bound work per turn even for a single large chunk or many tiny reads.
-      for (let i = 0; i < value.byteLength; i += scanBudget) {
-        const part = value.subarray(i, i + scanBudget);
-        scanned += part.byteLength;
-        if (scanned >= scanBudget) {
-          await setImmediate();
-          scanned = 0;
-        }
-        signal?.throwIfAborted();
-        await consume(decoder.decode(part, { stream: true }));
-      }
-      if (++reads % 256 === 0) {
+  for await (const value of responseChunks(body, signal)) {
+    bytes += value.byteLength;
+    if (bytes > MAX_STREAM_BYTES) {
+      throw new Error(`${providerName} streaming response exceeds 64 MiB`);
+    }
+    // Bound work per turn even for a single large chunk or many tiny reads.
+    for (let i = 0; i < value.byteLength; i += scanBudget) {
+      const part = value.subarray(i, i + scanBudget);
+      scanned += part.byteLength;
+      if (scanned >= scanBudget) {
         await setImmediate();
+        scanned = 0;
       }
+      signal?.throwIfAborted();
+      await consume(decoder.decode(part, { stream: true }));
     }
-    await consume(decoder.decode());
-    if (frame.trim()) {
-      emit();
-    }
-    signal?.throwIfAborted();
-  } catch (error) {
-    cancel();
-    throw error;
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    reader.releaseLock();
   }
+  await consume(decoder.decode());
+  if (frame.trim()) {
+    emit();
+  }
+  signal?.throwIfAborted();
 }
 
 export async function readResponsesStream(

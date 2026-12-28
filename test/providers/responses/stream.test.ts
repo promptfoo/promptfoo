@@ -6,6 +6,7 @@ import {
   IncompleteResponsesStreamError,
   readResponsesStream,
 } from '../../../src/providers/responses/stream';
+import { readBoundedErrorBody } from '../../../src/util/fetch/responseBody';
 
 vi.mock('node:timers/promises', () => ({ setImmediate: vi.fn(async () => {}) }));
 
@@ -279,7 +280,7 @@ describe('Responses stream transport', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it.each(['reads', 'events', 'bytes'])(
+  it.each(['reads', 'events', 'bytes', 'error reads'])(
     'yields during repeated %s so cancellation can run',
     async (mode) => {
       const controller = new AbortController();
@@ -290,7 +291,7 @@ describe('Responses stream transport', () => {
       const payload =
         mode === 'bytes'
           ? ':'.repeat(1024 * 1024)
-          : mode === 'reads'
+          : mode.endsWith('reads')
             ? ':'
             : ': keepalive\n\n'.repeat(512);
       const response = new Response(
@@ -302,7 +303,11 @@ describe('Responses stream transport', () => {
         }),
       );
       await expect(
-        readResponsesStream(response, 'fixture', logger, undefined, { signal: controller.signal }),
+        mode === 'error reads'
+          ? readBoundedErrorBody(response, controller.signal)
+          : readResponsesStream(response, 'fixture', logger, undefined, {
+              signal: controller.signal,
+            }),
       ).rejects.toMatchObject({ name: 'AbortError' });
       expect(setImmediate).toHaveBeenCalled();
       expect(cancel).toHaveBeenCalledOnce();

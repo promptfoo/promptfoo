@@ -551,7 +551,10 @@ async function peekRateLimitBody(
   let text: string;
   try {
     text = await readWithResponseDeadline(response, () =>
-      readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, { requireStream: true }),
+      readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, {
+        requireStream: true,
+        signal: signal ?? undefined,
+      }),
     );
   } catch (err) {
     if (signal?.aborted) {
