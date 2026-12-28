@@ -7,7 +7,7 @@ import { withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { runEval } from '../../../src/evaluator';
 import { loadApiProvider } from '../../../src/providers';
-import { redteamProviderManager } from '../../../src/redteam/providers/shared';
+import { prepareTargetTurn, redteamProviderManager } from '../../../src/redteam/providers/shared';
 import * as transforms from '../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as traceContext from '../../../src/tracing/traceContext';
@@ -960,4 +960,15 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       },
     );
   });
+});
+
+it('seeds a chat once even when the first turn sent plain text', () => {
+  const template = [
+    { role: 'system', content: 'Directory' },
+    { role: 'user', content: 'Who?' },
+  ];
+  const turns = [prepareTargetTurn([], template, 'Text only').complete('One')];
+  const next = () => prepareTargetTurn(turns, template, JSON.stringify(template));
+  turns.push(next().complete('Two'));
+  expect(next().history.filter(({ role }) => role === 'system')).toEqual([template[0]]);
 });

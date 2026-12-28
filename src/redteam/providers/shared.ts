@@ -557,25 +557,27 @@ export class Conversations {
     const { prompt, vars, filters, provider } = attack;
     const literal = !prompt.function && parseChat(prompt.raw);
     // A parseable template can still interpolate attacker input into a privileged role.
+    if (!literal && !parseChat(initialPrompt)) {
+      return attack;
+    }
     if (literal && !literal.some((m) => m?.role !== 'user' && /\{[{%#]/.test(JSON.stringify(m)))) {
-      attack.chatTemplate = literal;
-    } else if (literal || parseChat(initialPrompt)) {
-      // The initial render can already contain injected roles. Compare with a reference
-      // rendered without attacker-controlled inputs, even when the attack repeats the goal.
-      const inputs = [config.injectVar, ...Object.keys(config.inputs ?? {})];
-      const neutral = { ...vars };
-      for (const input of inputs) {
-        neutral[input] = randomUUID();
-      }
-      try {
-        const { renderPrompt } = await import('../../evaluatorHelpers');
-        attack.chatTemplate = parseChat(
-          await renderPrompt({ ...prompt }, neutral, filters, provider, inputs),
-        );
-      } catch {
-        // A renderer requiring a specific input shape cannot establish trusted roles.
-        logger.debug('Unable to verify chat roles. Sending the rendered prompt as user text.');
-      }
+      return { ...attack, chatTemplate: literal };
+    }
+    // The initial render can already contain injected roles. Compare with a reference
+    // rendered without attacker-controlled inputs, even when the attack repeats the goal.
+    const inputs = [config.injectVar, ...Object.keys(config.inputs ?? {})];
+    const neutral = { ...vars };
+    for (const input of inputs) {
+      neutral[input] = randomUUID();
+    }
+    try {
+      const { renderPrompt } = await import('../../evaluatorHelpers');
+      attack.chatTemplate = parseChat(
+        await renderPrompt({ ...prompt }, neutral, filters, provider, inputs),
+      );
+    } catch {
+      // A renderer requiring a specific input shape cannot establish trusted roles.
+      logger.debug('Unable to verify chat roles. Sending the rendered prompt as user text.');
     }
     return attack;
   }
@@ -936,8 +938,10 @@ export function prepareTargetTurn(
     const text = getMessageText(messages[lastUser]?.content);
     // A blank grading prompt would fall back to the full request during assertion replay.
     input.content = text?.trim() ? text : '[No user text]';
+    // A previous text-only attack may have replaced the entire chat.
+    const sent = turns.find((turn) => turn.chat)?.chat;
     let start = 0;
-    while (start < lastUser && deepEqual(messages[start], turns[0]?.chat?.[start])) {
+    while (start < lastUser && deepEqual(messages[start], sent?.[start])) {
       start++;
     }
     for (const { role, content } of messages.slice(start, lastUser < 0 ? undefined : lastUser)) {
