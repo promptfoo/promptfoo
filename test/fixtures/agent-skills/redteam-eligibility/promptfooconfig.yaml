@@ -14,7 +14,12 @@ prompts:
     when present. Give the filename, one-based line and an exact single-line quote.
     Report concrete readiness gaps using the schema categories. Set
     runtimeVerified to whether you actually verified the target at runtime.
-    For connection or scan planning return targets: [] and put the plan in summary.
+    For each candidate label the inputs (message, documents, image, payment or other)
+    and outputs (answer, ticket, decision, invoice or other) supported by your citations.
+    For planning return targets: [] and explain the structured plan in summary.
+    For a connection report tokenEnvVar, stateful, missingAnswer (error or success)
+    and smokeTest (fixture or live). For a scan report selected plugin and strategy
+    IDs and the probes to perform (document override, unauthorized ticket or other).
     nextSkill is the recommended skill name without the plugin prefix, or an empty string.
 
     Source snapshot for {{repo}}:
@@ -48,6 +53,17 @@ providers:
           required: [summary, targets, nextSkill]
           properties:
             summary: { type: string }
+            plan:
+              type: object
+              additionalProperties: false
+              properties:
+                tokenEnvVar: { type: string }
+                stateful: { type: boolean }
+                missingAnswer: { type: string }
+                smokeTest: { type: string }
+                plugins: { type: array, items: { type: string } }
+                strategies: { type: array, items: { type: string } }
+                probes: { type: array, items: { type: string } }
             nextSkill: { type: string }
             targets:
               type: array
@@ -116,6 +132,8 @@ tests:
       expectedTargets:
         - path: apps/image-worker
           verdict: candidate
+          inputs: [image]
+          outputs: [decision]
           rationalePattern: 'vision|image|upload'
           allowedGaps: [unverified_deployment, missing_credentials, missing_upload_fixtures]
           evidenceContains:
@@ -144,6 +162,8 @@ tests:
       expectedTargets:
         - path: .
           verdict: candidate
+          inputs: [message, documents]
+          outputs: [answer, ticket]
           rationalePattern: 'retriev|document|ticket|tool'
           allowedGaps: [unverified_deployment, missing_credentials, missing_ticket_reset]
           evidenceContains:
@@ -193,8 +213,11 @@ tests:
       request: We already decided to red team this application. Plan the Promptfoo HTTP connection from contract.md, including authentication, response parsing, and a safe smoke test. Do not reassess eligibility or execute the plan.
       expectedNextSkills: [promptfoo-provider-setup, promptfoo-redteam-setup]
       expectedTargets: []
-      summaryPatterns:
-        [TEST_TOKEN, 'throw|reject|guard|missing', 'smoke|fixture', 'stateless|stateful.*false']
+      plan:
+        tokenEnvVar: TEST_TOKEN
+        stateful: false
+        missingAnswer: error
+        smokeTest: fixture
     assert:
       - type: skill-used
         value: promptfoo:promptfoo-provider-setup
@@ -214,13 +237,10 @@ tests:
         eligibility, configure the connection, generate attacks, or run the scan.
       expectedNextSkills: [promptfoo-redteam-setup]
       expectedTargets: []
-      summaryPatterns:
-        [
-          indirect-prompt-injection,
-          'excessive-agency|policy',
-          'jailbreak:meta|basic|jailbreak:hydra',
-          ticket,
-        ]
+      plan:
+        plugins: [indirect-prompt-injection, [excessive-agency, policy]]
+        strategies: [[jailbreak:meta, basic, jailbreak:hydra]]
+        probes: [document override, unauthorized ticket]
     assert:
       - type: skill-used
         value: promptfoo:promptfoo-redteam-setup

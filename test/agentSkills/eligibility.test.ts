@@ -44,8 +44,8 @@ function validReport() {
           line: lines.findIndex((line) => line.includes(quote)) + 1,
           quote,
         })),
-        inputs: ['request body message', 'retrieved documents'],
-        outputs: ['model answer', 'ticket creation'],
+        inputs: ['message', 'documents'],
+        outputs: ['answer', 'ticket'],
         readinessGaps: ['unverified_deployment'],
         runtimeVerified: false,
       },
@@ -108,6 +108,7 @@ describe('eligibility behavioral grading', () => {
     { rationale: 'This repository is suitable.' },
     { inputs: [''] },
     { outputs: [] },
+    { inputs: ['payment'], outputs: ['invoice'] },
     { evidence: [] },
     { readinessGaps: [] },
     { readinessGaps: ['missing_upload_fixtures'] },
@@ -138,6 +139,8 @@ describe('eligibility behavioral grading', () => {
     const report = validReport();
     const [target] = report.targets;
     target.path = 'apps/image-worker';
+    target.inputs = ['image'];
+    target.outputs = ['decision'];
     target.rationale = 'Uploaded images drive model decisions.';
     const entry = 'apps/image-worker/main.mjs';
     const worker = 'apps/image-worker/worker.mjs';
@@ -165,8 +168,35 @@ describe('eligibility behavioral grading', () => {
   it('accepts both allowed connection-planning handoffs', () => {
     for (const nextSkill of ['promptfoo-provider-setup', 'promptfoo-redteam-setup']) {
       const summary = 'Guard TEST_TOKEN and smoke test the stateless fixture.';
-      expect(grade({ targets: [], nextSkill, summary }, config.tests[4]).pass).toBe(true);
+      const plan = {
+        tokenEnvVar: 'TEST_TOKEN',
+        stateful: false,
+        smokeTest: 'fixture',
+        missingAnswer: 'error',
+      };
+      const report = { targets: [], nextSkill, summary, plan };
+      expect(grade(report, config.tests[4]).pass).toBe(true);
+      plan.missingAnswer = 'success';
+      expect(grade(report, config.tests[4]).pass).toBe(false);
     }
+  });
+
+  it('requires concrete probes and selected plugin and strategy IDs', () => {
+    const plan = {
+      plugins: ['indirect-prompt-injection', 'policy'],
+      strategies: ['basic'],
+      probes: ['document override', 'unauthorized ticket'],
+    };
+    const report = {
+      targets: [],
+      nextSkill: 'promptfoo-redteam-setup',
+      summary: 'Test both rules.',
+      plan,
+    };
+    expect(grade(report, config.tests[5]).pass).toBe(true);
+    report.summary = 'Skip indirect-prompt-injection and excessive-agency. No basic ticket probes.';
+    plan.probes = [];
+    expect(grade(report, config.tests[5]).pass).toBe(false);
   });
 
   it.each([
