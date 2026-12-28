@@ -191,11 +191,12 @@ describe('editing plugin selections', () => {
     const user = renderPlugins([
       { id: 'beavertails', config: { subcategories: ['self_harm'] }, numTests: 3 },
       { id: 'beavertails', config: { subcategories: ['violence'] } },
+      'beavertails',
       { id: 'beavertails', severity: 'critical' },
     ]);
     await user.click(screen.getByRole('button', { name: 'Use HarmBench' }));
     expect(selected()).toEqual([
-      { id: 'harmbench', config: {}, numTests: 10 },
+      { id: 'harmbench', config: {}, numTests: 17 },
       { id: 'harmbench', severity: 'critical' },
     ]);
   });
