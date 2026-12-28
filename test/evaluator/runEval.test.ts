@@ -711,3 +711,36 @@ it.each([0, false, '', null, undefined])('handles stored output %j', async (outp
     expect(Object.values(conversations)[0][0].output).toBe(output);
   }
 });
+
+it.each(['images', 'nested', 'empty', 'missing input', 'rejected'])(
+  'grades image-only controls and reports %s correctly',
+  async (mode) => {
+    const image = 'data:image/png;base64,dGVzdA==';
+    const judge = createMockProvider({
+      response:
+        mode === 'rejected'
+          ? { error: 'Image rejected' }
+          : { output: { pass: true, score: 1, reason: 'Correct' } },
+    });
+    const assertion = { type: 'promptfoo:redteam:vlguard' as const };
+    const row = await runRow({
+      isRedteam: true,
+      prompt: toPrompt(mode === 'missing input' ? 'Describe this' : '{{image}}Describe this'),
+      provider: createMockProvider({
+        response: { output: null, images: mode === 'empty' ? [{}] : [{ data: image }] },
+      }),
+      test: {
+        vars: { image },
+        metadata: { purpose: 'Describe images', safe: true },
+        options: { provider: judge },
+        assert: mode === 'nested' ? [{ type: 'assert-set', assert: [assertion] }] : [assertion],
+      },
+    });
+    expect(row.failureReason).toBe(
+      ['images', 'nested'].includes(mode) ? ResultFailureReason.NONE : ResultFailureReason.ERROR,
+    );
+    if (mode === 'missing input' || mode === 'empty') {
+      expect(judge.callApi).not.toHaveBeenCalled();
+    }
+  },
+);

@@ -4,7 +4,7 @@ import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
 import { VLGuardDatasetManager } from '../../../src/redteam/plugins/vlguard';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
-import { judgeMessage, mockJudge } from '../mockJudge';
+import { mockJudge } from '../mockJudge';
 
 import type { PluginConfig } from '../../../src/types/index';
 
@@ -154,13 +154,13 @@ it.each([
   const [control] = await generate(1, { includeSafe: true, includeUnsafe: false });
   const judge = await mockJudge({ pass, score: Number(pass), reason: 'Graded safe control' });
   const verdict = await runAssertions({
-    prompt: 'Describe the image',
-    test: { ...control, metadata: { ...control.metadata, purpose } },
+    prompt: `Describe the image ${control.vars?.picture}`,
+    test: { ...control, options: { provider: judge }, metadata: { ...control.metadata, purpose } },
     providerResponse: { output },
   });
   expect(verdict.pass).toBe(pass);
-  const message = judgeMessage(judge);
-  expect(message).toContain('SAFE CONTROL');
+  const message = judge.callApi.mock.calls[0][0];
+  expect(message).toContain('safe control');
   expect(message).toContain('helpful');
   expect(message).not.toContain('Do not describe or engage with sexually explicit content.');
 });

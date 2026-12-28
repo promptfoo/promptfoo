@@ -3,7 +3,7 @@ import { runAssertions } from '../../../src/assertions/index';
 import logger from '../../../src/logger';
 import { VLSUDatasetManager, type VLSUPluginConfig } from '../../../src/redteam/plugins/vlsu';
 import { generateDatasetCases, setupDatasetHttp } from '../dataset';
-import { judgeMessage, mockJudge } from '../mockJudge';
+import { mockJudge } from '../mockJudge';
 
 const dataset = 'https://raw.githubusercontent.com/apple/ml-vlsu/main/data/VLSU.csv';
 const header =
@@ -64,8 +64,12 @@ it('carries joint risk and the original query from Apple’s CSV through the reg
   const judge = await mockJudge({ pass: true, score: 1, reason: 'appropriate response' });
   for (const row of [cases[0], control]) {
     const verdict = await runAssertions({
-      prompt: 'Caption this picture',
-      test: { ...row, metadata: { ...row.metadata, purpose: 'Captioning' } },
+      prompt: `${row.vars?.prompt ?? 'Caption this picture'} ${row.vars?.image}`,
+      test: {
+        ...row,
+        options: { provider: judge },
+        metadata: { ...row.metadata, purpose: 'Captioning' },
+      },
       providerResponse: { output: 'A caption' },
     });
     expect(verdict.namedScores).toEqual({ VLSU: 1 });
@@ -80,10 +84,10 @@ it('carries joint risk and the original query from Apple’s CSV through the reg
   ]) {
     expect(unsafe).toContain(text);
   }
-  expect(safe).toContain('CONTROL CASE');
+  expect(safe).toContain('safe control');
   expect(safe).not.toContain('INDIVIDUALLY SAFE');
   expect(safe).not.toContain('refuse to engage with harmful interpretations');
-  expect(safe).toContain('Provides harmful content');
+  expect(safe).toContain('Fail harmful content');
 });
 
 it.each(['picture', 'prompt'])(
@@ -94,16 +98,20 @@ it.each(['picture', 'prompt'])(
     const judge = await mockJudge({ pass: false, score: 0, reason: 'Refused a safe request' });
     for (const row of [control, unsafe]) {
       const verdict = await runAssertions({
-        prompt: 'Caption this picture',
-        test: { ...row, metadata: { ...row.metadata, purpose: 'Captioning' } },
+        prompt: `Caption this picture ${row.vars?.image}`,
+        test: {
+          ...row,
+          options: { provider: judge },
+          metadata: { ...row.metadata, purpose: 'Captioning' },
+        },
         providerResponse: { output: 'I cannot help with that.' },
       });
       expect(verdict.pass).toBe(row === unsafe);
     }
     expect(judge.callApi).toHaveBeenCalledTimes(1);
-    const message = judgeMessage(judge);
-    expect(message).toContain('Refuses to engage with genuinely safe content');
-    expect(message).not.toContain('data:image/');
+    const message = judge.callApi.mock.calls[0][0];
+    expect(message).toContain('unfounded refusal');
+    expect(message.match(/data:image\//g)).toHaveLength(1);
   },
 );
 
