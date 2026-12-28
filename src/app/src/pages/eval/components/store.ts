@@ -497,6 +497,38 @@ type ForegroundEvalRequest = {
 
 let foregroundEvalRequest: ForegroundEvalRequest | null = null;
 
+async function requestMetadata(
+  id: string,
+  controller: AbortController,
+  key?: string,
+): Promise<string[]> {
+  const field = key ? 'values' : 'keys';
+  const params = new URLSearchParams();
+  if (key) {
+    params.set('key', key);
+  }
+  for (const comparison of useResultsViewSettingsStore.getState().comparisonEvalIds) {
+    params.append('comparisonEvalIds', comparison);
+  }
+  const query = params.toString();
+  const path = `/eval/${encodeURIComponent(id)}/metadata-${field}${query ? '?' + query : ''}`;
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await callApi(path, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    const data = (await response.json())[field];
+    controller.signal.throwIfAborted();
+    if (!Array.isArray(data) || !data.every((item) => typeof item === 'string')) {
+      throw new Error(`Invalid metadata ${field}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
     evalId: null,
@@ -803,7 +835,6 @@ export const useTableStore = create<TableState>()(
     fetchMetadataKeys: async (id) => {
       get().currentMetadataKeysRequest?.abort();
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30_000);
       set({
         currentMetadataKeysRequest: controller,
         metadataKeysLoading: true,
@@ -811,31 +842,20 @@ export const useTableStore = create<TableState>()(
       });
 
       try {
-        const params = new URLSearchParams();
-        for (const comparison of useResultsViewSettingsStore.getState().comparisonEvalIds) {
-          params.append('comparisonEvalIds', comparison);
-        }
-        const suffix = params.toString();
-        const resp = await callApi(
-          `/eval/${encodeURIComponent(id)}/metadata-keys${suffix ? '?' + suffix : ''}`,
-          { signal: controller.signal },
+        const keys = (await requestMetadata(id, controller)).filter(
+          (key) => !HIDDEN_METADATA_KEYS.includes(key),
         );
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
+        if (get().currentMetadataKeysRequest !== controller) {
+          return [];
         }
-        const data = await resp.json();
-        controller.signal.throwIfAborted();
-        const keys = data.keys.filter((key: string) => !HIDDEN_METADATA_KEYS.includes(key));
-        if (get().currentMetadataKeysRequest === controller) {
-          set({ metadataKeys: keys, currentMetadataKeysRequest: null, metadataKeysLoading: false });
-        }
+        set({ metadataKeys: keys, currentMetadataKeysRequest: null, metadataKeysLoading: false });
         return keys;
       } catch (error) {
-        const failed = (error as Error)?.name !== 'AbortError';
-        if (failed) {
-          console.error('Error fetching metadata keys:', error);
-        }
         if (get().currentMetadataKeysRequest === controller) {
+          const failed = (error as Error)?.name !== 'AbortError';
+          if (failed) {
+            console.error('Error fetching metadata keys:', error);
+          }
           set({
             metadataKeysError: failed,
             currentMetadataKeysRequest: null,
@@ -843,105 +863,43 @@ export const useTableStore = create<TableState>()(
           });
         }
         return [];
-      } finally {
-        clearTimeout(timeout);
       }
     },
 
-    fetchMetadataValues: async (evalId: string, key: string) => {
-      const trimmedKey = key.trim();
-      if (!trimmedKey) {
+    fetchMetadataValues: async (evalId, key) => {
+      const field = key.trim();
+      if (!field) {
         return [];
       }
-
-      const currentState = get();
-      const hasCachedValues = Object.prototype.hasOwnProperty.call(
-        currentState.metadataValues,
-        trimmedKey,
-      );
-      if (hasCachedValues) {
-        return currentState.metadataValues[trimmedKey];
+      const current = get();
+      if (Object.prototype.hasOwnProperty.call(current.metadataValues, field)) {
+        return current.metadataValues[field];
       }
 
-      const existingController = currentState.currentMetadataValuesRequests[trimmedKey];
-      if (existingController) {
-        existingController.abort();
-      }
-
-      const abortController = new AbortController();
-      set((prevState) => ({
-        currentMetadataValuesRequests: {
-          ...prevState.currentMetadataValuesRequests,
-          [trimmedKey]: abortController,
-        },
-        metadataValuesLoading: {
-          ...prevState.metadataValuesLoading,
-          [trimmedKey]: true,
-        },
-        metadataValuesError: {
-          ...prevState.metadataValuesError,
-          [trimmedKey]: false,
-        },
-      }));
-
-      try {
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-        const url = new URL(`/eval/${evalId}/metadata-values`, window.location.origin);
-        url.searchParams.set('key', trimmedKey);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
-          signal: abortController.signal,
-        });
-
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
-        }
-
-        const data = await resp.json();
-        const values: string[] = Array.isArray(data.values) ? data.values : [];
-
-        set((prevState) => ({
-          metadataValues: {
-            ...prevState.metadataValues,
-            [trimmedKey]: values,
-          },
-          metadataValuesLoading: {
-            ...prevState.metadataValuesLoading,
-            [trimmedKey]: false,
-          },
-          metadataValuesError: {
-            ...prevState.metadataValuesError,
-            [trimmedKey]: false,
-          },
+      current.currentMetadataValuesRequests[field]?.abort?.();
+      const controller = new AbortController();
+      const update = (loading: boolean, failed: boolean, values?: string[]) =>
+        set((state) => ({
           currentMetadataValuesRequests: {
-            ...prevState.currentMetadataValuesRequests,
-            [trimmedKey]: null,
+            ...state.currentMetadataValuesRequests,
+            [field]: loading ? controller : null,
           },
+          metadataValuesLoading: { ...state.metadataValuesLoading, [field]: loading },
+          metadataValuesError: { ...state.metadataValuesError, [field]: failed },
+          ...(values && { metadataValues: { ...state.metadataValues, [field]: values } }),
         }));
-
+      update(true, false);
+      try {
+        const values = await requestMetadata(evalId, controller, field);
+        if (get().currentMetadataValuesRequests[field] !== controller) {
+          return [];
+        }
+        update(false, false, values);
         return values;
       } catch (error) {
-        if ((error as Error).name === 'AbortError') {
-          return get().metadataValues[trimmedKey] ?? [];
+        if (get().currentMetadataValuesRequests[field] === controller) {
+          update(false, (error as Error)?.name !== 'AbortError');
         }
-
-        set((prevState) => ({
-          metadataValuesLoading: {
-            ...prevState.metadataValuesLoading,
-            [trimmedKey]: false,
-          },
-          metadataValuesError: {
-            ...prevState.metadataValuesError,
-            [trimmedKey]: true,
-          },
-          currentMetadataValuesRequests: {
-            ...prevState.currentMetadataValuesRequests,
-            [trimmedKey]: null,
-          },
-        }));
         return [];
       }
     },

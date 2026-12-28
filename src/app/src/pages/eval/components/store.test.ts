@@ -259,6 +259,16 @@ it('keeps filtered scores on local edits and clears them when unfiltered or swit
   expect(state().filteredMetrics).toBeNull();
 });
 
+it('keeps the newer metadata values for a field with an inherited name', async () => {
+  const finish = holdResponse();
+  const pending = state().fetchMetadataValues('previous', 'constructor');
+  reply({ values: ['current'] });
+  expect(await state().fetchMetadataValues('next', 'constructor')).toEqual(['current']);
+  finish(Response.json({ values: ['stale'] }));
+  expect(await pending).toEqual([]);
+  expect(await state().fetchMetadataValues('next', 'constructor')).toEqual(['current']);
+});
+
 describe('fetchMetadataKeys', () => {
   it('keeps only public keys of the last requested evaluation', async () => {
     reply({
