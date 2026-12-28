@@ -727,10 +727,11 @@ async function loadTestsFromGlobWithEnv(
   const loadTestRows = async (raw: unknown, file: string) => {
     logger.debug(`Dereferencing test file: ${file}`);
     const rows = Array.isArray(raw) ? raw.map(loadAssertionEntries) : loadAssertionEntries(raw);
-    const testCases = await $RefParser.dereference(rows as TestCase[], {
-      dereference: { circular: 'ignore' },
-    });
-    return maybeLoadConfigFromExternalFile(testCases, 'test') as TestCase[];
+    // Resolve fallback declarations before expanding values. Value files can
+    // introduce their own references to the enclosing document.
+    const dereference = (document: unknown) =>
+      $RefParser.dereference<TestCase[]>(document, { dereference: { circular: 'ignore' } });
+    return dereference(maybeLoadConfigFromExternalFile(await dereference(rows), 'test'));
   };
 
   const ret: TestCase[] = [];
