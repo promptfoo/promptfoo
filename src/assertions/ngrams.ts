@@ -1,3 +1,36 @@
+import invariant from '../util/invariant';
+
+import type { AssertionParams, GradingResult } from '../types/index';
+
+type TextParams = Pick<AssertionParams, 'assertion' | 'renderedValue' | 'outputString' | 'inverse'>;
+
+export function ngramGrader(
+  kind: 'bleu' | 'gleu',
+  calculate: (candidate: string, references: string[]) => number,
+) {
+  return ({ assertion, inverse, outputString, renderedValue }: TextParams): GradingResult => {
+    invariant(
+      typeof renderedValue === 'string' ||
+        (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      `"${kind}" assertion type must have a string or array of strings value`,
+    );
+    const threshold = assertion.threshold ?? 0.5;
+    const score = calculate(
+      outputString,
+      Array.isArray(renderedValue) ? renderedValue : [renderedValue],
+    );
+    const pass = score >= threshold !== inverse;
+    return {
+      pass,
+      score: inverse ? 1 - score : score,
+      reason: pass
+        ? 'Assertion passed'
+        : `${kind.toUpperCase()} score ${score.toFixed(4)} is ${inverse ? 'greater than or equal to' : 'less than'} threshold ${threshold}`,
+      assertion,
+    };
+  };
+}
+
 /** Count contiguous windows without keeping a second list of every occurrence. */
 export function countNGrams(words: string[], n = 1) {
   const counts = new Map<string, number>();
