@@ -82,7 +82,12 @@ describe('evaluation token usage', () => {
 
   it('returns independent evaluation usage snapshots and keeps malformed usage from overwriting prior totals', async () => {
     const evaluation = await withTokenUsageTracking(async () => {
-      trackResponseUsage('target', { tokenUsage: { total: 5, completion: 5 } });
+      trackResponseUsage('target', {
+        tokenUsage: { total: 5, completion: 5 },
+        get cached(): never {
+          throw new Error('bad cache metadata');
+        },
+      });
       trackResponseUsage('target', { tokenUsage: { total: Number.NaN } });
       trackResponseUsage('target', {
         get tokenUsage(): never {

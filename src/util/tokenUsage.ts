@@ -65,22 +65,22 @@ export function trackResponseUsage(
   if (!totals || !response) {
     return;
   }
-  let tokenUsage: TokenUsage | undefined;
-  try {
-    const rawTokenUsage = response.tokenUsage;
-    if (rawTokenUsage) {
-      const parsedTokenUsage = BaseTokenUsageSchema.safeParse(rawTokenUsage);
-      if (parsedTokenUsage.success) {
-        tokenUsage = parsedTokenUsage.data;
-      }
+  // Provider getters may throw. Keep readable counters even if the cache flag is broken.
+  function read<T>(getter: () => T): T | undefined {
+    try {
+      return getter();
+    } catch {
+      return undefined;
     }
-  } catch {
-    tokenUsage = undefined;
   }
-  const current = totals.get(providerId) ?? createEmptyTokenUsage();
-  const updated = { ...current };
+  const cached = read(() => response.cached);
+  const tokenUsage = read(() => {
+    const raw = response.tokenUsage;
+    return raw && BaseTokenUsageSchema.safeParse(raw).data;
+  });
+  const updated = totals.get(providerId) ?? createEmptyTokenUsage();
   const accounting = createEmptyTokenUsage();
-  accumulateResponseTokenUsage(accounting, { cached: response.cached, tokenUsage });
+  accumulateResponseTokenUsage(accounting, { cached, tokenUsage });
   accumulateTokenUsage(updated, {
     ...(accounting.incurredTokenUsage ?? accounting),
     cached: accounting.cached,
