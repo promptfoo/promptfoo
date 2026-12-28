@@ -9,10 +9,7 @@
  * {@link https://doi.org/10.3115/1073083.1073135}
  */
 
-import invariant from '../util/invariant';
-import { countNGrams, countOverlap } from './ngrams';
-
-import type { AssertionParams, GradingResult } from '../types/index';
+import { countNGrams, countOverlap, ngramGrader } from './ngrams';
 
 /**
  * Calculates the brevity penalty for BLEU score.
@@ -159,42 +156,4 @@ export function calculateBleuScore(
   return bp * Math.exp(weightedScore);
 }
 
-/**
- * Handles BLEU score assertion for promptfoo.
- * Compares output against reference(s) using BLEU metric.
- *
- * @param assertion - The assertion configuration
- * @param inverse - Whether to invert the comparison
- * @param outputString - Actual output to evaluate
- * @param renderedValue - Expected output(s)
- * @returns Result of the BLEU score comparison
- */
-export function handleBleuScore({
-  assertion,
-  inverse,
-  outputString,
-  renderedValue,
-}: Pick<
-  AssertionParams,
-  'assertion' | 'renderedValue' | 'outputString' | 'inverse'
->): GradingResult {
-  invariant(
-    typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
-    '"bleu" assertion type must have a string or array of strings value',
-  );
-
-  const threshold: number = (assertion.threshold as number) ?? 0.5;
-  const references = Array.isArray(renderedValue) ? renderedValue : [renderedValue];
-  const score = calculateBleuScore(outputString, references);
-  const pass = score >= threshold !== inverse;
-
-  return {
-    pass,
-    score: inverse ? 1 - score : score,
-    reason: pass
-      ? 'Assertion passed'
-      : `BLEU score ${score.toFixed(4)} is ${inverse ? 'greater than or equal to' : 'less than'} threshold ${threshold}`,
-    assertion,
-  };
-}
+export const handleBleuScore = ngramGrader('bleu', calculateBleuScore);
