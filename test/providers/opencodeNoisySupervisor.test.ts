@@ -461,13 +461,12 @@ it('fails an unreaped supplemental diagnostic even after exact case success', as
   });
 });
 
-it('keeps a terminal supplemental timeout informational after all success oracles pass', async () => {
+it('releases pipes without signalling an already exited diagnostic', async () => {
   const query = child(ROOT_PID + 19);
-  query.kill.mockImplementation(() => {
-    end(query, null, 'SIGKILL');
-    return true;
-  });
+  query.exitCode = 0;
+  query.stderr.once('close', () => query.emit('close', 0, null));
   const summary = await runCancelledSnapshot(query, true);
+  expect(query.kill).not.toHaveBeenCalled();
   expect(summary).toMatchObject({
     selectedPassed: true,
     cleanupConfirmed: true,

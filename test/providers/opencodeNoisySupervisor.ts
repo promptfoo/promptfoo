@@ -246,7 +246,7 @@ type WindowsSnapshotStatus =
 
 function stopWindowsSnapshot(utility: ChildProcess): boolean | null {
   try {
-    return utility.kill('SIGKILL');
+    return utility.exitCode === null && utility.signalCode === null && utility.kill('SIGKILL');
   } catch {
     return null;
   } finally {
