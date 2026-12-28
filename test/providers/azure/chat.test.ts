@@ -150,19 +150,27 @@ describe('Azure chat requests', () => {
 
   it.each([
     ['writer', 'v1'],
+    ['writer', '2024-02-15-preview'],
     ['gpt-6.2-astra', undefined],
-  ] as const)('keeps modern data sources on the v1 route for %s', async (modelName, apiVersion) => {
-    const sources = [{ type: 'azure_search' }];
-    reply({ role: 'assistant', content: 'answer' });
-    const result = await chat('writer', { modelName, apiVersion }).callApi('hello', {
-      prompt: { ...prompt, config: { data_sources: sources } },
-      vars: {},
-    });
-    const [request] = http.mock.calls[0];
-    expect(request.url).toBe('https://models.example/openai/v1/chat/completions');
-    expect((await request.json()).data_sources).toEqual(sources);
-    expect(result.output).toBe('answer');
-  });
+  ] as const)(
+    'keeps modern data sources on the chat route for %s',
+    async (modelName, apiVersion) => {
+      const sources = [{ type: 'azure_search' }];
+      reply({ role: 'assistant', content: 'answer' });
+      const result = await chat('writer', { modelName, apiVersion }).callApi('hello', {
+        prompt: { ...prompt, config: { data_sources: sources } },
+        vars: {},
+      });
+      const [request] = http.mock.calls[0];
+      expect(request.url).toBe(
+        apiVersion === '2024-02-15-preview'
+          ? 'https://models.example/openai/deployments/writer/chat/completions?api-version=2024-02-15-preview'
+          : 'https://models.example/openai/v1/chat/completions',
+      );
+      expect((await request.json()).data_sources).toEqual(sources);
+      expect(result.output).toBe('answer');
+    },
+  );
 
   it.each(['writer', 'o1-preview'])(
     'omits unset generation parameters for %s with omitDefaults',

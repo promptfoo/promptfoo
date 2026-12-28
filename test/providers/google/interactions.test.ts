@@ -1116,19 +1116,21 @@ describe('Robotics generation controls', () => {
 });
 
 describe('managed tools', () => {
-  it.each(['tool', 'google_search'])('ignores stale errors before %s calls', async (tool) => {
-    reply(
-      complete(
-        { type: 'model_output', error: { message: 'stale output error' } },
-        { type: `${tool}_call` },
-        { type: `${tool}_result` },
-        output(text('successful response')),
-      ),
-    );
-    const result = await robot({ passthrough: { tools: search } }).callApi('Edit');
-    expect(result.error).toBeUndefined();
-    expect(result.output).toBe('successful response');
-  });
+  it.each(['tool', 'google_search'])(
+    'ignores a stale output error before a %s result',
+    async (kind) => {
+      reply(
+        complete(
+          { type: 'model_output', error: { message: 'stale output error' } },
+          { type: `${kind}_result` },
+          output(text('successful response')),
+        ),
+      );
+      const result = await robot({ passthrough: { tools: search } }).callApi('Edit');
+      expect(result.error).toBeUndefined();
+      expect(result.output).toBe('successful response');
+    },
+  );
 
   it.each([
     [{ tool_choice: 'none' }, {}, false],

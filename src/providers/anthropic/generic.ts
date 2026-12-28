@@ -534,11 +534,7 @@ export class AnthropicGenericProvider implements ApiProvider {
     response: string,
   ): Promise<void> {
     if (this.label) {
-      if (ttlMs > 0) {
-        await cache.set(cacheKey, response, ttlMs);
-      } else {
-        await cache.set(cacheKey, response);
-      }
+      await cache.set(cacheKey, response, Math.max(0, ttlMs));
       return;
     }
 

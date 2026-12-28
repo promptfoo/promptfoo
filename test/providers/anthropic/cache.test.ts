@@ -11,6 +11,7 @@ const send = mockHttp('ANTHROPIC_');
 aroundEach(withCompletedCache);
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 beforeEach(() => {
   send.mockImplementation(async (request) => {
@@ -89,18 +90,18 @@ describe.each([
     expect((await ask()).output).toBe('reply 2');
   });
 
-  it.each(['1', '0'])(
+  it.each(['1', '0', '-1'])(
     'writes a labeled reply with the configured TTL of %s seconds',
     async (ttl) => {
-      mockProcessEnv({ PROMPTFOO_CACHE_TTL: ttl });
+      vi.stubEnv('PROMPTFOO_CACHE_TTL', ttl);
       const set = vi.spyOn(getCache(), 'set');
       const provider = new Provider(model, { label: 'tenant' });
       expect((await provider.callApi(prompt)).output).toBe('reply 1');
-      if (ttl === '1') {
-        expect(set).toHaveBeenCalledWith(expect.any(String), expect.any(String), 1000);
-      } else {
-        expect(set).toHaveBeenCalledWith(expect.any(String), expect.any(String));
-      }
+      expect(set).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        ttl === '1' ? 1000 : 0,
+      );
     },
   );
 
