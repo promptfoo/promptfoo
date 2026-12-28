@@ -4,12 +4,7 @@ import {
   resolveRuntimeGradingProviderReferences,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
-import {
-  callableSources,
-  getProviderPromptOverride,
-  isPromptAllowed,
-  promptContentId,
-} from '../util/promptMatching';
+import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import { createTestProviderFilter } from '../util/provider';
 
 import type { EvalRuntimeOptions, TestCase, TestSuite, UnifiedConfig } from '../types/index';
@@ -178,14 +173,7 @@ export function applyTestSelection(
   };
   const selection =
     promptIndices || generationProviderIndices
-      ? {
-          promptIndices,
-          generationProviderIndices,
-          promptContentIds: promptIndices && testSuite.prompts.map(promptContentId),
-          callableSources:
-            promptIndices &&
-            testSuite.prompts.map((p) => (p.function && callableSources.get(p.function)) ?? null),
-        }
+      ? { promptIndices, generationProviderIndices }
       : undefined;
   // Authorize only executed providers and graders. Keep file-expanded secrets local.
   const permissionProviders = originalProviders.flatMap((provider, index) => {

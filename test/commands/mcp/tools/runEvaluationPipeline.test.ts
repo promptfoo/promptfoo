@@ -428,6 +428,11 @@ describe('MCP evaluation execution contract', () => {
         throw new Error('Expected TCP address');
       }
       const localUrl = `http://127.0.0.1:${address.port}`;
+      const hook = path.join(directory, 'rename.cjs');
+      await writeFile(
+        hook,
+        "exports.beforeAll = ({ suite }) => { suite.prompts[2].label = 'callable:renamed'; };",
+      );
       await writeFile(path.join(directory, 'more.txt'), 'first\n---\nsecond');
       await writeFile(path.join(directory, 'greeting.js'), 'module.exports = () => "Hello";');
       await writeConfig({
@@ -449,6 +454,7 @@ describe('MCP evaluation execution contract', () => {
             assert: [{ type: 'equals', value: 'Hello' }],
           },
         ],
+        extensions: filtered ? ['file://' + hook + ':beforeAll'] : [],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
       const response = await run({
@@ -467,7 +473,7 @@ describe('MCP evaluation execution contract', () => {
       expect(prompts).toHaveLength(filtered ? 3 : 1);
       if (filtered) {
         expect(JSON.parse(initial!.body).config.tests[0].prompts).toEqual(['greet', 'callable']);
-        expect(prompts[2]).toMatchObject({ raw: 'file://greeting.js', label: 'callable' });
+        expect(prompts[2]).toMatchObject({ raw: 'file://greeting.js', label: 'callable:renamed' });
         expect(prompts[0]).toMatchObject({ id: 'greet', config: { temperature: 0.2 } });
       }
       expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });

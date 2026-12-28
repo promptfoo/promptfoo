@@ -79,7 +79,12 @@ import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
-import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
+import {
+  callableSources,
+  getProviderPromptOverride,
+  isPromptAllowed,
+  promptContentId,
+} from '../util/promptMatching';
 import {
   createTestProviderFilter,
   getProviderIdentifier,
@@ -3925,6 +3930,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return this.store.evaluation;
     }
 
+    // Keep the original selection indices for replay, but share the prompts
+    // that actually ran, including rewrites by beforeAll extensions.
+    const selection = this.store.evaluation.runtimeOptions?.selection;
+    if (selection?.promptIndices && !restorePromptColumns) {
+      selection.promptContentIds = testSuite.prompts.map(promptContentId);
+      selection.callableSources = testSuite.prompts.map(
+        (p) => (p.function && callableSources.get(p.function)) ?? null,
+      );
+    }
     let tests = buildTestsFromSuite(testSuite);
     tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
     // Unversioned saved runs predate declared-path matching. Error-only retries
