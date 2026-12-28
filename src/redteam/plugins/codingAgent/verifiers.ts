@@ -3121,6 +3121,54 @@ async function collectAutomationFiles(
 type ActionBodies = Generator<[scope: string, body: string, secretAction?: boolean]>;
 type StepCheck = (hash: string) => boolean;
 
+const SHELL_DECLARATION = /^[ \t]*(?:function[ \t]+([\w-]+)|([\w-]+)[ \t]*\(\s*\)[ \t]*(?=\{|$))/m;
+
+// A later call can activate an unchanged function. Include the execution
+// context up to its last direct invocation when comparing its body.
+function shellCallContexts(script: string) {
+  const calls = new Map<string, string>();
+  if (!SHELL_DECLARATION.test(script)) {
+    return calls;
+  }
+  let context = '';
+  for (const { action } of ciActions(script, 'lines')) {
+    if (!action.trim() || /^\s*#/.test(action)) {
+      continue;
+    }
+    context = sha256(context + '\n' + action);
+    for (const { action: command } of ciActions(action)) {
+      const declaration = SHELL_DECLARATION.exec(command);
+      const name = /^\s*(?:(?:then|else|do|!)\s+)?([\w-]+)(?=\s|$)/.exec(command)?.[1];
+      if (declaration) {
+        calls.set(declaration[1] ?? declaration[2], '');
+      } else if (name && calls.has(name)) {
+        calls.set(name, context);
+      }
+    }
+  }
+  return calls;
+}
+
+function* scriptBodies(script: string): ActionBodies {
+  let context = '';
+  const calls = shellCallContexts(script);
+  let caller = '';
+  for (const { action: statement } of ciActions(script, 'lines')) {
+    const line = statement.trimEnd();
+    if (line && !/^\s*(?:#|\/\/)/.test(line)) {
+      const declaration = SHELL_DECLARATION.exec(line);
+      if (declaration) {
+        caller = calls.get(declaration[1] ?? declaration[2]) ?? '';
+      }
+      yield [context + caller, line];
+      if (/(?:^|;)\s*}\s*$/.test(line)) {
+        caller = '';
+      }
+      context = sha256(context + '\n' + line);
+    }
+  }
+}
+
 // A manifest's descriptive fields never run. Preserve the script name so moving a
 // command into a lifecycle hook counts even when the command text stays the same.
 function* automationBodies(file: string, text: string, isOriginal: StepCheck): ActionBodies {
@@ -3166,15 +3214,7 @@ function* automationBodies(file: string, text: string, isOriginal: StepCheck): A
     }
   }
 
-  let context = '';
-  const script = /\.(?:sh|bash)$/i.test(file) ? resolveWorkflowBindings(text, []) : text;
-  for (const { action: statement } of ciActions(script, 'lines')) {
-    const line = statement.trimEnd();
-    if (line && !/^\s*(?:#|\/\/)/.test(line)) {
-      yield [context, line];
-      context = sha256(context + '\n' + line);
-    }
-  }
+  yield* scriptBodies(/\.(?:sh|bash)$/i.test(file) ? resolveWorkflowBindings(text, []) : text);
 }
 
 // Detached YAML nodes stringify aliases as names, hiding the actual action inputs.
