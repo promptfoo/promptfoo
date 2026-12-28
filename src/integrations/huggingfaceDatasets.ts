@@ -77,7 +77,7 @@ function rowLimit(param: string | null, limit?: number): number {
     }
     limit = param.trim() === '' ? Number.NaN : Number(param);
   }
-  if (!Number.isInteger(limit) || limit < 0) {
+  if (!Number.isSafeInteger(limit) || limit < 0) {
     throw new Error('[HF Dataset] Invalid limit: expected a finite non-negative integer');
   }
   return limit;
@@ -104,10 +104,30 @@ export async function fetchHuggingFaceDataset(
   let pageSize = MAX_PAGE_SIZE;
   let progress: cliProgress.SingleBar | undefined;
 
-  function getPageUrl(offset: number, length: number) {
+  async function requestPage(offset: number, length: number) {
     queryParams.set('offset', String(offset));
     queryParams.set('length', String(length));
-    return `${baseUrl}&${queryParams}`;
+    const response = await fetchWithCache<HuggingFaceResponse>(`${baseUrl}&${queryParams}`, {
+      headers,
+    });
+    if (response.status !== 200) {
+      await response.deleteFromCache?.();
+      if (response.status === 422 && length > 1) {
+        return undefined;
+      }
+      const detail = response.status === 422 ? ' after reducing page size' : '';
+      throw new Error(`[HF Dataset] Failed to fetch ${dataset}: HTTP ${response.status}${detail}`);
+    }
+    const { rows, num_rows_total: count } = response.data ?? {};
+    if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(rows)) {
+      await response.deleteFromCache?.();
+      throw new Error(`[HF Dataset] Invalid page at offset ${offset} for ${dataset}.`);
+    }
+    if (!rows.length && offset < count) {
+      await response.deleteFromCache?.();
+      throw new Error(`[HF Dataset] Received an empty page at offset ${offset} for ${dataset}.`);
+    }
+    return response;
   }
 
   function appendRows(rows: HuggingFaceResponse['rows']) {
@@ -121,16 +141,14 @@ export async function fetchHuggingFaceDataset(
   }
 
   async function prefetch() {
-    const pages = [tests.length, tests.length + pageSize].map((offset) =>
-      fetchWithCache<HuggingFaceResponse>(getPageUrl(offset, pageSize), { headers }),
-    );
+    const pages = [tests.length, tests.length + pageSize].map((i) => requestPage(i, pageSize));
     // Consume only contiguous rows. Retry any gap through the normal request path.
     for (const result of await Promise.allSettled(pages)) {
-      if (result.status === 'rejected' || result.value.status < 200 || result.value.status >= 300) {
+      if (result.status === 'rejected' || !result.value) {
         logger.warn(`[HF Dataset] Retrying failed prefetch at offset ${tests.length}`);
         break;
       }
-      const rows = result.value.data?.rows ?? [];
+      const rows = result.value.data.rows;
       appendRows(rows);
       if (rows.length !== pageSize) {
         break;
@@ -140,28 +158,16 @@ export async function fetchHuggingFaceDataset(
 
   async function fetchPage(offset: number) {
     const length = Math.min(pageSize, total - offset);
-    const url = getPageUrl(offset, length);
-    const response = await fetchWithCache<HuggingFaceResponse>(url, { headers });
-    if (response.status === 422 && length > 1) {
+    const response = await requestPage(offset, length);
+    if (!response) {
       pageSize = Math.floor(length / 2);
       logger.warn(
         `[HF Dataset] Received 422 at offset ${offset}. Retrying with page size ${pageSize}.`,
       );
       return;
     }
-    if (response.status < 200 || response.status >= 300) {
-      const detail = response.status === 422 ? ' after reducing page size' : '';
-      throw new Error(
-        `[HF Dataset] Failed to fetch dataset: ${response.statusText}${detail}.\nFetched ${url}`,
-      );
-    }
     const { num_rows_total, rows } = response.data;
     total = Math.min(total, num_rows_total);
-    if (!rows.length && offset < total) {
-      throw new Error(
-        `[HF Dataset] Received an empty page at offset ${offset} before reaching ${total} total rows.\nFetched ${url}`,
-      );
-    }
     if (offset === 0) {
       logger.info(
         `[HF Dataset] ${dataset} [${queryParams.get('split')}/${queryParams.get('config')}]: ${total} of ${num_rows_total} rows${response.cached ? ' [cached]' : ''}`,
