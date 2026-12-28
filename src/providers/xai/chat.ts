@@ -13,7 +13,7 @@ import {
   resolveDirectTestVariable,
   throwIfAborted,
 } from '../shared';
-import { getXAICompatibleUrl } from './endpoint';
+import { getXAICompatibleUrl, isNativeXAIEndpoint } from './endpoint';
 
 import type { CallApiContextParams, ProviderOptions } from '../../types/index';
 import type { OpenAiCompletionOptions } from '../openai/types';
@@ -602,18 +602,6 @@ function hasXAICostOverrides(config?: XAICostConfig): boolean {
     config?.inputCost !== undefined ||
     config?.outputCost !== undefined ||
     config?.cacheReadCost !== undefined
-  );
-}
-
-/** Keep the existing xai:<model> destination when switching protocols. */
-export function isNativeXAIEndpoint(baseUrl: string) {
-  const url = URL.parse(baseUrl);
-  return (
-    url?.protocol === 'https:' &&
-    /^(?:[\w-]+\.)?api\.(?:x\.ai|grok\.com)$/.test(url.host) &&
-    /^\/v1\/?$/.test(url.pathname) &&
-    !url.search &&
-    !url.hash
   );
 }
 

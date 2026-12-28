@@ -13,12 +13,11 @@ import {
   getXAIReasoningOption,
   getXAIRequestModel,
   getXAIRequestSettings,
-  isNativeXAIEndpoint,
   normalizeXAIConfig,
   omitUnsupportedXAISampling,
   XAI_MODELS_BY_NAME,
 } from './chat';
-import { getXAICompatibleUrl } from './endpoint';
+import { getXAICompatibleUrl, isNativeXAIEndpoint } from './endpoint';
 import { resolveXAIReasoning } from './responses';
 
 import type {
