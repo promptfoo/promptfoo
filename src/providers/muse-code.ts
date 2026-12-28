@@ -118,7 +118,7 @@ function getRunId(event: MuseEvent): string | undefined {
   return undefined;
 }
 
-function parseResponse(result: ProcessResult): ProviderResponse {
+function parseResponse(result: ProcessResult, requestedSession?: string): ProviderResponse {
   if (result.error) {
     return { error: result.error };
   }
@@ -127,26 +127,31 @@ function parseResponse(result: ProcessResult): ProviderResponse {
     result.exitCode === 0
       ? undefined
       : `Muse Code exited with ${result.signal ? `signal ${result.signal}` : `code ${result.exitCode}`}`;
-  let events: MuseEvent[];
-  try {
-    events = result.stdout
-      .split(/\r?\n/)
-      .filter((line) => line.trim())
-      .map((line) => MuseEventSchema.parse(JSON.parse(line)));
-  } catch {
-    return { error: processError ?? 'Muse Code returned invalid or unsupported JSONL events' };
-  }
-
-  const streamId = events.find((event) => event.stream.kind === 'session')?.stream.id;
-  const sessionId = SessionIdSchema.optional().safeParse(streamId);
-  if (!sessionId.success) {
-    return { error: 'Muse Code returned an invalid session ID' };
-  }
+  let sessionId: string | undefined;
   let turnCommand: unknown;
   let runId: string | undefined;
   let terminal: MuseEvent | undefined;
-  for (const event of events) {
-    if (event.stream.kind !== 'session' || event.stream.id !== streamId) {
+  for (const [line] of result.stdout.matchAll(/[^\n]+/g)) {
+    if (!line.trim()) {
+      continue;
+    }
+    let event: MuseEvent;
+    try {
+      event = MuseEventSchema.parse(JSON.parse(line));
+    } catch {
+      return { error: processError ?? 'Muse Code returned invalid or unsupported JSONL events' };
+    }
+    if (event.stream.kind !== 'session') {
+      continue;
+    }
+    const id = event.stream.id.toLowerCase();
+    if (!sessionId) {
+      if (!SessionIdSchema.safeParse(id).success) {
+        return { error: 'Muse Code returned an invalid session ID' };
+      }
+      sessionId = id;
+    }
+    if (id !== sessionId) {
       continue;
     }
     if (
@@ -171,10 +176,10 @@ function parseResponse(result: ProcessResult): ProviderResponse {
       terminal = event;
     }
   }
-  const response: ProviderResponse = {
-    sessionId: sessionId.data,
-    metadata: { runId },
-  };
+  if (requestedSession && requestedSession !== sessionId) {
+    return { error: 'Muse Code did not return the requested session' };
+  }
+  const response: ProviderResponse = { sessionId, metadata: { runId } };
 
   if (processError) {
     return { ...response, error: processError };
@@ -239,7 +244,14 @@ export class MuseCodeProvider implements ApiProvider {
     ) {
       throw new Error(overrideError);
     }
-    this.config = MuseCodeInputSchema.parse(options.config ?? {});
+    // Connectivity checks include framework metadata. Never retry a CLI turn.
+    const {
+      maxRetries: _retries,
+      sessionParser: _parser,
+      sessionSource: _source,
+      ...config
+    } = options.config ?? {};
+    this.config = MuseCodeInputSchema.parse(config);
     for (const key of ['basePath', 'working_dir', 'muse_path'] as const) {
       if (/{[{%#]/.test(this.config[key] ?? '')) {
         throw new Error(`Muse Code ${key} must be a static provider setting`);
@@ -476,12 +488,11 @@ export class MuseCodeProvider implements ApiProvider {
         env,
       );
       // Redact credentials from the actual child environment before tracing or persistence.
-      const response = parseResponse(result);
-      if (
-        response.sessionId &&
-        config.working_dir &&
-        (config.session_id || config.no_session_log === false)
-      ) {
+      const response = parseResponse(result, config.session_id);
+      if (!session && response.sessionId && this.sessions.has(response.sessionId)) {
+        return { error: 'Muse Code unexpectedly reused a retained session' };
+      }
+      if (!session && response.sessionId && config.no_session_log === false) {
         this.sessions.set(response.sessionId, { workspace, credentials });
       }
       return redactCredentials(response, credentials);

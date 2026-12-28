@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import { ProviderEnvOverridesSchema } from '../../src/contracts/env';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { MuseCodeProvider } from '../../src/providers/muse-code';
 import { providerRegistry } from '../../src/providers/providerRegistry';
@@ -71,6 +72,18 @@ describe('MuseCodeProvider', () => {
   let onSpawn: (child: ReturnType<typeof createChild>) => void;
   let restoreEnv: () => void;
 
+  function replay(events: unknown[] | string, status = 0, stderr: Buffer | string = '') {
+    onSpawn = (child) => {
+      child.stdout.write(
+        typeof events === 'string'
+          ? events
+          : events.map((event) => JSON.stringify(event)).join('\n'),
+      );
+      child.stderr.write(stderr);
+      child.close(status);
+    };
+  }
+
   function provider(options: ProviderOptions = {}) {
     const instance = new MuseCodeProvider(options);
     providers.push(instance);
@@ -106,10 +119,7 @@ describe('MuseCodeProvider', () => {
     providers = [];
     children = [];
     started = createDeferred<void>();
-    onSpawn = (child) => {
-      child.stdout.write(fixture);
-      child.close();
-    };
+    replay(fixture);
     vi.mocked(spawn).mockImplementation(() => {
       const child = createChild(42000 + children.length);
       children.push(child);
@@ -286,7 +296,7 @@ describe('MuseCodeProvider', () => {
     { config: { env: { AZURE_CREDENTIALS: '{"clientSecret":"fixture-secret"}' } } },
     { env: { META_API_KEY: 'fixture-secret' } },
     { env: { MUSE_CLI_PATH: 'untrusted' } },
-    { env: { MUSE_AUTH_PATH: '' } },
+    { env: ProviderEnvOverridesSchema.parse({ MUSE_AUTH_PATH: '' }) },
   ])('rejects inline secrets and env overrides', (options) => {
     expect(() => provider(options)).toThrow('process environment');
     expect(spawn).not.toHaveBeenCalled();
@@ -697,11 +707,7 @@ describe('MuseCodeProvider', () => {
   });
 
   it('fails a nonzero process exit even when stdout contains a completed run', async () => {
-    onSpawn = (child) => {
-      child.stdout.write(fixture);
-      child.stderr.write('backend rejected fixture-secret');
-      child.close(1);
-    };
+    replay(fixture, 1, 'backend rejected fixture-secret');
     const result = await provider().callApi(prompt);
     expect(result.error).toBe('Muse Code exited with code 1');
     expect(result.output).toBeUndefined();
@@ -714,11 +720,7 @@ describe('MuseCodeProvider', () => {
       const events = structuredClone(fixtureEvents);
       events.at(-1)!.payload.text = `META_API_KEY=${apiKey}`;
       events.at(-1)!.payload.details = { values: [apiKey, { echoed: apiKey }], [apiKey]: apiKey };
-      onSpawn = (child) => {
-        child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-        child.stderr.write(`backend rejected ${apiKey}`);
-        child.close(exitCode);
-      };
+      replay(events, exitCode, `backend rejected ${apiKey}`);
       let tracedResponse: unknown;
       vi.mocked(withGenAISpan).mockImplementation(async (_context, fn) => {
         const response = await fn({} as Span);
@@ -743,10 +745,7 @@ describe('MuseCodeProvider', () => {
     const events = structuredClone(fixtureEvents);
     events.at(-3)!.payload.text = 'split-';
     events.at(-2)!.payload.text = 'secret';
-    onSpawn = (child) => {
-      child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-      child.close();
-    };
+    replay(events);
     const response = await provider().callApi(prompt);
     expect(response.output).toBe(`echo: ${prompt}`);
     expect(response.raw).toBeUndefined();
@@ -759,10 +758,7 @@ describe('MuseCodeProvider', () => {
       events.at(-1)!.payload_type = `run.terminal.${terminal}`;
       events.at(-1)!.payload.terminal = terminal;
       events.at(-1)!.payload.reason = 'maximum model steps reached';
-      onSpawn = (child) => {
-        child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-        child.close();
-      };
+      replay(events);
       const result = await provider().callApi(prompt);
       expect(result.error).toBe('Muse Code run failed: maximum model steps reached');
       expect(result.output).toBeUndefined();
@@ -777,10 +773,7 @@ describe('MuseCodeProvider', () => {
     '{"schema_version":2}',
     '{"payload_type":"run.terminal.completed"}',
   ])('fails closed for incomplete or malformed JSONL: %s', async (output) => {
-    onSpawn = (child) => {
-      child.stdout.write(output);
-      child.close();
-    };
+    replay(output);
     const result = await provider().callApi(prompt);
     expect(result.error).toMatch(/invalid or unsupported JSONL|without a terminal event/);
     expect(result.output).toBeUndefined();
@@ -789,10 +782,7 @@ describe('MuseCodeProvider', () => {
   it('does not treat partial deltas or a child session completion as the root result', async () => {
     const events = structuredClone(fixtureEvents);
     events.at(-1)!.stream.id = 'child-session';
-    onSpawn = (child) => {
-      child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-      child.close();
-    };
+    replay(events);
     const result = await provider().callApi(prompt);
     expect(result.error).toContain('without a terminal event');
   });
@@ -805,12 +795,7 @@ describe('MuseCodeProvider', () => {
       ),
     );
     current.at(-1).payload.text = 'current result';
-    onSpawn = (child) => {
-      child.stdout.write(
-        [...fixtureEvents, ...current].map((event) => JSON.stringify(event)).join('\n'),
-      );
-      child.close();
-    };
+    replay([...fixtureEvents, ...current]);
     const result = await provider().callApi(prompt);
     expect(result).toMatchObject({ output: 'current result', metadata: { runId: 'new-run' } });
   });
@@ -818,12 +803,7 @@ describe('MuseCodeProvider', () => {
   it('does not return a previous result when the newest turn has no linked run', async () => {
     const accepted = structuredClone(fixtureEvents[0]);
     accepted.payload.command_id = 'new-turn';
-    onSpawn = (child) => {
-      child.stdout.write(
-        [...fixtureEvents, accepted].map((event) => JSON.stringify(event)).join('\n'),
-      );
-      child.close();
-    };
+    replay([...fixtureEvents, accepted]);
 
     const result = await provider().callApi(prompt);
 
@@ -845,11 +825,7 @@ describe('MuseCodeProvider', () => {
   });
 
   it('counts raw stderr bytes toward the combined output limit', async () => {
-    onSpawn = (child) => {
-      child.stdout.write(fixture);
-      child.stderr.write(Buffer.from([0xff]));
-      child.close();
-    };
+    replay(fixture, 0, Buffer.from([0xff]));
     const response = await provider({
       config: { max_output_bytes: Buffer.byteLength(fixture) + 1 },
     }).callApi(prompt);
@@ -1016,10 +992,7 @@ describe('MuseCodeProvider', () => {
         event.stream.id = sessionId.toUpperCase();
       }
     }
-    onSpawn = (child) => {
-      child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-      child.close();
-    };
+    replay(events);
     const instance = provider({ config: { working_dir: testDir, no_session_log: false } });
     const first = await instance.callApi(prompt);
     expect(first.sessionId).toBe(sessionId);
@@ -1108,10 +1081,7 @@ describe('MuseCodeProvider', () => {
     children[1].stdout.write(fixture);
     children[1].close();
     await first;
-    onSpawn = (child) => {
-      child.stdout.write(fixture);
-      child.close();
-    };
+    replay(fixture);
     expect((await instance.callApi(prompt)).error).toBeUndefined();
     expect(spawn).toHaveBeenCalledTimes(3);
   });
@@ -1177,10 +1147,7 @@ describe('MuseCodeProvider', () => {
       children[0].close(1);
     }
     expect((await first).error).toBeDefined();
-    onSpawn = (child) => {
-      child.stdout.write(fixture);
-      child.close();
-    };
+    replay(fixture);
     expect((await instance.callApi(prompt)).error).toBeUndefined();
     expect(spawn).toHaveBeenCalledTimes(2);
   });
@@ -1227,6 +1194,32 @@ describe('MuseCodeProvider', () => {
     expect((await second).error).toBeUndefined();
   });
 
+  it('rejects foreign journals and collisions with retained sessions', async () => {
+    const instance = provider({
+      config: {
+        working_dir: testDir,
+        no_session_log: false,
+        maxRetries: 1,
+        sessionSource: undefined,
+      },
+    });
+    const first = await instance.callApi(prompt);
+    expect(first.sessionId).toBe(sessionId);
+    expect(await instance.callApi(prompt)).toEqual({ error: expect.stringContaining('reused') });
+    const foreign = JSON.parse(
+      JSON.stringify(fixtureEvents).replaceAll(sessionId, sessionId.slice(0, -1) + '3'),
+    );
+    for (const events of [foreign, [...foreign, ...fixtureEvents]]) {
+      replay(events);
+      expect(
+        await instance.callApi(prompt, {
+          prompt: { raw: prompt, label: 'resume', config: { session_id: sessionId } },
+          vars: {},
+        }),
+      ).toEqual({ error: expect.stringContaining('requested session') });
+    }
+  });
+
   it('redacts current and earlier process keys after a session key rotates', async () => {
     vi.stubEnv('META_API_KEY', 'first-key');
     const instance = provider({ config: { working_dir: testDir, no_session_log: false } });
@@ -1234,10 +1227,7 @@ describe('MuseCodeProvider', () => {
     vi.stubEnv('META_API_KEY', 'next-key');
     const events = structuredClone(fixtureEvents);
     events.at(-1)!.payload.text = 'first-key and next-key';
-    onSpawn = (child) => {
-      child.stdout.write(events.map((event) => JSON.stringify(event)).join('\n'));
-      child.close();
-    };
+    replay(events);
     const response = await instance.callApi(prompt, {
       prompt: { raw: prompt, label: 'resume', config: { session_id: first.sessionId } },
       vars: {},

@@ -375,6 +375,7 @@ type EnvVars = {
 
   // Muse Code CLI
   META_API_KEY?: string;
+  MUSE_AUTH_PATH?: string;
   MUSE_CLI_PATH?: string;
 
   // Mistral

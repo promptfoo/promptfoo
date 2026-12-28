@@ -444,6 +444,9 @@
         "META_API_KEY": {
           "type": "string"
         },
+        "MUSE_AUTH_PATH": {
+          "type": "string"
+        },
         "MUSE_CLI_PATH": {
           "type": "string"
         },
