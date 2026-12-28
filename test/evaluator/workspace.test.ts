@@ -1,247 +1,204 @@
-import './setup';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
-import { randomUUID } from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { evaluate, runEval } from '../../src/evaluator';
-import Eval from '../../src/models/eval';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runDbMigrations } from '../../src/migrate';
 import { isAgentWorkspace } from '../../src/providers/agentWorkspace';
-import { mockProcessEnv } from '../util/utils';
-import { toPrompt } from './helpers';
-import { describeEvaluator } from './lifecycle';
+import { ResultFailureReason } from '../../src/types/index';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { evaluateSuite, toPrompt } from './helpers';
 
 import type { ApiProvider, TestSuite } from '../../src/types/index';
 
-describeEvaluator('evaluator copy_working_dir workspaces', () => {
-  let fixture: string;
-  let workspaces: string[];
-  let existedDuringGrading: boolean[];
-  let liveWorkspaceCounts: number[];
+beforeAll(() => runDbMigrations());
 
-  // Writes into the working directory it is given and reports which workspace it used.
-  const createTarget = (config: Record<string, unknown>): ApiProvider => ({
-    id: () => 'workspace-target',
-    config,
-    callApi: vi.fn<ApiProvider['callApi']>(async (_prompt, context) => {
-      const dir = context?.prompt.config?.working_dir as string;
-      fs.writeFileSync(path.join(dir, 'run.txt'), `repeat ${context?.repeatIndex}\n`);
-      workspaces.push(dir);
-      liveWorkspaceCounts.push(workspaces.filter((workspace) => fs.existsSync(workspace)).length);
-      return { output: `workspace-${workspaces.length - 1}` };
-    }),
-  });
-
-  // An llm-rubric grader that checks the workspace of the output it grades.
-  const createGrader = (): ApiProvider => ({
-    id: () => 'workspace-grader',
-    callApi: vi.fn<ApiProvider['callApi']>(async (prompt) => {
-      const index = Number(/workspace-(\d+)/.exec(prompt)?.[1]);
-      const exists = fs.existsSync(path.join(workspaces[index], 'run.txt'));
-      existedDuringGrading.push(exists);
-      return { output: JSON.stringify({ pass: exists, score: exists ? 1 : 0, reason: 'checked' }) };
-    }),
-  });
+describe('evaluator copy_working_dir workspaces', () => {
+  let source: string;
+  let dirs: string[];
+  let maxLive: number;
+  const prompt = toPrompt('Edit the fixture');
+  const read = (dir: string) => fs.readFileSync(path.join(dir, 'file.txt'), 'utf8');
+  const write = (dir: string, text: string) => fs.writeFileSync(path.join(dir, 'file.txt'), text);
+  const stamp = (dir: string) => path.basename(path.dirname(dir));
 
   beforeEach(() => {
-    fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'evaluator-workspace-fixture-'));
-    fs.writeFileSync(path.join(fixture, 'README.md'), 'fixture\n');
-    workspaces = [];
-    existedDuringGrading = [];
-    liveWorkspaceCounts = [];
+    source = createTempDir();
+    write(source, 'original');
+    dirs = [];
+    maxLive = 0;
   });
-
   afterEach(() => {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    vi.useRealTimers();
+    removeTempDir(source);
   });
 
-  // With concurrency 1 the evaluator defers model-graded assertions until after the step.
+  function target(config: Record<string, unknown> = {}): ApiProvider {
+    return {
+      id: () => 'workspace-target',
+      config: { working_dir: source, copy_working_dir: true, ...config },
+      callApi: vi.fn<ApiProvider['callApi']>(async (_, context) => {
+        const dir = context?.prompt.config?.working_dir as string;
+        const output = stamp(dir);
+        dirs.push(dir);
+        maxLive = Math.max(maxLive, dirs.filter((d) => fs.existsSync(d)).length);
+        write(dir, output);
+        return { output };
+      }),
+    };
+  }
+  const suite = (provider: ApiProvider): TestSuite => ({
+    providers: [provider],
+    prompts: [prompt],
+    tests: [{}],
+  });
+  function grade(check: ApiProvider['callApi']) {
+    return {
+      type: 'agent-rubric' as const,
+      value: 'The file matches the output',
+      provider: { id: () => 'openai:codex-sdk', callApi: check },
+    };
+  }
+  const verdict = (pass: boolean) => ({
+    output: JSON.stringify({ pass, score: pass ? 1 : 0, reason: 'checked' }),
+  });
+
   it.each([
-    ['inline', 3],
-    ['deferred', 1],
-  ])(
-    'runs each repeat in its own workspace until its %s grading finishes',
-    async (_label, maxConcurrency) => {
-      const testSuite: TestSuite = {
-        providers: [createTarget({ working_dir: fixture, copy_working_dir: true })],
-        prompts: [toPrompt('Change the fixture')],
-        tests: [
-          {
-            assert: [{ type: 'llm-rubric', value: 'The workspace was changed' }],
-            options: { provider: createGrader() },
-          },
-        ],
-      };
-      const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-      await evaluate(testSuite, evalRecord, { maxConcurrency, repeat: 3 });
-      const summary = await evalRecord.toEvaluateSummary();
-
-      expect(summary.stats.successes).toBe(3);
-      expect(new Set(workspaces).size).toBe(3);
-      expect(existedDuringGrading).toEqual([true, true, true]);
-      expect(Math.max(...liveWorkspaceCounts)).toBeLessThanOrEqual(maxConcurrency);
-      expect(workspaces.filter((dir) => fs.existsSync(dir))).toEqual([]);
-      expect(fs.readdirSync(fixture)).toEqual(['README.md']);
-      expect(
-        new Set(summary.results.map((result) => result.response?.metadata?.workingDir)),
-      ).toEqual(new Set(workspaces));
-      // The workspace is passed to the call, not saved as the prompt's config.
-      expect(summary.results.map((result) => result.prompt.config)).not.toContainEqual(
-        expect.objectContaining({ working_dir: expect.anything() }),
+    ['inline', 2, false],
+    ['deferred', 1, true],
+  ] as const)(
+    'grades the edits in each repeat’s own live workspace (%s)',
+    async (_mode, maxConcurrency, fromPrompt) => {
+      const assertions = grade(async (text, context) => {
+        const dir = context?.prompt.config?.working_dir;
+        await setImmediate();
+        return verdict(
+          typeof dir === 'string' && isAgentWorkspace(dir) && text.includes(read(dir)),
+        );
+      });
+      const record = await evaluateSuite(
+        {
+          providers: [target({ copy_working_dir: !fromPrompt })],
+          prompts: [fromPrompt ? { ...prompt, config: { copy_working_dir: true } } : prompt],
+          tests: [{ assert: [assertions] }],
+        },
+        { maxConcurrency, repeat: 2 },
       );
+      const summary = await record.toEvaluateSummary();
+      expect(summary.stats.successes).toBe(2);
+      expect(new Set(dirs).size).toBe(2);
+      expect(maxLive).toBeLessThanOrEqual(maxConcurrency);
+      expect(summary.results).toHaveLength(2);
+      for (const result of summary.results) {
+        const dir = result.response?.metadata?.workingDir as string;
+        expect(dirs).toContain(dir);
+        expect(result.response?.output).toBe(stamp(dir));
+        expect(fs.existsSync(dir)).toBe(false);
+        expect(result.prompt.config?.working_dir).toBeUndefined();
+      }
+      expect(read(source)).toBe('original');
     },
   );
 
-  it('keeps the workspace until concurrent grading stops after an assertion fails', async () => {
-    const restoreEnv = mockProcessEnv({
+  it('keeps a workspace live for a concurrent grader after short-circuit failure', async () => {
+    const restore = mockProcessEnv({
       PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY: '2',
       PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES: 'true',
     });
-    let signalStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve;
+    const started = createDeferred<string>();
+    const release = createDeferred<void>();
+    const queued = vi.fn(() => true);
+    let inspected: string | undefined;
+    const grader = grade(async (_, context) => {
+      const dir = context?.prompt.config?.working_dir as string;
+      started.resolve(dir);
+      await release.promise;
+      inspected = read(dir);
+      return { output: JSON.stringify({ pass: false, score: 0, reason: 'later failure' }) };
     });
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const grader: ApiProvider = {
-      id: () => 'openai:codex-sdk',
-      callApi: vi.fn<ApiProvider['callApi']>(async (_prompt, context) => {
-        const dir = context?.prompt.config?.working_dir as string;
-        expect(dir).toBe(workspaces[0]);
-        signalStarted();
-        await held;
-        existedDuringGrading.push(fs.existsSync(path.join(dir, 'run.txt')));
-        return { output: JSON.stringify({ pass: true, score: 1, reason: 'checked' }) };
-      }),
-    };
     let settled = false;
-    const result = runEval({
-      provider: createTarget({ working_dir: fixture, copy_working_dir: 'copy' }),
-      prompt: toPrompt('Change the fixture'),
-      test: {
-        vars: {},
-        assert: [
+    const pending = evaluateSuite(
+      {
+        ...suite(target()),
+        tests: [
           {
-            type: 'javascript',
-            value: async () => {
-              await started;
-              return { pass: false, score: 0, reason: 'first failure' };
-            },
+            assert: [
+              {
+                type: 'javascript',
+                value: async () => {
+                  await started.promise;
+                  return { pass: false, score: 0, reason: 'first failure' };
+                },
+              },
+              grader,
+              { type: 'javascript', value: queued },
+            ],
           },
-          { type: 'agent-rubric', value: 'The workspace was changed', provider: grader },
         ],
       },
-      testIdx: 0,
-      promptIdx: 0,
-      delay: 0,
-      repeatIndex: 0,
-      isRedteam: false,
-      evaluateOptions: {},
-    }).then((rows) => {
+      { maxConcurrency: 2 },
+    ).finally(() => {
       settled = true;
-      return rows;
     });
-
+    const dir = await started.promise;
     try {
-      await started;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await setImmediate();
+      expect(dirs).toEqual([dir]);
+      expect(isAgentWorkspace(dir)).toBe(true);
       expect(settled).toBe(false);
-      expect(fs.existsSync(workspaces[0])).toBe(true);
-      expect(isAgentWorkspace(workspaces[0])).toBe(true);
     } finally {
-      release();
-      await result;
-      restoreEnv();
+      release.resolve();
+      await pending;
+      restore();
     }
-
-    expect(existedDuringGrading).toEqual([true]);
-    expect(fs.existsSync(workspaces[0])).toBe(false);
-    expect((await result)[0].error).toContain('first failure');
+    expect(inspected).toBe(stamp(dir));
+    expect(fs.existsSync(dir)).toBe(false);
+    const summary = await (await pending).toEvaluateSummary();
+    expect(queued).not.toHaveBeenCalled();
+    expect(summary.results[0].failureReason).toBe(ResultFailureReason.ERROR);
+    expect(summary.results[0].error).toContain('first failure');
   });
 
-  it('merges copy_working_dir from the prompt config', async () => {
-    const target = createTarget({ working_dir: fixture });
-    const testSuite: TestSuite = {
-      providers: [target],
-      prompts: [{ ...toPrompt('Change the fixture'), config: { copy_working_dir: 'copy' } }],
-      tests: [{}],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, {});
-
-    expect(workspaces).toHaveLength(1);
-    expect(workspaces[0]).not.toBe(fixture);
-    expect(fs.existsSync(workspaces[0])).toBe(false);
-    expect(fs.readdirSync(fixture)).toEqual(['README.md']);
-  });
-
-  it('reports a workspace that cannot be created without calling the provider', async () => {
-    const target = createTarget({
-      working_dir: path.join(fixture, 'missing'),
-      copy_working_dir: true,
-    });
-    const testSuite: TestSuite = {
-      providers: [target],
-      prompts: [toPrompt('Change the fixture')],
-      tests: [{}],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
-    await evaluate(testSuite, evalRecord, {});
-    const summary = await evalRecord.toEvaluateSummary();
-
-    expect(target.callApi).not.toHaveBeenCalled();
+  it('reports a missing workspace before dispatching a call', async () => {
+    const provider = target({ working_dir: path.join(source, 'missing') });
+    const record = await evaluateSuite(suite(provider));
+    const summary = await record.toEvaluateSummary();
+    expect(provider.callApi).not.toHaveBeenCalled();
     expect(summary.stats.errors).toBe(1);
     expect(summary.results[0].error).toContain('copy_working_dir: working_dir does not exist');
   });
 
-  it('removes the workspace of a timed-out step once its call stops', async () => {
-    let signalStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve;
-    });
-    const target: ApiProvider = {
-      id: () => 'slow-target',
-      config: { working_dir: fixture, copy_working_dir: 'copy' },
-      callApi: vi.fn<ApiProvider['callApi']>(async (_prompt, context, options) => {
-        workspaces.push(context?.prompt.config?.working_dir as string);
-        signalStarted();
-        // Like a real provider, stop as soon as the call is aborted, including before it starts,
-        // and reject with an AbortError, which the scheduler does not retry.
-        if (!options?.abortSignal?.aborted) {
-          await new Promise((resolve) => options?.abortSignal?.addEventListener('abort', resolve));
-        }
-        throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-      }),
+  it('releases the timed-out workspace after the agent receives cancellation', async () => {
+    const started = createDeferred<string>();
+    const release = createDeferred<void>();
+    let liveAtAbort = false;
+    const provider = target();
+    provider.callApi = async (_, context, options) => {
+      const dir = context?.prompt.config?.working_dir as string;
+      options?.abortSignal?.addEventListener(
+        'abort',
+        () => {
+          liveAtAbort = isAgentWorkspace(dir);
+          release.resolve();
+        },
+        { once: true },
+      );
+      started.resolve(dir);
+      await release.promise;
+      throw new DOMException('Stopped', 'AbortError');
     };
-    const testSuite: TestSuite = {
-      providers: [target],
-      prompts: [toPrompt('Change the fixture')],
-      tests: [{}],
-    };
-    const evalRecord = await Eval.create({}, testSuite.prompts, { id: randomUUID() });
-
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    const evaluation = evaluate(testSuite, evalRecord, { timeoutMs: 100 });
-    await started;
-    expect(fs.existsSync(workspaces[0])).toBe(true);
-    await vi.advanceTimersByTimeAsync(100);
-    await evaluation;
-    const summary = await evalRecord.toEvaluateSummary();
-
+    const pending = evaluateSuite(suite(provider), { timeoutMs: 100 });
+    const dir = await started.promise;
+    try {
+      expect(read(dir)).toBe('original');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(liveAtAbort).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    const summary = await (await pending).toEvaluateSummary();
     expect(summary.results[0].error).toContain('timed out');
-    await vi.waitFor(
-      () => {
-        expect(workspaces).toHaveLength(1);
-        expect(fs.existsSync(workspaces[0])).toBe(false);
-      },
-      { timeout: 5000 },
-    );
+    await vi.waitFor(() => expect(fs.existsSync(dir)).toBe(false), { timeout: 5000 });
   });
 });

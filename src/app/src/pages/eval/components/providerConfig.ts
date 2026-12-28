@@ -22,7 +22,10 @@ export interface ProviderConfigMatch {
   matchType: 'id' | 'label' | 'record-key' | 'index' | 'none';
 }
 
-type ProviderMatchType = Exclude<ProviderConfigMatch['matchType'], 'none'>;
+interface NormalizedProvider {
+  config: ProviderOptions;
+  recordKey?: string;
+}
 
 /**
  * Provider config fields that are considered "structural" rather than configuration.
@@ -42,117 +45,31 @@ const PROVIDER_OPTIONS_FIELDS = new Set([
  * Normalize a provider definition to a consistent structure.
  * Handles the various formats providers can be specified in.
  */
-function normalizeProviderDef(provider: ProviderDef | null | undefined): ProviderOptions | null {
+function normalizeProviderDef(provider: ProviderDef): NormalizedProvider | undefined {
   if (typeof provider === 'string') {
-    return { id: provider };
+    return { config: { id: provider } };
   }
-
-  if (typeof provider !== 'object' || provider === null) {
-    return null;
-  }
-
-  // Check if it's a ProviderOptions object (has id/label/config fields)
-  if (provider.id !== undefined || provider.label !== undefined || provider.config !== undefined) {
-    return {
-      id: typeof provider.id === 'string' ? provider.id : undefined,
-      label: typeof provider.label === 'string' ? provider.label : undefined,
-      config: provider.config as ProviderOptions['config'],
-    };
-  }
-
-  // Check if it's a record-style definition like { "openai:gpt-4o": { config: {...} } }
-  const keys = Object.keys(provider);
-  if (keys.length === 1) {
-    const key = keys[0];
-    // If the single key is not a known ProviderOptions field, treat it as provider ID
-    if (!PROVIDER_OPTIONS_FIELDS.has(key)) {
-      const value = (provider as Record<string, unknown>)[key];
-      const valueObj =
-        typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
-      return {
-        id: key,
-        config: valueObj ? (valueObj.config ?? value) : undefined,
-        label: valueObj && typeof valueObj.label === 'string' ? valueObj.label : undefined,
-      };
-    }
-  }
-
-  return null;
-}
-
-/**
- * Reattach original provider fields after normalization.
- *
- * Normalization extracts comparable id/label/config data, but display code still
- * needs the provider's full object shape when one was supplied.
- */
-function mergeProviderConfig(
-  provider: ProviderDef | null | undefined,
-  normalized: ProviderOptions,
-): ProviderOptions {
-  if (typeof provider === 'object' && provider !== null) {
-    return { ...normalized, ...provider };
-  }
-  return normalized;
-}
-
-/**
- * Build a match result using the original provider shape plus normalized fields.
- */
-function createProviderMatch(
-  provider: ProviderDef | null | undefined,
-  normalized: ProviderOptions,
-  matchType: ProviderMatchType,
-): ProviderConfigMatch {
-  return {
-    config: mergeProviderConfig(provider, normalized),
-    matchType,
-  };
-}
-
-/**
- * Prefer explicit provider identity matches before falling back to prompt order.
- */
-function findIdOrLabelMatch(
-  providerString: string,
-  providersArray: ProviderDef[],
-): ProviderConfigMatch | undefined {
-  for (const provider of providersArray) {
-    const normalized = normalizeProviderDef(provider);
-    if (!normalized) {
-      continue;
-    }
-
-    if (normalized.id === providerString) {
-      return createProviderMatch(provider, normalized, 'id');
-    }
-
-    if (normalized.label === providerString) {
-      return createProviderMatch(provider, normalized, 'label');
-    }
-  }
-}
-
-/**
- * Match by prompt/provider index for legacy configs that cannot be matched by id.
- */
-function getFallbackProviderMatch(
-  providersArray: ProviderDef[],
-  fallbackIndex: number | undefined,
-): ProviderConfigMatch | undefined {
-  if (fallbackIndex === undefined || fallbackIndex < 0 || fallbackIndex >= providersArray.length) {
+  if (!provider || typeof provider !== 'object') {
     return undefined;
   }
 
-  const provider = providersArray[fallbackIndex];
-  const normalized = normalizeProviderDef(provider);
+  const keys = Object.keys(provider);
+  const key = keys[0];
+  if (keys.length !== 1 || PROVIDER_OPTIONS_FIELDS.has(key)) {
+    return { config: provider };
+  }
+
+  // A provider map stores the load path as its key. Its nested ID identifies the result column.
+  const value = (provider as Record<string, unknown>)[key];
+  const options = value && typeof value === 'object' ? (value as ProviderOptions) : undefined;
   return {
-    config: normalized
-      ? mergeProviderConfig(provider, normalized)
-      : typeof provider === 'string'
-        ? { id: provider }
-        : provider,
-    matchType: 'index',
+    recordKey: key,
+    config: {
+      ...provider,
+      id: typeof options?.id === 'string' && options.id ? options.id : key,
+      label: typeof options?.label === 'string' ? options.label : undefined,
+      config: options?.config ?? options,
+    },
   };
 }
 
@@ -177,13 +94,28 @@ export function findProviderConfig(
     return { config: undefined, matchType: 'none' };
   }
 
-  return (
-    findIdOrLabelMatch(providerString, providersArray) ??
-    getFallbackProviderMatch(providersArray, fallbackIndex) ?? {
-      config: undefined,
-      matchType: 'none',
+  let keyMatch: ProviderConfigMatch | undefined;
+  let indexMatch: ProviderConfigMatch | undefined;
+  for (const [index, provider] of providersArray.entries()) {
+    const normalized = normalizeProviderDef(provider);
+    if (!normalized) {
+      continue;
     }
-  );
+    const { config, recordKey } = normalized;
+    if (config.id === providerString) {
+      return { config, matchType: 'id' };
+    }
+    if (config.label === providerString) {
+      return { config, matchType: 'label' };
+    }
+    if (recordKey === providerString) {
+      keyMatch ??= { config, matchType: 'record-key' };
+    }
+    if (index === fallbackIndex) {
+      indexMatch = { config, matchType: 'index' };
+    }
+  }
+  return keyMatch ?? indexMatch ?? { config: undefined, matchType: 'none' };
 }
 
 /**

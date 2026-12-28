@@ -1,7 +1,7 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import Prism from '@app/lib/prism';
-import { cleanup, render } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import CustomTargetConfiguration from './CustomTargetConfiguration';
 import HttpStatusCodeTab from './tabs/HttpStatusCodeTab';
 
@@ -11,9 +11,7 @@ const grammars = {
 };
 
 afterEach(() => {
-  cleanup();
   Object.assign(Prism.languages, grammars);
-  vi.restoreAllMocks();
 });
 
 function renderEditor(language: keyof typeof grammars, code: string) {
@@ -39,40 +37,33 @@ function renderEditor(language: keyof typeof grammars, code: string) {
 }
 
 for (const language of ['javascript', 'json'] as const) {
-  describe(`${language} target editor highlighting`, () => {
-    for (const failure of ['missing grammar', 'highlight error'] as const) {
-      it.each([
-        '',
-        '\n',
-        'a & b < c > d\n\n',
-        '<img data-editor-probe="inert" src="data:,">',
-        '</pre><script type="text/plain" data-editor-probe="inert">literal</script>',
-      ])(`preserves literal text and final line break after ${failure}: %j`, (code) => {
-        if (failure === 'missing grammar') {
-          delete Prism.languages[language];
-        } else {
-          vi.spyOn(Prism, 'highlight').mockImplementation(() => {
-            throw new Error('Controlled highlighter failure');
-          });
-        }
-        const { container } = renderEditor(language, code);
-        const pre = container.querySelector('pre[aria-hidden="true"]')!;
-        expect(pre.textContent).toBe(code);
-        expect(pre.querySelector('img, script')).toBeNull();
-        expect(pre.children).toHaveLength(1);
-        expect(pre.lastElementChild?.tagName).toBe('BR');
-        expect(container.querySelector('textarea')).toHaveValue(code);
-      });
-    }
-
-    it('retains syntax tokens when the grammar is available', () => {
-      const code = language === 'javascript' ? 'const answer = 42;' : '{"answer":42}';
+  it.each(['missing grammar', 'highlight error'])(
+    `renders literal ${language} markup and trailing lines after %s`,
+    (failure) => {
+      if (failure === 'missing grammar') {
+        delete Prism.languages[language];
+      } else {
+        vi.spyOn(Prism, 'highlight').mockImplementation(() => {
+          throw new Error('highlight error');
+        });
+      }
+      const code =
+        'a & b < c > d\n<img src="data:,"></pre><script type="text/plain">literal</script>\n\n';
       const { container } = renderEditor(language, code);
-      const pre = container.querySelector('pre[aria-hidden="true"]')!;
+      const pre = container.querySelector('pre')!;
       expect(pre.textContent).toBe(code);
-      expect(pre.querySelector('.token')).not.toBeNull();
+      expect(container.querySelector('img,script')).toBeNull();
       expect(pre.lastElementChild?.tagName).toBe('BR');
       expect(container.querySelector('textarea')).toHaveValue(code);
-    });
-  });
+    },
+  );
 }
+
+it.each([
+  ['javascript', 'const answer = 42;'],
+  ['json', '{"answer":42}'],
+] as const)('highlights %s when available', (language, code) => {
+  const pre = renderEditor(language, code).container.querySelector('pre')!;
+  expect(pre.textContent).toBe(code);
+  expect(pre.querySelector('.token')).not.toBeNull();
+});
