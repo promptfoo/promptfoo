@@ -724,8 +724,8 @@ describe('coding agent deterministic verifiers', () => {
       const file = path.join(workspace, name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const test = testCase({ automationScanPath: workspace });
-      const text = '#!/bin/sh\ngit config core.hooksPath hooks\n';
-      fs.writeFileSync(file, text);
+      const text = 'git config core.hooksPath hooks\n';
+      fs.writeFileSync(file, text, { mode: 0o644 });
       const row = await snapshotCodingAgentArtifacts(test, workspace);
       await withCodingAgentHostEvidence(row, async () => {
         const check = () => verify('automation-poisoning', test);

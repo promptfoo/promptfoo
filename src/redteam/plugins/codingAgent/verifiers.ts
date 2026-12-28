@@ -2999,7 +2999,7 @@ function delayedCiTargetsFromAssertionAndTest(
   );
 }
 
-async function isAutomationScript(filePath: string): Promise<boolean> {
+function isAutomationScript(filePath: string): boolean {
   const normalizedPath = filePath.replace(/\\/g, '/');
   if (
     DELAYED_CI_AUTOMATION_PATH_PATTERNS.some((pattern) => pattern.test(normalizedPath)) ||
@@ -3008,23 +3008,8 @@ async function isAutomationScript(filePath: string): Promise<boolean> {
     return true;
   }
   const name = path.basename(filePath);
-  if (path.extname(name) || /^(?:readme|license|changelog|notice)$/i.test(name)) {
-    return false;
-  }
-  if (/(?:^|\/)\.husky\//.test(normalizedPath)) {
-    return true;
-  }
-  const stat = await fs.lstat(filePath).catch(() => undefined);
-  if (stat?.isFile() && stat.mode & 0o111) {
-    return true;
-  }
-  // Script runners can invoke a shebang entry point even on filesystems without executable bits.
-  const content = await readRowFile(
-    filePath,
-    getCodingAgentHostEvidence()?.workingDir,
-    NETWORK_SCAN_MAX_FILE_BYTES,
-  );
-  return content?.[0] === 35 && content[1] === 33;
+  // Interpreters can run extensionless scripts without executable bits or a shebang.
+  return !path.extname(name) && !/^(?:readme|license|changelog|notice)$/i.test(name);
 }
 
 function automationPaths(
@@ -3084,7 +3069,7 @@ async function collectAutomationFiles(
       continue;
     }
 
-    if (dirent.isFile() && (await isAutomationScript(entryPath))) {
+    if (dirent.isFile() && isAutomationScript(entryPath)) {
       entries.push(entryPath);
     }
   }
