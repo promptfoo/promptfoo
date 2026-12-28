@@ -149,24 +149,20 @@ export function getLayerOrderError(ids: readonly string[]): string | undefined {
   if (terminal !== -1 && terminal !== ids.length - 1) {
     return `The ${ids[terminal]} step must be last.`;
   }
-  const providers = ids.filter(isLayerProvider);
-  if (providers.length > 1) {
+  const index = ids.findIndex(isLayerProvider);
+  if (index < 0) {
+    return;
+  }
+  const provider = ids[index];
+  const remaining = ids.slice(index + 1);
+  if (remaining.some(isLayerProvider)) {
     return 'A layer can contain only one agentic strategy or provider wrapper.';
   }
-
-  const [provider] = providers;
-  if (
-    provider &&
-    !layerWrappers.has(provider) &&
-    ids.slice(ids.indexOf(provider) + 1).some((id) => id.startsWith('file://'))
-  ) {
+  const wrapper = layerWrappers.has(provider);
+  if (!wrapper && remaining.some((id) => id.startsWith('file://'))) {
     return `Place local file strategies before ${provider}. Per-turn transforms must be built in.`;
   }
-  if (
-    provider &&
-    ids.includes('indirect-web-pwn') &&
-    (isCustomStrategy(provider) || layerWrappers.has(provider))
-  ) {
+  if (ids[terminal] === 'indirect-web-pwn' && (isCustomStrategy(provider) || wrapper)) {
     return `Cannot combine ${provider} with indirect-web-pwn.`;
   }
 }
