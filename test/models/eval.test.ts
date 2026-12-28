@@ -1314,9 +1314,9 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filters, searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
       await expectPage(evaluation, { filters, searchQuery: '[101,202,303]' }, [1]);
       await expectPage(evaluation, { filters, searchQuery: 'absent' }, []);
-      // The plain page currently searches responses.
+      await expectPage(evaluation, { searchQuery: 'needle' }, [0, 1, 2, 3, 4, 5, 6, 7]);
       await expectPage(evaluation, { searchQuery: 'answer needle' }, [2]);
-      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, []);
+      await expectPage(evaluation, { searchQuery: '[101,202,303]' }, [1]);
     });
 
     it('sorts legacy backfilled vars before appending metadata-only sessionId', async () => {

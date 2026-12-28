@@ -1335,31 +1335,11 @@ export default class Eval {
       testIndices = opts.testIndices;
       filteredCount = testIndices.length;
     } else {
-      // Use optimized query for simple cases, fall back to original for complex filters
-      const hasComplexFilters = opts.filters && opts.filters.length > 0;
-
-      let queryResult;
-      if (hasComplexFilters) {
-        // Fall back to original query for complex filters
-        logger.debug('Using original query for complex filters');
-        queryResult = await this.queryTestIndices({
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      } else {
-        // Use optimized query for better performance
-        logger.debug('Using optimized query for table page');
-        queryResult = await queryTestIndicesOptimized(this.id, {
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      }
+      // Searches and filters use the same visible fields as filtered metrics.
+      const queryResult =
+        opts.filters?.length || opts.searchQuery?.trim()
+          ? await this.queryTestIndices(opts)
+          : await queryTestIndicesOptimized(this.id, opts);
 
       testIndices = queryResult.testIndices;
       filteredCount = queryResult.filteredCount;

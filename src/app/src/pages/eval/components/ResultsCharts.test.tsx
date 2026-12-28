@@ -63,7 +63,7 @@ describe('ResultsCharts', () => {
 
     it('keeps finite bin edges when the score range exceeds Number.MAX_VALUE', () => {
       const config = renderHistogram([-Number.MAX_VALUE, 0, Number.MAX_VALUE]);
-      expect(config.data.labels?.every(isFiniteScore)).toBe(true);
+      expect(config.data.labels?.every(Number.isFinite)).toBe(true);
       expect(config.data.datasets[0].data).toEqual([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     });
 
