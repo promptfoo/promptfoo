@@ -16,7 +16,7 @@ providers:
           server_label: deepwiki
           server_url: https://mcp.deepwiki.com/mcp
           require_approval: never
-          allowed_tools: ['ask_wiki_question']
+          allowed_tools: ['ask_question']
       max_output_tokens: 1000
   - id: openai:gpt-6-sol
     config:
@@ -28,12 +28,18 @@ providers:
           server_label: deepwiki
           server_url: https://mcp.deepwiki.com/mcp
           require_approval: never
-          allowed_tools: ['ask_wiki_question']
+          allowed_tools: ['ask_question']
       max_output_tokens: 1000
 
 defaultTest:
   assert:
-    - type: is-valid-openai-tools-call
+    - type: javascript
+      metric: mcp_tool_success
+      value: |
+        const calls = context.providerResponse.raw?.output?.filter(item => item.type === 'mcp_call') ?? [];
+        return calls.length > 0 && calls.every(call =>
+          call.server_label === 'deepwiki' && !call.error && typeof call.output === 'string' &&
+          (call.status === undefined || call.status === 'completed'));
 
 tests:
   - vars:

@@ -176,6 +176,8 @@ Trace span-name and trajectory command patterns support `*` (any characters) and
 
 Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascript) return the final expression after variable declarations and ignore semicolons inside comments. The final expression can use optional chaining and division, call an async function, consume a generator's yielded result, or return a grading result object. Multiline JavaScript assertions require an explicit `return`.
 
+OpenAI function-call assertions accept definitions with omitted `parameters`. Structured calls to those functions must have empty arguments (`{}`).
+
 Python and Ruby assertions that return a score must return a finite number or a complete decimal string such as `"7.5e-1"`. Invalid scores such as `"0.75 points"` fail even with `not-python` or `not-ruby`.
 
 :::tip
