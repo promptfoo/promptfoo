@@ -171,7 +171,11 @@ export function createProviderRateLimitOptions(
           cost = (cost ?? 0) + response.cost;
         }
         if (trackIncurred) {
-          const actual = response.incurredCost ?? (response.cached ? 0 : response.cost);
+          const actual = isSafeCost(response.incurredCost)
+            ? response.incurredCost
+            : response.cached
+              ? 0
+              : response.cost;
           if (isSafeCost(actual)) {
             incurredCost = (incurredCost ?? 0) + actual;
           }

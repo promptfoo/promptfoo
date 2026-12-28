@@ -278,6 +278,7 @@ it('retains the cost of a paid retry that joins a cached refusal', async () => {
       error: 'busy',
       metadata: { retryableErrorKind: 'transient_availability' },
       cost: 0.02,
+      incurredCost: NaN, // A malformed explicit amount cannot erase a live charge.
       tokenUsage: { prompt: 4, total: 4 },
     })
     .mockResolvedValueOnce({
