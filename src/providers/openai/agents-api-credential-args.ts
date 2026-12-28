@@ -97,6 +97,10 @@ export function getUrlCredentials(
     }
   }
   const parameterParts = includeFragment ? [url.search, url.hash] : [url.search];
+  // Router segments can contain assignments before the actual query string.
+  if (includeFragment && url.hash.includes('?')) {
+    parameterParts.push(url.hash.slice(url.hash.indexOf('?')));
+  }
   for (const segment of parameterParts.flatMap((part) => part.slice(1).split(/[&;]/))) {
     const separator = segment.indexOf('=');
     if (separator < 0) {
@@ -115,7 +119,7 @@ export function getUrlCredentials(
       found.push(raw, decoded);
     }
   }
-  return found.filter((credential) => credential.trim().length > 0);
+  return [...new Set(found)].filter((credential) => credential.trim().length > 0);
 }
 
 // A stdio transport or command tool may pass a credential as a labelled argv value.
