@@ -225,11 +225,12 @@ export default class EvalResult {
   ) {
     const db = await getDb();
     const saved = await db.transaction(async (tx) => {
+      const match = and(eq(evalResultsTable.id, id), eq(evalResultsTable.evalId, evalId));
       const [row] = await tx
         .select({ result: evalResultsTable, prompts: evalsTable.prompts })
         .from(evalResultsTable)
         .innerJoin(evalsTable, eq(evalsTable.id, evalResultsTable.evalId))
-        .where(and(eq(evalResultsTable.id, id), eq(evalsTable.id, evalId)));
+        .where(match);
       if (!row) {
         return 'missing-result' as const;
       }
@@ -292,7 +293,7 @@ export default class EvalResult {
         score: gradingResult.score,
         updatedAt: getCurrentTimestamp(),
       };
-      await tx.update(evalResultsTable).set(rating).where(eq(evalResultsTable.id, id));
+      await tx.update(evalResultsTable).set(rating).where(match);
       if (metricsChanged) {
         await tx.update(evalsTable).set({ prompts }).where(eq(evalsTable.id, evalId));
       }

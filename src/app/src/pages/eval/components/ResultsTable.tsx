@@ -936,38 +936,17 @@ function buildManualGradingResult({
   return gradingResult;
 }
 
-function buildRatingTableUpdate({
-  head,
-  body,
-  rowIndex,
-  promptIndex,
-  ratingUpdate,
-  gradingResult,
-}: {
-  head: EvaluateTable['head'];
-  body: EvaluateTable['body'];
-  rowIndex: number;
-  promptIndex: number;
-  ratingUpdate: ManualRatingUpdate;
-  gradingResult: GradingResult;
-}): EvaluateTable {
-  const updatedData = [...body];
-  const updatedRow = { ...updatedData[rowIndex] };
-  const updatedOutputs = [...updatedRow.outputs];
-
-  updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
-    pass: ratingUpdate.pass,
-    score: ratingUpdate.score,
-    gradingResult,
-  };
-  updatedRow.outputs = updatedOutputs;
-  updatedData[rowIndex] = updatedRow;
-
-  return {
-    head,
-    body: updatedData,
-  };
+function replaceOutput(
+  table: EvaluateTable,
+  row: number,
+  column: number,
+  output: EvaluateTableOutput,
+): EvaluateTable {
+  const body = [...table.body];
+  const outputs = [...body[row].outputs];
+  outputs[column] = output;
+  body[row] = { ...body[row], outputs };
+  return { ...table, body };
 }
 
 async function saveManualRating({
@@ -1662,7 +1641,6 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
       rowIndex: number,
@@ -1686,14 +1664,13 @@ function ResultsTable({
         score,
         comment,
       });
-      const newTable = buildRatingTableUpdate({
-        head,
-        body,
-        rowIndex,
-        promptIndex,
-        ratingUpdate,
+      const optimistic = {
+        ...existingOutput,
+        pass: ratingUpdate.pass,
+        score: ratingUpdate.score,
         gradingResult,
-      });
+      };
+      const newTable = replaceOutput({ head, body }, rowIndex, promptIndex, optimistic);
 
       setTable(newTable);
       if (inComparisonMode) {
@@ -1709,11 +1686,16 @@ function ResultsTable({
             table: newTable,
           });
         } catch (error) {
+          const current = useTableStore.getState().table;
+          if (current?.body[rowIndex]?.outputs[promptIndex] === optimistic) {
+            setTable(replaceOutput(current, rowIndex, promptIndex, existingOutput));
+          }
+          showToast('Could not save this rating. Refresh the evaluation and try again.', 'error');
           console.error('Failed to update table:', error);
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, inComparisonMode, showToast, version],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

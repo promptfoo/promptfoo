@@ -549,6 +549,12 @@ describe('manual ratings', () => {
       const res = await api.post(url).send({ pass, score: Number(pass) });
       expect(res.status).toBe(200);
       expect(res.body.failureReason).toBe(result.failureReason);
+      expect((await eval_.getFilteredMetrics({}))[result.promptIdx].testErrorCount).toBe(
+        Number(!pass),
+      );
+      expect((await eval_.getTablePage({ filterMode: 'errors' })).filteredCount).toBe(
+        Number(!pass),
+      );
       expect((await Eval.findById(eval_.id))?.prompts[result.promptIdx].metrics).toEqual({
         ...metrics,
         score: Number(pass),
