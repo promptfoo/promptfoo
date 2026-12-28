@@ -250,7 +250,7 @@ it('signs with the selected SSO profile despite a bearer key and ambient IAM', a
   const { headers } = await stream(
     new NovaSonicProvider(sonic, { config: { apiKey: 'inherited', profile: 'team' } }),
   );
-  expect(fromSSO).toHaveBeenCalledWith({ profile: 'team' });
+  expect(fromSSO).toHaveBeenCalledWith({ profile: 'team', ignoreCache: true });
   expect(headers.authorization).toContain('Credential=team-key/');
 });
 

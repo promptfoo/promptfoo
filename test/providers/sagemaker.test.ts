@@ -104,6 +104,27 @@ it.each(['completion', 'embedding'])(
   },
 );
 
+it.each(['completion', 'embedding'])(
+  'ignores a late %s response after cancellation',
+  async (mode) => {
+    const controller = new AbortController();
+    const options = { abortSignal: controller.signal };
+    const invoke = (abort?: typeof options) =>
+      mode === 'embedding'
+        ? new SageMakerEmbeddingProvider('endpoint', {}).callEmbeddingApi(prompt, undefined, abort)
+        : completion({}).callApi(prompt, undefined, abort);
+    send
+      .mockImplementationOnce(async () => {
+        controller.abort(new Error('cancelled'));
+        return response({ output: 'late', embedding: [0] });
+      })
+      .mockResolvedValue(response({ output: 'fresh', embedding: [1] }));
+    await expect(invoke(options)).rejects.toThrow('cancelled');
+    await invoke();
+    expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
 describe('SageMaker completion endpoints', () => {
   const messages = [
     { role: 'system', content: 'be concise' },
@@ -599,6 +620,20 @@ describe('SageMaker embedding endpoints', () => {
     send.mockResolvedValue(response({ embedding: vector }));
     expect((await provider.callEmbeddingApi!(prompt)).embedding).toEqual(vector);
     expect(send.mock.calls[0][0].EndpointName).toBe('embed');
+  });
+
+  it('shares the vector without replaying a previous caller’s original text', async () => {
+    const provider = new SageMakerEmbeddingProvider('endpoint', {
+      config: { transform: 'text => text.toUpperCase()' },
+    });
+    send.mockResolvedValue(response(vector));
+    expect((await provider.callEmbeddingApi('garden')).embedding).toEqual(vector);
+    expect(await provider.callEmbeddingApi('Garden')).toMatchObject({
+      cached: true,
+      embedding: vector,
+      metadata: { originalText: 'Garden' },
+    });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('reports an embedding endpoint failure', async () => {
