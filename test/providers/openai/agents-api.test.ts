@@ -538,6 +538,20 @@ describe('OpenAiAgentsApiProvider', () => {
       expect(addSpans).not.toHaveBeenCalled();
     });
 
+    it('retains the provider output when exporter discovery fails', async () => {
+      recordWrapper();
+      vi.mocked(otelSdk.hasLocalSpanExporter).mockImplementationOnce(() => {
+        throw new Error('private exporter detail');
+      });
+      const result = await provider({ hostedTrace: true }).callApi('hi', row);
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: { sessionDeleted: true, hostedTrace: { status: 'unavailable' } },
+      });
+      expect(JSON.stringify(result)).not.toContain('private exporter detail');
+    });
+
     it('skips an import when a concurrent evaluation initialized an external-only SDK', async () => {
       vi.stubEnv('PROMPTFOO_OTEL_LOCAL_EXPORT', 'true');
       recordWrapper(false);
@@ -2339,6 +2353,7 @@ describe('OpenAiAgentsApiProvider', () => {
 
     it.each([
       () => new Response('short'),
+      () => new Response('example', { headers: { 'Content-Range': 'bytes 0-6/42' } }),
       () => new Response('example', { status: 206, headers: { 'Content-Range': 'bytes 0-6/42' } }),
       () => new Response(null, { status: 302, headers: { Location: '/artifacts/other/content' } }),
     ])('rejects incomplete or redirected files', async (response) => {
@@ -2347,7 +2362,7 @@ describe('OpenAiAgentsApiProvider', () => {
     });
 
     it('cancels downloads larger than the published file', async () => {
-      const cancel = vi.fn();
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
           controller.enqueue(new Uint8Array(256 * 1024));

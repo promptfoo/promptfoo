@@ -183,8 +183,14 @@ it('contains flush and shutdown failures and clears initialization state', async
 });
 
 it('respects host tracing and rejects a different configured collector', async () => {
+  const release = initializeOtel(config)!;
+  const cached = trace.getTracer('cached');
+  await release();
   const host = new TracerProvider();
   trace.setGlobalTracerProvider(host);
+  const span = cached.startSpan('after host registration');
+  expect(span.isRecording()).toBe(true);
+  span.end();
   const endpoint = 'http://localhost:4318';
   expect(initializeOtel({ ...config, endpoint, inheritedEndpoint: true })).toBeUndefined();
   expect(() => initializeOtel({ ...config, endpoint })).toThrow('host OpenTelemetry');

@@ -1192,6 +1192,7 @@ describe('normalizeHostedTrace', () => {
         ['URL assignment', ['tool', `ADDRESS=https://example.test?key=${credential}`]],
         ['environment assignment', ['env', `SERVICE_API_KEY=${credential}`, 'tool']],
         ['bracket URL parameter', [`https://example.test?db%5Bpasswd%5D=${credential}`]],
+        ['fragment query', [`https://example.test/#/route?key=${credential}`]],
         ['dotted URL parameter', [`https://example.test?db.passwd=${credential}`]],
         ['user credentials', ['curl', '-u', `alice:${credential}`]],
         ['attached credentials', ['curl', `--user=alice:${credential}`]],
