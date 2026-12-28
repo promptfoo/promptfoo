@@ -1606,8 +1606,11 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
             queueKey,
             callOptions?.abortSignal,
             async () => {
-              if (threadHandle.autoResumeKey) {
-                this.checkThreadAccess(threadHandle.threadId, threadHandle.autoResumeKey);
+              // A cached explicit or automatic subscription can cross an async boundary
+              // after the first access check. Check again immediately before turn/start.
+              const resumeKey = threadHandle.autoResumeKey ?? threadHandle.cacheKey;
+              if (resumeKey) {
+                this.checkThreadAccess(threadHandle.threadId, resumeKey);
               }
               turnStarted = true;
               const state = this.createTurnState(
