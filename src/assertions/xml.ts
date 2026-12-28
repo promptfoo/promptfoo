@@ -390,36 +390,18 @@ function extractXmlCandidates(outputString: string): XmlCandidate[][] {
 }
 
 function hasElementPath(value: unknown, path: string[]): boolean {
-  let current = value;
-
   for (const key of path) {
-    if (current === null || typeof current !== 'object') {
+    if (
+      value === null ||
+      typeof value !== 'object' ||
+      !Object.hasOwn(value, key) ||
+      (Array.isArray(value) && !/^(0|[1-9]\d*)$/.test(key))
+    ) {
       return false;
     }
-
-    if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || String(index) !== key) {
-        return false;
-      }
-
-      if (current[index] === undefined) {
-        return false;
-      }
-
-      current = current[index];
-      continue;
-    }
-
-    const record = current as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, key) || record[key] === undefined) {
-      return false;
-    }
-
-    current = record[key];
+    value = (value as Record<string, unknown>)[key];
   }
-
-  return true;
+  return value !== undefined;
 }
 
 function checkPaths(document: Record<string, unknown>, required: string[] = []) {
@@ -496,6 +478,9 @@ export function containsXml(
       const document = parseDocument(outputString.slice(start, end));
       if (typeof document === 'string') {
         continue;
+      }
+      if (!requiredElements?.length) {
+        return checkPaths(document);
       }
       for (const [key, value] of Object.entries(document)) {
         const previous = roots[key];
