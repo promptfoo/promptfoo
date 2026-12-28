@@ -28,6 +28,9 @@ it('excludes root and nested agent guidance from llms-full.txt while retaining M
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, content);
   }
+  if (process.platform !== 'win32') {
+    await fs.symlink('AGENTS.md', path.join(siteDir, 'docs', 'alias.md'));
+  }
   const outDir = path.join(siteDir, 'build');
   await fs.mkdir(outDir);
 

@@ -618,25 +618,22 @@ const config: Config = {
           const docsDir = join(siteDir, 'docs');
           const allMdx: string[] = [];
 
-          // Recursive function to get all mdx/md files
-          const getMdFiles = async (dir: string): Promise<void> => {
-            const entries = await fsPromises.readdir(dir, { withFileTypes: true });
-
-            for (const entry of entries) {
-              const fullPath = join(dir, entry.name);
-              if (entry.isDirectory()) {
-                await getMdFiles(fullPath);
-              } else if (
-                !agentInstructionFiles.includes(entry.name) &&
-                (entry.name.endsWith('.md') || entry.name.endsWith('.mdx'))
-              ) {
-                const content = await fsPromises.readFile(fullPath, 'utf8');
-                allMdx.push(content);
-              }
-            }
-          };
-
-          await getMdFiles(docsDir);
+          const entries = await fsPromises.readdir(docsDir, {
+            withFileTypes: true,
+            recursive: true,
+          });
+          const files = entries
+            .filter(
+              (entry) =>
+                entry.isFile() &&
+                /\.mdx?$/.test(entry.name) &&
+                !agentInstructionFiles.includes(entry.name),
+            )
+            .map((entry) => join(entry.parentPath, entry.name))
+            .sort();
+          for (const file of files) {
+            allMdx.push(await fsPromises.readFile(file, 'utf8'));
+          }
           return { allMdx };
         },
         postBuild: async ({ content, routesPaths, outDir }) => {
