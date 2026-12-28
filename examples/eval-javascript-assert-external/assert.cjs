@@ -1,5 +1,10 @@
 exports.customFunction = (output) => {
-  const words = new Set(output.normalize().toLowerCase().match(/[\p{L}\p{N}_]+/gu));
+  const words = new Set(
+    output
+      .normalize()
+      .toLowerCase()
+      .match(/[\p{L}\p{N}_]+/gu),
+  );
   const namedScores = {
     banana: Number(words.has('banana') || words.has('bananas')),
     yellow: Number(words.has('yellow')),
