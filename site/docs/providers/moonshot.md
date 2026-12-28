@@ -27,7 +27,7 @@ Use the exact model ID from your account's [model list](https://platform.kimi.ai
 
 ## Configuration
 
-K3.2 Flash always reasons. Leave sampling parameters unset. The example reduces reasoning effort from the default `max` to `medium` and grades only the final answer.
+K3.2 Flash always reasons. Leave sampling parameters unset. This example reduces effort from `max` to `medium` and checks the final answer against a [JSON Schema](/docs/configuration/expected-outputs/deterministic/#is-json).
 
 ```yaml
 providers:
@@ -35,11 +35,11 @@ providers:
     config:
       reasoning_effort: medium
       showThinking: false
-prompts:
-  - 'Reply with a JSON object containing the sum of 2 and 3.'
+prompts: ['Return the sum of 2 and 3 as JSON with a single numeric field named sum.']
 tests:
   - assert:
       - type: is-json
+        value: { const: { sum: 5 } }
 ```
 
 ### Configuration Options
