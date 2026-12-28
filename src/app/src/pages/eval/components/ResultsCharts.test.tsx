@@ -192,11 +192,15 @@ describe('ResultsCharts', () => {
     });
 
     it('destroys the metric chart when the loaded page switches to a histogram', () => {
-      const { rerender } = renderMetrics([{ accuracy: 4, precision: 2 }, {}]);
+      const { rerender, unmount } = renderMetrics([{ accuracy: 4, precision: 2 }, {}]);
       const metricChart = vi.mocked(Chart).mock.results[1].value;
       rerender(<ResultsCharts scores={[0, 0.25, 0.5, 0.75, 1]} />);
       expect(metricChart.destroy).toHaveBeenCalledOnce();
       expect(screen.getByRole('heading', { name: 'Score distribution' })).toBeInTheDocument();
+      unmount();
+      for (const { value: chart } of vi.mocked(Chart).mock.results) {
+        expect(chart.destroy).toHaveBeenCalledOnce();
+      }
     });
   });
 });

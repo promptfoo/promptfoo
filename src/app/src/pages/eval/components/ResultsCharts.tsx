@@ -36,6 +36,8 @@ interface ChartProps {
   table: EvaluateTable;
 }
 
+type ScoredChartProps = ChartProps & { minScore: number; maxScore: number };
+
 type ScatterPoint = {
   x: number;
   y: number;
@@ -68,26 +70,11 @@ Chart.register(
   Colors,
 );
 
-function HistogramChart({ table }: ChartProps) {
+function HistogramChart({ table, minScore, maxScore }: ScoredChartProps) {
   const histogramCanvasRef = useRef(null);
 
   useEffect(() => {
-    if (!histogramCanvasRef.current) {
-      return;
-    }
-
-    const scoresByPrompt = table.head.prompts.map((_, index) =>
-      table.body.map((row) => row.outputs[index]?.score).filter(isFiniteScore),
-    );
-    let minScore = Infinity;
-    let maxScore = -Infinity;
-    for (const scores of scoresByPrompt) {
-      for (const score of scores) {
-        minScore = Math.min(minScore, score);
-        maxScore = Math.max(maxScore, score);
-      }
-    }
-    if (minScore === Infinity) {
+    if (!histogramCanvasRef.current || !Number.isFinite(minScore)) {
       return;
     }
 
@@ -106,7 +93,11 @@ function HistogramChart({ table }: ChartProps) {
 
     const datasets = table.head.prompts.map((prompt, promptIdx) => {
       const counts = bins.map(() => 0);
-      for (const score of scoresByPrompt[promptIdx]) {
+      for (const row of table.body) {
+        const score = row.outputs[promptIdx]?.score;
+        if (!isFiniteScore(score)) {
+          continue;
+        }
         const index = upperBounds.findIndex((upperBound) => score < upperBound);
         counts[index === -1 ? upperBounds.length : index]++;
       }
@@ -164,7 +155,7 @@ function HistogramChart({ table }: ChartProps) {
       },
     });
     return () => chart.destroy();
-  }, [table]);
+  }, [table, minScore, maxScore]);
 
   return <canvas ref={histogramCanvasRef} style={{ maxHeight: '300px' }}></canvas>;
 }
@@ -212,32 +203,16 @@ function PassRateChart({ table }: ChartProps) {
   return <canvas ref={passRateCanvasRef} style={{ maxHeight: '300px' }}></canvas>;
 }
 
-function ScatterChart({ table }: ChartProps) {
+function ScatterChart({ table, minScore, maxScore }: ScoredChartProps) {
   const scatterCanvasRef = useRef(null);
-  const scatterChartInstance = useRef<Chart | null>(null);
   const [xAxisPrompt, setXAxisPrompt] = useState(0);
   const [yAxisPrompt, setYAxisPrompt] = useState(1);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!scatterCanvasRef.current) {
+    if (!scatterCanvasRef.current || !Number.isFinite(minScore)) {
       return;
     }
-
-    if (scatterChartInstance.current) {
-      scatterChartInstance.current.destroy();
-    }
-
-    const scores = table.body
-      .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter(isFiniteScore);
-
-    if (scores.length === 0) {
-      return;
-    }
-
-    const minScore = Math.min(...scores);
-    const maxScore = Math.max(...scores);
 
     const data = table.body.flatMap<ScatterPoint>((row, rowIndex) => {
       const prompt1Score = row.outputs[xAxisPrompt]?.score;
@@ -266,7 +241,7 @@ function ScatterChart({ table }: ChartProps) {
       ];
     });
 
-    scatterChartInstance.current = new Chart(scatterCanvasRef.current, {
+    const chart = new Chart(scatterCanvasRef.current, {
       type: 'scatter',
       data: {
         datasets: [
@@ -353,7 +328,8 @@ function ScatterChart({ table }: ChartProps) {
         },
       },
     });
-  }, [table, xAxisPrompt, yAxisPrompt]);
+    return () => chart.destroy();
+  }, [table, minScore, maxScore, xAxisPrompt, yAxisPrompt]);
 
   return (
     <>
@@ -528,7 +504,19 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
     return null;
   }
 
-  const showMetricChart = new Set(scores).size <= 3 && metricNames.length > 1;
+  let minScore = Infinity;
+  let maxScore = -Infinity;
+  const distinct = new Set<number>();
+  for (const score of scores) {
+    if (isFiniteScore(score)) {
+      minScore = Math.min(minScore, score);
+      maxScore = Math.max(maxScore, score);
+      if (distinct.size <= 3) {
+        distinct.add(score);
+      }
+    }
+  }
+  const showMetricChart = distinct.size <= 3 && metricNames.length > 1;
 
   return (
     <ErrorBoundary fallback={null}>
@@ -549,13 +537,13 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
             {showMetricChart ? (
               <MetricChart table={table} metricNames={metricNames} />
             ) : (
-              <HistogramChart table={table} />
+              <HistogramChart table={table} minScore={minScore} maxScore={maxScore} />
             )}
           </div>
           <div style={{ width: '33%' }}>
             <h3 className="text-sm font-medium">Prompt score comparison</h3>
             <p className="mb-2 text-xs text-muted-foreground">Loaded page</p>
-            <ScatterChart table={table} />
+            <ScatterChart table={table} minScore={minScore} maxScore={maxScore} />
           </div>
         </div>
       </div>
