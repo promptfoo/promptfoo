@@ -327,6 +327,7 @@ interface TableState {
   /**
    * Metadata keys for dropdown population
    */
+  metadataScope: string | null;
   metadataKeys: string[];
   metadataKeysLoading: boolean;
   metadataKeysError: boolean;
@@ -497,6 +498,31 @@ type ForegroundEvalRequest = {
 
 let foregroundEvalRequest: ForegroundEvalRequest | null = null;
 
+function resetMetadata(current?: TableState, metadataScope: string | null = null) {
+  current?.currentMetadataKeysRequest?.abort();
+  for (const request of Object.values(current?.currentMetadataValuesRequests ?? {})) {
+    request?.abort();
+  }
+  return {
+    metadataScope,
+    metadataKeys: [],
+    metadataKeysLoading: false,
+    metadataKeysError: false,
+    currentMetadataKeysRequest: null,
+
+    metadataValues: {},
+    metadataValuesLoading: {},
+    metadataValuesError: {},
+    currentMetadataValuesRequests: {},
+  };
+}
+
+// Cached values and pending reads belong to the combined set of evaluations.
+function metadataFor(id: string, current: TableState) {
+  const scope = JSON.stringify([id, ...useResultsViewSettingsStore.getState().comparisonEvalIds]);
+  return current.metadataScope === scope ? current : resetMetadata(current, scope);
+}
+
 async function requestMetadata(
   id: string,
   controller: AbortController,
@@ -621,25 +647,11 @@ export const useTableStore = create<TableState>()(
 
       const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
 
-      // Cancel any existing metadata keys request and reset state for new eval
-      const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
-      }
-
       set({
         activeEvalQuery: query,
         isFetching: skipLoadingState ? get().isFetching : true,
         shouldHighlightSearchText: false,
-        // Clear previous metadata keys to prevent memory accumulation
-        metadataKeys: [],
-        metadataKeysLoading: false,
-        metadataKeysError: false,
-        currentMetadataKeysRequest: null,
-        metadataValues: {},
-        metadataValuesLoading: {},
-        metadataValuesError: {},
-        currentMetadataValuesRequests: {},
+        ...resetMetadata(get()),
       });
 
       try {
@@ -821,18 +833,9 @@ export const useTableStore = create<TableState>()(
       });
     },
 
-    // Metadata keys implementation
-    metadataKeys: [],
-    metadataKeysLoading: false,
-    metadataKeysError: false,
-    currentMetadataKeysRequest: null,
-
-    metadataValues: {},
-    metadataValuesLoading: {},
-    metadataValuesError: {},
-    currentMetadataValuesRequests: {},
-
+    ...resetMetadata(),
     fetchMetadataKeys: async (id) => {
+      set(metadataFor(id, get()));
       get().currentMetadataKeysRequest?.abort();
       const controller = new AbortController();
       set({
@@ -871,6 +874,7 @@ export const useTableStore = create<TableState>()(
       if (!field) {
         return [];
       }
+      set(metadataFor(evalId, get()));
       const current = get();
       if (Object.prototype.hasOwnProperty.call(current.metadataValues, field)) {
         return current.metadataValues[field];

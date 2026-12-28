@@ -269,6 +269,33 @@ it('keeps the newer metadata values for a field with an inherited name', async (
   expect(await state().fetchMetadataValues('next', 'constructor')).toEqual(['current']);
 });
 
+it.each(['evaluation', 'comparison'])(
+  'invalidates metadata values and requests when the %s changes',
+  async (change) => {
+    reply({ values: ['previous'] });
+    await state().fetchMetadataValues('first', 'topic');
+    const finish = holdResponse();
+    const pending = state().fetchMetadataValues('first', 'other');
+    const signal = state().currentMetadataValuesRequests.other?.signal;
+    reply({ values: ['next'] });
+    const settings = useResultsViewSettingsStore.getState();
+    if (change === 'comparison') {
+      settings.setComparisonEvalIds(['other']);
+    }
+    try {
+      expect(
+        await state().fetchMetadataValues(change === 'evaluation' ? 'next' : 'first', 'topic'),
+      ).toEqual(['next']);
+    } finally {
+      settings.setComparisonEvalIds(settings.comparisonEvalIds);
+    }
+    expect(signal?.aborted).toBe(true);
+    finish(Response.json({ values: ['stale'] }));
+    expect(await pending).toEqual([]);
+    expect(state().metadataValues).toEqual({ topic: ['next'] });
+  },
+);
+
 describe('fetchMetadataKeys', () => {
   it('keeps only public keys of the last requested evaluation', async () => {
     reply({
