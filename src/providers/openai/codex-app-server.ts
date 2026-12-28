@@ -11,13 +11,13 @@ import cliState from '../../cliState';
 import { getProcessEnv } from '../../envars';
 import logger from '../../logger';
 import {
-  addActiveSpanRoleAttribute,
   closeTurnSpan,
   GenAIAttributes,
   type GenAISpanContext,
   type GenAISpanResult,
   getTraceparent,
   openTurnSpan,
+  startChildSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { renderVarsInObject } from '../../util/render';
@@ -3591,16 +3591,20 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private startItemSpan(item: any, itemId: string, startTime?: number, turnIndex?: number): Span {
-    return trace.getTracer('promptfoo.codex-app-server').startSpan(this.getSpanNameForItem(item), {
-      kind: SpanKind.INTERNAL,
-      ...(startTime === undefined ? {} : { startTime }),
-      attributes: addActiveSpanRoleAttribute({
-        'codex.app_server.item.id': itemId,
-        'codex.app_server.item.type': item?.type ?? 'unknown',
-        ...(typeof turnIndex === 'number' ? { 'gen_ai.turn.index': turnIndex } : {}),
-        ...this.getAttributesForItem(item),
-      }),
-    });
+    return startChildSpan(
+      trace.getTracer('promptfoo.codex-app-server'),
+      this.getSpanNameForItem(item),
+      {
+        kind: SpanKind.INTERNAL,
+        ...(startTime === undefined ? {} : { startTime }),
+        attributes: {
+          'codex.app_server.item.id': itemId,
+          'codex.app_server.item.type': item?.type ?? 'unknown',
+          ...(typeof turnIndex === 'number' ? { 'gen_ai.turn.index': turnIndex } : {}),
+          ...this.getAttributesForItem(item),
+        },
+      },
+    );
   }
 
   private startTurnSpan(

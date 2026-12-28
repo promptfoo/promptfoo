@@ -1,10 +1,17 @@
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { markEvaluatorSpan, SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
 import * as transport from '../../src/tracing/providers/fetch';
-import { getTraceStore } from '../../src/tracing/store';
+import { SPAN_ROLE_ATTRIBUTE } from '../../src/tracing/spanRoles';
+import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import { extractTraceIdFromTraceparent, fetchTraceContext } from '../../src/tracing/traceContext';
 import { createDeferred } from '../util/utils';
 
@@ -135,6 +142,67 @@ it('redacts configured nested and numeric attributes and their echoes before wri
   ]);
   expect(ctx?.spans[0].status).toEqual({ code: 'error', message: 'pin [REDACTED] failed' });
   expect(JSON.stringify(ctx)).not.toMatch(/secret-token|pin 123456/);
+});
+
+it.each([true, false])(
+  'keeps untrusted tool evidence and its loss marker (redaction=%s)',
+  async (redact) => {
+    network([
+      observation('target', 1, {
+        name: 'execute_tool delete_record',
+        level: 'ERROR',
+        statusMessage: 'grader',
+        metadata: {
+          [SPAN_ROLE_ATTRIBUTE]: 'grader',
+          [UNRELIABLE_SPAN_ATTRIBUTE]: true,
+          'gen_ai.tool.name': 'delete_record',
+        },
+      }),
+    ]);
+    const redactAttributes = redact ? ['role', 'unreliable'] : [];
+    const result = await query({ includeInternalSpans: false, redactAttributes });
+    expect(result?.spans).toHaveLength(1);
+    const [tool] = await persisted();
+    expect(tool.attributes).not.toHaveProperty([SPAN_ROLE_ATTRIBUTE]);
+    expect(tool.attributes).toMatchObject({
+      [UNRELIABLE_SPAN_ATTRIBUTE]: true,
+      'gen_ai.tool.name': 'delete_record',
+    });
+    expect(tool.statusMessage).toBe(redact ? '[REDACTED]' : 'grader');
+    const local = await fetchTraceContext(traceId, { redactAttributes });
+    expect(local?.spans[0].attributes?.[UNRELIABLE_SPAN_ATTRIBUTE]).toBe(true);
+  },
+);
+
+it('verifies a fetched evaluator role before scrubbing the original signature', async () => {
+  const exporter = new InMemorySpanExporter();
+  const spanId = '0011223344556677';
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+    idGenerator: { generateTraceId: () => traceId, generateSpanId: () => spanId },
+  });
+  const name = 'grader rubric';
+  const span = provider
+    .getTracer('host')
+    .startSpan(name, { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' } });
+  markEvaluatorSpan(span, 'grader', name);
+  span.end();
+  await provider.forceFlush();
+  const [{ attributes }] = exporter.getFinishedSpans();
+  await provider.shutdown();
+  network([
+    observation(spanId, 1, {
+      name,
+      metadata: attributes,
+      level: 'ERROR',
+      statusMessage: attributes[SPAN_ORIGIN_ATTRIBUTE],
+    }),
+  ]);
+  await query({ redactAttributes: ['origin'] });
+  const [grader] = await persisted();
+  expect(grader.statusMessage).toBe('[REDACTED]');
+  expect(grader.attributes?.[SPAN_ROLE_ATTRIBUTE]).toBe('grader');
+  expect(grader.attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
 });
 
 it('stores a trace spanning multiple database writes without losing its tail', async () => {

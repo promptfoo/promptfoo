@@ -12,7 +12,6 @@ import { getEnvString, getProcessEnv } from '../envars';
 import { getDirectory, importModule, resolvePackageEntryPoint } from '../esm';
 import logger from '../logger';
 import {
-  addActiveSpanRoleAttribute,
   emitTurnMarkerSpan,
   GenAIAttributes,
   getGenAITracer,
@@ -20,6 +19,7 @@ import {
   PROMPTFOO_RESOURCE_ATTR_PARENT_SPAN_ID,
   PROMPTFOO_RESOURCE_ATTR_TRACE_ID,
   sanitizeBody,
+  startChildSpan,
   withGenAISpan,
 } from '../tracing/genaiTracer';
 import { getPackageVersion } from '../util/packageVersion';
@@ -265,9 +265,9 @@ function emitToolSpan(
       attributes['gen_ai.turn.index'] = turnIndex;
     }
 
-    const span = tracer.startSpan(`tool ${entry.name}`, {
+    const span = startChildSpan(tracer, `tool ${entry.name}`, {
       startTime: startTimeMs,
-      attributes: addActiveSpanRoleAttribute(attributes),
+      attributes,
     });
     span.setStatus({
       code: isError || incomplete ? SpanStatusCode.ERROR : SpanStatusCode.OK,

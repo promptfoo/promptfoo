@@ -17,6 +17,7 @@ import logger from '../logger';
 import { VERSION } from '../version';
 import { LocalSpanExporter } from './localSpanExporter';
 import { getOtelRoutingKey } from './otelConfig';
+import { withSpanOrigins } from './otlpOwnership';
 import {
   batchProcessorFromEnv,
   registerTracerProvider,
@@ -169,6 +170,7 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
   }
 
   // Add external OTLP exporter if endpoint configured
+  let collector: SpanProcessor | undefined;
   if (config.endpoint) {
     // Local-only tracing does not need the external exporter and its transports.
     const { OTLPTraceExporter } =
@@ -179,11 +181,11 @@ export function initializeOtel(config: OtelConfig): (() => Promise<void>) | unde
         ? { keepAlive: true, proxyEnv: {} }
         : undefined,
     });
-    spanProcessors.push(batchProcessorFromEnv(exporter));
+    collector = batchProcessorFromEnv(exporter);
     logger.debug('[OtelSdk] Added OTLP exporter');
   }
 
-  // Create trace provider with resource and span processors
+  spanProcessors.push(withSpanOrigins(collector));
   const provider = new TracerProvider({ ...traceOptions, resource, spanProcessors });
 
   // Register the provider globally

@@ -8,7 +8,6 @@ import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
 import { getProcessEnv } from '../../envars';
 import {
-  addActiveSpanRoleAttribute,
   closeTurnSpan,
   GenAIAttributes,
   type GenAISpanContext,
@@ -17,6 +16,7 @@ import {
   openTurnSpan,
   PROMPTFOO_RESOURCE_ATTR_PARENT_SPAN_ID,
   PROMPTFOO_RESOURCE_ATTR_TRACE_ID,
+  startChildSpan,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import {
@@ -1396,16 +1396,16 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     startTime?: number,
     turnIndex?: number,
   ): Span {
-    return tracer.startSpan(this.getSpanNameForItem(item), {
+    return startChildSpan(tracer, this.getSpanNameForItem(item), {
       kind: SpanKind.INTERNAL,
       ...(startTime === undefined ? {} : { startTime }),
-      attributes: addActiveSpanRoleAttribute({
+      attributes: {
         'codex.item.id': itemId,
         'codex.item.type': item.type,
         ...(startTime === undefined ? {} : { 'codex.timing.estimated': true }),
         ...(typeof turnIndex === 'number' ? { 'gen_ai.turn.index': turnIndex } : {}),
         ...this.getAttributesForItem(item),
-      }),
+      },
     });
   }
 

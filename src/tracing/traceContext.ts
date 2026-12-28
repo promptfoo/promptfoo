@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { setReceivedSpanOwnership } from './otlpOwnership';
 import { createTraceProvider, isExternalTraceProvider } from './providers';
 import {
   type FetchTraceOptions,
@@ -287,47 +288,20 @@ async function storeExternalSpans(traceId: string, spans: SpanData[]): Promise<b
 }
 
 function redactExternalSpan(span: SpanData, redactAttributes: string[]): SpanData {
-  const attributes = span.attributes ?? {};
-  const sanitizedAttributes = sanitizeTraceAttributes(attributes, {
+  const redactedValues = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (value && typeof value === 'object') {
+      Object.values(value).forEach(collect);
+    } else if (value != null && value !== '') {
+      redactedValues.add(String(value));
+    }
+  };
+  const sanitizedAttributes = sanitizeTraceAttributes(span.attributes, {
     redactAttributes,
+    onRedact: collect,
     sanitizeSensitiveAttributes: false,
     truncateValues: false,
   });
-  const redactedValues = new Set<string>();
-  const pendingValues: Array<{ original: unknown; sanitized: unknown }> = [
-    { original: attributes, sanitized: sanitizedAttributes },
-  ];
-  while (pendingValues.length > 0) {
-    const { original, sanitized } = pendingValues.pop()!;
-    if (typeof original !== 'object') {
-      if (original !== undefined && sanitized === '[REDACTED]') {
-        const value = String(original);
-        if (value.length > 0) {
-          redactedValues.add(value);
-        }
-      }
-      continue;
-    }
-    if (!original) {
-      continue;
-    }
-    if (Array.isArray(original)) {
-      for (let index = 0; index < original.length; index++) {
-        pendingValues.push({
-          original: original[index],
-          sanitized: sanitized === '[REDACTED]' ? sanitized : (sanitized as unknown[])?.[index],
-        });
-      }
-      continue;
-    }
-    for (const [key, value] of Object.entries(original)) {
-      pendingValues.push({
-        original: value,
-        sanitized:
-          sanitized === '[REDACTED]' ? sanitized : (sanitized as Record<string, unknown>)?.[key],
-      });
-    }
-  }
   const orderedRedactedValues = [...redactedValues].sort(
     (left, right) => right.length - left.length,
   );
@@ -432,9 +406,13 @@ async function fetchFromExternalProvider(
         continue;
       }
 
-      const storedSpans = redactAttributes?.length
-        ? validSpans.map((span) => redactExternalSpan(span, redactAttributes))
-        : validSpans;
+      const storedSpans = validSpans.map((span) => {
+        const external = redactAttributes?.length
+          ? redactExternalSpan(span, redactAttributes)
+          : { ...span, attributes: span.attributes && { ...span.attributes } };
+        setReceivedSpanOwnership({ traceId, span }, external.attributes);
+        return external;
+      });
 
       if (!(await storeExternalSpans(traceId, storedSpans))) {
         return null;

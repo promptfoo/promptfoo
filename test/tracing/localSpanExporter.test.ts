@@ -11,7 +11,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { LocalSpanExporter } from '../../src/tracing/localSpanExporter';
-import { getTraceStore } from '../../src/tracing/store';
+import { SPAN_ORIGIN_ATTRIBUTE } from '../../src/tracing/otlpOwnership';
+import { getTraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
 import { createDeferred } from '../util/utils';
 import type { ExportResult } from '@opentelemetry/core';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
@@ -146,6 +147,26 @@ describe('tracked writes', () => {
     exporter = new LocalSpanExporter();
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([63, 64])(
+    'checks the user attribute limit independently of the origin (%s)',
+    async (length) => {
+      exporter = new LocalSpanExporter(64);
+      const span = createMockSpan();
+      const id = span.spanContext().traceId;
+      Object.assign(span, {
+        attributes: { [SPAN_ORIGIN_ATTRIBUTE]: 'a'.repeat(64), value: 'x'.repeat(length) },
+      });
+      const release = exporter.trackTrace(id);
+      exporter.trackSpan(span);
+      await exportSpans([span]);
+      const { attributes } = mockAddSpans.mock.calls[0][1][0];
+      expect(attributes).not.toHaveProperty([SPAN_ORIGIN_ATTRIBUTE]);
+      expect(attributes[UNRELIABLE_SPAN_ATTRIBUTE] === true).toBe(length === 64);
+      expect(exporter.isReliable(id)).toBe(length < 64);
+      release();
+    },
+  );
 
   it('reports skipped orphan spans to the affected row when the exporter otherwise succeeds', async () => {
     vi.useFakeTimers();

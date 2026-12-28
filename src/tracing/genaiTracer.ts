@@ -5,11 +5,13 @@ import {
   ROOT_CONTEXT,
   type Span,
   SpanKind,
+  type SpanOptions,
   SpanStatusCode,
   type Tracer,
   trace,
 } from '@opentelemetry/api';
 import logger from '../logger';
+import { markEvaluatorSpan } from './otlpOwnership';
 import { getActiveSpanRole, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
@@ -215,6 +217,16 @@ export function getGenAITracer(): Tracer {
   return trace.getTracer(TRACER_NAME, TRACER_VERSION);
 }
 
+/** Sign child spans independently because collectors can deliver them before their parent. */
+export function startChildSpan(tracer: Tracer, name: string, options: SpanOptions): Span {
+  const span = tracer.startSpan(name, {
+    ...options,
+    attributes: addActiveSpanRoleAttribute(options.attributes ?? {}),
+  });
+  markEvaluatorSpan(span, getActiveSpanRole(), name, trace.getActiveSpan()?.spanContext().spanId);
+  return span;
+}
+
 /** Preserve whether provider-created child spans belong to the target or the grader. */
 export function addActiveSpanRoleAttribute(attributes: Attributes): Attributes {
   const role = getActiveSpanRole();
@@ -243,11 +255,14 @@ export async function withGenAIToolSpan<T>(
     attributes['tool.arguments'] = toolArguments;
   }
 
+  const name = `execute_tool ${tool.name}`;
+  const parentId = trace.getActiveSpan()?.spanContext().spanId;
   return getGenAITracer().startActiveSpan(
-    `execute_tool ${tool.name}`,
+    name,
     { kind: SpanKind.INTERNAL, attributes },
     async (span) => {
       try {
+        markEvaluatorSpan(span, getActiveSpanRole(), name, parentId);
         const result = await fn();
         const resultRecord =
           result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined;
@@ -408,8 +423,10 @@ export async function withGenAISpan<T>(
   }
 
   // Create the span within the parent context
+  const role = getActiveSpanRole();
   const spanCallback = async (span: Span): Promise<T> => {
     try {
+      markEvaluatorSpan(span, role, spanName, trace.getSpanContext(parentContext)?.spanId);
       const value = await fn(span);
 
       // Set response attributes if extractor provided
@@ -818,14 +835,14 @@ export function openTurnSpan(
   // tagged with a turn index that has no corresponding gen_ai.turn span.
   const index = state.turnCount + 1;
   try {
-    const span = opts.tracer.startSpan(`gen_ai.turn ${index}`, {
+    const span = startChildSpan(opts.tracer, `gen_ai.turn ${index}`, {
       kind: SpanKind.INTERNAL,
       startTime: opts.eventTime,
-      attributes: addActiveSpanRoleAttribute({
+      attributes: {
         'gen_ai.turn.index': index,
         [GenAIAttributes.PROVIDER_NAME]: getProviderName(opts.system),
         ...opts.attributes,
-      }),
+      },
     });
     state.turnCount = index;
     state.activeTurnIndex = index;
@@ -889,10 +906,10 @@ export function emitTurnMarkerSpan(opts: {
   logLabel?: string;
 }): void {
   try {
-    const span = opts.tracer.startSpan(`gen_ai.turn ${opts.index}`, {
+    const span = startChildSpan(opts.tracer, `gen_ai.turn ${opts.index}`, {
       kind: SpanKind.INTERNAL,
       startTime: opts.startTime,
-      attributes: addActiveSpanRoleAttribute(opts.attributes),
+      attributes: opts.attributes,
     });
     span.setStatus(
       opts.errorMessage

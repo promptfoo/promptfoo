@@ -1,6 +1,10 @@
 import { sanitizeUrlAttribute } from '../logger';
 
+// A downgrade marker only: its absence never establishes complete or reliable evidence.
+export const UNRELIABLE_SPAN_ATTRIBUTE = 'promptfoo.trace.evidence.unreliable';
+
 export interface AttributeSanitizationOptions {
+  onRedact?: (value: unknown) => void;
   redactAttributes?: string[];
   sanitizeSensitiveAttributes?: boolean;
   truncateValues?: boolean;
@@ -68,28 +72,33 @@ export function sanitizeTraceAttributes(
       return value.map((item) => sanitizeValue(key, item));
     }
     if (value && typeof value === 'object') {
-      return sanitizeTraceAttributes(value as Record<string, any>, options);
+      return sanitizeObject(value);
     }
     return value;
   };
 
-  const sanitized: Record<string, any> = {};
-  for (const [key, value] of Object.entries(attributes)) {
-    const lowerKey = key.toLowerCase();
-    if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
-      sanitized[key] = '[REDACTED]';
-      continue;
-    }
-    if (
-      sanitizeSensitiveAttributes &&
-      !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
-      SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
-    ) {
-      sanitized[key] = '<redacted>';
-      continue;
-    }
-    sanitized[key] = sanitizeValue(lowerKey, value);
+  const sanitizeObject = (object: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(
+      Object.entries(object).map(([key, value]) => {
+        const lowerKey = key.toLowerCase();
+        if (customPatterns.some((pattern) => lowerKey.includes(pattern))) {
+          options.onRedact?.(value);
+          return [key, '[REDACTED]'];
+        }
+        if (
+          sanitizeSensitiveAttributes &&
+          !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
+          SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
+        ) {
+          return [key, '<redacted>'];
+        }
+        return [key, sanitizeValue(lowerKey, value)];
+      }),
+    );
+  const sanitized = sanitizeObject(attributes);
+  // Redaction must never make a damaged span appear trustworthy.
+  if (attributes[UNRELIABLE_SPAN_ATTRIBUTE] === true) {
+    sanitized[UNRELIABLE_SPAN_ATTRIBUTE] = true;
   }
-
   return sanitized;
 }
