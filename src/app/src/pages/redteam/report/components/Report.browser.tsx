@@ -2,6 +2,7 @@
 
 import '@app/index.css';
 
+import { ToastProvider } from '@app/contexts/ToastContext';
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { cleanup, screen } from '@testing-library/react';
@@ -44,7 +45,7 @@ async function renderReport(embedded = false) {
   }));
   mockCallApiRoutes([
     {
-      path: '/results/example',
+      path: '/results/example?includeTraces=false&resultProjection=redteamReport',
       response: {
         data: {
           version: 4,
@@ -59,7 +60,9 @@ async function renderReport(embedded = false) {
   renderWithProviders(
     <MemoryRouter>
       <div style={{ display: 'flex' }}>
-        <Report evalId="example" embedded={embedded} />
+        <ToastProvider>
+          <Report evalId="example" embedded={embedded} />
+        </ToastProvider>
       </div>
     </MemoryRouter>,
   );

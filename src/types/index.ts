@@ -395,6 +395,8 @@ export type ServerPromptWithMetadata = Omit<PromptWithMetadata, 'recentEvalDate'
 export { isResultFailureReason, ResultFailureReason } from './results';
 
 export interface EvaluateResult {
+  /** Array position used to load a compact legacy report row. */
+  legacyResultIndex?: number;
   id?: string; // on the new version 2, this is stored per-result
   description?: string; // on the new version 2, this is stored per-result // FIXME(ian): The EvalResult model doesn't pass this through, but that's ok since we can use testCase.description?
   promptIdx: number; // on the new version 2, this is stored per-result
@@ -1546,7 +1548,7 @@ export interface ResultsFile {
   vars?: string[];
   // Included by readResult() in util.
   datasetId?: string | null;
-  /** Stored traces, present only when the evaluation has any. */
+  /** Available traces unless includeTraces is false. */
   traces?: TraceData[];
 }
 

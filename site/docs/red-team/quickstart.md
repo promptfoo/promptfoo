@@ -191,7 +191,7 @@ That view includes a breakdown of specific test types that are connected to the 
 
 ![llm red team remediations](/img/riskreport-2.png)
 
-Clicking into a specific test case to view logs will display the raw inputs and outputs:
+Reports load short previews without traces. Open a test case to fetch its full saved details. CSV downloads fetch all saved results without traces. JSON downloads include available traces. Both respect the evaluation's output stripping settings.
 
 ![llm red team evals](/img/docs/redteam-results.png)
 

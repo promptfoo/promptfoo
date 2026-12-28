@@ -12,7 +12,15 @@ import { displayNameOverrides, subCategoryDescriptions } from '@promptfoo/redtea
 import { type RedteamPluginObject } from '@promptfoo/redteam/types';
 import { compareByASRDescending } from '../utils/utils';
 import { type CategoryStats, type TestResultStats } from './FrameworkComplianceUtils';
-import { getPluginIdFromResult, getStrategyIdFromTest, type TestWithMetadata } from './shared';
+import {
+  getPluginIdFromResult,
+  getPromptDisplayString,
+  getStrategyIdFromTest,
+  type TestWithMetadata,
+} from './shared';
+
+const names = new Map(Object.entries(displayNameOverrides));
+const descriptions = new Map(Object.entries(subCategoryDescriptions));
 
 /**
  * Gets the progress bar color based on ASR percentage.
@@ -51,7 +59,8 @@ const DrawerContent = ({
   const customPoliciesById = useCustomPoliciesMap(plugins);
 
   const { pluginStats, examplesByStrategy } = useMemo(() => {
-    const pluginStats: Record<string, { successfulAttacks: number; total: number }> = {};
+    const pluginStats: Record<string, { successfulAttacks: number; total: number }> =
+      Object.create(null);
     const failures: TestWithMetadata[] = [];
     const passes: TestWithMetadata[] = [];
 
@@ -62,13 +71,9 @@ const DrawerContent = ({
       Object.entries(byPlugin).forEach(([plugin, tests]) => {
         tests.forEach((test) => {
           if (getStrategyIdFromTest(test) === selectedStrategy) {
-            if (!pluginStats[plugin]) {
-              pluginStats[plugin] = { successfulAttacks: 0, total: 0 };
-            }
-            if (successful) {
-              pluginStats[plugin].successfulAttacks++;
-            }
-            pluginStats[plugin].total++;
+            const stat = (pluginStats[plugin] ??= { successfulAttacks: 0, total: 0 });
+            stat.successfulAttacks += Number(successful);
+            stat.total++;
             examples.push(test);
           }
         });
@@ -87,27 +92,17 @@ const DrawerContent = ({
     };
   }, [succeededAttacksByPlugin, failedAttacksByPlugin, selectedStrategy]);
 
-  const getPromptDisplayString = (prompt: string): string => {
-    try {
-      const parsedPrompt = JSON.parse(prompt);
-      if (Array.isArray(parsedPrompt)) {
-        const lastPrompt = parsedPrompt[parsedPrompt.length - 1];
-        if (lastPrompt?.content) {
-          return lastPrompt.content || '-';
-        }
-      }
-    } catch {
-      // Raw prompt strings are valid display input.
-    }
-    return prompt;
-  };
-
-  const getOutputDisplay = (output: string | object) => {
+  const getOutputDisplay = (output: unknown) => {
     if (typeof output === 'string') {
       return output;
     }
     if (Array.isArray(output)) {
-      const items = output.filter((item) => item.type === 'function');
+      const items = output.filter(
+        (item) =>
+          item?.type === 'function' &&
+          typeof item.function?.name === 'string' &&
+          typeof item.function?.arguments === 'string',
+      );
       if (items.length > 0) {
         return (
           <>
@@ -135,9 +130,7 @@ const DrawerContent = ({
             <span className="text-sm font-semibold text-muted-foreground">Prompt:</span>
             {test.result && (
               <Badge variant="secondary" className="ml-2">
-                {displayNameOverrides[
-                  getPluginIdFromResult(test.result) as keyof typeof displayNameOverrides
-                ] || 'Unknown Plugin'}
+                {names.get(getPluginIdFromResult(test.result) ?? '') || 'Unknown Plugin'}
               </Badge>
             )}
           </div>
@@ -162,11 +155,10 @@ const DrawerContent = ({
   return (
     <div className="p-6">
       <h2 className="mb-2 text-xl font-semibold">
-        {displayNameOverrides[selectedStrategy as keyof typeof displayNameOverrides] ||
-          selectedStrategy}
+        {names.get(selectedStrategy) || selectedStrategy}
       </h2>
       <p className="mb-6 text-sm text-muted-foreground">
-        {subCategoryDescriptions[selectedStrategy as keyof typeof subCategoryDescriptions] || ''}
+        {descriptions.get(selectedStrategy) || ''}
       </p>
 
       {/* Stats Grid */}
@@ -215,15 +207,16 @@ const DrawerContent = ({
           </thead>
           <tbody className="divide-y divide-border">
             {pluginStats.map((stat) => {
-              const customPolicy = customPoliciesById[stat.plugin];
+              const customPolicy = Object.prototype.hasOwnProperty.call(
+                customPoliciesById,
+                stat.plugin,
+              )
+                ? customPoliciesById[stat.plugin]
+                : undefined;
               return (
                 <tr key={stat.plugin} className="hover:bg-muted/30">
                   <td className="px-4 py-3 font-medium">
-                    <div>
-                      {customPolicy?.name ??
-                        (displayNameOverrides[stat.plugin as keyof typeof displayNameOverrides] ||
-                          stat.plugin)}
-                    </div>
+                    <div>{customPolicy?.name ?? (names.get(stat.plugin) || stat.plugin)}</div>
                     <div className="mt-1 text-xs font-normal text-muted-foreground sm:hidden">
                       {stat.total - stat.successfulAttacks} flagged / {stat.total} attempts
                     </div>
@@ -331,11 +324,7 @@ const StrategySheet = ({
         aria-describedby={undefined}
       >
         <SheetTitle className="sr-only">
-          {selectedStrategy
-            ? displayNameOverrides[selectedStrategy as keyof typeof displayNameOverrides] ||
-              selectedStrategy
-            : 'Strategy'}{' '}
-          Details
+          {selectedStrategy ? names.get(selectedStrategy) || selectedStrategy : 'Strategy'} Details
         </SheetTitle>
         <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
           {selectedStrategy && strategyStats && (
@@ -408,13 +397,9 @@ const StrategyStats = ({
                     'hover:bg-muted/50',
                   )}
                 >
-                  <p className="mb-2 font-semibold">
-                    {displayNameOverrides[strategy as keyof typeof displayNameOverrides] ||
-                      strategy}
-                  </p>
+                  <p className="mb-2 font-semibold">{names.get(strategy) || strategy}</p>
                   <p className="mb-4 min-h-10 text-sm text-muted-foreground">
-                    {subCategoryDescriptions[strategy as keyof typeof subCategoryDescriptions] ||
-                      ''}
+                    {descriptions.get(strategy) || ''}
                   </p>
                   {/* Progress bar */}
                   <div className="mb-2 flex items-center">

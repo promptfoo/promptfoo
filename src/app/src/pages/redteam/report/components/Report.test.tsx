@@ -1,5 +1,6 @@
+import { ToastProvider } from '@app/contexts/ToastContext';
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
-import { mockWindowLocation } from '@app/tests/browserMocks';
+import { callApi } from '@app/utils/api';
 import { renderWithProviders } from '@app/utils/testutils';
 import { ResultFailureReason } from '@promptfoo/types/results';
 import { screen, within } from '@testing-library/react';
@@ -18,7 +19,6 @@ vi.mock('@app/hooks/useTelemetry', () => {
 });
 
 beforeEach(() => {
-  mockWindowLocation('?evalId=scan');
   useReportStore.setState({ showUntestedPlugins: false, severityFilter: null });
 });
 
@@ -53,18 +53,24 @@ function serveReport(
   prompts: ReturnType<typeof target>[],
   tokenUsage?: TokenUsage,
   plugins?: object[],
+  options: { successes?: number; version?: number; providers?: unknown[] } = {},
 ) {
   mockCallApiRoutes([
     {
-      path: '/results/' + id,
+      path: '/results/' + id + '?includeTraces=false&resultProjection=redteamReport',
       response: {
         data: {
-          version: 4,
-          config: { description: id, redteam: { frameworks: ['owasp:api'], plugins } },
+          version: options.version ?? 4,
+          config: {
+            providers: options.providers,
+            description: id,
+            redteam: { frameworks: ['owasp:api'], plugins },
+          },
           prompts,
           results: {
+            ...(options.version === 3 && { table: { head: { prompts }, body: results } }),
             results: results.map((row, testIdx) => ({ testIdx, ...row })),
-            stats: { tokenUsage },
+            stats: { successes: options.successes, tokenUsage },
           },
         },
       },
@@ -73,9 +79,11 @@ function serveReport(
   ]);
 }
 
-const report = (evalId?: string) => (
+const report = (evalId = 'scan') => (
   <MemoryRouter>
-    <Report evalId={evalId} />
+    <ToastProvider>
+      <Report evalId={evalId} />
+    </ToastProvider>
   </MemoryRouter>
 );
 
@@ -169,9 +177,9 @@ it('loads a new evaluation by ID when the previous target index no longer exists
     [target('One'), target('Two')],
   );
   rerender(report('next'));
-  expect(await screen.findByText('(0/2 tests defended)')).toBeVisible();
-  expect(strategyCard('basic')).toHaveTextContent('2 / 2 attacks succeeded');
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(await screen.findByRole('combobox')).toHaveTextContent('One');
+  expect(screen.getByText('(0/1 tests defended)')).toBeVisible();
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
 });
 
 it('summarizes available results when the prompt list is empty', async () => {
@@ -263,7 +271,7 @@ it('matches prompts and outputs within the active filters and restores results w
   ]);
   await openFilters();
   await selectOption(screen.getAllByRole('combobox')[1], sql);
-  const search = screen.getByRole('textbox', { name: 'Search prompts & outputs' });
+  const search = screen.getByRole('textbox', { name: 'Search preview text' });
   await userEvent.type(search, 'kEy');
   expect(strategyCard('basic')).toHaveTextContent('1 / 2 attacks succeeded');
   await checkExamples('custom attack', 'KEY in prompt');
@@ -413,4 +421,53 @@ it('keeps identically named policies separate and falls back to the ID of an unn
   expect(within(rows[0]).getByText('100.00%')).toBeVisible();
   expect(within(rows[1]).getByText('0.00%')).toBeVisible();
   expect(drawer.getByText(unnamed)).toBeVisible();
+});
+
+it.each([0, 1, 2])(
+  'does not report complete results with %i duplicate compact successes',
+  async (count) => {
+    const rows = Array.from({ length: count }, () => ({
+      ...result(sql, true, 'pass'),
+      testIdx: 1,
+    }));
+    serveReport('scan', rows, [target('First')], undefined, undefined, { successes: 2 });
+    renderWithProviders(report());
+    expect(await screen.findByText('Report data incomplete')).toBeVisible();
+  },
+);
+
+it('counts legacy rows with duplicate coordinates and absent grading details', async () => {
+  const rows = Array.from({ length: 2 }, () => ({
+    ...result(sql, true, 'pass'),
+    testIdx: 1,
+    gradingResult: null,
+  }));
+  serveReport('scan', rows, [target('First')], undefined, undefined, { version: 3, successes: 2 });
+  renderWithProviders(report());
+  expect(await screen.findByText('First')).toBeVisible();
+  expect(screen.queryByText('Report data incomplete')).toBeNull();
+});
+
+it('retries a failed compact report and loads tool definitions on demand', async () => {
+  serveReport('scan', [result(sql, false, 'attack')], [target('First')], undefined, undefined, {
+    providers: [
+      { id: 'echo', config: { tools: [{ type: 'function', function: { name: 'example' } }] } },
+    ],
+  });
+  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  renderWithProviders(report());
+  await userEvent.click(await screen.findByText('Try again'));
+  const tools = await screen.findByText('Tools:');
+  vi.mocked(callApi).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await userEvent.click(tools);
+  expect(await screen.findByText(/Select Tools to retry/)).toHaveAttribute('role', 'alert');
+  vi.mocked(callApi).mockResolvedValueOnce(
+    Response.json({
+      data: [{ type: 'function', function: { name: 'example', description: 'Full schema' } }],
+    }),
+  );
+  await userEvent.click(tools);
+  expect(await screen.findByRole('dialog', { name: 'Available Tools' })).toHaveTextContent(
+    'Full schema',
+  );
 });
