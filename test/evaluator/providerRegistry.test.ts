@@ -39,8 +39,11 @@ it.each([
     const start = (borrow: boolean) => {
       const done = deferred();
       const evaluation = registry.withEvaluation(async () => {
-        if (borrow) registry.borrowProvider(provider);
-        else registry.ownProvider(provider);
+        if (borrow) {
+          registry.borrowProvider(provider);
+        } else {
+          registry.ownProvider(provider);
+        }
         await done.promise;
         await registry.useProvider(provider);
       });
