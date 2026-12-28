@@ -40,11 +40,14 @@ describe('generated prompt selection', () => {
     };
   }
 
-  it('cancels while waiting for external approval', async () => {
+  it.each(['generation', 'approval'])('cancels while waiting for %s', async (stage) => {
     const controller = new AbortController();
     const reason = new Error('cancel approval');
     const selectPrompt = () =>
-      new Promise<boolean>(() => queueMicrotask(() => controller.abort(reason)));
+      new Promise<never>(() => queueMicrotask(() => controller.abort(reason)));
+    if (stage === 'generation') {
+      vi.mocked(generatePrompts).mockImplementationOnce(selectPrompt);
+    }
     await expect(
       evaluate(
         createTestSuite(),

@@ -609,9 +609,8 @@ async function maybeAddGeneratedPrompts(
     requestedCount = MAX_SUGGESTIONS_COUNT;
   }
   logger.info(`Generating prompt variations...`);
-  const { prompts: newPrompts, error } = await generatePrompts(
-    testSuite.prompts[0].raw,
-    requestedCount,
+  const { prompts: newPrompts, error } = await awaitSetup(
+    () => generatePrompts(testSuite.prompts[0].raw, requestedCount, abortSignal),
     abortSignal,
   );
   abortSignal?.throwIfAborted();
