@@ -797,7 +797,7 @@ describe('normalizeHostedTrace', () => {
     expect(spans[1].attributes?.['promptfoo.tool.arguments_redacted']).toBeUndefined();
   });
 
-  it.each(['q7', 'ab.cd.csv', 'ab.cd.tar.gz', 'c6af2a137b918a14a37aa88bb504a998.csv'])(
+  it.each(['q7', 'ab.cd.csv', 'ledger.ab.cd.csv', 'c6af2a137b918a14a37aa88bb504a998.csv'])(
     'drops credential-bearing path components and inspection operands (%s)',
     (component) => {
       const path = `/workspace/${component}/data.csv`;
