@@ -75,12 +75,12 @@ export default function Media() {
     order: sortOrderParam || 'desc',
   });
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState({
-    current: 0,
-    total: 0,
-    currentFile: '',
-  });
+  const [downloadProgress, setDownloadProgress] = useState<{
+    current: number;
+    total: number;
+    currentFile: string;
+  } | null>(null);
+  const isDownloading = downloadProgress !== null;
   const [deepLinkError, setDeepLinkError] = useState<{
     hash: string;
     code: NonNullable<FetchMediaItemResult['error']>;
@@ -437,9 +437,6 @@ export default function Media() {
     downloadAbortRef.current = new AbortController();
     const signal = downloadAbortRef.current.signal;
 
-    setIsDownloading(true);
-    setDownloadProgress({ current: 0, total: itemsToDownload.length, currentFile: '' });
-
     try {
       // Trigger browser downloads one by one via anchor elements.
       // Anchor-based downloads handle presigned URL redirects (CORS-safe) but
@@ -453,11 +450,13 @@ export default function Media() {
         const item = itemsToDownload[i];
         const filename = generateMediaFilename(item.hash, item.mimeType);
 
-        setDownloadProgress({ current: i, total: itemsToDownload.length, currentFile: filename });
-
         downloadFile(`${baseUrl}/api/blobs/${item.hash}`, filename);
 
-        setDownloadProgress({ current: i + 1, total: itemsToDownload.length, currentFile: '' });
+        setDownloadProgress({
+          current: i + 1,
+          total: itemsToDownload.length,
+          currentFile: filename,
+        });
 
         // Keep only one cancel handler alive, and only between downloads.
         if (i + 1 < itemsToDownload.length && !signal.aborted) {
@@ -474,8 +473,7 @@ export default function Media() {
     } finally {
       if (isMountedRef.current && downloadAbortRef.current?.signal === signal) {
         downloadAbortRef.current = null;
-        setIsDownloading(false);
-        setDownloadProgress({ current: 0, total: 0, currentFile: '' });
+        setDownloadProgress(null);
         // Exit selection mode after download
         if (isSelectionMode) {
           setIsSelectionMode(false);
@@ -515,15 +513,11 @@ export default function Media() {
             {items.length > 0 && (
               <div className="flex flex-wrap items-center gap-3">
                 {/* Download Progress */}
-                {isDownloading && (
+                {downloadProgress && (
                   <div className="flex items-center gap-3 bg-muted/50 rounded-lg px-3 py-2">
                     <div className="flex flex-col gap-1">
                       <Progress
-                        value={
-                          downloadProgress.total > 0
-                            ? (downloadProgress.current / downloadProgress.total) * 100
-                            : 0
-                        }
+                        value={(downloadProgress.current / downloadProgress.total) * 100}
                         className="w-32 h-2"
                       />
                       {downloadProgress.currentFile && (
