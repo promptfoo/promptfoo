@@ -301,9 +301,9 @@ tests:
 
 ### Audio transcription
 
-Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills each audio request. The examples disable retries and sharing and do not estimate cost. Stored eval results may still contain transcripts or generated audio.
+Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills each request. Neither example estimates cost or retries failed requests. `--no-share` still permits local storage. The transcription command also skips the results database and response cache, so each run uploads the recording again.
 
-Place `sample.wav` beside `transcribe.yaml`, replace `good morning` with a phrase from the recording, then run `promptfoo eval -c transcribe.yaml --no-share`. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
+Place `sample.wav` beside `transcribe.yaml`, replace `good morning` with a phrase from the recording, then run `promptfoo eval -c transcribe.yaml --no-share --no-cache --no-write`. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
 
 ```yaml title="transcribe.yaml"
 prompts:
