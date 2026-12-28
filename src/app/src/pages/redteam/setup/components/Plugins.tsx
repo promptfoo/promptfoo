@@ -116,13 +116,16 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
 
   const isRemoteGenerationDisabled = apiHealthStatus === 'disabled';
 
-  const { selectedPlugins, pluginConfig, editIndex } = useMemo(() => {
+  const { selectedPlugins, pluginConfig, editIndex, entries } = useMemo(() => {
+    const entries: Record<string, Config['plugins']> = Object.create(null);
     const editIndex = new Map<Plugin, number>();
     const pluginConfig: LocalPluginConfig = Object.create(null);
     // Edit the first incomplete instance, otherwise the last supplied config.
     // Store the index because YAML aliases can share the exact same config.
     config.plugins.forEach((entry, index) => {
       const id = pluginId(entry) as Plugin;
+      entries[id] ??= [];
+      entries[id].push(entry);
       if (!isRegularPlugin(id)) {
         return;
       }
@@ -136,7 +139,7 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
       editIndex.set(id, index);
       pluginConfig[id] = options ?? {};
     });
-    return { selectedPlugins: new Set(editIndex.keys()), pluginConfig, editIndex };
+    return { selectedPlugins: new Set(editIndex.keys()), pluginConfig, editIndex, entries };
   }, [config.plugins]);
 
   const [activeTab, setActiveTab] = useState<string>('plugins');
@@ -186,14 +189,9 @@ export default function Plugins({ onNext, onBack }: PluginsProps) {
   const setSelectedPlugins = useCallback(
     (selection: Set<Plugin>) => {
       // Keep every override for a selected ID, grouped in the new selection order.
-      saveRegularPlugins(
-        [...selection].flatMap((plugin) => {
-          const matches = config.plugins.filter((entry) => pluginId(entry) === plugin);
-          return matches.length ? matches : [plugin];
-        }),
-      );
+      saveRegularPlugins([...selection].flatMap((plugin) => entries[plugin] ?? [plugin]));
     },
-    [config.plugins, saveRegularPlugins],
+    [entries, saveRegularPlugins],
   );
 
   const updatePluginConfig = useCallback(
