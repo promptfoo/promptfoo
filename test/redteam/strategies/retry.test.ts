@@ -57,6 +57,16 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('retry strategy', () => {
+  it('keeps distinct graders for the same replay without duplicating identical failures', async () => {
+    await storeResults(
+      ['A', 'B', 'B'].map((value) => ({
+        testCase: { ...seed, assert: [{ type: 'equals' as const, value }] },
+      })),
+    );
+    const tests = await addRetryTestCases([seed], 'prompt', { targetIds, numTests: 2 });
+    expect(tests).toMatchObject([{ assert: [{ value: 'B' }] }, { assert: [{ value: 'A' }] }]);
+  });
+
   it('requires a target for the historical lookup', async () => {
     await expect(addRetryTestCases([seed], 'prompt', {})).rejects.toThrow('No target IDs');
   });

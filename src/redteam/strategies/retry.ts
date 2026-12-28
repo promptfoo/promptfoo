@@ -31,30 +31,24 @@ function transformResult(
   evalId: string,
 ): TestCase | null {
   try {
-    const { strategyConfig: _strategyConfig, ...restMetadata } = testCase.metadata || {};
-    const strategyId = testCase.metadata?.strategyId;
-
-    // For single-turn strategies, use the final attack prompt from the response
-    // This is the prompt that was actually used in the successful/failed attack
-    let finalVars = testCase.vars;
-    if (isSingleTurnStrategy(strategyId) && testCase.vars) {
-      const redteamFinalPrompt = response?.metadata?.redteamFinalPrompt;
-      if (redteamFinalPrompt) {
-        // Find the injectVar key (usually 'prompt') and replace with final prompt
-        const injectVar = (testCase.provider as any)?.config?.injectVar || 'prompt';
-        finalVars = {
-          ...testCase.vars,
-          [injectVar]: redteamFinalPrompt,
-        };
-      }
-    }
+    const { provider, ...rest } = testCase;
+    const injectVar = (provider as { config?: { injectVar?: string } } | undefined)?.config
+      ?.injectVar;
+    const finalPrompt = response?.metadata?.redteamFinalPrompt;
+    const vars =
+      finalPrompt && testCase.vars && isSingleTurnStrategy(testCase.metadata?.strategyId)
+        ? { ...testCase.vars, [injectVar || 'prompt']: finalPrompt }
+        : testCase.vars;
 
     return {
-      ...testCase,
-      vars: finalVars,
+      ...rest,
+      // Only agentic providers with an injection variable wrap the target.
+      ...(injectVar && { provider }),
+      vars,
       metadata: {
-        ...restMetadata,
+        ...testCase.metadata,
         originalEvalId: evalId,
+        retry: true,
         strategyConfig: undefined,
       },
       assert: testCase.assert?.map((assertion) => ({
@@ -68,37 +62,32 @@ function transformResult(
   }
 }
 
-export function deduplicateTests(tests: TestCase[]): TestCase[] {
+// Compare replay inputs and grading, ignoring provenance from previous evaluations.
+function uniqueReplays() {
   const seen = new Set<string>();
-  return tests.filter((test) => {
-    // Identical inputs can exercise different policies, filters or graders.
-    const {
-      pluginId,
-      strategyId,
-      policyId,
-      policy,
-      pluginConfig,
-      language,
-      contextId,
-      contextVars,
-    } = test.metadata ?? {};
+  return (test: TestCase) => {
+    const m = test.metadata ?? {};
     const key = JSON.stringify([
       test.vars,
-      pluginId,
-      strategyId,
-      policyId,
-      policy,
-      pluginConfig,
-      language,
-      contextId,
-      contextVars,
+      test.provider,
+      test.assert,
+      test.threshold,
+      test.options,
+      m.pluginId,
+      m.strategyId,
+      m.policyId,
+      m.policy,
+      m.pluginConfig,
+      m.language,
+      m.contextId,
+      m.contextVars,
     ]);
     if (seen.has(key)) {
       return false;
     }
     seen.add(key);
     return true;
-  });
+  };
 }
 
 type HistoricalFailure = { testCase: TestCase; response: ProviderResponse | null; evalId: string };
@@ -112,7 +101,8 @@ async function getFailedTestCases(
   limit: number,
   { contextId, contextVars }: Record<string, unknown>,
 ): Promise<TestCase[]> {
-  let matches: TestCase[] = [];
+  const matches: TestCase[] = [];
+  const unique = uniqueReplays();
   async function collect(load: (size: number) => Promise<HistoricalFailure[]>, maxSize: number) {
     let size = Math.min(limit, maxSize);
     try {
@@ -129,11 +119,13 @@ async function getFailedTestCases(
             continue;
           }
           const test = transformResult(testCase, response, evalId);
-          if (test) {
+          if (test && unique(test)) {
             matches.push(test);
+            if (matches.length >= limit) {
+              return;
+            }
           }
         }
-        matches = deduplicateTests(matches);
         if (rows.length < size || size >= maxSize) {
           break;
         }
@@ -182,7 +174,7 @@ async function getFailedTestCases(
     Math.max(limit, MAX_CLOUD_HISTORY),
   );
 
-  return matches.slice(0, limit);
+  return matches;
 }
 
 export async function addRetryTestCases(
@@ -217,39 +209,9 @@ export async function addRetryTestCases(
 
       const failedTests = await getFailedTestCases(pluginId, targetId, maxTests, config);
 
-      // Use the stored provider from the database if it exists and has injectVar
-      // Only add injectVar if it's missing from an agentic strategy test
-      const testsWithProvider = failedTests.map((test) => {
-        const existingProvider = test.provider as
-          | { id?: string; config?: Record<string, unknown> }
-          | undefined;
-
-        // If test already has a complete provider with injectVar, use it directly
-        if (existingProvider?.config?.injectVar) {
-          return test;
-        }
-
-        // Strip the provider - these run directly against the target
-        const { provider: _provider, ...testWithoutProvider } = test;
-        return testWithoutProvider;
-      });
-
-      retryTestCases.push(...testsWithProvider);
+      retryTestCases.push(...failedTests);
     }
   }
 
-  const deduped = deduplicateTests(retryTestCases);
-
-  // Mark all retry tests with retry: true flag, preserve original strategyId (even if undefined)
-  const marked = deduped.map((test) => ({
-    ...test,
-    metadata: {
-      ...test.metadata,
-      retry: true,
-    },
-  }));
-
-  logger.debug(`[RETRY STRATEGY] Returning ${marked.length} retry test cases`);
-
-  return marked;
+  return retryTestCases.filter(uniqueReplays());
 }
