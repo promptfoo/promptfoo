@@ -584,7 +584,7 @@ function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
   );
   // Preserve the first restriction, including booleans and numbers from YAML.
   const key = 'PROMPTFOO_DISABLE_SHARING';
-  const restricted = configs.find(({ env }) => parseEnvBool(String(env?.[key] ?? '')));
+  const restricted = configs.find(({ env }) => parseEnvBool(String(env?.[key])));
   if (restricted?.env) {
     combinedEnv[key] = restricted.env[key];
   }
