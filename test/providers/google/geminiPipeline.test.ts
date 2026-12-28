@@ -67,12 +67,13 @@ it.each([
   });
 });
 
-it('reports a Vertex API error before parsing subsequent frames', () => {
+it.each(facades)('reports a %s API error even after partial content', (facade) => {
   const data = [
+    { candidates: [{ content: { parts: [{ text: 'partial' }] } }] },
     { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } },
-    null,
+    null, {usageMetadata: {}},
   ];
-  expect(parseGeminiContent(data as GeminiApiResponse, 'vertex')).toEqual({
+  expect(parseGeminiContent(data as GeminiApiResponse, facade)).toEqual({
     kind: 'response',
     response: { error: 'Error 429: Quota exceeded' },
   });
@@ -133,35 +134,15 @@ describe.each(facades)('%s shared Gemini pipeline', (facade) => {
         ],
       },
       { candidates: [{ content: { parts: [{ text: 'world' }] } }] },
-      { candidates: [{ finishReason: 'STOP' }] },
-      { usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 } },
-    ] as GeminiApiResponse;
-    const parsed = parseGeminiContent(data, facade);
-    expect(parsed.kind).toBe('content');
-    if (parsed.kind === 'content') {
-      expect(parsed.output).toBe('Hello world');
-      expect(parsed.lastData.usageMetadata?.totalTokenCount).toBe(5);
-      expect(parsed.safetyRatings).toMatchObject([{ probability: 'HIGH' }]);
-    }
-  });
-
-  it('keeps terminal candidate state bounded while retaining content and safety', () => {
-    const content = { parts: [{ text: 'partial' }] };
-    const safetyRatings = [
-      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'HIGH', blocked: false },
-    ];
-    const data = [
-      { candidates: [{ content, safetyRatings }] },
       ...Array.from({ length: 200 }, (_, i) => ({
         candidates: [{ finishReason: 'STOP', [`extra${i}`]: i }],
       })),
+      { usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 } },
     ] as GeminiApiResponse;
-    const parsed = parseGeminiContent(data, facade);
-
-    expect(parsed).toEqual({
+    expect(parseGeminiContent(data, facade)).toEqual({
       kind: 'content',
-      output: 'partial',
-      safetyRatings,
+      output: 'Hello world',
+      safetyRatings: [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', probability: 'HIGH', blocked: false }],
       data,
       lastData: data[data.length - 1],
     });

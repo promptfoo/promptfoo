@@ -13,7 +13,7 @@ import {
 
 import type { CallApiContextParams, ProviderResponse, TokenUsage } from '../../types/index';
 import type { GoogleProviderConfig, Tool } from './types';
-import type { GeminiApiResponse, GeminiErrorResponse, GeminiResponseData } from './util';
+import type { GeminiApiResponse, GeminiResponseData } from './util';
 
 type GeminiFacade = 'ai-studio' | 'vertex';
 
@@ -103,15 +103,13 @@ export function parseGeminiContent(
   if (!isVertex && !lastData) {
     return respond({ error: `No response data found in response: ${JSON.stringify(data)}` });
   }
-  if (isVertex) {
-    const error = (frames[0] as GeminiErrorResponse | undefined)?.error;
-    if (error) {
-      return respond({ error: `Error ${error.code}: ${error.message}` });
-    }
-  }
   let output: ReturnType<typeof formatCandidateContents> | undefined;
   let safetyRatings: ReturnType<typeof getCandidate>['safetyRatings'] | undefined;
-  for (const datum of chunks) {
+  for (const frame of frames) {
+    if (frame && 'error' in frame) {
+      return respond({ error: `Error ${frame.error.code}: ${frame.error.message}` });
+    }
+    const datum = frame as GeminiResponseData;
     const promptBlock = isVertex ? getPromptBlockResponse(datum) : undefined;
     if (promptBlock) {
       return respond(promptBlock);
@@ -160,27 +158,21 @@ export function getGeminiTokenUsage(
   usage: GeminiResponseData['usageMetadata'],
   facade: GeminiFacade,
 ): TokenUsage {
-  const reasoning =
-    usage?.thoughtsTokenCount === undefined
-      ? {}
-      : {
-          completionDetails: {
-            reasoning: usage.thoughtsTokenCount,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        };
-  const legacyVertex = facade === 'vertex';
+  const fallback = facade === 'vertex' ? 0 : undefined;
+  const prompt = usage?.promptTokenCount ?? fallback;
   return {
-    prompt:
-      usage?.promptTokenCount === undefined && !legacyVertex
-        ? undefined
-        : (usage?.promptTokenCount || 0) + (usage?.toolUsePromptTokenCount ?? 0),
-    completion: legacyVertex ? usage?.candidatesTokenCount || 0 : usage?.candidatesTokenCount,
-    total: legacyVertex ? usage?.totalTokenCount || 0 : usage?.totalTokenCount,
-    ...(!legacyVertex && { numRequests: 1 }),
+    prompt: prompt === undefined ? undefined : prompt + (usage?.toolUsePromptTokenCount ?? 0),
+    completion: usage?.candidatesTokenCount ?? fallback,
+    total: usage?.totalTokenCount ?? fallback,
+    ...(facade === 'ai-studio' && { numRequests: 1 }),
     ...(usage?.cachedContentTokenCount !== undefined && { cached: usage.cachedContentTokenCount }),
-    ...reasoning,
+    ...(usage?.thoughtsTokenCount !== undefined && {
+      completionDetails: {
+        reasoning: usage.thoughtsTokenCount,
+        acceptedPrediction: 0,
+        rejectedPrediction: 0,
+      },
+    }),
   };
 }
 
