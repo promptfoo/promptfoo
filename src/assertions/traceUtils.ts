@@ -1,7 +1,5 @@
 import { traceAttributesError } from '../contracts/validators/traceAssertionConfig';
 
-import type { Assertion, GradingResult } from '../types/index';
-
 /**
  * Shared utilities for trace assertions
  */
@@ -48,14 +46,14 @@ export function renderTraceFilters<T>(config: T, vars: Record<string, unknown>):
 }
 
 /** An absent required span is missing evidence, even for an inverse assertion. */
-export function traceVerdict(
-  assertion: Assertion,
+export function traceVerdict<T extends { type: string }>(
+  assertion: T,
   inverse: boolean,
   satisfied: boolean,
   reason: string,
   attributes?: TraceSpanAttributeFilter,
   missingRequired = false,
-): GradingResult {
+) {
   const pass = !missingRequired && (inverse ? !satisfied : satisfied);
   if (inverse) {
     reason = `${assertion.type} ${pass ? 'passed' : 'failed'}. ${reason}`;
