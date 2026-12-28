@@ -111,3 +111,20 @@ it('hides an unknown category and can show a known category after selection chan
   rerender(drawer('bola'));
   expect(screen.getByText('No tests have been run for this category.')).toBeVisible();
 });
+
+it('opens result details with images scoped to the report', async () => {
+  const hash = 'b'.repeat(64);
+  const messages = JSON.stringify([
+    { role: 'assistant', contentType: 'image', content: 'promptfoo://blob/' + hash },
+  ]);
+  const result = {
+    prompt: { raw: 'attack', label: 'attack' },
+    response: { output: 'reply' },
+    metadata: { messages },
+  } as EvaluateResult;
+  const failures = [{ prompt: 'attack', output: 'reply', result }];
+  renderWithLogs(<RiskCategoryDrawer {...props} failures={failures} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+  await userEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+  expect(screen.getByRole('img')).toHaveAttribute('src', '/api/blobs/' + hash + '?evalId=scan');
+});

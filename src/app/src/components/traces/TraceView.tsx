@@ -1,13 +1,12 @@
-import { useCallback } from 'react';
-
 import { Alert, AlertContent, AlertDescription, AlertTitle } from '@app/components/ui/alert';
 import { Button } from '@app/components/ui/button';
 import { Download } from 'lucide-react';
 import TraceTimeline from './TraceTimeline';
-import type { TraceSpan } from '@promptfoo/types/tracing';
+import type { TraceData, TraceSpan } from '@promptfoo/types/tracing';
 
 export interface Trace {
   traceId: string;
+  metadata?: TraceData['metadata'];
   testCaseId?: string | number;
   spans?: Partial<TraceSpan>[];
 }
@@ -27,7 +26,6 @@ export default function TraceView({
   promptIndex,
   traces = [],
 }: TraceViewProps) {
-  // Validate props BEFORE hooks to comply with Rules of Hooks
   if (!evaluationId) {
     return null;
   }
@@ -40,66 +38,39 @@ export default function TraceView({
     );
   }
 
-  // Hooks after early returns (evaluationId is guaranteed to exist here)
-  const handleExportTraces = useCallback(
-    (tracesToExport: Trace[]) => {
-      const exportData = {
-        evaluationId,
-        testCaseId,
-        exportedAt: new Date().toISOString(),
-        traces: tracesToExport,
-      };
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `traces-${evaluationId}${testCaseId ? `-${testCaseId}` : ''}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-    },
-    [evaluationId, testCaseId],
-  );
-
-  // Filter traces with try-direct-match then fallback approach
-  const isComposedId = (id: unknown): id is string =>
-    typeof id === 'string' && /^\d+-\d+$/.test(id);
-
-  const matchesIndices = (id: unknown, ti?: number, pi?: number) => {
-    if (!isComposedId(id) || ti === undefined || pi === undefined) {
-      return false;
-    }
-    const [a, b] = id.split('-');
-    return Number.parseInt(a, 10) === ti && Number.parseInt(b, 10) === pi;
+  const handleExportTraces = (tracesToExport: Trace[]) => {
+    const exportData = {
+      evaluationId,
+      testCaseId,
+      exportedAt: new Date().toISOString(),
+      traces: tracesToExport,
+    };
+    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `traces-${evaluationId}${testCaseId ? `-${testCaseId}` : ''}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  // biome-ignore lint/suspicious/noExplicitAny: FIXME: We are getting confused between Trace and TraceData somewhere in here
-  let filteredTraces: any[] = traces;
-
-  if (traces.length > 0) {
-    if (testCaseId) {
-      // Try direct testCaseId match first
-      const directMatches = traces.filter((trace) => trace.testCaseId === testCaseId);
-
-      if (directMatches.length > 0) {
-        filteredTraces = directMatches;
-      } else if (testIndex !== undefined && promptIndex !== undefined) {
-        // Fallback: try index-based matching on composed trace.testCaseId
-        filteredTraces = traces.filter((trace) =>
-          matchesIndices(trace.testCaseId, testIndex, promptIndex),
-        );
-      } else {
-        // No direct match and no indices for fallback
-        filteredTraces = [];
-      }
-    } else if (testIndex !== undefined && promptIndex !== undefined) {
-      // No testCaseId but indices provided - try index-based filtering
-      filteredTraces = traces.filter((trace) =>
-        matchesIndices(trace.testCaseId, testIndex, promptIndex),
-      );
-    }
-    // If no testCaseId and no indices, show all traces for the evaluation
+  // Custom test IDs can be shared by multiple outputs. Honor recorded coordinates
+  // when available and keep the legacy composed-ID fallback.
+  const candidates = traces.filter(
+    ({ metadata }) =>
+      (testIndex === undefined || metadata?.testIdx == null || metadata.testIdx === testIndex) &&
+      (promptIndex === undefined ||
+        metadata?.promptIdx == null ||
+        metadata.promptIdx === promptIndex),
+  );
+  const direct = testCaseId ? candidates.filter((trace) => trace.testCaseId === testCaseId) : [];
+  let filteredTraces = testCaseId ? direct : candidates;
+  if (!direct.length && testIndex !== undefined && promptIndex !== undefined) {
+    filteredTraces = candidates.filter(
+      (trace) => trace.testCaseId === `${testIndex}-${promptIndex}`,
+    );
   }
 
   if (filteredTraces.length === 0 && (testCaseId || testIndex !== undefined)) {
@@ -146,7 +117,7 @@ export default function TraceView({
           key={`trace-${trace.traceId}-${index}`}
           className={index < filteredTraces.length - 1 ? 'mb-6' : ''}
         >
-          <TraceTimeline trace={trace} />
+          <TraceTimeline trace={trace as TraceData} />
         </div>
       ))}
     </div>

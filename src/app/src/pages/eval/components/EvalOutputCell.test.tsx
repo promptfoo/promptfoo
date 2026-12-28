@@ -750,3 +750,19 @@ describe('media', () => {
     expect(screen.queryByText(/Model:|Size:|Duration:/)).not.toBeInTheDocument();
   });
 });
+
+it.each(['error', 'load'])(
+  'refreshes failed media and preserves recovered media after %s',
+  (event) => {
+    const output = { images: [{ blobRef }] };
+    const props = { evaluationId: event };
+    const { rerender } = renderCell(output, props);
+    const original = screen.getByRole('img');
+    expect(original).toHaveAttribute('src', blobUrl + '?evalId=' + event);
+    act(() => {
+      original.dispatchEvent(new Event(event));
+    });
+    rerender(cell({ ...output }, props));
+    expect(screen.getByRole('img') === original).toBe(event === 'load');
+  },
+);

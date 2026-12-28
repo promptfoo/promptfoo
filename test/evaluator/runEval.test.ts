@@ -100,6 +100,7 @@ describe('runEval', () => {
 
     const [input, context] = provider.callApi.mock.calls[0];
     expect(input).toBe('eval-1 test-3-prompt-4-repeat-2 2');
+    expect(context).toMatchObject({ evaluationId: 'eval-1', testIdx: 3, promptIdx: 4 });
     expect(context?.vars).toMatchObject({
       __evalId: 'eval-1',
       __evalStepId: 'test-3-prompt-4-repeat-2',

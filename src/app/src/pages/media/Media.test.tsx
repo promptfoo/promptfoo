@@ -26,7 +26,11 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-const items = [mediaItem('first'), mediaItem('second'), mediaItem('third')];
+const items = [
+  mediaItem('first'),
+  { ...mediaItem('second'), url: '/api/blobs/second?evalId=eval-1' },
+  mediaItem('third'),
+];
 const success = (data: unknown) => Response.json({ success: true, data });
 const list = (rows: MediaItem[], flags: Partial<MediaLibraryResponse> = {}) =>
   success({ items: rows, total: rows.length, hasMore: false, ...flags });
@@ -414,7 +418,7 @@ it('downloads selected files and stops the remaining download when leaving the p
   const timers = useTestTimers();
   act(() => button('Download (2)').click());
   expect(files).toMatchObject([
-    { url: location.origin + '/preview/api/blobs/second', name: 'second.png' },
+    { url: location.origin + '/preview/api/blobs/second?evalId=eval-1', name: 'second.png' },
   ]);
   unmount();
   await timers.advanceByAsync(1000);

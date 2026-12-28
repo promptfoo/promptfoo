@@ -1,6 +1,7 @@
 import { dereference } from '@apidevtools/json-schema-ref-parser';
 import Ajv2020, { type AnySchemaObject } from 'ajv/dist/2020';
 import { describe, expect, it } from 'vitest';
+import { BLOB_MAX_BASE64_SIZE } from '../../src/blobs/constants';
 import { createServerOpenApiDocument } from '../../src/openapi/server';
 import { EvalSchemas } from '../../src/types/api/eval';
 import { TestCaseGenerationSchema } from '../../src/types/api/redteam';
@@ -184,10 +185,40 @@ describe('local server OpenAPI contract', () => {
       paths['/api/model-audit/scans/{id}']?.delete,
       paths['/api/providers/test']?.post,
       paths['/api/blobs/{hash}']?.get,
+      paths['/api/blobs']?.post,
+      paths['/api/eval/{id}/traces']?.post,
     ]) {
       const validate = ajv.compile(mediaSchema(operation?.responses?.[500]));
       expect(validate({ error: 'unavailable' }), operation?.operationId).toBe(true);
       expect(validate({}), operation?.operationId).toBe(false);
     }
   });
+});
+
+it('documents bounded trace appends and eval-scoped blob uploads', () => {
+  const target = '/api/eval/{id}/traces';
+  const traces = requestSchema(target);
+  expect(traces).toMatchObject({
+    maxItems: 1000,
+    items: { properties: { spans: { maxItems: 10000 } } },
+  });
+  expect(traces.description).toContain('20000 spans total');
+  expect(traces.description).toContain('1000000 characters');
+  expect(traces.items.properties.testCaseId.minLength).toBeUndefined();
+  expect(traces.items.properties.spans.items.properties.name.minLength).toBeUndefined();
+  expect(paths[target]?.post?.responses).toMatchObject({
+    204: { description: 'Traces added' },
+    409: { description: 'Trace ID already belongs to another evaluation' },
+  });
+  const blobs = '/api/blobs';
+  const upload = requestSchema(blobs);
+  expect(upload.required).toEqual(expect.arrayContaining(['data', 'mimeType', 'context']));
+  expect(upload.properties.context.required).toContain('evalId');
+  expect(upload.properties.data.maxLength).toBe(BLOB_MAX_BASE64_SIZE);
+  expect('IMAGE/PNG').toMatch(new RegExp(upload.properties.mimeType.pattern));
+  const responses = paths[blobs]?.post?.responses;
+  expect('A'.repeat(64)).toMatch(
+    new RegExp(mediaSchema(responses?.[200]).properties.ref.properties.hash.pattern),
+  );
+  expect(responses?.[413]).toMatchObject({ description: 'Blob exceeds maximum size' });
 });

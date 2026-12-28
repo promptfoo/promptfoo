@@ -6,6 +6,7 @@ import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
 import { selectEvalIds } from '../database/selectEvalIds';
 import {
+  blobReferencesTable,
   datasetsTable,
   evalResultsTable,
   evalsTable,
@@ -23,6 +24,7 @@ import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
 import {
   type CompletedPrompt,
+  type EvalResultsFilterMode,
   type EvalRuntimeOptions,
   type EvalSummary,
   type EvaluateResult,
@@ -35,6 +37,7 @@ import {
   type RepeatStabilitySummary,
   ResultFailureReason,
   type ResultsFile,
+  type TraceData,
   type UnifiedConfig,
 } from '../types/index';
 import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
@@ -78,8 +81,6 @@ import EvalResult, {
   stripTraceLinkageFromMetadata,
 } from './evalResult';
 import { generateIdFromPrompt } from './prompt';
-
-import type { EvalResultsFilterMode, TraceData } from '../types/index';
 
 /**
  * Database query result type interfaces
@@ -1579,6 +1580,16 @@ export default class Eval {
     };
   }
 
+  async appendTraces(traces: TraceData[]): Promise<boolean> {
+    // The trace store normalizes each span's status into statusCode/statusMessage on write.
+    const imported = await getTraceStore().importTraces(this.id, traces);
+    if (imported) {
+      // Shared traces arrive after results; refresh any open viewers.
+      notifyEvaluationChanged(this.id);
+    }
+    return imported;
+  }
+
   async getTraces(): Promise<TraceData[]> {
     try {
       const traceStore = getTraceStore();
@@ -1709,6 +1720,14 @@ export default class Eval {
         INSERT INTO ${evalsToDatasetsTable} (eval_id, dataset_id)
         SELECT ${id}, dataset_id FROM ${evalsToDatasetsTable} WHERE eval_id = ${this.id} LIMIT 1
         ON CONFLICT DO NOTHING
+      `);
+
+      // Preserve provenance and trust markers while assigning fresh opaque reference IDs.
+      await tx.run(sql`
+        INSERT INTO ${blobReferencesTable}
+          (id, blob_hash, eval_id, test_idx, prompt_idx, location, kind, created_at)
+        SELECT lower(hex(randomblob(16))), blob_hash, ${id}, test_idx, prompt_idx, location, kind, created_at
+        FROM ${blobReferencesTable} WHERE eval_id = ${this.id}
       `);
 
       // Copy results in batches to avoid memory exhaustion

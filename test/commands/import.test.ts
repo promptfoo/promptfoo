@@ -452,7 +452,7 @@ it.each([
     data.results.results = data.results.results.slice(0, 1);
     const hash = file.hash;
     const api = request(express().use('/api/blobs', blobsRouter));
-    const url = '/api/blobs/' + hash;
+    const url = '/api/blobs/' + hash + '?evalId=' + encodeURIComponent(data.evalId);
     const destination = 'https://storage.example.invalid/' + hash;
     const getUrl = vi.spyOn(provider, 'getUrl').mockResolvedValue(destination);
     await api.get(url).expect(404);
@@ -463,6 +463,7 @@ it.each([
       await db.all(sql`SELECT eval_id, location FROM blob_references WHERE blob_hash = ${hash}`),
     ).toEqual([{ eval_id: data.evalId, location: 'import' }]);
     expect(await exportMedia(data.evalId)).toMatchObject([{ ...file, mimeType }]);
+    await db.run(sql`UPDATE blob_assets SET provider='s3' WHERE hash=${hash}`);
     if (redirect) {
       await api.get(url).expect(302).expect('Location', destination);
       expect(getUrl.mock.calls[0][0]).toBe(hash);

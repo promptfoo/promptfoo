@@ -37,3 +37,18 @@ it.each([
   expect(await uploadBlobRemote(data, 'audio/ogg')).toBeNull();
   expect(send).not.toHaveBeenCalled();
 });
+
+it('uploads to a self-hosted target using only explicit credentials', async () => {
+  vi.stubEnv('PROMPTFOO_API_KEY', undefined);
+  const target = {
+    url: 'https://self-hosted.example/api/blobs',
+    authHeaders: { 'X-Share-Token': 'test' },
+  };
+  expect((await uploadBlobRemote(data, 'audio/ogg', { evalId: 'remote' }, target))?.ref.hash).toBe(
+    clipHash,
+  );
+  const [request] = send.mock.calls[0];
+  expect(request.url).toBe(target.url);
+  expect(request.headers.get('X-Share-Token')).toBe('test');
+  expect(request.headers.has('authorization')).toBe(false);
+});

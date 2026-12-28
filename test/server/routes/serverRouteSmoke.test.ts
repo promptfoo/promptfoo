@@ -82,6 +82,8 @@ const smokeCases: SmokeCase[] = [
   ['get', '/api/eval/{id}/table', 400, { path: '/api/eval/eval-1/table?limit=abc' }],
   ['get', '/api/eval/{id}/metadata-keys', 400, { path: '/api/eval/ab/metadata-keys' }],
   ['get', '/api/eval/{id}/metadata-values', 400, { path: '/api/eval/eval-1/metadata-values' }],
+  ['post', '/api/blobs', 400, { body: {} }],
+  ['post', '/api/eval/{id}/traces', 400, { path: '/api/eval/eval-1/traces', body: {} }],
   ['post', '/api/eval/{id}/results', 400, { path: '/api/eval/eval-1/results', body: {} }],
   ['post', '/api/eval/replay', 400, { body: {} }],
   [

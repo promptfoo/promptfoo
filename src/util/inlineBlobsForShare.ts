@@ -126,7 +126,10 @@ function inlineValue(
       const payload = cache.get(blobHash);
       if (payload) {
         delete next.blobRef;
-        if (next.data == null) {
+        if (payload.mimeType.startsWith('video/')) {
+          // Older viewers read inline video through the existing URL field.
+          next.url = payload.dataUrl;
+        } else if (next.data == null) {
           next.data = payload.base64;
         }
         if (!next.format && payload.mimeType.includes('/')) {

@@ -815,6 +815,74 @@ describe('variable cells', () => {
     };
   }
 
+  it.each([
+    ['provider', 'other', 'other'],
+    ['transform', 'other', 'other'],
+    ['primary', 'other', 'sample'],
+    ['provider', 'unselected', 'sample'],
+    ['transform', 'unselected', 'sample'],
+  ])('scopes %s media from %s to a trusted owner', (kind, sourceEvalId, owner) => {
+    settings.setState({
+      inComparisonMode: true,
+      comparisonEvalIds: ['other'],
+      renderMarkdown: true,
+    });
+    const hash = 'a'.repeat(64);
+    const blob = 'promptfoo://blob/' + hash;
+    const markdown = '![sample](/api/blobs/' + hash + '?evalId=private)';
+    const comparison = {
+      ...output,
+      id: 'second',
+      sourceEvalId,
+      text: blob,
+      ...(kind === 'provider'
+        ? { response: { prompt: blob } }
+        : { metadata: { transformDisplayVars: { prompt: markdown } } }),
+    };
+    renderTable(variables(['prompt'], [kind === 'primary' ? markdown : ''], [output, comparison]), {
+      maxTextLength: 1000,
+    });
+    const images = screen.getAllByRole('img');
+    const expected = '/api/blobs/' + hash + '?evalId=';
+    expect(images[0]).toHaveAttribute('src', expected + owner);
+    expect(images[images.length - 1]).toHaveAttribute(
+      'src',
+      expected + (sourceEvalId === 'other' ? 'other' : 'sample'),
+    );
+  });
+
+  it.each(['other-test', undefined])(
+    'opens the compared trace at its original prompt and test coordinates (%s)',
+    async (sourceTestCaseId) => {
+      settings.setState({ inComparisonMode: true, comparisonEvalIds: ['other'] });
+      const compared = {
+        ...output,
+        id: 'second',
+        sourceEvalId: 'other',
+        sourcePromptIndex: 0,
+        sourceTestCaseId,
+      };
+      const testCaseId = sourceTestCaseId ?? compared.id;
+      const traces = [0, 1].map((promptIdx) => ({
+        traceId: 'trace' + promptIdx,
+        testCaseId,
+        metadata: { promptIdx },
+        spans: [{ spanId: 's', name: 'span', startTime: 0 }],
+      }));
+      const previous = request.getMockImplementation()!;
+      request.mockImplementation((url, init) =>
+        String(url).endsWith('/api/traces/evaluation/other')
+          ? Promise.resolve(Response.json({ traces }))
+          : previous(url, init),
+      );
+      renderTable(variables([], [], [output, compared], { testCaseId: 'main' }));
+      await userEvent.click(screen.getAllByRole('button', { name: details })[1]);
+      await userEvent.click(await screen.findByRole('tab', { name: 'Traces' }));
+      expect(screen.getByText('Trace ID: trace0')).toBeVisible();
+      expect(screen.queryByText('Trace ID: trace1')).toBeNull();
+    },
+  );
+
   it('uses the first reported prompt only for the injection variable, filling empty values from transforms', () => {
     store.setState({ config: { redteam } });
     const data = variables(
@@ -955,7 +1023,10 @@ describe('variable cells', () => {
     );
     act(() => store.setState({ table: audioTable('promptfoo://blob/new') }));
     expect(container.querySelector('audio')).not.toBe(player);
-    expect(container.querySelector('audio source')).toHaveAttribute('src', '/proxy/api/blobs/new');
+    expect(container.querySelector('audio source')).toHaveAttribute(
+      'src',
+      '/proxy/api/blobs/new?evalId=sample',
+    );
     expect(screen.getByText('Speak softly')).toBeVisible();
     act(() => store.setState({ table: audioTable('promptfoo://blob//') }));
     expect(screen.getByText('Failed to load audio')).toBeVisible();

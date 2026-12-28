@@ -135,6 +135,8 @@ interface EvalOutputPromptDialogProps {
   onResetFilters?: () => void;
   onReplay?: (params: ReplayEvaluationParams) => Promise<ReplayEvaluationResult>;
   fetchTraces?: (evaluationId: string, signal: AbortSignal) => Promise<Trace[]>;
+  /** Changes when the backing eval row is refreshed, including after late trace imports. */
+  traceRefreshToken?: unknown;
   cloudConfig?: CloudConfigData | null;
   readOnly?: boolean;
 }
@@ -157,6 +159,7 @@ export default function EvalOutputPromptDialog({
   onResetFilters,
   onReplay,
   fetchTraces,
+  traceRefreshToken,
   cloudConfig,
   readOnly = false,
 }: EvalOutputPromptDialogProps) {
@@ -186,8 +189,10 @@ export default function EvalOutputPromptDialog({
     };
   }, [prompt]);
 
-  // Fetch traces once when evaluationId changes
+  // Fetch traces when the eval changes or a scoped eval refresh delivers late trace data.
   useEffect(() => {
+    // The token is intentionally value-agnostic; its identity change is the refresh signal.
+    void traceRefreshToken;
     let isActive = true;
     const controller = new AbortController();
 
@@ -215,7 +220,7 @@ export default function EvalOutputPromptDialog({
       isActive = false;
       controller.abort();
     };
-  }, [evaluationId, fetchTraces]);
+  }, [evaluationId, fetchTraces, traceRefreshToken]);
 
   const copyFieldToClipboard = async (key: string, text: string) => {
     const timers = copyTimers.current;
@@ -444,17 +449,21 @@ export default function EvalOutputPromptDialog({
               <TabsContent value="messages" className="mt-0">
                 {parsedMessages.length > 0 && (
                   <ChatMessages
+                    evaluationId={evaluationId}
                     messages={parsedMessages}
                     displayTurnCount={parsedMessages.length > 2}
                     maxTurns={Math.ceil(parsedMessages.length / 2)}
+                    mediaRefreshToken={traceRefreshToken}
                   />
                 )}
                 {redteamHistoryMessages.length > 0 && (
                   <div className={parsedMessages.length > 0 ? 'mt-6' : ''}>
                     <ChatMessages
+                      evaluationId={evaluationId}
                       messages={redteamHistoryMessages}
                       displayTurnCount={redteamHistoryMessages.length > 2}
                       maxTurns={Math.ceil(redteamHistoryMessages.length / 2)}
+                      mediaRefreshToken={traceRefreshToken}
                     />
                   </div>
                 )}
