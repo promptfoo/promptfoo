@@ -1640,8 +1640,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         onResponse?: (snapshot: OpenAIResponsesResponse) => void,
       ) => {
         const receivedAt = Date.now();
-        const headers = Object.fromEntries(response.headers.entries());
-        recordHeaderReceipt(headers, receivedAt);
+        // Keep wire metadata even if reading the body throws before a terminal frame.
+        status = response.status;
+        statusText = response.statusText;
+        responseHeaders = Object.fromEntries(response.headers.entries());
+        recordHeaderReceipt(responseHeaders, receivedAt);
         const data: OpenAIResponsesResponse = response.ok
           ? await readResponsesStream(response, 'OpenAI', logger, onResponse, {
               signal,
@@ -1651,7 +1654,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               classifyError: classifyOpenAiGatewayStreamError,
             })
           : await readBoundedErrorBody(response, signal);
-        return { data, status: response.status, statusText: response.statusText, headers };
+        return { data, status, statusText, headers: responseHeaders };
       };
 
       if (body.stream && body.background) {
@@ -1754,12 +1757,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
             abortSignal?.removeEventListener('abort', abortStream);
           }
         })();
-        ({
-          data,
-          status,
-          statusText,
-          headers: responseHeaders,
-        } = await Promise.race([streamCompletion, pendingCreationCancellation]));
+        ({ data } = await Promise.race([streamCompletion, pendingCreationCancellation]));
       } else if (body.stream) {
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeout);
@@ -1786,7 +1784,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               }),
           );
           const result = await readStream(response, signal);
-          ({ data, status, statusText, headers: responseHeaders } = result);
+          data = result.data;
           if (response.ok) {
             observeResponse?.({ ...result, cached: false });
           }
