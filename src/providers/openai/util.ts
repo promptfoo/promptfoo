@@ -1342,6 +1342,8 @@ export function getOpenAICacheReadInputTokens(usage: any): number | undefined {
   return isSafeTokenCount(value) ? value : undefined;
 }
 
+export { isSafeTokenCount };
+
 export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
   for (const value of [
     usage?.prompt_tokens_details?.cache_write_tokens,

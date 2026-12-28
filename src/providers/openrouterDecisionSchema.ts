@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { z } from 'zod';
 import { keyedObject, sameKeys } from './decisionSchema';
+import { isSafeTokenCount } from './openai/util';
 import { calculateOpenRouterResponseCost, getOpenRouterBillingMetadata } from './openrouterBilling';
 import { getResponsesTokenUsage } from './responses/processor';
 
@@ -213,7 +214,7 @@ export function parseAnswers(questions: Questions, data: unknown) {
     : undefined;
 }
 
-const tokenCount = z.int().nonnegative();
+const tokenCount = z.number().refine(isSafeTokenCount);
 const responseSchema = z.object({
   model: z.string().min(1),
   usage: z
@@ -226,8 +227,7 @@ const responseSchema = z.object({
       input_tokens_details: z.object({ cached_tokens: tokenCount.optional() }).optional(),
     })
     .refine(
-      ({ input_tokens, output_tokens, input_tokens_details }) =>
-        Number.isSafeInteger(input_tokens + output_tokens) &&
+      ({ input_tokens, input_tokens_details }) =>
         (input_tokens_details?.cached_tokens ?? 0) <= input_tokens,
     ),
   truncated: z.boolean().optional(),

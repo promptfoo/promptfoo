@@ -233,7 +233,7 @@ describe('OpenRouter Decisions', () => {
     { answers: {} },
     { usage: { input_tokens: -1, output_tokens: 0 } },
     { usage: { ...usage, input_tokens: 4 } },
-    { usage: { ...usage, output_tokens: Number.MAX_SAFE_INTEGER } },
+    { usage: { ...usage, output_tokens: 1_000_000_001 } },
   ])('rejects incomplete responses %j', async (data) => {
     reply(data);
     const result = await provider().callApi('ticket');
