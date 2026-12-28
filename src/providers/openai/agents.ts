@@ -675,14 +675,12 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
       release = resolve;
     });
     // A cancelled waiter releases its own turn while keeping the earlier turns in order.
-    const tail = previousRun
-      .then(() => finished)
-      .then(() => {
-        if (this.sessionQueues.get(session) === tail) {
-          this.sessionQueues.delete(session);
-        }
-      });
-    this.sessionQueues.set(session, tail);
+    // The weak key releases the settled tail with the session. A tail never carries
+    // a result or a rejection, so failed runs cannot poison the next turn.
+    this.sessionQueues.set(
+      session,
+      previousRun.then(() => finished),
+    );
 
     try {
       await waitForPromiseWithAbort(previousRun, signal);
