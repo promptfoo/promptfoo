@@ -141,6 +141,30 @@ describe('custom video examples', () => {
     },
   );
 
+  it.each([true, false])(
+    'reports HTTP cancellation (%s) despite a stuck socket',
+    async (confirmed) => {
+      const session = {
+        send: vi.fn().mockRejectedValue(new Error('Disconnected')),
+        cancel: vi.fn(() => new Promise(() => {})),
+        detach: vi.fn(),
+      };
+      const interactions = {
+        create: async () => ({ id: 'demo' }),
+        connect: async () => session,
+        cancel: confirmed
+          ? vi.fn().mockResolvedValue(undefined)
+          : vi.fn().mockRejectedValue(new Error()),
+      };
+      const { capture } = await load('genie.mjs');
+      await expect(capture(interactions, 'pond')).rejects.toThrow(
+        confirmed ? 'Disconnected' : 'Check Genie session demo. Cancellation was not confirmed.',
+      );
+      expect(session.cancel).toHaveBeenCalledOnce();
+      expect(session.detach).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([true, false])('stops Genie when completion is acknowledged: %s', async (acknowledge) => {
     const session = {
       send: vi.fn(),

@@ -77,13 +77,15 @@ export async function capture(interactions, prompt, abortSignal) {
     if (!completed || samples.length !== 2) throw new Error('Incomplete Genie session');
   } finally {
     if (!completed) {
-      // A failed or delayed socket close must not prevent server-side cancellation.
-      const [, confirmation] = await Promise.allSettled([
-        session?.cancel().catch(() => session.detach()),
-        interactions.cancel(id, {}, options),
-      ]);
-      if (confirmation.status === 'rejected') {
+      // The bounded HTTP request confirms cancellation. Never wait for a stalled socket.
+      const bestEffort = (close) => Promise.resolve().then(close).catch(() => {});
+      void bestEffort(() => session?.cancel());
+      try {
+        await interactions.cancel(id, {}, options);
+      } catch {
         throw new Error(`Check Genie session ${id}. Cancellation was not confirmed.`);
+      } finally {
+        void bestEffort(() => session?.detach());
       }
     }
   }
