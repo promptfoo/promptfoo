@@ -6,7 +6,7 @@ The agent reads a ledger and writes a two-line CSV to `/workspace/outputs/summar
 
 Use an OpenAI project key in `OPENAI_API_KEY` with `api.agents.read`, `api.agents.write`, and `api.responses.write`. The key belongs in the terminal running the eval. Keep it outside the sandbox.
 
-Run from the root of a Promptfoo checkout containing this example. The published CLI may lack artifact support.
+Run from the root of a Promptfoo checkout containing this example. Once this example and artifact support are published, you can also download the example with `npx promptfoo@latest init --example openai-agents-api/artifacts`.
 
 ```sh
 npm ci
