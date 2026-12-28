@@ -1,6 +1,7 @@
-import { render, screen, within } from '@testing-library/react';
+import useApiConfig from '@app/stores/apiConfig';
+import { act, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import HistoryPage from './page';
 
 function openHistory(showDatasetColumn = true) {
@@ -76,4 +77,19 @@ it('reports a failed history fetch', async () => {
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
   openHistory();
   expect(await screen.findByText(/Failed to load history/)).toBeVisible();
+});
+
+it('discards history belonging to the previous server when switching connections', async () => {
+  const initial = useApiConfig.getState();
+  onTestFinished(() => {
+    useApiConfig.setState(initial);
+  });
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ data: [record] }))
+    .mockResolvedValueOnce(Response.json({ data: [{ ...record, evalId: 'new-server' }] }));
+  openHistory();
+  await screen.findByRole('link', { name: 'eval-2' });
+  act(() => initial.setApiBaseUrl('/proxy'));
+  expect(screen.queryByRole('link', { name: 'eval-2' })).not.toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: 'new-server' })).toBeVisible();
 });
