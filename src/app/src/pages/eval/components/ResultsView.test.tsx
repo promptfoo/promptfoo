@@ -4,7 +4,7 @@ import { useStore as useEditorStore } from '@app/stores/evalConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -461,7 +461,13 @@ describe('delete', () => {
   );
 });
 
-it('preserves the deep link and history until a search changes the visible rows', async () => {
+it('preserves the deep link and history until a search changes the visible rows', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const router = renderView(
     [],
     '/eval/current?mode=failures&search=old&rowId=7#details-row-1-prompt-2',
@@ -469,16 +475,20 @@ it('preserves the deep link and history until a search changes the visible rows'
   expect(router.state.historyAction).toBe('POP');
   expect(router.state.location.hash).toBe('#details-row-1-prompt-2');
   const search = screen.getByDisplayValue('old');
-  await userEvent.clear(search);
-  await userEvent.type(search, 'new');
-  await screen.findByText('Search: new');
+  const user = userEvent.setup();
+  await user.clear(search);
+  await user.type(search, 'new');
+  expect(search).toHaveValue('new');
+  vi.setSystemTime(Date.now() + 300);
+  await screen.findByText('Search: new', {}, { timeout: 5000 });
   expect(router.state.historyAction).toBe('REPLACE');
   expect(router.state.location).toMatchObject({
     pathname: '/eval/current',
     search: '?mode=failures&search=new',
     hash: '',
   });
-  await userEvent.clear(search);
+  await user.clear(search);
+  vi.setSystemTime(Date.now() + 300);
   await waitFor(() => expect(router.state.location.search).toBe('?mode=failures'));
 });
 
@@ -638,7 +648,13 @@ describe('details', () => {
   });
 });
 
-it('follows search history and ignores pending input from the previous evaluation', async () => {
+it('follows search history and ignores pending input from the previous evaluation', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const router = renderView(['current', 'other'], '/eval/current?search=first');
   const search = screen.getByDisplayValue('first');
   await act(() => router.navigate('?search=next'));
@@ -648,12 +664,14 @@ it('follows search history and ignores pending input from the previous evaluatio
   expect(search).toHaveValue('first');
   await act(() => router.navigate(1));
   expect(search).toHaveValue('next');
-  fireEvent.change(search, { target: { value: 'stale' } });
+  const user = userEvent.setup();
+  await user.type(search, 'stale');
   await act(() => router.navigate('/eval/other?search=next'));
   expect(search).toHaveValue('next');
   await act(() => router.navigate('/eval/other'));
   expect(search).toHaveValue('');
-  fireEvent.change(search, { target: { value: 'typed' } });
+  await user.type(search, 'typed');
   await act(() => router.navigate('?mode=failures'));
+  vi.setSystemTime(Date.now() + 300);
   await waitFor(() => expect(router.state.location.search).toBe('?mode=failures&search=typed'));
 });
