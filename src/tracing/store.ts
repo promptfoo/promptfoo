@@ -7,7 +7,7 @@ import logger from '../logger';
 import { sanitizeTraceAttributes, UNRELIABLE_SPAN_ATTRIBUTE } from './sanitizeAttributes';
 import { filterTargetSpans, isRelevantSpan, matchesSpanFilter } from './spanFilter';
 
-import type { TraceData } from '../types/tracing';
+import type { TraceData, TraceSpan } from './types';
 
 export { UNRELIABLE_SPAN_ATTRIBUTE } from './sanitizeAttributes';
 
@@ -19,8 +19,8 @@ interface StoreTraceData extends Omit<TraceData, 'spans'> {
   metadata?: Record<string, any>;
 }
 
-export type SpanData = TraceData['spans'][number];
-export type { ParsedTrace } from '../types/tracing';
+export type SpanData = TraceSpan;
+export type { ParsedTrace } from './types';
 
 export interface TraceAttributeSanitizationOptions {
   sanitizeAttributes?: boolean;
