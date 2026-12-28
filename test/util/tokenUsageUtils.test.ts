@@ -15,6 +15,12 @@ import {
 import type { TokenUsage } from '../../src/types/shared';
 
 describe('tokenUsageUtils', () => {
+  it('derives missing totals before mutating an aliased input', () => {
+    const usage: TokenUsage = { prompt: 3 };
+    accumulateTokenUsage(usage, usage);
+    expect(usage).toMatchObject({ prompt: 6, total: 6 });
+  });
+
   it('preserves prior grading when a comparison reports partial incurred usage', () => {
     const usage: TokenUsage = { assertions: { total: 5 } };
     accumulateComparisonTokenUsage(usage, { total: 8, incurredTokenUsage: { total: 3 } });

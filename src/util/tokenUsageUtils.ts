@@ -40,7 +40,7 @@ export function createEmptyCompletionDetails(): Required<CompletionTokenDetails>
 /**
  * Create an empty assertions token usage object.
  */
-export function createEmptyAssertions(): NonNullable<TokenUsage['assertions']> {
+export function createEmptyAssertions() {
   return {
     total: 0,
     prompt: 0,
@@ -55,15 +55,7 @@ export function createEmptyAssertions(): NonNullable<TokenUsage['assertions']> {
  * Create an empty token usage object with all fields initialized to zero.
  */
 export function createEmptyTokenUsage(): NormalizedTokenUsage {
-  return {
-    prompt: 0,
-    completion: 0,
-    cached: 0,
-    total: 0,
-    numRequests: 0,
-    completionDetails: createEmptyCompletionDetails(),
-    assertions: createEmptyAssertions(),
-  };
+  return { ...createEmptyAssertions(), assertions: createEmptyAssertions() };
 }
 
 /**
@@ -134,13 +126,10 @@ export function accumulateTokenUsage(
   }
   // A provider may return the accumulator itself as its incurred breakdown.
   const incurred = reported === target ? cloneTokenUsageBreakdown(target) : reported;
-  accumulateBreakdown(target, update, incrementRequests);
+  const logical = update === target ? cloneTokenUsageBreakdown(update) : update;
+  accumulateBreakdown(target, logical, incrementRequests);
   if (target.incurredTokenUsage) {
-    accumulateBreakdown(
-      target.incurredTokenUsage,
-      incurred ?? cloneTokenUsageBreakdown(update),
-      incrementRequests,
-    );
+    accumulateBreakdown(target.incurredTokenUsage, incurred ?? logical, incrementRequests);
   }
 }
 
@@ -149,10 +138,10 @@ function accumulateBreakdown(
   update: TokenUsage,
   incrementRequests: boolean,
 ): void {
+  target.total = getAccumulatedTokenTotal(target) + getAccumulatedTokenTotal(update);
   target.prompt = addNumbers(target.prompt, update.prompt);
   target.completion = addNumbers(target.completion, update.completion);
   target.cached = addNumbers(target.cached, update.cached);
-  target.total = addNumbers(target.total, getAccumulatedTokenTotal(update));
 
   if (update.numRequests !== undefined) {
     target.numRequests = addNumbers(target.numRequests, update.numRequests);
