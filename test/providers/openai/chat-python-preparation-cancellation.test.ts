@@ -1,123 +1,75 @@
-import { watch } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as cache from '../../../src/cache';
+import { aroundEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import * as pythonUtils from '../../../src/python/pythonUtils';
-import { mockProcessEnv } from '../../util/utils';
+import { withoutCache } from './shared';
 
-import type { ApiProvider } from '../../../src/types';
-
-describe('public Chat Python tool preparation', () => {
-  let directory: string;
-  let restoreEnvironment: () => void;
-  let cacheWasEnabled: boolean;
-  let provider: ApiProvider | undefined;
-
-  beforeEach(async () => {
-    directory = await mkdtemp(path.join(os.tmpdir(), 'promptfoo-chat-python-preparation-'));
-    restoreEnvironment = mockProcessEnv({ OPENAI_API_KEY: 'fixture-key' });
-    cacheWasEnabled = cache.isCacheEnabled();
-    cache.disableCache();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fixture request'));
-  });
-
-  afterEach(async () => {
-    await provider?.cleanup?.();
-    provider = undefined;
-    vi.restoreAllMocks();
-    restoreEnvironment();
-    if (cacheWasEnabled) {
-      cache.enableCache();
-    }
-    await rm(directory, { recursive: true, force: true });
-  });
-
-  it('stops a canceled Python loader before it completes and permits a later call', async () => {
-    const file = path.join(directory, 'tools.py');
-    await writeFile(
-      file,
-      `from pathlib import Path
+const script = `from pathlib import Path
 import time
 
 def get_tools():
     directory = Path(__file__).parent
-    (directory / "started").write_text("started")
-    while not (directory / "release").exists():
+    (directory / 'started').touch()
+    deadline = time.monotonic() + 10
+    while not (directory / 'release').exists() and time.monotonic() < deadline:
         time.sleep(0.01)
-    (directory / "finished").write_text("finished")
-    return []
-`,
-    );
-    const runPython = vi.spyOn(pythonUtils, 'runPython');
-    provider = await loadApiProvider('openai:chat:gpt-4o', {
-      options: { config: { tools: `file://${file}:get_tools`, maxRetries: 0 } },
-    });
-    const controller = new AbortController();
-    const reason = Object.assign(new Error('cancel held Python preparation'), {
-      name: 'AbortError',
-    });
-    const watcher = watch(directory);
-    const started = new Promise<void>((resolve, reject) => {
-      watcher.on('change', (_event, filename) => {
-        if (filename?.toString() === 'started') {
-          resolve();
-        }
-      });
-      watcher.on('error', reject);
-    });
-    let outcome: unknown;
-    const pending = provider.callApi('fixture', undefined, { abortSignal: controller.signal }).then(
-      (value) => {
-        outcome = value;
-      },
-      (error) => {
-        outcome = error;
-      },
-    );
-    try {
-      await Promise.race([
-        started,
-        pending.then(() => {
-          throw new Error('Python preparation settled before its readiness signal', {
-            cause: outcome,
-          });
-        }),
-      ]);
-      controller.abort(reason);
-      await vi.waitFor(() => expect(outcome).toBe(reason));
-      await expect(access(path.join(directory, 'finished'))).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-    } finally {
-      watcher.close();
-      controller.abort(reason);
-      await pending;
-      expect(runPython).toHaveBeenCalledOnce();
-      await expect(runPython.mock.results[0].value).rejects.toBe(reason);
-    }
-    await expect(access(path.join(directory, 'finished'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-    expect(outcome).toBe(reason);
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+    (directory / 'finished').touch()
+    return [{'type': 'function', 'function': {'name': 'lookup', 'parameters': {'type': 'object'}}}]
+`;
 
-    await writeFile(path.join(directory, 'release'), 'release');
-    vi.mocked(globalThis.fetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          choices: [{ message: { content: 'recovered' }, finish_reason: 'stop' }],
-        }),
-        { headers: { 'content-type': 'application/json' } },
+aroundEach(withoutCache);
+
+it('cancels the Python loader and starts a fresh process on reuse', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'promptfoo-chat-python-'));
+  const file = path.join(directory, 'tools.py');
+  const release = path.join(directory, 'release');
+  const finished = path.join(directory, 'finished');
+  const started = path.join(directory, 'started');
+  const run = vi.spyOn(pythonUtils, 'runPython');
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
+  const controller = new AbortController();
+  try {
+    await writeFile(file, script);
+    const provider = await loadApiProvider('openai:chat:gpt-4o', {
+      options: { config: { apiKey: 'key', tools: `file://${file}:get_tools`, maxRetries: 0 } },
+    });
+    const pending = provider.callApi('fixture', undefined, { abortSignal: controller.signal });
+    await Promise.race([
+      vi.waitFor(
+        () => expect(existsSync(started), `Python loader entry marker ${started}`).toBe(true),
+        { timeout: 10_000 },
       ),
+      pending.then(() => {
+        throw new Error('Preparation finished before the Python loader started');
+      }),
+    ]);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    // Join the child, whose cancellation takes longer than rejecting the Chat caller.
+    await expect(run.mock.results[0].value).rejects.toBe(controller.signal.reason);
+    await expect(access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await writeFile(release, '');
+    fetch.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { content: 'Recovered' } }] }),
     );
-    await expect(provider.callApi('fixture')).resolves.toMatchObject({ output: 'recovered' });
-    await access(path.join(directory, 'finished'));
-    expect(runPython).toHaveBeenCalledTimes(2);
-    expect(globalThis.fetch).toHaveBeenCalledOnce();
-  });
+    expect((await provider.callApi('fixture')).output).toBe('Recovered');
+    expect(JSON.parse(fetch.mock.lastCall![1]!.body as string).tools[0].function.name).toBe(
+      'lookup',
+    );
+    await access(finished);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    controller.abort();
+    await writeFile(release, '');
+    await Promise.allSettled(run.mock.results.map((result) => result.value));
+    vi.restoreAllMocks();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

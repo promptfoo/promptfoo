@@ -9,30 +9,17 @@ import type { LoadContext } from '@docusaurus/types';
 it('excludes root and nested agent guidance from llms-full.txt while retaining Markdown docs', async () => {
   const siteDir = await fs.mkdtemp(path.join(os.tmpdir(), 'llms-txt-'));
   onTestFinished(() => fs.rm(siteDir, { recursive: true, force: true }));
-  const publicDocs = {
-    'guide.md': '# Public Markdown guide',
-    'overview.mdx': '# Public MDX overview',
-    'nested/tutorial.md': '# Nested Markdown tutorial',
-    'nested/component.mdx': '# Nested MDX component',
-  };
-  const files = {
-    ...publicDocs,
-    'AGENTS.md': 'Internal root agent instructions',
-    'CLAUDE.md': 'Internal root Claude instructions',
-    'nested/AGENTS.md': 'Internal nested agent instructions',
-    'nested/CLAUDE.md': 'Internal nested Claude instructions',
-    'nested/data.json': '{"internal":true}',
-  };
-  for (const [file, content] of Object.entries(files)) {
-    const fullPath = path.join(siteDir, 'docs', file);
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.writeFile(fullPath, content);
+  const docs = path.join(siteDir, 'docs');
+  await fs.mkdir(path.join(docs, 'nested'), { recursive: true });
+  for (const dir of ['', 'nested']) {
+    for (const name of ['guide.md', 'intro.mdx', 'AGENTS.md', 'CLAUDE.md', 'data.json']) {
+      await fs.writeFile(path.join(docs, dir, name), path.posix.join(dir, name));
+    }
   }
+
   if (process.platform !== 'win32') {
-    await fs.symlink('AGENTS.md', path.join(siteDir, 'docs', 'alias.md'));
+    await fs.symlink('AGENTS.md', path.join(docs, 'alias.md'));
   }
-  const outDir = path.join(siteDir, 'build');
-  await fs.mkdir(outDir);
 
   const { siteConfig } = await loadSiteConfig({ siteDir: path.resolve(__dirname, '../..') });
   const pluginFactory = siteConfig.plugins.find(
@@ -42,13 +29,19 @@ it('excludes root and nested agent guidance from llms-full.txt while retaining M
     throw new Error('llmsTxtPlugin must be registered in the site config');
   }
   const plugin = await pluginFactory({ siteDir, siteConfig } as LoadContext, {});
-  const content = await plugin.loadContent!();
   await plugin.postBuild!({
-    content,
-    routesPaths: ['/docs/guide/'],
-    outDir,
+    routesPaths: ['/docs/get-started/', '/blog/'],
+    outDir: siteDir,
   } as Parameters<NonNullable<typeof plugin.postBuild>>[0]);
 
-  const output = await fs.readFile(path.join(outDir, 'llms-full.txt'), 'utf8');
-  expect(output.split('\n\n---\n\n').sort()).toEqual(Object.values(publicDocs).sort());
+  const output = await fs.readFile(path.join(siteDir, 'llms-full.txt'), 'utf8');
+  expect(output.split('\n\n---\n\n')).toEqual([
+    'guide.md',
+    'intro.mdx',
+    'nested/guide.md',
+    'nested/intro.mdx',
+  ]);
+  expect(await fs.readFile(path.join(siteDir, 'llms.txt'), 'utf8')).toBe(
+    `# ${siteConfig.title}\n\n## Docs\n\n- [Get Started](/docs/get-started/)`,
+  );
 });

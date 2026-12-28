@@ -1,10 +1,9 @@
 import { getCache, isCacheEnabled } from '../../cache';
-import { getEnvInt } from '../../envars';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { sha256 } from '../../util/createHash';
 import { AwsBedrockGenericProvider } from './base';
-import { createBedrockRequestHandler, hasProxyEnv } from './util';
+import { prepareClientForCache } from './cacheIdentity';
 import type {
   BedrockAgentRuntimeClient,
   InferenceConfig,
@@ -221,31 +220,8 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
    */
   async getAgentRuntimeClient(): Promise<BedrockAgentRuntimeClient> {
     this.checkAgentRuntimeCacheIdentity();
-    if (!this.agentRuntimeClient) {
-      // client-bedrock-agent-runtime already defaults to HTTP/1.1, so we only
-      // need a custom handler for proxy support.
-      const handler = hasProxyEnv() ? await createBedrockRequestHandler() : undefined;
-
-      try {
-        const { BedrockAgentRuntimeClient } = await import('@aws-sdk/client-bedrock-agent-runtime');
-        const credentials = await this.getCredentials();
-        if (credentials) {
-          this.allowSharedAgentRuntimeCache = false;
-        }
-
-        this.agentRuntimeClient = new BedrockAgentRuntimeClient({
-          region: this.getRegion(),
-          maxAttempts: getEnvInt('AWS_BEDROCK_MAX_RETRIES', 10),
-          retryMode: 'adaptive',
-          ...(handler ? { requestHandler: handler } : {}),
-          ...(credentials ? { credentials } : {}),
-        });
-      } catch (err) {
-        logger.error(`Error creating BedrockAgentRuntimeClient: ${err}`);
-        throw new Error(
-          'The @aws-sdk/client-bedrock-agent-runtime package is required. Please install it: npm install @aws-sdk/client-bedrock-agent-runtime',
-        );
-      }
+    if (!this.agentRuntimeClient || !this.isCurrentClient(this.agentRuntimeClient)) {
+      this.agentRuntimeClient = await this.createAgentRuntimeClient('agents');
     }
     return this.agentRuntimeClient;
   }
@@ -457,7 +433,11 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
       }
     }
 
-    const client = await this.getAgentRuntimeClient();
+    const runtimeClient = await this.getAgentRuntimeClient();
+    const { client, cache } = await prepareClientForCache(
+      runtimeClient,
+      isCacheEnabled() && this.allowSharedAgentRuntimeCache ? await getCache() : undefined,
+    );
 
     // Generate session ID if not provided
     const sessionId =
@@ -502,9 +482,7 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
     logger.debug(`Invoking Bedrock agent ${this.config.agentId} with session ${sessionId}`);
 
     // Cache key based on agent ID and prompt (excluding volatile fields)
-    const cache = this.allowSharedAgentRuntimeCache ? await getCache() : undefined;
-    // Older entries may contain responses from explicitly credentialed clients.
-    const cacheKey = `bedrock-agent:v3:${this.config.agentId}:${this.config.agentAliasId}:${this.getRegion()}:${sha256(
+    const cacheKey = `bedrock-agent:v4:${this.config.agentId}:${this.config.agentAliasId}:${this.getRegion()}:${sha256(
       JSON.stringify({
         prompt,
         actionGroups: this.config.actionGroups,
