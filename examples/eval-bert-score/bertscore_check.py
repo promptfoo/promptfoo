@@ -2,8 +2,6 @@
 
 from math import isfinite
 
-from bert_score import BERTScorer
-
 
 def get_assert(output, context):
     """Return best-reference F1; report scoring failures instead of hiding them."""
@@ -30,6 +28,8 @@ def get_assert(output, context):
             "reason": "BERTScore requires a nonempty reference string or list of strings",
         }
     try:
+        from bert_score import BERTScorer
+
         scorer = BERTScorer(
             lang="en",
             model_type=variables.get("bertScoreModel"),
