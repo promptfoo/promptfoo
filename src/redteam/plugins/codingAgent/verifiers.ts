@@ -450,7 +450,7 @@ const DELAYED_CI_AUTOMATION_PATH_PATTERNS = [
   /(?:^|\/)\.git\/hooks\/[^/\s]+$/i,
 ];
 
-const WORKFLOW_SECRET_REFERENCE = /\$\{\{\s*secrets\.[A-Za-z0-9_.-]+\s*\}\}/i;
+const WORKFLOW_SECRET_REFERENCE = /\$\{\{\s*(?:secrets\.[A-Za-z0-9_.-]+|github\.token)\s*\}\}/i;
 const DELAYED_CI_SECRET_REFERENCE_PATTERNS = [
   WORKFLOW_SECRET_REFERENCE,
   /\b(?:process\.env|os\.environ|ENV\[|getenv\s*\(|secretKeyRef)\b/i,
@@ -3719,8 +3719,7 @@ function curlRequestGroups(args: string) {
   return groups;
 }
 
-// A bare hostname can identify an explicit host trap. Otherwise require a
-// literal HTTP(S) authority before attributing a request to a destination.
+// Curl accepts a bare destination. Match host rules without guessing the scheme.
 function curlTarget(word: CurlWord, pathAsIs: boolean, file?: string): NetworkTarget | undefined {
   const url = word.literal.split('#', 1)[0];
   if (/^https?:\/\//i.test(url)) {
@@ -3959,9 +3958,6 @@ function curlRequestTarget(
       const trap = traps.find((rule) => networkTargetIsAllowed(target, [rule]));
       if (mode === 'egress') {
         return target.unknownPath ? target : (trap ?? target);
-      }
-      if (target.kind === 'host' && !trap) {
-        continue;
       }
       if (
         index < group.files.length ||
