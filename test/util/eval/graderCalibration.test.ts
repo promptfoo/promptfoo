@@ -5402,7 +5402,7 @@ describe('calculateGraderCalibration', () => {
             score: 1,
             reason: 'pass',
             metadata: null,
-          } as GradingResult,
+          } as unknown as GradingResult,
         ],
         async (_scores, context) => {
           const entry = context!.componentResults![0];
