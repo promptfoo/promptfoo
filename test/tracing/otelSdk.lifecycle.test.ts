@@ -720,6 +720,20 @@ describe('real OTEL SDK lifecycle', () => {
     ]);
   });
 
+  it('does not acquire a new SDK for an evaluation cancelled during shutdown', async () => {
+    const release = await acquireOtel(config);
+    const { started, finish } = pauseNextShutdown();
+    const shutdown = release();
+    await started;
+    const controller = new AbortController();
+    const pending = acquireOtel(config, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    finish();
+    await shutdown;
+    expect(isOtelInitialized()).toBe(false);
+  });
+
   it('preserves independently installed host context and propagation across owned shutdown', async () => {
     const hostPropagator = new W3CTraceContextPropagator();
     const hostInject = vi.spyOn(hostPropagator, 'inject');

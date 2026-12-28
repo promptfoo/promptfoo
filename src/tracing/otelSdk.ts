@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { aborted } from 'node:util';
 
 import {
   DiagConsoleLogger,
@@ -201,13 +202,15 @@ export async function acquireOtel(
   signal?: AbortSignal,
 ): Promise<() => Promise<void>> {
   signal?.throwIfAborted();
-  while (shutdownPromise) {
-    await shutdownPromise;
-    signal?.throwIfAborted();
-  }
-
   if (!config.enabled) {
     return async () => {};
+  }
+  while (shutdownPromise) {
+    // A cancelled waiter does not own the pending shutdown.
+    await (signal
+      ? Promise.race([shutdownPromise, aborted(signal, shutdownPromise)])
+      : shutdownPromise);
+    signal?.throwIfAborted();
   }
   if (!instance) {
     startOtel(config, false);
