@@ -558,6 +558,18 @@ type ForegroundEvalRequest = {
 
 let foregroundEvalRequest: ForegroundEvalRequest | null = null;
 
+function evalPath(
+  id: string,
+  resource: string,
+  params = new URLSearchParams(),
+  comparisons = useResultsViewSettingsStore.getState().comparisonEvalIds,
+) {
+  for (const comparison of comparisons) {
+    params.append('comparisonEvalIds', comparison);
+  }
+  return `/eval/${encodeURIComponent(id)}/${resource}${params.size ? `?${params}` : ''}`;
+}
+
 export const useTableStore = create<TableState>()(
   subscribeWithSelector((set, get) => ({
     evalId: null,
@@ -687,38 +699,19 @@ export const useTableStore = create<TableState>()(
       try {
         logger.debug('[EvalStore] Fetching eval table data', { evalId: id, options });
 
-        const url = new URL(
-          `/eval/${id}/table`,
-          // URL constructor expects a valid url
-          window.location.origin,
-        );
-
-        url.searchParams.set('offset', (pageIndex * pageSize).toString());
-        url.searchParams.set('limit', pageSize.toString());
-        url.searchParams.set('filterMode', filterMode);
-
-        comparisonEvalIds.forEach((evalId) => {
-          url.searchParams.append('comparisonEvalIds', evalId);
+        const params = new URLSearchParams({
+          offset: String(pageIndex * pageSize),
+          limit: String(pageSize),
+          filterMode,
         });
-
         if (searchText) {
-          url.searchParams.set('search', searchText);
+          params.set('search', searchText);
+        }
+        for (const { logicOperator, type, operator, value, field } of filters) {
+          params.append('filter', JSON.stringify({ logicOperator, type, operator, value, field }));
         }
 
-        filters.forEach((filter) => {
-          url.searchParams.append(
-            'filter',
-            JSON.stringify({
-              logicOperator: filter.logicOperator,
-              type: filter.type,
-              operator: filter.operator,
-              value: filter.value,
-              field: filter.field,
-            }),
-          );
-        });
-
-        const resp = await callApi(url.pathname + url.search);
+        const resp = await callApi(evalPath(id, 'table', params, comparisonEvalIds));
 
         if (!isActiveQuery(query)) {
           return null;
@@ -949,16 +942,7 @@ export const useTableStore = create<TableState>()(
       });
 
       try {
-        // Get comparison eval IDs from settings store
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-
-        // Build URL with comparison eval IDs as query params
-        const url = new URL(`/eval/${id}/metadata-keys`, window.location.origin);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
+        const resp = await callApi(evalPath(id, 'metadata-keys'), {
           signal: abortController.signal,
         });
 
@@ -1050,14 +1034,8 @@ export const useTableStore = create<TableState>()(
       }));
 
       try {
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-        const url = new URL(`/eval/${evalId}/metadata-values`, window.location.origin);
-        url.searchParams.set('key', trimmedKey);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
+        const params = new URLSearchParams({ key: trimmedKey });
+        const resp = await callApi(evalPath(evalId, 'metadata-values', params), {
           signal: abortController.signal,
         });
 
