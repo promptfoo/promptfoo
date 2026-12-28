@@ -1392,7 +1392,7 @@ describe('StrategyConfigDialog', () => {
       );
     }
 
-    it.each(['mischievous-user', 'authoritative-markup-injection'])(
+    it.each(['mischievous-user', 'authoritative-markup-injection', 'indirect-web-pwn'])(
       'keeps %s last when adding or moving steps',
       async (id) => {
         renderLayer(['base64', id]);
@@ -1461,27 +1461,6 @@ describe('StrategyConfigDialog', () => {
       await userEvent.click(screen.getByRole('combobox'));
       expect(screen.queryByRole('option', { name: 'audio' })).not.toBeInTheDocument();
       expect(screen.queryByRole('option', { name: 'multilingual' })).not.toBeInTheDocument();
-      expect(screen.getByRole('option', { name: 'base64' })).toBeInTheDocument();
-    });
-
-    it('should not allow an orchestrating attack strategy after indirect-web-pwn', async () => {
-      const user = userEvent.setup();
-      renderWithProviders(
-        <StrategyConfigDialog
-          open={true}
-          strategy="layer"
-          config={{ steps: ['indirect-web-pwn'] }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-          strategyData={{ id: 'layer', name: 'Layer', description: 'Layer strategy' }}
-          allStrategies={[{ id: 'jailbreak:hydra', config: { maxTurns: 5 } }]}
-        />,
-      );
-
-      await user.click(screen.getByRole('combobox'));
-
-      expect(screen.queryByRole('option', { name: 'jailbreak:hydra' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('option', { name: 'mischievous-user' })).not.toBeInTheDocument();
       expect(screen.getByRole('option', { name: 'base64' })).toBeInTheDocument();
     });
 

@@ -828,6 +828,7 @@ describe('redteam validators', () => {
           ['best-of-n', 'jailbreak:hydra'],
           ['best-of-n', 'authoritative-markup-injection'],
           ['best-of-n', 'indirect-web-pwn'],
+          ['indirect-web-pwn', 'base64'],
           ['indirect-web-pwn', 'best-of-n'],
           ['indirect-web-pwn', 'jailbreak:hydra'],
           ['indirect-web-pwn', 'indirect-web-pwn'],

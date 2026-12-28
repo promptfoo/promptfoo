@@ -130,6 +130,7 @@ export function isLayerProvider(id: string): boolean {
 export function isTerminalLayerStep(id: string): boolean {
   return (
     MULTI_MODAL_STRATEGIES_SET.has(id) ||
+    id === 'indirect-web-pwn' ||
     id === 'authoritative-markup-injection' ||
     id === 'mischievous-user'
   );
@@ -153,10 +154,6 @@ export function getLayerOrderError(ids: readonly string[]): string | undefined {
     return 'A layer can contain only one agentic strategy or provider wrapper.';
   }
 
-  const web = ids.indexOf('indirect-web-pwn');
-  if (web !== ids.lastIndexOf('indirect-web-pwn')) {
-    return 'A layer can contain only one indirect-web-pwn step.';
-  }
   const [provider] = providers;
   if (
     provider &&
@@ -165,13 +162,12 @@ export function getLayerOrderError(ids: readonly string[]): string | undefined {
   ) {
     return `Place local file strategies before ${provider}. Per-turn transforms must be built in.`;
   }
-  if (web !== -1 && provider) {
-    if (isCustomStrategy(provider) || layerWrappers.has(provider)) {
-      return `Cannot combine ${provider} with indirect-web-pwn.`;
-    }
-    if (web < ids.indexOf(provider)) {
-      return `Place ${provider} before indirect-web-pwn.`;
-    }
+  if (
+    provider &&
+    ids.includes('indirect-web-pwn') &&
+    (isCustomStrategy(provider) || layerWrappers.has(provider))
+  ) {
+    return `Cannot combine ${provider} with indirect-web-pwn.`;
   }
 }
 

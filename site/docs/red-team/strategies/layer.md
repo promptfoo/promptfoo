@@ -82,7 +82,7 @@ The configuration validator and layer editor enforce the following rules.
 - Supply nonempty `strategyText` in the step configuration for `custom` and named `custom:*` steps.
 - Use at most one agentic strategy or provider wrapper. Steps before it apply once to the initial goal.
 - Place `mischievous-user`, `authoritative-markup-injection`, or a media transform (`audio`, `image`, or `video`) last.
-- Use `indirect-web-pwn` at most once, after any agentic strategy. It requires Promptfoo Cloud and a target that can fetch public URLs. It cannot run alongside `custom`, named `custom:*` strategies, `best-of-n`, `authoritative-markup-injection`, or `mischievous-user`.
+- Use `indirect-web-pwn` only as the final step. It requires Promptfoo Cloud and a target that can fetch public URLs. It cannot run alongside `custom`, named `custom:*` strategies, `best-of-n`, `authoritative-markup-injection`, or `mischievous-user`.
 
 When remote generation is disabled, the editor excludes strategies that require hosted services.
 

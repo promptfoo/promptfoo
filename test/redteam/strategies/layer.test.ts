@@ -785,3 +785,10 @@ describe('addLayerTestCases', () => {
     });
   });
 });
+
+it('rejects transforms after Web Pwn before generating any attacks', async () => {
+  const steps = ['jailbreak:hydra', { id: 'indirect-web-pwn' }, 'base64'];
+  await expect(addLayerTestCases([], 'query', { steps }, [], vi.fn())).rejects.toThrow(
+    'indirect-web-pwn step must be last',
+  );
+});
