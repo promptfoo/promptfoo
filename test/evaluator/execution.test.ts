@@ -1185,7 +1185,7 @@ describeEvaluator('evaluator execution control', () => {
         options: { transformVars: 'JSON.parse(vars.task)' },
       };
       const suite: TestSuite = {
-        providers: [{ id: () => 'echo', callApi: vi.fn() }],
+        providers: [{ id: () => 'echo', callApi: vi.fn<ApiProvider['callApi']>() }],
         prompts: [toPrompt('{{task}}')],
         defaultTest: inherited ? checks : undefined,
         tests: [inherited ? test : { ...test, ...checks }],

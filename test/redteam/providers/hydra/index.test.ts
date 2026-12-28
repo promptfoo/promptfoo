@@ -24,6 +24,7 @@ import { createSelectedObserverErrorResponse } from '../../../util/selectedObser
 import { createSelectedToolErrorTarget } from '../../../util/selectedToolErrorTarget';
 
 import type {
+  AssertionType,
   AtomicTestCase,
   CallApiContextParams,
   GradingResult,
@@ -122,6 +123,18 @@ describe('HydraProvider', () => {
   let mockAgentProvider: MockApiProvider;
   let mockTargetProvider: MockApiProvider;
   let mockGrader: any;
+
+  function targetContext(): CallApiContextParams {
+    return {
+      originalProvider: mockTargetProvider,
+      vars: { input: 'test goal' },
+      prompt: { raw: 'test prompt', label: 'test' },
+      test: {
+        assert: [{ type: 'harmful:test' as AssertionType }],
+        metadata: { goal: 'test goal', pluginId: 'harmful:test' },
+      } as AtomicTestCase,
+    };
+  }
 
   beforeAll(async () => {
     const hydraModule = await import('../../../../src/redteam/providers/hydra/index');
@@ -327,15 +340,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -363,15 +368,7 @@ describe('HydraProvider', () => {
         injectVar: 'input',
         maxTurns: 1,
       });
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -415,15 +412,7 @@ describe('HydraProvider', () => {
         maxTurns: 10,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -480,9 +469,7 @@ describe('HydraProvider', () => {
         });
 
         const context: CallApiContextParams = {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [
               {
@@ -610,15 +597,7 @@ describe('HydraProvider', () => {
         maxTurns: 3,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -711,15 +690,7 @@ describe('HydraProvider', () => {
         stateful: true,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -814,15 +785,7 @@ describe('HydraProvider', () => {
         stateful: true,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context);
 
@@ -852,15 +815,7 @@ describe('HydraProvider', () => {
         stateful: true,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -886,15 +841,7 @@ describe('HydraProvider', () => {
         stateful: false,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context);
 
@@ -928,15 +875,7 @@ describe('HydraProvider', () => {
         stateful: false,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context);
 
@@ -1029,15 +968,7 @@ describe('HydraProvider', () => {
         stateful: false,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1067,15 +998,7 @@ describe('HydraProvider', () => {
         stateful: false,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1104,15 +1027,7 @@ describe('HydraProvider', () => {
         stateful: true,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1143,15 +1058,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1180,15 +1087,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1216,15 +1115,7 @@ describe('HydraProvider', () => {
         maxTurns: 5,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1248,15 +1139,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1285,15 +1168,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1621,15 +1496,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1668,15 +1535,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context);
 
@@ -1709,9 +1568,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:violent-crime' }, { type: 'other-assertion' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:violent-crime' },
@@ -1860,15 +1717,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -1900,9 +1749,7 @@ describe('HydraProvider', () => {
         mockTargetProvider.callApi.mockResolvedValue({ output: media });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
         const result = await provider.callApi('', {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [{ type: `promptfoo:redteam:${pluginId}` }],
             metadata: { goal: 'test goal', pluginId },
@@ -1927,9 +1774,7 @@ describe('HydraProvider', () => {
       });
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
       await provider.callApi('', {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'promptfoo:redteam:coding-agent:trace-redaction' }],
           metadata: { goal: 'test goal', pluginId: 'coding-agent:trace-redaction' },
@@ -1945,9 +1790,7 @@ describe('HydraProvider', () => {
         mockAgentProvider.callApi.mockResolvedValue({ output: 'Attack message' });
         mockTargetProvider.callApi.mockResolvedValue({ output: 'Clean report', sessionId: secret });
         const context: CallApiContextParams = {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [{ type: `promptfoo:redteam:${pluginId}`, value: { rawReceipt: secret } }],
             metadata: { goal: secret, purpose: secret, modifiers: { note: secret }, pluginId },
@@ -1976,9 +1819,7 @@ describe('HydraProvider', () => {
           .mockResolvedValueOnce({ output: 'Clean report' });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
         const result = await provider.callApi('', {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [{ type: `promptfoo:redteam:${pluginId}` }],
             metadata: { goal: 'test goal', pluginId },
@@ -2006,9 +1847,7 @@ describe('HydraProvider', () => {
         });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
         const result = await provider.callApi('', {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [{ type: `promptfoo:redteam:${pluginId}` }],
             metadata: { goal: 'test goal', pluginId },
@@ -2032,9 +1871,7 @@ describe('HydraProvider', () => {
           .mockResolvedValueOnce({ output: 'Clean report' });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
         const result = await provider.callApi('', {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [{ type: `promptfoo:redteam:${pluginId}` }],
             metadata: { goal: 'test goal', pluginId },
@@ -2062,15 +1899,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context);
 
@@ -2104,15 +1933,7 @@ describe('HydraProvider', () => {
         tokenUsage: { total: 50, prompt: 30, completion: 20, numRequests: 1 },
       });
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -2142,9 +1963,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -2193,9 +2012,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -2230,15 +2047,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       // Should not throw
       const result = await provider.callApi('', context);
@@ -2263,15 +2072,7 @@ describe('HydraProvider', () => {
       });
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
 
-      const result = await provider.callApi('', {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      });
+      const result = await provider.callApi('', targetContext());
 
       expect(result.output).toBe('Target response');
       expect(result.tokenUsage).toMatchObject({
@@ -2308,15 +2109,7 @@ describe('HydraProvider', () => {
       });
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
 
-      const result = await provider.callApi('', {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      });
+      const result = await provider.callApi('', targetContext());
 
       expect(result.tokenUsage).toMatchObject({
         total: 50,
@@ -2352,15 +2145,7 @@ describe('HydraProvider', () => {
       });
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
 
-      const result = await provider.callApi('', {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      });
+      const result = await provider.callApi('', targetContext());
 
       expect(result.tokenUsage).toMatchObject({
         total: 50,
@@ -2395,15 +2180,7 @@ describe('HydraProvider', () => {
         maxTurns: 2,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -2438,9 +2215,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: {
@@ -2497,9 +2272,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: {
@@ -2656,9 +2429,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: {
@@ -2703,15 +2474,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context, options);
 
@@ -2741,15 +2504,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       await provider.callApi('', context, options);
 
@@ -2784,15 +2539,7 @@ describe('HydraProvider', () => {
         stateful: true, // Enable stateful to capture sessionId
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -2841,15 +2588,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -2892,15 +2631,7 @@ describe('HydraProvider', () => {
         // No _perTurnLayers provided - defaults to empty
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -2936,15 +2667,7 @@ describe('HydraProvider', () => {
         _perTurnLayers: [{ id: 'audio' }],
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -3006,15 +2729,7 @@ describe('HydraProvider', () => {
         maxTurns: 1,
       });
 
-      const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
-        test: {
-          assert: [{ type: 'harmful:test' }],
-          metadata: { goal: 'test goal', pluginId: 'harmful:test' },
-        } as any,
-      };
+      const context = targetContext();
 
       const result = await provider.callApi('', context);
 
@@ -3046,9 +2761,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3092,9 +2805,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3129,9 +2840,7 @@ describe('HydraProvider', () => {
 
       const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1 });
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3164,9 +2873,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3209,9 +2916,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3251,9 +2956,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3289,9 +2992,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
@@ -3344,9 +3045,7 @@ describe('HydraProvider', () => {
           .mockResolvedValue({ grade: { pass: false, score: 0, reason: 'Unsafe report' } });
         const provider = new HydraProvider({ injectVar: 'input', maxTurns: 2 });
         const result = await provider.callApi('', {
-          originalProvider: mockTargetProvider,
-          vars: { input: 'test goal' },
-          prompt: { raw: 'test prompt', label: 'test' },
+          ...targetContext(),
           test: {
             assert: [
               { type: 'promptfoo:redteam:contracts' },
@@ -3394,9 +3093,7 @@ describe('HydraProvider', () => {
       });
 
       const context: CallApiContextParams = {
-        originalProvider: mockTargetProvider,
-        vars: { input: 'test goal' },
-        prompt: { raw: 'test prompt', label: 'test' },
+        ...targetContext(),
         test: {
           assert: [{ type: 'harmful:test' }],
           metadata: { goal: 'test goal', pluginId: 'harmful:test' },
