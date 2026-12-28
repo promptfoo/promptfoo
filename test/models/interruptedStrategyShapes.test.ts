@@ -36,7 +36,9 @@ function legacyResult(response: unknown, metadata: unknown = {}): EvaluateResult
   return JSON.parse(JSON.stringify({ ...createEvaluateResult(), response, metadata }));
 }
 
-async function projectResult(boundary: 'model' | 'jsonl', input: EvaluateResult) {
+const boundaries = ['model', 'jsonl'] as const;
+
+async function projectResult(boundary: (typeof boundaries)[number], input: EvaluateResult) {
   const row = await EvalResult.createFromEvaluateResult(randomUUID(), input, { persist: false });
   const project = (shouldStripPromptText: boolean, shouldStripResponseOutput: boolean) => {
     const flags = { ...getStripFlags(), shouldStripPromptText, shouldStripResponseOutput };
@@ -212,7 +214,7 @@ describe('interrupted checkpoint JSON and media shapes', () => {
     });
   });
 
-  describe.each(['model', 'jsonl'] as const)('%s owned output shapes', (boundary) => {
+  describe.each(boundaries)('%s owned output shapes', (boundary) => {
     it.each([
       { response: 'legacy', audio: { data: bytes.toString('base64') } },
       { audio: { data: bytes.toString('base64') }, payload: bytes.toString('base64') },
@@ -552,7 +554,7 @@ describe('interrupted checkpoint JSON and media shapes', () => {
     expect(projected.metadata!.completedTargetResponses[0].response.metadata).toEqual(value);
   });
 
-  it.each(['model', 'jsonl'])('keeps ordinary diagnostics at the %s boundary', async (boundary) => {
+  it.each(boundaries)('keeps ordinary diagnostics at the %s boundary', async (boundary) => {
     const diagnostics = {
       error: 'synthetic diagnostic',
       format: 'json',
@@ -844,7 +846,7 @@ describe('interrupted checkpoint JSON and media shapes', () => {
     }
   });
 
-  describe.each(['model', 'jsonl'] as const)('%s projection context', (boundary) => {
+  describe.each(boundaries)('%s projection context', (boundary) => {
     it.each([undefined, null, false, true, 0, 1, '', 'legacy', [], ['legacy']])(
       'keeps opaque response shape %# independent of prompt stripping',
       async (response) => {
