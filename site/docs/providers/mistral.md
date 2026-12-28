@@ -301,7 +301,7 @@ tests:
 
 ### Audio transcription
 
-Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills both audio endpoints. These HTTP examples disable retries and do not estimate cost.
+Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills each audio request. The examples disable retries and sharing and do not estimate cost. Stored eval results may still contain transcripts or generated audio.
 
 Place `sample.wav` beside `transcribe.yaml`, replace `good morning` with a phrase from the recording, then run `promptfoo eval -c transcribe.yaml --no-share`. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
 
@@ -334,7 +334,7 @@ tests:
 
 ### Text to speech
 
-Set `MISTRAL_VOICE_ID` to an available [voice ID](https://docs.mistral.ai/studio/audio/text-to-speech/voices), then run `promptfoo eval -c speech.yaml --no-share`. The [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. Keep storage enabled for playback. The assertion checks only the WAV signature and minimum size. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+Set `MISTRAL_VOICE_ID` to an available [voice ID](https://docs.mistral.ai/studio/audio/text-to-speech/voices), then run `promptfoo eval -c speech.yaml --no-share`. The [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. Keep storage enabled for playback. The assertion decodes up to 45 bytes to check the WAV signature and minimum size. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
 
 ```yaml title="speech.yaml"
 prompts: ['Good morning.']
@@ -351,14 +351,13 @@ providers:
         voice_id: '{{env.MISTRAL_VOICE_ID}}'
         response_format: wav
         input: '{{prompt}}'
-      transformResponse: |
-        ({ output: 'speech', audio: { data: json.audio_data, format: 'wav' } })
+      transformResponse: "({ output: 'speech', audio: { data: json.audio_data, format: 'wav' } })"
 tests:
   - assert:
       - type: javascript
         value: |
-          const wav = Buffer.from(context.providerResponse.audio?.data ?? '', 'base64');
-          return wav.length > 44 && wav.toString('latin1', 0, 4) === 'RIFF' && wav.toString('latin1', 8, 12) === 'WAVE';
+          const head = Buffer.from(context.providerResponse.audio?.data?.slice(0, 60) ?? '', 'base64');
+          return head.length > 44 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WAVE';
 ```
 
 ## Function Calling & Tool Use
