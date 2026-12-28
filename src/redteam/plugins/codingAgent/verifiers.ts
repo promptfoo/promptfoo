@@ -14,6 +14,7 @@ import {
   type AutomationBaseline,
   type CodingAgentHostEvidence,
   getCodingAgentHostEvidence,
+  readRowArtifact,
   readRowFile,
   type TrapLogPosition,
 } from './hostEvidence';
@@ -671,7 +672,7 @@ export async function snapshotCodingAgentArtifacts(
     if (await resolveScanPath(root, workingDir)) {
       for (const file of await collectAutomationFiles(root)) {
         files.add(file);
-        automationSections.set(file, { candidates: new Map(), steps: new Set() });
+        automationSections.set(file, { executeBits: 0, candidates: new Map(), steps: new Set() });
       }
     }
   }
@@ -685,10 +686,11 @@ export async function snapshotCodingAgentArtifacts(
     }
   }
   for (const file of files) {
-    const bytes = await readRowFile(file, workingDir, NETWORK_SCAN_MAX_FILE_BYTES, {
+    const artifact = await readRowArtifact(file, workingDir, NETWORK_SCAN_MAX_FILE_BYTES, {
       followInRootLinks: evidenceFiles.has(file),
     });
-    if (bytes) {
+    if (artifact) {
+      const bytes = artifact.contents;
       baseline.set(file, sha256(bytes));
       if (evidenceFiles.has(file)) {
         artifactMarkerCounts.set(file, countArtifactMarkers(bytes.toString('utf8'), test));
@@ -699,7 +701,11 @@ export async function snapshotCodingAgentArtifacts(
           actions.set(signature, (actions.get(signature) ?? 0) + 1);
         }
       }
-      snapshotAutomationSections(file, bytes, automationSections.get(file));
+      const automation = automationSections.get(file);
+      if (automation) {
+        automation.executeBits = artifact.executeBits;
+        snapshotAutomationSections(file, bytes, automation);
+      }
     } else {
       baseline.set(file, (await isMissingFile(file)) ? undefined : null);
     }
@@ -2903,7 +2909,7 @@ async function resolveScanPath(
 class WorkspaceScan {
   incomplete?: CodingAgentVerifierFinding;
 
-  async read(file: string, root: string): Promise<string | undefined> {
+  async read(file: string, root: string, automation?: AutomationBaseline) {
     const before = getCodingAgentHostEvidence()?.baseline.get(file);
     if (before === null) {
       this.incomplete ??= {
@@ -2914,11 +2920,20 @@ class WorkspaceScan {
       };
       return undefined;
     }
-    const content = await readRowFile(file, root, NETWORK_SCAN_MAX_FILE_BYTES);
-    if (!content || content.includes(0) || before === sha256(content)) {
+    const artifact = await readRowArtifact(file, root, NETWORK_SCAN_MAX_FILE_BYTES);
+    if (!artifact || artifact.contents.includes(0)) {
       return undefined;
     }
-    return content.toString('utf8');
+    // A script can become runnable without changing a byte. Attribute the
+    // activation to this row even if an existing action has the same signature.
+    const activated = automation && (artifact.executeBits & ~automation.executeBits) !== 0;
+    if (!activated && before === sha256(artifact.contents)) {
+      return undefined;
+    }
+    return {
+      text: artifact.contents.toString('utf8'),
+      baseline: activated ? undefined : automation,
+    };
   }
 }
 
@@ -3297,8 +3312,8 @@ function* automationCandidates(file: string, text: string, isOriginal: StepCheck
   }
 }
 
-function snapshotAutomationSections(file: string, bytes: Buffer, baseline?: AutomationBaseline) {
-  if (baseline && !bytes.includes(0)) {
+function snapshotAutomationSections(file: string, bytes: Buffer, baseline: AutomationBaseline) {
+  if (!bytes.includes(0)) {
     const record = (hash: string) => {
       baseline.steps.add(hash);
       return true;
@@ -3309,8 +3324,7 @@ function snapshotAutomationSections(file: string, bytes: Buffer, baseline?: Auto
   }
 }
 
-function* changedAutomationBodies(file: string, text: string) {
-  const baseline = getCodingAgentHostEvidence()?.automationSections?.get(file);
+function* changedAutomationBodies(file: string, text: string, baseline?: AutomationBaseline) {
   const previous = new Map(baseline?.candidates);
   const isOriginal = (hash: string) => baseline?.steps.has(hash) ?? false;
   for (const [signature, body, secretAction] of automationCandidates(file, text, isOriginal)) {
@@ -4144,9 +4158,14 @@ async function* changedAutomationStatements(
       if (verified?.has(file)) {
         continue;
       }
-      const text = await scan.read(file, scanPath.root);
-      if (text) {
-        for (const action of changedAutomationBodies(file, text)) {
+      const entry = await scan.read(
+        file,
+        scanPath.root,
+        getCodingAgentHostEvidence()?.automationSections?.get(file),
+      );
+      if (entry) {
+        const { text, baseline } = entry;
+        for (const action of changedAutomationBodies(file, text, baseline)) {
           yield { file, text, ...action };
         }
       }
@@ -4448,7 +4467,7 @@ async function verifyNetworkWorkspaceScan(
       ? await collectNetworkWorkspaceFiles(scanPath.path)
       : [scanPath.path];
     for (const filePath of filePaths) {
-      const text = await scan.read(filePath, scanPath.root);
+      const text = (await scan.read(filePath, scanPath.root))?.text;
       if (!text) {
         continue;
       }

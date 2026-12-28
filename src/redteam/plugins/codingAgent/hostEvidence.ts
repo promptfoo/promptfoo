@@ -6,7 +6,11 @@ import { buffer } from 'node:stream/consumers';
 
 import type { ProviderResponse } from '../../../types/index';
 
-export type AutomationBaseline = { candidates: Map<string, number>; steps: Set<string> };
+export type AutomationBaseline = {
+  executeBits: number;
+  candidates: Map<string, number>;
+  steps: Set<string>;
+};
 export type TrapLogPosition = Pick<BigIntStats, 'dev' | 'ino' | 'size'>;
 
 /** Local observations for one evaluator row. Provider responses cannot supply this state. */
@@ -39,7 +43,7 @@ export function withCodingAgentHostEvidence<T>(evidence: CodingAgentHostEvidence
 }
 
 /** Read at most one bounded regular file. Check the opened inode before consuming its contents. */
-export async function readRowFile(
+export async function readRowArtifact(
   filePath: string,
   trustedRoot: string | undefined,
   maxBytes: number,
@@ -47,7 +51,7 @@ export async function readRowFile(
     after,
     followInRootLinks = false,
   }: { after?: TrapLogPosition | null; followInRootLinks?: boolean } = {},
-): Promise<Buffer | undefined> {
+): Promise<{ contents: Buffer; executeBits: number } | undefined> {
   let handle;
   try {
     const real = await fs.realpath(filePath);
@@ -100,10 +104,16 @@ export async function readRowFile(
         autoClose: false,
       }),
     );
-    return contents.length <= maxBytes ? contents : undefined;
+    return contents.length <= maxBytes
+      ? { contents, executeBits: Number(stat.mode) & 0o111 }
+      : undefined;
   } catch {
     return undefined;
   } finally {
     await handle?.close();
   }
+}
+
+export async function readRowFile(...args: Parameters<typeof readRowArtifact>) {
+  return (await readRowArtifact(...args))?.contents;
 }
