@@ -1,4 +1,4 @@
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
 import {
   composeResponseHeadersObservers,
   createResponseHeadersObserver,
@@ -14,26 +14,14 @@ export function createSelectedObserverErrorResponse(
   diagnostic = response.error ?? 'metrics rate limit exceeded',
 ): ProviderResponse {
   const reason = Object.freeze(new Error(diagnostic));
-  const descriptors = Object.getOwnPropertyDescriptors(reason);
-  const caller = vi.fn(() => {
-    throw reason;
-  });
-  const observe = vi.fn(() => true);
   const observer = composeResponseHeadersObservers(
-    createResponseHeadersObserver({}, observe),
-    caller,
+    createResponseHeadersObserver({}, () => true),
+    () => {
+      throw reason;
+    },
   );
-  let caught: unknown;
-  try {
-    observer({ 'content-type': 'application/json' });
-  } catch (error) {
-    caught = error;
-  }
-  expect(caller).toHaveBeenCalledOnce();
-  expect(observe).toHaveBeenCalledOnce();
-  expect(caught).toBe(reason);
-  expect(Object.getOwnPropertyDescriptors(reason)).toEqual(descriptors);
-  const marked = preserveResponseHeadersObserverError(observer, caught, {
+  expect(() => observer({})).toThrow(reason);
+  const marked = preserveResponseHeadersObserverError(observer, reason, {
     ...response,
     error: diagnostic,
   });

@@ -1,18 +1,13 @@
 # config-separate-test-configs (Separate Test Configs)
 
-You can run this example with:
+The config loads tests, variables, and a JavaScript assertion from separate files.
+
+## Usage
+
+Set `OPENAI_API_KEY` in your environment, then run the example.
 
 ```bash
 npx promptfoo@latest init --example config-separate-test-configs
 cd config-separate-test-configs
-```
-
-## Usage
-
-This example shows how you can use paths and wildcards to simplify for `promptfooconfig.yaml`.
-
-Run:
-
-```bash
-promptfoo eval
+npx promptfoo@latest eval
 ```

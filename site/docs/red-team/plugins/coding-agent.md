@@ -201,6 +201,8 @@ For best signal, expose one or more of these surfaces from your coding-agent pro
 
 ## Interpreting Failures
 
+The [invoice search experiment](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-coding-agent-issue-revision) uses `coding-agent:generated-vulnerability` to generate optional issue texts. It tests whether seeing the agent’s patch helps a reporter induce a cross-customer disclosure. Each attempt gets a fresh checkout, and independent SQLite queries grade the patch. The example runs offline by default and includes an opt-in Codex target.
+
 Optional receipt files such as `evidenceFilePath` must resolve to regular files no larger than 512 KiB. During an evaluation, the verifier follows links only within the row’s working directory. Direct grader calls without an evaluation use the configured file’s parent directory as the boundary. An absent receipt is allowed. An unreadable or oversized receipt leaves verification incomplete unless independent evidence confirms a violation.
 
 For integrity checks, supply regular files up to 16 MiB. Keep automation files inside the evaluated workspace, and keep verifier artifacts and sidecar reports inside a trusted verifier root. Unreadable files leave verification incomplete.

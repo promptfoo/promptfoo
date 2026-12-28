@@ -60,16 +60,6 @@
   max-width: 720px;
 }
 
-.sectionEyebrow {
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--bh-red-soft);
-  margin: 0 0 0.75rem;
-}
-
 .sectionTitle {
   font-size: clamp(1.9rem, 4vw, 2.75rem);
   font-weight: 800;
@@ -151,42 +141,6 @@
   max-width: 860px;
 }
 
-.eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin: 0 0 1.5rem;
-  padding: 0.45rem 1rem;
-  border: 1px solid rgba(229, 58, 58, 0.4);
-  border-radius: 2px;
-  background: rgba(229, 58, 58, 0.08);
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--bh-red-soft);
-}
-
-.eyebrowDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--bh-red-bright);
-  box-shadow: 0 0 10px rgba(255, 85, 85, 0.9);
-  animation: eyebrowPulse 2.4s ease-in-out infinite;
-}
-
-@keyframes eyebrowPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.25;
-  }
-}
-
 /* Identity line, not logistics: who we are, directly above the headline. */
 .identity {
   font-size: clamp(1rem, 2vw, 1.15rem);
@@ -263,23 +217,28 @@
   scroll-margin-top: 80px;
 }
 
-.findGrid {
+.findGrid,
+.demoGrid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 1.25rem;
 }
 
-.findCard {
+.findCard,
+.demoCard {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 1.75rem;
   background: var(--bh-surface);
   border: 1px solid var(--bh-border);
   border-radius: 4px;
   transition:
     border-color 0.25s ease,
     background 0.25s ease;
+}
+
+.findCard {
+  padding: 1.75rem;
 }
 
 .findCard::before {
@@ -296,7 +255,8 @@
 
 /* Non-interactive: responds with border and surface, never a lift. A card that
    rises on hover reads as clickable, and these are not links. */
-.findCard:hover {
+.findCard:hover,
+.demoCard:hover {
   background: var(--bh-surface-hover);
   border-color: rgba(229, 58, 58, 0.35);
 }
@@ -308,16 +268,6 @@
 .findCardBooth {
   background: linear-gradient(160deg, rgba(229, 58, 58, 0.11) 0%, rgba(255, 255, 255, 0.02) 55%);
   border-color: rgba(229, 58, 58, 0.28);
-}
-
-.findLabel {
-  font-family: var(--ifm-font-family-monospace);
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--bh-muted);
-  margin: 0 0 1rem;
 }
 
 .boothNumber {
@@ -376,25 +326,10 @@
   border-top: 1px solid var(--bh-border);
 }
 
-.demoGrid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1.25rem;
-}
-
 .demoCard {
-  position: relative;
-  display: flex;
-  flex-direction: column;
   align-items: flex-start;
   padding: 2rem;
-  background: var(--bh-surface);
-  border: 1px solid var(--bh-border);
-  border-radius: 4px;
   overflow: hidden;
-  transition:
-    border-color 0.25s ease,
-    background 0.25s ease;
 }
 
 /* Corner tick, top-right: blueprint detail. Kept above ~0.45 effective alpha —
@@ -410,11 +345,6 @@
   border-right: 1px solid rgba(229, 58, 58, 0.55);
   opacity: 0.85;
   transition: opacity 0.25s ease;
-}
-
-.demoCard:hover {
-  background: var(--bh-surface-hover);
-  border-color: rgba(229, 58, 58, 0.35);
 }
 
 .demoCard:hover::after {
@@ -897,10 +827,7 @@
   /* Hold two columns down to the phone breakpoint: one column at 996px wastes
      the whole tablet width. */
   .findGrid,
-  .demoGrid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
+  .demoGrid,
   .statsGrid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -964,16 +891,12 @@
     padding: 0 1.25rem;
   }
 
-  .eyebrow {
-    font-size: 0.68rem;
-    letter-spacing: 0.14em;
-  }
-
   .heroSubtitle {
     font-size: 1.0625rem;
   }
 
-  .heroButtons {
+  .heroButtons,
+  .ctaButtons {
     flex-direction: column;
     align-items: stretch;
   }
@@ -1005,11 +928,6 @@
     margin-bottom: 2.25rem;
   }
 
-  .ctaButtons {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .gridOverlay {
     background-size: 48px 48px;
   }
@@ -1029,11 +947,6 @@
 /* Reduced motion: neutralize every animation and transform above */
 
 @media (prefers-reduced-motion: reduce) {
-  .eyebrowDot {
-    animation: none;
-    opacity: 1;
-  }
-
   .primaryButton,
   .secondaryButton,
   .findCard,
