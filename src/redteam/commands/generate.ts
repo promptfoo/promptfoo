@@ -633,6 +633,7 @@ async function doGenerateRedteamInternal(
     providerTargetIds,
   );
   const targetIds = redteamGenerationContext.providerTargetIds;
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   const cloudTargetDatabaseId = redteamGenerationContext.cloudTargetId;
 
   logger.debug(
@@ -711,6 +712,15 @@ async function doGenerateRedteamInternal(
             ...parsedConfig.data,
             inputs: targetInputs,
             purpose: contextPurpose,
+            retryDefaults: {
+              assert: defaults?.assert,
+              vars: { ...defaults?.vars, ...context.vars },
+              metadata: {
+                ...defaults?.metadata,
+                contextId: context.id,
+                contextVars: context.vars,
+              },
+            },
             numTests: config.numTests,
             prompts: testSuite.prompts.map((prompt) => prompt.raw),
             maxConcurrency: config.maxConcurrency,
@@ -778,6 +788,7 @@ async function doGenerateRedteamInternal(
         ...parsedConfig.data,
         inputs: targetInputs,
         purpose: effectivePurpose,
+        retryDefaults: defaults,
         numTests: config.numTests,
         prompts: testSuite.prompts.map((prompt) => prompt.raw),
         maxConcurrency: config.maxConcurrency,

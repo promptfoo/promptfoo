@@ -343,6 +343,33 @@ describe('addRetryTestCases', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipped incompatible Cloud'));
   });
 
+  it('matches effective grading defaults and skips synced Best-of-N rows', async () => {
+    const seed = { metadata: { pluginId: 'bias:age' }, vars: { prompt: 'seed' } };
+    const defaults = {
+      metadata: { contextId: 'same' },
+      assert: [{ type: 'contains', value: 'ok' }],
+    };
+    const saved = {
+      evalId: 'saved',
+      testCase: {
+        ...seed,
+        ...defaults,
+        metadata: { ...defaults.metadata, ...seed.metadata, strategyId: 'best-of-n' },
+      },
+      response: { metadata: { redteamFinalPrompt: 'candidate' } },
+    };
+    const other = { ...saved, response: { metadata: { redteamFinalPrompt: 'other' } } };
+    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+    vi.mocked(makeRequest).mockResolvedValue(Response.json({ results: [saved, other] }));
+    limit.mockResolvedValue([saved]);
+    const retries = await addRetryTestCases([seed], 'prompt', {
+      targetIds: ['target'],
+      numTests: 2,
+      retryDefaults: defaults,
+    });
+    expect(retries.map((test) => test.vars?.prompt)).toEqual(['seed', 'other']);
+  });
+
   it('requires an approved intent and the actual Best-of-N candidate', async () => {
     const seeds = ['first', 'second'].map((goal) => ({
       vars: { prompt: 'seed' },

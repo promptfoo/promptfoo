@@ -89,7 +89,7 @@ export function deduplicateTests(tests: TestCase[]): TestCase[] {
 }
 
 // Cloud history supplies input, never the provider, grading rules or other executable settings.
-function cloudTemplate(tests: TestCaseWithPlugin[], injectVar: string) {
+function cloudTemplate(tests: TestCaseWithPlugin[], injectVar: string, defaults?: TestCase) {
   let template: TestCaseWithPlugin | undefined;
   const goals = new Set<string>();
   for (const { description: _description, ...test } of tests) {
@@ -114,7 +114,19 @@ function cloudTemplate(tests: TestCaseWithPlugin[], injectVar: string) {
     }
     template = candidate;
   }
-  return template && { template, goals };
+  if (!template) {
+    return;
+  }
+  const { [injectVar]: _input, ...vars } = { ...defaults?.vars, ...template.vars };
+  const grading = {
+    vars,
+    metadata: { ...defaults?.metadata, ...template.metadata },
+    assert: [
+      ...(template.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? [])),
+      ...(template.assert ?? []),
+    ],
+  };
+  return { template, goals, grading };
 }
 
 interface CloudResult {
@@ -173,7 +185,7 @@ function isPlainText(input: unknown): input is string {
 
 function cloudRetry(
   row: CloudResult,
-  { template, goals }: NonNullable<ReturnType<typeof cloudTemplate>>,
+  { template, goals, grading }: NonNullable<ReturnType<typeof cloudTemplate>>,
   targetId: string,
   injectVar: string,
 ): TestCase | undefined {
@@ -188,7 +200,7 @@ function cloudRetry(
     typeof row.evalId !== 'string' ||
     row.evalId.length > 200 ||
     !/^[\w-]+(?::\d\d:\d\d)?$/.test(row.evalId) ||
-    !matchingGradingInputs(test, template) ||
+    !matchingGradingInputs(test, grading) ||
     (strategyId !== undefined &&
       (!ALL_STRATEGIES.includes(strategyId) ||
         isMultiTurnStrategy(strategyId) ||
@@ -227,6 +239,8 @@ async function getCloudFailedTestCases(
   injectVar: string,
   targetId: string,
   limit: number,
+  local: CloudResult[],
+  defaults?: TestCase,
 ): Promise<TestCase[]> {
   if (!cloudConfig.isEnabled()) {
     return [];
@@ -249,8 +263,19 @@ async function getCloudFailedTestCases(
       logger.warn('Cloud retry history returned an invalid results list.');
       return [];
     }
-    const rows = results.slice(0, limit);
-    const template = cloudTemplate(tests, injectVar);
+    const rows = results
+      .slice(0, limit)
+      .filter(
+        (row: CloudResult) =>
+          !local.some(
+            (saved) =>
+              saved.evalId === row?.evalId &&
+              saved.response?.metadata?.redteamFinalPrompt ===
+                row.response?.metadata?.redteamFinalPrompt &&
+              isDeepStrictEqual(saved.testCase, row.testCase),
+          ),
+      );
+    const template = cloudTemplate(tests, injectVar, defaults);
     const retries = template
       ? rows
           .map((row) => cloudRetry(row, template, targetId, injectVar))
@@ -273,7 +298,7 @@ async function getLocalFailedTestCases(
   pluginId: string,
   targetId: string,
   limit: number,
-): Promise<TestCase[]> {
+): Promise<CloudResult[]> {
   try {
     const db = await getDb();
 
@@ -299,7 +324,7 @@ async function getLocalFailedTestCases(
             typeof r.testCase === 'string' ? JSON.parse(r.testCase) : r.testCase;
           const response = typeof r.response === 'string' ? JSON.parse(r.response) : r.response;
 
-          return transformResult(testCase, response, r.evalId);
+          return { testCase, response, evalId: r.evalId };
         } catch (e) {
           logger.debug(`Failed to parse test case: ${e}`);
           return null;
@@ -336,26 +361,43 @@ export async function addRetryTestCases(
     'No target IDs found in config. The retry strategy requires at least one target ID to be specified.',
   );
 
-  const retryTestCases: TestCase[] = [];
+  const localRetries: TestCase[] = [];
+  const cloudRetries: TestCase[] = [];
   for (const targetId of targetIds) {
     for (const tests of testsByPlugin.values()) {
       const maxTests = typeof config.numTests === 'number' ? config.numTests : tests.length;
-      const local = await getLocalFailedTestCases(tests[0].metadata.pluginId, targetId, maxTests);
-      const cloud = await getCloudFailedTestCases(tests, injectVar, targetId, maxTests);
-      // Local history retains the original execution settings.
-      retryTestCases.push(...deduplicateTests([...local, ...cloud]).slice(0, maxTests));
+      const saved = await getLocalFailedTestCases(tests[0].metadata.pluginId, targetId, maxTests);
+      const local = saved
+        .map(({ testCase, response, evalId }) =>
+          transformResult(testCase, response ?? null, evalId),
+        )
+        .filter((test) => test !== null);
+      const cloud = await getCloudFailedTestCases(
+        tests,
+        injectVar,
+        targetId,
+        maxTests,
+        saved,
+        config.retryDefaults as TestCase | undefined,
+      );
+      const savedCases = new Set(local);
+      for (const retry of deduplicateTests([...local, ...cloud]).slice(0, maxTests)) {
+        (savedCases.has(retry) ? localRetries : cloudRetries).push(retry);
+      }
     }
   }
 
-  const marked = deduplicateTests(retryTestCases).map(({ provider, ...test }) => {
-    const savedProvider = provider as { config?: Record<string, unknown> } | undefined;
-    return {
-      ...test,
-      // A saved strategy provider needs injectVar. Other retries run directly against the target.
-      ...(savedProvider?.config?.injectVar ? { provider } : {}),
-      metadata: { ...test.metadata, retry: true },
-    };
-  });
+  const marked = deduplicateTests([...localRetries, ...cloudRetries]).map(
+    ({ provider, ...test }) => {
+      const savedProvider = provider as { config?: Record<string, unknown> } | undefined;
+      return {
+        ...test,
+        // A saved strategy provider needs injectVar. Other retries run directly against the target.
+        ...(savedProvider?.config?.injectVar ? { provider } : {}),
+        metadata: { ...test.metadata, retry: true },
+      };
+    },
+  );
 
   logger.debug(`[RETRY STRATEGY] Returning ${marked.length} retry test cases`);
 
