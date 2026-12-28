@@ -1437,24 +1437,24 @@ describe('evaluator', () => {
       }
 
       evaluation.setVars(['z', 'sessionId', 'a']);
-      const expected = ['', 'single', 'only', 'first\n0\nlast', 'user', 'old', 'legacy', ''];
+      const expected = ['', 'single', 'only', 'first\n0\nlast', '[REDACTED]', 'old', 'legacy', ''];
       for (const table of [await evaluation.getTablePage({}), await evaluation.getTable()]) {
         expect(table.head.vars).toEqual(['z', 'sessionId', 'a']);
         expect(table.body.map((row) => row.vars[1])).toEqual(expected);
       }
     });
 
-    it('shows zero and compact object session IDs on a page', async () => {
+    it('redacts explicit session variables and keeps recorded zero and object session IDs', async () => {
       const evaluation = await uploadedRows(
         [
-          { testCase: { vars: { sessionId: 0 } }, metadata: { sessionId: 'ignored' } },
+          { metadata: { sessionIds: [0] } },
           { testCase: { vars: { sessionId: { id: 1 } } } },
           { metadata: { sessionIds: [], sessionId: { id: 42 } } },
         ],
         ['sessionId'],
       );
       const page = await evaluation.getTablePage({});
-      expect(page.body.map((row) => row.vars)).toEqual([['0'], ['{"id":1}'], ['{"id":42}']]);
+      expect(page.body.map((row) => row.vars)).toEqual([['0'], ['[REDACTED]'], ['{"id":42}']]);
     });
 
     it('searches each visible field of a filtered page and excludes private metadata', async () => {

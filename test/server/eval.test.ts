@@ -154,10 +154,10 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
       config: {},
       prompts: [{ raw: 'template', label: 'chat' }],
       results: [
-        createEvaluateResult({
-          ...initial,
+        {
+          ...createEvaluateResult(initial),
           provider: { id: 'echo', config: { cfAigToken: 'initial-secret' } },
-        }),
+        },
       ],
     })
     .expect(200);

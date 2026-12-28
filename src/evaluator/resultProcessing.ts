@@ -574,16 +574,15 @@ function sanitizeAssertionForDb(assertion: Assertion | AssertionSet): Assertion 
   };
 }
 
-// Only the top-level eval variable sessionId identifies a replayable conversation.
-// The same name inside a provider, header or nested field remains a secret.
+// An empty session variable must allow the table to fall back to recorded metadata.
 function sanitizeVars<T>(vars: T): T {
   const sanitized = sanitizeForDbWithSecrets(vars, false);
   const record = asRecord(sanitized);
-  if (record?.sessionId === REDACTED) {
-    const field = Object.getOwnPropertyDescriptor(vars, 'sessionId');
-    if (field && 'value' in field) {
-      record.sessionId = sanitizeForDbWithSecrets(field.value, false);
-    }
+  if (
+    record?.sessionId === REDACTED &&
+    Object.getOwnPropertyDescriptor(vars, 'sessionId')?.value === ''
+  ) {
+    record.sessionId = '';
   }
   return sanitized;
 }
