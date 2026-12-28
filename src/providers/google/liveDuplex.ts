@@ -150,7 +150,9 @@ class Capture {
         }
         break;
       case 'output.transcript.stop':
-        this.modelStreams.delete(id);
+        if (source === 'model') {
+          this.modelStreams.delete(id);
+        }
         break;
       case 'output.audio.start':
         if (event.mime_type !== undefined && event.mime_type !== 'audio/pcm;rate=24000') {
@@ -177,10 +179,9 @@ class Capture {
       return { error: 'Unfinished model transcript. Increase responseWindowMs.' };
     }
     const text = this.transcripts
-      .map((stream) => stream.join(''))
+      .map((stream) => stream.join('').trim())
       .filter(Boolean)
-      .join('\n')
-      .trim();
+      .join('\n');
     if (!text) {
       return {
         error: 'No final model transcript. Check the recording or increase responseWindowMs.',

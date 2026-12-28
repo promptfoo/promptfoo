@@ -239,7 +239,8 @@ describe('Gemini Live Duplex 1', () => {
       event('start', 'm');
       event('delta', 'm', 'One');
       event('start', 'n');
-      event('delta', 'n', 'Two.');
+      event('delta', 'n', ' Two.');
+      peer.event('output.transcript.stop', { source: 'user', transcript_id: 'n' });
       event('delta', 'm', '.');
       if (closed) {
         event('stop', 'n');
