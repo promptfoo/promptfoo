@@ -254,7 +254,7 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
       createdAt: 0,
       config: {},
       prompts: [{ raw: 'template', label: 'chat' }],
-      results: [createEvaluateResult(initial)],
+      results: [{ ...createEvaluateResult(initial), success: undefined, score: undefined }],
     })
     .expect(200);
   const { id } = response.body;
@@ -271,7 +271,7 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
   expect(JSON.stringify(summary)).not.toContain('__promptfoo');
   expect(summary.timestamp).toBe('1970-01-01T00:00:00.000Z');
   expect(summary.results.sort((a, b) => a.testIdx - b.testIdx)).toMatchObject([
-    initial,
+    { ...initial, success: false, score: 0 },
     appended,
     final,
   ]);

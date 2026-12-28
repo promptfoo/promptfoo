@@ -163,7 +163,15 @@ async function insertEvalResults(
       if (fields.testCase.vars && row.testCase.vars?.sessionId !== undefined) {
         fields.testCase.vars.sessionId = sanitizeForDbWithSecrets(row.testCase.vars.sessionId);
       }
-      return { ...row, ...fields, evalId, id };
+      // Older initial uploads omit success and score. Storage and summary readers require both.
+      return {
+        ...row,
+        ...fields,
+        success: row.success ?? false,
+        score: row.score ?? 0,
+        evalId,
+        id,
+      };
     });
     await tx.insert(evalResultsTable).values(rows).run();
   }
@@ -606,11 +614,8 @@ export default class Eval {
       return id;
     });
 
-    if (opts?.notify) {
-      notifyEvaluationChanged(evalId);
-    } else {
-      invalidateEvaluationCache(evalId);
-    }
+    const onCommit = opts?.notify ? notifyEvaluationChanged : invalidateEvaluationCache;
+    onCommit(evalId);
 
     return new Eval(config, {
       id: evalId,
