@@ -20,7 +20,9 @@ describe('package TypeScript coverage', () => {
   let repositoryRoot: string;
 
   beforeEach(() => {
-    repositoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'typescript-coverage-'));
+    repositoryRoot = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), 'typescript-coverage-'),
+    );
     execFileSync('git', ['init', '--quiet'], { cwd: repositoryRoot });
     write('src/index.ts', 'export {};');
     write('tsconfig.json', { include: ['src/**/*.ts'] });
