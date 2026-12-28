@@ -76,7 +76,7 @@ export function registerRunEvaluationTool(server: McpServer) {
         .max(300000)
         .optional()
         .describe(
-          'Timeout per test in milliseconds (1s-5min). Defaults to the configured timeout or 30s.',
+          'Timeout per test in milliseconds (1s-5min). Uses the configured timeout, then PROMPTFOO_EVAL_TIMEOUT_MS, then 30s.',
         ),
       repeat: z
         .number()
@@ -423,7 +423,14 @@ export function registerRunEvaluationTool(server: McpServer) {
               },
               options: {
                 maxConcurrency,
-                timeoutMs: evalResult.runtimeOptions?.timeoutMs ?? timeoutMs ?? DEFAULT_TIMEOUT_MS,
+                timeoutMs:
+                  evalResult.runtimeOptions?.timeoutMs ??
+                  resolveEvalTimeout(
+                    timeoutMs,
+                    evalResult.config?.evaluateOptions?.timeoutMs,
+                    DEFAULT_TIMEOUT_MS,
+                    evalResult.config?.env,
+                  ),
                 repeat,
                 delay,
                 cache,
