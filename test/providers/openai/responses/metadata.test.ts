@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../../src/assertions/index';
 import { OpenAiResponsesProvider } from '../../../../src/providers/openai/responses';
 import { extractProviderResponseAttributes } from '../../../../src/tracing/genaiTracer';
+import { headerReceiptTimes } from '../../../../src/util/fetch/responseHeadersObserver';
 import { createResponseMessage } from '../../../factories/literalFixtures';
 import { createDeferred } from '../../../util/utils';
 import { withCompletedCache } from '../shared';
@@ -407,8 +408,20 @@ describe('foreground Responses streams', () => {
       http.mockResolvedValueOnce(
         new Response(null, { status: 429, headers: { 'retry-after': '1' } }),
       );
-      streamReply(partial);
-      const onResponseHeaders = vi.fn(() => {
+      const deliveredAt = Date.now() + 2000;
+      const stream = new ReadableStream({
+        start(controller) {
+          setTimeout(() => {
+            const event = { type: `response.${partial.status}`, response: partial };
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+            controller.close();
+          }, 2000);
+        },
+      });
+      http.mockResolvedValueOnce(
+        new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+      const onResponseHeaders = vi.fn((_headers: Record<string, string>) => {
         if (fails) {
           throw new Error('observer stopped');
         }
@@ -429,6 +442,9 @@ describe('foreground Responses streams', () => {
         expect(result.output).toBe('Partial answer');
         expect(http).toHaveBeenCalledTimes(2);
         expect(onResponseHeaders).toHaveBeenCalledTimes(2);
+        expect(headerReceiptTimes.get(onResponseHeaders.mock.calls[1][0])).toBeLessThan(
+          deliveredAt,
+        );
         expect(onResponseHeaders).toHaveBeenLastCalledWith(
           expect.objectContaining({ 'content-type': 'text/event-stream' }),
         );

@@ -18,6 +18,7 @@ import { fetchWithRetries, readBoundedErrorBody } from '../../util/fetch/index';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
+  recordHeaderReceipt,
 } from '../../util/fetch/responseHeadersObserver';
 import { renderVarsInObject } from '../../util/index';
 import { isSecretField, sanitizeUrl } from '../../util/sanitizer';
@@ -1633,6 +1634,26 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
         ...(abortSignal ? { signal: abortSignal } : {}),
       };
 
+      const readStream = async (
+        response: Response,
+        signal: AbortSignal,
+        onResponse?: (snapshot: OpenAIResponsesResponse) => void,
+      ) => {
+        const receivedAt = Date.now();
+        const headers = Object.fromEntries(response.headers.entries());
+        recordHeaderReceipt(headers, receivedAt);
+        const data: OpenAIResponsesResponse = response.ok
+          ? await readResponsesStream(response, 'OpenAI', logger, onResponse, {
+              signal,
+              multiAgent,
+              preserveFailedOutput: this.usesGatewayErrorFormat(),
+              requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
+              classifyError: classifyOpenAiGatewayStreamError,
+            })
+          : await readBoundedErrorBody(response, signal);
+        return { data, status: response.status, statusText: response.statusText, headers };
+      };
+
       if (body.stream && body.background) {
         let backgroundResponseId: string | undefined;
         let streamAccepted = false;
@@ -1708,41 +1729,15 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               timeout,
               config.maxRetries,
             );
-            let responseData: OpenAIResponsesResponse;
-            if (response.status >= 200 && response.status < 300) {
-              streamAccepted = true;
-              responseData = await readResponsesStream(
-                response,
-                'OpenAI',
-                logger,
-                (streamedResponse) => {
-                  if (typeof streamedResponse.id === 'string' && streamedResponse.id) {
-                    backgroundResponseId ??= streamedResponse.id;
-                    if (abortSignal?.aborted || streamTimedOut) {
-                      controller.abort(abortSignal?.reason);
-                    }
-                  }
-                },
-                {
-                  signal: controller.signal,
-                  multiAgent,
-                  preserveFailedOutput: this.usesGatewayErrorFormat(),
-                  requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
-                  classifyError: classifyOpenAiGatewayStreamError,
-                },
-              );
-            } else {
-              responseData = (await readBoundedErrorBody(
-                response,
-                controller.signal,
-              )) as OpenAIResponsesResponse;
-            }
-            return {
-              data: responseData,
-              status: response.status,
-              statusText: response.statusText,
-              headers: Object.fromEntries(response.headers.entries()),
-            };
+            streamAccepted = response.ok;
+            return await readStream(response, controller.signal, (snapshot) => {
+              if (typeof snapshot.id === 'string' && snapshot.id) {
+                backgroundResponseId ??= snapshot.id;
+                if (abortSignal?.aborted || streamTimedOut) {
+                  controller.abort(abortSignal?.reason);
+                }
+              }
+            });
           } catch (err) {
             const timedOut = controller.signal.aborted && !abortSignal?.aborted;
             controller.abort();
@@ -1790,26 +1785,10 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 }
               }),
           );
-          status = response.status;
-          statusText = response.statusText;
-          responseHeaders = Object.fromEntries(response.headers.entries());
-          if (status >= 200 && status < 300) {
-            data = await readResponsesStream(response, 'OpenAI', logger, undefined, {
-              signal,
-              multiAgent,
-              requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
-              preserveFailedOutput: this.usesGatewayErrorFormat(),
-              classifyError: classifyOpenAiGatewayStreamError,
-            });
-            observeResponse?.({
-              data,
-              status,
-              statusText,
-              cached: false,
-              headers: responseHeaders,
-            });
-          } else {
-            data = (await readBoundedErrorBody(response, signal)) as OpenAIResponsesResponse;
+          const result = await readStream(response, signal);
+          ({ data, status, statusText, headers: responseHeaders } = result);
+          if (response.ok) {
+            observeResponse?.({ ...result, cached: false });
           }
         } catch (err) {
           if (observerFailure) {
