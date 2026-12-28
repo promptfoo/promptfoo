@@ -21,7 +21,7 @@ Make sure you have the following installed:
 
 - Node.js and npm
 - Python 3.10+
-- Docker
+- Docker with Linux containers and cgroup memory and process limits enabled
 - promptfoo (`npm install -g promptfoo`)
 
 On Windows, run this tutorial in WSL 2 with Docker Desktop’s WSL integration enabled. Install Node.js and Python inside WSL; native Windows Python is not supported by Epicbox.
@@ -38,10 +38,10 @@ Keep the virtual environment active in the same shell when running the evaluatio
 
 These use the official Epicbox 1.1.1 GitHub release, verified by a SHA-256 hash, and retain transport security minimums. Epicbox 1.1.0 on PyPI is incompatible with urllib3 2.
 
-Pull the Docker image you want to use so it is available locally. In this tutorial, we'll use a generic Python image, but you can use a custom one if you want:
+Copy the example's [Dockerfile](https://github.com/promptfoo/promptfoo/blob/main/examples/integration-docker/code-generation-sandbox/Dockerfile) into your project directory. Its single line pins the Python image by digest. Pull that image before evaluating.
 
-```
-docker pull python:3.9-alpine
+```bash
+docker pull "$(cut -d' ' -f2 Dockerfile)"
 ```
 
 ## Configuration
@@ -110,9 +110,9 @@ Create a file named `validate_and_run_code.py`. This will be a [Python assertion
 ````python
 import epicbox
 import re
+from pathlib import Path
 
-# Replace with your preferred Docker image
-DOCKER_IMAGE = 'python:3.9-alpine'
+DOCKER_IMAGE = Path(__file__).with_name("Dockerfile").read_text().strip().removeprefix("FROM ")
 
 def get_assert(output, context):
     # Extract the Python function from the LLM output
@@ -124,9 +124,14 @@ def get_assert(output, context):
 
     epicbox.configure(
         profiles=[
-            epicbox.Profile('python', DOCKER_IMAGE)
+            epicbox.Profile('python', DOCKER_IMAGE, user='nobody', read_only=True)
         ]
     )
+
+    # Docker can silently discard resource limits on hosts without cgroup support.
+    info = epicbox.utils.get_docker_client().info()
+    if not (info.get("MemoryLimit") and info.get("PidsLimit")):
+        raise RuntimeError("Docker must support memory and process limits to run generated code")
 
     function_name = context['vars']['function_name']
     test_input = context['vars']['test_input']
@@ -141,11 +146,10 @@ result = {function_name}({test_input})
 print(result)
 """
 
-    files = [{'name': 'main.py', 'content': test_code.encode('utf-8')}]
-    limits = {'cputime': 1, 'memory': 64}
+    limits = {'cputime': 1, 'memory': 64, 'processes': 16}
 
     # Run it
-    result = epicbox.run('python', 'python main.py', files=files, limits=limits)
+    result = epicbox.run('python', 'python -I -', stdin=test_code, limits=limits)
 
     # Check the result
     if result['exit_code'] != 0:
