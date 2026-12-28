@@ -164,6 +164,30 @@ describe('CLI progress policy', () => {
     );
   });
 
+  it('cancels progress initialization without installing an interceptor', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancel progress');
+    const progressBarManager = new ProgressBarManager(false);
+    vi.spyOn(progressBarManager, 'initialize').mockImplementation(
+      () => new Promise(() => queueMicrotask(() => controller.abort(reason))),
+    );
+    const install = vi.spyOn(progressBarManager, 'installLogInterceptor');
+    const stop = vi.spyOn(progressBarManager, 'stop');
+    await expect(
+      evaluate(
+        suite(),
+        new Eval({}),
+        { abortSignal: controller.signal },
+        {
+          ...nodeEvaluatorRuntime,
+          createProgressReporters: () => ({ progressBarManager }),
+        },
+      ),
+    ).rejects.toBe(reason);
+    expect(install).not.toHaveBeenCalled();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it('preserves the evaluation failure and stops the bar when interceptor removal throws', async () => {
     const failure = new Error('finalization failed');
     const evalRecord = new Eval({});

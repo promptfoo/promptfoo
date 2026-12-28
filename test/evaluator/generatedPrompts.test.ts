@@ -40,6 +40,24 @@ describe('generated prompt selection', () => {
     };
   }
 
+  it('cancels while waiting for external approval', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancel approval');
+    const selectPrompt = () =>
+      new Promise<boolean>(() => queueMicrotask(() => controller.abort(reason)));
+    await expect(
+      evaluate(
+        createTestSuite(),
+        new Eval({}),
+        {
+          abortSignal: controller.signal,
+          generateSuggestions: true,
+        },
+        { ...nodeEvaluatorRuntime, selectPrompt },
+      ),
+    ).rejects.toBe(reason);
+  });
+
   it.each(['library', 'web', 'mcp'] as const)(
     'rejects generated prompts without an approval hook for %s callers',
     async (eventSource) => {

@@ -19,7 +19,7 @@ import { selectMaxScore } from '../matchers/comparison';
 import { generateIdFromPrompt } from '../prompts/id';
 import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
-import { isPromptfooSampleTarget } from '../providers/shared';
+import { isPromptfooSampleTarget, waitForPromiseWithAbort } from '../providers/shared';
 import { redteamProviderManager } from '../redteam/providers/shared';
 import { RateLimitRegistry } from '../scheduler';
 import { withProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
@@ -560,6 +560,30 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
   return suite;
 }
 
+// An external callback may ignore cancellation. Release resources acquired after
+// cancellation without making the caller wait for a blocked initializer.
+async function awaitSetup<T>(
+  start: () => T | Promise<T>,
+  signal?: AbortSignal,
+  release?: (value: T) => void | Promise<void>,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const pending = Promise.resolve(start());
+  try {
+    const result = await waitForPromiseWithAbort(pending, signal);
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (signal?.aborted && release) {
+      void pending
+        .then(release, () => {})
+        .catch(() => logger.warn('Late evaluation cleanup failed.'));
+    }
+    signal?.throwIfAborted();
+    throw error;
+  }
+}
+
 async function maybeAddGeneratedPrompts(
   testSuite: TestSuite,
   options: InternalEvaluateOptions,
@@ -604,8 +628,7 @@ async function maybeAddGeneratedPrompts(
 
   const approvedPrompts: Prompt[] = [];
   for (const prompt of newPrompts) {
-    abortSignal?.throwIfAborted();
-    const selected = await selectPrompt(prompt);
+    const selected = await awaitSetup(() => selectPrompt(prompt), abortSignal);
     abortSignal?.throwIfAborted();
     if (selected === true) {
       approvedPrompts.push({ raw: prompt, label: prompt });
@@ -3967,8 +3990,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     let outcome: ProgressOutcome = { error: 'Evaluation failed' };
     try {
       ciProgressReporter?.start();
-      await progressBarManager?.initialize(runEvalOptions, concurrency, 0);
-      progressBarManager?.installLogInterceptor();
+      if (progressBarManager) {
+        await awaitSetup(
+          () => progressBarManager.initialize(runEvalOptions, concurrency, 0),
+          providerAbortSignal,
+          () => progressBarManager.stop(),
+        );
+        providerAbortSignal?.throwIfAborted();
+        progressBarManager.installLogInterceptor();
+      }
 
       const interruptedEval = await this.executeEvalSteps({
         checkAbort,
@@ -4084,37 +4114,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
   }
 
-  private async acquireOtlpReceiver(signal?: AbortSignal): Promise<boolean> {
-    signal?.throwIfAborted();
-    const startup = startOtlpReceiverIfNeeded(this.testSuite, this.store.id);
-    if (!signal) {
-      return startup;
-    }
-    return new Promise<boolean>((resolve, reject) => {
-      const onAbort = () => reject(signal.reason);
-      signal.addEventListener('abort', onAbort, { once: true });
-      startup.then(
-        (acquired) => {
-          signal.removeEventListener('abort', onAbort);
-          if (signal.aborted) {
-            // The shared startup can finish after this evaluation has returned. Release only
-            // its reservation without delaying cancellation or closing another evaluation's receiver.
-            void stopOtlpReceiverIfNeeded(acquired, this.store.id).catch((error) => {
-              logger.warn('Failed to release tracing receiver after evaluation cancellation', {
-                error,
-              });
-            });
-            reject(signal.reason);
-          } else {
-            resolve(acquired);
-          }
-        },
-        (error) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(error);
-        },
-      );
-    });
+  private acquireOtlpReceiver(signal?: AbortSignal) {
+    return awaitSetup(
+      () => startOtlpReceiverIfNeeded(this.testSuite, this.store.id),
+      signal,
+      (acquired) => stopOtlpReceiverIfNeeded(acquired, this.store.id),
+    );
   }
 
   private async evaluateWithResources(deadline: EvaluationDeadline): Promise<TEvaluation> {
