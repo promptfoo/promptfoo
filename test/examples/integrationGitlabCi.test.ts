@@ -14,9 +14,49 @@ const exampleDir = path.join(rootDir, 'examples/integration-gitlab-ci');
 const source = fs.readFileSync(path.join(exampleDir, 'gitlab-ci.yml'), 'utf8');
 const template = parse(source);
 const job = template['.promptfoo-eval'];
-const describeUnix = process.platform === 'win32' ? describe.skip : describe;
 
-describeUnix('GitLab CI integration example', () => {
+describe('GitLab CI template', () => {
+  it('uses a pinned CLI image with environment templates enabled', () => {
+    expect(job.image.name).toMatch(
+      /^ghcr\.io\/promptfoo\/promptfoo:\d+\.\d+\.\d+@sha256:[a-f0-9]{64}$/,
+    );
+    expect(job.image.entrypoint).toEqual(['']);
+    expect(job.variables.PROMPTFOO_SELF_HOSTED).toBe('false');
+    expect(job.allow_failure).toBe(false);
+    expect(job.cache.key).toContain('$CI_COMMIT_SHA');
+    expect(job.artifacts).toMatchObject({
+      when: 'always',
+      access: 'developer',
+      expire_in: '1 week',
+      paths: ['.promptfoo-results/results.json', '.promptfoo-results/results.junit.xml'],
+      reports: { junit: '.promptfoo-results/results.junit.xml' },
+    });
+  });
+
+  it('keeps documented remote template integrity values current', () => {
+    const integrity = `sha256-${createHash('sha256').update(source.replaceAll('\r\n', '\n')).digest('base64')}`;
+    for (const file of [
+      path.join(exampleDir, 'README.md'),
+      path.join(rootDir, 'site/docs/integrations/gitlab-ci.md'),
+      path.join(rootDir, 'site/docs/integrations/ci-cd.md'),
+    ]) {
+      const documentation = fs.readFileSync(file, 'utf8');
+      expect(documentation).toContain(`integrity: '${integrity}'`);
+      expect(documentation).toMatch(
+        /https:\/\/raw\.githubusercontent\.com\/promptfoo\/promptfoo\/[a-f0-9]{40}\/examples\/integration-gitlab-ci\/gitlab-ci\.yml/,
+      );
+    }
+  });
+
+  it('runs for every merge request, including application-only changes', () => {
+    const pipeline = parse(fs.readFileSync(path.join(exampleDir, '.gitlab-ci.yml'), 'utf8'));
+    expect(pipeline['promptfoo-eval'].rules[0]).toEqual({
+      if: '$CI_PIPELINE_SOURCE == "merge_request_event"',
+    });
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('GitLab job script', () => {
   let tempDir: string;
 
   beforeEach(() => {
@@ -57,45 +97,6 @@ process.exitCode = Number(process.env.TEST_EXIT_CODE ?? 0);
     assert(child.exitCode !== null);
     return child.exitCode;
   }
-
-  it('uses a pinned CLI image with environment templates enabled', () => {
-    expect(job.image.name).toMatch(
-      /^ghcr\.io\/promptfoo\/promptfoo:\d+\.\d+\.\d+@sha256:[a-f0-9]{64}$/,
-    );
-    expect(job.image.entrypoint).toEqual(['']);
-    expect(job.variables.PROMPTFOO_SELF_HOSTED).toBe('false');
-    expect(job.allow_failure).toBe(false);
-    expect(job.cache.key).toContain('$CI_COMMIT_SHA');
-    expect(job.artifacts).toMatchObject({
-      when: 'always',
-      access: 'developer',
-      expire_in: '1 week',
-      paths: ['.promptfoo-results/results.json', '.promptfoo-results/results.junit.xml'],
-      reports: { junit: '.promptfoo-results/results.junit.xml' },
-    });
-  });
-
-  it('keeps documented remote template integrity values current', () => {
-    const integrity = `sha256-${createHash('sha256').update(source.replaceAll('\r\n', '\n')).digest('base64')}`;
-    for (const file of [
-      path.join(exampleDir, 'README.md'),
-      path.join(rootDir, 'site/docs/integrations/gitlab-ci.md'),
-      path.join(rootDir, 'site/docs/integrations/ci-cd.md'),
-    ]) {
-      const documentation = fs.readFileSync(file, 'utf8');
-      expect(documentation).toContain(`integrity: '${integrity}'`);
-      expect(documentation).toMatch(
-        /https:\/\/raw\.githubusercontent\.com\/promptfoo\/promptfoo\/[a-f0-9]{40}\/examples\/integration-gitlab-ci\/gitlab-ci\.yml/,
-      );
-    }
-  });
-
-  it('runs for every merge request, including application-only changes', () => {
-    const pipeline = parse(fs.readFileSync(path.join(exampleDir, '.gitlab-ci.yml'), 'utf8'));
-    expect(pipeline['promptfoo-eval'].rules[0]).toEqual({
-      if: '$CI_PIPELINE_SOURCE == "merge_request_event"',
-    });
-  });
 
   it('moves a symlink out of the artifact paths without touching its target', async () => {
     const project = path.join(tempDir, 'project');
