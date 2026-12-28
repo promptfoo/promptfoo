@@ -1005,7 +1005,13 @@ function getBedrockTextRates(
     return geoRates;
   }
   const runtimeGptProfile = runtime && profile && /^gpt-\d/.test(billingModelName);
-  if (runtimeGptProfile || requiresBedrockRoute(billingModelName)) {
+  // Preserve legacy standard estimates without a route, but never fall through
+  // to first-party pricing for a known Bedrock region or a nonstandard tier.
+  if (
+    runtimeGptProfile ||
+    requiresBedrockRoute(billingModelName) ||
+    (isGpt6Model(billingModelName) && (region || !standardTier))
+  ) {
     return getBedrockGptRates(
       billingModelName,
       usage.totalInputTokens,
@@ -1630,16 +1636,6 @@ export function calculateOpenAIUsageCost(
   const usageParts = getOpenAIUsageParts(rawUsage);
   const usage = extractOpenAIBillingUsage(rawUsage);
   const gpt6Variant = getGpt6Variant(modelName);
-  // AWS publishes Terra Standard rates matching the Global OpenAI rates, with the
-  // existing 1.1 regional multiplier for In-Region/Geo. Other tiers are not published.
-  // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html
-  if (
-    options.provider === 'bedrock' &&
-    gpt6Variant === '6.1-terra' &&
-    ![undefined, null, 'default', 'standard'].includes(options.serviceTier)
-  ) {
-    return calculateCustomUsageCost(usage, config, options.cachedResponse);
-  }
   if (
     gpt6Variant !== undefined &&
     gpt6Variant !== 'astra' &&
