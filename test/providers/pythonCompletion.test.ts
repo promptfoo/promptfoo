@@ -283,6 +283,41 @@ describe('Python provider pool ownership', () => {
     })) as PythonProvider;
   });
 
+  it('retries a failed shutdown before starting another worker pool', async () => {
+    const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize').mockResolvedValue();
+    const stop = vi
+      .spyOn(PythonWorkerPool.prototype, 'shutdown')
+      .mockRejectedValueOnce(new Error('still running'));
+    await provider.initialize();
+    await expect(provider.cleanup()).rejects.toThrow('still running');
+    await provider.initialize();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(stop.mock.contexts[1]).toBe(start.mock.contexts[0]);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a non-file before opening cancellable configuration', async () => {
+    await expect(
+      fileReference.loadFileReference(`file://${directory}`, '', new AbortController().signal),
+    ).rejects.toThrow('regular file');
+  });
+
+  it('cancels a caller without interrupting a shared initialization', async () => {
+    const gate = createDeferred<void>();
+    const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize').mockReturnValue(gate.promise);
+    const controller = new AbortController();
+    const shared = provider.initialize();
+    const waiter = provider.callApi('old', undefined, { abortSignal: controller.signal });
+    controller.abort();
+    try {
+      await expect(waiter).rejects.toThrow();
+    } finally {
+      gate.resolve();
+      await shared;
+    }
+    expect(start).toHaveBeenCalledOnce();
+  });
+
   it('does not start config reads when registration triggers shutdown', async () => {
     const read = vi.spyOn(fileReference, 'processConfigFileReferences');
     const start = vi.spyOn(PythonWorkerPool.prototype, 'initialize');

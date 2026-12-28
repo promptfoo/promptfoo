@@ -275,7 +275,7 @@ export async function runPython<T = unknown>(
       const finish = () => {
         // SDK end/close and kill acceptance do not prove the child has closed.
         // Spawn failure can emit error/child close without an SDK end callback.
-        if (settled || !childClosed || (!shellEnded && !shellFailed)) {
+        if (settled || !childClosed || (!shellEnded && !shellFailed && !stopRequested)) {
           return;
         }
         settled = true;
@@ -316,6 +316,13 @@ export async function runPython<T = unknown>(
           return;
         }
         stopRequested = true;
+        // A helper can inherit these pipes and hold close open after the
+        // loader exits. Discard cancelled output but still await child close.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (child.exitCode != null || child.signalCode != null) {
+          return;
+        }
         try {
           child.kill('SIGTERM');
         } catch (error) {

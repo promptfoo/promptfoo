@@ -211,7 +211,7 @@ it('validates once per pool and launches each worker with the scoped executable 
   ]);
 });
 
-it('runs a replacement call while disposing the prior pool', async () => {
+it('waits for disposal before replacing a pool and skips cancelled waiters', async () => {
   const provider = await loadProvider(
     { workers: 4, pythonExecutable: python },
     settings('2', 'provider-python'),
@@ -228,10 +228,17 @@ it('runs a replacement call while disposing the prior pool', async () => {
   const cleanup = provider.cleanup();
   await expectPending(cleanup);
   expect(old.commands.at(-1)).toBe('SHUTDOWN');
-  await expect(provider.callApi('fresh')).resolves.toMatchObject({ output: 'fresh' });
-  expect(launches()).toEqual(Array(8).fill(python));
+  const controller = new AbortController();
+  const cancelled = provider.callApi('stale', undefined, { abortSignal: controller.signal });
+  controller.abort();
+  await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+  const next = provider.callApi('fresh');
+  await expectPending(next);
+  expect(launches()).toHaveLength(4);
   old.exit();
   await cleanup;
+  await expect(next).resolves.toMatchObject({ output: 'fresh' });
+  expect(launches()).toEqual(Array(8).fill(python));
   expect(providerRegistry.has(provider)).toBe(true);
   await providerRegistry.shutdownAll();
   await provider.cleanup();
@@ -699,6 +706,7 @@ it.each(['succeeds', 'fails'])(
         { timeout: 2000 },
         expect.any(Function),
       );
+      await expectPending(stopping);
       if (outcome === 'succeeds') {
         expect(child.kill).not.toHaveBeenCalled();
       } else {
@@ -725,4 +733,22 @@ it('does not launch workers when shutdown interrupts the initial pool validation
   resume();
   await failed;
   expect(children).toHaveLength(0);
+});
+
+it('shares startup and retains a worker until a failed stop can be retried', async () => {
+  const workers = pool();
+  autoReady = false;
+  const initializing = Promise.allSettled([workers.initialize(), workers.initialize()]);
+  await setImmediate();
+  expect(children).toHaveLength(1);
+  const [child] = children;
+  child.kill.mockImplementationOnce(() => {
+    throw new Error('stop failed');
+  });
+  await expect(workers.shutdown()).rejects.toThrow('stop failed');
+  expect(workers.getWorkerCount()).toBe(1);
+  await workers.shutdown();
+  expect((await initializing).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+  expect(child.kill).toHaveBeenCalledTimes(2);
+  expect(workers.getWorkerCount()).toBe(0);
 });
