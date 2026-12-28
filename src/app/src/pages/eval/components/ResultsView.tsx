@@ -62,6 +62,7 @@ const MIN_VIEWPORT_HEIGHT_FOR_CHARTS = 1100;
 
 interface ResultsViewProps {
   recentEvals: ResultLightweightWithLabel[];
+  pickerRef?: React.Ref<HTMLButtonElement>;
   onRecentEvalSelected: (file: string) => void;
   defaultEvalId?: string;
 }
@@ -96,7 +97,7 @@ function getAppliedFilterLabel(
     return `Metric: ${filter.field}`;
   }
 
-  const filterValue = filter.value;
+  const filterValue = String(filter.value);
   const truncatedValue =
     filterValue.length > MAX_FILTER_VALUE_LENGTH
       ? `${filterValue.slice(0, MAX_FILTER_VALUE_LENGTH)}...`
@@ -128,11 +129,11 @@ function getAppliedFilterLabel(
   }
 
   if (filter.type === 'severity') {
-    return `Severity: ${filter.value.charAt(0).toUpperCase() + filter.value.slice(1)}`;
+    return `Severity: ${filterValue.charAt(0).toUpperCase() + filterValue.slice(1)}`;
   }
 
   if (filter.type === 'policy') {
-    return formatPolicyIdentifierAsMetric(policyIdToNameMap?.[filter.value] ?? filter.value);
+    return formatPolicyIdentifierAsMetric(policyIdToNameMap?.[filterValue] ?? filterValue);
   }
 
   return `${filter.field} ${filter.operator.replace('_', ' ')} "${truncatedValue}"`;
@@ -155,7 +156,12 @@ function AppliedFilterBadges({
     }
 
     return (
-      <Badge key={filter.id} variant="secondary" className="text-xs h-5 gap-1" title={filter.value}>
+      <Badge
+        key={filter.id}
+        variant="secondary"
+        className="text-xs h-5 gap-1"
+        title={String(filter.value)}
+      >
         {label}
         <button
           type="button"
@@ -237,6 +243,7 @@ export function ResultsChartsSection({
 
 export default function ResultsView({
   recentEvals,
+  pickerRef,
   onRecentEvalSelected,
   defaultEvalId,
 }: ResultsViewProps) {
@@ -676,6 +683,7 @@ export default function ResultsView({
         }}
       >
         <EvalHeader
+          pickerRef={pickerRef}
           recentEvals={recentEvals}
           onRecentEvalSelected={onRecentEvalSelected}
           defaultEvalId={defaultEvalId}
