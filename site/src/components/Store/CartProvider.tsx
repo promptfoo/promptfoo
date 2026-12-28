@@ -47,13 +47,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setCouponCode(code);
         storage.setItem(COUPON_STORAGE_KEY, code);
       }
-      url.searchParams.delete('coupon');
+      // Keep unrelated query bytes intact (e.g. encoded spaces and signed links).
+      url.search = url.search
+        .slice(1)
+        .split('&')
+        .filter((part) => !new URLSearchParams('&' + part).has('coupon'))
+        .join('&');
       originalReplaceState.call(window.history, window.history.state, '', url);
     }
 
     const stored = storage.getItem(COUPON_STORAGE_KEY);
     if (stored) {
-      setCouponCode(stored);
+      setCouponCode((current) => current ?? stored);
     }
     ingestCouponFromUrl();
     window.addEventListener('popstate', ingestCouponFromUrl);
