@@ -1240,14 +1240,6 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     if (!parent) {
       return unavailable('Enable Promptfoo eval tracing to import hosted spans');
     }
-    if (!getOtelConfigFromEnv().localExport) {
-      return unavailable('The local span exporter is disabled');
-    }
-    const { hasLocalSpanExporter } = await import('../../tracing/otelSdk');
-    if (!hasLocalSpanExporter()) {
-      return unavailable('The active OpenTelemetry SDK has no local span exporter');
-    }
-
     const options = typeof this.config.hostedTrace === 'object' ? this.config.hostedTrace : {};
     const timeoutMs = options.timeoutMs ?? 15_000;
     const deadline = Math.min(providerDeadline, Date.now() + timeoutMs);
@@ -1256,6 +1248,17 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     const traceSignal = AbortSignal.any([signal, controller.signal]);
     let snapshot: ReturnType<typeof normalizeHostedTrace> | undefined;
     try {
+      if (!getOtelConfigFromEnv().localExport) {
+        return unavailable('The local span exporter is disabled');
+      }
+      const { hasLocalSpanExporter } = await runWithAbort(
+        () => import('../../tracing/otelSdk'),
+        traceSignal,
+      );
+      if (!hasLocalSpanExporter()) {
+        return unavailable('The active OpenTelemetry SDK has no local span exporter');
+      }
+
       // A grader can share the row's trace without the target provider's request context.
       const metadata = await runWithAbort(
         () => getTraceStore().getTraceMetadata(parent.traceId),

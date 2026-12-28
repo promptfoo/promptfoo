@@ -538,6 +538,20 @@ describe('OpenAiAgentsApiProvider', () => {
       expect(addSpans).not.toHaveBeenCalled();
     });
 
+    it('retains the provider output when exporter discovery fails', async () => {
+      recordWrapper();
+      vi.mocked(otelSdk.hasLocalSpanExporter).mockImplementationOnce(() => {
+        throw new Error('private exporter detail');
+      });
+      const result = await provider({ hostedTrace: true }).callApi('hi', row);
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: { sessionDeleted: true, hostedTrace: { status: 'unavailable' } },
+      });
+      expect(JSON.stringify(result)).not.toContain('private exporter detail');
+    });
+
     it('skips an import when a concurrent evaluation initialized an external-only SDK', async () => {
       vi.stubEnv('PROMPTFOO_OTEL_LOCAL_EXPORT', 'true');
       recordWrapper(false);
