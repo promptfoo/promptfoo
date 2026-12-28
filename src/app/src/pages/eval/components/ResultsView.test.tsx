@@ -3,6 +3,7 @@ import EvalCreatorPage from '@app/pages/eval-creator/page';
 import { useStore as useEditorStore } from '@app/stores/evalConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockDocumentExecCommand, mockWindowOpen } from '@app/tests/browserMocks';
+import { useTestTimers } from '@app/tests/timers';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -464,10 +465,11 @@ describe('delete', () => {
 it('preserves the deep link and history until a search changes the visible rows', async ({
   onTestFinished,
 }) => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  onTestFinished(() => {
-    vi.useRealTimers();
+  const timers = useTestTimers({
+    shouldAdvanceTime: true,
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
   });
+  onTestFinished(() => timers.restore());
   const router = renderView(
     [],
     '/eval/current?mode=failures&search=old&rowId=7#details-row-1-prompt-2',
@@ -475,12 +477,15 @@ it('preserves the deep link and history until a search changes the visible rows'
   expect(router.state.historyAction).toBe('POP');
   expect(router.state.location.hash).toBe('#details-row-1-prompt-2');
   const search = screen.getByDisplayValue('old');
-  const user = userEvent.setup();
-  await user.clear(search);
-  await user.type(search, 'new');
+  const user = userEvent.setup({ advanceTimers: timers.advanceBy });
+  await user.click(search);
+  await user.keyboard('{Control>}a{/Control}');
+  await user.paste('new');
   expect(search).toHaveValue('new');
-  vi.setSystemTime(Date.now() + 300);
-  await screen.findByText('Search: new', {}, { timeout: 5000 });
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(screen.getByText('Search: new')).toBeVisible();
   expect(router.state.historyAction).toBe('REPLACE');
   expect(router.state.location).toMatchObject({
     pathname: '/eval/current',
@@ -488,8 +493,10 @@ it('preserves the deep link and history until a search changes the visible rows'
     hash: '',
   });
   await user.clear(search);
-  vi.setSystemTime(Date.now() + 300);
-  await waitFor(() => expect(router.state.location.search).toBe('?mode=failures'));
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(router.state.location.search).toBe('?mode=failures');
 });
 
 it('omits an incomplete plugin badge and labels an exclusion', () => {
@@ -651,10 +658,11 @@ describe('details', () => {
 it('follows search history and ignores pending input from the previous evaluation', async ({
   onTestFinished,
 }) => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  onTestFinished(() => {
-    vi.useRealTimers();
+  const timers = useTestTimers({
+    shouldAdvanceTime: true,
+    toFake: ['Date', 'setTimeout', 'clearTimeout'],
   });
+  onTestFinished(() => timers.restore());
   const router = renderView(['current', 'other'], '/eval/current?search=first');
   const search = screen.getByDisplayValue('first');
   await act(() => router.navigate('?search=next'));
@@ -664,14 +672,18 @@ it('follows search history and ignores pending input from the previous evaluatio
   expect(search).toHaveValue('first');
   await act(() => router.navigate(1));
   expect(search).toHaveValue('next');
-  const user = userEvent.setup();
-  await user.type(search, 'stale');
+  const user = userEvent.setup({ advanceTimers: timers.advanceBy });
+  await user.click(search);
+  await user.paste('stale');
   await act(() => router.navigate('/eval/other?search=next'));
   expect(search).toHaveValue('next');
   await act(() => router.navigate('/eval/other'));
   expect(search).toHaveValue('');
-  await user.type(search, 'typed');
+  await user.click(search);
+  await user.paste('typed');
   await act(() => router.navigate('?mode=failures'));
-  vi.setSystemTime(Date.now() + 300);
-  await waitFor(() => expect(router.state.location.search).toBe('?mode=failures&search=typed'));
+  await act(async () => {
+    await timers.advanceByAsync(300);
+  });
+  expect(router.state.location.search).toBe('?mode=failures&search=typed');
 });
