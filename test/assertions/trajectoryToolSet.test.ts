@@ -58,6 +58,9 @@ describe('trajectory:tool-set', () => {
       /redacted tool/,
     );
   });
+  it.each(['  ', 42])('rejects an unusable name %j as evidence for an empty tool set', (name) => {
+    expect(() => check([], [span('tool', { 'tool.name': name })])).toThrow(/invalid tool name/);
+  });
   it('accepts an empty set only when no attributed tools are present', () => {
     expect(check([], [span('llm.completion')]).pass).toBe(true);
     expect(check([], spans).pass).toBe(false);

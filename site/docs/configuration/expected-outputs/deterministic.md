@@ -817,7 +817,7 @@ tests:
 
 ### trajectory:tool-set {#trajectorytool-set}
 
-`trajectory:tool-set` requires an exact set of tool names, regardless of call order or repeated calls. It reads supported tool-name attributes such as `tool.name`, `gen_ai.tool.name`, and `ai.toolCall.name`. Command tools with these attributes are included; spans without a tool-name attribute are ignored.
+`trajectory:tool-set` requires an exact set of tool names, regardless of call order or repeated calls. It reads supported tool-name attributes such as `tool.name`, `gen_ai.tool.name`, and `ai.toolCall.name`. Command tools with these attributes are included; spans without a tool-name attribute are ignored. A tool attribute with no usable name causes a grading error.
 
 ```yaml
 assert:
