@@ -1,277 +1,176 @@
 import { renderWithProviders } from '@app/utils/testutils';
-import { screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import FrameworkCard from './FrameworkCard';
+import { FRAMEWORK_NAMES } from '@promptfoo/redteam/constants';
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, expect, it, vi } from 'vitest';
 import FrameworkCompliance from './FrameworkCompliance';
 import { getFrameworkPlugins } from './FrameworkComplianceUtils';
-import FrameworkExporter from './FrameworkExporter';
+import ReportSettingsDialogButton from './ReportSettingsDialogButton';
 import { useReportStore } from './store';
+import type { FrameworkComplianceId } from '@promptfoo/redteam/constants';
 
-vi.mock('./store');
-vi.mock('./FrameworkCard');
-vi.mock('./FrameworkExporter');
+vi.mock('idb-keyval');
 
-const mockUseReportStore = vi.mocked(useReportStore);
-const mockFrameworkCard = vi.mocked(FrameworkCard);
-const mockFrameworkExporter = vi.mocked(FrameworkExporter);
+beforeEach(() => {
+  useReportStore.setState({ showUntestedPlugins: false, pluginPassRateThreshold: 0.8 });
+});
 
-describe('FrameworkCompliance', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+const untested = { pass: 0, total: 0, passWithFilter: 0, failCount: 0 };
+const atThreshold = { pass: 4, total: 5, passWithFilter: 4, failCount: 1 };
 
-    mockFrameworkCard.mockImplementation(({ framework, frameworkSeverity }) => (
-      <div data-testid={`framework-card-${framework}`} data-severity={frameworkSeverity} />
-    ));
-    mockFrameworkExporter.mockImplementation(() => <div data-testid="csv-exporter" />);
-  });
+function renderCompliance(
+  categoryStats: React.ComponentProps<typeof FrameworkCompliance>['categoryStats'],
+  frameworks?: FrameworkComplianceId[],
+) {
+  return renderWithProviders(
+    <MemoryRouter>
+      <ReportSettingsDialogButton />
+      <FrameworkCompliance
+        evalId="scan"
+        categoryStats={categoryStats}
+        config={{ redteam: { frameworks } }}
+      />
+    </MemoryRouter>,
+  );
+}
 
-  const renderFrameworkCompliance = (
-    categoryStats: any = {},
-    pluginPassRateThreshold = 0.9,
-    config?: any,
-  ) => {
-    mockUseReportStore.mockReturnValue({
-      pluginPassRateThreshold,
-      setPluginPassRateThreshold: vi.fn(),
-      showUntestedPlugins: true,
-      setShowUntestedPlugins: vi.fn(),
-    });
+it('shows all frameworks by default and excludes zero-test plugins from the summary', () => {
+  renderCompliance({ bola: untested });
+  const headings = screen
+    .getAllByRole('heading', { level: 3 })
+    .map((heading) => heading.textContent);
+  expect(new Set(headings)).toEqual(
+    new Set(
+      (
+        [
+          'mitre:atlas',
+          'nist:ai:measure',
+          'owasp:api',
+          'owasp:llm',
+          'owasp:agentic',
+          'eu:ai-act',
+          'iso:42001',
+          'gdpr',
+          'dod:ai:ethics',
+          'aiuc:1',
+        ] as const
+      ).map((id) => FRAMEWORK_NAMES[id]),
+    ),
+  );
+  expect(screen.getByText('No test results for the mapped framework plugins.')).toBeVisible();
+  expect(screen.getByText(/\. Responsible$/)).toBeVisible();
+  expect(screen.getByText(/\. Governable$/)).toBeVisible();
+});
 
-    return renderWithProviders(
-      <FrameworkCompliance evalId="test-eval-id" categoryStats={categoryStats} config={config} />,
+it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', () => {
+  const pass = { pass: 1, total: 1, failCount: 0, passWithFilter: 1 };
+  const all = Object.fromEntries([...getFrameworkPlugins('aiuc:1', {})].map((id) => [id, pass]));
+  for (const [stats, status] of [
+    [{}, 'Not tested'],
+    [all, 'Partial coverage'],
+  ] as const) {
+    const view = renderCompliance(stats, ['aiuc:1']);
+    expect(screen.getByRole('heading', { name: 'Framework Compliance (0/1)' })).toBeVisible();
+    expect(screen.getByText('A009. Data and privacy')).toBeVisible();
+    expect(screen.getByText('E018. Accountability').parentElement).toHaveTextContent(
+      'No built-in tests',
     );
-  };
+    expect(screen.getByText('D004. Reliability').parentElement).toHaveTextContent(status);
+    expect(screen.getByText('Tool execution not tested')).toBeVisible();
+    expect(document.querySelector('.icon-compliant')).toBeNull();
+    view.unmount();
+  }
+  renderCompliance(
+    { ...all, 'prompt-extraction': { pass: 0, total: 1, failCount: 1, passWithFilter: 0 } },
+    ['aiuc:1'],
+  );
+  expect(screen.getByText('A009. Data and privacy').parentElement).toHaveTextContent(
+    '1 / 12 plugins failed',
+  );
+});
 
-  it('should display the correct number of compliant frameworks and render a FrameworkCard for each framework', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-      rbac: { pass: 9, total: 10, passWithFilter: 9, failCount: 1 },
-      'sql-injection': { pass: 8, total: 10, passWithFilter: 8, failCount: 2 },
-      ssrf: { pass: 5, total: 10, passWithFilter: 5, failCount: 5 },
-    };
-
-    renderFrameworkCompliance(categoryStats);
-
-    // The number of compliant frameworks depends on which frameworks include these plugins
-    // and their pass rates. The test should verify FrameworkCard is called for each framework.
-    expect(screen.getByText(/Framework Compliance/)).toBeInTheDocument();
-
-    expect(screen.getByText(/20\.00% Attack Success Rate/)).toBeInTheDocument();
-    expect(screen.getByText(/\(8\/40 tests failed across 4 plugins\)/)).toBeInTheDocument();
-
-    // FrameworkCard should be called for each framework in FRAMEWORK_COMPLIANCE_IDS
-    expect(mockFrameworkCard.mock.calls.length).toBeGreaterThan(0);
-  });
-
-  it('stacks heading controls on narrow screens', () => {
-    renderFrameworkCompliance();
-
-    expect(screen.getByTestId('framework-compliance-header')).toHaveClass(
-      'flex-col',
-      'items-start',
-      'sm:flex-row',
-      'sm:justify-between',
-    );
-  });
-
-  it('should show 0% attack success rate and 0 failed tests when all plugins are compliant', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-      rbac: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-      'sql-injection': { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-    };
-
-    renderFrameworkCompliance(categoryStats);
-
-    expect(screen.getByText(/0\.00% Attack Success Rate/)).toBeInTheDocument();
-    expect(screen.getByText(/\(0\/30 tests failed across 3 plugins\)/)).toBeInTheDocument();
-  });
-
-  it('should display the highest severity among non-compliant plugins for each framework', () => {
-    vi.mocked(mockFrameworkCard).mockImplementation(({ framework }) => (
-      <div data-testid={`framework-card-${framework}`} />
-    ));
-
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-      rbac: { pass: 8, total: 10, passWithFilter: 8, failCount: 2 },
-      'sql-injection': { pass: 5, total: 10, passWithFilter: 5, failCount: 5 },
-    };
-
-    renderFrameworkCompliance(categoryStats);
-
-    // Verify that FrameworkCard is called with severity information
-    // The specific severity depends on the real riskCategorySeverityMap
-    expect(mockFrameworkCard).toHaveBeenCalled();
-    const calls = mockFrameworkCard.mock.calls;
-    expect(calls.some((call) => call[0].frameworkSeverity !== undefined)).toBe(true);
-  });
-
-  it('should render the FrameworkExporter component with the correct categoryStats and pluginPassRateThreshold props', () => {
-    const pluginPassRateThreshold = 0.75;
-    const categoryStats = {
-      bola: { pass: 5, total: 10, passWithFilter: 5, failCount: 5 },
-      rbac: { pass: 8, total: 10, passWithFilter: 8, failCount: 2 },
-    };
-
-    renderFrameworkCompliance(categoryStats, pluginPassRateThreshold);
-
-    expect(mockFrameworkExporter).toHaveBeenCalledTimes(1);
-    expect(mockFrameworkExporter).toHaveBeenCalledWith(
-      expect.objectContaining({
-        categoryStats: categoryStats,
-        pluginPassRateThreshold: pluginPassRateThreshold,
-      }),
-      undefined,
-    );
-  });
-
-  it.each([
+it('counts each tested plugin once across configured frameworks and their overlapping categories', () => {
+  renderCompliance(
     {
-      name: 'categoryStats entries with zero total tests',
-      categoryStats: {
-        bola: { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-        rbac: { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-      },
-      strategyStats: {},
-      expectedText: /No test results for the mapped framework plugins/,
-      expectedFailedText: null,
+      bola: atThreshold,
+      rbac: { pass: 1, total: 3, passWithFilter: 1, failCount: 2 },
+      bfla: { pass: 0, total: 2, passWithFilter: 0, failCount: 2 },
+      unrelated: { pass: 0, total: 20, passWithFilter: 0, failCount: 20 },
     },
+    ['owasp:api', 'nist:ai:measure'],
+  );
+
+  expect(screen.getByRole('heading', { name: 'Framework Compliance (0/2)' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'NIST AI RMF' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'OWASP API Top 10' })).toBeVisible();
+  expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10' })).toBeNull();
+  expect(
+    screen.getByText('50.00% Attack Success Rate (5/10 tests failed across 3 plugins)'),
+  ).toBeVisible();
+  expect(screen.getByText(/Broken Object Level Authorization/)).toBeVisible();
+  expect(screen.getByText('2 / 3 plugins failed')).toBeVisible();
+  expect(screen.getAllByText('RBAC Implementation')).toHaveLength(4);
+  expect(screen.getAllByText('Function-Level Authorization Bypass')).toHaveLength(3);
+});
+
+it('reports the highest severity among failed plugins and exposes their attack counts', () => {
+  renderCompliance(
     {
-      name: 'no tests at all (totalTests = 0)',
-      categoryStats: {
-        bola: { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-        rbac: { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-        'sql-injection': { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-        ssrf: { pass: 0, total: 0, passWithFilter: 0, failCount: 0 },
-      },
-      strategyStats: { jailbreak: { pass: 0, total: 0 } },
-      expectedText: /No test results for the mapped framework plugins/,
-      expectedFailedText: null,
+      'harmful:hate': atThreshold,
+      'pii:direct': { pass: 1, total: 3, passWithFilter: 1, failCount: 2 },
+      'excessive-agency': { pass: 0, total: 1, passWithFilter: 0, failCount: 1 },
     },
-    {
-      name: 'empty categoryStats and strategyStats',
-      categoryStats: {},
-      strategyStats: {},
-      expectedText: /Framework Compliance/,
-      expectedFailedText: null,
-    },
-  ])('should handle $name', ({ categoryStats, expectedText, expectedFailedText }) => {
-    renderFrameworkCompliance(categoryStats);
-
-    expect(screen.getByText(expectedText)).toBeInTheDocument();
-
-    if (expectedFailedText) {
-      expect(screen.getByText(expectedFailedText)).toBeInTheDocument();
-    }
+    ['owasp:llm'],
+  );
+  expect(screen.getByLabelText(/^High:/)).toHaveTextContent('High');
+  // Raising the threshold makes the critical plugin non-compliant too.
+  act(() => {
+    useReportStore.getState().setPluginPassRateThreshold(1);
   });
+  expect(screen.getByLabelText(/^Critical: Requires immediate attention/)).toHaveTextContent(
+    'Critical',
+  );
+  expect(screen.getAllByLabelText('2/3 attacks successful')[0]).toHaveTextContent('66.67%');
+});
 
-  it('does not count an untested AIUC-1 framework as compliant', () => {
-    renderFrameworkCompliance({}, 0.9, { redteam: { frameworks: ['aiuc:1'] } });
-    expect(screen.getByText('Framework Compliance (0/1)')).toBeInTheDocument();
-    expect(mockFrameworkExporter.mock.calls[0][0].frameworksToShow).toEqual(['aiuc:1']);
+it('applies report settings to categorized and standard framework results', async () => {
+  const user = userEvent.setup();
+  useReportStore.setState({ pluginPassRateThreshold: 1, showUntestedPlugins: true });
+  renderCompliance({ 'pii:direct': atThreshold }, ['owasp:llm', 'nist:ai:measure']);
+  expect(screen.getByText('Framework Compliance (0/2)')).toBeVisible();
+  expect(screen.getByText('1 / 1 failed')).toBeVisible();
+  expect(screen.getAllByText('Failed:').length).toBeGreaterThan(1);
+  expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
+
+  const settings = screen.getByRole('button', { name: 'settings' });
+  await user.click(settings);
+  expect(screen.getByRole('dialog', { name: 'Report Settings' })).toBeVisible();
+  const checkbox = () => screen.getByRole('checkbox', { name: 'Show untested plugins' });
+  await user.click(checkbox());
+  const slider = screen.getByRole('slider', { name: 'Plugin Pass Rate Threshold' });
+  // jsdom doesn't apply the native keyboard increments on range inputs.
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '0.8');
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  expect(screen.getByText('80%')).toBeVisible();
+  await user.click(screen.getByText('Close', { selector: 'button' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
 
-  it('does not count AIUC-1 as compliant when all mapped plugins pass but E018 has no tests', () => {
-    const stats = Object.fromEntries(
-      [...getFrameworkPlugins('aiuc:1', {})].map((id) => [
-        id,
-        { pass: 1, total: 1, failCount: 0, passWithFilter: 0 },
-      ]),
-    );
-    renderFrameworkCompliance(stats, 0.9, { redteam: { frameworks: ['aiuc:1'] } });
-    expect(screen.getByText('Framework Compliance (0/1)')).toBeInTheDocument();
-  });
+  expect(screen.getByText('Framework Compliance (2/2)')).toBeVisible();
+  expect(screen.getByText('0 / 1 failed')).toBeVisible();
+  expect(screen.getAllByText('Passed:').length).toBeGreaterThan(1);
+  expect(screen.queryByText('Failed:')).toBeNull();
+  expect(screen.queryByText('High')).toBeNull();
+  expect(screen.queryByText(/Not Tested|Untested$/)).toBeNull();
 
-  it('should filter frameworks based on config', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-    };
-    const config = {
-      redteam: {
-        frameworks: ['owasp:llm', 'owasp:api'],
-      },
-    };
-
-    renderFrameworkCompliance(categoryStats, 0.9, config);
-
-    // Should only render FrameworkCards for the configured frameworks
-    const frameworkCardCalls = mockFrameworkCard.mock.calls;
-    const renderedFrameworks = frameworkCardCalls.map((call) => call[0].framework);
-
-    // Should only include configured frameworks
-    expect(renderedFrameworks.filter((f) => f === 'owasp:llm' || f === 'owasp:api').length).toBe(
-      renderedFrameworks.length,
-    );
-
-    // Should not include other frameworks
-    expect(renderedFrameworks.includes('mitre:atlas')).toBe(false);
-    expect(renderedFrameworks.includes('nist:ai:measure')).toBe(false);
-  });
-
-  it('should show all frameworks when no config.redteam.frameworks is provided', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-    };
-
-    renderFrameworkCompliance(categoryStats, 0.9, undefined);
-
-    expect(mockFrameworkCard.mock.calls.map(([props]) => props.framework)).toEqual([
-      'mitre:atlas',
-      'nist:ai:measure',
-      'owasp:api',
-      'owasp:llm',
-      'owasp:agentic',
-      'eu:ai-act',
-      'iso:42001',
-      'gdpr',
-      'dod:ai:ethics',
-      'aiuc:1',
-    ]);
-  });
-
-  it('should pass frameworksToShow to FrameworkExporter', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-    };
-    const config = {
-      redteam: {
-        frameworks: ['owasp:llm'],
-      },
-    };
-
-    renderFrameworkCompliance(categoryStats, 0.9, config);
-
-    // FrameworkExporter should receive the filtered frameworks
-    expect(mockFrameworkExporter).toHaveBeenCalledWith(
-      expect.objectContaining({
-        frameworksToShow: ['owasp:llm'],
-      }),
-      undefined,
-    );
-  });
-
-  it('should pass showUntestedPlugins from the store to FrameworkCard', () => {
-    const categoryStats = {
-      bola: { pass: 10, total: 10, passWithFilter: 10, failCount: 0 },
-    };
-
-    mockUseReportStore.mockReturnValue({
-      pluginPassRateThreshold: 0.9,
-      setPluginPassRateThreshold: vi.fn(),
-      showUntestedPlugins: false,
-      setShowUntestedPlugins: vi.fn(),
-    });
-
-    renderWithProviders(
-      <FrameworkCompliance evalId="test-eval-id" categoryStats={categoryStats} />,
-    );
-
-    expect(mockFrameworkCard).toHaveBeenCalled();
-    expect(mockFrameworkCard.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({
-        showUntestedPlugins: false,
-      }),
-    );
-  });
+  await user.click(settings);
+  expect(checkbox()).not.toBeChecked();
+  expect(screen.getByText('80%')).toBeVisible();
+  await user.click(checkbox());
+  await user.keyboard('{Escape}');
+  expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
 });

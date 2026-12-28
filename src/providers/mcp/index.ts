@@ -27,13 +27,7 @@ export class MCPProvider implements ApiProvider {
   private readonly mcpSession: McpClientSession;
   config: McpConfigParsed;
   private defaultArgs?: Record<string, unknown>;
-  private transformResponse: Promise<
-    (
-      result: unknown,
-      content: string,
-      context: MCPTransformResponseContext,
-    ) => Promise<ProviderResponse>
-  >;
+  private readonly transformResponse: Promise<ReturnType<typeof createTransformResponse>>;
 
   constructor(options: MCPProviderOptions = {}) {
     this.config = McpConfigSchema.parse(options.config ?? {});

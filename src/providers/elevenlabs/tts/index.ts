@@ -1,11 +1,12 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
+import { shouldBustProviderCache } from '../../shared';
 import { getElevenLabsApiKey } from '../auth';
 import { ElevenLabsCache } from '../cache';
 import { ElevenLabsClient } from '../client';
 import { CostTracker } from '../cost-tracker';
 import { encodeAudio, saveAudioFile } from './audio';
-import { applyPronunciationDictionary, createPronunciationDictionary } from './pronunciation';
+import { createPronunciationDictionary } from './pronunciation';
 import {
   calculateStreamingMetrics,
   combineStreamingChunks,
@@ -113,6 +114,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
           this.config.pronunciationRules,
         );
         this.config.pronunciationDictionaryId = dictionary.id;
+        this.config.pronunciationDictionaryVersionId = dictionary.version_id;
         logger.debug('[ElevenLabs TTS] Pronunciation dictionary created', {
           dictionaryId: dictionary.id,
         });
@@ -139,6 +141,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.warn('[ElevenLabs TTS] Pronunciation dictionary failed, proceeding without it');
         delete this.config.pronunciationRules;
         delete this.config.pronunciationDictionaryId;
+        delete this.config.pronunciationDictionaryVersionId;
       }
     }
   }
@@ -151,9 +154,17 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     return `[ElevenLabs TTS Provider] Model: ${this.config.modelId}, Voice: ${this.config.voiceId}`;
   }
 
+  private get dictionaryLocators() {
+    const { pronunciationDictionaryId: id, pronunciationDictionaryVersionId: version } =
+      this.config;
+    return id
+      ? [{ pronunciation_dictionary_id: id, ...(version && { version_id: version }) }]
+      : undefined;
+  }
+
   async callApi(
     prompt: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     _options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     // Wait for advanced features initialization (voice design, remix, pronunciation)
@@ -176,9 +187,18 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       return this.handleStreamingRequest(prompt, startTime);
     }
 
-    // Check cache first
+    const locators = this.dictionaryLocators;
+    // Generated dictionaries get new IDs on each provider initialization. Key their
+    // effective rules in a stable field order so identical speech remains reusable.
+    const pronunciationRules = this.config.pronunciationRules?.length
+      ? this.config.pronunciationRules.map((rule) =>
+          rule.phoneme
+            ? { word: rule.word, phoneme: rule.phoneme, alphabet: rule.alphabet ?? 'ipa' }
+            : { word: rule.word, pronunciation: rule.pronunciation },
+        )
+      : undefined;
     const cacheKey = this.cache.generateKey('tts', {
-      requestVersion: 3,
+      requestVersion: 5,
       text: prompt,
       voiceId: this.config.voiceId,
       modelId: this.config.modelId,
@@ -186,9 +206,12 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       outputFormat: this.config.outputFormat,
       optimizeStreamingLatency: this.config.optimizeStreamingLatency,
       seed: this.config.seed,
+      pronunciation: pronunciationRules ?? locators,
     });
 
-    const cached = isCacheEnabled() ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    // Custom gateways can include credentials in the URL and serve different audio.
+    const useCache = !this.config.baseUrl && !shouldBustProviderCache(context) && isCacheEnabled();
+    const cached = useCache ? await this.cache.get<TTSResponse>(cacheKey) : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -201,19 +224,15 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         Accept: 'audio/mpeg',
       };
 
-      // Apply pronunciation dictionary if configured
-      if (this.config.pronunciationDictionaryId) {
-        Object.assign(headers, applyPronunciationDictionary(this.config.pronunciationDictionaryId));
-        logger.debug('[ElevenLabs TTS] Applying pronunciation dictionary', {
-          dictionaryId: this.config.pronunciationDictionaryId,
-        });
-      }
-
       // Build request body, filtering out undefined values
       const requestBody: Record<string, any> = {
         text: prompt,
         model_id: this.config.modelId,
       };
+
+      if (locators) {
+        requestBody.pronunciation_dictionary_locators = locators;
+      }
 
       if (this.config.voiceSettings) {
         requestBody.voice_settings = this.config.voiceSettings;
@@ -253,7 +272,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       };
 
       // Cache response
-      if (isCacheEnabled()) {
+      if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 
@@ -371,9 +390,9 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       audioOutputPath: config?.audioOutputPath,
       label: options.label || options.id,
 
-      // Future features (not yet implemented)
       streaming: config?.streaming || false,
       pronunciationDictionaryId: config?.pronunciationDictionaryId,
+      pronunciationDictionaryVersionId: config?.pronunciationDictionaryVersionId,
       pronunciationRules: config?.pronunciationRules,
       voiceDesign: config?.voiceDesign,
       voiceRemix: config?.voiceRemix,
@@ -403,9 +422,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         seed: this.config.seed,
         voiceSettings: this.config.voiceSettings,
         baseUrl: this.config.baseUrl?.replace('https:', 'wss:').replace('http:', 'ws:'),
-        pronunciationDictionaryLocators: this.config.pronunciationDictionaryId
-          ? [{ pronunciation_dictionary_id: this.config.pronunciationDictionaryId }]
-          : undefined,
+        pronunciationDictionaryLocators: this.dictionaryLocators,
       };
 
       // Create WebSocket connection

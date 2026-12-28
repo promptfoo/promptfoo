@@ -166,18 +166,12 @@ html[data-theme='dark'] .commandPalette {
   transition: background-color 0.2s;
 }
 
-.commandItem:hover {
-  background-color: #f9f9f9;
-}
-
-html[data-theme='dark'] .commandItem:hover {
-  background-color: #3f3f46;
-}
-
+.commandItem:hover,
 .selectedCommand {
   background-color: #f9f9f9;
 }
 
+html[data-theme='dark'] .commandItem:hover,
 html[data-theme='dark'] .selectedCommand {
   background-color: #3f3f46;
 }

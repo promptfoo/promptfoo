@@ -551,16 +551,12 @@ export class MCPClient {
     this.startupController.abort();
     const pending = [...this.pendingConnections].map((close) => close());
     this.pendingConnections.clear();
-    const connections = [...this.clients].map(([serverKey, client]) => ({
-      client,
-      transport: this.transports.get(serverKey),
-    }));
+    for (const [key, client] of this.clients) {
+      pending.push(this.closeConnection(client, this.transports.get(key)));
+    }
     this.clients.clear();
     this.transports.clear();
     this.tools.clear();
-    await Promise.all([
-      ...pending,
-      ...connections.map(({ client, transport }) => this.closeConnection(client, transport)),
-    ]);
+    await Promise.all(pending);
   }
 }
