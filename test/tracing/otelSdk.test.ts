@@ -109,22 +109,24 @@ afterEach(() => {
 });
 
 describe('evaluation-owned OpenTelemetry', () => {
-  it.each(['OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_EXPORTER_OTLP_TRACES_HEADERS'])(
-    'binds %s to the process collector origin',
-    async (key) => {
-      vi.stubEnv(key, 'authorization=fixture');
-      vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318');
-      try {
-        await expect(
-          runScoped({ endpoint: 'http://localhost:4319' }, async () => {}),
-        ).rejects.toThrow('collector origin');
-        expect(loadOtlpExporter).not.toHaveBeenCalled();
-        await runScoped({ endpoint: 'http://localhost:4318/v1/traces' }, async () => {});
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    },
-  );
+  it.each([
+    'OTEL_EXPORTER_OTLP_HEADERS',
+    'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+    'OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE',
+    'OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE',
+  ])('binds %s to the process collector origin', async (key) => {
+    vi.stubEnv(key, 'authorization=fixture');
+    vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318');
+    try {
+      await expect(
+        runScoped({ endpoint: 'http://localhost:4319' }, async () => {}),
+      ).rejects.toThrow('collector origin');
+      expect(loadOtlpExporter).not.toHaveBeenCalled();
+      await runScoped({ endpoint: 'http://localhost:4318/v1/traces' }, async () => {});
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('loads the external exporter only when an endpoint is configured', async () => {
     await runScoped({ enabled: false }, async () => {});

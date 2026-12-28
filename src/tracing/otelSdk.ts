@@ -130,12 +130,9 @@ export function initializeOtel(config: OtelConfig): void {
   const { env } = process;
   if (
     config.endpoint &&
-    [
-      env.OTEL_EXPORTER_OTLP_HEADERS,
-      env.OTEL_EXPORTER_OTLP_TRACES_HEADERS,
-      env.OTEL_EXPORTER_OTLP_CLIENT_KEY,
-      env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY,
-    ].some(Boolean)
+    ['HEADERS', 'CLIENT_KEY', 'CLIENT_CERTIFICATE'].some(
+      (key) => env['OTEL_EXPORTER_OTLP_' + key] || env['OTEL_EXPORTER_OTLP_TRACES_' + key],
+    )
   ) {
     const endpoint =
       env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ||
