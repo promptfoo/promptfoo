@@ -47,8 +47,8 @@ export default class MuseVideo {
         throw new Error('Invalid job ID');
       }
       id = job.id;
-      const url = job.polling_url;
-      if (url !== `${endpoint}/${id}`) throw new Error('Unexpected polling URL');
+      const url = `${endpoint}/${id}`;
+      if (job.polling_url && job.polling_url !== url) throw new Error('Unexpected polling URL');
       while (job.status === 'pending' || job.status === 'in_progress') {
         await sleep(30_000, undefined, { signal });
         job = await (await request(url)).json();
@@ -57,8 +57,8 @@ export default class MuseVideo {
       if (job.status !== 'completed') throw new Error(`Video job status: ${job.status}`);
       const usage = job.usage;
       if (!usage?.is_byok && Number.isFinite(usage?.cost) && usage.cost >= 0) cost = usage.cost;
-      const content = job.unsigned_urls?.[0];
-      if (content !== `${url}/content?index=0`) throw new Error('Unexpected content URL');
+      const content = `${url}/content?index=0`;
+      if (job.unsigned_urls?.[0] !== content) throw new Error('Unexpected content URL');
       const chunks = [];
       let size = 0;
       for await (const chunk of (await request(content)).body) {

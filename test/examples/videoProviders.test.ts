@@ -80,7 +80,6 @@ describe('custom video examples', () => {
         Response.json({
           id: 'job',
           status: 'completed',
-          polling_url: url,
           unsigned_urls: [content],
           usage: { cost: 0.32 },
         }),
