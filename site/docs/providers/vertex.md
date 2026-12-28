@@ -262,7 +262,7 @@ To send an image, use a chat message with an `image_url` content part. See the [
 Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval` to check both endpoints.
 
 ```yaml title="promptfooconfig.yaml"
-prompts: ['Reply with the word hello.']
+prompts: ['Reply with exactly hello in lowercase, without punctuation.']
 
 providers:
   - id: vertex:responses:muse-wonder-1.0
@@ -277,10 +277,10 @@ providers:
       store: false
 
 tests:
-  - assert: [{ type: icontains, value: hello }]
+  - assert: [{ type: equals, value: hello }]
 ```
 
-Promptfoo appends `/responses` to each base URL. [Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) uses a bare model ID and requires stateless requests with automatic tool choice. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) uses the `xai/` prefix. Both requests omit OpenAI defaults and disable response storage. To estimate token costs, [set custom rates](#openai-models-private-preview).
+The Vertex provider refreshes Google OAuth tokens and appends `/responses` to each URL. [Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) uses a bare model ID and requires stateless requests with automatic tool choice. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) uses the `xai/` prefix. For cost estimates, set each provider’s `inputCost` and `outputCost` in dollars per token.
 
 ### Other hosted open models
 
