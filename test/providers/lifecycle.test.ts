@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   redteamProviderManager.clearProvider();
   redteamProviderManager.setRateLimitRegistry(undefined);
   vi.restoreAllMocks();
@@ -366,15 +367,54 @@ describe('provider cleanup ownership', () => {
     },
   );
 
+  it('defers terminal cleanup until a reservation ends and blocks new calls during teardown', async () => {
+    const release = createDeferred<void>();
+    const started = createDeferred<void>();
+    const provider = makeProvider(
+      vi.fn(() => {
+        started.resolve();
+        return release.promise;
+      }),
+    );
+    const evaluation = providerRegistry.withEvaluation(async () => {
+      await providerRegistry.useProvider(provider);
+      await cleanupProvider(provider);
+      expect(provider.cleanup).not.toHaveBeenCalled();
+    });
+    await started.promise;
+    const run = vi.fn(async () => {});
+    const next = providerRegistry.withProvider(provider, run);
+    const concurrentCleanup = cleanupProvider(provider);
+    expect(run).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([evaluation, next, concurrentCleanup]);
+    expect(run).toHaveBeenCalledOnce();
+    expect(provider.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a cleanup-only provider alive until its final call settles', async () => {
+    const provider = makeProvider();
+    const finish = createDeferred<void>();
+    const call = providerRegistry.withProvider(provider, () => finish.promise);
+    await cleanupProvider(provider);
+    expect(provider.cleanup).not.toHaveBeenCalled();
+    finish.resolve();
+    await call;
+    expect(provider.cleanup).toHaveBeenCalledOnce();
+  });
+
   it('preserves cancellation when a provider never finishes cleanup', async () => {
+    vi.useFakeTimers();
     const provider = makeProvider(vi.fn().mockReturnValue(new Promise(() => {})));
     const cancelled = new Error('cancelled');
-    await expect(
+    const rejected = expect(
       withProviderCleanup(async () => {
         trackProvider(provider);
         throw cancelled;
       }),
     ).rejects.toBe(cancelled);
+    await vi.advanceTimersByTimeAsync(1000);
+    await rejected;
     expect(provider.cleanup).toHaveBeenCalledOnce();
   });
 });
