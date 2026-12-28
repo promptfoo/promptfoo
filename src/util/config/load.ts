@@ -579,16 +579,14 @@ async function readTestSources(
 }
 
 function mergeConfigEnvs(configs: { env?: EnvOverrides }[]): EnvOverrides {
-  const combinedEnv = configs.reduce<EnvOverrides>(
-    (env, config) => ({ ...env, ...config.env }),
-    {},
+  const combinedEnv: EnvOverrides = Object.fromEntries(
+    configs.flatMap(({ env }) => Object.entries(env ?? {})),
   );
-  // YAML and JSON can supply booleans or numbers before suite env values are normalized.
-  const sharingRestriction = configs
-    .map(({ env }) => env?.PROMPTFOO_DISABLE_SHARING)
-    .find((value: unknown) => parseEnvBool(String(value ?? '')));
-  if (sharingRestriction !== undefined) {
-    combinedEnv.PROMPTFOO_DISABLE_SHARING = sharingRestriction;
+  // Preserve the first restriction, including booleans and numbers from YAML.
+  const key = 'PROMPTFOO_DISABLE_SHARING';
+  const restricted = configs.find(({ env }) => parseEnvBool(String(env?.[key] ?? '')));
+  if (restricted?.env) {
+    combinedEnv[key] = restricted.env[key];
   }
   return combinedEnv;
 }
