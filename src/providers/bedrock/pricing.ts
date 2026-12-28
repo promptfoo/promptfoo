@@ -632,6 +632,7 @@ export function calculateBedrockCost(
     );
   };
 
+  const grokRates = { input: 2, output: 6, read: 0.5, write: 0 };
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
@@ -653,10 +654,7 @@ export function calculateBedrockCost(
     if (govCloud && isGlobalEndpoint) {
       return undefined;
     }
-    return profileCost(
-      { input: 2, output: 6, read: 0.5, write: 0 },
-      (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
-    );
+    return profileCost(grokRates, (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier);
   }
   const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
     normalizedModelId,
@@ -681,10 +679,7 @@ export function calculateBedrockCost(
     if ((serviceTier?.type && serviceTier.type !== 'default') || cacheWriteTokens > 0) {
       return undefined;
     }
-    const [input, output, cachedInput] = isGlobalEndpoint ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
-    return (
-      (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
-    );
+    return profileCost(grokRates);
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {

@@ -266,6 +266,10 @@ describe('Bedrock Runtime pricing', () => {
     ).toBeUndefined();
   });
 
+  it.each(['us.zai.glm-5.4', 'global.xai.grok-4.6'])('rejects negative usage for %s', (model) => {
+    expect(calculateBedrockCost(model, -1, 2, 10, 0, 'us-east-1')).toBeUndefined();
+  });
+
   it.each([
     'us.xai.grok-4.6',
     'global.xai.grok-4.6',
