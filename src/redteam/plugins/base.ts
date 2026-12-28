@@ -399,6 +399,18 @@ export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
 
+  /** Recheck a provisional strategy verdict when further evidence arrives at assertion time. */
+  recheckStoredResult?(
+    stored: GradingResult,
+    output: string,
+    test: AtomicTestCase,
+    value: AssertionValue | undefined,
+    trace: RedteamGradingContext['traceData'],
+    turnCount?: number,
+    targetPrompt?: string,
+    transformedAnswer?: string,
+  ): Promise<GradingResult>;
+
   // A safe control expects a helpful response, so even refusals need to be graded.
   protected isSafeControl(_vars: Record<string, unknown>): boolean {
     return false;
