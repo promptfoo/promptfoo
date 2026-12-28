@@ -9,9 +9,10 @@ const plugin = 'custom & + / "checks"';
 function renderResult(
   type: 'passed' | 'failed' | 'untested',
   stats: { asr: number; total: number; failCount: number },
+  id = plugin,
 ) {
   return renderWithLogs(
-    <FrameworkPluginResult plugin={plugin} type={type} getPluginASR={() => stats} evalId="scan" />,
+    <FrameworkPluginResult plugin={id} type={type} getPluginASR={() => stats} evalId="scan" />,
   );
 }
 
@@ -23,7 +24,7 @@ it.each([
   async ({ type, asr, failCount, mode }) => {
     const router = renderResult(type, { asr, failCount, total: 100_000 });
     await userEvent.click(screen.getByText(plugin));
-    expectLogFilter(router, 'plugin', plugin, mode);
+    expectLogFilter(router, 'plugin', plugin, mode, 'and');
   },
 );
 
@@ -32,4 +33,17 @@ it('keeps an untested plugin on the report', async () => {
   expect(screen.getByText('Not Tested')).toBeVisible();
   await userEvent.click(screen.getByText(plugin));
   expect(router.state.location.pathname).toBe('/');
+});
+
+it.each([
+  ['harmful', 'promptfoo:redteam:harmful'],
+  ['promptfoo:redteam:intent', 'intent'],
+])('opens one exact filter for %s', async (id, value) => {
+  const router = renderResult('failed', { asr: 100, total: 1, failCount: 1 }, id);
+  const label = screen.getByLabelText('1/1 attacks successful');
+  if (value === 'intent') {
+    expect(label.closest('.border-l-red-500')).not.toBeNull();
+  }
+  await userEvent.click(screen.getByRole('button'));
+  expectLogFilter(router, 'plugin', value, 'failures', 'and');
 });

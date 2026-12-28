@@ -17,10 +17,13 @@ export function expectLogFilter(
   type: string,
   value: string,
   mode: string | null,
+  logicOperator?: 'and',
 ) {
   const { pathname, search } = router.state.location;
   const params = new URLSearchParams(search);
   expect(pathname).toBe('/eval/scan');
   expect(params.get('mode')).toBe(mode);
-  expect(JSON.parse(params.get('filter')!)).toEqual([{ type, operator: 'equals', value }]);
+  expect(JSON.parse(params.get('filter')!)).toEqual([
+    { type, operator: 'equals', value, logicOperator },
+  ]);
 }

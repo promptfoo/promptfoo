@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { categorizePlugins, expandPluginCollections } from './FrameworkComplianceUtils';
+import {
+  categorizePlugins,
+  expandPluginCollections,
+  getFrameworkPluginStats,
+  getPluginDisplayName,
+  getPluginSeverity,
+} from './FrameworkComplianceUtils';
 
 it('includes each matching harmful plugin once and retains individual selections', () => {
   const tested = { pass: 1, total: 1, failCount: 0 };
@@ -22,4 +28,30 @@ it('classifies threshold equality as compliant and missing or zero totals as unt
     untested: ['rbac', 'ssrf'],
   });
   expect(categorizePlugins(new Set(['bfla']), stats, 0).compliant).toEqual(['bfla']);
+});
+
+it('merges qualified and short aliases once regardless of ordering', () => {
+  const pass = { pass: 1, total: 1, failCount: 0 };
+  const fail = { pass: 0, total: 1, failCount: 1 };
+  const stats = {
+    'promptfoo:redteam:harmful:hate': fail,
+    harmful: pass,
+    'harmful:hate': pass,
+    'promptfoo:redteam:intent': pass,
+  };
+  const plugins = expandPluginCollections(['harmful', 'intent', 'promptfoo:redteam:intent'], stats);
+  expect(plugins).toEqual(new Set(['harmful:hate', 'harmful', 'intent']));
+  expect(categorizePlugins(plugins, stats, 1)).toEqual({
+    compliant: ['harmful', 'intent'],
+    nonCompliant: ['harmful:hate'],
+    untested: [],
+  });
+  expect(getPluginSeverity('promptfoo:redteam:harmful:hate')).toBe('critical');
+  expect(getPluginDisplayName('promptfoo:redteam:intent')).toBe('Intent');
+});
+
+it('ignores inherited names in plugin labels, severity and evidence', () => {
+  expect(getPluginDisplayName('constructor')).toBe('constructor');
+  expect(getPluginSeverity('constructor')).toBe('low');
+  expect(getFrameworkPluginStats('constructor', {})).toMatchObject({ total: 0 });
 });

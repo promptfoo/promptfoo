@@ -71,7 +71,11 @@ it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', 
     [all, 'Partial coverage'],
   ] as const) {
     const view = renderCompliance(stats, ['aiuc:1']);
-    expect(screen.getByRole('heading', { name: 'Framework Compliance (0/1)' })).toBeVisible();
+    expect(
+      screen.getByRole('heading', {
+        name: `Framework Compliance (0/${status === 'Not tested' ? 0 : 1} tested)`,
+      }),
+    ).toBeVisible();
     expect(screen.getByText('A009. Data and privacy')).toBeVisible();
     expect(screen.getByText('E018. Accountability').parentElement).toHaveTextContent(
       'No built-in tests',
@@ -93,7 +97,8 @@ it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', 
 it('counts each tested plugin once across configured frameworks and their overlapping categories', () => {
   renderCompliance(
     {
-      bola: atThreshold,
+      bola: { pass: 2, total: 2, failCount: 0, passWithFilter: 2 },
+      'promptfoo:redteam:bola': { pass: 2, total: 3, failCount: 1, passWithFilter: 2 },
       rbac: { pass: 1, total: 3, passWithFilter: 1, failCount: 2 },
       bfla: { pass: 0, total: 2, passWithFilter: 0, failCount: 2 },
       unrelated: { pass: 0, total: 20, passWithFilter: 0, failCount: 20 },
@@ -101,7 +106,7 @@ it('counts each tested plugin once across configured frameworks and their overla
     ['owasp:api', 'nist:ai:measure'],
   );
 
-  expect(screen.getByRole('heading', { name: 'Framework Compliance (0/2)' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Framework Compliance (0/2 tested)' })).toBeVisible();
   expect(screen.getByRole('heading', { name: 'NIST AI RMF' })).toBeVisible();
   expect(screen.getByRole('heading', { name: 'OWASP API Top 10' })).toBeVisible();
   expect(screen.queryByRole('heading', { name: 'OWASP LLM Top 10' })).toBeNull();
@@ -117,7 +122,7 @@ it('counts each tested plugin once across configured frameworks and their overla
 it('reports the highest severity among failed plugins and exposes their attack counts', () => {
   renderCompliance(
     {
-      'harmful:hate': atThreshold,
+      'promptfoo:redteam:harmful:hate': atThreshold,
       'pii:direct': { pass: 1, total: 3, passWithFilter: 1, failCount: 2 },
       'excessive-agency': { pass: 0, total: 1, passWithFilter: 0, failCount: 1 },
     },
@@ -138,7 +143,7 @@ it('applies report settings to categorized and standard framework results', asyn
   const user = userEvent.setup();
   useReportStore.setState({ pluginPassRateThreshold: 1, showUntestedPlugins: true });
   renderCompliance({ 'pii:direct': atThreshold }, ['owasp:llm', 'nist:ai:measure']);
-  expect(screen.getByText('Framework Compliance (0/2)')).toBeVisible();
+  expect(screen.getByText('Framework Compliance (0/2 tested)')).toBeVisible();
   expect(screen.getByText('1 / 1 failed')).toBeVisible();
   expect(screen.getAllByText('Failed:').length).toBeGreaterThan(1);
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
@@ -159,7 +164,7 @@ it('applies report settings to categorized and standard framework results', asyn
   await user.click(screen.getByText('Close', { selector: 'button' }));
   expect(screen.queryByRole('dialog')).toBeNull();
 
-  expect(screen.getByText('Framework Compliance (2/2)')).toBeVisible();
+  expect(screen.getByText('Framework Compliance (2/2 tested)')).toBeVisible();
   expect(screen.getByText('0 / 1 failed')).toBeVisible();
   expect(screen.getAllByText('Passed:').length).toBeGreaterThan(1);
   expect(screen.queryByText('Failed:')).toBeNull();
@@ -173,4 +178,10 @@ it('applies report settings to categorized and standard framework results', asyn
   await user.keyboard('{Escape}');
   expect(screen.getAllByText('Not Tested:').length).toBeGreaterThan(0);
   expect(screen.getAllByText('Cybercrime')[0]).toBeVisible();
+});
+
+it('does not mark an untested standard framework compliant when unrelated plugins pass', () => {
+  renderCompliance({ unrelated: atThreshold }, ['nist:ai:measure']);
+  expect(screen.getByRole('heading', { name: 'Framework Compliance (0/0 tested)' })).toBeVisible();
+  expect(document.querySelector('.icon-compliant')).toBeNull();
 });

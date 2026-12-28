@@ -5,7 +5,7 @@ import { type Inputs } from '../types/shared';
 import { safeJsonStringify } from '../util/json';
 import { escapeRegExp } from '../util/text';
 import { getErrorTokenUsage } from '../util/tokenUsageUtils';
-import { pluginDescriptions } from './constants';
+import { getShortPluginId, pluginDescriptions } from './constants';
 import { DATASET_PLUGINS } from './constants/strategies';
 import { recordGenerationTokenUsage } from './generationTokenUsage';
 import {
@@ -304,15 +304,7 @@ export function removePrefix(str: string, prefix: string) {
   return str;
 }
 
-/**
- * Extracts the short name from a fully qualified plugin ID.
- * Removes the 'promptfoo:redteam:' prefix if present.
- * @param pluginId The full plugin ID
- * @returns The short plugin ID
- */
-export function getShortPluginId(pluginId: string): string {
-  return pluginId.replace(/^promptfoo:redteam:/, '');
-}
+export { getShortPluginId };
 
 /**
  * Extracts goal from a prompt using remote generation API.

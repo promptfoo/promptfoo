@@ -17,7 +17,7 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import { PLUGIN_CATEGORIES } from '../redteam/constants';
+import { getShortPluginId, isPluginCategory, qualifyPluginId } from '../redteam/constants';
 import { calculateAttackSuccessRate } from '../redteam/metrics';
 import { getRiskCategorySeverityMap } from '../redteam/sharedFrontend';
 import { getTraceStore } from '../tracing/store';
@@ -1135,20 +1135,17 @@ export default class Eval {
             )`;
           }
         } else if (type === 'plugin' && typeof value === 'string') {
-          const isCategory = Object.keys(PLUGIN_CATEGORIES).includes(value);
-
+          const plugin = sql`json_extract(metadata, '$.pluginId')`;
+          const id = getShortPluginId(value);
+          const alias = qualifyPluginId(id);
+          let match = sql`${plugin} IN (${id}, ${alias})`;
+          if (isPluginCategory(value)) {
+            match = sql`(${match} OR ${plugin} LIKE ${`${id}:%`} OR ${plugin} LIKE ${`${alias}:%`})`;
+          }
           if (operator === 'equals') {
-            if (isCategory) {
-              condition = sql`json_extract(metadata, '$.pluginId') LIKE ${`${value}:%`}`;
-            } else {
-              condition = sql`json_extract(metadata, '$.pluginId') = ${value}`;
-            }
+            condition = match;
           } else if (operator === 'not_equals') {
-            if (isCategory) {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR (json_extract(metadata, '$.pluginId') != ${value} AND json_extract(metadata, '$.pluginId') NOT LIKE ${`${value}:%`}))`;
-            } else {
-              condition = sql`(json_extract(metadata, '$.pluginId') IS NULL OR json_extract(metadata, '$.pluginId') != ${value})`;
-            }
+            condition = sql`(${plugin} IS NULL OR NOT (${match}))`;
           }
         } else if (type === 'strategy' && operator === 'equals') {
           if (value === 'basic') {
