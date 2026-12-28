@@ -1,8 +1,9 @@
 import { symlinkSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled, withCacheNamespace } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { diagnosePrivateKeyMaterial, HttpProvider } from '../../src/providers/http';
@@ -280,6 +281,15 @@ it.each(['inline', 'file'])(
       await expect(upload(path.join(dir, 'a/good.txt'))).rejects.toThrow('escapes allowed base');
       await expect(upload('escape/good.txt')).rejects.toThrow('escapes allowed base');
       await expect(upload('.')).rejects.toThrow('regular file');
+      const other = await fs.open(path.join(dir, 'a/good.txt'));
+      const open = vi.spyOn(fs, 'open').mockResolvedValueOnce(other);
+      try {
+        await expect(upload('good.txt')).rejects.toThrow('Multipart source changed');
+        expect(other.fd).toBe(-1);
+      } finally {
+        open.mockRestore();
+        await other.close();
+      }
       expect(requests).toHaveLength(0);
     }
   },

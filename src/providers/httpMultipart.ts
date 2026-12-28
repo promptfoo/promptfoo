@@ -232,16 +232,28 @@ async function loadFilePart(
     throw new Error(`File path escapes allowed base directory: ${renderedPath}`);
   }
   // Opening a FIFO can block even if readFile receives an abort signal.
-  const stat = await waitForPromiseWithAbort(fs.stat(canonicalPath), abortSignal);
+  const stat = await waitForPromiseWithAbort(
+    fs.lstat(canonicalPath, { bigint: true }),
+    abortSignal,
+  );
   if (!stat.isFile()) {
     throw new Error(`Multipart source must be a regular file: ${renderedPath}`);
   }
-  const buffer = await fs.readFile(canonicalPath, { signal: abortSignal });
-  return {
-    buffer,
-    filename: path.basename(resolvedPath),
-    contentType: getContentTypeFromFilename(resolvedPath),
-  };
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  const file = await fs.open(canonicalPath, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0));
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      throw new Error('Multipart source changed while opening it');
+    }
+    return {
+      buffer: await file.readFile({ signal: abortSignal }),
+      filename: path.basename(resolvedPath),
+      contentType: getContentTypeFromFilename(resolvedPath),
+    };
+  } finally {
+    await file.close();
+  }
 }
 
 export async function renderHttpMultipartBody(
