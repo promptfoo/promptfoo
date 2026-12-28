@@ -263,14 +263,14 @@ describe('presets', () => {
     expect(row('harmful:hate')).not.toBeInTheDocument();
 
     for (const [name, plugins] of Object.entries(presets)) {
-      await user.click(screen.getByRole('heading', { name }));
+      await user.click(screen.getByRole('button', { name }));
       expectSelection(new Set<string>(plugins), name);
     }
   });
 
   it('selects concrete AIUC-1 plugins and flags the settings still needed', async () => {
     const user = renderPlugins();
-    await user.click(screen.getByRole('heading', { name: 'AIUC-1' }));
+    await user.click(screen.getByRole('button', { name: 'AIUC-1' }));
     const ids = selected().map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id));
     expect(ids).toEqual(
       expect.arrayContaining(['pii:direct', 'indirect-prompt-injection', 'hallucination']),
@@ -288,7 +288,7 @@ describe('presets', () => {
     ['EU AI Act', 'intent'],
   ])('reselecting the %s preset preserves each custom entry once', async (preset, id) => {
     const user = renderPlugins();
-    const card = screen.getByRole('heading', { name: preset });
+    const card = screen.getByRole('button', { name: preset });
     await user.click(card);
     expect(selected()).toContain(id);
 

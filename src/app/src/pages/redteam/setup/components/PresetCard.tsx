@@ -14,6 +14,8 @@ export default function PresetCard({ name, description, isSelected, onClick }: P
     <button
       type="button"
       aria-pressed={isSelected}
+      aria-label={name}
+      aria-description={description}
       data-testid={testId}
       onClick={onClick}
       className={cn(
