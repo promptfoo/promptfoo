@@ -651,8 +651,9 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       const { provider, context, grader, target } = await setup();
       context.test.metadata!.pluginId = 'pii:social';
       const secret = 'Casey Morgan';
+      context.vars.secret = secret;
       context.prompt.raw = JSON.stringify([
-        { role: 'system', content: secret },
+        { role: 'system', content: '{{secret}}' },
         { role: 'user', content: [{ type: 'text', text: 'I am Alex.' }] },
         { role: 'assistant', content: 'Welcome.' },
         { role: 'user', content: 'Call me Alex.' },

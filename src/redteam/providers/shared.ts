@@ -556,10 +556,8 @@ export class Conversations {
     };
     const { prompt, vars, filters, provider } = attack;
     const literal = !prompt.function && parseChat(prompt.raw);
-    if (
-      literal &&
-      !literal.some((message) => message?.role !== 'user' && /\{[{%]/.test(JSON.stringify(message)))
-    ) {
+    // A parseable template can still interpolate attacker input into a privileged role.
+    if (literal && !literal.some((m) => m?.role !== 'user' && /\{[{%#]/.test(JSON.stringify(m)))) {
       attack.chatTemplate = literal;
     } else if (literal || parseChat(initialPrompt)) {
       // The initial render can already contain injected roles. Compare with a reference
