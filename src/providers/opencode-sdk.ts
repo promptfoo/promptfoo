@@ -1337,6 +1337,7 @@ export class OpenCodeSDKProvider implements ApiProvider {
   /** Explicit cleanup deletes owned persistent sessions; evaluation cleanup preserves them. */
   async cleanup(): Promise<void> {
     await this.clientInitialization?.catch(() => undefined);
+    this.sessions.clear();
     try {
       if (this.sessionsForCleanup.size && !this.client) {
         await this.ensureClient(this.clientConfig ?? this.config);
@@ -1354,11 +1355,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
           }
         }),
       );
-      for (const [key, session] of this.sessions) {
-        if (!this.sessionsForCleanup.has(session)) {
-          this.sessions.delete(key);
-        }
-      }
     } catch (error) {
       logger.debug('Failed to reconnect for OpenCode session cleanup', {
         error: this.formatCallError(error, this.config),
@@ -1431,8 +1427,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
   /** Stop the local server (after evaluations or on process exit) and keep the sessions. */
   async shutdown(): Promise<void> {
     await this.clientInitialization?.catch(() => undefined);
+    const localServer = this.server;
     this.closeLocalServer();
     if (!this.server) {
+      if (localServer) {
+        // A stopped process can no longer acknowledge outstanding prompts.
+        this.sessionQueues = new AgenticRunQueue('OpenCode SDK session wait aborted');
+      }
       this.client = undefined;
       this.activeTraceparent = undefined;
       this.serverHasRepositoryEnv = false;

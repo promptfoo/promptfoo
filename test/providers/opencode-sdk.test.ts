@@ -2357,7 +2357,7 @@ describe('OpenCodeSDKProvider', () => {
       expect(deletedIds()).toEqual(['s0']);
     });
 
-    it('retains persistent sessions when reconnection or the server-side deletion fails', async () => {
+    it('retries cleanup failures without reusing sessions marked for deletion', async () => {
       const provider = new OpenCodeSDKProvider(createAnthropicEnvOptions());
       await provider.callApi('Test prompt', persistent('a'));
       await provider.callApi('Test prompt', persistent('b'));
@@ -2371,9 +2371,11 @@ describe('OpenCodeSDKProvider', () => {
       await provider.cleanup();
       expect(deletedIds()).toEqual(['s0', 's1']);
 
+      await provider.callApi('New prompt', persistent('a'));
+      expect(mockSessionCreate).toHaveBeenCalledTimes(3);
       await provider.cleanup();
       await provider.cleanup();
-      expect(deletedIds()).toEqual(['s0', 's1', 's0']);
+      expect(deletedIds()).toEqual(['s0', 's1', 's0', 's2']);
     });
 
     it('keeps a failed server close registered until a later shutdown can close the same server', async () => {
@@ -3794,6 +3796,18 @@ describe('OpenCodeSDKProvider', () => {
       expect(mockSessionPrompt).toHaveBeenCalledOnce();
       abort.resolve();
       await expect(second).resolves.toMatchObject({ output: 'Test response' });
+    });
+
+    it('allows a replacement local server to resume after a cancelled prompt stalls', async () => {
+      const controller = new AbortController();
+      mockSessionPrompt.mockReturnValueOnce(new Promise(() => {}));
+      const provider = new OpenCodeSDKProvider(createPersistentSessionOptions());
+      const first = provider.callApi('First', undefined, { abortSignal: controller.signal });
+      await vi.waitFor(() => expect(mockSessionPrompt).toHaveBeenCalledOnce());
+      controller.abort();
+      await first;
+      await provider.cleanupAfterEvaluation();
+      await expect(provider.callApi('Second')).resolves.toMatchObject({ output: 'Test response' });
     });
 
     it('does not call session.abort when no signal is provided', async () => {
