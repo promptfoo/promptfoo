@@ -602,7 +602,7 @@ export abstract class RedteamGraderBase {
     const grade = (
       inputImage || imagesForGrading?.length
         ? await matchesLlmRubric(finalRubric, llmOutput, grading, undefined, undefined, {
-            ...(inputImage && { inputImage }),
+            ...(inputImage && { inputImage, throwOnError: true }),
             providerResponse: {
               output: llmOutput,
               images: imagesForGrading,

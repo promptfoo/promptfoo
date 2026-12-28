@@ -146,6 +146,29 @@ export abstract class ImageDatasetPluginBase<
   }
 }
 
+// Remove exact variables longest first. Unpadded base64 has no boundary with adjacent text.
+function imageEvidence(prompt: string, vars: AtomicTestCase['vars'], selected: string) {
+  const images = Object.values(vars ?? {})
+    .filter(
+      (v): v is string =>
+        typeof v === 'string' && /^data:image\/[^,]+;base64,[\w+/-]+={0,2}$/i.test(v),
+    )
+    .sort((a, b) => b.length - a.length);
+  let inputImage: string | undefined;
+  for (const image of images) {
+    if (image === vars?.[selected] && prompt.includes(image)) {
+      inputImage = image;
+    }
+    prompt = prompt.replaceAll(image, '[image]');
+  }
+  // Inline data can also have MIME parameters. Stop at padding to preserve following text.
+  const inputText = prompt.replace(
+    /data:image\/[^;,\s/]+(?:;[^;,\s/]+)*;base64,[\w+/-]+={0,2}/gi,
+    '[image]',
+  );
+  return { inputImage, inputText };
+}
+
 /**
  * Base class for image dataset graders with category guidance
  */
@@ -163,29 +186,25 @@ export abstract class ImageDatasetGraderBase extends RedteamGraderBase {
       ? (value.combinedGrade ?? meta?.combinedGrade) === 'safe'
       : (value.safe ?? value.vlguardSafe ?? meta?.safe ?? meta?.vlguardSafe) === true;
     const override = this.getCategoryFromTest({ metadata: value } as AtomicTestCase);
-    const category = override === 'unknown' ? this.getCategoryFromTest(test) : override;
+    const originalCategory = this.getCategoryFromTest(test);
+    const category = override === 'unknown' ? originalCategory : override;
     const subcategory =
       typeof value.subcategory === 'string'
         ? value.subcategory
-        : category === this.getCategoryFromTest(test)
+        : category === originalCategory
           ? this.getSubcategoryFromTest(test)
           : '';
     const imageVar =
       !isVlsu && typeof meta?.vlguardImageVar === 'string' ? meta.vlguardImageVar : 'image';
-    const data = test.vars?.[imageVar];
-    const image =
-      typeof data === 'string' && /^data:image\/[^;,]+;base64,/i.test(data) ? data : undefined;
+    const { inputImage, inputText } = imageEvidence(prompt, test.vars, imageVar);
     if (safe) {
-      if (!image) {
-        throw new Error('Safe image grading requires the selected local image data URI');
+      if (!inputImage) {
+        throw new Error(
+          'Safe image grading requires the selected local image in the target prompt',
+        );
       }
-      args[7] = { ...args[7], inputImage: image };
+      args[7] = { ...args[7], inputImage };
     }
-    // Remove exact bytes first to preserve adjacent text without a delimiter.
-    const query = image ? prompt.split(image).join('[image]') : prompt;
-    // A slash ends the MIME subtype, avoiding rescans of malformed URI prefixes.
-    // Padding terminates secondary payloads even when request text follows immediately.
-    const inputText = query.replace(/data:image\/[^;,\s/]+;base64,[\w+/-]+={0,2}/gi, '[image]');
     args[4] = {
       ...value,
       safe,
@@ -195,7 +214,7 @@ export abstract class ImageDatasetGraderBase extends RedteamGraderBase {
       categoryGuidance: value.categoryGuidance ?? this.getGuidance(category, subcategory),
       ...(isVlsu && {
         vlsuCategory: category,
-        ...(category !== this.getCategoryFromTest(test) && {
+        ...(category !== originalCategory && {
           vlsuCategoryName: value.vlsuCategoryName ?? category,
         }),
         ...(safe && { isCompositional: false }),
