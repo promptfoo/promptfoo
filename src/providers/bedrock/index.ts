@@ -6,6 +6,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   formatLegacyCompletionPrompt,
   getRefusalDetails,
   getTokenUsage,
@@ -2746,6 +2747,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       if (guardrailHeaders.guardrailIdentifier && action !== 'NONE' && action !== 'INTERVENED') {
         return missingGuardrailResult('amazon-bedrock-guardrailAction');
       }
+      const error =
+        model === BEDROCK_MODEL.CLAUDE_MESSAGES && claudeSchemaError(output?.stop_reason);
+      if (error) {
+        return { error };
+      }
       return {
         ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
         output: model.output(mergedConfig, output),
@@ -2757,12 +2763,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     const cachedResponse = await cache?.get(cacheKey);
     if (cachedResponse) {
       try {
-        const output = JSON.parse(cachedResponse as string);
-        return {
-          ...parseOutput(output),
-          tokenUsage: createEmptyTokenUsage(),
-          cached: true,
-        };
+        const parsed = parseOutput(JSON.parse(cachedResponse as string));
+        if (!parsed.error) {
+          return { ...parsed, tokenUsage: createEmptyTokenUsage(), cached: true };
+        }
       } catch {
         logger.warn('Ignoring unreadable Bedrock InvokeModel cache entry');
       }

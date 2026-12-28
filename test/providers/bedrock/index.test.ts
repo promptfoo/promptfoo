@@ -494,6 +494,24 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();
     send.mockResolvedValueOnce(
