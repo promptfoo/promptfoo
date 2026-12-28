@@ -222,6 +222,54 @@ describe.each(['is-xml', 'contains-xml'] as const)('%s required paths', (type) =
     expect((await grade(type, '<root><__toString/></root>', ['root.toString'])).pass).toBe(false);
   });
 
+  it.each([
+    ['one item', '<order><item><name>a</name></item></order>', 'order.item.name', true],
+    [
+      'every repeated item',
+      '<order><item><name>a</name></item><item><name>b</name></item></order>',
+      'order.item.name',
+      true,
+    ],
+    [
+      'only the second item',
+      '<order><item/><item><name>b</name></item></order>',
+      'order.item.name',
+      true,
+    ],
+    ['no item', '<order><item/><item><id>2</id></item></order>', 'order.item.name', false],
+    [
+      'repeated elements at two levels',
+      '<order><item><tag/><tag/></item><item><tag/><tag><id>1</id></tag></item></order>',
+      'order.item.tag.id',
+      true,
+    ],
+    [
+      'no repeated element at two levels',
+      '<order><item><tag/><tag/></item><item><tag/><tag/></item></order>',
+      'order.item.tag.id',
+      false,
+    ],
+  ])('matches an unindexed path against %s', async (_, xml, path, matches) => {
+    expect(await grade(type, xml, [path])).toMatchObject({ pass: matches, score: Number(matches) });
+    expect(await grade(`not-${type}`, xml, [path])).toMatchObject({
+      pass: !matches,
+      score: Number(!matches),
+    });
+  });
+
+  it.each([
+    ['order.item.0.name', true],
+    ['order.item.1.name', true],
+    ['order.item.2.name', false],
+    ['order.item.0.price', false],
+    ['order.item.1.price', true],
+  ])('checks only the selected sibling for %s', async (path, matches) => {
+    const xml =
+      '<order><item><name>a</name></item><item><name>b</name><price>2</price></item></order>';
+    expect((await grade(type, xml, [path])).pass).toBe(matches);
+    expect((await grade(`not-${type}`, xml, [path])).pass).toBe(!matches);
+  });
+
   it.each(['__proto__', 'constructor', 'prototype'])(
     'rejects the reserved name %s',
     async (name) => {

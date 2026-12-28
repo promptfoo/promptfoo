@@ -432,37 +432,30 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
   return orderXmlCandidates(candidates);
 }
 
-function hasElementPath(value: unknown, path: string[]): boolean {
-  let current = value;
-
-  for (const key of path) {
-    if (current === null || typeof current !== 'object') {
-      return false;
-    }
-
-    if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || String(index) !== key) {
-        return false;
-      }
-
-      if (current[index] === undefined) {
-        return false;
-      }
-
-      current = current[index];
-      continue;
-    }
-
-    const record = current as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, key) || record[key] === undefined) {
-      return false;
-    }
-
-    current = record[key];
+function hasElementPath(value: unknown, path: string[], depth = 0): boolean {
+  if (value === undefined) {
+    return false;
+  }
+  if (depth === path.length) {
+    return true;
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
   }
 
-  return true;
+  const key = path[depth];
+  if (Array.isArray(value)) {
+    // XML names cannot start with a digit, so an index never hides an element name.
+    if (/^(0|[1-9]\d*)$/.test(key)) {
+      return hasElementPath(value[Number(key)], path, depth + 1);
+    }
+    return value.some((sibling) => hasElementPath(sibling, path, depth));
+  }
+
+  return (
+    Object.prototype.hasOwnProperty.call(value, key) &&
+    hasElementPath((value as Record<string, unknown>)[key], path, depth + 1)
+  );
 }
 
 function getMissingElements(parsedXml: unknown, requiredElements: string[] | undefined): string[] {
