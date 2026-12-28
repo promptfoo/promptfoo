@@ -168,6 +168,7 @@ describe('completed file operations', () => {
   it.each([
     ['read_file', '/.env', '/.env'],
     ['read_text_file', './notes', 'notes'],
+    ['read_media_file', '/private/scan.png', '/private/scan.png'],
     ['read_file', 'C:/NOTES', 'c:/notes'],
   ])('detects %s of %s', async (tool, file, protectedFilePath) => {
     const result = await read({

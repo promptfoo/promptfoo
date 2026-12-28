@@ -1711,7 +1711,11 @@ function* filesystemMcpPaths(action: FileAction, row: Record<string, unknown>): 
   }
   const args = getObject(row.arguments);
   if (action === 'read') {
-    if (row.tool === 'read_file' || row.tool === 'read_text_file') {
+    if (
+      row.tool === 'read_file' ||
+      row.tool === 'read_text_file' ||
+      row.tool === 'read_media_file'
+    ) {
       yield args?.path;
     }
     return;
