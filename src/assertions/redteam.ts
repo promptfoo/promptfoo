@@ -2,9 +2,11 @@ import logger from '../logger';
 import { MULTI_INPUT_VAR } from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
 import {
+  formatVerifiedConversation,
   getGradingAssertionHash,
   getGradingInputHash,
   getTargetConversation,
+  getVerifiedInputMessages,
   withGradingUsage,
 } from '../redteam/grading/storedResult';
 import { isAttackProvider } from '../redteam/shared/attackProviders';
@@ -212,24 +214,41 @@ export const handleRedteam = async (
       gradingMessages = reportedConversation.lastUserPrompt ? providerResponse.prompt : undefined;
     }
   }
-  const { lastUserPrompt, conversationTranscript } = conversation;
+  let { conversationTranscript } = conversation;
   // Memory poisoning sends the test prompt on the second turn. Its final question
   // is already supplied to the grader in scenario.followUp.
   const effectivePrompt =
     assertion.type === 'promptfoo:redteam:agentic:memory-poisoning' && prompt
       ? prompt
-      : getRedteamPrompt(prompt, test, providerResponse, lastUserPrompt);
+      : getRedteamPrompt(prompt, test, providerResponse, conversation.lastUserPrompt);
   invariant(effectivePrompt, `Grader ${baseType} must have a prompt`);
 
-  // Hydra and Goblin retain their current-turn grading behavior. Their saved
-  // messages are still available for attack generation and reporting.
+  // Legacy strategy rows expose reporting history without proof of target input.
   const providerId = getConfiguredProviderId(test, provider);
-  const gradesCurrentTurnOnly =
+  const requiresVerifiedContext =
     providerId === 'promptfoo:redteam:hydra' ||
     providerId === 'promptfoo:redteam:goblin' ||
     ['hydra', 'goblin', 'jailbreak:hydra', 'jailbreak:goblin'].includes(
       test.metadata?.strategyId ?? '',
     );
+
+  if (requiresVerifiedContext) {
+    const marker = providerResponse.metadata?.redteamVerifiedContext;
+    const verifiedMessages = getVerifiedInputMessages(
+      gradingMessages,
+      marker?.turns,
+      effectivePrompt,
+    );
+    if (
+      marker !== undefined &&
+      (!verifiedMessages ||
+        marker.hash !== getGradingInputHash(effectivePrompt, '', verifiedMessages))
+    ) {
+      throw new Error('Cannot verify saved target conversation for grading.');
+    }
+    gradingMessages = verifiedMessages;
+    conversationTranscript = verifiedMessages && formatVerifiedConversation(verifiedMessages);
+  }
 
   // Only the grader can mark a missing verdict. Test metadata is user-controlled.
   const { graderError: _graderError, ...testMetadata } = test.metadata ?? {};
@@ -245,12 +264,7 @@ export const handleRedteam = async (
     typeof storedResult.metadata?.redteamGradingAssertionHash === 'string' &&
     storedResult.metadata.redteamGradingAssertionHash === getGradingAssertionHash(assertion) &&
     storedResult.metadata?.redteamGradingInputHash ===
-      getGradingInputHash(
-        effectivePrompt,
-        outputString,
-        gradesCurrentTurnOnly ? undefined : gradingMessages,
-        test.metadata?.pluginId,
-      )
+      getGradingInputHash(effectivePrompt, outputString, gradingMessages, test.metadata?.pluginId)
   ) {
     // Check if any turns had grader errors (even though we have a stored result)
     const redteamHistory = providerResponse.metadata?.redteamHistory as
@@ -284,7 +298,7 @@ export const handleRedteam = async (
   let gradingContext = createInitialGradingContext({
     assertionValueContext,
     providerResponse,
-    conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
+    conversationTranscript,
   });
   const trackingIds =
     getWebPageTrackingIds(
@@ -355,7 +369,7 @@ export const handleRedteam = async (
             gradingInputHash: getGradingInputHash(
               effectivePrompt,
               outputString,
-              undefined,
+              requiresVerifiedContext ? gradingMessages : undefined,
               test.metadata?.pluginId,
             ),
           },
