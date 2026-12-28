@@ -4,15 +4,11 @@ import fs from 'fs/promises';
 import { BLOB_MAX_SIZE, isSafeInlineBlobMimeType, recordBlobReference, storeBlob } from '../blobs';
 import { BLOB_HASH_REGEX, collectBlobHashes } from '../blobs/blobRefs';
 import { getDb } from '../database/index';
-import { evalsTable } from '../database/tables';
-import {
-  createOpenAIEvalsId,
-  IMPORT_SOURCE_OPENAI_EVALS,
-  type OpenAIEvalsImportResult,
-  parseImportFile,
-} from '../importers';
+import { createOpenAIEvalsId } from '../importers/openaiEvals/convert';
+import { parseImportFile } from '../importers/parse';
+import { IMPORT_SOURCE_OPENAI_EVALS } from '../importers/types';
 import logger from '../logger';
-import Eval, { createEvalId } from '../models/eval';
+import Eval, { insertEval } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import EvalResult, { stripTraceLinkageFromMetadata } from '../models/evalResult';
 import telemetry from '../telemetry';
@@ -21,6 +17,7 @@ import { sha256 } from '../util/createHash';
 import { sanitizeTracingConfigForPersistence } from '../util/sanitizer';
 import type { Command } from 'commander';
 
+import type { OpenAIEvalsImportResult } from '../importers/openaiEvals/types';
 import type {
   EvaluateResult,
   EvaluateSummaryV2,
@@ -36,14 +33,13 @@ function extractEvalId(evalData: any): string | undefined {
 
 async function findExistingOpenAIEval(data: OpenAIEvalsImportResult): Promise<Eval | undefined> {
   const { format, runIds } = data.config.metadata.openaiEvalsImport;
-  const sortedRunIds = [...runIds].sort();
+  const sortedRunIds = JSON.stringify([...runIds].sort());
   const matches = (saved: Eval) => {
     const identity = saved.config.metadata?.openaiEvalsImport;
     return (
       identity?.format === format &&
       Array.isArray(identity.runIds) &&
-      identity.runIds.length === sortedRunIds.length &&
-      [...identity.runIds].sort().every((id, index) => id === sortedRunIds[index])
+      JSON.stringify([...identity.runIds].sort()) === sortedRunIds
     );
   };
 
@@ -446,23 +442,16 @@ async function createImportedV3Eval(
 
 async function createImportedV2Eval(evalData: any, context: ImportedEvalContext): Promise<string> {
   logger.debug('Importing v2 eval');
-  const evalId = context.newId
-    ? createEvalId(context.importCreatedAt)
-    : context.importId || createEvalId(context.importCreatedAt);
   const db = await getDb();
-  await db
-    .insert(evalsTable)
-    .values({
-      id: evalId,
-      createdAt: context.importCreatedAt.getTime(),
-      author: context.importAuthor,
-      description: evalData.description || evalData.config?.description,
-      results: evalData.results,
-      config: sanitizeTracingConfigForPersistence(evalData.config),
-      isRedteam: evalData.config?.redteam !== undefined,
-    })
-    .run();
-  return evalId;
+  return insertEval(db, {
+    id: context.newId ? undefined : context.importId,
+    createdAt: context.importCreatedAt.getTime(),
+    author: context.importAuthor,
+    description: evalData.description || evalData.config?.description,
+    results: evalData.results,
+    config: sanitizeTracingConfigForPersistence(evalData.config),
+    isRedteam: evalData.config?.redteam !== undefined,
+  });
 }
 
 export function importCommand(program: Command) {

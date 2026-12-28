@@ -62,7 +62,7 @@ function getOpenAISampleError(sample: OpenAISample | undefined): string | undefi
     return sample.error.message;
   }
 
-  if (sample.error !== undefined) {
+  if (sample.error != null) {
     logger.debug(
       `[openaiEvals] Unrecognized sample.error shape; preserving raw value: ${JSON.stringify(sample.error)}`,
     );

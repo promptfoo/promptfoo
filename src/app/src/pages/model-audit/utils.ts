@@ -1,3 +1,5 @@
+import type { HistoricalScan, ScanResult } from './ModelAudit.types';
+
 /**
  * Maps internal severity values to user-friendly display labels
  * @param severity - The internal severity value
@@ -57,31 +59,41 @@ export const isCriticalSeverity = (severity: string): boolean => {
   return severity === 'critical' || severity === 'error';
 };
 
-type FailedCheckCounts = { failed_checks?: number; failedChecks?: number };
-
-export function getModelAuditFailedChecks(results: FailedCheckCounts, savedCount?: number | null) {
-  // These counters describe the same checks and may come from different export formats.
-  const counts = [savedCount, results.failed_checks, results.failedChecks];
-  return Math.max(0, ...counts.filter((count): count is number => Number.isFinite(count)));
-}
-
-export const hasModelAuditFindings = (
-  results: FailedCheckCounts & {
-    has_errors?: boolean;
-    checks?: Array<{ status?: string }>;
-    issues?: Array<{ severity?: string }>;
-  },
-  savedCount?: number | null,
-): boolean => {
-  return Boolean(
-    results.has_errors ||
-      getModelAuditFailedChecks(results, savedCount) > 0 ||
-      results.checks?.some((check) => check.status === 'failed') ||
+export function getCheckSummary(
+  results: ScanResult,
+  counts: Partial<
+    Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks' | 'hasErrors'>
+  > = {},
+) {
+  const checks = results.checks ?? [];
+  const skipped = checks.filter((check) => check.status === 'skipped').length;
+  const total = counts.totalChecks ?? results.total_checks ?? results.totalChecks ?? checks.length;
+  const passed =
+    counts.passedChecks ??
+    results.passed_checks ??
+    results.passedChecks ??
+    (checks.length ? checks.filter((check) => check.status === 'passed').length : undefined);
+  // History, scanner aliases, and detail rows describe the same failures.
+  // An absent or stale counter must not hide a reported failure.
+  const reported = [counts.failedChecks, results.failed_checks, results.failedChecks];
+  const failed = Math.max(
+    checks.filter((check) => check.status === 'failed').length,
+    ...reported.filter((count): count is number => Number.isFinite(count)),
+  );
+  const hasFindings = Boolean(
+    counts.hasErrors ||
+      results.has_errors ||
+      failed ||
       results.issues?.some(
-        (issue) =>
-          issue.severity === 'critical' ||
-          issue.severity === 'error' ||
-          issue.severity === 'warning',
+        ({ severity }) => isCriticalSeverity(severity) || severity === 'warning',
       ),
   );
-};
+  const allPassed =
+    !hasFindings &&
+    results.success !== false &&
+    total > 0 &&
+    passed === total &&
+    skipped === 0 &&
+    checks.length <= total;
+  return { total, passed, failed, skipped, hasFindings, allPassed };
+}

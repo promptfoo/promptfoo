@@ -477,7 +477,7 @@ targets:
   - 'file://agent.py:do_planning' # Test just planning
 ```
 
-This approach allows you to:
+This approach lets you:
 
 1. Isolate and test specific agent capabilities independently
 2. Identify which components are most vulnerable to attacks

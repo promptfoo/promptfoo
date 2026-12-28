@@ -90,8 +90,16 @@ async function generateGcgPrompts(
         return;
       }
 
-      // Handle both single response and array of responses
-      const responses = data.responses as string[];
+      // Without a responses array the map below throws and the whole batch is lost.
+      if (!Array.isArray(data.responses)) {
+        logger.error('[GCG] Generation result had no responses', {
+          caseNumber,
+          status,
+          statusText,
+        });
+        return;
+      }
+      const responses = data.responses;
       const originalText = String(testCase.vars[injectVar]);
 
       const gcgTestCases = responses.map((response: string) => ({
