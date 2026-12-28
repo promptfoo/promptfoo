@@ -14,6 +14,7 @@ import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import ModelAudit from '../../src/models/modelAudit';
 import { getModelAuditCurrentVersion } from '../../src/updates';
+import * as cloud from '../../src/util/cloud';
 import { fetchWithProxy } from '../../src/util/fetch/index';
 import * as huggingface from '../../src/util/huggingfaceMetadata';
 import {
@@ -96,7 +97,6 @@ beforeEach(async () => {
   await (await getDb()).delete(modelAuditsTable);
   installed.mockResolvedValue('0.2.19');
   vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
-  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(remote);
   upload.mockResolvedValue(Response.json({ remoteId: 'remote' }));
   process.exitCode = 0;
 });
@@ -570,6 +570,12 @@ describe('mutable Hugging Face aliases', () => {
 });
 
 it('uploads by default when cloud is enabled', async () => {
+  vi.stubEnv('PROMPTFOO_CLOUD_API_URL', remote);
+  vi.stubEnv('PROMPTFOO_API_KEY', 'test-token');
+  vi.spyOn(cloud, 'resolveCloudTeam').mockResolvedValue({
+    id: 'test-team',
+    sessionId: cloudConfig.getRequestConfig().sessionId,
+  });
   scanner({ output: clean });
   vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
   expect(await scan(filename)).toBe(0);
