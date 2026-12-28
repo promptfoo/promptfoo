@@ -1526,9 +1526,10 @@ export const useRedTeamConfig = create<RedTeamConfigState>()(
       updatePlugins: (plugins) => {
         const finishNonObjectTargetRecovery = prepareNonObjectTargetRecovery(get().config.target);
         set((state) => {
-          // First compute the merged plugins
+          const existingPlugins = new Set(state.config.plugins);
           const newPlugins = plugins.map((plugin) => {
-            if (typeof plugin === 'string' || !plugin.config) {
+            // An unchanged entry already has its own overrides, even when IDs repeat.
+            if (typeof plugin === 'string' || !plugin.config || existingPlugins.has(plugin)) {
               return plugin;
             }
 

@@ -134,8 +134,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
 | [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output has at least two HTML indicators, such as a common tag                   |
 | [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML                                                            |
-| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | non-empty valid SQL, including backticks in strings and comments                |
-| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | output is valid SQL or contains a valid SQL code block                          |
+| [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement (requires `node-sql-parser`)          |
+| [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | valid SQL output or a valid fenced SQL block (requires `node-sql-parser`)       |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
 | [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
 | [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
@@ -513,7 +513,7 @@ In this example, the `containsMentalHealth` assertion template is defined at the
 
 ## Defining named metrics
 
-Each assertion supports a `metric` field that allows you to tag the result however you like. Use this feature to combine related assertions into aggregate metrics.
+Use an assertion's `metric` field to combine related assertion scores into named metrics. Named-metric aggregation skips the comparison assertions `max-score` and `select-best`.
 
 For example, these asserts will aggregate results into two metrics, `Tone` and `Consistency`.
 

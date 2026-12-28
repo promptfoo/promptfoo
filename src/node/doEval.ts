@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests } from '../util/eval/filterTests';
+import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -93,6 +93,11 @@ export const EvalCommandSchema = CommandLineOptionsSchema.extend({
 
 export type EvalCommandOptions = z.infer<typeof EvalCommandSchema>;
 
+export function getFailedTestExitCode(): number {
+  const code = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
+  return Number.isSafeInteger(code) ? code : 100;
+}
+
 function runtimeTagsForEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   commandLineOptions: Record<string, any> | undefined,
@@ -135,6 +140,7 @@ async function resolveReplayConfigs(
   }
 
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
+  await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label below in doEval. Replay both stages so the resumed
   // provider set matches the original even when an instantiated id or label diverges
@@ -885,6 +891,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
+      filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
@@ -1292,7 +1299,6 @@ async function doEvalWithEnv(
       }
     } else {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
-      const failedTestExitCode = getEnvInt('PROMPTFOO_FAILED_TEST_EXIT_CODE', 100);
 
       const belowThreshold =
         passRate < (Number.isFinite(passRateThreshold) ? passRateThreshold : 100);
@@ -1306,7 +1312,7 @@ async function doEvalWithEnv(
             ),
           );
         }
-        process.exitCode = Number.isSafeInteger(failedTestExitCode) ? failedTestExitCode : 100;
+        process.exitCode = getFailedTestExitCode();
         // A run that failed its tests returns here, as it always has. A run stopped by its
         // target goes on to clean up its providers, as it did when it still exited with 0.
         if (targetErrorStatus == null) {

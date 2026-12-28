@@ -203,25 +203,24 @@
   font-size: 1rem !important;
 }
 
-.openaiTestimonialLogo {
-  height: 20px;
+.openaiTestimonialLogo,
+.anthropicTestimonialLogo,
+.awsTestimonialLogo {
   filter: grayscale(100%);
   opacity: 0.7;
   flex-shrink: 0;
+}
+
+.openaiTestimonialLogo {
+  height: 20px;
 }
 
 .anthropicTestimonialLogo {
   height: 10px;
-  filter: grayscale(100%);
-  opacity: 0.7;
-  flex-shrink: 0;
 }
 
 .awsTestimonialLogo {
   height: 22px;
-  filter: grayscale(100%);
-  opacity: 0.7;
-  flex-shrink: 0;
 }
 
 [data-theme='dark'] .openaiTestimonialLogo,
