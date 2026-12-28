@@ -215,12 +215,17 @@ it('excludes provider errors and composes category, strategy and status filters'
     result(sql, true, 'custom defense', 'custom'),
     result(sql, false, 'basic attack'),
     result('rbac', false, 'unrelated', 'custom'),
-    {
-      ...result(sql, false, 'provider error', 'custom'),
+    ...[sql, 'agentic:unauthorized-sharing'].map((id) => ({
+      ...result(id, false, 'provider error', 'custom'),
       failureReason: ResultFailureReason.ERROR,
       error: 'transport unavailable',
-    },
+    })),
   ]);
+  expect(screen.getByText(/Pass rates exclude 1 agent outcome test with errors/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'View errors' })).toHaveAttribute(
+    'href',
+    '/eval/scan?mode=errors',
+  );
   expect(sqlDetails()).toHaveAccessibleName(/1 of 3 passed/);
   expect(strategyCard('custom')).toHaveTextContent('2 / 3 attacks succeeded');
   expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
