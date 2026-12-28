@@ -1344,6 +1344,31 @@ describe('OpenAiAgentsProvider', () => {
     expect(mockRun.mock.calls[0][2].session).toBe(mockRun.mock.calls[1][2].session);
   });
 
+  it('cancels while loading a session without starting a turn', async () => {
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const provider = new OpenAiAgentsProvider('gpt-5-mini', {
+      config: {
+        agent: createSupportAgentDefinition(),
+        session: async () => {
+          started.resolve();
+          await release.promise;
+          return new MemorySession();
+        },
+      },
+    });
+    const controller = new AbortController();
+    const turn = provider.callApi('cancel', undefined, { abortSignal: controller.signal });
+    try {
+      await started.promise;
+      controller.abort();
+      await expect(turn).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      release.resolve();
+    }
+    expect(mockRun).not.toHaveBeenCalled();
+  });
+
   it('cancels a queued turn without letting later turns bypass the running turn', async () => {
     const provider = new OpenAiAgentsProvider('gpt-5-mini', {
       config: {

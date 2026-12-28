@@ -100,35 +100,13 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    logger.debug('[AgentsProvider] Starting agent call', {
-      prompt: prompt.substring(0, 100),
-      hasContext: !!context,
-    });
-
-    try {
-      validateExecuteTools(this.agentConfig.executeTools);
-
-      // Initialize agent if not already initialized
-      if (!this.agent) {
-        this.agent = await this.initializeAgent();
-      }
-
-      // Setup tracing if enabled
-      await this.setupTracingIfNeeded(context);
-
-      // Run the agent
-      const result = await this.runAgent(prompt, context, callApiOptions);
-
-      logger.debug('[AgentsProvider] Agent run completed', {
-        outputLength: result.output?.length || 0,
-        tokenUsage: result.tokenUsage,
-      });
-
-      return result;
-    } catch (error) {
-      logger.error('[AgentsProvider] Agent call failed', { error });
-      throw error;
-    }
+    const signal = callApiOptions?.abortSignal;
+    throwIfAborted(signal);
+    validateExecuteTools(this.agentConfig.executeTools);
+    this.agent ??= await waitForPromiseWithAbort(this.initializeAgent(), signal);
+    await waitForPromiseWithAbort(this.setupTracingIfNeeded(context), signal);
+    throwIfAborted(signal);
+    return this.runAgent(prompt, context, callApiOptions);
   }
 
   /**
@@ -237,11 +215,17 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
         maxTurns,
       });
 
+      const signal = callApiOptions?.abortSignal;
+      const options = await waitForPromiseWithAbort(
+        this.resolveRunOptions(context, getClient),
+        signal,
+      );
+      throwIfAborted(signal);
       const runOptions: any = {
-        ...(await this.resolveRunOptions(context, getClient)),
+        ...options,
         context: context?.vars,
         maxTurns,
-        signal: callApiOptions?.abortSignal,
+        signal,
       };
 
       const mockTools =
@@ -301,7 +285,7 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
           },
         );
       const result = runOptions.session
-        ? await this.withSessionLock(runOptions.session, executeRun, callApiOptions?.abortSignal)
+        ? await this.withSessionLock(runOptions.session, executeRun, signal)
         : await executeRun();
 
       logger.debug('[AgentsProvider] Agent run result', {
@@ -622,32 +606,15 @@ export class OpenAiAgentsProvider extends OpenAiGenericProvider {
     const runOptions = { ...(this.agentConfig.runOptions ?? {}) } as Record<string, any>;
     delete runOptions.stream;
 
-    if (typeof runOptions.sessionInputCallback === 'string') {
-      runOptions.sessionInputCallback = await loadValueFromFile(
-        runOptions.sessionInputCallback,
-        'session input callback',
-      );
-    }
-
-    if (typeof runOptions.callModelInputFilter === 'string') {
-      runOptions.callModelInputFilter = await loadValueFromFile(
-        runOptions.callModelInputFilter,
-        'call model input filter',
-      );
-    }
-
-    if (typeof runOptions.toolErrorFormatter === 'string') {
-      runOptions.toolErrorFormatter = await loadValueFromFile(
-        runOptions.toolErrorFormatter,
-        'tool error formatter',
-      );
-    }
-
-    if (typeof runOptions.errorHandlers === 'string') {
-      runOptions.errorHandlers = await loadValueFromFile(
-        runOptions.errorHandlers,
-        'run error handlers',
-      );
+    for (const [key, label] of Object.entries({
+      sessionInputCallback: 'session input callback',
+      callModelInputFilter: 'call model input filter',
+      toolErrorFormatter: 'tool error formatter',
+      errorHandlers: 'run error handlers',
+    })) {
+      if (typeof runOptions[key] === 'string') {
+        runOptions[key] = await loadValueFromFile(runOptions[key], label);
+      }
     }
 
     if (runOptions.session) {
