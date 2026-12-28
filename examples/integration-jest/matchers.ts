@@ -1,4 +1,4 @@
-import { assertions as matchers } from 'promptfoo';
+import { assertions } from 'promptfoo';
 import type { GradingConfig } from 'promptfoo';
 
 declare global {
@@ -10,47 +10,25 @@ declare global {
   }
 }
 
-export function installJestMatchers() {
+function result(pass: boolean, reason: string): jest.CustomMatcherResult {
+  return { pass, message: () => (pass ? `Unexpected match. ${reason}` : reason) };
+}
+
+export function installJestMatchers(
+  graders: Pick<typeof assertions, 'matchesSimilarity' | 'matchesLlmRubric'> = assertions,
+) {
   expect.extend({
-    async toMatchSemanticSimilarity(
-      received: string,
-      expected: string,
-      threshold: number = 0.8,
-    ): Promise<jest.CustomMatcherResult> {
-      const result = await matchers.matchesSimilarity(received, expected, threshold);
-      const pass = received === expected || result.pass;
-      if (pass) {
-        return {
-          message: () => `expected ${received} not to match semantic similarity with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match semantic similarity with ${expected}, but it did not. Reason: ${result.reason}`,
-          pass: false,
-        };
+    async toMatchSemanticSimilarity(received: string, expected: string, threshold = 0.8) {
+      if (received === expected) {
+        return result(true, 'The strings are identical.');
       }
+      const grade = await graders.matchesSimilarity(expected, received, threshold);
+      return result(grade.pass, grade.reason);
     },
 
-    async toPassLLMRubric(
-      received: string,
-      expected: string,
-      gradingConfig: GradingConfig,
-    ): Promise<jest.CustomMatcherResult> {
-      const gradingResult = await matchers.matchesLlmRubric(expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to pass LLM Rubric with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to pass LLM Rubric with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
-      }
+    async toPassLLMRubric(received: string, expected: string, gradingConfig: GradingConfig) {
+      const grade = await graders.matchesLlmRubric(expected, received, gradingConfig);
+      return result(grade.pass, grade.reason);
     },
   });
 }
