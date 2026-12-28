@@ -243,18 +243,17 @@ async function calculateWithOptimizedQuery(opts: FilteredMetricsOptions): Promis
 
   // ===== QUERY 1: Basic metrics + token usage (ALL PROMPTS) =====
   // Materialize only usage fields so SQLite validates each source once and never copies outputs.
-  const deepUsage = opts.deepUsage?.size
-    ? sql`(SELECT value FROM json_each(${JSON.stringify(Object.fromEntries(opts.deepUsage))})
-        WHERE key = eval_results.id AND json_valid(value))`
-    : sql`NULL`;
+  const deepUsage = JSON.stringify(Object.fromEntries(opts.deepUsage ?? []));
   const basicMetricsQuery = sql`
-    WITH usage AS MATERIALIZED (
+    WITH fallback AS MATERIALIZED (
+      SELECT key, value FROM json_each(${deepUsage}) WHERE json_valid(value)
+    ), usage AS MATERIALIZED (
       SELECT prompt_idx, success, failure_reason, score, latency_ms, cost,
         CASE WHEN json_valid(response) THEN json_object(
           'tokenUsage',json_extract(response,'$.tokenUsage'),
           'cached',json_extract(response,'$.cached'),
           'incurredCost',json_extract(response,'$.incurredCost')
-        ) ELSE ${deepUsage} END AS response,
+        ) ELSE (SELECT value FROM fallback WHERE key = eval_results.id) END AS response,
         CASE WHEN json_valid(grading_result) THEN json_object(
           'tokensUsed',json_extract(grading_result,'$.tokensUsed'),
           'metadata',json_object('cachedResponse',json_extract(grading_result,'$.metadata.cachedResponse'))
