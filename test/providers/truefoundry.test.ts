@@ -171,6 +171,11 @@ describe('TrueFoundry guardrails', () => {
       input,
     ],
     [
+      'filtered output with no guardrail code',
+      { error: { message: 'Output content is filtered for this input.' } },
+      output,
+    ],
+    [
       'structured Azure prompt filter',
       { error: { message: 'The response was filtered.', code: 'content_filter', param: 'prompt' } },
       input,

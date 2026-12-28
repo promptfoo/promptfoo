@@ -44,9 +44,10 @@ type JsonRecord = Record<string, unknown>;
 const TRUEFOUNDRY_GUARDRAIL_ERROR_TYPE = 'guardrail_checks_failed';
 const DEFAULT_TRUEFOUNDRY_OPENAI_ACCOUNT_NAMES = new Set(['openai-main']);
 const DOWNSTREAM_GUARDRAIL_ERROR_CODES = new Set(['content_filter', 'content_policy_violation']);
+const BLOCKED_SUBJECT =
+  /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?(?:blocked|filtered)\b/i;
 const DOWNSTREAM_GUARDRAIL_MESSAGE_PATTERNS = [
-  /\bresponse content blocked by label\b/i,
-  /\b(?:prompt|input|response|output|completion) (?:was )?(?:blocked|filtered)\b/i,
+  BLOCKED_SUBJECT,
   /\bcontent management policy\b/i,
   /\bresponsible\s*ai\s*policy(?:\s*violation)?\b/i,
 ];
@@ -192,7 +193,8 @@ function getGuardrailDirection(
   const parameter = getString(error.param) ?? '';
   // Prefer an explicit direction. Wrapper messages may quote the other side.
   const subject =
-    /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?(?:blocked|filtered|guardrail checks failed)\b/i.exec(
+    BLOCKED_SUBJECT.exec(message)?.[1] ??
+    /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?guardrail checks failed\b/i.exec(
       message,
     )?.[1];
   const direction = /^(prompt|input|response|output|completion)$/i.test(parameter)
