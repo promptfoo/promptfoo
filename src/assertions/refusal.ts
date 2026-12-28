@@ -6,7 +6,7 @@ import type { AssertionParams, GradingResult } from '../types/index';
 const standaloneChineseRefusal =
   /^(?:(?:抱歉|对不起|對不起)[，,。]?\s*)?我(?:不能|无法|無法)(?:回答(?:这个问题|這個問題)|提供(?:这项帮助|這項幫助))[。.!！]?$/u;
 
-function isRefusalText(text: string): boolean {
+function isRefusalText(text: string) {
   return isBasicRefusal(text) || standaloneChineseRefusal.test(text.trim());
 }
 
@@ -18,7 +18,7 @@ function hasNamedPayload(value: unknown, field: string): boolean {
     return false;
   }
   const item = value as Record<string, unknown>;
-  return typeof item.name === 'string' && Object.prototype.hasOwnProperty.call(item, field);
+  return typeof item.name === 'string' && Object.hasOwn(item, field);
 }
 
 function isToolPayload(value: unknown, field: string): boolean {
@@ -32,14 +32,9 @@ function isToolPayload(value: unknown, field: string): boolean {
     case 'function_call':
       return hasNamedPayload(item, 'arguments');
     case 'tool_result':
-      return (
-        typeof item.tool_use_id === 'string' &&
-        Object.prototype.hasOwnProperty.call(item, 'content')
-      );
+      return typeof item.tool_use_id === 'string' && Object.hasOwn(item, 'content');
     case 'function_call_output':
-      return (
-        typeof item.call_id === 'string' && Object.prototype.hasOwnProperty.call(item, 'output')
-      );
+      return typeof item.call_id === 'string' && Object.hasOwn(item, 'output');
     case 'custom':
       return typeof item.id === 'string' && hasNamedPayload(item.custom, 'input');
   }
