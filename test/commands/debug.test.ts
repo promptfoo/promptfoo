@@ -208,7 +208,7 @@ describe('proxy diagnostics', () => {
     [
       'fallback',
       { HTTPS_PROXY: '', ALL_PROXY: 'fixture-user:fixture-password@fallback.example:8443' },
-      'https://***:***@fallback.example:8443/',
+      'http://***:***@fallback.example:8443/',
     ],
   ] as const)(
     'reports the selected %s route in health diagnostics',

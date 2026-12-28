@@ -450,13 +450,14 @@ export async function logRequestResponse(options: {
   requestMethod: string;
   response?: Response | null;
   error?: boolean;
+  includeResponseBody?: boolean;
 }): Promise<void> {
-  const { url, requestBody, requestMethod, response, error } = options;
+  const { url, requestBody, requestMethod, response, error, includeResponseBody = true } = options;
 
   const logMethod = error ? logger.error : logger.debug;
 
   let responseText = '';
-  if (response) {
+  if (response && includeResponseBody) {
     try {
       responseText = await response.clone().text();
     } catch {

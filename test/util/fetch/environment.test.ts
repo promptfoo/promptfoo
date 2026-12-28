@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 
-import { Agent, ProxyAgent } from 'undici';
+import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
@@ -68,6 +68,52 @@ afterEach(() => {
 });
 
 describe('HTTP agent configuration ownership', () => {
+  it.each(['headers', 'body'])(
+    'keeps a pool reusable under churn while awaiting %s',
+    async (phase) => {
+      const fetchMock = vi.mocked(global.fetch);
+      let finishFetch!: (response: Response) => void;
+      let bodyHandler: Dispatcher.DispatchHandler | undefined;
+      fetchMock.mockImplementationOnce(async (_url, options) => {
+        if (phase === 'headers') {
+          return new Promise<Response>((resolve) => {
+            finishFetch = resolve;
+          });
+        }
+
+        const dispatcher = (options as RequestInit & { dispatcher: Dispatcher }).dispatcher;
+        const compose = vi.mocked(dispatcher.compose);
+        const track = compose.mock.calls[1][0] as Dispatcher.DispatchInterceptor;
+        track((_options, handler) => {
+          bodyHandler = handler;
+          return true;
+        })({ origin: 'https://fixture.example', path: '/test', method: 'GET' }, {});
+        return new Response('pending body');
+      });
+
+      const first = request();
+      const dispatcher = receivedDispatcher() as Dispatcher;
+      if (phase === 'body') {
+        await first;
+      }
+      try {
+        for (let index = 0; index < 33; index++) {
+          await cliState.withEnv({ REQUEST_TIMEOUT_MS: String(1000 + index) }, request);
+        }
+        await request();
+        expect(receivedDispatcher()).toBe(dispatcher);
+        expect(dispatcher.close).not.toHaveBeenCalled();
+      } finally {
+        if (phase === 'headers') {
+          finishFetch(new Response('done'));
+        } else {
+          bodyHandler?.onResponseEnd?.({} as Dispatcher.DispatchController, {});
+        }
+        await first;
+      }
+    },
+  );
+
   it.each(['suite', 'file', 'bypass', 'custom dispatcher'] as const)(
     'reports only the selected proxy after a connection error (%s)',
     async (scenario) => {

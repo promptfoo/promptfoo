@@ -40,13 +40,28 @@ afterEach(() => {
 });
 
 describe('eval command environment files', () => {
-  it.each(['before', 'after', 'alias', 'repeated', 'comma-separated', 'config', 'suite'])(
+  const placements = [
+    'before',
+    'after',
+    'alias',
+    'repeated',
+    'comma-separated',
+    'config',
+    'suite',
+    'implicit override',
+  ];
+
+  it.each(placements)(
     'preserves mixed-case proxy precedence with %s environment options',
     async (placement) => {
       const file = path.join(directory, 'first.env');
       const mask = path.join(directory, 'mask.env');
       fs.writeFileSync(file, 'HTTP_PROXY=http://file.example:8081\n');
       fs.writeFileSync(mask, 'HTTP_PROXY=\n');
+      if (placement === 'implicit override') {
+        fs.writeFileSync(file, 'http_proxy=http://file.example:8081\n');
+        mockProcessEnv({ DOTENV_PATH: file, DOTENV_OVERRIDE: 'true' });
+      }
       const expected =
         placement === 'suite'
           ? 'http://suite.example:8082'
@@ -80,7 +95,7 @@ describe('eval command environment files', () => {
         args.push('--env-file', file, '--env-file', mask);
       } else if (placement === 'comma-separated') {
         args.push('--env-file', `${file},${mask}`);
-      } else if (placement !== 'config') {
+      } else if (placement !== 'config' && placement !== 'implicit override') {
         args.push(placement === 'alias' ? '--env-path' : '--env-file', file);
       }
       const outerFileEnv = cliState.envFileOverrides;
