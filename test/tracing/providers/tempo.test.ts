@@ -162,8 +162,10 @@ it.each([
 );
 
 it.each(['events', 'links'])('rejects malformed %s', async (field) => {
-  network({ batches: [withSpans({ ...root, [field]: {} })] });
-  await expect(read()).rejects.toThrow('must be arrays');
+  for (const invalid of [{}, [null], [42], [[]]]) {
+    network({ batches: [batch, withSpans({ ...root, [field]: invalid })] });
+    await expect(read()).rejects.toThrow('must be arrays');
+  }
 });
 
 it('ignores dropped counters belonging only to another trace', async () => {

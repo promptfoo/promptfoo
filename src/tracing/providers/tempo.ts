@@ -104,16 +104,12 @@ function attributesToRecord(
 }
 
 function assertNoDroppedTelemetry(...counts: unknown[]): void {
-  const incomplete = counts.some((count) => {
-    if (count == null || count === 0) {
-      return false;
-    }
-    return (
-      typeof count !== 'string' ||
-      !/^[ \t\r\n]*-?0(?:\.0+)?(?:[eE][+-]?\d+)?[ \t\r\n]*$/.test(count)
-    );
-  });
-  if (incomplete) {
+  const zero = /^[ \t\r\n]*-?0(?:\.0+)?(?:[eE][+-]?\d+)?[ \t\r\n]*$/;
+  if (
+    counts.some(
+      (count) => count != null && count !== 0 && !(typeof count === 'string' && zero.test(count)),
+    )
+  ) {
     throw new IncompleteTraceError('Tempo returned incomplete trace data: dropped telemetry');
   }
 }
@@ -191,7 +187,10 @@ function assertCompleteSpan(span: TempoSpan) {
       throw new IncompleteTraceError('Tempo span events and links must be arrays');
     }
     for (const record of records) {
-      assertNoDroppedTelemetry(record?.droppedAttributesCount);
+      if (!record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new IncompleteTraceError('Tempo span events and links must be arrays of records');
+      }
+      assertNoDroppedTelemetry(record.droppedAttributesCount);
     }
   }
 }
