@@ -19,19 +19,12 @@ import {
   checkBuiltCli,
   ENTRYPOINT_PATH,
   ROOT_DIR,
-  runCli as runBuiltCli,
+  runCli,
   setupOutputDir,
 } from './runCli';
 
-function runCli(args: string[], options?: { cwd?: string }) {
-  return runBuiltCli(args, { ...options, timeout: 30000 });
-}
-
-function runEntrypoint(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; nodeExecutable?: string } = {},
-) {
-  return runBuiltCli(args, { ...options, script: ENTRYPOINT_PATH, timeout: 30000 });
+function runEntrypoint(args: string[], options?: Parameters<typeof runCli>[1]) {
+  return runCli(args, { ...options, entrypoint: true });
 }
 
 /**

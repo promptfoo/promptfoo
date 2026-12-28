@@ -34,12 +34,12 @@ export function runCli(
     env?: NodeJS.ProcessEnv;
     timeout?: number;
     nodeExecutable?: string;
-    script?: string;
+    entrypoint?: boolean;
   } = {},
 ): { stdout: string; stderr: string; exitCode: number } {
-  const { nodeExecutable = process.execPath, script = CLI_PATH } = options;
-  const result = spawnSync(nodeExecutable, [script, ...args], {
-    cwd: options.cwd || ROOT_DIR,
+  const script = options.entrypoint ? ENTRYPOINT_PATH : CLI_PATH;
+  const result = spawnSync(options.nodeExecutable ?? process.execPath, [script, ...args], {
+    cwd: options.cwd ?? ROOT_DIR,
     encoding: 'utf-8',
     env: { ...process.env, ...options.env, NO_COLOR: '1' },
     timeout: options.timeout ?? 60000,
