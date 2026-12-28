@@ -1,4 +1,5 @@
 import { context, createTraceState, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getEnvBool, getEnvString } from '../../src/envars';
@@ -16,6 +17,11 @@ import {
   neverGenerateRemoteForRegularEvals,
   shouldGenerateRemote,
 } from '../../src/redteam/remoteGeneration';
+import {
+  getOtelScope,
+  traceContextPropagator,
+  withOtelContext,
+} from '../../src/tracing/otelContext';
 
 function createCloudConfigWithCredentials() {
   return {
@@ -398,14 +404,18 @@ describe('getRemoteGenerationHeaders', () => {
       });
       vi.spyOn(context, 'active').mockReturnValue(active);
 
-      expect(getRemoteGenerationHeaders()).toEqual({
+      const owned = withOtelContext(() => {
+        getOtelScope()!.provider = new TracerProvider();
+        return getRemoteGenerationHeaders();
+      });
+      expect(owned).toEqual({
         'Content-Type': 'application/json',
         traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
         tracestate: 'vendor=state',
       });
       expect(propagation.fields()).toEqual(fields);
       expect(inject).not.toHaveBeenCalled();
-      propagation.inject(context.active(), {});
+      expect(getRemoteGenerationHeaders()).toEqual({ 'Content-Type': 'application/json' });
       expect(inject).toHaveBeenCalledOnce();
     },
   );
@@ -423,6 +433,7 @@ describe('getRemoteGenerationHeaders', () => {
   });
 
   it('propagates W3C trace headers without forwarding baggage', () => {
+    propagation.setGlobalPropagator(traceContextPropagator);
     const active = propagation.setBaggage(
       trace.setSpanContext(ROOT_CONTEXT, {
         traceId: '0123456789abcdef0123456789abcdef',

@@ -1,16 +1,14 @@
-import { context, defaultTextMapSetter } from '@opentelemetry/api';
-import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { context, defaultTextMapSetter, propagation } from '@opentelemetry/api';
 import cliState from '../cliState';
 import { type EnvVarKey, getEnvBool, getEnvString } from '../envars';
 import { isLoggedIntoCloud } from '../globalConfig/accounts';
 import { CloudConfig } from '../globalConfig/cloud';
 import { hasCodexDefaultCredentials } from '../providers/openai/codexDefaults';
+import { getOtelScope, traceContextPropagator } from '../tracing/otelContext';
 import { remoteGenerationContextPayload as buildRemoteGenerationContextPayload } from './remoteGenerationContext';
 
 export { remoteGenerationContextPayload } from './remoteGenerationContext';
 export { getCloudTargetIdFromProviders } from './remoteGenerationContextFromProviders';
-
-const traceContextPropagator = new W3CTraceContextPropagator();
 
 interface ShouldGenerateRemoteOptions {
   canUseCodexDefaultProvider?: boolean;
@@ -63,10 +61,12 @@ export function getRemoteGenerationHeaders(
 ): Record<string, string> {
   // Use W3C headers exclusively so a host propagator cannot add private baggage.
   const traceHeaders: Record<string, string> = {};
-  traceContextPropagator.inject(context.active(), traceHeaders, defaultTextMapSetter);
+  const propagator = getOtelScope()?.provider ? traceContextPropagator : propagation;
+  propagator.inject(context.active(), traceHeaders, defaultTextMapSetter);
   return {
     'Content-Type': 'application/json',
-    ...traceHeaders,
+    ...(traceHeaders.traceparent && { traceparent: traceHeaders.traceparent }),
+    ...(traceHeaders.tracestate && { tracestate: traceHeaders.tracestate }),
     ...extraHeaders,
   };
 }

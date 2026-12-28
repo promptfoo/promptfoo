@@ -125,6 +125,29 @@ export function initializeOtel(config: OtelConfig): void {
     localExport: config.localExport,
   });
 
+  // The OTLP transport reads credentials directly from the process, even
+  // when an evaluation overrides its URL. Never send them to another origin.
+  const { env } = process;
+  if (
+    config.endpoint &&
+    [
+      env.OTEL_EXPORTER_OTLP_HEADERS,
+      env.OTEL_EXPORTER_OTLP_TRACES_HEADERS,
+      env.OTEL_EXPORTER_OTLP_CLIENT_KEY,
+      env.OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY,
+    ].some(Boolean)
+  ) {
+    const endpoint =
+      env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ||
+      env.OTEL_EXPORTER_OTLP_ENDPOINT ||
+      env.PROMPTFOO_OTEL_ENDPOINT ||
+      'http://localhost:4318';
+    const { origin } = new URL(endpoint);
+    if (origin === 'null' || new URL(config.endpoint).origin !== origin) {
+      throw new Error('Refusing to send process OTLP credentials to a different collector origin');
+    }
+  }
+
   // Enable debug logging if requested
   if (config.debug) {
     diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.DEBUG);
