@@ -53,6 +53,7 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
           'iso:42001',
           'gdpr',
           'dod:ai:ethics',
+          'sdaia:ai:ethics',
           'aiuc:1',
         ] as const
       ).map((id) => FRAMEWORK_NAMES[id]),
@@ -61,6 +62,8 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
   expect(screen.getByText('No test results for the mapped framework plugins.')).toBeVisible();
   expect(screen.getByText(/\. Responsible$/)).toBeVisible();
   expect(screen.getByText(/\. Governable$/)).toBeVisible();
+  expect(screen.getByText(/\. Fairness$/)).toBeVisible();
+  expect(screen.getByText(/\. Accountability and Responsibility$/)).toBeVisible();
 });
 
 it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', () => {

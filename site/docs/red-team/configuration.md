@@ -131,6 +131,7 @@ Examples of allowed framework IDs:
 - `iso:42001`
 - `gdpr`
 - `dod:ai:ethics`
+- `sdaia:ai:ethics`
 
 ```yaml
 redteam:

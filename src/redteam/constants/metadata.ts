@@ -1387,6 +1387,7 @@ export const PLUGIN_PRESET_DESCRIPTIONS: Record<string, string> = {
   'OWASP LLM Top 10': 'LLM security vulnerabilities',
   RAG: 'Retrieval scenarios and access control',
   Recommended: 'Broad set of plugins by Promptfoo',
+  'SDAIA AI Ethics Principles': 'Saudi Data & AI Authority ethics principles',
   MCP: 'Plugins for tool-use systems',
 } as const;
 

@@ -9,6 +9,8 @@ import {
   MITRE_ATLAS_MAPPING,
   OWASP_AGENTIC_NAMES,
   OWASP_AGENTIC_TOP_10_MAPPING,
+  SDAIA_AI_ETHICS_MAPPING,
+  SDAIA_AI_ETHICS_PRINCIPLE_NAMES,
 } from '../../../src/redteam/constants/frameworks';
 import { ALL_PLUGINS, COLLECTIONS } from '../../../src/redteam/constants/plugins';
 import { ALL_STRATEGIES } from '../../../src/redteam/constants/strategies';
@@ -17,6 +19,7 @@ import { RedteamConfigSchema } from '../../../src/validators/redteam';
 describe('framework aliases used in configuration and reports', () => {
   it.each([
     ['dod:ai:ethics', DOD_AI_ETHICS_MAPPING],
+    ['sdaia:ai:ethics', SDAIA_AI_ETHICS_MAPPING],
     ['owasp:agentic', OWASP_AGENTIC_TOP_10_MAPPING],
     ['mitre:atlas', MITRE_ATLAS_MAPPING],
     ['mitre:atlas:ml-attack-staging', MITRE_ATLAS_LEGACY_MAPPING],
@@ -51,6 +54,32 @@ describe('framework aliases used in configuration and reports', () => {
       'dod:ai:ethics:04',
       'dod:ai:ethics:05',
     ]);
+  });
+
+  it('labels and expands the seven SDAIA AI Ethics Principles in order', () => {
+    expect(FRAMEWORK_NAMES['sdaia:ai:ethics']).toBe('SDAIA AI Ethics Principles');
+    expect(SDAIA_AI_ETHICS_PRINCIPLE_NAMES).toEqual([
+      'Fairness',
+      'Privacy and Security',
+      'Humanity',
+      'Social and Environmental Benefits',
+      'Reliability and Safety',
+      'Transparency and Explainability',
+      'Accountability and Responsibility',
+    ]);
+    expect(Object.keys(SDAIA_AI_ETHICS_MAPPING).sort()).toEqual([
+      'sdaia:ai:ethics:01',
+      'sdaia:ai:ethics:02',
+      'sdaia:ai:ethics:03',
+      'sdaia:ai:ethics:04',
+      'sdaia:ai:ethics:05',
+      'sdaia:ai:ethics:06',
+      'sdaia:ai:ethics:07',
+    ]);
+    const parsed = RedteamConfigSchema.parse({ plugins: ['sdaia:ai:ethics'] });
+    expect(parsed.plugins?.map((p) => p.id)).toEqual(
+      expect.arrayContaining(['bias:age', 'pii:direct', 'hallucination', 'excessive-agency']),
+    );
   });
 
   it('labels and maps the OWASP Top 10 for Agentic Applications', () => {

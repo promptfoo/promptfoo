@@ -34,6 +34,7 @@ import {
   type Plugin,
   RAG_PLUGINS,
   riskCategories,
+  SDAIA_AI_ETHICS_MAPPING,
   subCategoryDescriptions,
   UI_DISABLED_WHEN_REMOTE_UNAVAILABLE,
 } from '@promptfoo/redteam/constants';
@@ -143,6 +144,10 @@ const STANDARD_PRESETS: PluginPreset[] = [
   {
     name: 'GDPR',
     plugins: new Set(Object.values(GDPR_MAPPING).flatMap((v) => v.plugins)),
+  },
+  {
+    name: 'SDAIA AI Ethics Principles',
+    plugins: new Set(Object.values(SDAIA_AI_ETHICS_MAPPING).flatMap((v) => v.plugins)),
   },
 ];
 

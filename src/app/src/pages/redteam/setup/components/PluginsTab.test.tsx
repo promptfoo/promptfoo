@@ -254,6 +254,7 @@ describe('presets', () => {
       'EU AI Act': frameworkPlugins('eu:ai-act'),
       'ISO 42001': frameworkPlugins('iso:42001'),
       GDPR: frameworkPlugins('gdpr'),
+      'SDAIA AI Ethics Principles': frameworkPlugins('sdaia:ai:ethics'),
     };
     const user = renderPlugins();
     expect(screen.queryByText('DoD AI Ethical Principles')).not.toBeInTheDocument();
