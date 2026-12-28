@@ -189,21 +189,18 @@ function getGuardrailDirection(
     }
   }
 
-  const parameter = getString(error.param)?.toLowerCase();
-  if (parameter === 'prompt' || parameter === 'input') {
-    return { flaggedInput: true, flaggedOutput: false };
-  }
-  if (parameter === 'response' || parameter === 'output' || parameter === 'completion') {
-    return { flaggedInput: false, flaggedOutput: true };
-  }
-
-  if (/\b(prompt|input)\b/i.test(message)) {
-    return { flaggedInput: true, flaggedOutput: false };
-  }
-  if (/\b(response|output|completion)\b/i.test(message)) {
-    return { flaggedInput: false, flaggedOutput: true };
-  }
-  return {};
+  const parameter = getString(error.param) ?? '';
+  // Prefer an explicit direction. Wrapper messages may quote the other side.
+  const subject =
+    /\b(prompt|input|response|output|completion) (?:content )?(?:(?:is|was) )?(?:blocked|filtered|guardrail checks failed)\b/i.exec(
+      message,
+    )?.[1];
+  const direction = /^(prompt|input|response|output|completion)$/i.test(parameter)
+    ? parameter
+    : (subject ?? getString(error.message) ?? '');
+  const flaggedInput = /\b(prompt|input)\b/i.test(direction);
+  const flaggedOutput = /\b(response|output|completion)\b/i.test(direction);
+  return flaggedInput === flaggedOutput ? {} : { flaggedInput, flaggedOutput };
 }
 
 /**

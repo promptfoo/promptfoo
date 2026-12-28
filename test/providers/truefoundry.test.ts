@@ -507,16 +507,27 @@ describe('TrueFoundry', () => {
         expect(result.error).toContain('400 Bad Request');
       });
 
-      it('preserves gateway errors whose wrapper message quotes prompt text', async () => {
+      function mockBadRequest(body: unknown) {
         mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              error: { type: 'invalid_request_error', code: 'invalid_value' },
-              message: 'Unexpected field value: "input blocked"',
-            }),
-            { status: 400, statusText: 'Bad Request' },
-          ),
+          Response.json(body, { status: 400, statusText: 'Bad Request' }),
         );
+      }
+
+      it('prefers the blocked subject over an incidental mention of input', async () => {
+        const message = 'Output blocked because it repeated the input';
+        mockBadRequest({ error: { type: 'guardrail_checks_failed' }, message });
+        expect((await provider.callApi('Test prompt')).guardrails).toMatchObject({
+          reason: message,
+          flaggedInput: false,
+          flaggedOutput: true,
+        });
+      });
+
+      it('preserves gateway errors whose wrapper message quotes prompt text', async () => {
+        mockBadRequest({
+          error: { type: 'invalid_request_error', code: 'invalid_value' },
+          message: 'Unexpected field value: "input blocked"',
+        });
 
         const result = await provider.callApi('Test prompt');
 
@@ -535,12 +546,7 @@ describe('TrueFoundry', () => {
           },
         };
 
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
+        mockBadRequest(guardrailResponse);
 
         const result = await provider.callApi('Test prompt');
 
@@ -574,12 +580,7 @@ describe('TrueFoundry', () => {
           provider: 'azure-foundry',
         };
 
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
+        mockBadRequest(guardrailResponse);
 
         const result = await provider.callApi('Test prompt');
 
@@ -598,19 +599,14 @@ describe('TrueFoundry', () => {
       });
 
       it('should recognize published TrueFoundry guardrail key names', async () => {
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              error: { type: 'guardrail_checks_failed' },
-              message: 'Guardrail violation detected',
-              guardrail_checks: {
-                llm_input_guardrails: [],
-                input_guardrails: [{ name: 'safety/prompt-injection' }],
-              },
-            }),
-            { status: 400, statusText: 'Bad Request' },
-          ),
-        );
+        mockBadRequest({
+          error: { type: 'guardrail_checks_failed' },
+          message: 'Guardrail violation detected',
+          guardrail_checks: {
+            llm_input_guardrails: [],
+            input_guardrails: [{ name: 'safety/prompt-injection' }],
+          },
+        });
 
         const result = await provider.callApi('Test prompt');
 
@@ -619,30 +615,25 @@ describe('TrueFoundry', () => {
       });
 
       it('should ignore passed input guardrails when an output guardrail fails', async () => {
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              error: { type: 'guardrail_checks_failed' },
-              message: 'Output Guardrail checks failed',
-              guardrail_checks: {
-                input_guardrails: [
-                  {
-                    guardrail_integration: 'demo/input',
-                    verdict: true,
-                    data: { score: 0.98 },
-                  },
-                ],
-                output_guardrails: [
-                  {
-                    guardrail_integration: 'demo/output',
-                    data: { verdict: false },
-                  },
-                ],
+        mockBadRequest({
+          error: { type: 'guardrail_checks_failed' },
+          message: 'Output Guardrail checks failed',
+          guardrail_checks: {
+            input_guardrails: [
+              {
+                guardrail_integration: 'demo/input',
+                verdict: true,
+                data: { score: 0.98 },
               },
-            }),
-            { status: 400, statusText: 'Bad Request' },
-          ),
-        );
+            ],
+            output_guardrails: [
+              {
+                guardrail_integration: 'demo/output',
+                data: { verdict: false },
+              },
+            ],
+          },
+        });
 
         const result = await provider.callApi('Test prompt');
 
@@ -650,19 +641,14 @@ describe('TrueFoundry', () => {
       });
 
       it('should honor boolean guardrail results when determining block direction', async () => {
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              error: { type: 'guardrail_checks_failed' },
-              message: 'Output Guardrail checks failed',
-              guardrail_checks: {
-                input_guardrails: [{ guardrail_integration: 'demo/input', result: true }],
-                output_guardrails: [{ guardrail_integration: 'demo/output', result: false }],
-              },
-            }),
-            { status: 400, statusText: 'Bad Request' },
-          ),
-        );
+        mockBadRequest({
+          error: { type: 'guardrail_checks_failed' },
+          message: 'Output Guardrail checks failed',
+          guardrail_checks: {
+            input_guardrails: [{ guardrail_integration: 'demo/input', result: true }],
+            output_guardrails: [{ guardrail_integration: 'demo/output', result: false }],
+          },
+        });
 
         const result = await provider.callApi('Test prompt');
 
@@ -676,18 +662,13 @@ describe('TrueFoundry', () => {
             result: !verdict,
             ...(shape === 'direct' ? { verdict } : { data: { verdict } }),
           });
-          mockedFetchWithRetries.mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                error: { type: 'guardrail_checks_failed' },
-                guardrail_checks: {
-                  input_guardrails: [check(true)],
-                  output_guardrails: [check(false)],
-                },
-              }),
-              { status: 400, statusText: 'Bad Request' },
-            ),
-          );
+          mockBadRequest({
+            error: { type: 'guardrail_checks_failed' },
+            guardrail_checks: {
+              input_guardrails: [check(true)],
+              output_guardrails: [check(false)],
+            },
+          });
 
           const result = await provider.callApi('Test prompt');
 
@@ -696,18 +677,13 @@ describe('TrueFoundry', () => {
       );
 
       it('should prefer the structured Azure prompt parameter over ambiguous error text', async () => {
-        mockedFetchWithRetries.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              error: {
-                message: 'The response was filtered.',
-                code: 'content_filter',
-                param: 'prompt',
-              },
-            }),
-            { status: 400, statusText: 'Bad Request' },
-          ),
-        );
+        mockBadRequest({
+          error: {
+            message: 'The response was filtered.',
+            code: 'content_filter',
+            param: 'prompt',
+          },
+        });
 
         const result = await provider.callApi('Test prompt');
 
@@ -725,12 +701,7 @@ describe('TrueFoundry', () => {
           },
         };
 
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
+        mockBadRequest(guardrailResponse);
 
         const result = await provider.callApi('Test prompt');
 
@@ -817,12 +788,7 @@ describe('TrueFoundry', () => {
           },
         };
 
-        const response = new Response(JSON.stringify(guardrailResponse), {
-          status: 400,
-          statusText: 'Bad Request',
-          headers: new Headers({ 'Content-Type': 'application/json' }),
-        });
-        mockedFetchWithRetries.mockResolvedValueOnce(response);
+        mockBadRequest(guardrailResponse);
 
         const result = await provider.callApi('Test prompt');
 

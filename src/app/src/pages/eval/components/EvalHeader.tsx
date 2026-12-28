@@ -97,6 +97,10 @@ export default function EvalHeader({
   );
 
   const probesCount = React.useMemo(() => {
+    // Comparison tables contain multiple runs, while stats belong to the selected run.
+    if (stats?.tokenUsage?.numRequests != null) {
+      return stats.tokenUsage.numRequests;
+    }
     let total: number | undefined;
     for (const prompt of head.prompts) {
       const count = prompt.metrics?.tokenUsage?.numRequests;
@@ -105,7 +109,7 @@ export default function EvalHeader({
       }
     }
     return total ?? totalResultsCount;
-  }, [head.prompts, totalResultsCount]);
+  }, [stats, head.prompts, totalResultsCount]);
 
   const handleEvalIdCopyClick = () => {
     if (evalId) {

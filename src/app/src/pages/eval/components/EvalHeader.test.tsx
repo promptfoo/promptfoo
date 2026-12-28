@@ -94,6 +94,28 @@ describe('EvalHeader probe counts', () => {
     expect(screen.getByText('PROBES').closest('button')).toHaveTextContent(`PROBES${expected}`);
   });
 
+  it('keeps comparison probes out of the selected run', async () => {
+    setCounts([5, 7]);
+    useTableStore.setState({
+      stats: {
+        successes: 1,
+        failures: 0,
+        errors: 0,
+        tokenUsage: {
+          numRequests: 5,
+          total: 0,
+          prompt: 0,
+          completion: 0,
+          cached: 0,
+          completionDetails: {},
+          assertions: {},
+        },
+      },
+    });
+    await renderDetails();
+    expect(screen.getByText('PROBES').closest('button')).toHaveTextContent('PROBES5');
+  });
+
   it('updates when the table prompt metrics change', async () => {
     setCounts([0, 2]);
     await renderDetails();
