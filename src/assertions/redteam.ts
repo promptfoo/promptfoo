@@ -168,7 +168,12 @@ function getPdfGradingInput(test: AtomicTestCase, targetPrompt: string | undefin
   const renderedPrompt = targetPrompt && omit(targetPrompt);
   const vars: NonNullable<AtomicTestCase['vars']> = { [pdf.input]: pdf.text };
   for (const [key, value] of Object.entries(test.vars ?? {})) {
-    if (key === pdf.input || key === MULTI_INPUT_VAR || !inputs || !Object.hasOwn(inputs, key)) {
+    if (
+      key === pdf.input ||
+      key === MULTI_INPUT_VAR ||
+      !inputs ||
+      !Object.prototype.hasOwnProperty.call(inputs, key)
+    ) {
       continue;
     }
     if (getInputType(inputs[key]) === 'text') {
