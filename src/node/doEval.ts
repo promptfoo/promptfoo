@@ -59,6 +59,10 @@ import {
 } from '../util/index';
 import { promptfooCommand } from '../util/promptfooCommand';
 import { checkProviderApiKeys } from '../util/provider';
+import {
+  getMultipartProviderDirectories,
+  restoreMultipartProviderDirectories,
+} from '../util/providerRef';
 import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
@@ -139,6 +143,10 @@ async function resolveReplayConfigs(
     };
   }
 
+  restoreMultipartProviderDirectories(
+    replayConfig.providers,
+    evalRecord.runtimeOptions?.multipartProviderDirectories,
+  );
   const configs = await resolveConfigs(providerFilterOptions, replayConfig);
   await restoreTestPattern(configs.testSuite, evalRecord.runtimeOptions?.filterPattern);
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
@@ -890,6 +898,7 @@ async function doEvalWithEnv(
 
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
+      multipartProviderDirectories: getMultipartProviderDirectories(config.providers),
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),

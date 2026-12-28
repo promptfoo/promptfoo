@@ -14,6 +14,7 @@ import { providerDeclarations } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import {
+  getMultipartProviderDirectory,
   isProviderConfigFileReference,
   loadProviderConfigsFromFile,
   normalizeProviderRef,
@@ -557,22 +558,6 @@ export async function loadApiProviders(
   );
 }
 
-// Keep source directories off serialized provider options. An authored
-// config.basePath cannot change a multipart upload's containment boundary.
-const providerDirectories = new WeakMap<object, string>();
-
-export function scopeMultipartProvider(provider: unknown, basePath: string): boolean {
-  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
-    return false;
-  }
-  const ref = normalizeProviderRef(provider);
-  if ((ref.kind === 'options' || ref.kind === 'map') && ref.loadOptions.config?.multipart) {
-    providerDirectories.set(provider, basePath);
-    return true;
-  }
-  return false;
-}
-
 async function loadApiProvidersWithEnv(
   providerPaths: ProvidersConfig,
   basePath: string | undefined,
@@ -622,10 +607,7 @@ async function loadApiProvidersWithEnv(
             return [
               await loadApiProvider(descriptor.loadProviderPath, {
                 options: descriptor.loadOptions,
-                basePath:
-                  typeof provider === 'object'
-                    ? (providerDirectories.get(provider) ?? basePath)
-                    : basePath,
+                basePath: getMultipartProviderDirectory(provider) ?? basePath,
                 env,
               }),
             ];

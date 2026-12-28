@@ -1,3 +1,4 @@
+import { symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -254,7 +255,10 @@ it.each(['inline', 'file'])(
       }),
       'a/good.txt': 'wrong-source',
       'b/good.txt': 'expected-source',
+      'b/nested/good.txt': 'expected-source',
     });
+    symlinkSync(path.join(dir, 'a'), path.join(dir, 'b/escape'), 'junction');
+    symlinkSync(path.join(dir, 'b/nested'), path.join(dir, 'b/inside'), 'junction');
     const a = path.join(dir, 'a/config.json'),
       b = path.join(dir, 'b/config.json');
     for (const config of [
@@ -269,11 +273,12 @@ it.each(['inline', 'file'])(
       );
       const upload = (file: string) =>
         testSuite.providers[0].callApi(prompt, { prompt: debug.prompt, vars: { file } });
-      for (const file of ['good.txt', path.join(dir, 'b/good.txt')]) {
+      for (const file of ['good.txt', path.join(dir, 'b/good.txt'), 'inside/good.txt']) {
         await upload(file);
         expect(requests.pop()?.body.toString()).toContain('expected-source');
       }
       await expect(upload(path.join(dir, 'a/good.txt'))).rejects.toThrow('escapes allowed base');
+      await expect(upload('escape/good.txt')).rejects.toThrow('escapes allowed base');
       await expect(upload('.')).rejects.toThrow('regular file');
       expect(requests).toHaveLength(0);
     }

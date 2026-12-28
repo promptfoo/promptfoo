@@ -334,6 +334,8 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** @internal Original upload directories by declarative provider index. */
+  multipartProviderDirectories?: Record<number, string>;
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
 };

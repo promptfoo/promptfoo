@@ -14,11 +14,7 @@ import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
 import { readPrompts } from '../../prompts/index';
-import {
-  loadApiProviders,
-  resolveProviderConfigs,
-  scopeMultipartProvider,
-} from '../../providers/index';
+import { loadApiProviders, resolveProviderConfigs } from '../../providers/index';
 import telemetry from '../../telemetry';
 import {
   type Assertion,
@@ -52,6 +48,7 @@ import {
 } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
+import { scopeMultipartProvider } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
 import {
   isRemoteTestsReference,
@@ -593,9 +590,7 @@ function getProviderWatchPaths(
 }
 
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
-async function prepareCombinedConfig(
-  configPaths: string[],
-): Promise<{
+async function prepareCombinedConfig(configPaths: string[]): Promise<{
   config: UnifiedConfig;
   testSources: TestSource[];
   promptBasePaths: string[];

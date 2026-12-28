@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { isApiProvider } from '../types/providers';
 import { maybeLoadConfigFromExternalFile } from './file';
 import invariant from './invariant';
 import { loadYaml } from './yamlLoad';
@@ -263,4 +264,53 @@ export function normalizeProviderRef(
     kind: 'unknown',
     id: index === undefined ? 'unknown' : `unknown-${index}`,
   };
+}
+
+// Keep source directories off serialized provider options. An authored
+// config.basePath cannot change a multipart upload's containment boundary.
+const providerDirectories = new WeakMap<object, string>();
+
+export function getMultipartProviderDirectory(provider: unknown) {
+  return provider && typeof provider === 'object' ? providerDirectories.get(provider) : undefined;
+}
+
+export function scopeMultipartProvider(provider: unknown, basePath: string): boolean {
+  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
+    return false;
+  }
+  const ref = normalizeProviderRef(provider);
+  if ((ref.kind === 'options' || ref.kind === 'map') && ref.loadOptions.config?.multipart) {
+    providerDirectories.set(provider, basePath);
+    return true;
+  }
+  return false;
+}
+
+// Persist indices from the declarative provider list, before any filtering.
+export function getMultipartProviderDirectories(providers: unknown) {
+  if (!Array.isArray(providers)) {
+    return undefined;
+  }
+  const directories: Record<number, string> = {};
+  providers.forEach((provider, index) => {
+    const directory = getMultipartProviderDirectory(provider);
+    if (directory) {
+      directories[index] = directory;
+    }
+  });
+  return Object.keys(directories).length ? directories : undefined;
+}
+
+export function restoreMultipartProviderDirectories(
+  providers: unknown,
+  directories?: Record<number, string>,
+) {
+  for (const [index, directory] of Object.entries(directories ?? {})) {
+    invariant(
+      Array.isArray(providers) &&
+        path.isAbsolute(directory) &&
+        scopeMultipartProvider(providers[Number(index)], directory),
+      'Invalid saved multipart upload directory',
+    );
+  }
 }
