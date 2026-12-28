@@ -75,7 +75,7 @@ function requireNamedTrajectoryMatcher(
   assertionType: string,
   index?: number,
 ) {
-  if (matcher.pattern || matcher.name) {
+  if ((matcher.pattern || matcher.name)?.trim()) {
     return;
   }
 
@@ -109,21 +109,15 @@ function resolveGoalSuccessValue(value: unknown): TrajectoryGoalSuccessValue {
 
 function resolveToolMatchers(
   value: unknown,
-):
-  | { kind: 'list'; matchers: TrajectoryStepMatcher[] }
-  | { kind: 'count'; matcher: TrajectoryCountValue } {
-  if (typeof value === 'string') {
-    return {
-      kind: 'list',
-      matchers: [normalizeTrajectoryMatcher(value, 'tool')],
-    };
-  }
-
-  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-    return {
-      kind: 'list',
-      matchers: value.map((item) => normalizeTrajectoryMatcher(item, 'tool')),
-    };
+): { kind: 'list'; names: string[] } | { kind: 'count'; matcher: TrajectoryCountValue } {
+  const names = typeof value === 'string' ? [value] : value;
+  if (Array.isArray(names) && names.every((item) => typeof item === 'string')) {
+    if (!names.length || names.some((name) => !name.trim())) {
+      throw new Error(
+        'trajectory:tool-used assertion requires at least one expected tool and no blank names',
+      );
+    }
+    return { kind: 'list', names };
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -198,50 +192,28 @@ export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult
   const expected = resolveToolMatchers(params.renderedValue ?? params.assertion.value);
 
   if (expected.kind === 'list') {
-    if (expected.matchers.length === 0) {
-      throw new Error('trajectory:tool-used assertion requires at least one expected tool');
-    }
-
-    const missing = expected.matchers.filter(
-      (matcher) => !steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
-    const matched = expected.matchers.filter((matcher) =>
-      steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
-
-    const pass = params.inverse ? matched.length === 0 : missing.length === 0;
-    const actualTools = steps.map(formatTrajectoryStep);
-
-    const expectedTools = expected.matchers.map(
-      (matcher) => matcher.pattern || matcher.name || '*',
-    );
-
+    const unmet = expected.names.filter((name) => {
+      const found = steps.some((step) => matchesTrajectoryStep(step, name, 'tool'));
+      return params.inverse ? found : !found;
+    });
+    const pass = unmet.length === 0;
+    const names = (pass ? expected.names : unmet).join(', ');
+    const actual = formatStepList(steps.map(formatTrajectoryStep));
     let reason: string;
     if (params.inverse) {
       reason = pass
-        ? `Forbidden tool(s) were not used: ${expectedTools.join(', ')}`
-        : `Forbidden tool(s) were used: ${matched
-            .map((matcher) => matcher.pattern || matcher.name || '*')
-            .join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
-    } else if (pass) {
-      reason = `Observed required tool(s): ${expectedTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
+        ? `Forbidden tool(s) were not used: ${names}`
+        : `Forbidden tool(s) were used: ${names}. Actual tools: ${actual}`;
     } else {
-      const missingTools = missing.map((matcher) => matcher.pattern || matcher.name || '*');
-      reason = `Missing required tool(s): ${missingTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
+      reason = `${pass ? 'Observed' : 'Missing'} required tool(s): ${names}. Actual tools: ${actual}`;
     }
-
     return observedToolResult(params, pass, reason);
   }
 
   const matcher = expected.matcher;
   const min = matcher.min ?? 1;
   const max = matcher.max;
-  if (!matcher.pattern && !matcher.name) {
-    throw new Error(
-      'trajectory:tool-used assertion object must include a name or pattern property',
-    );
-  }
-
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-used');
   const matchingSteps = steps.filter((step) => matchesTrajectoryStep(step, matcher));
   const count = matchingSteps.length;
   const basePass = count >= min && (max === undefined || count <= max);

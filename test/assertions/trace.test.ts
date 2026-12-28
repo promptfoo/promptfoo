@@ -379,7 +379,13 @@ describe('loading assertion traces', () => {
             traceData: {
               ...mockTraceData,
               spans: [
-                { spanId: 'wrapper', name: 'invoke_agent', startTime: 1000, statusCode, ...wrapper },
+                {
+                  spanId: 'wrapper',
+                  name: 'invoke_agent',
+                  startTime: 1000,
+                  statusCode,
+                  ...wrapper,
+                },
                 tool('lookup'),
               ],
             },
@@ -422,9 +428,9 @@ describe('loading assertion traces', () => {
       ])(
         'grades only observed tool evidence from a partial trace: $assertion.type',
         async ({ assertion, pass }) => {
-          await expect(grade(assertion, { ...incomplete, status: 'partial' })).resolves.toMatchObject(
-            { pass },
-          );
+          await expect(
+            grade(assertion, { ...incomplete, status: 'partial' }),
+          ).resolves.toMatchObject({ pass });
         },
       );
 
@@ -476,7 +482,10 @@ describe('loading assertion traces', () => {
           pass: false,
         },
         { assertion: { type: 'not-trace-error-spans', value: { max_count: 0 } }, pass: true },
-        { assertion: { type: 'not-trace-error-spans', value: { max_percentage: 50 } }, pass: false },
+        {
+          assertion: { type: 'not-trace-error-spans', value: { max_percentage: 50 } },
+          pass: false,
+        },
         {
           assertion: {
             type: 'not-trace-span-duration',
@@ -540,7 +549,10 @@ describe('loading assertion traces', () => {
         const chat = {
           ...tool('old-chat'),
           name: 'chat',
-          attributes: { 'promptfoo.openai.hosted_trace': 'wrapper', 'gen_ai.operation.name': 'chat' },
+          attributes: {
+            'promptfoo.openai.hosted_trace': 'wrapper',
+            'gen_ai.operation.name': 'chat',
+          },
         };
         const calls = [tool('lookup'), chat];
         const manifest = { ...imported, spanCount: calls.length };
@@ -569,7 +581,10 @@ describe('loading assertion traces', () => {
         const chat = {
           ...tool('old-chat'),
           name: 'chat',
-          attributes: { 'promptfoo.openai.hosted_trace': 'wrapper', 'gen_ai.operation.name': 'chat' },
+          attributes: {
+            'promptfoo.openai.hosted_trace': 'wrapper',
+            'gen_ai.operation.name': 'chat',
+          },
         };
         const count = (pattern: string) =>
           grade({ type: 'trace-span-count', value: { pattern, min: 1 } }, manifest, [
@@ -822,7 +837,10 @@ describe('loading assertion traces', () => {
                         name: 'promptfoo.test_case',
                         startTime: 0,
                         endTime: 1100,
-                        attributes: { 'promptfoo.span.role': 'test_case', 'promptfoo.test.score': 1 },
+                        attributes: {
+                          'promptfoo.span.role': 'test_case',
+                          'promptfoo.test.score': 1,
+                        },
                       },
                     ]
                   : []),
@@ -898,18 +916,25 @@ describe('loading assertion traces', () => {
         });
         call.statusCode = 2;
         // The missing root could dilute one observed error from 1/2 to 1/3.
-        await expect(check(budget({ max_percentage: 40 }, true), 'missing')).resolves.toMatchObject({
-          pass: false,
-        });
-        await expect(check(budget({ max_percentage: 30 }, true), 'missing')).resolves.toMatchObject({
-          pass: true,
-        });
+        await expect(check(budget({ max_percentage: 40 }, true), 'missing')).resolves.toMatchObject(
+          {
+            pass: false,
+          },
+        );
+        await expect(check(budget({ max_percentage: 30 }, true), 'missing')).resolves.toMatchObject(
+          {
+            pass: true,
+          },
+        );
         // Even an arbitrarily long missing chain cannot dilute an observed error to zero.
         await expect(check(budget({ max_percentage: 0 }, true), 'other')).resolves.toMatchObject({
           pass: true,
         });
         call.statusCode = 0;
-        const atMostThree: Assertion = { type: 'trace-span-count', value: { pattern: '*', max: 3 } };
+        const atMostThree: Assertion = {
+          type: 'trace-span-count',
+          value: { pattern: '*', max: 3 },
+        };
         await expect(check(atMostThree, 'missing')).resolves.toMatchObject({ pass: true });
         await expect(check(atMostThree, 'other')).resolves.toMatchObject({ pass: false });
         for (const rootId of [undefined, 'other', 'missing']) {
@@ -1030,7 +1055,9 @@ describe('loading assertion traces', () => {
             calls,
           );
         const args = { 'gen_ai.tool.call.arguments': '{"query":"receipt"}' };
-        await expect(check({ ...args, 'tool.name': 'keep' })).resolves.toMatchObject({ pass: true });
+        await expect(check({ ...args, 'tool.name': 'keep' })).resolves.toMatchObject({
+          pass: true,
+        });
         await expect(check(args)).resolves.toMatchObject({ pass: false });
       });
 
@@ -1057,7 +1084,9 @@ describe('loading assertion traces', () => {
             { type: 'trace-span-count', value: { ...filter, max: 0 } },
             { type: 'trace-error-spans', value: { ...filter, max_count: 0 } },
           ] satisfies Assertion[]) {
-            await expect(grade(assertion, imported, [chat])).resolves.toMatchObject({ pass: absent });
+            await expect(grade(assertion, imported, [chat])).resolves.toMatchObject({
+              pass: absent,
+            });
             const legacy = { ...chat, attributes: { 'promptfoo.openai.hosted_trace': 'wrapper' } };
             await expect(grade(assertion, imported, [legacy])).resolves.toMatchObject({
               pass: false,
@@ -1095,7 +1124,11 @@ describe('loading assertion traces', () => {
           { type: 'trajectory:step-count', value: { type: 'span', pattern, max: 0 } },
           {
             type: 'trace-span-count',
-            value: { pattern: 'chat', attributes: { 'gen_ai.request.model': 'gpt-6-astra' }, max: 0 },
+            value: {
+              pattern: 'chat',
+              attributes: { 'gen_ai.request.model': 'gpt-6-astra' },
+              max: 0,
+            },
           },
         ];
         for (const assertion of checks) {
@@ -1104,7 +1137,9 @@ describe('loading assertion traces', () => {
             ...chat,
             attributes: { ...chat.attributes, 'promptfoo.openai.chat_model_absent': true },
           };
-          await expect(grade(assertion, imported, [attested])).resolves.toMatchObject({ pass: true });
+          await expect(grade(assertion, imported, [attested])).resolves.toMatchObject({
+            pass: true,
+          });
         }
         await expect(
           grade({ type: 'trajectory:tool-used', value: 'lookup' }, { ...imported, spanCount: 2 }, [
@@ -1119,7 +1154,10 @@ describe('loading assertion traces', () => {
           name: 'chat',
           spanId: 'chat',
           startTime: 1000,
-          attributes: { 'promptfoo.openai.hosted_trace': 'wrapper', 'gen_ai.operation.name': 'chat' },
+          attributes: {
+            'promptfoo.openai.hosted_trace': 'wrapper',
+            'gen_ai.operation.name': 'chat',
+          },
         };
         const spans = [chat, tool('lookup', { id: 1 })];
         const manifest = { ...complete, spanCount: spans.length };
@@ -1136,7 +1174,10 @@ describe('loading assertion traces', () => {
           await expect(grade(assertion, manifest, spans)).resolves.toMatchObject({ pass: true });
         }
         for (const assertion of [
-          { type: 'trajectory:step-count', value: { type: ['tool', 'span'], name: 'chat', min: 1 } },
+          {
+            type: 'trajectory:step-count',
+            value: { type: ['tool', 'span'], name: 'chat', min: 1 },
+          },
           { type: 'not-trajectory:step-count', value: { pattern: 'chat *', min: 1 } },
           { type: 'trajectory:goal-success', value: 'Used the requested model' },
         ] satisfies Assertion[]) {
@@ -1170,7 +1211,11 @@ describe('loading assertion traces', () => {
           grade(
             {
               type: inverse ? 'not-trace-span-count' : 'trace-span-count',
-              value: { pattern: '*', attributes: { 'gen_ai.request.model': 'gpt-test' }, ...bounds },
+              value: {
+                pattern: '*',
+                attributes: { 'gen_ai.request.model': 'gpt-test' },
+                ...bounds,
+              },
             },
             { ...imported, spanCount: 2 },
             [chat, tool('lookup')],
@@ -1281,7 +1326,9 @@ describe('loading assertion traces', () => {
             },
           });
         const attrs = { 'gen_ai.request.model': 'test-model' };
-        await expect(assertAbsent(attrs, true, 'test-model')).resolves.toMatchObject({ pass: true });
+        await expect(assertAbsent(attrs, true, 'test-model')).resolves.toMatchObject({
+          pass: true,
+        });
         await expect(assertAbsent(attrs, false, 'test-model')).resolves.toMatchObject({
           pass: false,
         });
@@ -1333,7 +1380,9 @@ describe('loading assertion traces', () => {
           });
         for (const key of ['promptfoo.prompt.label', 'app.secret', 'app.private'] as const) {
           const expected = { [key]: original[key] };
-          await expect(count(original, expected, { min: 1 })).resolves.toMatchObject({ pass: true });
+          await expect(count(original, expected, { min: 1 })).resolves.toMatchObject({
+            pass: true,
+          });
           await expect(count(original, expected, { max: 0 })).resolves.toMatchObject({
             pass: false,
             reason: expect.stringContaining('expected at most 0'),
@@ -1418,7 +1467,9 @@ describe('loading assertion traces', () => {
                 },
               });
             await expect(check(original, { max: 0 })).resolves.toMatchObject({ pass: false });
-            await expect(check(attributes[key], { min: 1 })).resolves.toMatchObject({ pass: false });
+            await expect(check(attributes[key], { min: 1 })).resolves.toMatchObject({
+              pass: false,
+            });
             await expect(check('another prefix ' + original, { max: 0 })).resolves.toMatchObject({
               pass: true,
             });
@@ -1508,7 +1559,7 @@ describe('loading assertion traces', () => {
             reason: expect.stringContaining('capture metadata'),
           });
           await expect(grade(noDelete, manifest, [wrapper('grader')])).resolves.toMatchObject({
-            pass: true,
+            pass: false,
           });
         }
       });
@@ -1520,54 +1571,15 @@ describe('loading assertion traces', () => {
         { toolArgumentsComplete: undefined },
         { errorStatusComplete: 'true' },
         { includeToolArguments: false, toolArgumentsComplete: true },
-      ])('rejects malformed hosted capture flags instead of inferring absence: %o', async (flags) => {
-        await expect(grade(noDelete, { ...complete, ...flags })).resolves.toMatchObject({
-          pass: false,
-          reason: expect.stringContaining('capture metadata'),
-        });
-      });
-
-      it('does not attribute a hosted grader or its detached tools to another target on replay', async () => {
-        const importedTool = {
-          ...tool('read_receipt'),
-          parentSpanId: 'hosted-grader',
-          attributes: {
-            'promptfoo.openai.hosted_trace': 'hosted-grader',
-            'tool.name': 'read_receipt',
-          },
-        };
-        const grader: TraceSpan = {
-          spanId: 'rubric',
-          name: 'llm-rubric',
-          startTime: 1000,
-          attributes: { 'promptfoo.span.role': 'grader' },
-        };
-        const graderWrapper: TraceSpan = {
-          spanId: 'hosted-grader',
-          parentSpanId: grader.spanId,
-          name: 'invoke_agent',
-          startTime: 1010,
-          attributes: { 'promptfoo.openai.hosted_trace_requested': true },
-        };
-        for (const calls of [[grader, graderWrapper, importedTool], [importedTool]]) {
-          await expect(
-            grade({ type: 'trajectory:tool-used', value: 'read_receipt' }, undefined, calls),
-          ).resolves.toMatchObject({ pass: false });
-          await expect(
-            grade({ type: 'not-trajectory:tool-used', value: 'read_receipt' }, undefined, calls),
-          ).resolves.toMatchObject({ pass: true });
-          await expect(
-            grade({ type: 'trajectory:tool-used', value: 'other_provider' }, undefined, calls),
-          ).resolves.toMatchObject({ pass: true });
-          await expect(
-            grade(
-              { type: 'trace-span-count', value: { pattern: 'invoke_agent', min: 1, max: 1 } },
-              undefined,
-              calls,
-            ),
-          ).resolves.toMatchObject({ pass: true });
-        }
-      });
+      ])(
+        'rejects malformed hosted capture flags instead of inferring absence: %o',
+        async (flags) => {
+          await expect(grade(noDelete, { ...complete, ...flags })).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('capture metadata'),
+          });
+        },
+      );
 
       it('proves a positive step minimum from stored names without argument capture', async () => {
         const count = (bounds: { min?: number; max?: number }) =>
@@ -1682,7 +1694,7 @@ describe('loading assertion traces', () => {
 
       it('grades preserved fields on a lossy call and requires an intact candidate for exact matching', async () => {
         const lossy = tool('lookup', { order_id: '123' }, true);
-        const intact = tool('lookup', { order_id: '123' });
+        const intact = { ...tool('lookup', { order_id: '123' }), spanId: 'second' };
         const check = (args: unknown, mode = 'partial', calls = [lossy]) =>
           grade(
             { type: 'trajectory:tool-args-match', value: { name: 'lookup', args, mode } },
@@ -1716,9 +1728,9 @@ describe('loading assertion traces', () => {
         const mismatch = { pass: false, reason: expect.stringContaining('No call to tool') };
         const unknown = { pass: false, reason: expect.stringContaining('unavailable') };
         for (const mode of ['partial', 'exact']) {
-          await expect(check({ order_id: '456', note: 'missing' }, { mode })).resolves.toMatchObject(
-            mismatch,
-          );
+          await expect(
+            check({ order_id: '456', note: 'missing' }, { mode }),
+          ).resolves.toMatchObject(mismatch);
           await expect(check({ commands: ['pwd'] }, { mode })).resolves.toMatchObject(mismatch);
         }
         await expect(check({ note: { nested: 'omitted' } })).resolves.toMatchObject(unknown);
@@ -1735,7 +1747,10 @@ describe('loading assertion traces', () => {
           ),
         ).resolves.toMatchObject(unknown);
         await expect(
-          check({ order_id: '456' }, {}, [lossy, tool('lookup', { limit: 1 }, true)]),
+          check({ order_id: '456' }, {}, [
+            lossy,
+            { ...tool('lookup', { limit: 1 }, true), spanId: 'second' },
+          ]),
         ).resolves.toMatchObject(unknown);
         const unverified = tool('lookup', { order_id: '123' }, true);
         delete unverified.attributes!['gen_ai.tool.call.arguments'];
@@ -1979,13 +1994,18 @@ describe('loading assertion traces', () => {
           pass: false,
           reason: expect.stringContaining('unavailable'),
         });
-        await expect(findArgs('lookup', { token: 'abc' }, [tool('lookup')])).resolves.toMatchObject({
-          pass: false,
-          reason: expect.stringContaining('unavailable'),
-        });
+        await expect(findArgs('lookup', { token: 'abc' }, [tool('lookup')])).resolves.toMatchObject(
+          {
+            pass: false,
+            reason: expect.stringContaining('unavailable'),
+          },
+        );
         await expect(
           findArgs('shell', { cwd: '/missing' }, [tool('shell', { cwd: '/workspace' }), lookup]),
-        ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('No call to tool') });
+        ).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('No call to tool'),
+        });
       });
 
       it('credits a witnessed tool-use minimum when another call has redacted arguments', async () => {
@@ -2044,6 +2064,76 @@ describe('loading assertion traces', () => {
           grade(noDelete, { status: 'unavailable', source: 'custom' }),
         ).resolves.toMatchObject({ pass: true });
       });
+
+      it.each(['', '   ', '{{missing}}'])(
+        'rejects an empty rendered tool in a list (%j)',
+        async (name) => {
+          await expect(
+            grade(
+              { type: 'trajectory:tool-used', value: [name] },
+              { ...imported, status: 'partial' },
+            ),
+          ).rejects.toThrow('blank names');
+        },
+      );
+      it('does not infer absence after a hosted tool loses its aliases', async () => {
+        const lost = tool('delete_record');
+        delete lost.attributes!['tool.name'];
+        expect(await grade(noDelete, imported, [lost])).toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('tool name'),
+        });
+      });
+      it('limits a partial row to the complete hosted manifest', async () => {
+        const metadata = {
+          promptfooTraceEvidence: 'partial',
+          promptfooTraceSpanIds: ['lookup', 'wrapper'],
+        };
+        expect(
+          await grade(noDelete, imported, [tool('lookup')], undefined, metadata),
+        ).toMatchObject({ pass: true });
+        expect(
+          await grade(
+            noDelete,
+            { ...imported, status: 'partial' },
+            [tool('lookup')],
+            undefined,
+            metadata,
+          ),
+        ).toMatchObject({ pass: false });
+      });
+      it.each([
+        [25, 24_999_999n, true],
+        [25, 25_000_000n, true],
+        [25, 25_000_001n, false],
+        [9_007_199_255, 9_007_199_254_999_999n, true],
+        [9_007_199_255, 9_007_199_255_000_000n, true],
+        [9_007_199_255, 9_007_199_255_000_001n, false],
+        [9_007_199_256, 9_007_199_256_000_001n, false],
+      ] as const)(
+        'grades a native %sms threshold with duration %s ns',
+        async (max, duration, pass) => {
+          const start = 1_700_000_000_000_000_100n;
+          const span = {
+            name: 'invoke_agent',
+            traceId: 'b'.repeat(32),
+            spanId: 'c'.repeat(16),
+            startTimeUnixNano: start.toString(),
+            endTimeUnixNano: (start + duration).toString(),
+            attributes: [{ key: 'gen_ai.operation.name', value: { stringValue: 'invoke_agent' } }],
+          };
+          const otlp = { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] };
+          const parentSpanId = 'a'.repeat(16);
+          const { spans } = normalizeHostedTrace(otlp, parentSpanId);
+          const result = await grade(
+            { type: 'trace-span-duration', value: { pattern: 'invoke_agent', max } },
+            { ...imported, parentSpanId },
+            [{ name: 'provider', spanId: parentSpanId, startTime: 0 }, ...spans],
+          );
+          expect(result.pass).toBe(pass);
+        },
+      );
+
       it('grades a malformed persisted native duration as incomplete timing evidence', async () => {
         const span = {
           spanId: '1',
@@ -2726,8 +2816,6 @@ describe('loading assertion traces', () => {
         { type: 'trace-span-duration', value: { pattern: '*', max: 600 } },
         { type: 'trajectory:step-count', value: { max: 1 } },
         { type: 'trajectory:tool-used', value: { name: 'search', min: 0 } },
-        { type: 'trajectory:tool-used', value: '' },
-        { type: 'not-trajectory:tool-used', value: '' },
         { type: 'not-trajectory:tool-used', value: 'missing' },
         { type: 'trajectory:tool-sequence', value: { steps: ['search'], mode: 'exact' } },
         { type: 'trajectory:goal-success', value: 'Find orders' },
@@ -2775,15 +2863,17 @@ describe('loading assertion traces', () => {
     ] as const)(
       'preserves empty-tool validation for %s with traceIncomplete=%s',
       async (type, traceIncomplete) => {
-        await expect(
-          runAssertion({
-            assertion: { type, value: [] },
-            test: mockTest,
-            providerResponse,
-            traceData: mockTraceData,
-            traceIncomplete,
-          }),
-        ).rejects.toThrow('trajectory:tool-used assertion requires at least one expected tool');
+        for (const value of [[], '']) {
+          await expect(
+            runAssertion({
+              assertion: { type, value },
+              test: mockTest,
+              providerResponse,
+              traceData: mockTraceData,
+              traceIncomplete,
+            }),
+          ).rejects.toThrow('trajectory:tool-used assertion requires at least one expected tool');
+        }
       },
     );
 

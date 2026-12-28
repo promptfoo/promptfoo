@@ -34,10 +34,11 @@ function isCommandMatcher(value: unknown): boolean {
   return value.type === 'command' || (Array.isArray(value.type) && value.type.includes('command'));
 }
 
-export function isHostedRawTraceAssertion({ baseType, providerResponse }: AssertionParams) {
+export function hasScopedHostedEvidence({ baseType, providerResponse }: AssertionParams) {
   return (
     providerResponse.metadata?.hostedTrace?.source === 'openai:agents-api' &&
-    (baseType === 'trace-span-count' ||
+    (baseType.startsWith('trajectory:') ||
+      baseType === 'trace-span-count' ||
       baseType === 'trace-error-spans' ||
       baseType === 'trace-span-duration')
   );
@@ -403,7 +404,7 @@ function prepareRawTraceAssertion(
   }
   const uncertain = getUncertainRawSpans(trace, pattern, filters, parentId, includeToolArguments);
   reason ??= uncertain.values().next().value;
-  if (reason && isHostedRawTraceAssertion(params)) {
+  if (reason && hasScopedHostedEvidence(params)) {
     // A lossy value can equal a filter in the stored JSON. Only the handler's
     // possible matches may use it when calculating the count, error or timing bounds.
     trace.spans = trace.spans.filter((span) => !uncertain.has(span));
@@ -502,6 +503,21 @@ export function prepareHostedTraceAssertion(
       includeToolArguments,
       partial,
     );
+  }
+  // Tool extraction depends on these aliases. A stripped or inconsistent name
+  // cannot certify absence, even when all native IDs survived export.
+  for (const span of native) {
+    if (!isHostedToolSpan(span)) {
+      continue;
+    }
+    const name = span.attributes?.['tool.name'] ?? span.attributes?.['gen_ai.tool.name'];
+    if (
+      !isHostedSpanIdentifier('execute_tool', name) ||
+      'execute_tool ' + name !== span.name ||
+      (span.attributes?.['gen_ai.tool.name'] ?? name) !== name
+    ) {
+      return 'The stored hosted tool name is missing or inconsistent.';
+    }
   }
   // Tool matchers only inspect tool calls. A legacy chat name can affect the judge's
   // summary or a count of named span steps, but no steps are missing from this import.
