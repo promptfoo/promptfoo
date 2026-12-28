@@ -28,6 +28,7 @@ function origin(
 // Reserve SDK attribute capacity for telemetry. Add the signature only to the
 // copy sent to the collector. Host-owned SDKs require an ordinary attribute.
 const origins = new WeakMap<object, string | null>();
+const hostedRequests = new WeakSet<Span>();
 
 export function withSpanOrigins(collector?: SpanProcessor): SpanProcessor {
   return {
@@ -56,10 +57,13 @@ export function markEvaluatorSpan(
   role: PromptfooSpanRole | undefined,
   name: string,
   parentId?: string,
-  hosted = false,
+  hosted = hostedRequests.has(span),
 ): void {
   if ((!role && !hosted) || origins.get(span) === null || !span.isRecording()) {
     return;
+  }
+  if (hosted) {
+    hostedRequests.add(span);
   }
   const { traceId, spanId } = span.spanContext();
   const signature = origin(traceId, spanId, parentId, name, role, hosted).toString('hex');

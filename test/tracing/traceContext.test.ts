@@ -191,6 +191,7 @@ it('verifies a fetched evaluator role before scrubbing the original signature', 
     .startSpan(name, { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'grader' } });
   span.setAttribute('promptfoo.openai.hosted_trace_requested', true);
   markEvaluatorSpan(span, 'grader', name, undefined, true);
+  markEvaluatorSpan(span, 'grader', name);
   span.end();
   await provider.forceFlush();
   const [{ attributes }] = exporter.getFinishedSpans();
