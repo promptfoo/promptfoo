@@ -25,8 +25,12 @@ function visit(node, inLink = false) {
   } else if (node.type === 'html') {
     html.push(node.value);
     // Markdown emits the tags and the visible label of an inline anchor separately.
-    if (/^<a\s[^>]*>$/i.test(node.value)) inAnchor = true;
-    if (/^<\/a\s*>$/i.test(node.value)) inAnchor = false;
+    if (/^<a\s[^>]*>$/i.test(node.value)) {
+      inAnchor = true;
+    }
+    if (/^<\/a\s*>$/i.test(node.value)) {
+      inAnchor = false;
+    }
   } else if (node.type === 'text' && !inLink && !inAnchor) {
     text.push(node.value);
   }
