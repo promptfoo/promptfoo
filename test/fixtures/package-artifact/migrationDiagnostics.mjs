@@ -288,6 +288,7 @@ function crashWindow(request) {
   if (
     !Number.isInteger(request?.pid) ||
     request.pid <= 0 ||
+    request.pid > 0xffffffff ||
     !Number.isFinite(start) ||
     !Number.isFinite(finish) ||
     finish < start ||
@@ -305,7 +306,8 @@ export function selectCrashEvents(events, request) {
   if (!window) {
     return [];
   }
-  const { pid, executable, consumerRoot } = request;
+  const { pid, consumerRoot } = request;
+  const executable = path.win32.normalize(request.executable).toLowerCase();
   return (Array.isArray(events) ? events : []).slice(0, MAX_EVENTS).flatMap((event) => {
     const eventTime = Date.parse(event?.time);
     if (
@@ -315,8 +317,7 @@ export function selectCrashEvents(events, request) {
       eventTime < window.start ||
       eventTime > window.end ||
       typeof event?.AppPath !== 'string' ||
-      path.win32.normalize(event.AppPath).toLowerCase() !==
-        path.win32.normalize(executable).toLowerCase()
+      path.win32.normalize(event.AppPath).toLowerCase() !== executable
     ) {
       return [];
     }
@@ -397,7 +398,11 @@ function parseWindowsEvents(xml) {
     stack.push(name);
     switch (stack.join('/')) {
       case 'Events/Event':
-        event = {};
+        event = Object.create(null);
+        break;
+      case 'Events/Event/System':
+      case 'Events/Event/EventData':
+        set(name, true);
         break;
       case 'Events/Event/System/Provider':
         set('provider', attributes.Name);
@@ -409,9 +414,7 @@ function parseWindowsEvents(xml) {
         field = 'id';
         break;
       case 'Events/Event/EventData/Data':
-        if (fields.has(attributes.Name)) {
-          field = attributes.Name;
-        }
+        field = fields.has(attributes.Name) ? attributes.Name : undefined;
         break;
     }
     if (field) {
@@ -461,8 +464,7 @@ export function collectCrashEvents(
   try {
     // Query the local log directly to keep PowerShell startup out of the replay budget.
     // Only normalized timestamps enter XPath. Match the PID and executable in this process.
-    const from = new Date(window.start).toISOString();
-    const until = new Date(window.end).toISOString();
+    const [from, until] = [window.start, window.end].map((time) => new Date(time).toISOString());
     const filter = `*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '${from}' and @SystemTime <= '${until}']]]`;
     const systemDir = path.win32.join(systemRoot, 'System32');
     const output = execute(

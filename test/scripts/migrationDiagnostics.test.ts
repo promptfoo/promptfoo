@@ -213,6 +213,7 @@ describe('installed migration diagnostics', () => {
     ['query error', '<Error>secret-canary</Error>', 'unavailable'],
     ['malformed XML', '<Events><Event></Events>', 'unavailable'],
     ['doctype', '<!DOCTYPE Events><Events/>', 'unavailable'],
+    ['split identities', changedEvent('</System>', '</System><System/>'), 'unavailable'],
     [
       'conflicting identities',
       changedEvent('<System>', '<System><Provider Name="Other"/>'),
