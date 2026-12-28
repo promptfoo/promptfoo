@@ -1892,8 +1892,8 @@ function writeCommandPatternSourcesForPath(path: string): string[] {
 
 function commandWritesConfiguredPath(command: string, writePath: string): RegExp | undefined {
   if (path.sep === '\\') {
-    command = command.replaceAll(path.sep, '/');
-    writePath = writePath.replaceAll(path.sep, '/');
+    command = command.replace(/\\/g, '/');
+    writePath = writePath.replace(/\\/g, '/');
   }
   if (!command.includes(writePath)) {
     return undefined;
