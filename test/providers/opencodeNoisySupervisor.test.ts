@@ -434,19 +434,26 @@ it('retains a no-PID/no-stdio startup error as a failed diagnostic receipt', asy
   });
 });
 
-it('fails an unreaped supplemental diagnostic even after exact case success', async () => {
+async function runCancelledSnapshot(query: FixtureChild, closes: boolean) {
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-  const query = child(ROOT_PID + 19);
   spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
   const report = vi.fn(async (_summary: string) => {});
-  const pending = startScenario(report);
-  const rejection = expect(pending).rejects.toThrow('cleanup=false');
+  const result = expect(startScenario(report));
+  const checked = closes
+    ? result.resolves.toBeUndefined()
+    : result.rejects.toThrow('cleanup=false');
   records();
   alive.clear();
   end(root);
   await vi.advanceTimersByTimeAsync(2251);
-  await rejection;
-  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+  await checked;
+  return JSON.parse(report.mock.calls[0][0]);
+}
+
+it('fails an unreaped supplemental diagnostic even after exact case success', async () => {
+  const query = child(ROOT_PID + 19);
+  const summary = await runCancelledSnapshot(query, false);
+  expect(summary).toMatchObject({
     selectedPassed: true,
     cleanupConfirmed: false,
     windowsSnapshot: { status: 'timeout', utilityTerminal: false, utilityPid: query.pid },
@@ -455,21 +462,13 @@ it('fails an unreaped supplemental diagnostic even after exact case success', as
 });
 
 it('keeps a terminal supplemental timeout informational after all success oracles pass', async () => {
-  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
   const query = child(ROOT_PID + 19);
   query.kill.mockImplementation(() => {
     end(query, null, 'SIGKILL');
     return true;
   });
-  spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
-  const report = vi.fn(async (_summary: string) => {});
-  const pending = startScenario(report);
-  records();
-  alive.clear();
-  end(root);
-  await vi.advanceTimersByTimeAsync(2251);
-  await pending;
-  expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+  const summary = await runCancelledSnapshot(query, true);
+  expect(summary).toMatchObject({
     selectedPassed: true,
     cleanupConfirmed: true,
     windowsSnapshotConfirmed: false,
@@ -481,7 +480,6 @@ it('keeps a terminal supplemental timeout informational after all success oracle
 it.each([true, false])(
   'disposes cancelled pipes and requires child close (emitted: %s)',
   async (emitsClose) => {
-    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
     const query = child(ROOT_PID + 19);
     query.kill.mockImplementation(() => {
       query.signalCode = 'SIGKILL';
@@ -497,21 +495,11 @@ it.each([true, false])(
         }
       });
     }
-    spawn.mockReturnValueOnce(root).mockReturnValueOnce(query);
-    const report = vi.fn(async (_summary: string) => {});
-    const result = expect(startScenario(report));
-    const checked = emitsClose
-      ? result.resolves.toBeUndefined()
-      : result.rejects.toThrow('cleanup=false');
-    records();
-    alive.clear();
-    end(root);
-    await vi.advanceTimersByTimeAsync(2251);
-    await checked;
+    const summary = await runCancelledSnapshot(query, emitsClose);
     expect(query.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
     expect(query.stdout.destroyed).toBe(true);
     expect(query.stderr.destroyed).toBe(true);
-    expect(JSON.parse(report.mock.calls[0][0])).toMatchObject({
+    expect(summary).toMatchObject({
       selectedPassed: true,
       cleanupConfirmed: emitsClose,
       windowsSnapshot: {
