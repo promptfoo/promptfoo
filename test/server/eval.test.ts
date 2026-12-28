@@ -75,7 +75,7 @@ describe('comparison dataset validation', () => {
       const base = await EvalFactory.create();
       const comparison = await EvalFactory.create();
       const response = await api.get(endpoint(base) + '/table').query({
-        comparisonEvalIds: comparison.id,
+        comparisonEvalIds: [base.id, comparison.id, comparison.id],
         ...(format ? { format } : {}),
       });
       expect(response.status).toBe(200);

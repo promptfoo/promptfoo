@@ -536,6 +536,10 @@ export function isFilterApplied(filter: Partial<ResultsFilter>): boolean {
   ) {
     return Boolean(filter.field);
   }
+  // Legacy metric URLs omit the field entirely and put the name in value.
+  if (filter.type === 'metric' && filter.operator === 'equals' && filter.field === undefined) {
+    return Boolean(filter.value);
+  }
   if (filter.type === 'metadata' || filter.type === 'metric') {
     return Boolean(filter.value && filter.field);
   }

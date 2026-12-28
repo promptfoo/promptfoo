@@ -6,7 +6,7 @@ import logger from '../../logger';
 import Eval, { EvalQueries, generateDatasetId } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
-import { EvalSchemas } from '../../types/api/eval';
+import { EvalSchemas, normalizeComparisonIds } from '../../types/api/eval';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
 import {
   evalTableToJson,
@@ -332,8 +332,8 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     filterMode,
     search: searchText,
     filter: filters,
-    comparisonEvalIds,
   } = queryResult.data;
+  const comparisonEvalIds = normalizeComparisonIds(queryResult.data.comparisonEvalIds, id);
 
   // Apply UNLIMITED_RESULTS when format is specified
   const limit = format ? UNLIMITED_RESULTS : baseLimit;
@@ -485,7 +485,7 @@ evalRouter.get('/:id/metadata-keys', async (req: Request, res: Response): Promis
   }
 
   const { id } = paramsResult.data;
-  const { comparisonEvalIds = [] } = queryResult.data;
+  const comparisonEvalIds = normalizeComparisonIds(queryResult.data.comparisonEvalIds, id);
 
   try {
     const eval_ = await Eval.findById(id);

@@ -142,6 +142,17 @@ async function compareWithB(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Select comparison B' }));
 }
 
+function expectColumns(expected: string | RegExp) {
+  return waitFor(() =>
+    expect(screen.getByTestId('comparison-columns')).toHaveTextContent(expected),
+  );
+}
+
+async function selectPageSize(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
+  await user.click(screen.getByRole('option', { name }));
+}
+
 function deferRecents() {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => {
@@ -243,9 +254,7 @@ describe('evaluation comparison URLs', () => {
   it('loads a fresh deep link and restores it on remount without persisted settings', async () => {
     const url = '/eval/eval-a?comparisonEvalIds=eval-b&comparisonEvalIds=eval-c';
     const first = renderPage(url);
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b,eval-c'),
-    );
+    await expectColumns('eval-a,eval-b,eval-c');
     expect(tableRequests()[0].searchParams.getAll('comparisonEvalIds')).toEqual([
       'eval-b',
       'eval-c',
@@ -256,9 +265,7 @@ describe('evaluation comparison URLs', () => {
       useResultsViewSettingsStore.setState(initialSettings);
     });
     renderPage(url);
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b,eval-c'),
-    );
+    await expectColumns('eval-a,eval-b,eval-c');
     expect(useResultsViewSettingsStore.getState().inComparisonMode).toBe(true);
   });
 
@@ -266,9 +273,7 @@ describe('evaluation comparison URLs', () => {
     renderPage(
       '/eval/eval-a?comparisonEvalIds=eval-a&comparisonEvalIds=%20eval-b%20&comparisonEvalIds=eval-b&comparisonEvalIds=&comparisonEvalIds=%20',
     );
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-    );
+    await expectColumns('eval-a,eval-b');
     expect(tableRequests()[0].searchParams.getAll('comparisonEvalIds')).toEqual(['eval-b']);
   });
 
@@ -289,9 +294,7 @@ describe('evaluation comparison URLs', () => {
     await screen.findByTestId('comparison-columns');
     const historyLength = window.history.length;
     await compareWithB(user);
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-    );
+    await expectColumns('eval-a,eval-b');
     const params = new URLSearchParams(window.location.search);
     expect(params.getAll('comparisonEvalIds')).toEqual(['eval-b']);
     expect(params.get('search')).toBe('sample');
@@ -315,6 +318,15 @@ describe('evaluation comparison URLs', () => {
   ])('preserves a $type existence filter when loading a comparison', async (filter) => {
     const filters = JSON.stringify([
       { ...filter, id: 'filter-1', value: '', logicOperator: 'and', sortIndex: 0 },
+      {
+        type: 'metric',
+        operator: 'equals',
+        field: '',
+        id: 'incomplete',
+        value: '1',
+        logicOperator: 'and',
+        sortIndex: 1,
+      },
     ]);
     renderPage(`/eval/eval-a?comparisonEvalIds=eval-b&filter=${encodeURIComponent(filters)}`);
     await screen.findByTestId('comparison-columns');
@@ -330,23 +342,15 @@ describe('evaluation comparison URLs', () => {
     renderPage('/eval/eval-a?comparisonEvalIds=eval-b&search=first');
     await screen.findByTestId('comparison-columns');
     await user.click(screen.getByRole('button', { name: 'Other comparison' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-c,eval-d'),
-    );
+    await expectColumns('eval-c,eval-d');
     expect(screen.getByRole('searchbox')).toHaveValue('second');
     await user.click(screen.getByRole('button', { name: 'Back' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-    );
+    await expectColumns('eval-a,eval-b');
     expect(screen.getByRole('searchbox')).toHaveValue('first');
     await user.click(screen.getByRole('button', { name: 'Forward' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-c,eval-d'),
-    );
+    await expectColumns('eval-c,eval-d');
     await user.click(screen.getByRole('button', { name: 'Other eval' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-c$/),
-    );
+    await expectColumns(/^eval-c$/);
     expect(useResultsViewSettingsStore.getState().comparisonEvalIds).toEqual([]);
     expect(useResultsViewSettingsStore.getState().inComparisonMode).toBe(false);
   });
@@ -357,9 +361,7 @@ describe('evaluation comparison URLs', () => {
     await screen.findByTestId('comparison-columns');
     await user.click(screen.getByText('Comparison fixture', { selector: 'span' }));
     await user.click(screen.getByRole('button', { name: 'Select comparison B' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-b$/),
-    );
+    await expectColumns(/^eval-b$/);
     expect(window.location.pathname).toBe('/eval/eval-b');
     expect(window.location.search).toBe('?search=sample');
   });
@@ -372,9 +374,7 @@ describe('evaluation comparison URLs', () => {
     });
     await screen.findByTestId('comparison-columns');
     await compareWithB(user);
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-    );
+    await expectColumns('eval-a,eval-b');
     expect(window.location.pathname).toBe('/eval/eval-a');
     expect(new URLSearchParams(window.location.search).getAll('comparisonEvalIds')).toEqual([
       'eval-b',
@@ -389,8 +389,7 @@ describe('evaluation comparison URLs', () => {
       renderPage('/eval/eval-a');
       await screen.findByText('eval-a row-0');
       if (pageSize !== 50) {
-        await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-        await user.click(screen.getByRole('option', { name: String(pageSize) }));
+        await selectPageSize(user, String(pageSize));
       }
       await user.click(screen.getByRole('button', { name: 'Next page' }));
       await screen.findByText(`eval-a row-${pageSize}`);
@@ -465,9 +464,7 @@ describe('evaluation comparison URLs', () => {
     });
     await screen.findByText(/Unable to load comparison/);
     await user.click(screen.getByRole('button', { name: 'Clear comparison' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-a$/),
-    );
+    await expectColumns(/^eval-a$/);
   });
 
   it.each(['http', 'network'])(
@@ -477,8 +474,7 @@ describe('evaluation comparison URLs', () => {
       const user = userEvent.setup();
       renderWithHttpFallback('/eval');
       await screen.findByText('eval-a row-0');
-      await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-      await user.click(screen.getByRole('option', { name: '10' }));
+      await selectPageSize(user, '10');
       await waitFor(() => expect(screen.getAllByTestId('output')).toHaveLength(10));
       const defaultApi = getCallApiMock().getMockImplementation()!;
       getCallApiMock().mockImplementation((path, options) => {
@@ -571,8 +567,7 @@ describe('evaluation comparison URLs', () => {
     const user = userEvent.setup();
     renderPage('/eval/eval-a');
     await screen.findByText('eval-a row-0');
-    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '10' }));
+    await selectPageSize(user, '10');
     await waitFor(() => expect(screen.getAllByTestId('output')).toHaveLength(10));
     await user.click(screen.getByRole('button', { name: 'Passes' }));
     await waitFor(() => expect(useTableStore.getState().isFetching).toBe(false));
@@ -588,9 +583,7 @@ describe('evaluation comparison URLs', () => {
       const finishRecents = deferRecents();
       renderWithHttpFallback('/eval');
       await user.click(screen.getByRole('button', { name: 'Other eval' }));
-      await waitFor(() =>
-        expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-c$/),
-      );
+      await expectColumns(/^eval-c$/);
       await act(async () => {
         finishRecents(
           status === 200 ? await defaultApi('/results') : new Response(null, { status }),
@@ -624,9 +617,7 @@ describe('evaluation comparison URLs', () => {
       await act(async () => {
         await socketHandlers.get('update')!({ evalId: 'eval-b' });
       });
-      await waitFor(() =>
-        expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-b$/),
-      );
+      await expectColumns(/^eval-b$/);
       await act(async () => {
         finishRecents(
           status === 200 ? await defaultApi('/results') : new Response(null, { status }),
@@ -719,8 +710,7 @@ describe('evaluation comparison URLs', () => {
       renderPage('/eval/eval-a?comparisonEvalIds=eval-b');
       await screen.findByText('eval-b row-0');
       if (pageSize !== 50) {
-        await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-        await user.click(screen.getByRole('option', { name: String(pageSize) }));
+        await selectPageSize(user, String(pageSize));
       }
       await user.click(screen.getByRole('button', { name: 'Next page' }));
       await screen.findByText(`eval-b row-${pageSize}`);
@@ -748,11 +738,9 @@ describe('evaluation comparison URLs', () => {
       }
       return defaultApi(path, options);
     });
-    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '100' }));
+    await selectPageSize(user, '100');
     await screen.findByText('Unable to load results');
-    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '10' }));
+    await selectPageSize(user, '10');
     await waitFor(() => expect(screen.getAllByTestId('output')).toHaveLength(10));
     expect(screen.queryByText('Unable to load results')).not.toBeInTheDocument();
   });
@@ -895,9 +883,7 @@ describe('evaluation comparison URLs', () => {
       refresh = socketHandlers.get('update')!({ deletedEvalIds: ['eval-a'] });
     });
     await user.click(screen.getByRole('button', { name: 'Other eval' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-c$/),
-    );
+    await expectColumns(/^eval-c$/);
     await act(async () => {
       finishRecents(
         new Response(JSON.stringify({ data: [{ evalId: 'eval-d' }, { evalId: 'eval-c' }] })),
@@ -924,9 +910,7 @@ describe('evaluation comparison URLs', () => {
       });
       renderPage('/eval/eval-a?comparisonEvalIds=eval-b');
       await user.click(screen.getByRole('button', { name: 'Other comparison' }));
-      await waitFor(() =>
-        expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-c,eval-d'),
-      );
+      await expectColumns('eval-c,eval-d');
       await act(async () => {
         finishOldRequest(
           status === 200
@@ -968,9 +952,7 @@ describe('evaluation comparison URLs', () => {
       expect(screen.queryByTestId('comparison-columns')).not.toBeInTheDocument();
       failComparison = false;
       await user.click(screen.getByRole('button', { name: 'Retry' }));
-      await waitFor(() =>
-        expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-      );
+      await expectColumns('eval-a,eval-b');
       expect(new URLSearchParams(window.location.search).getAll('comparisonEvalIds')).toEqual([
         'eval-b',
       ]);
@@ -990,9 +972,7 @@ describe('evaluation comparison URLs', () => {
     await screen.findByText('Unable to load comparison. Please try again.');
     failRecents = false;
     await user.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('comparison-columns')).toHaveTextContent('eval-a,eval-b'),
-    );
+    await expectColumns('eval-a,eval-b');
     expect(new URLSearchParams(window.location.search).getAll('comparisonEvalIds')).toEqual([
       'eval-b',
     ]);
@@ -1011,8 +991,7 @@ describe('evaluation comparison URLs', () => {
     });
     renderPage('/eval/eval-a');
     await screen.findByText('eval-a row-0');
-    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '10' }));
+    await selectPageSize(user, '10');
     await user.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByText('eval-a row-10');
 
@@ -1048,8 +1027,7 @@ describe('evaluation comparison URLs', () => {
     expect(screen.queryByText(/same dataset/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Clear comparison' }));
     await screen.findByText('eval-a row-0');
-    await user.click(screen.getByRole('combobox', { name: 'Results per page' }));
-    await user.click(screen.getByRole('option', { name: '10' }));
+    await selectPageSize(user, '10');
     await waitFor(() => expect(screen.getAllByTestId('output')).toHaveLength(10));
     await compareWithB(user);
     await screen.findByText('eval-b row-0');
@@ -1092,9 +1070,7 @@ describe('evaluation comparison URLs', () => {
       renderPage(`/eval/eval-a?comparisonEvalIds=${comparisonId}`);
       expect(await screen.findByText(/Unable to load comparison/)).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Clear comparison' }));
-      await waitFor(() =>
-        expect(screen.getByTestId('comparison-columns')).toHaveTextContent(/^eval-a$/),
-      );
+      await expectColumns(/^eval-a$/);
       expect(window.location.search).toBe('');
     },
   );

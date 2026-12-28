@@ -3,6 +3,8 @@ import { useSyncExternalStore } from 'react';
 import { HUMAN_ASSERTION_TYPE } from '@promptfoo/providers/constants';
 import type { EvaluateTableOutput, PromptMetrics } from '@promptfoo/types';
 
+export { EVAL_TABLE_MAX_PAGE_SIZE, normalizeComparisonIds } from '@promptfoo/types/evalConstants';
+
 const EVAL_OUTPUT_PROMPT_HASH_PATTERN = /^#details-row-(\d+)-prompt-(\d+)$/;
 
 export interface EvalOutputPromptHashTarget {

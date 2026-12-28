@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EVAL_TABLE_MAX_PAGE_SIZE } from '../evalConstants';
+import { EVAL_TABLE_MAX_PAGE_SIZE, normalizeComparisonIds } from '../evalConstants';
 import { EvalResultsFilterMode, EvaluateOptionsSchema, TestSuiteConfigSchema } from '../index';
 import { EmailSchema, MessageResponseSchema } from './common';
 
@@ -400,3 +400,5 @@ export const EvalSchemas = {
     Request: BulkDeleteEvalsRequestSchema,
   },
 } as const;
+
+export { normalizeComparisonIds };

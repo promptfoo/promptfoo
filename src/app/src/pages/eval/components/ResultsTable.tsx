@@ -39,7 +39,6 @@ import {
   type ProviderOptions,
   type Vars,
 } from '@promptfoo/types';
-import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -78,6 +77,7 @@ import { NumberInput } from '@app/components/ui/number-input';
 import { isEncodingStrategy } from '@promptfoo/redteam/constants/strategies';
 import { useMetricsGetter, usePromptPassMetrics } from './hooks';
 import {
+  EVAL_TABLE_MAX_PAGE_SIZE,
   getNamedMetricTotals,
   parseEvalOutputPromptHash,
   setEvalDetailsHash,

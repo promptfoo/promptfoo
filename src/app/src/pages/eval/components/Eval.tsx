@@ -12,9 +12,15 @@ import { callApi } from '@app/utils/api';
 import { type ResultLightweightWithLabel } from '@promptfoo/types';
 import { useLocation, useNavigate } from 'react-router';
 import { io as SocketIOClient } from 'socket.io-client';
+import { shallow } from 'zustand/shallow';
 import EmptyState from './EmptyState';
 import ResultsView from './ResultsView';
-import { ResultsFilter, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  ResultsFilter,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import './Eval.css';
 
 import { useToast } from '@app/hooks/useToast';
@@ -177,7 +183,7 @@ export default function Eval({ fetchId }: EvalOptions) {
         const previousOptions = previousQuery?.options;
         const failedComparison =
           previousQuery?.comparisonEvalIds.length &&
-          JSON.stringify(previousQuery.comparisonEvalIds) !== JSON.stringify(comparisons) &&
+          !shallow(previousQuery.comparisonEvalIds, comparisons) &&
           (tableError?.status === 400 || tableError?.status === 404 || tableError?.status === 413);
         const queryOptions =
           isBackgroundUpdate && previousOptions && !failedComparison
@@ -187,15 +193,7 @@ export default function Eval({ fetchId }: EvalOptions) {
                 pageSize: failedComparison ? 50 : (previousOptions?.pageSize ?? 50),
                 filterMode,
                 searchText: new URLSearchParams(searchRef.current).get('search') || '',
-                filters: Object.values(filters.values).filter((filter) => {
-                  if (filter.type === 'metadata') {
-                    return Boolean(filter.field && (filter.operator === 'exists' || filter.value));
-                  }
-                  if (filter.type === 'metric' && filter.operator === 'is_defined') {
-                    return Boolean(filter.field);
-                  }
-                  return Boolean(filter.value);
-                }),
+                filters: Object.values(filters.values).filter(isFilterApplied),
               };
 
         const data = await fetchEvalData(id, {
@@ -633,8 +631,10 @@ export default function Eval({ fetchId }: EvalOptions) {
   const tableMatchesSelection =
     tableSource?.apiBaseUrl === apiBaseUrl &&
     tableSource?.evalId === selectedEvalId &&
-    JSON.stringify(tableSource?.comparisonEvalIds) ===
-      JSON.stringify(comparisonEvalIds.filter((id) => id !== selectedEvalId));
+    shallow(
+      tableSource?.comparisonEvalIds,
+      comparisonEvalIds.filter((id) => id !== selectedEvalId),
+    );
 
   if (failed || (tableError && (!table || !tableMatchesSelection))) {
     const comparing = comparisonEvalIds.length > 0;
