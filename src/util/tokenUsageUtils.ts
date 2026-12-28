@@ -24,7 +24,7 @@ export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
 /**
  * Create an empty assertions token usage object.
  */
-export function createEmptyAssertions(): NonNullable<TokenUsage['assertions']> {
+export function createEmptyAssertions() {
   return {
     total: 0,
     prompt: 0,
@@ -39,15 +39,7 @@ export function createEmptyAssertions(): NonNullable<TokenUsage['assertions']> {
  * Create an empty token usage object with all fields initialized to zero.
  */
 export function createEmptyTokenUsage(): NormalizedTokenUsage {
-  return {
-    prompt: 0,
-    completion: 0,
-    cached: 0,
-    total: 0,
-    numRequests: 0,
-    completionDetails: createEmptyCompletionDetails(),
-    assertions: createEmptyAssertions(),
-  };
+  return { ...createEmptyAssertions(), assertions: createEmptyAssertions() };
 }
 
 /**
@@ -114,25 +106,9 @@ export function accumulateTokenUsage(
     target.incurredTokenUsage = cloneTokenUsageBreakdown(target);
   }
 
-  // Accumulate basic fields
-  target.prompt = addNumbers(target.prompt, update.prompt);
-  target.completion = addNumbers(target.completion, update.completion);
-  target.cached = addNumbers(target.cached, update.cached);
-  target.total = addNumbers(target.total, getAccumulatedTokenTotal(update));
-
-  // Handle numRequests
-  if (update.numRequests !== undefined) {
-    target.numRequests = addNumbers(target.numRequests, update.numRequests);
-  } else if (incrementRequests) {
-    target.numRequests = (target.numRequests ?? 0) + 1;
-  }
-
-  // Handle completion details
-  if (update.completionDetails) {
-    target.completionDetails = addCompletionDetails(
-      target.completionDetails,
-      update.completionDetails,
-    );
+  accumulateCounts(target, update);
+  if (update.numRequests !== undefined || incrementRequests) {
+    target.numRequests = addNumbers(target.numRequests, update.numRequests ?? 1);
   }
 
   if (update.assertions) {
@@ -322,12 +298,16 @@ export function accumulateAssertionTokenUsage(
     return;
   }
 
-  // Accumulate basic token counts
-  target.total = addNumbers(target.total, getAccumulatedTokenTotal(update));
+  accumulateCounts(target, update);
+  target.numRequests = addNumbers(target.numRequests, update.numRequests);
+}
+
+function accumulateCounts(target: Partial<TokenUsage>, update: Partial<TokenUsage>): void {
+  // Resolve missing totals before changing the components on either side.
+  target.total = getAccumulatedTokenTotal(target) + getAccumulatedTokenTotal(update);
   target.prompt = addNumbers(target.prompt, update.prompt);
   target.completion = addNumbers(target.completion, update.completion);
   target.cached = addNumbers(target.cached, update.cached);
-  target.numRequests = addNumbers(target.numRequests, update.numRequests);
 
   // Handle completion details
   if (update.completionDetails) {
