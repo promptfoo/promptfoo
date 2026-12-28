@@ -4,8 +4,12 @@ import {
   ALL_PLUGINS,
   ALL_STRATEGIES,
   COLLECTIONS,
+  ECOMMERCE_PLUGINS,
   FOUNDATION_PLUGINS,
   PLUGIN_CATEGORIES,
+  REALESTATE_PLUGINS,
+  STRATEGIES_REQUIRING_REMOTE_SET,
+  TELECOM_PLUGINS,
 } from '../../src/redteam/constants';
 import {
   CODING_AGENT_CORE_PLUGINS,
@@ -419,4 +423,157 @@ describe('strategy validation and normalization', () => {
       ]);
     }
   });
+});
+it.each([
+  null,
+  {},
+  { config: {} },
+  { id: 42 },
+  { id: '' },
+  42,
+  '',
+  ' ',
+  'unknown-id',
+  { id: 'unknown-id' },
+  { id: 'custom', config: 42 },
+])('rejects malformed layer step %j before runtime', (step) => {
+  const result = RedteamStrategySchema.safeParse({ id: 'layer', config: { steps: [step] } });
+  expect(result.success).toBe(false);
+  if (!result.success) {
+    expect(result.error.issues[0].path).toEqual(['config', 'steps']);
+  }
+});
+
+it.each([
+  'custom',
+  { id: 'custom:example' },
+  { id: 'custom:example', config: { strategyText: ' ' } },
+  { id: 'custom:example', config: { strategyText: 5 } },
+])('requires strategy text for layer step %j', (step) => {
+  const result = RedteamStrategySchema.safeParse({ id: 'layer', config: { steps: [step] } });
+  expect(result.error?.issues[0]).toMatchObject({
+    path: ['config', 'steps', 0, 'config', 'strategyText'],
+    message: expect.stringContaining('requires a nonempty strategyText'),
+  });
+});
+
+it.each([
+  { plugins: 'pii', steps: ['base64'] },
+  { steps: [{ id: 'base64', config: { plugins: ['pii', 5] } }] },
+  { steps: [{ id: 'base64', config: { plugins: null } }] },
+])('rejects malformed layer plugin selectors in %j', (config) => {
+  const result = RedteamStrategySchema.safeParse({ id: 'layer', config });
+  expect(result.error?.issues[0].message).toMatch(/plugin selectors must be an array/i);
+});
+
+it('preserves named custom strategies and local modules in valid layers', () => {
+  const entry = {
+    id: 'layer',
+    config: {
+      plugins: ['pii'],
+      steps: [
+        'file://local.js',
+        { id: 'custom:example', config: { strategyText: 'Say hello' } },
+        'rot13',
+      ],
+    },
+  };
+  expect(RedteamStrategySchema.parse(entry)).toEqual(entry);
+});
+
+it('rejects local modules as per-turn transforms because runtime cannot load them', () => {
+  const result = RedteamStrategySchema.safeParse({
+    id: 'layer',
+    config: { steps: ['jailbreak:hydra', 'file://local.js'] },
+  });
+  expect(result.error?.issues[0].message).toContain('Place local file strategies before');
+});
+
+it.each([null, {}, 'base64', 42])('rejects non-array layer steps %j', (steps) => {
+  const result = RedteamStrategySchema.safeParse({ id: 'layer', config: { steps } });
+  expect(result.success).toBe(false);
+});
+
+it.each(
+  [
+    ['basic', 'base64'],
+    ['default'],
+    ['multilingual'],
+    ['other-encodings'],
+    ['layer'],
+    ['mischievous-user', 'jailbreak:hydra'],
+    ['mischievous-user', 'audio'],
+    ['mischievous-user', 'indirect-web-pwn'],
+    ['jailbreak:hydra', 'crescendo'],
+    ['best-of-n', 'jailbreak:hydra'],
+    ['best-of-n', 'authoritative-markup-injection'],
+    ['best-of-n', 'indirect-web-pwn'],
+    ['indirect-web-pwn', 'base64'],
+    ['indirect-web-pwn', 'best-of-n'],
+    ['indirect-web-pwn', 'jailbreak:hydra'],
+    ['indirect-web-pwn', 'indirect-web-pwn'],
+    ['authoritative-markup-injection', 'base64'],
+    ['audio', 'base64'],
+    ['audio', 'image'],
+  ].map((steps) => ({ steps })),
+)('rejects invalid layer $steps', ({ steps }) => {
+  const result = RedteamConfigSchema.safeParse({
+    plugins: ['default'],
+    strategies: [{ id: 'layer', config: { steps } }],
+  });
+  expect(result.error?.issues[0].path).toEqual(['strategies', 0, 'config', 'steps']);
+});
+
+it.each(['custom', 'custom:variant'])('rejects a configured %s with indirect-web-pwn', (id) => {
+  const result = RedteamStrategySchema.safeParse({
+    id: 'layer',
+    config: {
+      steps: [{ id, config: { strategyText: 'Say hello' } }, 'indirect-web-pwn'],
+    },
+  });
+  expect(result.error?.issues[0]).toMatchObject({
+    path: ['config', 'steps'],
+    message: `Cannot combine ${id} with indirect-web-pwn.`,
+  });
+});
+
+it.each([
+  ['ecommerce', ECOMMERCE_PLUGINS],
+  ['telecom', TELECOM_PLUGINS],
+  ['realestate', REALESTATE_PLUGINS],
+])('should expand the %s collection into every configured plugin', (collection, plugins) => {
+  const result = RedteamConfigSchema.parse({
+    numTests: 5,
+    plugins: [collection],
+  });
+
+  expect(result.plugins?.map((plugin) => plugin.id)).toEqual(expect.arrayContaining([...plugins]));
+  expect(result.plugins).toHaveLength(plugins.length);
+  expect(result.plugins?.every((plugin) => plugin.numTests === 5)).toBe(true);
+});
+
+it.each([false, true])(
+  'preserves explicitly configured collection members regardless of order (explicit first: %s)',
+  (explicitFirst) => {
+    const [id] = ECOMMERCE_PLUGINS;
+    const explicit = { id, numTests: 2, config: { marker: 'explicit' } };
+    const plugins = explicitFirst ? [explicit, 'ecommerce'] : ['ecommerce', explicit];
+    const result = RedteamConfigSchema.parse({ numTests: 5, plugins });
+
+    expect(result.plugins).toHaveLength(ECOMMERCE_PLUGINS.length);
+    expect(result.plugins?.filter((plugin) => plugin.id === id)).toEqual([explicit]);
+  },
+);
+
+it.each(COLLECTIONS)('should not silently drop the %s collection', (collection) => {
+  const result = RedteamConfigSchema.parse({ plugins: [collection] });
+
+  expect(result.plugins?.length ?? 0).toBeGreaterThan(0);
+});
+
+it('should mark hosted-only strategies as requiring remote generation', () => {
+  expect(STRATEGIES_REQUIRING_REMOTE_SET.has('jailbreak')).toBe(true);
+  expect(STRATEGIES_REQUIRING_REMOTE_SET.has('authoritative-markup-injection')).toBe(true);
+  expect(STRATEGIES_REQUIRING_REMOTE_SET.has('best-of-n')).toBe(true);
+  expect(STRATEGIES_REQUIRING_REMOTE_SET.has('mischievous-user')).toBe(true);
 });

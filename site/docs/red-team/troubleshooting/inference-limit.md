@@ -29,7 +29,20 @@ To generate probes with [Ollama](/docs/providers/ollama/), add this to your conf
 
 ```yaml
 redteam:
-  provider: ollama:chat:llama3.3
+  # Custom provider for GRADING red team results
+  provider: file://./custom-redteam-grader-provider.ts
+
+  # OR use a built-in provider for grading
+  # provider: openai:gpt-5.6  # Use GPT-5.6 to grade results
+
+  # Remote generation (open-source)
+  numTests: 10
+  strategies:
+    - jailbreak:meta
+    - jailbreak-templates
+  plugins:
+    - harmful:hate
+    - harmful:violence
 ```
 
 The same model grades responses unless you [override the grader](/docs/red-team/troubleshooting/grading-results/#overriding-the-grader) with `defaultTest.options.provider`. Use `targets` for the systems under test.

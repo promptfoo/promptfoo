@@ -1,4 +1,5 @@
 import logger from '../../logger';
+import { getLayerOrderError } from '../constants/strategies';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { getAttackProviderFullId, isAttackProvider } from '../shared/attackProviders';
 import { appendMetricSuffix } from './assertions';
@@ -58,6 +59,13 @@ export async function addLayerTestCases(
   if (steps.length === 0) {
     logger.warn('layer strategy: no steps provided; returning empty');
     return [];
+  }
+
+  const error = getLayerOrderError(
+    steps.map((step) => (typeof step === 'string' ? step : step.id)),
+  );
+  if (error) {
+    throw new Error(error);
   }
 
   let current: TestCaseWithPlugin[] = testCases;

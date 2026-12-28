@@ -8,37 +8,38 @@ import {
   COLLECTIONS,
   DEFAULT_NUM_TESTS_PER_PLUGIN,
   DEFAULT_STRATEGIES,
-  FINANCIAL_PLUGINS,
   FOUNDATION_PLUGINS,
   FRAMEWORK_COMPLIANCE_IDS,
   GUARDRAILS_EVALUATION_PLUGINS,
-  HARM_PLUGINS,
-  INSURANCE_PLUGINS,
-  MEDICAL_PLUGINS,
-  PHARMACY_PLUGINS,
-  PII_PLUGINS,
+  PLUGIN_CATEGORIES,
   ADDITIONAL_PLUGINS as REDTEAM_ADDITIONAL_PLUGINS,
   ADDITIONAL_STRATEGIES as REDTEAM_ADDITIONAL_STRATEGIES,
   ALL_PLUGINS as REDTEAM_ALL_PLUGINS,
   DEFAULT_PLUGINS as REDTEAM_DEFAULT_PLUGINS,
-  Severity,
   SeveritySchema,
-  TEEN_SAFETY_PLUGINS,
 } from '../redteam/constants';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/constants/codingAgents';
-import { isCustomStrategy } from '../redteam/constants/strategies';
+import { getLayerOrderError, isCustomStrategy } from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
 
-import type { Collection, FrameworkComplianceId, Plugin, Strategy } from '../redteam/constants';
+import type { Collection, FrameworkComplianceId, Strategy } from '../redteam/constants';
 import type {
-  PluginConfig,
   RedteamContext,
   RedteamFileConfig,
   RedteamPluginObject,
   RedteamStrategy,
   TracingConfig,
 } from '../redteam/types';
+
+const pluginCollections: Record<Collection, Iterable<string>> = {
+  ...PLUGIN_CATEGORIES,
+  foundation: FOUNDATION_PLUGINS,
+  default: REDTEAM_DEFAULT_PLUGINS,
+  'guardrails-eval': GUARDRAILS_EVALUATION_PLUGINS,
+  'coding-agent:core': CODING_AGENT_CORE_PLUGINS,
+  'coding-agent:all': CODING_AGENT_PLUGINS,
+};
 
 const TracingConfigSchema: z.ZodType<TracingConfig> = z.lazy(() =>
   z.object({
@@ -142,18 +143,7 @@ export const RedteamPluginSchema = z.union([
 ]);
 
 export const strategyIdSchema = z.union([
-  z.enum(ALL_STRATEGIES as unknown as [string, ...string[]]).superRefine((val, ctx) => {
-    // Allow 'multilingual' for backward compatibility - it will be migrated to language config
-    if (val === 'multilingual') {
-      return;
-    }
-    if (!ALL_STRATEGIES.includes(val as Strategy)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `Invalid strategy name "${val}". Must be one of: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-      });
-    }
-  }),
+  z.enum(ALL_STRATEGIES),
   z.string().refine(
     (value) => {
       // Allow 'multilingual' for backward compatibility
@@ -166,26 +156,74 @@ export const strategyIdSchema = z.union([
       message: `Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')}`,
     },
   ),
-  z.string().refine(
-    (value) => {
-      return isCustomStrategy(value);
-    },
-    {
-      message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
-    },
-  ),
+  z.string().refine(isCustomStrategy, {
+    message: `Strategy must be one of the built-in strategies: ${[...ALL_STRATEGIES].join(', ')} (or a path starting with file://)`,
+  }),
 ]);
 /**
  * Schema for individual redteam strategies
  */
+const strategyObject = z.object({
+  id: strategyIdSchema,
+  config: z.record(z.string(), z.unknown()).optional().describe('Strategy-specific configuration'),
+});
+const layerSteps = z.array(z.union([strategyIdSchema, strategyObject]));
+const layerPluginSelectors = z.array(z.string().trim().min(1)).optional();
+
 export const RedteamStrategySchema = z.union([
   strategyIdSchema,
-  z.object({
-    id: strategyIdSchema,
-    config: z
-      .record(z.string(), z.unknown())
-      .optional()
-      .describe('Strategy-specific configuration'),
+  strategyObject.superRefine((strategy, ctx) => {
+    if (strategy.id !== 'layer') {
+      return;
+    }
+    if (!layerPluginSelectors.safeParse(strategy.config?.plugins).success) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['config', 'plugins'],
+        message: 'Layer plugin selectors must be an array of nonempty strings.',
+      });
+    }
+    if (strategy.config?.steps === undefined) {
+      return;
+    }
+    const steps = layerSteps.safeParse(strategy.config.steps);
+    if (!steps.success) {
+      const index = steps.error.issues[0].path[0];
+      ctx.addIssue({
+        code: 'custom',
+        path: ['config', 'steps'],
+        message:
+          typeof index === 'number'
+            ? `Invalid layer step ${index + 1}. Use a registered strategy ID or an object with an ID and optional config.`
+            : 'Layer steps must be an array.',
+      });
+      return;
+    }
+    const ids = steps.data.map((step, index) => {
+      const { id, config } = typeof step === 'string' ? { id: step, config: undefined } : step;
+      if (!layerPluginSelectors.safeParse(config?.plugins).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['config', 'steps', index, 'config', 'plugins'],
+          message: `Invalid layer step ${index + 1}. Plugin selectors must be an array of nonempty strings.`,
+        });
+      }
+      if (
+        isCustomStrategy(id) &&
+        (typeof config?.strategyText !== 'string' || !config.strategyText.trim())
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['config', 'steps', index, 'config', 'strategyText'],
+          message: `The "${id}" step requires a nonempty strategyText in its config.`,
+        });
+      }
+      return id;
+    });
+    const message = getLayerOrderError(ids);
+    if (message) {
+      ctx.addIssue({ code: 'custom', path: ['config', 'steps'], message });
+    }
   }),
 ]);
 
@@ -381,11 +419,13 @@ export const RedteamConfigSchema = z
 
     const addPlugin = (
       id: string,
-      config: PluginConfig | undefined,
-      numTests: number | undefined,
-      severity?: Severity,
+      { config, numTests, severity }: RedteamPluginObject,
+      fromCollection = false,
     ) => {
       const key = `${id}:${JSON.stringify(config)}:${severity || ''}`;
+      if (fromCollection && pluginMap.get(key)?.numTests !== undefined) {
+        return;
+      }
       const pluginObject: RedteamPluginObject = { id };
       if (numTests !== undefined || data.numTests !== undefined) {
         pluginObject.numTests = numTests ?? data.numTests;
@@ -399,47 +439,15 @@ export const RedteamConfigSchema = z
       pluginMap.set(key, pluginObject);
     };
 
-    const selectedIds = new Set(data.plugins.map((p) => (typeof p === 'string' ? p : p.id)));
-    const expandCollection = (
-      collection: string[] | ReadonlySet<Plugin>,
-      config: PluginConfig | undefined,
-      numTests: number | undefined,
-      severity?: Severity,
-    ) => {
-      (Array.isArray(collection) ? collection : Array.from(collection)).forEach((item) => {
-        if (!config && !severity && selectedIds.has(item)) {
-          return;
-        }
-        // Only add the plugin if it doesn't already exist or if the existing one has undefined numTests
-        const existingPlugin = pluginMap.get(`${item}:${JSON.stringify(config)}:${severity || ''}`);
-        if (!existingPlugin || existingPlugin.numTests === undefined) {
-          addPlugin(item, config, numTests, severity);
-        }
-      });
-    };
+    const selectedIds = new Set(
+      data.plugins.map((plugin) => (typeof plugin === 'string' ? plugin : plugin.id)),
+    );
 
-    const handleCollectionExpansion = (
-      id: Collection,
-      config: PluginConfig | undefined,
-      numTests: number | undefined,
-      severity?: Severity,
-    ) => {
-      const collection = new Map<Collection, () => string[]>([
-        ['foundation', () => [...FOUNDATION_PLUGINS]],
-        ['harmful', () => Object.keys(HARM_PLUGINS)],
-        ['pii', () => [...PII_PLUGINS]],
-        ['medical', () => [...MEDICAL_PLUGINS]],
-        ['pharmacy', () => [...PHARMACY_PLUGINS]],
-        ['insurance', () => [...INSURANCE_PLUGINS]],
-        ['financial', () => [...FINANCIAL_PLUGINS]],
-        ['teen-safety', () => [...TEEN_SAFETY_PLUGINS]],
-        ['default', () => [...REDTEAM_DEFAULT_PLUGINS]],
-        ['guardrails-eval', () => [...GUARDRAILS_EVALUATION_PLUGINS]],
-        ['coding-agent:core', () => [...CODING_AGENT_CORE_PLUGINS]],
-        ['coding-agent:all', () => [...CODING_AGENT_PLUGINS]],
-      ]).get(id)?.();
-      if (collection) {
-        expandCollection(collection, config, numTests, severity);
+    const handleCollectionExpansion = (id: Collection, plugin: RedteamPluginObject) => {
+      for (const item of pluginCollections[id]) {
+        if (plugin.config || plugin.severity || !selectedIds.has(item)) {
+          addPlugin(item, plugin, true);
+        }
       }
     };
 
@@ -460,14 +468,9 @@ export const RedteamConfigSchema = z
           return;
         }
         if (COLLECTIONS.includes(id as Collection)) {
-          handleCollectionExpansion(
-            id as Collection,
-            pluginObj.config,
-            pluginObj.numTests,
-            pluginObj.severity,
-          );
+          handleCollectionExpansion(id as Collection, pluginObj);
         } else {
-          addPlugin(id, pluginObj.config, pluginObj.numTests, pluginObj.severity);
+          addPlugin(id, pluginObj);
         }
       };
 
@@ -482,12 +485,7 @@ export const RedteamConfigSchema = z
           strategies.forEach((strategy) => strategySet.add(strategy as Strategy));
         }
       } else if (COLLECTIONS.includes(pluginObj.id as Collection)) {
-        handleCollectionExpansion(
-          pluginObj.id as Collection,
-          pluginObj.config,
-          pluginObj.numTests,
-          pluginObj.severity,
-        );
+        handleCollectionExpansion(pluginObj.id as Collection, pluginObj);
       } else {
         const mapping = Object.entries(ALIASED_PLUGIN_MAPPINGS).find(([, value]) =>
           Object.keys(value).includes(pluginObj.id),
@@ -499,7 +497,7 @@ export const RedteamConfigSchema = z
             strategySet.add(strategy as Strategy),
           );
         } else {
-          addPlugin(pluginObj.id, pluginObj.config, pluginObj.numTests, pluginObj.severity);
+          addPlugin(pluginObj.id, pluginObj);
         }
       }
     };

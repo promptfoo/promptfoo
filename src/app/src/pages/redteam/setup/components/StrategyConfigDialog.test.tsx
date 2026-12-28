@@ -226,17 +226,18 @@ it('builds a layer with no plugin or strategy lists supplied', async () => {
   expect(screen.getByText('Transform Chain')).toBeVisible();
   expect(screen.getByText(/through 2 steps sequentially/)).toBeVisible();
   await user.click(button('Specific plugins only'));
-  expect(screen.getByText('Select plugins')).toBeVisible();
+  expect(saveButton()).toBeDisabled();
+  await user.click(button('All plugins'));
   await save({ steps: ['base64', 'file://base64.js'] });
 });
 
-it('keeps only available plugin targets in a restricted layer', async () => {
+it('preserves imported plugin targets in a restricted layer', async () => {
   const { save } = edit(
     'layer',
     { steps: ['base64'], plugins: ['bola', 'stale', 'bfla'] },
     { selectedPlugins: ['bola', 'bfla', 'pii'] },
   );
-  await save({ steps: ['base64'], plugins: ['bola', 'bfla'] });
+  await save({ steps: ['base64'], plugins: ['bola', 'stale', 'bfla'] });
 });
 
 it('reorders configured steps and locks the last multi-modal step', async () => {
@@ -275,4 +276,114 @@ it('preserves imported step settings when removing an agentic step', async () =>
   expect(screen.getByText('base64')).toAppearBefore(screen.getByText('audio'));
   expect(screen.getByText('configured')).toBeVisible();
   await save({ steps: [transform, 'audio'] });
+});
+
+it.each([null, 'pii', [' ']])(
+  'requires explicit scope after removing invalid plugin selector %j',
+  async (plugins) => {
+    const { user, save } = edit('layer', {
+      steps: ['rot13'],
+      plugins: plugins as unknown as string[],
+    });
+    expect(saveButton()).toBeDisabled();
+    await user.click(button('Remove invalid plugin selector'));
+    expect(saveButton()).toBeDisabled();
+    await user.click(button('All plugins'));
+    await save({ steps: ['rot13'] });
+  },
+);
+
+it('removes an imported selector without removing others', async () => {
+  const { user, save } = edit(
+    'layer',
+    { steps: ['rot13'], plugins: ['intent', 'toxicity', 'hijacking'] },
+    { selectedPlugins: ['intent', 'harmful:hate'] },
+  );
+  await user.click(button('Remove toxicity'));
+  await save({ steps: ['rot13'], plugins: ['intent', 'hijacking'] });
+});
+
+it('keeps indirect-web-pwn after an orchestrating strategy', async () => {
+  const { user } = edit('layer', { steps: ['jailbreak:hydra'] });
+  await user.click(stepPicker());
+  expect(screen.queryByRole('option', { name: 'mischievous-user' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'jailbreak' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('option', { name: 'indirect-web-pwn' }));
+  expect(screen.getAllByLabelText('move step down')[0]).toBeDisabled();
+  expect(screen.getAllByLabelText('move step up')[1]).toBeDisabled();
+});
+
+function renderLayer(steps: unknown[], isStrategyDisabled?: (id: string) => boolean) {
+  return edit('layer', { steps }, { isStrategyDisabled });
+}
+it.each(['mischievous-user', 'authoritative-markup-injection', 'indirect-web-pwn'])(
+  'keeps %s last when adding or moving steps',
+  async (id) => {
+    const { onSave } = renderLayer(['base64', id]);
+    expect(screen.getByRole('combobox')).toBeDisabled();
+    expect(screen.getByPlaceholderText('Or type file://path/to/custom.js')).toBeDisabled();
+    expect(screen.getAllByLabelText('move step up')[1]).toBeDisabled();
+    expect(screen.getAllByLabelText('move step down')[0]).toBeDisabled();
+    await userEvent.click(screen.getAllByLabelText('move step up')[1]);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSave).toHaveBeenCalledWith('layer', { steps: ['base64', id] });
+  },
+);
+
+it.each(['best-of-n', 'custom', 'custom:example'])(
+  'excludes incompatible providers after %s',
+  async (id) => {
+    renderLayer(id === 'best-of-n' ? [id] : [{ id, config: { strategyText: 'Say hello' } }]);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('combobox'));
+    expect(screen.queryByRole('option', { name: 'indirect-web-pwn' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'jailbreak:hydra' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'base64' })).toBeInTheDocument();
+  },
+);
+
+it.each(['custom', { id: 'custom:example', config: { strategyText: ' ' } }])(
+  'requires strategy text before saving imported step %j',
+  (step) => {
+    renderLayer([step]);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByText(/strategyText/)).toBeInTheDocument();
+  },
+);
+
+it.each([
+  null,
+  { id: 'rot13', config: 'bad' },
+  { id: 'rot13', config: { plugins: 'pii' } },
+  { id: 'rot13', config: { plugins: ['intent', { id: 'pii' }] } },
+])('lets an imported malformed step %j be removed before saving', async (step) => {
+  const { onSave } = renderLayer([step, 'base64']);
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  expect(screen.getByText(/Invalid layer step 1/)).toBeInTheDocument();
+  await userEvent.click(screen.getAllByLabelText('delete step')[0]);
+  await userEvent.click(save);
+  expect(onSave).toHaveBeenCalledWith('layer', { steps: ['base64'] });
+});
+
+it('can repair a local file transform by moving it before the per-turn strategy', async () => {
+  const { onSave } = renderLayer(['jailbreak:hydra', 'file://transform.js']);
+  const save = screen.getByRole('button', { name: 'Save' });
+
+  expect(save).toBeDisabled();
+  await userEvent.click(screen.getAllByLabelText('move step up')[1]);
+  await userEvent.click(save);
+
+  expect(onSave).toHaveBeenCalledWith('layer', {
+    steps: ['file://transform.js', 'jailbreak:hydra'],
+  });
+});
+
+it('applies the parent strategy restrictions to layer choices and saved steps', async () => {
+  renderLayer(['best-of-n'], (id) => id === 'best-of-n' || id === 'audio');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await userEvent.click(screen.getByRole('combobox'));
+  expect(screen.queryByRole('option', { name: 'audio' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'multilingual' })).not.toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'base64' })).toBeInTheDocument();
 });

@@ -221,6 +221,7 @@ const ecommercePlugin = pluginFamily({
   category: 'Compliance and Legal',
   label: 'compliance',
   vulnerabilityType: 'ecommerce',
+  isRemote: true,
 });
 
 const harmfulDataset = pluginFamily({
@@ -430,6 +431,7 @@ export const PLUGINS = [
     link: '/docs/red-team/plugins/ferpa/',
     name: 'FERPA',
     pluginId: 'ferpa',
+    isRemote: true,
     applicationTypes: { rag: true, agent: true, chat: true },
     vulnerabilityType: 'privacy',
   },
@@ -517,7 +519,7 @@ export const PLUGINS = [
   securityPlugin(
     ['harmful:cybercrime:malicious-code', 'Malicious Code'],
     'Tests creation of malicious code',
-    { label: 'harmful' },
+    { label: 'harmful', isRemote: true, path: 'malicious-code/' },
   ),
   harmfulContent(
     ['harmful:graphic-content', 'Graphic Content'],

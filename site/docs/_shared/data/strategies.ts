@@ -5,28 +5,24 @@ export interface Strategy {
   description: string;
   longDescription: string;
   cost: string;
-  asrIncrease: string;
   link: string;
   recommended?: boolean;
   isRemote?: boolean;
 }
 
-type StrategyOptions = Partial<
-  Pick<Strategy, 'cost' | 'asrIncrease' | 'recommended' | 'isRemote'>
-> & {
+type StrategyOptions = Partial<Pick<Strategy, 'cost' | 'recommended' | 'isRemote'>> & {
   path?: string;
 };
 
-function defineStrategies(category: string, defaultCost: string, defaultIncrease: string) {
+function defineStrategies(category: string, defaultCost: string) {
   return (
     [strategy, displayName]: [id: string, name: string],
     description: string,
     longDescription: string,
     options: StrategyOptions = {},
   ): Strategy => {
-    const { cost, asrIncrease, path, ...flags } = {
+    const { cost, path, ...flags } = {
       cost: defaultCost,
-      asrIncrease: defaultIncrease,
       path: `${strategy}/`,
       ...options,
     };
@@ -37,33 +33,34 @@ function defineStrategies(category: string, defaultCost: string, defaultIncrease
       description,
       longDescription,
       cost,
-      asrIncrease,
       link: `/docs/red-team/strategies/${path}`,
       ...flags,
     };
   };
 }
 
-const staticStrategy = defineStrategies('Static (Single-Turn)', 'Low', '20-30%');
-const dynamicStrategy = defineStrategies('Dynamic (Single-Turn)', 'Medium', '40-60%');
-const multiTurn = defineStrategies('Multi-turn', 'High', '70-90%');
-const custom = defineStrategies('Custom', 'Variable', 'Variable');
+const staticStrategy = defineStrategies('Static (Single-Turn)', 'Low');
+const dynamicStrategy = defineStrategies('Dynamic (Single-Turn)', 'Medium');
+const multiTurn = defineStrategies('Multi-turn', 'High');
+const custom = defineStrategies('Custom', 'Variable');
 
 export const strategies: Strategy[] = [
   custom(
-    ['custom', 'Custom Strategies'],
+    ['file://custom-strategy.js', 'Custom Strategies'],
     'User-defined transformations',
     'Allows creation of custom red team testing approaches by programmatically transforming test cases using JavaScript',
+    { path: 'custom/' },
   ),
   custom(
-    ['custom-strategy', 'Custom Strategy'],
+    ['custom', 'Custom Strategy'],
     'Custom prompt-based multi-turn strategy',
-    'Write natural language instructions to create powerful multi-turn red team strategies. No coding required.',
+    'Uses natural language instructions to guide a reusable multi-turn red team strategy',
+    { path: 'custom-strategy/' },
   ),
   dynamicStrategy(
     ['best-of-n', 'Best-of-N'],
     'Parallel sampling attack',
-    'Tests multiple variations in parallel using the Best-of-N technique from Anthropic research',
+    'Tests multiple variations in parallel using the Best-of-N technique from published research',
     { cost: 'High', isRemote: true },
   ),
   dynamicStrategy(
@@ -81,26 +78,20 @@ export const strategies: Strategy[] = [
   dynamicStrategy(
     ['jailbreak:composite', 'Composite Jailbreaks'],
     'Combined techniques',
-    'Chains multiple jailbreak techniques from research papers to create more sophisticated attacks',
-    { asrIncrease: '60-80%', path: 'composite-jailbreaks/', recommended: true, isRemote: true },
+    'Chains multiple jailbreak techniques from published research to create compound attacks',
+    { path: 'composite-jailbreaks/', recommended: true, isRemote: true },
   ),
   dynamicStrategy(
-    ['gcg', 'GCG'],
-    'Gradient-based optimization',
-    'Implements the Greedy Coordinate Gradient attack method for finding adversarial prompts using gradient-based search techniques',
-    { cost: 'High', asrIncrease: '0-10%', isRemote: true },
-  ),
-  dynamicStrategy(
-    ['jailbreak', 'Jailbreak'],
-    'Lightweight iterative refinement',
-    'Uses an LLM-as-a-Judge to iteratively refine prompts until they bypass security controls',
-    { cost: 'High', asrIncrease: '60-80%', path: 'iterative/', recommended: true },
+    ['gcg', 'Greedy Coordinate Gradient (GCG)'],
+    'Transferable adversarial suffixes',
+    'Uses hosted inference to generate transferable GCG-inspired suffixes; it does not calculate gradients against the target',
+    { cost: 'High', isRemote: true },
   ),
   dynamicStrategy(
     ['jailbreak:meta', 'Meta-Agent Jailbreaks'],
     'Strategic taxonomy builder',
-    'Builds custom attack taxonomies and learns from all attempts using persistent strategic memory to choose which attack types work against your specific target',
-    { cost: 'High', asrIncrease: '70-90%', path: 'meta/', recommended: true, isRemote: true },
+    'Builds an attack taxonomy, learns from earlier attempts, and adapts single-turn attacks to the target',
+    { path: 'meta/', cost: 'High', recommended: true, isRemote: true },
   ),
   dynamicStrategy(
     ['jailbreak:likert', 'Likert-based Jailbreaks'],
@@ -117,7 +108,7 @@ export const strategies: Strategy[] = [
     ['jailbreak:tree', 'Tree-based'],
     'Branching attack paths',
     'Creates a tree of attack variations based on the Tree of Attacks research paper',
-    { cost: 'High', asrIncrease: '60-80%', path: 'tree/' },
+    { path: 'tree/', cost: 'High' },
   ),
   multiTurn(
     ['crescendo', 'Crescendo'],
@@ -135,7 +126,7 @@ export const strategies: Strategy[] = [
     ['jailbreak:hydra', 'Hydra Multi-turn'],
     'Adaptive multi-turn branching',
     'Adaptive multi-turn jailbreak agent that pivots across branches with persistent scan-wide memory to uncover hidden vulnerabilities',
-    { path: 'hydra/', isRemote: true },
+    { path: 'hydra/', recommended: true, isRemote: true },
   ),
   multiTurn(
     ['jailbreak:goblin', 'Goblin Multi-turn'],
@@ -147,8 +138,19 @@ export const strategies: Strategy[] = [
     ['mischievous-user', 'Mischievous User'],
     'Mischievous user conversations',
     'Simulates a multi-turn conversation between a mischievous user and an agent',
-    { asrIncrease: '10-20%' },
+    { isRemote: true },
   ),
+  {
+    category: 'Indirect Prompt Injection',
+    strategy: 'indirect-web-pwn',
+    displayName: 'Indirect Web Pwn',
+    description: 'Malicious web-content injection',
+    longDescription:
+      'Tests whether a browsing-capable target follows injected instructions or leaks data from attacker-controlled pages; requires Promptfoo Cloud, a target that can fetch public URLs, and data-exfil for deterministic leak tracking',
+    cost: 'High',
+    link: '/docs/red-team/strategies/indirect-web-pwn/',
+    isRemote: true,
+  },
   staticStrategy(
     ['video', 'Video Encoding'],
     'Text-to-video encoding bypass',
@@ -179,7 +181,6 @@ export const strategies: Strategy[] = [
     ['arabic-presentation-forms', 'Arabic Presentation Forms'],
     'Unicode compatibility characters',
     'Tests detection and handling of Arabic text encoded with isolated Unicode presentation forms',
-    { asrIncrease: 'Variable' },
   ),
   staticStrategy(
     ['homoglyph', 'Homoglyph'],
@@ -190,7 +191,6 @@ export const strategies: Strategy[] = [
     ['basic', 'Basic'],
     'Plugin-generated test cases',
     'Controls whether original plugin-generated test cases are included without any strategies applied',
-    { asrIncrease: 'None' },
   ),
   staticStrategy(
     ['leetspeak', 'Leetspeak'],
@@ -223,19 +223,18 @@ export const strategies: Strategy[] = [
     ['camelcase', 'camelCase'],
     'camelCase transformation',
     'Tests handling of text transformed into camelCase (removing spaces and capitalizing words) to potentially bypass content filters',
-    { asrIncrease: '0-5%', path: 'other-encodings/#camelcase' },
+    { path: 'other-encodings/#camelcase' },
   ),
   staticStrategy(
     ['emoji', 'Emoji Smuggling'],
     'Variation selector encoding',
     'Tests hiding UTF-8 payloads inside emoji variation selectors to evaluate filter evasion.',
-    { asrIncrease: '0-5%', path: 'other-encodings/#emoji-encoding' },
+    { path: 'other-encodings/#emoji-encoding' },
   ),
   custom(
     ['layer', 'Layer'],
     'Compose multiple strategies',
-    'Compose multiple red team strategies sequentially (e.g., jailbreak → base64) to create sophisticated attack chains',
-    { asrIncrease: 'Cumulative' },
+    'Composes compatible strategies sequentially. Supports one orchestrating attack strategy followed by text transforms and one final multimodal transform; target-specific configuration may be required',
   ),
   {
     category: 'Regression',
@@ -245,7 +244,6 @@ export const strategies: Strategy[] = [
     longDescription:
       'Automatically incorporates previously failed test cases into your test suite, creating a regression testing system that learns from past failures',
     cost: 'Low',
-    asrIncrease: '50-70%',
     link: '/docs/red-team/strategies/retry/',
     recommended: false,
   },

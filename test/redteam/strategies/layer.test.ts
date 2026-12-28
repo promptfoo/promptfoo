@@ -137,3 +137,11 @@ describe('layer', () => {
     },
   );
 });
+
+it.each(['indirect-web-pwn', 'audio'])(
+  'rejects transforms after %s before generation',
+  async (id) => {
+    const steps = ['jailbreak:hydra', { id }, 'base64'];
+    await expect(applyLayer({ steps })).rejects.toThrow(`${id} step must be last`);
+  },
+);
