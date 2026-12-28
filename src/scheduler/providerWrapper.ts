@@ -5,8 +5,12 @@
  * code paths that bypass the main evaluator.
  */
 
-import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
+import {
+  composeResponseHeadersObservers,
+  preserveResponseHeadersObserverErrorResponse,
+} from '../util/fetch/responseHeadersObserver';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
+import { accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
@@ -148,27 +152,34 @@ export function createProviderRateLimitOptions(
         return result;
       }
       const tokenUsage: Partial<TokenUsage> = {};
-      let combinedCost = 0;
-      let hasCost = false;
-      const attempts = [...retryResults, result];
-      const billed = attempts.filter((response) => !response.cached);
-      // A cached completion may carry a logical replay cost. Account only
-      // for live attempts when the call also incurred real requests.
-      for (const response of billed.length ? billed : attempts) {
-        accumulateRetryTokenUsage(tokenUsage, response);
+      let cost: number | undefined;
+      let incurredCost: number | undefined;
+      for (const response of [...retryResults, result]) {
+        if (response === result && result.cached) {
+          // Earlier requests were live. Only the shared completion is replayed.
+          const replay: Partial<TokenUsage> = {};
+          accumulateRetryTokenUsage(replay, result);
+          accumulateResponseTokenUsage(tokenUsage, { cached: true, tokenUsage: replay });
+        } else {
+          accumulateRetryTokenUsage(tokenUsage, response);
+        }
         if (isSafeCost(response.cost)) {
-          combinedCost += response.cost;
-          hasCost = true;
+          cost = (cost ?? 0) + response.cost;
+        }
+        const paid = response.incurredCost ?? (response.cached ? 0 : response.cost);
+        if (isSafeCost(paid)) {
+          incurredCost = (incurredCost ?? 0) + paid;
         }
       }
-      const resultWithoutCost = { ...result };
-      delete resultWithoutCost.cost;
-      return {
-        ...resultWithoutCost,
-        ...(result.cached && billed.length > 0 && { cached: false }),
+      const { cost: _cost, incurredCost: _paid, ...rest } = result;
+      return preserveResponseHeadersObserverErrorResponse(result, {
+        ...rest,
+        ...(result.cached && { cached: false }),
         tokenUsage,
-        ...(hasCost && Number.isFinite(combinedCost) && { cost: combinedCost }),
-      };
+        ...(isSafeCost(cost) && { cost }),
+        ...(isSafeCost(incurredCost) &&
+          (result.incurredCost !== undefined || incurredCost !== cost) && { incurredCost }),
+      });
     },
   };
 }

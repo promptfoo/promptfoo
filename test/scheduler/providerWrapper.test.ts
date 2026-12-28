@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  createProviderRateLimitOptions,
   isRateLimitWrapped,
   wrapProvidersWithRateLimiting,
   wrapProviderWithRateLimiting,
@@ -270,16 +269,37 @@ it.each([true, false])(
   },
 );
 
-it('charges only the live retry when the completion was shared', () => {
-  const result = createProviderRateLimitOptions().finalizeResult!(
-    { cached: true, isRefusal: true, cost: 0.05 },
-    [{ cost: 0.02 }],
-  );
-  expect(result).toMatchObject({
+it('retains the cost of a paid retry that joins a cached refusal', async () => {
+  vi.useFakeTimers();
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({
+      error: 'busy',
+      metadata: { retryableErrorKind: 'transient_availability' },
+      cost: 0.02,
+      tokenUsage: { prompt: 4, total: 4 },
+    })
+    .mockResolvedValueOnce({
+      cached: true,
+      isRefusal: true,
+      cost: 0.05,
+      tokenUsage: { completion: 6, total: 6 },
+    });
+  const pending = wrap(request).callApi('x');
+  await vi.runAllTimersAsync();
+  expect(await pending).toMatchObject({
+    cost: 0.07,
+    incurredCost: 0.02,
     cached: false,
     isRefusal: true,
-    cost: 0.02,
-    tokenUsage: { numRequests: 1 },
+    tokenUsage: {
+      numRequests: 2,
+      prompt: 4,
+      completion: 6,
+      total: 10,
+      cached: 6,
+      incurredTokenUsage: { prompt: 4, total: 4, numRequests: 1 },
+    },
   });
 });
 

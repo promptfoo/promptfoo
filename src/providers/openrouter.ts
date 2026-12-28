@@ -3,6 +3,7 @@ import logger from '../logger';
 import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
+  composeResponseHeadersObservers,
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
@@ -214,29 +215,35 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
     );
   }
 
+  private accounting(
+    { data, cached: hit, coalesced }: FetchWithCacheResult<OpenRouterChatCompletionResponse>,
+    config: OpenAiBillingConfig,
+  ) {
+    const cached = hit || coalesced === true;
+    return {
+      tokenUsage: getTokenUsageWithRequestCount(data, cached),
+      cached,
+      cost: data ? this.calculateResponseCost(data, config) : undefined,
+      metadata: data ? getOpenRouterBillingMetadata(data) : undefined,
+    };
+  }
+
   private getRefusalResponse(
-    {
-      data,
-      cached: cacheHit,
-      coalesced,
-      status,
-      statusText,
-      headers,
-    }: FetchWithCacheResult<OpenRouterChatCompletionResponse>,
+    response: FetchWithCacheResult<OpenRouterChatCompletionResponse>,
     config: OpenAiBillingConfig,
     jsonSchemaFormat: boolean,
   ): ProviderResponse | undefined {
-    const cached = cacheHit || coalesced === true;
+    const { data, status, statusText, headers } = response;
     const policy = getOpenAiPolicyRefusal(data, true);
     if (policy) {
+      const accounting = this.accounting(response, config);
       return {
         output:
           policy.partialOutput === undefined
             ? policy.message
             : getOpenAiPartialOutput(policy.partialOutput, jsonSchemaFormat),
-        ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
-        cached,
-        cost: this.calculateResponseCost(data, config),
+        ...accounting,
+        tokenUsage: data.usage ? accounting.tokenUsage : undefined,
         isRefusal: true,
         guardrails: {
           flagged: true,
@@ -245,7 +252,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         },
         raw: data,
         metadata: {
-          ...getOpenRouterBillingMetadata(data),
+          ...accounting.metadata,
           ...(policy.code ? { providerPolicy: { code: policy.code } } : {}),
           http: { status, statusText, headers: headers ?? {} },
         },
@@ -276,13 +283,10 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         : message.content
           ? getOpenAiPartialOutput(message.content, jsonSchemaFormat)
           : message.refusal || 'Content filtered by the model provider.',
-      tokenUsage: getTokenUsageWithRequestCount(data, cached),
-      cached,
-      cost: this.calculateResponseCost(data, config),
+      ...this.accounting(response, config),
       isRefusal: true,
       guardrails: { flagged: true },
       raw: data,
-      metadata: getOpenRouterBillingMetadata(data),
       ...(finishReason && { finishReason }),
     };
   }
@@ -311,16 +315,15 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       };
     }
 
-    let data: OpenRouterChatCompletionResponse;
-    let status: number;
-    let statusText: string;
-    let cached = false;
-    let deleteFromCache: (() => Promise<void>) | undefined;
-    let responseHeaders: Record<string, string> | undefined;
+    // Track caller failures even for direct calls without the scheduler's observer.
+    const observer =
+      callApiOptions?.onResponseHeaders &&
+      composeResponseHeadersObservers(() => {}, callApiOptions.onResponseHeaders);
+    let response: FetchWithCacheResult<OpenRouterChatCompletionResponse>;
     let completedResponse: FetchWithCacheResult<OpenRouterChatCompletionResponse> | undefined;
 
     try {
-      const response = await fetchWithCache<OpenRouterChatCompletionResponse>(
+      response = await fetchWithCache<OpenRouterChatCompletionResponse>(
         appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
         {
           method: 'POST',
@@ -343,14 +346,12 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           }
           completedResponse = response;
           if (response.headers && getOpenAiGatewayRateLimitKind(response.data) !== 'quota') {
-            callApiOptions?.onResponseHeaders?.(response.headers);
+            observer?.(response.headers);
           }
         },
-        callApiOptions?.onResponseHeaders
-          ? (backoff) => callApiOptions.onResponseHeaders?.(backoff.headers, backoff)
-          : undefined,
+        observer ? (backoff) => observer(backoff.headers, backoff) : undefined,
       );
-      ({ data, cached, status, statusText, deleteFromCache, headers: responseHeaders } = response);
+      const { data, status, statusText, deleteFromCache, headers } = response;
 
       const refusal = this.getRefusalResponse(response, config, jsonSchemaFormat);
       if (refusal) {
@@ -358,6 +359,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       }
       const choiceError = data?.error ? undefined : getOpenAiChatChoiceError(data);
       if (choiceError) {
+        const accounting = this.accounting(response, config);
         await deleteFromCache?.();
         const rateLimitKind = getOpenAiGatewayRateLimitKind(data);
         // The gateway classifier (provider_code/error_type aware) wins over
@@ -366,13 +368,12 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         const choiceKind = rateLimitKind ? undefined : getChoiceErrorKind(choiceError.error);
         return {
           error: `API error: ${choiceError.error.message}`,
-          ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
-          cached,
-          cost: this.calculateResponseCost(data, config),
+          ...accounting,
+          tokenUsage: data.usage ? accounting.tokenUsage : undefined,
           raw: data,
           finishReason: 'error',
           metadata: {
-            ...getOpenRouterBillingMetadata(data),
+            ...accounting.metadata,
             ...(rateLimitKind
               ? { rateLimitKind }
               : choiceKind?.rateLimitKind
@@ -381,7 +382,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
             ...(choiceKind?.retryableErrorKind
               ? { retryableErrorKind: choiceKind.retryableErrorKind }
               : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
+            http: { status, statusText, headers: headers ?? {} },
           },
         };
       }
@@ -391,7 +392,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
           metadata: {
             ...(rateLimitKind ? { rateLimitKind } : {}),
-            http: { status, statusText, headers: responseHeaders ?? {} },
+            http: { status, statusText, headers: headers ?? {} },
           },
         };
       }
@@ -402,32 +403,34 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       }
       throwIfAborted(abortSignal);
     } catch (err) {
-      const refusal =
-        completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
-      const observer = callApiOptions?.onResponseHeaders;
+      const observerFailed = isResponseHeadersObserverError(observer, err);
       if (
-        !isResponseHeadersObserverError(observer, err) &&
+        !observerFailed &&
         isCallerAbortError(err, abortSignal, {
+          // The publication wait links cancellation to the signal's reason.
           requireReasonMatch: completedResponse !== undefined,
         })
       ) {
+        // A completed refusal still belongs to this call while its cache write
+        // settles independently. Ordinary output remains cancellable.
+        const refusal =
+          completedResponse && this.getRefusalResponse(completedResponse, config, jsonSchemaFormat);
         if (refusal) {
           return refusal;
         }
         throwIfAborted(abortSignal);
       }
-      const error = `API call error: ${String(err)}`;
-      logger.error(error);
+      logger.error(`API call error: ${String(err)}`);
+      const failure = getOpenAiRateLimitResponse(err, completedResponse?.headers) ?? {
+        error: `API call error: ${String(err)}`,
+      };
       return preserveResponseHeadersObserverError(observer, err, {
-        ...(getOpenAiRateLimitResponse(err, responseHeaders) ?? { error }),
-        ...(refusal && {
-          cost: refusal.cost,
-          tokenUsage: refusal.tokenUsage,
-          cached: refusal.cached,
-        }),
+        ...(observerFailed && completedResponse && this.accounting(completedResponse, config)),
+        ...failure,
       });
     }
 
+    const { data, deleteFromCache } = response;
     if (data?.error) {
       return {
         error: formatOpenAiError(data as OpenAIErrorResponse),
@@ -449,11 +452,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           data === null || data === undefined
             ? 'Malformed response data: null'
             : 'Malformed response data: expected choices[0].message',
-        tokenUsage: getTokenUsageWithRequestCount(data, cached),
-        cached,
-        // error paths can reach here with a null body; no data, no cost
-        cost: data ? this.calculateResponseCost(data, config) : undefined,
-        metadata: data ? getOpenRouterBillingMetadata(data) : undefined,
+        ...this.accounting(response, config),
       };
     }
 
@@ -465,10 +464,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       await deleteFromCache?.();
       return {
         error: 'API error: OpenRouter provider returned a generation error',
-        tokenUsage: getTokenUsageWithRequestCount(data, cached),
-        cached,
-        cost: this.calculateResponseCost(data, config),
-        metadata: getOpenRouterBillingMetadata(data),
+        ...this.accounting(response, config),
         finishReason,
       };
     }
@@ -483,10 +479,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       await deleteFromCache?.();
       return {
         error: 'Malformed response data: unusable choices[0].message',
-        tokenUsage: getTokenUsageWithRequestCount(data, cached),
-        cached,
-        cost: this.calculateResponseCost(data, config),
-        metadata: getOpenRouterBillingMetadata(data),
+        ...this.accounting(response, config),
         ...(finishReason && { finishReason }),
       };
     }
@@ -503,10 +496,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           transcript: typeof audio.transcript === 'string' ? audio.transcript : undefined,
           format: typeof audio.format === 'string' ? audio.format : (body.audio?.format ?? 'wav'),
         },
-        tokenUsage: getTokenUsageWithRequestCount(data, cached),
-        cached,
-        cost: this.calculateResponseCost(data, config),
-        metadata: getOpenRouterBillingMetadata(data),
+        ...this.accounting(response, config),
         ...(finishReason && { finishReason }),
       };
     }
@@ -551,10 +541,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
 
     return {
       output,
-      tokenUsage: getTokenUsageWithRequestCount(data, cached),
-      cached,
-      cost: this.calculateResponseCost(data, config),
-      metadata: getOpenRouterBillingMetadata(data),
+      ...this.accounting(response, config),
       ...(finishReason && { finishReason }),
     };
   }
