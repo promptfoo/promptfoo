@@ -33,6 +33,7 @@ export interface TraceSpan {
 }
 
 export interface TraceContextData {
+  incomplete?: boolean;
   traceId: string;
   spans: TraceSpan[];
   insights: string[];
@@ -455,6 +456,9 @@ async function fetchFromExternalProvider(
         traceId,
         spans: traceSpans,
         insights,
+        ...((result.incomplete || validSpans.length !== result.spans.length) && {
+          incomplete: true,
+        }),
         fetchedAt: result.fetchedAt,
       };
     } catch (error) {

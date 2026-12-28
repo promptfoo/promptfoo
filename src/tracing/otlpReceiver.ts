@@ -16,7 +16,13 @@ import {
   PROMPTFOO_RESOURCE_ATTR_PARENT_SPAN_ID,
   PROMPTFOO_RESOURCE_ATTR_TRACE_ID,
 } from './resourceAttributes';
-import { getTraceStore, type ParsedTrace, type SpanData, type TraceStore } from './store';
+import {
+  getTraceStore,
+  type ParsedTrace,
+  type SpanData,
+  type TraceStore,
+  UNRELIABLE_SPAN_ATTRIBUTE,
+} from './store';
 
 interface OTLPAttribute {
   key: string;
@@ -42,6 +48,7 @@ interface OTLPSpan {
   startTimeUnixNano: string;
   endTimeUnixNano?: string;
   attributes?: OTLPAttribute[];
+  droppedAttributesCount?: number;
   status?: {
     code: number;
     message?: string;
@@ -59,6 +66,7 @@ interface OTLPScopeSpan {
 interface OTLPResourceSpan {
   resource?: {
     attributes?: OTLPAttribute[];
+    droppedAttributesCount?: number;
   };
   scopeSpans: OTLPScopeSpan[];
 }
@@ -380,11 +388,15 @@ export class OTLPReceiver {
     const scrubEcho = <T extends string | undefined>(value: T): T =>
       typeof value === 'string' && redactedSourceValues.has(value) ? ('[REDACTED]' as T) : value;
 
+    const redactedAttributes = this.redactAttributes(attributes, redactAttributePatterns);
+    if (attributes[UNRELIABLE_SPAN_ATTRIBUTE] === true) {
+      redactedAttributes[UNRELIABLE_SPAN_ATTRIBUTE] = true;
+    }
     return {
       ...span,
       name: scrubEcho(span.name),
       statusMessage: scrubEcho(span.statusMessage),
-      attributes: this.redactAttributes(attributes, redactAttributePatterns),
+      attributes: redactedAttributes,
     };
   }
 
@@ -593,7 +605,7 @@ export class OTLPReceiver {
           traceId,
           evaluationId: info.evaluationId,
           testCaseId: info.testCaseId,
-          metadata: this.getTraceMetadata(info),
+          metadata: { ...this.getTraceMetadata(info), promptfooTraceEvidence: 'partial' },
         });
       } catch (error) {
         // Trace might already exist, which is fine
@@ -672,6 +684,7 @@ export class OTLPReceiver {
     for (const resourceSpan of body.resourceSpans) {
       // Extract resource attributes if needed
       const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes);
+      const resourceLostAttributes = (resourceSpan.resource?.droppedAttributesCount ?? 0) > 0;
       logger.debug(
         `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes`,
       );
@@ -695,6 +708,9 @@ export class OTLPReceiver {
             'otel.scope.version': scopeSpan.scope?.version,
             'otel.span.kind': spanKindName,
             'otel.span.kind_code': span.kind,
+            ...(resourceLostAttributes || (span.droppedAttributesCount ?? 0) > 0
+              ? { [UNRELIABLE_SPAN_ATTRIBUTE]: true }
+              : {}),
           };
 
           traces.push({
@@ -842,19 +858,21 @@ export class OTLPReceiver {
 
   private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ParsedTrace[] {
     const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, 'protobuf');
+    const resourceLostAttributes = (resourceSpan.resource?.droppedAttributesCount ?? 0) > 0;
     logger.debug(
       `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes from protobuf`,
     );
 
     return (resourceSpan.scopeSpans || []).flatMap((scopeSpan) =>
       (scopeSpan.spans || []).map((span) =>
-        this.createDecodedParsedTrace(resourceAttributes, scopeSpan, span),
+        this.createDecodedParsedTrace(resourceAttributes, resourceLostAttributes, scopeSpan, span),
       ),
     );
   }
 
   private createDecodedParsedTrace(
     resourceAttributes: Record<string, any>,
+    resourceLostAttributes: boolean,
     scopeSpan: DecodedScopeSpans,
     span: DecodedSpan,
   ): ParsedTrace {
@@ -882,6 +900,9 @@ export class OTLPReceiver {
           'otel.scope.version': scopeSpan.scope?.version,
           'otel.span.kind': spanKindName,
           'otel.span.kind_code': spanKindCode,
+          ...(resourceLostAttributes || (span.droppedAttributesCount ?? 0) > 0
+            ? { [UNRELIABLE_SPAN_ATTRIBUTE]: true }
+            : {}),
         },
         statusCode: span.status?.code,
         statusMessage: span.status?.message,

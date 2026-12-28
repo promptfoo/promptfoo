@@ -105,5 +105,25 @@ it('skips malformed batches, scopes, identifiers and unrelated traces while pres
     { name: 'target.call', attributes: { 'service.name': 'target-service' } },
     { name: 'setup' },
   ]);
+  expect(result?.incomplete).toBe(true);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('7 malformed spans'));
 });
+
+it.each([true, false])(
+  'applies the capture limit to unique spans (extra ID: %s)',
+  async (extra) => {
+    const spans = Array.from({ length: 10_001 }, (_, i) => ({
+      traceId,
+      name: 'call',
+      startTimeUnixNano: '1000000',
+      spanId: (i + 1).toString(16).padStart(16, '0'),
+    }));
+    if (!extra) {
+      spans[10_000] = spans[0];
+    }
+    network({ batches: [{ scopeSpans: [{ spans }] }] });
+    const result = await createTraceProvider(config).fetchTrace(traceId);
+    expect(result?.incomplete).toBe(extra);
+    expect(result?.spans).toHaveLength(10_000);
+  },
+);

@@ -255,7 +255,10 @@ export class TempoProvider implements TraceProvider {
     return headers;
   }
 
-  private transformSpans(data: TempoTraceResponse, traceId: string): SpanData[] {
+  private transformSpans(
+    data: TempoTraceResponse,
+    traceId: string,
+  ): Omit<FetchTraceResult, 'fetchedAt'> {
     const spans: SpanData[] = [];
     const seenSpanIds = new Set<string>();
     let malformedSpans = 0;
@@ -272,10 +275,6 @@ export class TempoProvider implements TraceProvider {
           continue;
         }
         for (const span of scopeSpan.spans) {
-          if (spans.length >= MAX_SPANS) {
-            return spans;
-          }
-
           try {
             const normalizedSpan = transformSpan(
               span,
@@ -284,6 +283,9 @@ export class TempoProvider implements TraceProvider {
               scopeSpan.scope?.name,
             );
             if (normalizedSpan && !seenSpanIds.has(normalizedSpan.spanId)) {
+              if (spans.length >= MAX_SPANS) {
+                return { spans, incomplete: true };
+              }
               seenSpanIds.add(normalizedSpan.spanId);
               spans.push(normalizedSpan);
             }
@@ -298,7 +300,7 @@ export class TempoProvider implements TraceProvider {
       logger.warn(`[TempoProvider] Skipped ${malformedSpans} malformed spans`);
     }
 
-    return spans;
+    return { spans, incomplete: malformedSpans > 0 };
   }
 
   async fetchTrace(traceId: string, options?: FetchTraceOptions): Promise<FetchTraceResult | null> {
@@ -328,9 +330,8 @@ export class TempoProvider implements TraceProvider {
       throw new TraceProviderError('Tempo returned an invalid trace response');
     }
 
-    const spans = this.transformSpans(data, traceId);
     return {
-      spans,
+      ...this.transformSpans(data, traceId),
       fetchedAt: Date.now(),
     };
   }

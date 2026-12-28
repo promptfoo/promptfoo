@@ -225,20 +225,15 @@ Python snake_case fields are automatically mapped to camelCase:
 
 ## Using trace data
 
-When [tracing is enabled](/docs/tracing/), OpenTelemetry trace data is available in the optional `context["trace"]` dictionary. This allows you to write assertions based on the execution flow:
+Promptfoo supplies spans in `context['trace']` when a trace is available. If your assertion requires trace evidence, fail when the trace is missing or empty. [Configure tracing](/docs/tracing/).
 
 ```py
 def get_assert(output, context):
-    # Check if trace data is available
-    trace = context.get('trace')
-    if trace is None:
-        # Tracing not enabled, skip trace-based checks
-        return True
+    spans = (context.get('trace') or {}).get('spans', [])
+    if not spans:
+        return {'pass': False, 'score': 0, 'reason': 'No trace spans available'}
 
-    # Access trace spans
-    spans = trace['spans']
-
-    # OpenTelemetry span status: 0 = UNSET, 1 = OK, 2 = ERROR
+    # OpenTelemetry span status 2 means ERROR.
     error_spans = [s for s in spans if s.get('statusCode') == 2]
     if error_spans:
         return {
@@ -279,18 +274,10 @@ tests:
     assert:
       - type: python
         value: |
-          # Ensure retrieval happened before response generation
-          trace = context.get('trace')
-          if trace is None:
-              return True
-
-          spans = trace['spans']
-          retrieval_span = next((s for s in spans if 'retrieval' in s['name']), None)
-          generation_span = next((s for s in spans if 'generation' in s['name']), None)
-
-          if retrieval_span is None or generation_span is None:
-              return False
-          return retrieval_span['startTime'] < generation_span['startTime']
+          spans = (context.get('trace') or {}).get('spans', [])
+          retrieval = next((s for s in spans if 'retrieval' in s['name']), None)
+          generation = next((s for s in spans if 'generation' in s['name']), None)
+          return bool(retrieval and generation and retrieval['startTime'] < generation['startTime'])
 ```
 
 ## Overriding the Python binary

@@ -1,12 +1,14 @@
 import { readFile } from 'node:fs/promises';
 
 import { createClient } from '@libsql/client/node';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { spansTable, tracesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
-import { TraceStore } from '../../src/tracing/store';
+import { TraceStore, UNRELIABLE_SPAN_ATTRIBUTE } from '../../src/tracing/store';
+import { createDeferred } from '../util/utils';
 
 import type { SpanData, TraceSpanQueryOptions } from '../../src/tracing/store';
 
@@ -81,20 +83,264 @@ describe('TraceStore span persistence', () => {
     }));
   }
 
+  it('atomically captures target span IDs and preserves the full stored timeline', async () => {
+    const traceId = 'capture-target-spans';
+    await create(traceId);
+    const db = await getDb();
+    await db
+      .update(tracesTable)
+      .set({ metadata: { promptfooTraceEvidence: 'partial', policy: 'keep' } })
+      .where(eq(tracesTable.traceId, traceId));
+    await store.addSpans(traceId, [
+      {
+        spanId: 'target',
+        name: 'grader target',
+        startTime: 1,
+        attributes: { 'promptfoo.span.role': 'grader' },
+      },
+    ]);
+    await store.setTraceEvidence(traceId, 'complete', ['target']);
+    await store.addSpans(traceId, [
+      { spanId: 'later-grader', name: 'grader javascript', startTime: 2 },
+    ]);
+    const saved = await store.getTrace(traceId);
+    expect(saved?.metadata).toEqual({
+      promptfooTraceEvidence: 'complete',
+      promptfooTraceSpanIds: ['target'],
+      policy: 'keep',
+    });
+    expect(saved?.spans).toHaveLength(2);
+
+    await store.setTraceEvidence(traceId, 'partial');
+    expect((await store.getTrace(traceId))?.metadata).toEqual({
+      promptfooTraceEvidence: 'partial',
+      policy: 'keep',
+    });
+    await store.setTraceEvidence(traceId, 'unavailable');
+    expect((await store.getTrace(traceId))?.metadata).toEqual({
+      promptfooTraceEvidence: 'unavailable',
+      policy: 'keep',
+    });
+  });
+
+  it('captures known active target IDs together with already stored remote spans', async () => {
+    const traceId = 'partial-target-membership';
+    await create(traceId);
+    await store.addSpans(traceId, [{ spanId: 'remote', name: 'remote.target', startTime: 1 }]);
+    await store.setTraceEvidence(traceId, 'partial', ['active', 'remote']);
+    expect((await store.getTrace(traceId))?.metadata).toEqual({
+      promptfooTraceEvidence: 'partial',
+      promptfooTraceSpanIds: ['active', 'remote'],
+    });
+  });
+
+  it('retains partial evidence when the capture snapshot cannot be saved', async () => {
+    const traceId = 'failed-capture';
+    await create(traceId);
+    const db = await getDb();
+    await db
+      .update(tracesTable)
+      .set({ metadata: { promptfooTraceEvidence: 'partial', promptfooTraceSpanIds: [] } })
+      .where(eq(tracesTable.traceId, traceId));
+    await store.addSpans(traceId, [{ spanId: 'target', name: 'work', startTime: 1 }]);
+    const write = vi.spyOn(db, 'runGuardedWrite').mockRejectedValueOnce(new Error('database busy'));
+    try {
+      await store.setTraceEvidence(traceId, 'complete', ['target']);
+      expect((await store.getTrace(traceId))?.metadata).toEqual({
+        promptfooTraceEvidence: 'partial',
+        promptfooTraceSpanIds: [],
+      });
+      expect(await store.getSpans(traceId)).toHaveLength(1);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('retains evidence of attribute loss from any delivery of a span', async () => {
+    const traceId = 'duplicate-lossy-span';
+    await create(traceId);
+    const span = { spanId: 'target', name: 'first', startTime: 1 };
+
+    await store.addSpans(traceId, [{ ...span, attributes: { 'tool.name': 'search' } }]);
+    await store.addSpans(traceId, [
+      {
+        ...span,
+        name: 'second',
+        attributes: { [UNRELIABLE_SPAN_ATTRIBUTE]: true },
+      },
+    ]);
+    await store.addSpans(traceId, [span]);
+
+    expect((await store.getTrace(traceId))?.spans).toEqual([
+      expect.objectContaining({
+        ...span,
+        attributes: { 'tool.name': 'search', [UNRELIABLE_SPAN_ATTRIBUTE]: true },
+      }),
+    ]);
+  });
+
+  it('retries a locked span transaction while its deadline permits', async () => {
+    const traceId = 'contended-insertion';
+    await create(traceId);
+    const db = await getDb();
+    const transaction = vi.spyOn(db, 'runGuardedWrite');
+    const blocker = createClient({ url: 'file::memory:?cache=shared' });
+    const lock = await blocker.transaction('write');
+    try {
+      const pending = store.addSpans(traceId, [{ spanId: 'target', name: 'work', startTime: 1 }], {
+        deadline: Date.now() + 5_000,
+      });
+      const stored = pending.catch((error: unknown) => error);
+      await vi.waitFor(() => expect(transaction).toHaveBeenCalled());
+      await expect(transaction.mock.results[0].value).rejects.toThrow(/locked|busy/i);
+      await lock.rollback();
+      await expect(stored).resolves.toEqual({ stored: true });
+      await expect(store.getSpans(traceId)).resolves.toHaveLength(1);
+    } finally {
+      lock.close();
+      blocker.close();
+      transaction.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    'discards a cancelled span write queued behind a transaction (skipTraceCheck=%s)',
+    async (skipTraceCheck) => {
+      const traceId = 'cancelled-insertion';
+      await create(traceId);
+      const db = await getDb();
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const holding = db.transaction(async () => {
+        started.resolve();
+        await release.promise;
+      });
+      await started.promise;
+
+      const controller = new AbortController();
+      const queued = store
+        .addSpans(traceId, [{ spanId: 'late', name: 'target.call', startTime: 1 }], {
+          abortSignal: controller.signal,
+          skipTraceCheck,
+        })
+        .catch((error: unknown) => error);
+      // Let addSpans reach the database queue before cancellation.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      controller.abort(new Error('Import deadline reached'));
+      release.resolve();
+      await holding;
+
+      const outcome = await queued;
+      await expect(store.getSpans(traceId)).resolves.toEqual([]);
+      expect(outcome).toBe(controller.signal.reason);
+    },
+  );
+
+  it('rolls back an insert that crosses its deadline before the abort timer can run', async () => {
+    const traceId = 'late-native-insertion';
+    await create(traceId);
+    const deadline = Date.now() + 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline - 1);
+    const signal = new AbortController().signal;
+    try {
+      const span = {
+        spanId: 'late',
+        name: 'target.call',
+        startTime: 1,
+        // The SQLite driver serializes attributes during the insert.
+        attributes: {
+          toJSON: () => {
+            clock.mockReturnValue(deadline);
+            return {};
+          },
+        },
+      };
+      await expect(
+        store.addSpans(traceId, [span], { abortSignal: signal, deadline }),
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(signal.aborted).toBe(false);
+      await expect(store.getSpans(traceId)).resolves.toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('joins concurrent guarded span writes to the outer transaction', async () => {
+    const traceId = 'nested-guarded-write';
+    await create(traceId);
+    const db = await getDb();
+    const span = { spanId: 'healthy', name: 'work', startTime: 1 };
+    const options = { deadline: Date.now() + 5000, skipTraceCheck: true };
+    const cancelled = new Error('Cancel one write');
+    await expect(
+      db.transaction(async (tx) => {
+        const outcomes = await Promise.allSettled([
+          store.addSpans(traceId, [span], options),
+          store.addSpans(traceId, [{ ...span, spanId: 'cancelled' }], {
+            ...options,
+            abortSignal: AbortSignal.abort(cancelled),
+          }),
+        ]);
+        expect(outcomes).toEqual([
+          { status: 'fulfilled', value: { stored: true } },
+          { status: 'rejected', reason: cancelled },
+        ]);
+        const rows = await tx.select().from(spansTable).where(eq(spansTable.traceId, traceId));
+        expect(rows.map((row) => row.spanId)).toEqual(['healthy']);
+        throw new Error('Rollback outer transaction');
+      }),
+    ).rejects.toThrow('Rollback outer transaction');
+
+    await expect(store.getSpans(traceId)).resolves.toEqual([]);
+  });
+
+  it('does not queue a late evidence update behind an unrelated transaction', async () => {
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const db = await getDb();
+    const holding = db.transaction(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const watchdog = setTimeout(release.resolve, 500);
+    try {
+      await store.setTraceEvidence(traceId, 'complete', []);
+    } finally {
+      clearTimeout(watchdog);
+      release.resolve();
+      await holding;
+    }
+    expect(await store.getTraceMetadata(traceId)).not.toHaveProperty('promptfooTraceEvidence');
+  });
+
   it('persists large span exports without exceeding SQLite parameter limits', async () => {
     await create('large-export');
     const spans = makeSpans(12_000);
     await store.addSpans('large-export', [...spans, spans[0]]);
     expect(await store.getSpans('large-export')).toHaveLength(12_000);
+    await store.setTraceEvidence('large-export', 'complete', []);
+    const snapshot = await store.getTraceMetadata('large-export');
+    expect(snapshot?.promptfooTraceEvidence).toBe('partial');
+    expect(snapshot?.promptfooTraceSpanIds).toHaveLength(10_000);
   });
 
-  it('rolls back the entire export if a later batch fails', async () => {
-    await create('failed-export');
-    const spans = makeSpans(200);
-    spans.push({ spanId: 'invalid', name: 'operation', startTime: Number.NaN });
-    await expect(store.addSpans('failed-export', spans)).rejects.toThrow();
-    expect(await store.getSpans('failed-export')).toHaveLength(0);
-  });
+  it.each([false, true])(
+    'rolls back a failed multi-batch export (guarded: %s)',
+    async (guarded) => {
+      await create('failed-export');
+      const spans = makeSpans(200);
+      spans.push({ spanId: 'invalid', name: 'operation', startTime: Number.NaN });
+      await expect(
+        store.addSpans(
+          'failed-export',
+          spans,
+          guarded ? { deadline: Date.now() + 5000 } : undefined,
+        ),
+      ).rejects.toThrow();
+      expect(await store.getSpans('failed-export')).toHaveLength(0);
+    },
+  );
 
   it('keeps the first occurrence of a duplicate ID within one insertion', async () => {
     await insert([

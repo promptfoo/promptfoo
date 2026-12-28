@@ -1,6 +1,7 @@
 import { context, diag, propagation, trace } from '@opentelemetry/api';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { evaluate, runEval } from '../../src/evaluator';
 import logger from '../../src/logger';
@@ -359,6 +360,93 @@ async function run(provider: ApiProvider, options: Partial<RunEvalOptions> = {})
   return row;
 }
 
+it.each([
+  ['complete', true, true, true, false],
+  ['partial', true, false, true, false],
+  ['partial', true, true, true, true],
+  ['unavailable', false, true, true, false],
+  ['unavailable', true, true, false, false],
+] as const)(
+  'finalizes %s evidence even without assertions',
+  async (evidence, flushed, complete, reliable, enabled) => {
+    const provider = createMockProvider({ response: { output: 'ok' } });
+    const release = vi.fn();
+    vi.spyOn(sdk, 'trackLocalTrace').mockReturnValue({
+      seal: () => [],
+      flush: async () => flushed,
+      isComplete: () => complete,
+      isReliable: () => reliable,
+      release,
+    });
+    const row = await run(provider, {
+      testSuite: {
+        ...suite(provider),
+        tracing: {
+          enabled: true,
+          otlp: { http: { ...tracing.otlp.http, enabled } },
+        },
+      },
+    });
+    expect(await store.getTraceMetadata(row.traceId!)).toMatchObject({
+      promptfooTraceEvidence: evidence,
+    });
+    expect(release).toHaveBeenCalledOnce();
+  },
+);
+
+it('recognizes a delayed remote child when no local exporter owns the target', async () => {
+  let parentSpanId: string | undefined;
+  const provider = createMockProvider({
+    async callApi(_, ctx) {
+      parentSpanId = ctx!.traceparent!.split('-')[2];
+      return { output: 'ok' };
+    },
+  });
+  const row = await run(provider, {
+    testSuite: { ...suite(provider), tracing: { enabled: true } },
+  });
+  const traceId = row.traceId!;
+  await store.addSpans(traceId, [{ spanId, parentSpanId, name: 'late', startTime: 1 }]);
+  const result = await runAssertion({
+    assertion: { type: 'trace-span-count', value: { pattern: 'late', min: 1 } },
+    test: {},
+    providerResponse: { output: 'ok' },
+    traceId,
+    traceData: (await store.getTrace(traceId))!,
+  });
+  expect(result.pass).toBe(true);
+});
+
+it.each([false, true])(
+  'freezes Tempo membership and withholds absence after loss (%s)',
+  async (lost) => {
+    network().mockImplementation(async (url) => {
+      const traceId = String(url).split('/').pop()!;
+      const spans = [{ ...remoteSpan, traceId }];
+      if (lost) {
+        spans.push({ ...remoteSpan, traceId, spanId: 'invalid' });
+      }
+      return Response.json({ batches: [{ scopeSpans: [{ spans }] }] });
+    });
+    const assertion = { type: 'trace-span-count', value: { pattern: 'grader *', max: 0 } } as const;
+    const row = await run(createMockProvider({ response: { output: 'ok' } }), {
+      test: { assert: [assertion] },
+    });
+    expect(row.success).toBe(!lost);
+    await store.addSpans(row.traceId!, [{ spanId: 'grader', name: 'grader late', startTime: 2 }]);
+    const traceData = (await store.getTrace(row.traceId!))!;
+    expect(traceData.metadata?.promptfooTraceSpanIds).toContain(spanId);
+    const replay = await runAssertion({
+      assertion,
+      test: {},
+      providerResponse: { output: 'ok' },
+      traceId: row.traceId,
+      traceData,
+    });
+    expect(replay.pass).toBe(!lost);
+  },
+);
+
 describe('external trace collection', () => {
   it('renders chained suite credentials, scopes them to tracing and grades a span from the matching Tempo request', async () => {
     const http = network();
@@ -460,6 +548,9 @@ describe('external trace collection', () => {
       const http = network().mockResolvedValueOnce(new Response(null, { status: 404 }));
       const row = await run(createMockProvider({ response }), { test: { assert: [assertSpan] } });
       expect(http).toHaveBeenCalledTimes(1);
+      expect(await store.getTraceMetadata(row.traceId!)).toMatchObject({
+        promptfooTraceEvidence: 'partial',
+      });
       expect(row.success).toBe(false);
     },
   );
