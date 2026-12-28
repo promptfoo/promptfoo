@@ -5943,6 +5943,53 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5071063359 prunes skipped copies from the origin parent search', async () => {
+      // The scorer nests the retained group beneath its flattened
+      // child copy and returns the copy beside the group. The
+      // recorded original path must name the occurrence in the
+      // outside group, not the one inside its own copy, or the
+      // provenance is rejected after a reload and the copy stays
+      // skipped as legacy when the outside group is removed.
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const received = context!.componentResults!;
+          const group = received[0];
+          const copy = received[1];
+          const bad = received[2];
+          copy.componentResults = [group];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [copy, group, bad],
+          };
+        },
+      );
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [0], originalPath: [1, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        embedded.splice(1, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    });
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {

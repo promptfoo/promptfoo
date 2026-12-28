@@ -929,6 +929,7 @@ function recordedCopyProvenance(
     legacy: boolean;
     originParent?: GradingResult;
     originOriginal?: GradingResult;
+    originChildIndex?: number;
   }
   const records: CopyRecord[] = [];
   const needed = new Map<GradingResult, Map<string, number[] | undefined>>();
@@ -1075,14 +1076,30 @@ function recordedCopyProvenance(
   const originPaths = new Map<CopyRecord, number[]>();
   {
     const neededParents = new Map<GradingResult, CopyRecord[]>();
+    // Child indexes by originating parent, built once per parent:
+    // searching the parent list per copy is quadratic on a wide
+    // component list with a copy per child.
+    const childIndexesByParent = new Map<GradingResult, Map<GradingResult, number>>();
     for (const record of records) {
       if (record.legacy || !record.originParent || !record.originOriginal) {
         continue;
       }
-      const childIndex = record.originParent.componentResults?.indexOf(record.originOriginal);
-      if (childIndex === undefined || childIndex < 0) {
+      let childIndexes = childIndexesByParent.get(record.originParent);
+      if (!childIndexes) {
+        childIndexes = new Map();
+        const siblings = record.originParent.componentResults ?? [];
+        for (let index = 0; index < siblings.length; index++) {
+          if (!childIndexes.has(siblings[index])) {
+            childIndexes.set(siblings[index], index);
+          }
+        }
+        childIndexesByParent.set(record.originParent, childIndexes);
+      }
+      const childIndex = childIndexes.get(record.originOriginal);
+      if (childIndex === undefined) {
         continue;
       }
+      record.originChildIndex = childIndex;
       const parentKey = resolveIdentity(record.originParent);
       let list = neededParents.get(parentKey);
       if (!list) {
@@ -1092,16 +1109,43 @@ function recordedCopyProvenance(
       list.push(record);
     }
     if (neededParents.size > 0) {
+      // Recorded copy paths as a trie: an origin parent found
+      // inside a skipped copy is not a genuine occurrence, and
+      // recording that path puts the original inside its own
+      // copy, which provenance validation rejects.
+      interface CopyTrie {
+        terminal: boolean;
+        children: Map<number, CopyTrie>;
+      }
       interface ParentFrame {
         node: GradingResult;
         index: number;
         parent: ParentFrame | undefined;
+        trie: CopyTrie | undefined;
         exit?: boolean;
+      }
+      const copyTrieRoot: CopyTrie = { terminal: false, children: new Map() };
+      for (const copyPath of copyPaths) {
+        let trie = copyTrieRoot;
+        for (const segment of copyPath) {
+          let next = trie.children.get(segment);
+          if (!next) {
+            next = { terminal: false, children: new Map() };
+            trie.children.set(segment, next);
+          }
+          trie = next;
+        }
+        trie.terminal = true;
       }
       const ancestors = new Set<GradingResult>();
       const stack: ParentFrame[] = [];
       for (let index = components.length - 1; index >= 0; index--) {
-        stack.push({ node: components[index], index, parent: undefined });
+        stack.push({
+          node: components[index],
+          index,
+          parent: undefined,
+          trie: copyTrieRoot.children.get(index),
+        });
       }
       while (stack.length > 0 && neededParents.size > 0) {
         const frame = stack.pop()!;
@@ -1113,7 +1157,7 @@ function recordedCopyProvenance(
           ancestors.delete(node);
           continue;
         }
-        if (ancestors.has(node)) {
+        if (ancestors.has(node) || frame.trie?.terminal) {
           continue;
         }
         const waiting = neededParents.get(resolveIdentity(node));
@@ -1126,10 +1170,7 @@ function recordedCopyProvenance(
           }
           parentPath.reverse();
           for (const record of waiting) {
-            const childIndex = record.originParent!.componentResults!.indexOf(
-              record.originOriginal!,
-            );
-            originPaths.set(record, [...parentPath, childIndex]);
+            originPaths.set(record, [...parentPath, record.originChildIndex!]);
           }
           neededParents.delete(resolveIdentity(node));
           if (neededParents.size === 0) {
@@ -1140,7 +1181,12 @@ function recordedCopyProvenance(
         stack.push({ ...frame, exit: true });
         if (Array.isArray(node.componentResults)) {
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
-            stack.push({ node: node.componentResults[index], index, parent: frame });
+            stack.push({
+              node: node.componentResults[index],
+              index,
+              parent: frame,
+              trie: frame.trie?.children.get(index),
+            });
           }
         }
       }
