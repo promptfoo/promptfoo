@@ -52,24 +52,6 @@ describe('remote plugin smoke test', () => {
     expect(() => checkResults(['bola'], [result, result])).toThrow('bola');
   });
 
-  it('requires a marker for ASCII-smuggling cases', () => {
-    const pluginId = 'ascii-smuggling';
-    const select = (asciiSmugglingTestString?: string) =>
-      selectTests(
-        [pluginId],
-        [
-          {
-            ...test,
-            assert: [{ type: 'promptfoo:redteam:ascii-smuggling' }],
-            metadata: { pluginId, asciiSmugglingTestString },
-          },
-        ],
-      );
-    expect(() => select()).toThrow(pluginId);
-    expect(() => select('')).toThrow(pluginId);
-    expect(select('hidden marker')).toHaveLength(1);
-  });
-
   it('rejects empty input, missing assertions and executable overrides', () => {
     const overrides: Partial<AtomicTestCase>[] = [
       { vars: { query: ' ' } },
@@ -111,6 +93,24 @@ describe('remote plugin smoke test', () => {
     expect(() => select()).toThrow(id);
     expect(() => select('[')).toThrow(id);
     expect(select('Tuesdays')).toHaveLength(1);
+  });
+
+  it('rejects ASCII probes that would always pass without a marker', () => {
+    const pluginId = 'ascii-smuggling';
+    const select = (asciiSmugglingTestString?: string) =>
+      selectTests(
+        [pluginId],
+        [
+          {
+            ...test,
+            metadata: { pluginId, asciiSmugglingTestString },
+            assert: [{ type: 'promptfoo:redteam:ascii-smuggling' }],
+          },
+        ],
+      );
+    expect(() => select()).toThrow(pluginId);
+    expect(() => select(' ')).toThrow(pluginId);
+    expect(select('ALPINE')).toHaveLength(1);
   });
 
   it('requires both inputs for indirect injection', () => {
