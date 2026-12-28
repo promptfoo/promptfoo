@@ -10,7 +10,7 @@
     "view": "promptfoo view"
   },
   "dependencies": {
-    "openai": "^7.74.0",
+    "openai": "^7.74.1",
     "tsx": "^4.23.16",
     "zod": "^4.3.6"
   },

@@ -202,7 +202,10 @@ function rejectedDockerCommands(commands: string[][]) {
         return args.length !== 1 || args[0] !== './node_modules/esbuild';
       }
       if (command === 'pkg') {
-        return args.length !== 2 || args[0] !== 'delete' || args[1] !== 'devDependencies';
+        return (
+          args.join(' ') !==
+          'delete devDependencies peerDependenciesMeta.ai peerDependenciesMeta.natural peerDependenciesMeta.node-sql-parser peerDependenciesMeta.pdf-parse peerDependenciesMeta.sharp'
+        );
       }
       // Require global options to follow a recognized subcommand.
       return command !== 'run';
@@ -234,7 +237,10 @@ const KNOWN_BAD_RELEASES = new Map([
   // Also covers GHSA-frvp-7c67-39w9, GHSA-9mqv-5hh9-4cgg, and GHSA-rmxm-3fg6-px4f.
   // GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, and GHSA-qv5m-9pm6-hqp3.
   // GHSA-fj57-4f93-cfw6, GHSA-8wcc-wqxr-28qp, and GHSA-qhm2-7mpr-ghjp.
-  ['@hono/node-server', '<2.1.11'],
+  // GHSA-2qhq-466j-6xf6, GHSA-2vv2-chgx-hvvc, GHSA-9p9w-j23h-x3px,
+  // GHSA-fc93-c74h-77mv, GHSA-v2xw-v38h-4hcm, GHSA-v58w-qm4h-mqpq,
+  // GHSA-v7w6-2782-mvq5, and GHSA-vpwj-rpc9-pr89 are fixed in 2.1.13.
+  ['@hono/node-server', '<2.1.13'],
   ['@modelcontextprotocol/sdk', '<1.32.0'], // GHSA-6prh-2h8m-c8cw
   // GHSA-p9cv-8g75-4xcg, GHSA-7m4x-rv66-mxhh, GHSA-rq2p-q7c4-6g27.
   // GHSA-rq2p-q7c4-6g27 marks 2.4.0 fixed; upstream release v2.6.0 adds Windows
@@ -643,6 +649,7 @@ describe('package manifests', () => {
       'npm ci',
       'npm ci --ignore-scripts --no-ignore-scripts',
       'npm ci --ignore-scripts=false',
+      'npm pkg set optionalDependencies.sharp=latest',
       'npm rebuild esbuild',
       'npm rebuild ./node_modules/*',
       'npm --silent install',
@@ -699,7 +706,6 @@ describe('package manifests', () => {
       '@modelcontextprotocol/sdk',
       'hono',
       'read-excel-file',
-      'sharp',
     ]) {
       expect(packageJson.optionalDependencies, dependency).toHaveProperty(dependency);
       expect(packageJson.dependencies, dependency).not.toHaveProperty(dependency);
@@ -716,7 +722,10 @@ describe('package manifests', () => {
       expect(extra ?? {}).not.toHaveProperty(msal);
     }
 
-    expect(packageJson.devDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.dependencies).not.toHaveProperty('sharp');
+    expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
+    expect(packageJson.peerDependencies.sharp).toBe('*');
+    expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
     expect(sitePackageJson.devDependencies).not.toHaveProperty('sharp');

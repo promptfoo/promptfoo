@@ -12,6 +12,6 @@
   "author": "Promptfoo",
   "license": "MIT",
   "dependencies": {
-    "openai": "^7.74.0"
+    "openai": "^7.74.1"
   }
 }
