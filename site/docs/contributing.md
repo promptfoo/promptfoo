@@ -74,8 +74,7 @@ We particularly welcome contributions in the following areas:
    npm run dev
    ```
 
-   This will run the express server on port 15500 and the web UI on port 15501.
-   Both the API and UI will be automatically reloaded when you make changes.
+   The API defaults to port 15500 and the UI to [localhost:15501](http://localhost:15501). Both reload on edits. If you set `API_PORT=15501`, the UI starts on port 15502.
    Settings and drafts saved in browser local storage stay with the `localhost:3000` origin. Re-enter any custom API URL when you first use `localhost:15501`.
 
    :::info
@@ -342,33 +341,9 @@ Assertions define different ways to compare and validate the output of an LLM ag
 
 ## Contributing to the Web UI
 
-The web UI is written as a React app. It is exported as a static site and hosted by a local express server when bundled.
+Use `npm run dev` for the API and React app with fast refresh, or `npm run dev:app` for the UI alone.
 
-To run the web UI in dev mode:
-
-```bash
-npm run dev
-```
-
-This will host the web UI at http://localhost:15501. This allows you to hack on the React app quickly (with fast refresh). If you want to run the web UI without the express server, you can run:
-
-```bash
-npm run dev:app
-```
-
-To test the entire thing end-to-end, build the project and run it:
-
-```bash
-npm run build
-promptfoo view
-# Or: npm run dev
-```
-
-:::note
-
-This will not update the web UI if you make further changes to the code. You have to run `npm run build` again.
-
-:::
+To test the bundled UI, run `npm run build` and then `npm run local -- view`. Rebuild after editing the app.
 
 ## Python Contributions
 

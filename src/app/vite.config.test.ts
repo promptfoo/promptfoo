@@ -2,7 +2,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { build, normalizePath } from 'vite';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { vendorCodeSplittingGroups } from './vite.shared';
 
 it('selects the browser implementations only for their corresponding backend modules', async () => {
@@ -48,4 +48,16 @@ it('groups heavy dependencies while leaving Prism with its consumers', () => {
     expect(group(right)).toBe(group(left));
   }
   expect(group('prismjs')).toBeUndefined();
+});
+
+it.each([
+  [undefined, 15501],
+  ['15501', 15502],
+] as const)('reserves API_PORT=%s for the API', async (port, ui) => {
+  vi.stubEnv('API_PORT', port);
+  vi.stubEnv('VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL', '');
+  onTestFinished(() => vi.unstubAllEnvs());
+  vi.resetModules();
+  const config = await import('./vite.config');
+  expect(config.default.server.port).toBe(ui);
 });
