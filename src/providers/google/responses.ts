@@ -35,13 +35,7 @@ export class VertexResponsesProvider extends OpenAiResponsesProvider {
           'or set config.apiBaseUrl to an endpoint supplied during onboarding.',
       );
     }
-    const projectId =
-      this.config.projectId ||
-      resolveProviderEnv(this.env, [
-        'VERTEX_PROJECT_ID',
-        'GOOGLE_PROJECT_ID',
-        'GOOGLE_CLOUD_PROJECT',
-      ])?.value;
+    const projectId = GoogleAuthManager.configuredProjectId(this.config, this.env);
 
     if (!this.config.apiBaseUrl && !projectId) {
       throw new Error(

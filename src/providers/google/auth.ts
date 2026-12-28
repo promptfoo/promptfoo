@@ -130,6 +130,14 @@ export interface ApiKeyResult {
 
 export const AI_STUDIO_API_KEYS = ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'PALM_API_KEY'] as const;
 
+function projectEnvironment(env?: EnvOverrides) {
+  return resolveProviderEnv(env, [
+    'VERTEX_PROJECT_ID',
+    'GOOGLE_PROJECT_ID',
+    'GOOGLE_CLOUD_PROJECT',
+  ]);
+}
+
 /** Keep project-scoped Vertex Interactions targets on OAuth across API changes. */
 export function usesVertexExpressMode(
   config: GoogleProviderConfig,
@@ -162,8 +170,7 @@ export function usesVertexExpressMode(
   const hasProjectScopedOAuthConfig = Boolean(
     config.projectId ||
       config.googleAuthOptions?.projectId ||
-      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-        ?.value ||
+      projectEnvironment(env)?.value ||
       (effectiveRegion && effectiveRegion !== 'global'),
   );
   return (
@@ -190,6 +197,16 @@ export class GoogleAuthManager {
       getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
       getEnvString('GOOGLE_APPLICATION_CREDENTIALS')
     );
+  }
+
+  static configuredProjectId(config: { projectId?: string }, env?: EnvOverrides) {
+    const project = projectEnvironment(env);
+    if (project && project.name !== 'GOOGLE_CLOUD_PROJECT' && !config.projectId) {
+      logger.debug(
+        `[Google] ${project.name} is not a standard SDK env var. Consider using GOOGLE_CLOUD_PROJECT.`,
+      );
+    }
+    return config.projectId || project?.value;
   }
 
   /** Prefer explicit OAuth credentials over a scoped or ambient ADC filename. */
@@ -300,10 +317,7 @@ export class GoogleAuthManager {
       getProviderEnvString(env, 'GOOGLE_GENAI_USE_VERTEXAI') ??
       getEnvString('GOOGLE_GENAI_USE_VERTEXAI');
     const cloudProject = env?.GOOGLE_CLOUD_PROJECT ?? getEnvString('GOOGLE_CLOUD_PROJECT');
-    const hasProjectEnvironment = Boolean(
-      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-        ?.value,
-    );
+    const hasProjectEnvironment = Boolean(projectEnvironment(env)?.value);
 
     // SDK alignment: project/location and apiKey are mutually exclusive
     // Only applies to explicit config values, not env vars (matching SDK behavior)
@@ -388,11 +402,7 @@ export class GoogleAuthManager {
     }
 
     // 3. Auto-detect from config/env (explicit project/credentials suggests Vertex)
-    const hasProjectId = Boolean(
-      config.projectId ||
-        resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-          ?.value,
-    );
+    const hasProjectId = Boolean(config.projectId || projectEnvironment(env)?.value);
     const hasCredentials = Boolean(config.credentials);
 
     if (hasProjectId || hasCredentials) {
@@ -567,17 +577,7 @@ export class GoogleAuthManager {
     },
     env?: EnvOverrides,
   ): Promise<string> {
-    const project = resolveProviderEnv(env, [
-      'VERTEX_PROJECT_ID',
-      'GOOGLE_PROJECT_ID',
-      'GOOGLE_CLOUD_PROJECT',
-    ]);
-    if (project && project.name !== 'GOOGLE_CLOUD_PROJECT' && !config.projectId) {
-      logger.debug(
-        `[Google] ${project.name} is not a standard SDK env var. Consider using GOOGLE_CLOUD_PROJECT.`,
-      );
-    }
-    const configuredProjectId = config.projectId || project?.value;
+    const configuredProjectId = this.configuredProjectId(config, env);
     if (configuredProjectId) {
       return configuredProjectId;
     }

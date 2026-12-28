@@ -270,27 +270,20 @@ export class GoogleDecisionsProvider implements ApiProvider {
       throw new Error('Vertex Decisions authentication failed. Check Google Cloud credentials.');
     };
     const oauthOptions = GoogleAuthManager.getScopedOAuthOptions(config, env);
-    const { client, projectId: detectedProject } = await waitForPromiseWithAbort(
-      GoogleAuthManager.getOAuthClient(oauthOptions).catch(authFailure),
-      signal,
-    );
-    const project =
-      config.projectId ||
-      resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-        ?.value ||
-      detectedProject;
+    const { client, projectId } =
+      await GoogleAuthManager.getOAuthClient(oauthOptions).catch(authFailure);
+    signal?.throwIfAborted();
+    const project = GoogleAuthManager.configuredProjectId(config, env) || projectId;
     if (!project || !/^[a-zA-Z0-9][a-zA-Z0-9.:-]*$/.test(project)) {
       throw new Error('Vertex Decisions requires a valid projectId or GOOGLE_CLOUD_PROJECT.');
     }
     const url = `https://${getVertexApiHostForRegion(region)}/${version}/projects/${encodeURIComponent(project)}/locations/${region}/decisions`;
-    signal?.throwIfAborted();
-    const authHeaders = await waitForPromiseWithAbort(
-      Promise.resolve()
-        .then(() => client.getRequestHeaders(url))
-        .then((auth) => new Headers(auth))
-        .catch(authFailure),
-      signal,
-    );
+    let authHeaders: Headers;
+    try {
+      authHeaders = new Headers(await client.getRequestHeaders(url));
+    } catch (error) {
+      return authFailure(error);
+    }
     const token = authHeaders.get('authorization')?.match(/^Bearer (.+)$/i)?.[1];
     if (!token) {
       throw new Error('Vertex Decisions requires a Google OAuth access token.');
@@ -328,7 +321,7 @@ export class GoogleDecisionsProvider implements ApiProvider {
     const redact = (value: unknown) =>
       secret ? String(value).split(secret).join('[REDACTED]') : String(value);
     try {
-      const endpoint = await this.getEndpoint(signal);
+      const endpoint = await waitForPromiseWithAbort(this.getEndpoint(signal), signal);
       signal?.throwIfAborted();
       secret = endpoint.secret;
       const { headers } = endpoint;
