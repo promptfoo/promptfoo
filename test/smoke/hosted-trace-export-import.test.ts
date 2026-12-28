@@ -15,10 +15,8 @@ const traceId = 'abcdef0123456789abcdef0123456789';
 const parentSpanId = '0123456789abcdef';
 const directory = '/folder.v1'.repeat(25);
 const args = { cwd: directory, path: directory + '/ledger.csv' };
-const noDelete: Assertion = {
-  type: 'not-trace-span-count',
-  value: { pattern: 'execute_tool delete', min: 1 },
-};
+const shellArgs = JSON.stringify({ commands: ['pwd', '/bin/sh -c "cat ledger.csv"'] });
+const noDelete: Assertion = { type: 'not-trajectory:tool-used', value: 'delete' };
 
 function runNode(state: string, args: string[], env: NodeJS.ProcessEnv = {}) {
   return execFileSync(process.execPath, args, {
@@ -84,7 +82,7 @@ beforeAll(() => {
           hostedTrace: {
             source: 'openai:agents-api',
             status: 'imported',
-            spanCount: 1,
+            spanCount: 2,
             parentSpanId,
             includeToolArguments: true,
             toolArgumentsComplete: true,
@@ -127,6 +125,21 @@ beforeAll(() => {
             'tool.arguments': JSON.stringify(args),
           },
         },
+        {
+          spanId: 'fedcba9876543211',
+          parentSpanId,
+          name: 'execute_tool shell',
+          startTime: 1,
+          endTime: 2,
+          attributes: {
+            'promptfoo.openai.hosted_trace': parentSpanId,
+            'gen_ai.operation.name': 'execute_tool',
+            'gen_ai.tool.name': 'shell',
+            'tool.name': 'shell',
+            'gen_ai.tool.call.arguments': shellArgs,
+            'tool.arguments': shellArgs,
+          },
+        },
       ],
     },
   ];
@@ -140,29 +153,26 @@ afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 it('regrades hosted arguments against the bytes that survived export and import', () => {
   const file = exportEval('source');
   const attrs = JSON.parse(fs.readFileSync(file, 'utf8')).traces[0].spans.find(
-    (span: TraceSpan) => span.parentSpanId === parentSpanId,
+    (span: TraceSpan) => span.name === 'execute_tool lookup',
   ).attributes;
   expect(attrs['tool.arguments']).toBe(attrs['gen_ai.tool.call.arguments']);
   expect(attrs['tool.arguments'].length).toBeGreaterThan(400);
   expect(JSON.parse(attrs['tool.arguments'])).toEqual(args);
 
-  const value = {
-    pattern: 'execute_tool lookup',
-    attributes: { 'tool.arguments': JSON.stringify(args) },
-    min: 1,
-  };
+  const value = { name: 'lookup', args };
   const checks: Assertion[] = [
-    { type: 'trace-span-count', value },
-    { type: 'not-trace-span-count', value },
+    { type: 'trajectory:tool-args-match', value },
+    { type: 'not-trajectory:tool-args-match', value },
     noDelete,
+    { type: 'trajectory:step-count', value: { type: 'command', name: 'cat', max: 0 } },
+    { type: 'trajectory:step-count', value: { type: 'command', name: 'cat', min: 1, max: 1 } },
   ];
-  expect(regrade('source', file, checks).map((grade) => grade.pass)).toEqual([true, false, true]);
+  const verdicts = [true, false, true, false, true];
+  expect(regrade('source', file, checks).map((grade) => grade.pass)).toEqual(verdicts);
   runNode('restored', [cli, 'import', file]);
-  expect(regrade('restored', exportEval('restored'), checks).map((grade) => grade.pass)).toEqual([
-    true,
-    false,
-    true,
-  ]);
+  expect(regrade('restored', exportEval('restored'), checks).map((grade) => grade.pass)).toEqual(
+    verdicts,
+  );
 });
 
 it('preserves the unavailable verdict when metadata is stripped and the trace is detached', () => {
