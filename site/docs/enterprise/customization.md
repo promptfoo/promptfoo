@@ -58,10 +58,10 @@ To shape the attacks, edit **Test Generation → Instructions** in the target's 
 
 Open a result in the eval's results view. Red team evals use **Mark as safe** (check) and **Mark as vulnerable** (X). If prompted, enter the reason the result is safe. Ordinary evals use **Mark test passed** (thumbs up) and **Mark test failed** (thumbs down).
 
-- Manual PASS sets the score to 1 and FAIL to 0. **Set score** preserves PASS or FAIL. In release 125, editing an execution error can turn it into a manual FAIL. Clearing that rating can restore ERROR at score 0.
+- Manual PASS sets the score to 1 and FAIL to 0. **Set score** preserves PASS or FAIL. In release 125, changing only the score of an ERROR can record a manual FAIL. Clearing that rating can restore ERROR at score 0.
 - Click the active rating again to clear the override. The reset uses saved automatic assertions with usable verdicts. It averages their scores and requires all to pass, ignoring the original test's `threshold` and weights. If none are usable, the score resets to 0 and the verdict can be FAIL or ERROR.
 
-Only red team evals support saving an example from a result. **Cancel** leaves the saved rating in place.
+In a red team eval, you can save a rating as a grading example. Cancelling the example dialog keeps the rating and creates no example.
 
 - **Release 136** — Save the rating, then select **Use as grading example**. All providers must identify the same saved target. For multiple targets, use the intended target's **Grading Examples** page.
 - **Release 125** — Submitting a rating or score opens **Create Grading Example** if the first target is a saved target. Wait for confirmation before saving.
