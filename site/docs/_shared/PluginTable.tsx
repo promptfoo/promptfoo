@@ -11,7 +11,7 @@ import type { Plugin, VulnerabilityType } from './data/plugins';
 
 const remotePlugins = new Set<string>(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE);
 const harmfulPlugins = new Set(PLUGIN_CATEGORIES.harmful);
-const sortedPlugins = [...PLUGINS].sort((a, b) => a.name.localeCompare(b.name));
+const sortedPlugins = [...PLUGINS].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 
 const categories = CATEGORY_DESCRIPTIONS.map(({ category }) =>
   sortedPlugins.filter((plugin) => plugin.category === category),

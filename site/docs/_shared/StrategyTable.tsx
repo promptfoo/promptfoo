@@ -12,7 +12,7 @@ const groupedStrategies = [
   category,
   strategies: strategies
     .filter((strategy) => strategy.category === category)
-    .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    .sort((a, b) => a.displayName.localeCompare(b.displayName, 'en')),
 }));
 
 const RecommendedBadge = () => (
