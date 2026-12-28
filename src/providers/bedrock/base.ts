@@ -231,7 +231,12 @@ export abstract class AwsBedrockGenericProvider {
       return { apiKey: this.config.apiKey };
     }
     let bearer: string | undefined;
-    for (const layer of getProviderEnvLayers(this.env)) {
+    const layers = getProviderEnvLayers(this.env);
+    // Check shell credentials too, before Rerank can fall back to the default profile.
+    if (kind === 'rerank') {
+      layers.push(process.env);
+    }
+    for (const layer of layers) {
       if (!layer) {
         continue;
       }

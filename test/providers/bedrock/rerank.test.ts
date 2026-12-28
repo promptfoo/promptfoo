@@ -1,6 +1,7 @@
 import { BedrockAgentRuntimeClient, RerankCommand } from '@aws-sdk/client-bedrock-agent-runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
+import { mockProcessEnv } from '../../util/utils';
 
 const query = 'What is the capital of France?';
 const documents = ['Tokyo', 'Paris'];
@@ -127,16 +128,27 @@ describe('Bedrock Rerank', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('rejects incomplete provider environment credentials without trying another account', async () => {
-    const send = vi
-      .spyOn(BedrockAgentRuntimeClient.prototype, 'send')
-      .mockResolvedValue({ results: [first, second] } as never);
-    const p = await loadApiProvider('bedrock:rerank:amazon.rerank-v1:0', {
-      options: { env: { AWS_ACCESS_KEY_ID: 'partial' } },
-    });
-    expect((await p.callApi(prompt)).error).toContain('incomplete');
-    expect(send).not.toHaveBeenCalled();
-  });
+  it.each(['provider', 'shell'])(
+    'rejects partial %s credentials before account fallback',
+    async (source) => {
+      const partial = { AWS_ACCESS_KEY_ID: 'partial' };
+      const restore = mockProcessEnv(source === 'shell' ? partial : {}, {
+        clearPrefixes: ['AWS_'],
+      });
+      try {
+        const send = vi
+          .spyOn(BedrockAgentRuntimeClient.prototype, 'send')
+          .mockRejectedValue(new Error());
+        const p = await loadApiProvider('bedrock:rerank:amazon.rerank-v1:0', {
+          options: { env: source === 'provider' ? partial : undefined },
+        });
+        expect((await p.callApi(prompt)).error).toContain('incomplete');
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        restore();
+      }
+    },
+  );
 
   it('reports AWS errors and releases the client', async () => {
     const p = await provider();
