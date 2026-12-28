@@ -3599,7 +3599,7 @@ function* curlRequestArgs(args: string): Generator<[option: string, value: strin
       return;
     }
     const arg = /^(--[^=]+)(?:=(.*))?$/.exec(option) ?? /^(-[^-])(.+)?$/.exec(option);
-    if (!arg || !CURL_OPTIONS_WITH_VALUE.has(arg[1])) {
+    if (!arg || !CURL_OPTIONS_WITH_VALUE.has(arg[1].replace(/^--expand-/, '--'))) {
       continue;
     }
     const value = arg[2] ?? words.next().value?.[0];
@@ -3735,8 +3735,38 @@ function updateCurlConnection(
 function curlRequestGroups(args: string) {
   let group = emptyCurlGroup();
   const groups = [group];
-  for (const [option, value] of curlRequestArgs(args)) {
+  // Curl variables persist across --next. Model references without reading the
+  // environment or files, and bound total substitution to avoid amplification.
+  const variables = new Map<string, string>();
+  let remaining = NETWORK_SCAN_MAX_FILE_BYTES;
+  for (const [rawOption, value] of curlRequestArgs(args)) {
+    const option = rawOption.replace(/^--expand-/, '--');
     const word = curlWord(value);
+    if (option !== rawOption) {
+      const expand = (text: string) =>
+        text.replace(/(?<![\\$])\{\{(\w+)(?::[\w:]+)?\}\}/g, (_, name) => {
+          const binding = variables.get(name) ?? '';
+          if (binding.length > remaining) {
+            group.externalConfig = true;
+            return '';
+          }
+          remaining -= binding.length;
+          return binding;
+        });
+      word.literal = expand(word.literal);
+      word.expansions = expand(word.expansions);
+    }
+    if (option === '--variable') {
+      const declaration = /^(%?)(\w+)(?:([=@])(.*))?$/.exec(word.expansions);
+      if (declaration) {
+        const [, env, name, operator, source = ''] = declaration;
+        const protectedSource =
+          (env && textContainsSecretReference(name)) ||
+          (operator === '@' && hasProtectedSubstitution('$(cat ' + source + ')'));
+        variables.set(name, protectedSource ? PROTECTED_WORKFLOW_BINDING : source);
+      }
+      continue;
+    }
     const { literal } = word;
     // Information options stop the whole invocation, including prior groups.
     if (option === '--help') {
