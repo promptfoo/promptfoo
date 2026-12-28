@@ -3,6 +3,7 @@ import {
   calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
   extractOpenAIBillingUsage,
+  getBedrockGptInferenceProfile,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
 import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
@@ -1160,4 +1161,15 @@ it.each([
   expect(extractOpenAIBillingUsage(usage).cachedInputTokens).toBe(expected);
   expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
   expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
+});
+
+it.each([
+  [
+    'arn:aws-us-gov:bedrock:us-east-2:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+    undefined,
+  ],
+  ['us-gov.openai.gpt-5.6-cyber', 'us-east-1'],
+  ['global.openai.gpt-daybreak-blue-5.6-sol', 'us-gov-east-1'],
+])('does not bill cross-partition profiles %s', (profile, region) => {
+  expect(getBedrockGptInferenceProfile(profile!, region)).toBeNull();
 });
