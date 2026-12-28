@@ -1086,25 +1086,33 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     }
 
     let usage = isUsage(turn.usage) ? turn.usage : undefined;
+    const rootUsage = (): { usage?: Usage; usageMetadata?: Record<string, true> } =>
+      usage
+        ? { usage, usageMetadata: hasSubagents ? { usageFromRootTurn: true } : undefined }
+        : { usageMetadata: { usageUnavailable: true } };
     const timeout = this.config.usageTimeoutMs ?? 15_000;
+    if (!timeout) {
+      return rootUsage();
+    }
     const pollIntervalMs = Math.min(this.config.pollIntervalMs ?? 1_000, 1_000);
+    const logReadFailure = (source: string, error: unknown) =>
+      logger.debug(`[OpenAI Agents API] ${source}`, {
+        sessionId: session.id,
+        error: this.redact(error instanceof Error ? error.message : String(error)),
+      });
     const turnEndpoint = `${endpoint}/turns/${encodeURIComponent(turn.id)}`;
     const controller = new AbortController();
     const stop = () => controller.abort();
     const timer = setTimeout(stop, timeout);
     const usageSignal = AbortSignal.any([signal, controller.signal]);
+    const read = <T>(url: string) => this.request<T | undefined>(url, 'GET', headers, usageSignal);
     let graceTimer = usage && !hasSubagents ? setTimeout(stop, TURN_USAGE_GRACE_MS) : undefined;
     let turnRead: Promise<void> | undefined;
     try {
-      while (timeout > 0 && !usageSignal.aborted) {
-        const sessionRead = this.request<Session | undefined>(
-          endpoint,
-          'GET',
-          headers,
-          usageSignal,
-        );
+      while (!usageSignal.aborted) {
+        const sessionRead = read<Session>(endpoint);
         // One outstanding fallback at most. A slow turn must never delay session polls.
-        turnRead ??= this.request<Turn | undefined>(turnEndpoint, 'GET', headers, usageSignal)
+        turnRead ??= read<Turn>(turnEndpoint)
           .then((next) => {
             if (isUsage(next?.usage) && !usageSignal.aborted) {
               usage = next.usage;
@@ -1115,10 +1123,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
           })
           .catch((error: unknown) => {
             if (!usageSignal.aborted) {
-              logger.debug('[OpenAI Agents API] Root turn usage read failed', {
-                sessionId: session.id,
-                error: this.redact(error instanceof Error ? error.message : String(error)),
-              });
+              logReadFailure('Root turn usage read failed', error);
             }
           })
           .finally(() => {
@@ -1133,10 +1138,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     } catch (error) {
       evalSignal?.throwIfAborted();
       if (!usageSignal.aborted) {
-        logger.debug('[OpenAI Agents API] Final session usage unavailable', {
-          sessionId: session.id,
-          error: this.redact(error instanceof Error ? error.message : String(error)),
-        });
+        logReadFailure('Final session usage unavailable', error);
         await turnRead;
       }
     } finally {
@@ -1144,9 +1146,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       clearTimeout(graceTimer);
       stop();
     }
-    return usage
-      ? { usage, usageMetadata: hasSubagents ? { usageFromRootTurn: true } : undefined }
-      : { usageMetadata: { usageUnavailable: true } };
+    return rootUsage();
   }
 
   /** Cancel unfinished work, then delete the session once the API allows it. */
