@@ -41,7 +41,7 @@ it.each([
   [{ reasoning_effort: 'extreme' }, /Unsupported Codex Security reasoning/],
   [{ repository: '', working_dir: '/repos/legacy' }, /Repository path is required/],
   [{ operation: diff }, /base Git reference or working tree target is required/],
-  [{ max_cost_usd: 0 }, /scan cost must be greater than 0/],
+  [{ max_cost_usd: 0 }, /scan budget must be a finite number greater than 0/],
   [
     { operation: diff, working_tree: true, head_ref: 'feature' },
     /Working-tree scans cannot specify/,
@@ -81,12 +81,11 @@ it('requires correcting unsupported imported operations, authentication and reas
     ['Reasoning effort', 'Unsupported reasoning effort', 'max'],
     ['Authentication', 'Unsupported authentication method', 'api-key'],
   ]) {
-    expect(field(label)).toHaveValue('');
-    expect(screen.getByRole('option', { name: unsupported })).toBeDisabled();
+    expect(screen.getByRole('option', { name: unsupported, selected: true })).toBeDisabled();
     await user.selectOptions(field(label), choice);
   }
   await replace(field('Model'), ' gpt-5.6-terra ');
-  await replace(field('Maximum cost (USD)'), '2');
+  await replace(field('Estimated scan budget (USD)'), '2');
   await user.click(next());
   expect(onNext).toHaveBeenCalled();
   expect(saved()).toEqual({
@@ -131,7 +130,7 @@ it('loads legacy scan aliases and removes each one as its canonical field is edi
 
 it('removes incompatible paths, refs and findings as scan operations change', async () => {
   const { user, replace } = renderCodex({ repository, paths: ['src/auth'], max_cost_usd: 1 });
-  await user.clear(field('Maximum cost (USD)'));
+  await user.clear(field('Estimated scan budget (USD)'));
   await user.selectOptions(operation(), diff);
   expect(screen.queryByLabelText('Scoped paths')).toBeNull();
   expect(saved().config).toEqual({ repository, operation: diff });
@@ -149,7 +148,7 @@ it('removes incompatible paths, refs and findings as scan operations change', as
   await user.click(working);
   await user.selectOptions(operation(), 'validation');
   expect(saved().config).toEqual({ repository, operation: 'validation' });
-  expect(screen.queryByLabelText('Maximum cost (USD)')).toBeNull();
+  expect(screen.queryByLabelText('Estimated scan budget (USD)')).toBeNull();
   const finding = field('Finding file');
   await replace(finding, '/tmp/finding.json');
   expect(saved().config.finding_file).toBe('/tmp/finding.json');
