@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { toSerializableProviderRef } from '../../src/evaluator/resultProcessing';
+import {
+  sanitizeResultForJsonlArtifact,
+  toSerializableProviderRef,
+} from '../../src/evaluator/resultProcessing';
 import { loadApiProviders } from '../../src/providers/index';
 
 import type { ApiProvider } from '../../src/types/providers';
@@ -107,3 +110,12 @@ it.each(['openai:chat:gpt-4o', 'novita:chat:example'])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+
+it('preserves sanitized LiteLLM grader config in persisted snapshots', async () => {
+  const [provider] = await loadApiProviders([
+    { id: 'litellm:custom', config: { temperature: 0.4, apiKey: 'secret-key' } },
+  ]);
+  const snapshot = sanitizeResultForJsonlArtifact({ testCase: { options: { provider } } });
+  expect(snapshot.testCase.options.provider).toMatchObject({ config: { temperature: 0.4 } });
+  expect(JSON.stringify(snapshot)).not.toContain('secret-key');
+});
