@@ -3,9 +3,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { minVersion } from 'semver';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { engines, version as packageVersion } from '../package.json';
-import { printStandaloneVersion, VERSION } from '../src/commands/version';
 import { spoofedNodeVersionEnv } from './util/utils';
 
 const src = path.resolve(__dirname, '../src');
@@ -116,24 +115,8 @@ const forwardedArgs = [
   ['eval', '--version'],
   ['--', '--version'],
   ['--version', 'eval'],
+  ['--version', '--help'],
 ];
-
-it('prints the shared version only for standalone version flags', () => {
-  const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  try {
-    for (const flag of ['--version', '-V']) {
-      expect(printStandaloneVersion([flag])).toBe(true);
-      expect(write).toHaveBeenCalledExactlyOnceWith(`${VERSION}\n`);
-      write.mockClear();
-    }
-    for (const args of [[], ['--help'], ['eval'], ['--version', '--help'], ...forwardedArgs]) {
-      expect(printStandaloneVersion(args)).toBe(false);
-    }
-    expect(write).not.toHaveBeenCalled();
-  } finally {
-    write.mockRestore();
-  }
-});
 
 it.each(launchers)('%s prints only the version without loading main', (entry) => {
   for (const flag of ['--version', '-V']) {

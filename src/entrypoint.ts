@@ -8,10 +8,6 @@
  * that cause cryptic syntax errors on unsupported Node.js versions. By checking the version first,
  * we can provide a helpful error message instead.
  */
-import { fileURLToPath } from 'node:url';
-
-import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
-
 type NodeEngineComparatorOperator = '=' | '>' | '>=' | '<' | '<=';
 type NodeEngineVersionTuple = [number, number, number];
 type NodeEngineComparator = {
@@ -151,13 +147,8 @@ if (!isBun && !isDeno) {
 
 // import.meta.main also recognizes an installed bin reached through a symlink.
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const { printStandaloneVersion } = await import('./commands/version.js');
-  if (!printStandaloneVersion(args)) {
-    if (requestsStructuredCodeScanOutput(args)) {
-      Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
-    }
-    process.argv[1] = fileURLToPath(new URL('./main.js', import.meta.url));
+  const { prepareCli } = await import('./commands/bootstrap.js');
+  if (prepareCli(new URL('./main.js', import.meta.url))) {
     await import('./main.js');
   }
 }
