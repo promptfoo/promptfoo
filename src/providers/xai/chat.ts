@@ -133,12 +133,15 @@ type XAIConfig = Omit<OpenAiCompletionOptions, 'service_tier'> & {
 
 // Pricing is sourced from https://docs.x.ai/developers/pricing. Response billing
 // uses the same $1e-10 scale in `usage.cost_in_usd_ticks`.
-const GROK_43_AND_420_LONG_CONTEXT_COST = {
-  threshold: 200_000,
-  input: 2.5 / 1e6,
-  output: 5 / 1e6,
-  cache_read: 0.4 / 1e6,
-};
+// For these Grok models all token rates double at 200K prompt tokens.
+function longContextRates(input: number, output: number, cached: number): XAIModelCost {
+  const rates = (factor: number) => ({
+    input: (input * factor) / 1e6,
+    output: (output * factor) / 1e6,
+    cache_read: (cached * factor) / 1e6,
+  });
+  return { ...rates(1), longContext: { threshold: 200_000, ...rates(2) } };
+}
 
 export const XAI_CHAT_MODELS: XAIModel[] = [
   ...modelsWithCost(
@@ -146,36 +149,14 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
       { id: 'grok-4.7', aliases: ['grok-4.7-latest'], responses: true },
       { id: 'grok-4.6', aliases: ['grok-4.6-latest'], responses: true },
     ],
-    {
-      input: 2.0 / 1e6,
-      output: 6.0 / 1e6,
-      cache_read: 0.5 / 1e6,
-      longContext: {
-        threshold: 200_000,
-        input: 4.0 / 1e6,
-        output: 12.0 / 1e6,
-        cache_read: 1.0 / 1e6,
-      },
-    },
+    longContextRates(2, 6, 0.5),
   ),
   // Grok 4.5 Models (500K context)
   {
     id: 'grok-4.5',
     responses: true,
-    cost: {
-      input: 2.0 / 1e6,
-      output: 6.0 / 1e6,
-      // Verified live 2026-08-31 against usage.cost_in_usd_ticks on a cache hit:
-      // grok-4.5 reads cached prompt tokens at $0.30/1M, not $0.50/1M. The
-      // $0.50 rate belongs to grok-4.6.
-      cache_read: 0.3 / 1e6,
-      longContext: {
-        threshold: 200_000,
-        input: 4.0 / 1e6,
-        output: 12.0 / 1e6,
-        cache_read: 0.6 / 1e6,
-      },
-    },
+    // Verified against usage.cost_in_usd_ticks on 2026-08-31.
+    cost: longContextRates(2, 6, 0.3),
     aliases: ['grok-4.5-latest', 'grok-build-latest'],
   },
   ...modelsWithCost(
@@ -235,12 +216,7 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
         aliases: ['grok-4.3-latest', 'grok-latest'],
       },
     ],
-    {
-      input: 1.25 / 1e6,
-      output: 2.5 / 1e6,
-      cache_read: 0.2 / 1e6,
-      longContext: GROK_43_AND_420_LONG_CONTEXT_COST,
-    },
+    longContextRates(1.25, 2.5, 0.2),
   ),
   ...modelsWithCost(
     [
@@ -264,17 +240,7 @@ export const XAI_CHAT_MODELS: XAIModel[] = [
   {
     id: 'grok-build-0.1',
     responses: true,
-    cost: {
-      input: 1.0 / 1e6,
-      output: 2.0 / 1e6,
-      cache_read: 0.2 / 1e6,
-      longContext: {
-        threshold: 200_000,
-        input: 2.0 / 1e6,
-        output: 4.0 / 1e6,
-        cache_read: 0.4 / 1e6,
-      },
-    },
+    cost: longContextRates(1, 2, 0.2),
     aliases: ['grok-code-fast-1', 'grok-code-fast', 'grok-code-fast-1-0825'],
   },
   ...modelsWithCost(
@@ -457,11 +423,13 @@ export function validateXAIReasoningEffort(
   }
 
   const supportsXHigh = GROK_XHIGH_MODELS.includes(modelName);
-  const allowed = supportsXHigh
-    ? ['low', 'medium', 'high', 'xhigh']
-    : supportsNone
-      ? ['none', 'low', 'medium', 'high']
-      : ['low', 'medium', 'high'];
+  const allowed = [
+    ...(supportsNone ? ['none'] : []),
+    'low',
+    'medium',
+    'high',
+    ...(supportsXHigh ? ['xhigh'] : []),
+  ];
   if (typeof effort !== 'string' || !allowed.includes(effort)) {
     const choices = allowed
       .map((value, i) => `${i === allowed.length - 1 ? 'or ' : ''}"${value}"`)
