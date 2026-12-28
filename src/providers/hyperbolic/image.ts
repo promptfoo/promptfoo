@@ -55,31 +55,11 @@ const imageAliases = new Map([
   ['sd1.5-controlnet', 'SD1.5-ControlNet'],
 ]);
 
-export function formatHyperbolicImageOutput(
-  imageData: string,
-  _prompt: string,
-  responseFormat?: string,
-): string {
-  if (responseFormat === 'b64_json') {
-    // Return structured JSON for b64_json format
-    return JSON.stringify({
-      data: [{ b64_json: imageData }],
-    });
-  } else {
-    // For URL format or default, format as data URL for proper rendering
-    // Determine image format from base64 header
-    let mimeType = 'image/jpeg'; // Default to JPEG
-    if (imageData.startsWith('/9j/')) {
-      mimeType = 'image/jpeg';
-    } else if (imageData.startsWith('iVBORw0KGgo')) {
-      mimeType = 'image/png';
-    } else if (imageData.startsWith('UklGR')) {
-      mimeType = 'image/webp';
-    }
-
-    // Return as data URL for proper image rendering in the viewer
-    return `data:${mimeType};base64,${imageData}`;
-  }
+function imageType(base64: string): string {
+  if (base64.startsWith('iVBORw0KGgo')) return 'png';
+  if (base64.startsWith('UklGR')) return 'webp';
+  if (base64.startsWith('R0lGOD')) return 'gif';
+  return 'jpeg';
 }
 
 export class HyperbolicImageProvider implements ApiProvider {
@@ -177,17 +157,15 @@ export class HyperbolicImageProvider implements ApiProvider {
     if (typeof imageData !== 'string' || !imageData.trim()) {
       return { error: NO_IMAGES_ERROR };
     }
-    const cost = cached ? 0 : config.cost;
-
-    // Format the output for proper rendering
-    const formattedOutput = formatHyperbolicImageOutput(imageData, prompt, responseFormat);
-
+    const json = responseFormat === 'b64_json';
     return {
-      output: formattedOutput,
+      output: json
+        ? JSON.stringify({ data: [{ b64_json: imageData }] })
+        : `data:image/${imageType(imageData)};base64,${imageData}`,
       cached,
       latencyMs,
-      cost,
-      ...(responseFormat === 'b64_json' ? { isBase64: true, format: 'json' } : {}),
+      cost: cached ? 0 : config.cost,
+      ...(json ? { isBase64: true, format: 'json' } : {}),
     };
   }
 }

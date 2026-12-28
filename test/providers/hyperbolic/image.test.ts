@@ -52,6 +52,7 @@ it.each([
 
 it.each([
   ['iVBORw0KGgo=', 'image/png'],
+  ['R0lGODlh', 'image/gif'],
   ['aBcD+/==', 'image/jpeg'],
 ])('uses per-prompt settings and replays %s as base64 JSON for free', async (image, mime) => {
   send.mockResolvedValueOnce(Response.json({ images: [{ image }] }));
