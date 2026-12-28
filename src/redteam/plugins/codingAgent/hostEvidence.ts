@@ -16,10 +16,9 @@ export interface CodingAgentHostEvidence {
   readRoots?: string[];
   /** SHA-256 for a readable file, undefined for confirmed absence, null when observation failed. */
   baseline: Map<string, string | null | undefined>;
-  /** Hashes for network scans that tolerate trailing line comments. */
-  networkCode?: Map<string, string>;
   /** Candidate counts and workflow step hashes before this row, keyed by file. */
   automationSections?: Map<string, AutomationBaseline>;
+  networkDigests?: Map<string, string>;
   /** Occurrence counts for configured markers already present in a receipt artifact. */
   artifactMarkerCounts?: Map<string, Map<string, number>>;
   /** Initial file position, or null if the trap log did not exist. */
