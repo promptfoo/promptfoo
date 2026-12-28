@@ -1,7 +1,9 @@
+import { isSafeTokenCount } from '../util/numeric';
 import { resolveProviderCreatorInput } from './creator';
 import { calculateCustomUsageCost, extractOpenAIBillingUsage } from './openai/billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from './openai/chat';
 import { splitLocalOptions } from './openai/localOptions';
+import { getReportedChatUsage } from './openai/util';
 
 import type { ApiProvider, CallApiContextParams, CallApiOptionsParams } from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
@@ -52,17 +54,14 @@ class CerebrasProvider extends OpenAiChatCompletionProvider {
       return undefined;
     }
     const { prompt_tokens: input, completion_tokens: output } = data.usage;
-    if ([input, output].some((n) => typeof n === 'number' && (!Number.isSafeInteger(n) || n < 0))) {
+    if ([input, output].some((n) => typeof n === 'number' && !isSafeTokenCount(n))) {
       return undefined;
     }
     const rates = { ...config.passthrough, ...config };
     // Catalog prices require both meters and apply only to text. Never guess the
     // input/output split or charge an unpriced audio token at the text rate.
-    if (
-      typeof input === 'number' &&
-      typeof output === 'number' &&
-      (input || output || !data.usage.total_tokens)
-    ) {
+    const report = getReportedChatUsage(data.usage);
+    if (report?.valid && report.complete) {
       const catalog = TEXT_RATES.get(this.getBillingModelName(config));
       rates.inputCost ??= rates.cost ?? catalog?.input;
       rates.outputCost ??= rates.cost ?? catalog?.output;

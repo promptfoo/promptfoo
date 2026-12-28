@@ -209,6 +209,8 @@ describe('Cerebras provider', () => {
     ['qwen-3.8-27b', audio, {}, undefined],
     ['qwen-3.8-27b', audio, { audioInputCost: 3e-6 }, 0.002137],
     ['qwen-3.8-27b', totalOnly, {}, undefined],
+    ['qwen-3.8-27b', { ...complete, total_tokens: 1 }, {}, undefined],
+    ['qwen-3.8-27b', { ...usage, prompt_tokens: Number.MAX_SAFE_INTEGER }, {}, undefined],
     ['qwen-3.8-27b', { ...complete, completion_tokens: -1 }, {}, undefined],
     ['dedicated', audio, rates, undefined],
     ['dedicated', { ...complete, prompt_tokens: 'unknown' }, rates, 0.001],
