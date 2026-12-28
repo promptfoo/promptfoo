@@ -544,10 +544,14 @@ it('does not retain previous server results when a newer table request fails', a
   expect(state().table).toBeNull();
 });
 
-it('distinguishes a hosted discovery failure from an empty account', async () => {
-  vi.stubEnv('VITE_IS_HOSTED', 'true');
+it.each(['hosted', 'local'])('retries %s discovery after clearing failed state', async (mode) => {
+  if (mode === 'hosted') {
+    vi.stubEnv('VITE_IS_HOSTED', 'true');
+  } else {
+    await visit();
+  }
   recents = null;
-  await visit('/eval');
+  await (mode === 'hosted' ? visit('/eval') : go('/eval'));
   expect(screen.getByText('Unable to load evaluations')).toBeVisible();
   recents = ['first'];
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));

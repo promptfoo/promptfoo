@@ -280,7 +280,7 @@ export default function Eval({ fetchId }: EvalOptions) {
     setFailed(false);
     setInComparisonMode(false);
     setComparisonEvalIds([]);
-    if (!fetchId && IS_RUNNING_LOCALLY && !useTableStore.getState().activeEvalQuery) {
+    if (!attempt && !fetchId && IS_RUNNING_LOCALLY && !useTableStore.getState().activeEvalQuery) {
       return () => controller.abort();
     }
 
