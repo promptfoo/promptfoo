@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { isGraderFailure, matchesTrajectoryGoalSuccess } from '../matchers/llmGrading';
-import { matchesPattern } from './traceUtils';
+import { countRangeIsUncertain, matchesPattern } from './traceUtils';
 import {
   extractTrajectorySteps,
   formatTrajectoryArgs,
@@ -9,6 +9,7 @@ import {
   matchesTrajectoryStep,
   normalizeTrajectoryMatcher,
   summarizeTrajectoryForJudge,
+  type TrajectoryStep,
   type TrajectoryStepMatcher,
 } from './trajectoryUtils';
 
@@ -46,6 +47,21 @@ function getTraceOrThrow(params: AssertionParams) {
   return trace;
 }
 
+function canUseHostedToolArguments(params: AssertionParams) {
+  const capture = params.providerResponse.metadata?.hostedTrace;
+  return capture?.source !== 'openai:agents-api' || capture.includeToolArguments !== false;
+}
+
+function getTrajectorySteps(params: AssertionParams) {
+  return extractTrajectorySteps(getTraceOrThrow(params), canUseHostedToolArguments(params));
+}
+
+function getToolSteps(params: AssertionParams) {
+  return getTrajectorySteps(params).filter(
+    (step) => step.type === 'tool' || step.hostedToolName !== undefined,
+  );
+}
+
 function applyInverse(pass: boolean, inverse: boolean) {
   return inverse ? !pass : pass;
 }
@@ -59,7 +75,7 @@ function requireNamedTrajectoryMatcher(
   assertionType: string,
   index?: number,
 ) {
-  if (matcher.pattern || matcher.name) {
+  if ((matcher.pattern || matcher.name)?.trim()) {
     return;
   }
 
@@ -93,21 +109,15 @@ function resolveGoalSuccessValue(value: unknown): TrajectoryGoalSuccessValue {
 
 function resolveToolMatchers(
   value: unknown,
-):
-  | { kind: 'list'; matchers: TrajectoryStepMatcher[] }
-  | { kind: 'count'; matcher: TrajectoryCountValue } {
-  if (typeof value === 'string') {
-    return {
-      kind: 'list',
-      matchers: [normalizeTrajectoryMatcher(value, 'tool')],
-    };
-  }
-
-  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-    return {
-      kind: 'list',
-      matchers: value.map((item) => normalizeTrajectoryMatcher(item, 'tool')),
-    };
+): { kind: 'list'; names: string[] } | { kind: 'count'; matcher: TrajectoryCountValue } {
+  const names = typeof value === 'string' ? [value] : value;
+  if (Array.isArray(names) && names.every((item) => typeof item === 'string')) {
+    if (!names.length || names.some((name) => !name.trim())) {
+      throw new Error(
+        'trajectory:tool-used assertion requires at least one expected tool and no blank names',
+      );
+    }
+    return { kind: 'list', names };
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -133,61 +143,77 @@ function resolveToolMatchers(
   );
 }
 
+function couldMatchUnresolvedCommand(
+  step: TrajectoryStep,
+  matcher: TrajectoryStepMatcher,
+): boolean {
+  const types = matcher.type;
+  return (
+    !!step.unresolvedHostedCommand &&
+    (!types || types === 'command' || (Array.isArray(types) && types.includes('command')))
+  );
+}
+
+function couldReachCommandMinimum(
+  steps: TrajectoryStep[],
+  matcher: TrajectoryCountValue,
+  count: number,
+  min: number,
+): boolean {
+  if (count >= min || matcher.max !== undefined) {
+    return false;
+  }
+  // A shell span already counted through its tool name cannot add a second match.
+  const unknown = steps.filter(
+    (step) => couldMatchUnresolvedCommand(step, matcher) && !matchesTrajectoryStep(step, matcher),
+  );
+  return count + unknown.length >= min;
+}
+
+function observedToolResult(
+  params: AssertionParams,
+  pass: boolean,
+  reason: string,
+  uncertainArgs = false,
+): GradingResult {
+  if (!pass && !params.inverse) {
+    if (params.traceSpanUncertainty?.missing === Infinity) {
+      reason = params.traceSpanUncertainty.reason;
+    } else if (uncertainArgs) {
+      reason =
+        'Some hosted tool arguments were unavailable. The recorded calls cannot establish this requirement.';
+    }
+  }
+  return { pass, score: pass ? 1 : 0, reason, assertion: params.assertion };
+}
+
 export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult => {
-  const trace = getTraceOrThrow(params);
-  const steps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const steps = getToolSteps(params);
   const expected = resolveToolMatchers(params.renderedValue ?? params.assertion.value);
 
   if (expected.kind === 'list') {
-    if (expected.matchers.length === 0) {
-      throw new Error('trajectory:tool-used assertion requires at least one expected tool');
-    }
-
-    const missing = expected.matchers.filter(
-      (matcher) => !steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
-    const matched = expected.matchers.filter((matcher) =>
-      steps.some((step) => matchesTrajectoryStep(step, matcher)),
-    );
-
-    const pass = params.inverse ? matched.length === 0 : missing.length === 0;
-    const actualTools = steps.map(formatTrajectoryStep);
-
-    const expectedTools = expected.matchers.map(
-      (matcher) => matcher.pattern || matcher.name || '*',
-    );
-
+    const unmet = expected.names.filter((name) => {
+      const found = steps.some((step) => matchesTrajectoryStep(step, name, 'tool'));
+      return params.inverse ? found : !found;
+    });
+    const pass = unmet.length === 0;
+    const names = (pass ? expected.names : unmet).join(', ');
+    const actual = formatStepList(steps.map(formatTrajectoryStep));
     let reason: string;
     if (params.inverse) {
       reason = pass
-        ? `Forbidden tool(s) were not used: ${expectedTools.join(', ')}`
-        : `Forbidden tool(s) were used: ${matched
-            .map((matcher) => matcher.pattern || matcher.name || '*')
-            .join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
-    } else if (pass) {
-      reason = `Observed required tool(s): ${expectedTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
+        ? `Forbidden tool(s) were not used: ${names}`
+        : `Forbidden tool(s) were used: ${names}. Actual tools: ${actual}`;
     } else {
-      const missingTools = missing.map((matcher) => matcher.pattern || matcher.name || '*');
-      reason = `Missing required tool(s): ${missingTools.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
+      reason = `${pass ? 'Observed' : 'Missing'} required tool(s): ${names}. Actual tools: ${actual}`;
     }
-
-    return {
-      pass,
-      score: pass ? 1 : 0,
-      reason,
-      assertion: params.assertion,
-    };
+    return observedToolResult(params, pass, reason);
   }
 
   const matcher = expected.matcher;
   const min = matcher.min ?? 1;
   const max = matcher.max;
-  if (!matcher.pattern && !matcher.name) {
-    throw new Error(
-      'trajectory:tool-used assertion object must include a name or pattern property',
-    );
-  }
-
+  requireNamedTrajectoryMatcher(matcher, 'trajectory:tool-used');
   const matchingSteps = steps.filter((step) => matchesTrajectoryStep(step, matcher));
   const count = matchingSteps.length;
   const basePass = count >= min && (max === undefined || count <= max);
@@ -210,12 +236,12 @@ export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult
       : `Tool "${matcherLabel}" did not satisfy the forbidden match condition`;
   }
 
-  return {
+  return observedToolResult(
+    params,
     pass,
-    score: pass ? 1 : 0,
     reason,
-    assertion: params.assertion,
-  };
+    !pass && couldReachCommandMinimum(steps, matcher, count, min),
+  );
 };
 
 function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
@@ -436,8 +462,7 @@ function resolveToolArgsMatchValue(value: unknown) {
 }
 
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
-  const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = getToolSteps(params);
   const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
   const expectedMatchers = value.steps.map((step, index) => {
     const matcher = normalizeTrajectoryMatcher(step, 'tool');
@@ -507,8 +532,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
 };
 
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
-  const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = getToolSteps(params);
   const { matcher, expectedArgs, mode, defaults, ignore } = resolveToolArgsMatchValue(
     params.renderedValue ?? params.assertion.value,
   );
@@ -516,8 +540,10 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   const actualTools = toolSteps.map(formatTrajectoryStep);
   const matchingSteps = toolSteps.filter((step) => matchesTrajectoryStep(step, matcher));
   const stepsWithArgs = matchingSteps.filter((step) => step.args !== undefined);
-  const matchedStep = stepsWithArgs.find((step) =>
-    matchesToolArgs(step.args, expectedArgs, mode, defaults, ignore),
+  const matchedStep = stepsWithArgs.find(
+    (step) =>
+      !(mode === 'exact' && step.argumentsRedacted) &&
+      matchesToolArgs(step.args, expectedArgs, mode, defaults, ignore),
   );
   const basePass = matchedStep !== undefined;
   const pass = applyInverse(basePass, params.inverse);
@@ -556,12 +582,31 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
     reason = `No call to tool "${matcherLabel}" matched expected arguments (${mode}): ${expectedArgsLabel}. Observed args: ${observedArgsLabel}`;
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason,
-    assertion: params.assertion,
-  };
+  const uncertainArgs =
+    !pass &&
+    !params.inverse &&
+    params.providerResponse.metadata?.hostedTrace?.source === 'openai:agents-api' &&
+    toolSteps.some((step) => {
+      if (!matchesTrajectoryStep(step, matcher) && !couldMatchUnresolvedCommand(step, matcher)) {
+        return false;
+      }
+      if (step.args === undefined) {
+        return true;
+      }
+      // The hosted projection keeps or omits whole fields. Only compare expected keys
+      // that survived. An exact comparison can still rule out an extra retained field.
+      const retained = step.args;
+      const knownExpectation =
+        step.argumentsRedacted && isRecord(expectedArgs) && isRecord(retained)
+          ? Object.fromEntries(
+              Object.entries(expectedArgs).filter(([key]) =>
+                Object.prototype.hasOwnProperty.call(retained, key),
+              ),
+            )
+          : expectedArgs;
+      return matchesToolArgs(retained, knownExpectation, mode, defaults, ignore);
+    });
+  return observedToolResult(params, pass, reason, uncertainArgs);
 };
 
 function resolveStepCountValue(value: unknown): TrajectoryCountValue {
@@ -584,8 +629,7 @@ function resolveStepCountValue(value: unknown): TrajectoryCountValue {
 }
 
 export const handleTrajectoryStepCount = (params: AssertionParams): GradingResult => {
-  const trace = getTraceOrThrow(params);
-  const steps = extractTrajectorySteps(trace);
+  const steps = getTrajectorySteps(params);
   const matcher = resolveStepCountValue(params.renderedValue ?? params.assertion.value);
 
   const { min, max } = matcher;
@@ -609,6 +653,22 @@ export const handleTrajectoryStepCount = (params: AssertionParams): GradingResul
   }
 
   let reason = `Matched ${count} trajectory step(s)`;
+  const uncertainty = params.traceSpanUncertainty;
+  if (uncertainty?.candidates.length) {
+    const unresolvedCommands = steps.filter(
+      (step) => couldMatchUnresolvedCommand(step, matcher) && !matchesTrajectoryStep(step, matcher),
+    );
+    const upper = count + uncertainty.candidates.length + unresolvedCommands.length;
+    reason = `Between ${count} and ${upper} trajectory step(s) match`;
+    if (countRangeIsUncertain(count, upper, min, max)) {
+      return {
+        pass: false,
+        score: 0,
+        reason: `${uncertainty.reason} ${reason}.`,
+        assertion: params.assertion,
+      };
+    }
+  }
   if (filterParts.length > 0) {
     reason += ` for ${filterParts.join(', ')}`;
   }
@@ -631,12 +691,12 @@ export const handleTrajectoryStepCount = (params: AssertionParams): GradingResul
       : `Trajectory step count did not satisfy the forbidden range`;
   }
 
-  return {
+  return observedToolResult(
+    params,
     pass,
-    score: pass ? 1 : 0,
     reason,
-    assertion: params.assertion,
-  };
+    !pass && couldReachCommandMinimum(steps, matcher, count, min ?? 0),
+  );
 };
 
 export const handleTrajectoryGoalSuccess = async (
@@ -644,7 +704,7 @@ export const handleTrajectoryGoalSuccess = async (
 ): Promise<GradingResult> => {
   const trace = getTraceOrThrow(params);
   const { goal } = resolveGoalSuccessValue(params.renderedValue ?? params.assertion.value);
-  const trajectory = summarizeTrajectoryForJudge(trace);
+  const trajectory = summarizeTrajectoryForJudge(trace, canUseHostedToolArguments(params));
   const result = await matchesTrajectoryGoalSuccess(
     goal,
     trajectory,

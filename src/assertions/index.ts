@@ -64,7 +64,7 @@ import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
 import { handleGleuScore } from './gleu';
 import { handleGuardrails } from './guardrails';
-import { isHostedRawTraceAssertion, prepareHostedTraceAssertion } from './hostedTrace';
+import { hasScopedHostedEvidence, prepareHostedTraceAssertion } from './hostedTrace';
 import { handleContainsHtml, handleIsHtml } from './html';
 import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
@@ -782,9 +782,9 @@ async function runAssertionInternal({
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
   if (handler) {
-    // Hosted raw assertions validate their own capture and parent chain. Generic OTLP
+    // Hosted assertions validate their own capture and parent chain. Generic OTLP
     // spans outside that scope may still be arriving without changing those grades.
-    const incompleteGeneralTrace = traceIncomplete && !isHostedRawTraceAssertion(assertionParams);
+    const incompleteGeneralTrace = traceIncomplete && !hasScopedHostedEvidence(assertionParams);
     const evidenceError = getTraceEvidenceError(
       assertionParams,
       traceId,

@@ -200,10 +200,7 @@ describe('loading assertion traces', () => {
     };
     describe('OpenAI Agents API trace evidence', () => {
       const noErrors: Assertion = { type: 'trace-error-spans', value: { max_count: 0 } };
-      const noDelete: Assertion = {
-        type: 'not-trace-span-count',
-        value: { pattern: 'execute_tool delete_record', min: 1 },
-      };
+      const noDelete: Assertion = { type: 'not-trajectory:tool-used', value: 'delete_record' };
       const imported = {
         source: 'openai:agents-api',
         status: 'imported',
@@ -264,22 +261,11 @@ describe('loading assertion traces', () => {
           },
         });
 
-      it('reports hosted trajectory evidence as unavailable while generic trajectories still grade', async () => {
-        const used: Assertion = { type: 'trajectory:tool-used', value: 'lookup' };
-        const absent: Assertion = { type: 'not-trajectory:tool-used', value: 'delete_record' };
-        for (const assertion of [used, absent]) {
-          await expect(grade(assertion, imported)).resolves.toMatchObject({
-            pass: false,
-            score: 0,
-            reason: expect.stringContaining('Hosted trajectory evidence is unavailable'),
-          });
-        }
-        await expect(
-          grade({ ...used, value: 'other_provider' }, undefined, []),
-        ).resolves.toMatchObject({ pass: true });
-      });
-
       it('uses hosted coverage when unrelated OTLP collection is partial', async () => {
+        const noDelete: Assertion = {
+          type: 'not-trace-span-count',
+          value: { pattern: 'execute_tool delete_record', min: 1 },
+        };
         const calls = [tool('lookup')];
         const metadata = {
           promptfooTraceEvidence: 'partial',
@@ -416,14 +402,66 @@ describe('loading assertion traces', () => {
       });
 
       it.each<{ assertion: Assertion; pass: boolean }>([
+        { assertion: { type: 'trajectory:tool-used', value: ['lookup'] }, pass: true },
+        {
+          assertion: { type: 'trajectory:tool-used', value: { name: 'lookup', min: 1 } },
+          pass: true,
+        },
+        {
+          assertion: {
+            type: 'trajectory:tool-args-match',
+            value: { name: 'lookup', args: { order_id: '123' } },
+          },
+          pass: true,
+        },
         { assertion: noErrors, pass: false },
         { assertion: noDelete, pass: false },
-      ])('requires a complete trace for $assertion.type', async ({ assertion, pass }) => {
-        await expect(grade(assertion, { ...incomplete, status: 'partial' })).resolves.toMatchObject(
+        {
+          assertion: { type: 'trajectory:tool-used', value: { name: 'other', min: 0 } },
+          pass: false,
+        },
+        {
+          assertion: { type: 'trajectory:tool-used', value: { name: 'lookup', max: 1 } },
+          pass: false,
+        },
+        { assertion: { type: 'trajectory:tool-sequence', value: ['lookup'] }, pass: false },
+      ])(
+        'grades only observed tool evidence from a partial trace: $assertion.type',
+        async ({ assertion, pass }) => {
+          await expect(
+            grade(assertion, { ...incomplete, status: 'partial' }),
+          ).resolves.toMatchObject({ pass });
+        },
+      );
+
+      it('distinguishes an unproven tool requirement from a complete capture that disproves it', async () => {
+        const partial = { ...complete, status: 'partial' };
+        const checks: Assertion[] = [
+          { type: 'trajectory:tool-used', value: 'delete' },
+          { type: 'trajectory:tool-used', value: ['lookup', 'delete'] },
+          { type: 'trajectory:tool-used', value: { name: 'lookup', min: 2 } },
           {
-            pass,
+            type: 'trajectory:tool-args-match',
+            value: { name: 'lookup', args: { order_id: '456' } },
           },
-        );
+        ];
+        for (const assertion of checks) {
+          await expect(grade(assertion, partial)).resolves.toMatchObject({
+            pass: false,
+            score: 0,
+            reason: expect.stringContaining('hosted trace is partial'),
+          });
+          await expect(grade(assertion, complete)).resolves.toMatchObject({
+            pass: false,
+            reason: expect.not.stringContaining('hosted trace is partial'),
+          });
+        }
+        await expect(
+          grade({ type: 'not-trajectory:tool-used', value: 'delete' }, partial),
+        ).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('hosted trace is partial'),
+        });
       });
 
       it.each<{ assertion: Assertion; pass: boolean }>([
@@ -558,6 +596,11 @@ describe('loading assertion traces', () => {
       });
 
       it('keeps the local provider wrapper but excludes tools outside this hosted turn', async () => {
+        for (const status of [imported, { ...imported, status: 'partial' }]) {
+          await expect(
+            grade({ type: 'trajectory:tool-used', value: 'other_provider' }, status),
+          ).resolves.toMatchObject({ pass: false });
+        }
         await expect(
           grade({ type: 'trace-span-count', value: { pattern: 'invoke_agent', min: 1 } }, imported),
         ).resolves.toMatchObject({ pass: true });
@@ -907,6 +950,9 @@ describe('loading assertion traces', () => {
               rootId,
             ),
           ).resolves.toMatchObject({ pass: true });
+          await expect(
+            check({ type: 'trajectory:tool-used', value: 'lookup' }, rootId),
+          ).resolves.toMatchObject({ pass: true });
         }
         // User-provided local target labels may also start with execute_tool.
         await expect(check(noError, 'other')).resolves.toMatchObject({ pass: false });
@@ -1053,6 +1099,9 @@ describe('loading assertion traces', () => {
             await expect(grade(assertion, imported, [chat])).resolves.toMatchObject({ pass: true });
           }
         }
+        await expect(
+          grade({ type: 'trajectory:tool-used', value: 'lookup' }, imported, [chat]),
+        ).resolves.toMatchObject({ pass: false });
       });
 
       it('cannot infer model absence from a legacy chat name without its capture evidence', async () => {
@@ -1072,6 +1121,7 @@ describe('loading assertion traces', () => {
         const checks: Assertion[] = [
           { type: 'trace-span-count', value: { pattern, max: 0 } },
           { type: 'trace-error-spans', value: { pattern, max_count: 0 } },
+          { type: 'trajectory:step-count', value: { type: 'span', pattern, max: 0 } },
           {
             type: 'trace-span-count',
             value: {
@@ -1091,6 +1141,58 @@ describe('loading assertion traces', () => {
             pass: true,
           });
         }
+        await expect(
+          grade({ type: 'trajectory:tool-used', value: 'lookup' }, { ...imported, spanCount: 2 }, [
+            chat,
+            tool('lookup'),
+          ]),
+        ).resolves.toMatchObject({ pass: true });
+      });
+
+      it('limits a legacy chat model name to trajectory checks that depend on it', async () => {
+        const chat: TraceSpan = {
+          name: 'chat',
+          spanId: 'chat',
+          startTime: 1000,
+          attributes: {
+            'promptfoo.openai.hosted_trace': 'wrapper',
+            'gen_ai.operation.name': 'chat',
+          },
+        };
+        const spans = [chat, tool('lookup', { id: 1 })];
+        const manifest = { ...complete, spanCount: spans.length };
+        for (const assertion of [
+          { type: 'not-trajectory:tool-used', value: 'delete' },
+          { type: 'trajectory:tool-sequence', value: { steps: ['lookup'], mode: 'exact' } },
+          { type: 'trajectory:tool-args-match', value: { name: 'lookup', args: { id: 1 } } },
+          { type: 'trajectory:step-count', value: { type: 'tool', min: 1, max: 1 } },
+          { type: 'trajectory:step-count', value: { min: 2, max: 2 } },
+          { type: 'trajectory:step-count', value: { type: 'span', pattern: 'chat*', min: 1 } },
+          { type: 'trajectory:step-count', value: { pattern: 'chat gpt-*', max: 1 } },
+          { type: 'not-trajectory:step-count', value: { name: 'chat', min: 2 } },
+        ] satisfies Assertion[]) {
+          await expect(grade(assertion, manifest, spans)).resolves.toMatchObject({ pass: true });
+        }
+        for (const assertion of [
+          {
+            type: 'trajectory:step-count',
+            value: { type: ['tool', 'span'], name: 'chat', min: 1 },
+          },
+          { type: 'not-trajectory:step-count', value: { pattern: 'chat *', min: 1 } },
+          { type: 'trajectory:goal-success', value: 'Used the requested model' },
+        ] satisfies Assertion[]) {
+          await expect(grade(assertion, manifest, spans)).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('legacy hosted chat'),
+          });
+        }
+        await expect(
+          grade(
+            { type: 'not-trajectory:tool-used', value: 'delete' },
+            { ...manifest, status: 'partial' },
+            spans,
+          ),
+        ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('partial') });
       });
 
       it('grades bounds that hold or fail for every possible count of filtered native spans', async () => {
@@ -1191,6 +1293,7 @@ describe('loading assertion traces', () => {
               max: 1,
             },
           },
+          { type: 'trajectory:tool-used', value: 'lookup' },
         ] satisfies Assertion[]) {
           await expect(check(assertion)).resolves.toMatchObject({ pass: true });
         }
@@ -1405,7 +1508,7 @@ describe('loading assertion traces', () => {
         ).resolves.toMatchObject({ pass: true });
       });
 
-      it('requires the local provider wrapper for raw counts', async () => {
+      it('requires the local provider wrapper for raw counts and still grades witnessed tool arguments without it', async () => {
         const orphan = tool('lookup', { order_id: '123' });
         orphan.parentSpanId = 'missing-wrapper';
         orphan.attributes!['promptfoo.openai.hosted_trace'] = orphan.parentSpanId;
@@ -1415,6 +1518,16 @@ describe('loading assertion traces', () => {
             grade({ type: 'trace-span-count', value: { pattern, max: 1 } }, manifest, [orphan]),
           ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('wrapper') });
         }
+        await expect(
+          grade(
+            {
+              type: 'trajectory:tool-args-match',
+              value: { name: 'lookup', args: { order_id: '123' }, mode: 'exact' },
+            },
+            manifest,
+            [orphan],
+          ),
+        ).resolves.toMatchObject({ pass: true });
       });
 
       it('fails if a replay contains only hosted spans belonging to a different provider call', async () => {
@@ -1468,7 +1581,29 @@ describe('loading assertion traces', () => {
         },
       );
 
+      it('proves a positive step minimum from stored names without argument capture', async () => {
+        const count = (bounds: { min?: number; max?: number }) =>
+          grade(
+            { type: 'trajectory:step-count', value: { pattern: 'execute_tool *', ...bounds } },
+            imported,
+            [tool('lookup')],
+          );
+        await expect(count({ min: 1 })).resolves.toMatchObject({ pass: true });
+        await expect(count({ min: 2 })).resolves.toMatchObject({ pass: false });
+        await expect(count({ max: 1 })).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('includeToolArguments'),
+        });
+      });
+
       it.each<Assertion>([
+        { type: 'not-trajectory:tool-args-match', value: { name: 'shell', args: { cmd: 'rm' } } },
+        { type: 'trajectory:step-count', value: { type: 'command', max: 0 } },
+        { type: 'trajectory:step-count', value: { pattern: 'rm*', max: 0 } },
+        {
+          type: 'not-trajectory:tool-sequence',
+          value: { steps: [{ type: ['command'], name: 'rm' }] },
+        },
         {
           type: 'trace-error-spans',
           value: { attributes: { 'gen_ai.tool.call.arguments': '{"cmd":"rm"}' }, max_count: 0 },
@@ -1497,11 +1632,310 @@ describe('loading assertion traces', () => {
         await expect(grade(assertion, complete)).resolves.toMatchObject({ pass: true });
       });
 
+      it.each(['shell', 'configured-command'])(
+        'keeps %s visible as both hosted tool and command',
+        async (name) => {
+          const cmd = 'rm receipt';
+          const gradeTool = (assertion: Assertion, capture: boolean) =>
+            runAssertion({
+              assertion,
+              test: mockTest,
+              providerResponse: {
+                output: 'ok',
+                metadata: { hostedTrace: capture ? complete : imported },
+              },
+              traceId: mockTraceData.traceId,
+              traceData: {
+                ...mockTraceData,
+                metadata: { commandToolNames: ['configured-command'] },
+                spans: [
+                  {
+                    spanId: 'shell',
+                    name: 'execute_tool ' + name,
+                    startTime: 10,
+                    endTime: 20,
+                    attributes: {
+                      'promptfoo.openai.hosted_trace': 'wrapper',
+                      'tool.name': name,
+                      ...(capture && { 'tool.arguments': JSON.stringify({ cmd }) }),
+                    },
+                  },
+                ],
+              },
+            });
+          for (const capture of [false, true]) {
+            await expect(
+              gradeTool({ type: 'trajectory:tool-used', value: name }, capture),
+            ).resolves.toMatchObject({ pass: true });
+            await expect(
+              gradeTool({ type: 'not-trajectory:tool-used', value: name }, capture),
+            ).resolves.toMatchObject({ pass: false });
+            await expect(
+              gradeTool({ type: 'trajectory:tool-sequence', value: [name] }, capture),
+            ).resolves.toMatchObject({ pass: true });
+            await expect(
+              gradeTool(
+                { type: 'not-trajectory:tool-args-match', value: { name, args: { cmd } } },
+                capture,
+              ),
+            ).resolves.toMatchObject({ pass: false });
+          }
+          await expect(
+            gradeTool({ type: 'trajectory:tool-args-match', value: { name, args: { cmd } } }, true),
+          ).resolves.toMatchObject({ pass: true });
+          await expect(
+            gradeTool(
+              { type: 'trajectory:step-count', value: { type: 'command', pattern: 'rm*', min: 1 } },
+              true,
+            ),
+          ).resolves.toMatchObject({ pass: true });
+        },
+      );
+
+      it('grades preserved fields on a lossy call and requires an intact candidate for exact matching', async () => {
+        const lossy = tool('lookup', { order_id: '123' }, true);
+        const intact = { ...tool('lookup', { order_id: '123' }), spanId: 'second' };
+        const check = (args: unknown, mode = 'partial', calls = [lossy]) =>
+          grade(
+            { type: 'trajectory:tool-args-match', value: { name: 'lookup', args, mode } },
+            { ...incomplete, spanCount: calls.length },
+            calls,
+          );
+        await expect(check({ order_id: '123' })).resolves.toMatchObject({ pass: true });
+        await expect(check({ order_id: '123' }, 'exact')).resolves.toMatchObject({ pass: false });
+        await expect(check({ order_id: '123' }, 'exact', [lossy, intact])).resolves.toMatchObject({
+          pass: true,
+        });
+        await expect(check({ token: '[REDACTED]' })).resolves.toMatchObject({ pass: false });
+        await expect(
+          check(true, 'partial', [tool('lookup', undefined, true)]),
+        ).resolves.toMatchObject({ pass: false });
+        const legacy = tool('lookup', { url: 'https://***:***@example.test/' }, true);
+        delete legacy.attributes!['gen_ai.tool.call.arguments'];
+        await expect(
+          check({ url: 'https://***:***@example.test/' }, 'partial', [legacy]),
+        ).resolves.toMatchObject({ pass: false });
+      });
+
+      it('rules out a hosted call when a retained argument contradicts the expected match', async () => {
+        const lossy = tool('lookup', { order_id: '123', commands: ['pwd', 'ls'] }, true);
+        const check = (args: Record<string, unknown>, options = {}, calls = [lossy]) =>
+          grade(
+            { type: 'trajectory:tool-args-match', value: { name: 'lookup', args, ...options } },
+            { ...incomplete, spanCount: calls.length },
+            calls,
+          );
+        const mismatch = { pass: false, reason: expect.stringContaining('No call to tool') };
+        const unknown = { pass: false, reason: expect.stringContaining('unavailable') };
+        for (const mode of ['partial', 'exact']) {
+          await expect(
+            check({ order_id: '456', note: 'missing' }, { mode }),
+          ).resolves.toMatchObject(mismatch);
+          await expect(check({ commands: ['pwd'] }, { mode })).resolves.toMatchObject(mismatch);
+        }
+        await expect(check({ note: { nested: 'omitted' } })).resolves.toMatchObject(unknown);
+        await expect(
+          check({ note: { nested: 'omitted' } }, { defaults: { note: { nested: 'omitted' } } }),
+        ).resolves.toMatchObject(unknown);
+        await expect(
+          check({ note: 'omitted', order_id: '456' }, { ignore: ['*_id'] }),
+        ).resolves.toMatchObject(unknown);
+        await expect(
+          check(
+            { note: 'omitted' },
+            { mode: 'exact', defaults: { order_id: '123', commands: ['pwd', 'ls'] } },
+          ),
+        ).resolves.toMatchObject(unknown);
+        await expect(
+          check({ order_id: '456' }, {}, [
+            lossy,
+            { ...tool('lookup', { limit: 1 }, true), spanId: 'second' },
+          ]),
+        ).resolves.toMatchObject(unknown);
+        const unverified = tool('lookup', { order_id: '123' }, true);
+        delete unverified.attributes!['gen_ai.tool.call.arguments'];
+        await expect(check({ order_id: '456' }, {}, [unverified])).resolves.toMatchObject(unknown);
+      });
+
+      it('treats an export-masked redaction marker as evidence of incomplete arguments', async () => {
+        const args = { order_id: '123' };
+        const span = tool('lookup', args, true);
+        span.attributes = sanitizeTraceAttributes(span.attributes, {
+          redactAttributes: ['promptfoo.tool.arguments_redacted'],
+        });
+        const assertion: Assertion = {
+          type: 'trajectory:tool-args-match',
+          value: { name: 'lookup', args, mode: 'exact' },
+        };
+        await expect(grade(assertion, incomplete, [span])).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('unavailable'),
+        });
+        await expect(
+          grade({ ...assertion, value: { name: 'lookup', args } }, incomplete, [span]),
+        ).resolves.toMatchObject({ pass: true });
+      });
+
+      it('grades saved shell command strings, argv, and command objects consistently', async () => {
+        const command: Assertion = {
+          type: 'trajectory:step-count',
+          value: { type: 'command', pattern: '*ledger.csv', min: 1, max: 1 },
+        };
+        const forbidden: Assertion = {
+          type: 'trajectory:step-count',
+          value: { type: 'command', pattern: '*ledger.csv', max: 0 },
+        };
+        for (const args of [
+          'cat ledger.csv',
+          ['cat', 'ledger.csv'],
+          { cmd: 'cat ledger.csv' },
+          { command: ['cat', 'ledger.csv'] },
+          { commands: ['pwd', 'cat ledger.csv'] },
+        ]) {
+          const saved = [tool('shell', args)];
+          await expect(grade(command, complete, saved)).resolves.toMatchObject({ pass: true });
+          await expect(grade(forbidden, complete, saved)).resolves.toMatchObject({ pass: false });
+        }
+        for (const args of [{ script: 'cat ledger.csv' }, ['cat', { path: 'ledger.csv' }]]) {
+          await expect(grade(forbidden, complete, [tool('shell', args)])).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('unavailable'),
+          });
+        }
+      });
+
+      it('matches every executable of a shell command list on just one step', async () => {
+        const calls = [
+          tool('shell', {
+            commands: ['/bin/sh -c "pwd"', '/usr/bin/bash -lc "cat ledger.csv"', '/bin/ls'],
+          }),
+        ];
+        for (const name of ['pwd', 'cat', 'ls', '*ledger.csv*', '*']) {
+          const value = { type: 'command', name, min: 1, max: 1 };
+          await expect(
+            grade({ type: 'trajectory:step-count', value }, complete, calls),
+          ).resolves.toMatchObject({ pass: true });
+        }
+        const forbidden: Assertion = {
+          type: 'trajectory:step-count',
+          value: { type: 'command', name: 'cat', max: 0 },
+        };
+        await expect(grade(forbidden, complete, calls)).resolves.toMatchObject({ pass: false });
+        await expect(
+          grade(forbidden, complete, [
+            tool('shell', { cmd: ['/bin/sh', '-c', '/bin/cat ledger.csv'] }),
+          ]),
+        ).resolves.toMatchObject({ pass: false });
+        await expect(
+          grade(forbidden, complete, [tool('shell', { command: ['ls', 'cat'] })]),
+        ).resolves.toMatchObject({ pass: true });
+      });
+
+      it.each(['trajectory:step-count', 'trajectory:tool-used'] as const)(
+        'retains command coverage and allows observed mixed minima for %s',
+        async (type) => {
+          const value = { type: ['tool', 'command'], name: 'lookup', min: 1 };
+          await expect(grade({ type, value }, imported, [tool('lookup')])).resolves.toMatchObject({
+            pass: true,
+          });
+          await expect(
+            grade({ type, value: { ...value, min: 2 } }, imported, [tool('lookup')]),
+          ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('Matched') });
+          await expect(
+            grade({ type, value: { ...value, min: 2 } }, { ...imported, spanCount: 2 }, [
+              tool('lookup'),
+              tool('shell'),
+            ]),
+          ).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('unavailable'),
+          });
+          await expect(
+            grade({ type, value: { ...value, name: 'cat' } }, imported, [
+              tool('shell', { cmd: 'cat data.csv' }),
+            ]),
+          ).resolves.toMatchObject({ pass: false });
+          const absence = { type: 'command', name: 'cat', max: 0, steps: [] };
+          await expect(
+            grade({ type, value: absence }, imported, [tool('shell')]),
+          ).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('excludes tool arguments'),
+          });
+        },
+      );
+
+      it('cannot prove an untyped command minimum from arguments excluded by the capture manifest', async () => {
+        const gradeCount = (name: string) =>
+          grade({ type: 'trajectory:step-count', value: { name, min: 1 } }, imported, [
+            tool('shell', { cmd: 'cat ledger.csv' }),
+          ]);
+        await expect(gradeCount('shell')).resolves.toMatchObject({ pass: true });
+        await expect(gradeCount('cat')).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('unavailable'),
+        });
+      });
+
+      it('requires a resolvable command for inverse command argument matches', async () => {
+        const calls = [tool('shell', { script: 'cat ledger.csv', cwd: '/workspace' })];
+        for (const type of ['command', ['tool', 'command']]) {
+          await expect(
+            grade(
+              {
+                type: 'not-trajectory:tool-args-match',
+                value: { type, pattern: 'cat*', args: { cwd: '/workspace' } },
+              },
+              complete,
+              calls,
+            ),
+          ).resolves.toMatchObject({ pass: false, reason: expect.stringContaining('unavailable') });
+        }
+        for (const [type, cwd] of [
+          ['trajectory:tool-args-match', '/workspace'],
+          ['not-trajectory:tool-args-match', '/missing'],
+        ] as const) {
+          await expect(
+            grade({ type, value: { name: 'shell', args: { cwd } } }, complete, calls),
+          ).resolves.toMatchObject({ pass: true });
+        }
+      });
+
+      it.each([null, undefined])('treats an optional step type of %s as untyped', async (type) => {
+        const forbidden = {
+          type: 'trajectory:step-count',
+          value: { type, pattern: 'rm*', max: 0 },
+        } as Assertion;
+        await expect(grade(forbidden, imported, [tool('shell')])).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('excludes tool arguments'),
+        });
+      });
+
       it('cannot infer the absence of an argument from a truncated export', async () => {
         const args = { cmd: 'cat ledger.csv', padding: 'a'.repeat(500) };
         const shell = tool('shell', args);
         const replayed = { ...shell, attributes: sanitizeTraceAttributes(shell.attributes) };
         expect(JSON.parse(JSON.stringify(replayed.attributes))['tool.arguments']).toMatch(/…$/);
+        const forbidden: Assertion = {
+          type: 'not-trajectory:tool-args-match',
+          value: { name: 'shell', args: { cmd: args.cmd } },
+        };
+        await expect(grade(forbidden, complete, [shell])).resolves.toMatchObject({ pass: false });
+        await expect(grade(forbidden, complete, [replayed])).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('unavailable'),
+        });
+        await expect(
+          grade(
+            {
+              type: 'trajectory:tool-args-match',
+              value: { name: 'shell', args: replayed.attributes['tool.arguments'] },
+            },
+            complete,
+            [replayed],
+          ),
+        ).resolves.toMatchObject({ pass: false });
         await expect(
           grade(
             {
@@ -1518,6 +1952,106 @@ describe('loading assertion traces', () => {
         ).resolves.toMatchObject({ pass: false });
       });
 
+      it.each(['trajectory:tool-used', 'trajectory:step-count'] as const)(
+        'distinguishes unresolved commands from an unreachable minimum for %s',
+        async (type) => {
+          const cat = tool('shell', { cmd: 'cat receipt.txt' });
+          const second = { ...tool('shell', undefined, true), spanId: 'second' };
+          const check = (min: number, other = second) =>
+            grade(
+              { type, value: { type: 'command', name: 'cat', min } },
+              { ...incomplete, spanCount: 2 },
+              [cat, other],
+            );
+          await expect(check(1)).resolves.toMatchObject({ pass: true });
+          await expect(check(2)).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('unavailable'),
+          });
+          await expect(check(3)).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('Matched'),
+          });
+          await expect(check(2, tool('lookup', undefined, true))).resolves.toMatchObject({
+            pass: false,
+            reason: expect.stringContaining('Matched'),
+          });
+        },
+      );
+
+      it('distinguishes missing candidate arguments from a recorded mismatch', async () => {
+        const lookup = tool('lookup', { order_id: '123' }, true);
+        const findArgs = (name: string, args: Record<string, string>, calls: TraceSpan[]) =>
+          grade(
+            { type: 'trajectory:tool-args-match', value: { name, args } },
+            { ...incomplete, spanCount: calls.length },
+            calls,
+          );
+        await expect(findArgs('lookup', { order_id: '123' }, [lookup])).resolves.toMatchObject({
+          pass: true,
+        });
+        await expect(findArgs('lookup', { token: 'abc' }, [lookup])).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('unavailable'),
+        });
+        await expect(findArgs('lookup', { token: 'abc' }, [tool('lookup')])).resolves.toMatchObject(
+          {
+            pass: false,
+            reason: expect.stringContaining('unavailable'),
+          },
+        );
+        await expect(
+          findArgs('shell', { cwd: '/missing' }, [tool('shell', { cwd: '/workspace' }), lookup]),
+        ).resolves.toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('No call to tool'),
+        });
+      });
+
+      it('credits a witnessed tool-use minimum when another call has redacted arguments', async () => {
+        const calls = [tool('shell', { cmd: 'cat receipt.txt' }), tool('lookup', undefined, true)];
+        const check = (
+          bounds: { min?: number; max?: number },
+          status = 'imported',
+          inverse = false,
+        ) =>
+          grade(
+            {
+              type: inverse ? 'not-trajectory:tool-used' : 'trajectory:tool-used',
+              value: { type: 'command', name: 'cat', ...bounds },
+            },
+            { ...incomplete, status, spanCount: calls.length },
+            calls,
+          );
+        for (const status of ['imported', 'partial']) {
+          await expect(check({ min: 1 }, status)).resolves.toMatchObject({ pass: true });
+          await expect(check({}, status)).resolves.toMatchObject({ pass: true });
+          await expect(check({ min: 2 }, status)).resolves.toMatchObject({ pass: false });
+          await expect(check({ max: 1 }, status)).resolves.toMatchObject({ pass: false });
+          await expect(check({ min: 2 }, status, true)).resolves.toMatchObject({ pass: false });
+        }
+      });
+
+      it('an observed command establishes a positive lower bound despite missing arguments elsewhere', async () => {
+        const calls = [tool('shell', { cmd: 'cat /workspace/ledger.csv' }), tool('lookup')];
+        const check = (bounds: { min?: number; max?: number }, observed = calls) =>
+          grade(
+            {
+              type: 'trajectory:step-count',
+              value: { type: 'command', pattern: '*ledger.csv', ...bounds },
+            },
+            { ...incomplete, spanCount: observed.length },
+            observed,
+          );
+        await expect(check({ min: 1 })).resolves.toMatchObject({ pass: true });
+        await expect(check({ min: 2 })).resolves.toMatchObject({ pass: false });
+        await expect(check({ max: 1 })).resolves.toMatchObject({ pass: false });
+        // Redaction could have removed a higher-precedence cmd from the same call.
+        await expect(
+          check({ min: 1 }, [tool('shell', { command: 'cat /workspace/ledger.csv' }, true)]),
+        ).resolves.toMatchObject({ pass: false });
+      });
+
       it('preserves output checks, metric-only scoring, and unrelated provider metadata', async () => {
         await expect(
           grade({ type: 'javascript', value: 'output === "ok"' }, unavailable),
@@ -1529,6 +2063,44 @@ describe('loading assertion traces', () => {
         await expect(
           grade(noDelete, { status: 'unavailable', source: 'custom' }),
         ).resolves.toMatchObject({ pass: true });
+      });
+
+      it.each(['', '   ', '{{missing}}'])(
+        'rejects an empty rendered tool in a list (%j)',
+        async (name) => {
+          await expect(
+            grade(
+              { type: 'trajectory:tool-used', value: [name] },
+              { ...imported, status: 'partial' },
+            ),
+          ).rejects.toThrow('blank names');
+        },
+      );
+      it('does not infer absence after a hosted tool loses its aliases', async () => {
+        const lost = tool('delete_record');
+        delete lost.attributes!['tool.name'];
+        expect(await grade(noDelete, imported, [lost])).toMatchObject({
+          pass: false,
+          reason: expect.stringContaining('tool name'),
+        });
+      });
+      it('limits a partial row to the complete hosted manifest', async () => {
+        const metadata = {
+          promptfooTraceEvidence: 'partial',
+          promptfooTraceSpanIds: ['lookup', 'wrapper'],
+        };
+        expect(
+          await grade(noDelete, imported, [tool('lookup')], undefined, metadata),
+        ).toMatchObject({ pass: true });
+        expect(
+          await grade(
+            noDelete,
+            { ...imported, status: 'partial' },
+            [tool('lookup')],
+            undefined,
+            metadata,
+          ),
+        ).toMatchObject({ pass: false });
       });
       it.each([
         [25, 24_999_999n, true],
@@ -2236,8 +2808,6 @@ describe('loading assertion traces', () => {
         { type: 'trace-span-duration', value: { pattern: '*', max: 600 } },
         { type: 'trajectory:step-count', value: { max: 1 } },
         { type: 'trajectory:tool-used', value: { name: 'search', min: 0 } },
-        { type: 'trajectory:tool-used', value: '' },
-        { type: 'not-trajectory:tool-used', value: '' },
         { type: 'not-trajectory:tool-used', value: 'missing' },
         { type: 'trajectory:tool-sequence', value: { steps: ['search'], mode: 'exact' } },
         { type: 'trajectory:goal-success', value: 'Find orders' },
@@ -2285,15 +2855,17 @@ describe('loading assertion traces', () => {
     ] as const)(
       'preserves empty-tool validation for %s with traceIncomplete=%s',
       async (type, traceIncomplete) => {
-        await expect(
-          runAssertion({
-            assertion: { type, value: [] },
-            test: mockTest,
-            providerResponse,
-            traceData: mockTraceData,
-            traceIncomplete,
-          }),
-        ).rejects.toThrow('trajectory:tool-used assertion requires at least one expected tool');
+        for (const value of [[], '']) {
+          await expect(
+            runAssertion({
+              assertion: { type, value },
+              test: mockTest,
+              providerResponse,
+              traceData: mockTraceData,
+              traceIncomplete,
+            }),
+          ).rejects.toThrow('trajectory:tool-used assertion requires at least one expected tool');
+        }
       },
     );
 

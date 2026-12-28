@@ -174,7 +174,7 @@ Trace span-name and trajectory command patterns support `*` (any characters) and
 
 `trace-error-spans` counts HTTP responses with status codes of 400 or higher. It checks `http.response.status_code` first, then `http.status_code` if the newer attribute is absent.
 
-For an OpenAI Agents API target with `hostedTrace` enabled, use [raw span assertions](/docs/configuration/expected-outputs/deterministic/#trace-span-count) to check recorded actions. These assertions use the coverage of the hosted turn and its local ancestors. An unavailable import cannot prove a zero count, including when the assertion is inverted.
+For an OpenAI Agents API target with `hostedTrace` enabled, use [trajectory assertions](/docs/configuration/expected-outputs/deterministic/#trajectorytool-used) for tool calls and arguments or [raw span assertions](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for counts, durations, and errors. Raw span assertions use the coverage of the hosted turn and its local ancestors. An unavailable import cannot prove a zero count, including when the assertion is inverted.
 
 Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascript) return the final expression after variable declarations and ignore semicolons inside comments. The final expression can use optional chaining and division, call an async function, consume a generator's yielded result, or return a grading result object. Multiline JavaScript assertions require an explicit `return`.
 
