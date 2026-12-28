@@ -32,6 +32,7 @@ describe('invocation-scoped cache settings', () => {
   let tempDir: string;
 
   beforeEach(async () => {
+    vi.stubGlobal(Symbol.for('promptfoo.cache.state.v1'), undefined);
     vi.resetModules();
     cache = await import('../src/cache');
     cliState = (await import('../src/cliState')).default;
@@ -41,6 +42,7 @@ describe('invocation-scoped cache settings', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -882,7 +884,10 @@ describe('invocation-scoped cache settings', () => {
       expect(cliState.withEnv(disk(secondPath), () => cache.claimCacheKeyOnce('usage'))).toBe(
         false,
       );
-      await cliState.withEnv(disk(secondPath), () => cache.clearCache());
+      const sentinel = path.join(tempDir, 'shared.json.claims', 'important.txt');
+      fs.writeFileSync(sentinel, 'keep');
+      await cache.clearCache(secondPath);
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
       expect(await first.get('first')).toBeUndefined();
       expect(cliState.withEnv(disk(firstPath), () => cache.claimCacheKeyOnce('usage'))).toBe(true);
     },
@@ -1233,6 +1238,24 @@ describe('invocation-scoped cache settings', () => {
         cached: false,
       });
     });
+  });
+
+  it('shares invalidation across separately loaded modules and preserves unrelated files', async () => {
+    const sentinel = path.join(tempDir, 'claims', 'a'.repeat(64));
+    fs.mkdirSync(path.dirname(sentinel));
+    fs.writeFileSync(sentinel, 'keep');
+    await cache.clearCache(tempDir);
+    expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+    const first = cliState.withEnv(disk(tempDir), () => cache.getCache());
+    await first.set('stale', 'old-value');
+    vi.resetModules();
+    const other = await import('../src/cache');
+    await other.clearCache(tempDir);
+    expect(await first.get('stale')).toBeUndefined();
+    await first.set('fresh', 'new-value');
+    const saved = fs.readFileSync(path.join(tempDir, 'cache.json'), 'utf8');
+    expect(saved).toContain('new-value');
+    expect(saved).not.toContain('old-value');
   });
 
   it('clears only the selected backend and its claims', async () => {

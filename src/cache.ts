@@ -86,28 +86,26 @@ class CacheRegistry<Key extends string | number, Value extends object> {
   }
 }
 
-const cacheBackends = new CacheRegistry<string, CacheBackend>(32);
-// Pending store operations can outlive a temporary cache-manager handle.
-const storeOwners = new WeakMap<object, CacheBackend>();
-let nextCacheClearGeneration = 0;
+// ESM, CommonJS and CLI copies must not create independent writers for the same file.
+function createCacheState() {
+  return {
+    cacheBackends: new CacheRegistry<string, CacheBackend>(32),
+    storeOwners: new WeakMap<object, CacheBackend>(),
+    cacheEnabledStorage: new AsyncLocalStorage<{ enabled: boolean }>(),
+    cacheNamespaceStorage: new AsyncLocalStorage<{ namespace: string }>(),
+    abortSignalIds: new WeakMap<AbortSignal, number>(),
+    nextAbortSignalId: 0,
+    nextGeneration: 0,
+  };
+}
 
-// The CLI and the public ESM/CJS entry points can load separate copies of this
-// module. Share only the async policy, not cache instances or module defaults,
-// so providers loaded by extension hooks observe the evaluation's cache policy.
-const CACHE_ENABLED_CONTEXT = Symbol.for('promptfoo.cache.enabledContext.v1');
-const CACHE_NAMESPACE_CONTEXT = Symbol.for('promptfoo.cache.namespaceContext.v1');
-const cacheContextGlobal = globalThis as typeof globalThis & {
-  [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<{ enabled: boolean }>;
-  [CACHE_NAMESPACE_CONTEXT]?: AsyncLocalStorage<{ namespace: string }>;
+const CACHE_STATE = Symbol.for('promptfoo.cache.state.v1');
+const host = globalThis as typeof globalThis & {
+  [CACHE_STATE]?: ReturnType<typeof createCacheState>;
 };
-const cacheEnabledStorage = (cacheContextGlobal[CACHE_ENABLED_CONTEXT] ??= new AsyncLocalStorage<{
-  enabled: boolean;
-}>());
-
-const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
-  new AsyncLocalStorage<{
-    namespace: string;
-  }>());
+const shared = (host[CACHE_STATE] ??= createCacheState());
+const { cacheBackends, storeOwners, cacheEnabledStorage, cacheNamespaceStorage, abortSignalIds } =
+  shared;
 
 // Explicit API overrides remain process-wide; environment defaults are invocation-scoped.
 let enabled: boolean | undefined;
@@ -233,7 +231,7 @@ function getCacheBackend(
   if (!backend) {
     backend = {
       filePath,
-      clearGeneration: nextCacheClearGeneration++,
+      clearGeneration: shared.nextGeneration++,
       namespaces: new CacheRegistry(32),
       instances: new CacheRegistry<number, Cache>(16),
       claims: new Set(),
@@ -286,7 +284,7 @@ function getCacheInstance(backend = getCacheBackend(), ttl = getCacheTtlMs()) {
         const result = await clear();
         backend.claims.clear();
         if (backend.filePath) {
-          fs.rmSync(getClaimsPath(backend.filePath), { force: true, recursive: true });
+          clearClaims(getClaimsPath(backend.filePath));
         }
         return result;
       });
@@ -298,40 +296,26 @@ function getCacheInstance(backend = getCacheBackend(), ttl = getCacheTtlMs()) {
 function getNamespacedCache(namespace: string) {
   const backend = getCacheBackend();
   const cache = getCacheInstance(backend);
-  const namespacedCache = {
+  const scoped = (key: string) => getScopedCacheKey(key, namespace);
+  return {
     ...cache,
-    get: (key: string) => cache.get(getScopedCacheKey(key, namespace)),
-    set: (key: string, value: unknown, ttl?: number) =>
-      cache.set(getScopedCacheKey(key, namespace), value, ttl),
-    del: (key: string) => cache.del(getScopedCacheKey(key, namespace)),
-    mget: <T>(keys: string[]) =>
-      cache.mget<T>(keys.map((key) => getScopedCacheKey(key, namespace))),
+    get: (key: string) => cache.get(scoped(key)),
+    set: (key: string, value: unknown, ttl?: number) => cache.set(scoped(key), value, ttl),
+    del: (key: string) => cache.del(scoped(key)),
+    mget: <T>(keys: string[]) => cache.mget<T>(keys.map(scoped)),
     mset: async <T>(list: Array<{ key: string; value: T; ttl?: number }>) => {
-      const scopedList = list.map(({ key, value, ttl }) => ({
-        key: getScopedCacheKey(key, namespace),
-        value,
-        ttl,
-      }));
-      const savedList = await cache.mset<T>(scopedList);
-      return (savedList ?? scopedList).map(({ key, value, ttl }) => ({
-        key: getUnscopedCacheKey(key, namespace),
-        value,
-        ttl,
+      const entries = list.map((entry) => ({ ...entry, key: scoped(entry.key) }));
+      const saved = await cache.mset<T>(entries);
+      return (saved ?? entries).map((entry) => ({
+        ...entry,
+        key: getUnscopedCacheKey(entry.key, namespace),
       }));
     },
-    mdel: (keys: string[]) => cache.mdel(keys.map((key) => getScopedCacheKey(key, namespace))),
-    ttl: (key: string) => cache.ttl(getScopedCacheKey(key, namespace)),
+    mdel: (keys: string[]) => cache.mdel(keys.map(scoped)),
+    ttl: (key: string) => cache.ttl(scoped(key)),
     clear: () => clearNamespacedCache(cache, namespace, backend),
-    wrap: (...args: Parameters<Cache['wrap']>) =>
-      cache.wrap(
-        getScopedCacheKey(args[0] as string, namespace),
-        ...(args.slice(1) as Parameters<Cache['wrap']> extends [string, ...infer Rest]
-          ? Rest
-          : never),
-      ),
+    wrap: (...[key, ...args]: Parameters<Cache['wrap']>) => cache.wrap(scoped(key), ...args),
   } as Cache;
-
-  return namespacedCache;
 }
 
 function getCurrentCacheNamespace() {
@@ -363,7 +347,7 @@ function getCacheGeneration(backend: CacheBackend) {
   let state = backend.namespaces.get(namespace);
   if (!state) {
     // Active calls retain their state; an evicted idle namespace starts with a fresh token.
-    state = { namespace, clearGeneration: nextCacheClearGeneration++ };
+    state = { namespace, clearGeneration: shared.nextGeneration++ };
     backend.namespaces.set(namespace, state);
   }
   return state;
@@ -444,7 +428,7 @@ function clearBackendCache(
   clear: () => Promise<boolean>,
 ): Promise<boolean> {
   const prefix = namespace ? `${namespace}:` : undefined;
-  const generation = nextCacheClearGeneration++;
+  const generation = shared.nextGeneration++;
   if (!prefix) {
     backend.clearGeneration = generation;
     backend.inflight.clear();
@@ -605,8 +589,6 @@ const FETCH_CACHE_SECRET_HMAC_CONTEXT = 'promptfoo:fetch-cache-secret-key';
 // need to be unpredictable, and this matches the pre-existing (pre-isolation)
 // behavior of hashing the value directly.
 const FETCH_CACHE_SECRET_HMAC_SALT = 'promptfoo:fetch-cache-secret-hmac-salt:v1';
-const abortSignalIds = new WeakMap<AbortSignal, number>();
-let nextAbortSignalId = 0;
 
 function fingerprintFetchCacheSecret(value: string) {
   return {
@@ -873,7 +855,7 @@ export function getAbortSignalScopedKey(key: string, signal?: AbortSignal | null
   }
   let signalId = abortSignalIds.get(signal);
   if (signalId === undefined) {
-    signalId = ++nextAbortSignalId;
+    signalId = ++shared.nextAbortSignalId;
     abortSignalIds.set(signal, signalId);
   }
   return JSON.stringify([key, signalId]);
@@ -896,6 +878,9 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
     const claimsPath = getClaimsPath(backend.filePath);
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
+      if (fs.lstatSync(claimsPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error('Refusing to write claims through a symbolic link');
+      }
       const handle = fs.openSync(path.join(claimsPath, sha256(scopedCacheKey)), 'wx');
       fs.closeSync(handle);
     } catch (error) {
@@ -912,6 +897,24 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
 
   claimedCacheKeys.add(scopedCacheKey);
   return true;
+}
+
+// Claim markers are empty files named by their SHA-256 digest. The directory may
+// already contain unrelated files, and must never be removed recursively.
+function clearClaims(directory: string) {
+  if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    return;
+  }
+  for (const name of fs.readdirSync(directory)) {
+    if (!/^[a-f0-9]{64}$/.test(name)) {
+      continue;
+    }
+    const file = path.join(directory, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size === 0) {
+      fs.rmSync(file, { force: true });
+    }
+  }
 }
 
 function getClaimsPath(filePath: string): string {

@@ -219,6 +219,7 @@ describe('cache configuration', () => {
   let existsSyncMock: MockInstance;
 
   beforeEach(() => {
+    vi.stubGlobal(Symbol.for('promptfoo.cache.state.v1'), undefined);
     vi.resetModules();
     mockProcessEnv({ ...originalEnv }, { clear: true });
     // Clear cache type override from test setup
@@ -228,6 +229,7 @@ describe('cache configuration', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     mockProcessEnv(originalEnv, { clear: true });
     mkdirSyncMock.mockRestore();
     existsSyncMock.mockRestore();
@@ -286,27 +288,6 @@ describe('cache configuration', () => {
     expect(openSync).toHaveBeenCalledOnce();
 
     openSync.mockRestore();
-  });
-
-  it('should clear persistent one-time claims with the disk cache', async () => {
-    mockProcessEnv({ NODE_ENV: 'production', PROMPTFOO_CACHE_PATH: '/custom/cache/path' });
-    const openSync = vi.spyOn(fs, 'openSync').mockReturnValue(42);
-    const closeSync = vi.spyOn(fs, 'closeSync').mockImplementation(() => undefined);
-    const rmSync = vi.spyOn(fs, 'rmSync').mockImplementation(() => undefined);
-    const cacheModule = await import('../src/cache');
-    const key = `background-billing-clear:${Date.now()}`;
-
-    expect(cacheModule.claimCacheKeyOnce(key)).toBe(true);
-    await cacheModule.clearCache();
-    expect(rmSync).toHaveBeenCalledWith(path.resolve('/custom/cache/path', 'claims'), {
-      force: true,
-      recursive: true,
-    });
-    expect(cacheModule.claimCacheKeyOnce(key)).toBe(true);
-
-    openSync.mockRestore();
-    closeSync.mockRestore();
-    rmSync.mockRestore();
   });
 
   it('should respect custom cache path', async () => {

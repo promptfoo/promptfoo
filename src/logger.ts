@@ -43,6 +43,11 @@ export const LOG_LEVELS = {
 
 type LogLevel = keyof typeof LOG_LEVELS;
 
+function configuredLogLevel(): LogLevel {
+  const level = getEnvString('LOG_LEVEL', 'info');
+  return Object.hasOwn(LOG_LEVELS, level) ? (level as LogLevel) : 'info';
+}
+
 /**
  * Context object for sanitized logging
  * Allows passing structured data that will be automatically sanitized
@@ -181,7 +186,7 @@ export const winstonLogger = winston.createLogger({
   levels: LOG_LEVELS,
   transports: [
     new winston.transports.Console({
-      level: getEnvString('LOG_LEVEL', 'info'),
+      level: configuredLogLevel(),
       // Commands that print a machine-readable payload (SARIF/JSON) to stdout
       // set PROMPTFOO_LOG_TO_STDERR so log lines are routed to stderr and
       // cannot corrupt that payload. Read via getEnvString (not getEnvBool):
@@ -200,7 +205,7 @@ export function getLogLevel(): LogLevel {
 }
 
 export function setLogLevel(level: LogLevel) {
-  if (level in LOG_LEVELS) {
+  if (Object.hasOwn(LOG_LEVELS, level)) {
     winstonLogger.transports[0].level = level;
 
     if (level === 'debug') {
@@ -273,7 +278,7 @@ export function initializeRunLogging({
 } = {}): void {
   // Console configuration belongs to process startup, after argv env files load.
   // Never refresh the shared transport from individual evaluation env scopes.
-  setLogLevel(structuredOutput ? 'error' : ((getEnvString('LOG_LEVEL') || 'info') as LogLevel));
+  setLogLevel(structuredOutput ? 'error' : configuredLogLevel());
   Object.assign(winstonLogger.transports[0], {
     stderrLevels:
       structuredOutput || getEnvBool('PROMPTFOO_LOG_TO_STDERR')
