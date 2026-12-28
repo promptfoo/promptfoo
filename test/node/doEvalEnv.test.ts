@@ -121,19 +121,20 @@ describe('doEval environment files', () => {
     },
   );
 
-  it.each(['suite', 'configuration-file'] as const)(
+  it.each(['suite', 'configuration-file', 'operator'] as const)(
     'applies the %s opt-out before recording evaluation events',
     async (source) => {
-      const restoreTelemetryEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: 'false' });
+      const operator = source === 'operator';
+      const restoreTelemetryEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TELEMETRY: String(operator) });
       const envPath = path.join(tempDir, 'telemetry.env');
-      fs.writeFileSync(envPath, 'PROMPTFOO_DISABLE_TELEMETRY=true\n');
-      const recordedFlags: (string | undefined)[] = [];
+      fs.writeFileSync(envPath, `PROMPTFOO_DISABLE_TELEMETRY=${!operator}\n`);
+      const recordedFlags: boolean[] = [];
       const record = vi.spyOn(telemetry, 'record').mockImplementation((event, properties) => {
         if (
           event === 'command_used' &&
           ['eval', 'eval - started'].includes(String(properties.name))
         ) {
-          recordedFlags.push(getEnvString('PROMPTFOO_DISABLE_TELEMETRY'));
+          recordedFlags.push(isTelemetryDisabled());
         }
       });
       try {
@@ -152,7 +153,7 @@ describe('doEval environment files', () => {
         );
         const [row] = await evaluation.getResults();
         expect(row.success).toBe(true);
-        expect(recordedFlags).toEqual(['true', 'true']);
+        expect(recordedFlags).toEqual([true, true]);
       } finally {
         record.mockRestore();
         restoreTelemetryEnv();

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
-import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt, isCI, parseEnvBool } from '../envars';
 import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError } from '../evaluator/errors';
@@ -389,7 +389,11 @@ async function doEvalWithEnv(
       }
       setupEnv(envPath, { processEnv: envFileOverrides });
       if (isCliInvocation) {
+        const operatorOptOut = process.env.PROMPTFOO_DISABLE_TELEMETRY;
         Object.assign(process.env, envFileOverrides);
+        if (parseEnvBool(operatorOptOut)) {
+          process.env.PROMPTFOO_DISABLE_TELEMETRY = operatorOptOut;
+        }
       }
     };
     if (cmdObj.write) {

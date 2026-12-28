@@ -69,3 +69,14 @@ it('keeps telemetry and internal test mode out of provider overrides', () => {
   });
   expect(provider.env).toEqual({ OPENAI_API_KEY: 'fixture' });
 });
+
+it.each([true, false])('nested SDK evaluations preserve either opt-out (outer=%s)', (outer) => {
+  const env = (disabled: boolean) => ({ PROMPTFOO_DISABLE_TELEMETRY: String(disabled) });
+  cliState.withEnv(
+    env(outer),
+    () => {
+      cliState.withEnv(env(!outer), () => expect(isTelemetryDisabled()).toBe(true), 'evaluation');
+    },
+    'providerLoad',
+  );
+});

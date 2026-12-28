@@ -103,7 +103,7 @@ export async function loadApiProvider(
           undefined,
           context.env ? env : undefined,
         ),
-      { providerLoad: true },
+      'providerLoad',
     ),
   );
 }
