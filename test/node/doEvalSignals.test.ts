@@ -363,9 +363,13 @@ it('records a host-cancelled target as an error in an embedded evaluation', asyn
   ]);
 });
 
-it.each(['SIGTERM', 'SIGINT'] as const)(
-  'flushes spans and drains active calls before re-raising %s during the JSON export',
-  async (signal) => {
+it.each([
+  ['SIGTERM', false],
+  ['SIGINT', false],
+  ['SIGINT', undefined],
+] as const)(
+  'flushes spans and drains active calls before re-raising %s with CLI write=%s',
+  async (signal, write) => {
     const flushed = createDeferred<void>();
     const drained = createDeferred<void>();
     const closed = createDeferred<void>();
@@ -405,7 +409,7 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
     });
     const json = path.join(directory, 'out.json');
     await doEval(
-      { ...command, write: signal === 'SIGTERM' ? false : undefined, output: [json] },
+      { ...command, write, output: [json] },
       { ...base, commandLineOptions: { write: false } },
       undefined,
       cli,

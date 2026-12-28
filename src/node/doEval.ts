@@ -355,6 +355,8 @@ async function doEvalWithEnv(
   // Set once watch mode starts watching; awaited before doEval returns so the CLI does
   // not shut down underneath the watcher.
   let watchTermination: Promise<void> | undefined;
+  // Saved evaluations handle Ctrl-C as a resumable pause.
+  let unsavedRuns = 0;
   let activeRuns = 0;
   let restoreOtelSigint: (() => void) | undefined;
   let signalCleanup: Promise<void> | undefined;
@@ -362,13 +364,12 @@ async function doEvalWithEnv(
     signalCleanup ??= terminateAfterCleanup(signal);
   };
 
-  const handleUnsavedInterrupt = () => {
-    if (!restoreOtelSigint) {
+  const trackUnsavedRun = () => {
+    if (unsavedRuns++ === 0) {
       restoreOtelSigint = deferOtelSigintShutdown();
       process.once('SIGINT', onTerminate);
     }
   };
-
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
     envFileOverrides: EnvOverrides | undefined,
@@ -558,7 +559,7 @@ async function doEvalWithEnv(
       if (cmdObj.write) {
         await runDbMigrations();
       } else {
-        handleUnsavedInterrupt();
+        trackUnsavedRun();
       }
     }
     // Fill the active scope in place; replacing runEnv would leave it empty.
@@ -1326,9 +1327,9 @@ async function doEvalWithEnv(
     // Watch reruns can overlap. Share one pair of handlers until the last run settles.
     if (isCliInvocation && activeRuns++ === 0) {
       process.once('SIGTERM', onTerminate);
-      if (runCommand.write === false) {
-        handleUnsavedInterrupt();
-      }
+    }
+    if (isCliInvocation && runCommand.write === false) {
+      trackUnsavedRun();
     }
     try {
       return await cliState.withSafeMode(
@@ -1356,9 +1357,10 @@ async function doEvalWithEnv(
     } finally {
       if (isCliInvocation && --activeRuns === 0) {
         process.removeListener('SIGTERM', onTerminate);
+      }
+      if (isCliInvocation && runCommand.write === false && --unsavedRuns === 0) {
         process.removeListener('SIGINT', onTerminate);
         restoreOtelSigint?.();
-        restoreOtelSigint = undefined;
       }
     }
   };
