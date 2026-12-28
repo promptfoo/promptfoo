@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 
+import { detectResources } from '@opentelemetry/resources';
 import { AlwaysOffSampler, TracerProvider } from '@opentelemetry/sdk-trace';
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -345,3 +346,27 @@ it.each(['succeeds', 'fails'])(
     expect(cliState.activeOtlpReceiver).toBeUndefined();
   },
 );
+it('leaves root attribute coverage unknown while resource detection is pending', async () => {
+  const resource = detectResources({
+    detectors: [{ detect: () => ({ attributes: { late: Promise.resolve('resource') } }) }],
+  });
+  const provider = new TracerProvider({ resource });
+  const tracer = vi
+    .spyOn(genaiTracer, 'getGenAITracer')
+    .mockReturnValue(provider.getTracer('test'));
+  try {
+    const ctx = await generateTraceContextIfNeeded(
+      { metadata: { tracingEnabled: true, evaluationId: id } },
+      {},
+      0,
+      0,
+    );
+    expect(
+      (await store.getTrace(ctx!.rootSpan!.spanContext().traceId))!.metadata!
+        .testCaseSpanAttributeKeys,
+    ).toBeUndefined();
+  } finally {
+    tracer.mockRestore();
+    await provider.shutdown();
+  }
+});

@@ -1,4 +1,9 @@
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import { getCapturedSpanError, isSpanError } from '../tracing/spanError';
+import {
+  filterTraceSpans,
+  finishTraceAssertion,
+  withTraceAttributeFilterContext,
+} from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -11,105 +16,109 @@ interface TraceErrorSpansValue {
   attributes?: TraceSpanAttributeFilter;
 }
 
-function isErrorSpan(span: TraceSpan): boolean {
-  // Check various ways a span might indicate an error
-  if (span.statusCode === 2) {
-    return true;
+function exceedsPercentage(count: number, total: number, limit: number) {
+  if (count === Infinity) {
+    return limit < 100;
   }
-
-  if (span.statusCode && span.statusCode >= 400) {
-    return true;
-  }
-
-  // Check for error-related attributes
-  if (span.attributes) {
-    // Common attribute names that might indicate errors
-    const errorKeys = ['error', 'exception', 'failed', 'failure'];
-    for (const key of errorKeys) {
-      if (
-        span.attributes[key] === true ||
-        span.attributes[key] === 'true' ||
-        (typeof span.attributes[key] === 'object' && span.attributes[key] !== null)
-      ) {
-        return true;
-      }
-    }
-
-    const httpStatusCode =
-      span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
-    if (Number(httpStatusCode) >= 400) {
-      return true;
-    }
-
-    // Check for OTEL standard error attributes
-    if (
-      span.attributes['otel.status_code'] === 'ERROR' ||
-      span.attributes['status.code'] === 'ERROR'
-    ) {
-      return true;
-    }
-  }
-
-  // Check status message for error indicators
-  if (span.statusMessage) {
-    const errorPatterns = /error|failed|failure|exception|timeout|abort/i;
-    if (errorPatterns.test(span.statusMessage)) {
-      return true;
-    }
-  }
-
-  return false;
+  return limit === 0 ? count > 0 : count * 100 > limit * Math.max(1, total);
 }
 
-export const handleTraceErrorSpans = ({
-  assertion,
-  assertionValueContext,
-}: AssertionParams): GradingResult => {
-  if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
+function gradeUncertainErrorBudget(
+  params: AssertionParams,
+  { max_count: maxCount, max_percentage: maxPercentage, attributes }: TraceErrorSpansValue,
+  { matched, errors, unknown }: { matched: number; errors: number; unknown: number },
+  classify: (span: TraceSpan) => boolean | undefined,
+): GradingResult {
+  const uncertainty = params.traceSpanUncertainty;
+  const missing = uncertainty?.missing ?? 0;
+  const optional = uncertainty?.candidates.map(classify) ?? [];
+  // The worst case includes every optional error and omits optional healthy spans.
+  // The best case does the reverse, and treats every unknown status as healthy.
+  const optionalErrors = missing + optional.filter((status) => status !== false).length;
+  const optionalHealthy = missing + optional.filter((status) => status !== true).length;
+  const exceedsBudget = (count: number, total: number) => {
+    return (
+      (maxCount !== undefined && count > maxCount) ||
+      (maxPercentage !== undefined && exceedsPercentage(count, total, maxPercentage))
+    );
+  };
+  const couldFail = exceedsBudget(errors + unknown + optionalErrors, matched + optionalErrors);
+  const couldPass = matched === 0 || !exceedsBudget(errors, matched + optionalHealthy);
+  if (couldPass && couldFail) {
+    return {
+      pass: false,
+      score: 0,
+      reason: withTraceAttributeFilterContext(
+        uncertainty?.reason ??
+          'The trace did not preserve all error indicators. A redacted or incomplete span status can change the verdict.',
+        attributes,
+      ),
+      assertion: params.assertion,
+    };
+  }
+  const verdict = couldFail ? 'exceed' : 'satisfy';
+  return finishTraceAssertion(
+    params,
+    !couldFail,
+    `Observed ${errors} errors in ${matched} definite matches. All possible outcomes ${verdict} the requested error budget`,
+    attributes,
+  );
+}
+
+export const handleTraceErrorSpans = (params: AssertionParams): GradingResult => {
+  const { assertion, assertionValueContext, providerResponse } = params;
+  const spans = assertionValueContext.trace?.spans;
+  if (!spans) {
     throw new Error('No trace data available for trace-error-spans assertion');
   }
 
-  const value = assertion.value;
-  let maxCount: number | undefined;
-  let maxPercentage: number | undefined;
-  let pattern = '*';
-  let attributes: TraceSpanAttributeFilter | undefined;
-
-  // Handle simple number value for backwards compatibility
-  if (typeof value === 'number') {
-    maxCount = value;
-  } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const objValue = value as TraceErrorSpansValue;
-    maxCount = objValue.max_count;
-    maxPercentage = objValue.max_percentage;
-    pattern = objValue.pattern || '*';
-    attributes = objValue.attributes;
-  }
-
-  if (maxCount === undefined && maxPercentage === undefined) {
-    maxCount = 0; // Default to no errors allowed
-  }
-
-  const spans = assertionValueContext.trace.spans as TraceSpan[];
-
-  // Filter spans by pattern
+  const value = params.renderedValue ?? assertion.value;
+  const limits: TraceErrorSpansValue =
+    typeof value === 'number' ? { max_count: value } : ((value ?? {}) as TraceErrorSpansValue);
+  const { attributes, max_percentage: maxPercentage } = limits;
+  const maxCount = limits.max_count ?? (maxPercentage === undefined ? 0 : undefined);
+  const pattern = limits.pattern || '*';
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
-  if (matchingSpans.length === 0) {
-    return {
-      pass: true,
-      score: 1,
-      reason: withTraceAttributeFilterContext(
-        `No spans found matching pattern "${pattern}"`,
-        attributes,
-      ),
-      assertion,
-    };
+  const hosted = providerResponse?.metadata?.hostedTrace;
+  const isHostedCapture = hosted?.source === 'openai:agents-api';
+  const owner = hosted?.parentSpanId;
+  const classify = (span: TraceSpan) =>
+    isHostedCapture
+      ? getCapturedSpanError(
+          span,
+          typeof owner === 'string' && span.attributes?.['promptfoo.openai.hosted_trace'] === owner,
+        )
+      : isSpanError(span.statusCode, span.statusMessage, (key) => span.attributes?.[key]);
+  const errorSpans: TraceSpan[] = [];
+  let unknownMatching = 0;
+  for (const span of matchingSpans) {
+    const status = classify(span);
+    if (status === true) {
+      errorSpans.push(span);
+    } else if (status === undefined) {
+      unknownMatching++;
+    }
+  }
+  const errorCount = errorSpans.length;
+  const uncertainty = params.traceSpanUncertainty;
+  if (isHostedCapture && (uncertainty || unknownMatching > 0)) {
+    return gradeUncertainErrorBudget(
+      params,
+      { max_count: maxCount, max_percentage: maxPercentage, attributes },
+      { matched: matchingSpans.length, errors: errorCount, unknown: unknownMatching },
+      classify,
+    );
   }
 
-  // Find error spans
-  const errorSpans = matchingSpans.filter(isErrorSpan);
-  const errorCount = errorSpans.length;
+  if (matchingSpans.length === 0) {
+    return finishTraceAssertion(
+      params,
+      true,
+      `No spans found matching pattern "${pattern}"`,
+      attributes,
+    );
+  }
   const errorPercentage = (errorCount / matchingSpans.length) * 100;
 
   let pass = true;
@@ -132,7 +141,10 @@ export const handleTraceErrorSpans = ({
     if (errorSpans.length > 3) {
       reason += ` and ${errorSpans.length - 3} more`;
     }
-  } else if (maxPercentage !== undefined && errorPercentage > maxPercentage) {
+  } else if (
+    maxPercentage !== undefined &&
+    exceedsPercentage(errorCount, matchingSpans.length, maxPercentage)
+  ) {
     pass = false;
     reason = `Error rate ${errorPercentage.toFixed(1)}% exceeds threshold ${maxPercentage}% `;
     reason += `(${errorCount} errors out of ${matchingSpans.length} spans)`;
@@ -148,10 +160,5 @@ export const handleTraceErrorSpans = ({
     }
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return finishTraceAssertion(params, pass, reason, attributes);
 };
