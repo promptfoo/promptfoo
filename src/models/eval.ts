@@ -1,6 +1,7 @@
 import { toUSVString } from 'node:util';
 
 import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { DEFAULT_QUERY_LIMIT, HUMAN_ASSERTION_TYPE } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
@@ -234,6 +235,98 @@ export function combineFilterConditions(
     const isOr = typeof logicOperator === 'string' && logicOperator.toUpperCase() === 'OR';
     return isOr ? sql`${acc} OR ${cond}` : sql`${acc} AND ${cond}`;
   }, filterConditions[0].condition);
+}
+
+const resultFilterSchema = z.object({
+  type: z.string(),
+  operator: z.string(),
+  logicOperator: z.string().default('AND'),
+  field: z.string().optional(),
+  value: z.union([z.string(), z.number()]).optional(),
+});
+
+type ResultFilter = z.infer<typeof resultFilterSchema>;
+
+function metricPredicate({ field, value, operator }: ResultFilter) {
+  const key = field || value;
+  if (!key) {
+    return;
+  }
+  let match = sql`json_each.key = ${key}`;
+  // Legacy 'equals' stores the metric name in value and checks its presence.
+  if (operator !== 'is_defined' && !(operator === 'equals' && !field)) {
+    const comparison = metricComparisons.get(operator);
+    const threshold = Number.parseFloat(String(value));
+    if (!comparison || !Number.isFinite(threshold)) {
+      return;
+    }
+    match = sql`${match} AND CAST(json_each.value AS REAL) ${comparison} ${threshold}`;
+  }
+  return sql`EXISTS (SELECT 1 FROM json_each(named_scores) WHERE ${match})`;
+}
+
+function metadataPredicate({ field, value, operator }: ResultFilter) {
+  if (!field) {
+    return;
+  }
+  const has = (match: SQL) => sql`EXISTS (
+    SELECT 1 FROM json_each(metadata) WHERE json_each.key = ${field} AND ${match}
+  )`;
+  if (operator === 'exists') {
+    return has(sql`LENGTH(TRIM(json_each.value)) > 0`);
+  }
+  if (value === undefined) {
+    return;
+  }
+  if (operator === 'equals') {
+    return has(sql`json_each.value = ${value}`);
+  }
+  if (operator === 'contains' || operator === 'not_contains') {
+    const contains = has(sql`instr(lower(json_each.value), lower(${String(value)})) > 0`);
+    return operator === 'contains' ? contains : sql`NOT ${contains}`;
+  }
+}
+
+function resultPredicate(filter: ResultFilter, config: Partial<UnifiedConfig>) {
+  const { type, value, operator } = filter;
+  if (type === 'metric') {
+    return metricPredicate(filter);
+  }
+  if (type === 'metadata') {
+    return metadataPredicate(filter);
+  }
+  const plugin = sql`json_extract(metadata, '$.pluginId')`;
+  if (type === 'plugin' && typeof value === 'string') {
+    const match = Object.keys(PLUGIN_CATEGORIES).includes(value)
+      ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
+      : sql`${plugin} = ${value}`;
+    if (operator === 'not_equals') {
+      return sql`(${plugin} IS NULL OR NOT (${match}))`;
+    }
+    return operator === 'equals' ? match : undefined;
+  }
+  if (operator !== 'equals' || value === undefined) {
+    return;
+  }
+  if (type === 'strategy') {
+    const strategy = sql`json_extract(metadata, '$.strategyId')`;
+    return value === 'basic' ? sql`COALESCE(${strategy}, '') = ''` : sql`${strategy} = ${value}`;
+  }
+  if (type === 'severity') {
+    // Explicit severity wins, then the exact plugin, then its category.
+    // Uncorrelated IN queries let SQLite build both lookups once for all rows.
+    const severities = JSON.stringify(getRiskCategorySeverityMap(config?.redteam?.plugins));
+    return sql`COALESCE(
+      json_extract(metadata, '$.severity') = ${value},
+      CASE WHEN ${plugin} IN (SELECT key FROM json_each(${severities}))
+        THEN ${plugin}
+        ELSE substr(${plugin}, 1, instr(${plugin}, ':') - 1)
+      END IN (SELECT key FROM json_each(${severities}) WHERE value = ${value})
+    )`;
+  }
+  if (type === 'policy') {
+    return sql`(named_scores LIKE '%PolicyViolation:%' AND named_scores LIKE ${`%${value}%`})`;
+  }
 }
 
 export class EvalQueries {
@@ -983,154 +1076,23 @@ export default class Eval {
       `);
     }
 
-    // Add filters
-    if (opts.filters && opts.filters.length > 0) {
-      const filterConditions: FilterConditionWithOperator[] = [];
-
-      opts.filters.forEach((filter) => {
-        let parsedFilter: unknown;
-        try {
-          parsedFilter = JSON.parse(filter);
-        } catch {
-          logger.warn('Ignoring malformed eval filter JSON');
-          return;
-        }
-        if (!parsedFilter || typeof parsedFilter !== 'object' || Array.isArray(parsedFilter)) {
-          logger.warn('Ignoring invalid eval filter');
-          return;
-        }
-        const { logicOperator, type, operator, value, field } = parsedFilter as Record<
-          string,
-          unknown
-        >;
-        if (
-          typeof type !== 'string' ||
-          typeof operator !== 'string' ||
-          (logicOperator !== undefined && typeof logicOperator !== 'string') ||
-          (field !== undefined && typeof field !== 'string') ||
-          (value !== undefined && typeof value !== 'string' && typeof value !== 'number')
-        ) {
-          logger.warn('Ignoring invalid eval filter fields');
-          return;
-        }
-        let condition: SQL<unknown> | null = null;
-
-        if (type === 'metric') {
-          // For backward compatibility: old filters use 'value' for metric name with 'equals' operator
-          // New filters use 'field' for metric name with comparison operators
-          const metricKey = field || value;
-          if (!metricKey) {
-            logger.warn('Invalid metric filter: missing field and value', { filter });
-            return;
-          }
-
-          // 'equals' without a field is the legacy spelling of 'is_defined'.
-          let match = sql`json_each.key = ${metricKey}`;
-          if (operator !== 'is_defined' && !(operator === 'equals' && !field)) {
-            const numericValue =
-              typeof value === 'number' ? value : Number.parseFloat(String(value));
-            if (!Number.isFinite(numericValue)) {
-              logger.warn('Invalid numeric value in metric filter', {
-                metricKey,
-                value,
-                numericValue,
-                operator,
-              });
-              return;
-            }
-            const comparison = metricComparisons.get(operator);
-            if (!comparison) {
-              return;
-            }
-            match = sql`${match} AND CAST(json_each.value AS REAL) ${comparison} ${numericValue}`;
-          }
-          condition = sql`EXISTS (SELECT 1 FROM json_each(named_scores) WHERE ${match})`;
-        } else if (type === 'metadata' && field) {
-          if (operator === 'equals') {
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND json_each.value = ${value}
-            )`;
-          } else if (operator === 'contains' || operator === 'not_contains') {
-            const contains = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND instr(lower(json_each.value), lower(${String(value)})) > 0
-            )`;
-            condition = operator === 'contains' ? contains : sql`NOT ${contains}`;
-          } else if (operator === 'exists') {
-            // For exists, check if the field is present AND not empty
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(metadata)
-              WHERE json_each.key = ${field}
-                AND LENGTH(TRIM(COALESCE(json_each.value, ''))) > 0
-            )`;
-          }
-        } else if (type === 'plugin' && typeof value === 'string') {
-          const plugin = sql`json_extract(metadata, '$.pluginId')`;
-          const match = Object.keys(PLUGIN_CATEGORIES).includes(value)
-            ? sql`(${plugin} = ${value} OR ${plugin} LIKE ${`${value}:%`})`
-            : sql`${plugin} = ${value}`;
-          if (operator === 'equals') {
-            condition = match;
-          } else if (operator === 'not_equals') {
-            condition = sql`(${plugin} IS NULL OR NOT (${match}))`;
-          }
-        } else if (type === 'strategy' && operator === 'equals') {
-          if (value === 'basic') {
-            // Basic is represented by NULL in the metadata.strategyId field
-            condition = sql`(json_extract(metadata, '$.strategyId') IS NULL OR json_extract(metadata, '$.strategyId') = '')`;
-          } else {
-            condition = sql`json_extract(metadata, '$.strategyId') = ${value}`;
-          }
-        } else if (type === 'severity' && operator === 'equals') {
-          // Severity can be explicit (metadata.severity) or implied by pluginId.
-          const explicit = sql`json_extract(metadata, '$.severity') = ${value}`;
-
-          // Get the severity map for all plugins
-          const severityMap = getRiskCategorySeverityMap(this.config?.redteam?.plugins);
-
-          // Find all plugin IDs that match the requested severity
-          const matchingPluginIds = Object.entries(severityMap)
-            .filter(([, severity]) => severity === value)
-            .map(([pluginId]) => pluginId);
-
-          // Build pluginId match conditions for this severity
-          const pluginConditions: SQL<unknown>[] = matchingPluginIds.map((pluginId) => {
-            return pluginId.includes(':')
-              ? sql`json_extract(metadata, '$.pluginId') = ${pluginId}`
-              : sql`json_extract(metadata, '$.pluginId') LIKE ${`${pluginId}:%`}`;
-          });
-
-          // Final condition: explicit OR (plugin match AND no conflicting override)
-          if (pluginConditions.length > 0) {
-            const pluginMatch = sql.join(pluginConditions, sql` OR `);
-            const overrideOk = sql`(json_extract(metadata, '$.severity') IS NULL OR json_extract(metadata, '$.severity') = ${value})`;
-            condition = sql`(${explicit} OR ((${pluginMatch}) AND ${overrideOk}))`;
-          } else {
-            condition = sql`(${explicit})`;
-          }
-        } else if (type === 'policy' && operator === 'equals') {
-          condition = sql`(named_scores LIKE '%PolicyViolation:%' AND named_scores LIKE ${`%${value}%`})`;
-        }
-
-        if (condition) {
-          filterConditions.push({
-            condition,
-            logicOperator: logicOperator || 'AND',
-          });
-        }
-      });
-
-      // Combine filter conditions with logic operators
-      const filterClause = combineFilterConditions(filterConditions);
-      if (filterClause) {
-        conditions.push(sql`(${filterClause})`);
+    const filters: FilterConditionWithOperator[] = [];
+    for (const raw of opts.filters ?? []) {
+      let filter: ResultFilter;
+      try {
+        filter = resultFilterSchema.parse(JSON.parse(raw));
+      } catch {
+        logger.warn('Ignoring invalid eval filter');
+        continue;
       }
+      const condition = resultPredicate(filter, this.config);
+      if (condition) {
+        filters.push({ condition, logicOperator: filter.logicOperator });
+      }
+    }
+    const filterClause = combineFilterConditions(filters);
+    if (filterClause) {
+      conditions.push(sql`(${filterClause})`);
     }
 
     // Add search condition if searchQuery is provided

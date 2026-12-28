@@ -37,10 +37,10 @@ it('resolves own properties and rejects inherited properties on the same object'
   });
 });
 
-it('restores inline schemas when references replace both kinds of function', async () => {
+it('keeps inline schemas opaque when resolving functions and tools', async () => {
   const functions = [{ $ref: '#/defs/f', parameters: { $ref: '#/defs/a' } }];
   const tools = [
-    { type: 'web_search' },
+    { type: 'function', name: 'flat', parameters: { $ref: 'missing-schema.json' } },
     { type: 'function', function: { $ref: '#/defs/g', parameters: { $ref: '#/defs/b' } } },
   ];
   const config = await dereferenceConfig({
@@ -57,7 +57,7 @@ it('restores inline schemas when references replace both kinds of function', asy
       config: {
         functions: [{ name: 'f', parameters: { $ref: '#/defs/a' } }],
         tools: [
-          { type: 'web_search' },
+          { type: 'function', name: 'flat', parameters: { $ref: 'missing-schema.json' } },
           { type: 'function', function: { name: 'g', parameters: { $ref: '#/defs/b' } } },
         ],
       },

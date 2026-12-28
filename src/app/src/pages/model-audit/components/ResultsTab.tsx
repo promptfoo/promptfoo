@@ -351,15 +351,8 @@ export default function ResultsTab({ scanResults, onShowFilesDialog, ...counts }
   );
 }
 
-export function SavedScanResults({
-  scan,
-  showFilesDialog,
-  setShowFilesDialog,
-}: {
-  scan: HistoricalScan;
-  showFilesDialog: boolean;
-  setShowFilesDialog: (open: boolean) => void;
-}) {
+export function SavedScanResults({ scan }: { scan: HistoricalScan }) {
+  const [showFilesDialog, setShowFilesDialog] = useState(false);
   const originalPaths = (scan.metadata?.originalPaths as string[] | undefined) ?? [];
   return (
     <>
@@ -377,9 +370,9 @@ export function SavedScanResults({
           )}
         </CardContent>
       </Card>
-      {scan.results && (
+      {showFilesDialog && scan.results && (
         <ScannedFilesDialog
-          open={showFilesDialog}
+          open
           onClose={() => setShowFilesDialog(false)}
           scanResults={scan.results}
           paths={originalPaths.map((path) => ({

@@ -1031,7 +1031,16 @@ describe('evaluator', () => {
       });
       await expectPage(
         evaluation,
-        { filters: ['bad json', 'null', '[]', invalid, accuracy] },
+        {
+          filters: [
+            'bad json',
+            'null',
+            '[]',
+            invalid,
+            JSON.stringify({ type: 'metadata', field: 'note', operator: 'equals' }),
+            accuracy,
+          ],
+        },
         [0, 2],
       );
     });
@@ -1110,6 +1119,23 @@ describe('evaluator', () => {
       await expectPage(evaluation, filter('strategy', 'equals', 'jailbreak'), [0]);
       await expectPage(evaluation, filter('strategy', 'equals', 'basic'), [1, 2, 3, 4]);
       await expectPage(evaluation, filter('severity', 'equals', 'low'), [1]);
+    });
+
+    it('uses the most specific severity for both page and metric filters', async () => {
+      const evaluation = await storedRows(
+        ['harmful', 'harmful:custom', 'harmful:hate', 'bfla'].map((pluginId) => ({
+          metadata: { pluginId },
+        })),
+      );
+      const severity = (value: string) => ({
+        filters: [JSON.stringify({ type: 'severity', operator: 'equals', value })],
+      });
+      await expectPage(evaluation, severity('medium'), [0, 1]);
+      expect(await evaluation.getFilteredMetrics(severity('medium'))).toMatchObject([
+        { testPassCount: 2 },
+      ]);
+      await expectPage(evaluation, severity('critical'), [2]);
+      await expectPage(evaluation, severity('high'), [3]);
     });
 
     async function uploadedRows(rows: Partial<EvaluateResult>[], vars: string[]) {

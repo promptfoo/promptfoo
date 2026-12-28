@@ -102,10 +102,10 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
 
     logger.debug('Calling Anthropic API', { params: getCompletionRequestMetadata(params) });
 
-    const cacheEntry = this.responseCacheEntry(await this.responseCache, 'completion', params);
-    const shouldUseResponseCache = this.isResponseCacheEnabled();
-
-    if (shouldUseResponseCache) {
+    const cacheEntry = this.isResponseCacheEnabled()
+      ? this.responseCacheEntry('completion', params)
+      : undefined;
+    if (cacheEntry) {
       const cachedResponse = await this.getCachedResponse(cacheEntry);
       if (cachedResponse) {
         logger.debug('Returning cached Anthropic completion response', { model: this.modelName });
@@ -129,16 +129,9 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
       };
     }
     logger.debug('\tAnthropic API response', { response: getCompletionResponseMetadata(response) });
-    if (shouldUseResponseCache) {
-      try {
-        await this.setCachedResponse(cacheEntry, response.completion);
-      } catch (err) {
-        logger.error(`Failed to cache response: ${String(err)}`);
-      }
+    if (cacheEntry) {
+      await this.setCachedResponse(cacheEntry, response.completion);
     }
-    // No try/catch here: `response.completion` was already dereferenced above by
-    // getCompletionResponseMetadata (outside any try), so a malformed response has
-    // already thrown by this point, and createEmptyTokenUsage cannot throw.
     return {
       output: response.completion,
       tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 }, // Legacy Completion API doesn't expose token usage in its response type

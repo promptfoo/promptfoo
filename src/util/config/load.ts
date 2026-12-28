@@ -22,7 +22,6 @@ import {
   CommandLineOptionsSchema,
   EvaluateOptionsSchema,
   type Prompt,
-  type ProviderOptions,
   ProvidersSchema,
   type RedteamPluginObject,
   type RedteamStrategyObject,
@@ -194,63 +193,29 @@ export async function dereferenceConfig(rawConfig: UnifiedConfig): Promise<Unifi
     return rawConfig;
   }
 
-  // Inline schemas have their own $ref scope (#364). Save their positions,
-  // since dereferencing the surrounding config can replace parent objects.
-  type Entry = { parameters?: object; function?: { parameters?: object } };
-  const fields = ['functions', 'tools'] as const;
-  type Schemas = Partial<Record<(typeof fields)[number], (object | undefined)[]>>;
-  const saved: Schemas[] = [];
+  // Function parameters have their own $ref scope (#364). Skip them during
+  // both external file resolution and pointer expansion, including flat Responses tools.
+  const inlineSchema = (pointer: string) =>
+    /^#\/(?:providers|targets)\/(?:\d+\/)?(?:[^/]+\/)?config\/(?:functions|tools)\/\d+\/(?:function\/)?parameters$/.test(
+      pointer,
+    );
+  const config = (await $RefParser.dereference(rawConfig, {
+    resolveExcludedPathMatcher: inlineSchema,
+    dereference: { excludedPathMatcher: inlineSchema },
+  })) as unknown as UnifiedConfig;
 
-  function visitProviders(
-    suite: UnifiedConfig,
-    visit: (provider: ProviderOptions, index: number) => void,
-  ) {
-    if (!Array.isArray(suite.providers)) {
-      return;
-    }
-    suite.providers.forEach((provider, index) => {
-      if (typeof provider !== 'string' && typeof provider !== 'function') {
-        const options = provider.config ? provider : Object.values(provider)[0];
-        visit(options as ProviderOptions, index);
-      }
-    });
-  }
-
-  visitProviders(rawConfig, (provider, index) => {
-    for (const field of fields) {
-      const entries = provider.config?.[field];
-      if (!Array.isArray(entries)) {
-        continue; // External tool and function files are loaded by providers.
-      }
-      saved[index] ??= {};
-      saved[index][field] = entries.map((entry: Entry) => {
-        const fn = field === 'functions' ? entry : entry.function || {};
-        const schema = fn.parameters;
-        if (field === 'functions' || schema) {
-          delete fn.parameters;
-        }
-        return schema;
-      });
-    }
-  });
-
-  const config = (await $RefParser.dereference(rawConfig)) as unknown as UnifiedConfig;
-  visitProviders(config, (provider, index) => {
-    for (const field of fields) {
-      const parameters = saved[index]?.[field];
-      if (!parameters) {
+  // A null reference must not silently drop a provider or its configured endpoint.
+  if (Array.isArray(config.providers)) {
+    for (const provider of config.providers) {
+      if (typeof provider !== 'object') {
         continue;
       }
-      // A reference that dropped the config must fail before dispatch.
-      provider.config[field] = provider.config[field] || [];
-      provider.config[field].forEach((entry: Entry, i: number) => {
-        if (parameters[i]) {
-          const fn = field === 'functions' ? entry : (entry.function ||= {});
-          fn.parameters = parameters[i];
-        }
-      });
+      const options = provider && ('config' in provider ? provider : Object.values(provider)[0]);
+      if (provider === null || options?.config === null) {
+        throw new TypeError('Provider and provider config cannot resolve to null');
+      }
     }
-  });
+  }
   return config;
 }
 

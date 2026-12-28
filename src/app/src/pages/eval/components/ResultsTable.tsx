@@ -4,6 +4,13 @@ import ErrorBoundary from '@app/components/ErrorBoundary';
 import { Button } from '@app/components/ui/button';
 import { Checkbox } from '@app/components/ui/checkbox';
 import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from '@app/components/ui/dialog';
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -1277,19 +1284,6 @@ function getImageSourceForCell({
   return typeof imageValue === 'string' ? resolveImageSource(imageValue) : undefined;
 }
 
-const InputImageContext = React.createContext<[string | null, (src: string | null) => void] | null>(
-  null,
-);
-
-function ResultsTableBody({ children }: { children: React.ReactNode }) {
-  const lightbox = React.useState<string | null>(null);
-  return (
-    <InputImageContext value={lightbox}>
-      <tbody>{children}</tbody>
-    </InputImageContext>
-  );
-}
-
 function InputImage({
   imgSrc,
   originalImageText,
@@ -1301,36 +1295,27 @@ function InputImage({
   alt?: string;
   maxTextLength: number;
 }): React.ReactNode {
-  const lightbox = React.use(InputImageContext);
-  invariant(lightbox, 'Input images must be rendered inside the results table body');
-  const [selectedImage, selectImage] = lightbox;
   return (
     <>
-      <img
-        src={imgSrc}
-        alt={alt}
-        style={{
-          maxWidth: '100%',
-          maxHeight: '200px',
-          height: 'auto',
-          objectFit: 'contain',
-          cursor: 'pointer',
-        }}
-        onClick={() => selectImage(selectedImage ? null : imgSrc)}
-      />
-      {selectedImage === imgSrc && (
-        <div className="lightbox" onClick={() => selectImage(null)}>
+      <Dialog>
+        <DialogTrigger className="max-w-full" aria-label="Enlarge input image">
           <img
             src={imgSrc}
-            alt="Lightbox"
-            style={{
-              maxWidth: '90%',
-              maxHeight: '90vh',
-              objectFit: 'contain',
-            }}
+            alt={alt}
+            style={{ maxWidth: '100%', maxHeight: '200px', objectFit: 'contain' }}
           />
-        </div>
-      )}
+        </DialogTrigger>
+        <DialogContent className="w-auto max-w-[90vw] p-0" hideCloseButton>
+          <DialogTitle className="sr-only">{alt}</DialogTitle>
+          <DialogClose aria-label="Close image">
+            <img
+              className="max-w-[90vw] max-h-[90vh] object-contain cursor-zoom-out"
+              src={imgSrc}
+              alt="Lightbox"
+            />
+          </DialogClose>
+        </DialogContent>
+      </Dialog>
       {originalImageText ? (
         <div className="mt-1.5 text-muted-foreground text-[0.8em]">
           <strong>Original (image text):</strong>{' '}
@@ -2370,7 +2355,7 @@ function ResultsTable({
           }}
         >
           <ResultsTableColumnGroup reactTable={reactTable} />
-          <ResultsTableBody>
+          <tbody>
             {reactTable.getRowModel().rows.map((row) => (
               <ResultsTableBodyRow
                 key={row.id}
@@ -2381,7 +2366,7 @@ function ResultsTable({
                 maxTextLength={maxTextLength}
               />
             ))}
-          </ResultsTableBody>
+          </tbody>
         </table>
       </div>
       <div className="pagination sticky bottom-0 z-10 flex w-screen shrink-0 flex-col items-stretch gap-3 border-t border-border bg-background px-4 py-2 shadow-lg -mx-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">

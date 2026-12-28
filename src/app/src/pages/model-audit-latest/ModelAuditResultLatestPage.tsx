@@ -18,7 +18,6 @@ export default function ModelAuditResultLatestPage() {
   const [latestScan, setLatestScan] = useState<HistoricalScan | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showFilesDialog, setShowFilesDialog] = useState(false);
   const activeRequestRef = useRef<AbortController | null>(null);
   const startNewScan = useModelAuditConfigStore((state) => state.startNewScan);
 
@@ -178,11 +177,7 @@ export default function ModelAuditResultLatestPage() {
           </Button>
         </div>
 
-        <SavedScanResults
-          scan={latestScan}
-          showFilesDialog={showFilesDialog}
-          setShowFilesDialog={setShowFilesDialog}
-        />
+        <SavedScanResults key={latestScan.id} scan={latestScan} />
       </div>
     </div>
   );

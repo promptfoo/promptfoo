@@ -38,7 +38,6 @@ export default function ModelAuditResult() {
   const [scan, setScan] = useState<HistoricalScan | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showFilesDialog, setShowFilesDialog] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -196,11 +195,7 @@ export default function ModelAuditResult() {
 
       {/* Main Content */}
       <div className="container max-w-7xl mx-auto px-4 py-8">
-        <SavedScanResults
-          scan={scan}
-          showFilesDialog={showFilesDialog}
-          setShowFilesDialog={setShowFilesDialog}
-        />
+        <SavedScanResults key={scan.id} scan={scan} />
 
         {/* Delete Confirmation Dialog */}
         <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

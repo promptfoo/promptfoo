@@ -1153,11 +1153,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       this.shouldCacheResponses() &&
       this.isResponseCacheEnabled() &&
       Object.keys(config.headers ?? {}).length === 0;
-    const cache = shouldUseResponseCache ? await this.responseCache : undefined;
     const { metadata: _metadata, ...cacheKeyParams } = params;
-    const cacheKeyHeaders = normalizeHeadersForCacheKey(headers);
-    const cacheEntry = cache
-      ? this.responseCacheEntry(cache, 'messages', {
+    const cacheKeyHeaders = shouldUseResponseCache && normalizeHeadersForCacheKey(headers);
+    const cacheEntry = shouldUseResponseCache
+      ? this.responseCacheEntry('messages', {
           ...cacheKeyParams,
           ...(cacheKeyHeaders ? { headers: cacheKeyHeaders } : {}),
         })
@@ -1241,11 +1240,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
 
       const message = toCachedMessage(resolvedMessage, responses);
       if (cacheEntry && message.stop_reason !== 'pause_turn') {
-        try {
-          await this.setCachedResponse(cacheEntry, message);
-        } catch (err) {
-          logger.error(`Failed to cache response: ${String(err)}`);
-        }
+        await this.setCachedResponse(cacheEntry, message);
       }
 
       // Sonnet 5.5 returns progress between tool calls in thinking blocks.
