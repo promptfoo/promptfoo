@@ -219,6 +219,16 @@ it('verifies legacy inputs after beforeEach without applying the hook twice', as
   expect(await record.getResults()).toMatchObject([{ response: { output: 'Hello World!' } }]);
 });
 
+it('bounds a stalled legacy retry hook and leaves the original error intact', async () => {
+  onTestFinished(mockProcessEnv({ PROMPTFOO_EVAL_TIMEOUT_MS: '25' }));
+  const record = await create({
+    extensions: ['if (output === "beforeEach") return new Promise(() => {});\nreturn context;'],
+  });
+  const id = await seed(record);
+  await expect(retryCommand(record.id, flags)).rejects.toThrow('Evaluation timed out after 25ms');
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
+
 it('accepts a report-only test from an explicit replacement plan', async () => {
   const record = await create();
   record.runtimeOptions = { selectedTestIndices: [null] };

@@ -29,7 +29,7 @@ import {
 import { generateIdFromPrompt } from '../prompts/id';
 import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
-import { isPromptfooSampleTarget } from '../providers/shared';
+import { isPromptfooSampleTarget, waitForPromiseWithAbort } from '../providers/shared';
 import { redteamProviderManager } from '../redteam/providers/shared';
 import { RateLimitRegistry } from '../scheduler';
 import { withProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
@@ -1821,7 +1821,7 @@ function retryProviderIdentity(provider: unknown): unknown {
 
 // Timeout handling copies steps by spread. Keep the hook marker on the step,
 // outside the test input that is compared and persisted.
-const preparedRetry = Symbol('preparedRetry');
+const retryHookMs = Symbol('retryHookMs');
 
 async function applyBeforeEach(step: RunEvalOptions, extensions: TestSuite['extensions']) {
   const { test } = await runExtensionHook(extensions, 'beforeEach', { test: step.test });
@@ -1829,6 +1829,33 @@ async function applyBeforeEach(step: RunEvalOptions, extensions: TestSuite['exte
 }
 
 const STEP_TIMEOUT_PREFIX = 'Evaluation timed out after ';
+
+async function prepareRetryHook(step: RunEvalOptions) {
+  const timeoutMs = step.evaluateOptions?.timeoutMs || getEvalTimeoutMs();
+  const controller = new AbortController();
+  const signal = step.abortSignal
+    ? AbortSignal.any([step.abortSignal, controller.signal])
+    : controller.signal;
+  signal.throwIfAborted();
+  const start = performance.now();
+  const timeout =
+    timeoutMs > 0
+      ? setTimeout(
+          () => controller.abort(new Error(`${STEP_TIMEOUT_PREFIX}${timeoutMs}ms`)),
+          timeoutMs,
+        )
+      : undefined;
+  try {
+    await waitForPromiseWithAbort(applyBeforeEach(step, step.testSuite?.extensions), signal);
+    const elapsed = performance.now() - start;
+    if (timeoutMs > 0 && elapsed >= timeoutMs) {
+      throw new Error(`${STEP_TIMEOUT_PREFIX}${timeoutMs}ms`);
+    }
+    Object.assign(step, { [retryHookMs]: elapsed });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function retryInput(test: AtomicTestCase, saved = test) {
   // Column selectors have already been applied. Legacy rows may omit them.
@@ -1906,8 +1933,7 @@ async function filterCompletedResumeSteps(
     if (verifyInput) {
       for (const step of pending) {
         if (step.testSuite?.extensions?.length) {
-          await applyBeforeEach(step, step.testSuite.extensions);
-          Object.assign(step, { [preparedRetry]: true });
+          await prepareRetryHook(step);
         }
       }
       const pendingTests = new Map(pending.map((step) => [getResultIndexKey(step), step.test]));
@@ -2569,7 +2595,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    if (!(preparedRetry in evalStep)) {
+    if (!(retryHookMs in evalStep)) {
       await applyBeforeEach(evalStep, testSuite.extensions);
     }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
@@ -2769,11 +2795,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           context,
         ),
         new Promise<void>((_, reject) => {
+          const elapsed = retryHookMs in evalStep ? Number(evalStep[retryHookMs]) : 0;
           timeoutId = setTimeout(() => {
             completedWork.deadlineReached = true;
             abortController.abort();
             reject(new Error(`${STEP_TIMEOUT_PREFIX}${timeoutMs}ms`));
-          }, timeoutMs);
+          }, timeoutMs - elapsed);
         }),
       ]);
     } catch (error) {
