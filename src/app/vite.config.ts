@@ -18,7 +18,9 @@ const maxForks = process.env.CI
   ? Math.min(cpuCount, 4) // Use up to 4 cores in CI
   : Math.max(cpuCount - 2, 2); // Leave headroom for system locally
 
-const API_PORT = process.env.API_PORT || '15500';
+// Match getDefaultPort without pulling server dependencies into the Vite config.
+const parsedPort = Number.parseInt(process.env.API_PORT ?? '', 10);
+const API_PORT = Number.isNaN(parsedPort) ? 15500 : parsedPort;
 
 const ignoredTestConsolePatterns = [
   /^Warning: .*not wrapped in act/,
@@ -65,7 +67,7 @@ Object.assign(process.env, { VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL: remoteAp
 
 export default {
   server: {
-    port: Number(API_PORT) === 15501 ? 15502 : 15501,
+    port: API_PORT === 15501 ? 15502 : 15501,
   },
   base: process.env.VITE_PUBLIC_BASENAME || '/',
   plugins: [
