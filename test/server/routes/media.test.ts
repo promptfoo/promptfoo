@@ -69,6 +69,7 @@ it.each([
   const res = await get(ref.key)
     .set('Range', range)
     .expect(206)
+    .expect('Content-Length', String(end - start + 1))
     .expect('Content-Range', `bytes ${start}-${end}/3`)
     .expect('Content-Type', 'audio/wav')
     .expect('Accept-Ranges', 'bytes')

@@ -32,7 +32,7 @@ export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): v
   }
 
   // Match res.send(): use an existing validator, otherwise hash the full body.
-  const etag = res.get('ETag') || req.app.get('etag fn')?.(bytes);
+  const etag = !res.hasHeader('ETag') && req.app.get('etag fn')?.(bytes);
   if (etag) {
     res.setHeader('ETag', etag);
   }
@@ -52,6 +52,5 @@ export function sendMediaBytes(req: Request, res: Response, data: Uint8Array): v
   // Compression would invalidate the byte offsets.
   res.append('Cache-Control', 'no-transform');
   res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
-  res.setHeader('Content-Length', end - start + 1);
-  res.status(206).end(bytes.subarray(start, end + 1));
+  res.status(206).send(bytes.subarray(start, end + 1));
 }
