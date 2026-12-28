@@ -11,7 +11,11 @@ import {
 import PluginTable from '../../docs/_shared/PluginTable';
 
 it('lists exactly the plugins selected by the harmful collection', () => {
-  const { container } = render(<PluginTable harmfulSubcategories />);
+  const { container, getAllByTitle } = render(<PluginTable harmfulSubcategories />);
+  const remote = new Set<string>(UI_DISABLED_WHEN_REMOTE_UNAVAILABLE);
+  expect(getAllByTitle('Requires remote generation')).toHaveLength(
+    PLUGIN_CATEGORIES.harmful.filter((id) => remote.has(id)).length,
+  );
   const ids = Array.from(container.querySelectorAll('code'), (code) => code.textContent);
   expect(ids.sort()).toEqual([...PLUGIN_CATEGORIES.harmful].sort());
 });
