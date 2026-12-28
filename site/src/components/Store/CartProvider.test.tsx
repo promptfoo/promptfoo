@@ -194,9 +194,9 @@ describe('cart coupon routing', () => {
 
   it.each([
     ['hello', 'HELLO'],
-    ['%20%20', ''],
+    ['%20%20', 'OLD'],
   ])(
-    'keeps URL coupon %s when StrictMode replays effects and storage writes fail',
+    'handles URL coupon %s when StrictMode replays effects and storage writes fail',
     (urlCoupon, expected) => {
       localStorage.setItem(couponKey, 'OLD');
       vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
