@@ -562,7 +562,9 @@ export async function loadApiProviders(
 const providerDirectories = new WeakMap<object, string>();
 
 export function scopeMultipartProvider(provider: unknown, basePath: string): boolean {
-  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) return false;
+  if (!provider || typeof provider !== 'object' || isApiProvider(provider)) {
+    return false;
+  }
   const ref = normalizeProviderRef(provider);
   if ((ref.kind === 'options' || ref.kind === 'map') && ref.loadOptions.config?.multipart) {
     providerDirectories.set(provider, basePath);
