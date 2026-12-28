@@ -480,7 +480,7 @@ describe('GoatProvider', () => {
             metric: 'Privacy',
             value: expect.stringContaining('<UserQuery>\nfirst fetch\n</UserQuery>'),
           },
-          tokensUsed: usage(7, 8, 3),
+          tokensUsed: usage(7, 8, 4),
         },
       },
     });
