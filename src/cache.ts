@@ -428,16 +428,11 @@ function getBodyStringForFetchCacheKey(value: string): unknown {
 }
 
 function getSensitiveSearchParamsForCacheKey(searchParams: URLSearchParams) {
-  const sensitive = Array.from(searchParams.entries()).some(([name, value]) =>
-    isSensitiveFetchCacheString(value, name),
-  );
-  if (!sensitive) {
+  const entries = Array.from(searchParams.entries());
+  if (!entries.some(([name, value]) => isSensitiveFetchCacheString(value, name))) {
     return undefined;
   }
-  return Array.from(searchParams.entries()).map(([name, value]) => [
-    name,
-    getStringForFetchCacheKey(value, name),
-  ]);
+  return entries.map(([name, value]) => [name, getStringForFetchCacheKey(value, name)]);
 }
 
 function getUrlForFetchCacheKey(url: RequestInfo) {
@@ -559,7 +554,7 @@ function getFetchCacheKey(
     return null;
   }
 
-  const identity: Record<string, unknown> = {};
+  const identity: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(options).sort(([keyA], [keyB]) =>
     keyA.localeCompare(keyB),
   )) {
@@ -580,7 +575,7 @@ function getFetchCacheKey(
     return null;
   }
 
-  if (!Object.prototype.hasOwnProperty.call(options, 'body') && bodyIdentity !== undefined) {
+  if (bodyIdentity !== undefined && identity.body === undefined) {
     identity.body = bodyIdentity;
   }
 
