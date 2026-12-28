@@ -402,28 +402,82 @@ describe('sanitizeObject', () => {
   });
 
   describe('primitives and basic types', () => {
-    it.each([null, undefined, false, 0, ''])('preserves falsy value %s', (value) => {
+    it.each([null, undefined, false, true, 0, 42, '', () => {}])('preserves %s', (value) => {
       expect(sanitizeObject(value)).toBe(value);
     });
 
-    it('redacts a JSON-encoded secret string', () => {
+    it('redacts secrets in JSON strings and toJSON results', () => {
       const secret = 'sk-proj-abcdefghijklmnopqrstuvwxyz1234567890';
       expect(sanitizeObject(JSON.stringify(secret))).toBe('"[REDACTED]"');
+      expect(sanitizeObject({ toJSON: () => secret }, { throwOnError: true })).toBe('[REDACTED]');
     });
 
     it('bounds nested JSON-encoded string sanitization', () => {
-      const nested = Array.from({ length: 10 }, () => '"').reduce(
-        (value) => JSON.stringify(value),
-        'sk-proj-abcdefghijklmnopqrstuvwxyz1234567890',
-      );
-      const sanitized = sanitizeObject(nested, { maxDepth: 3 });
-      expect(sanitized).not.toContain('sk-proj-');
-      expect(sanitized).toContain('[REDACTED]');
+      const nested = JSON.stringify('"public"');
+      expect(sanitizeObject(nested, { maxDepth: 2 })).toBe(nested);
+      expect(sanitizeObject(nested, { maxDepth: 1 })).toBe(JSON.stringify('"[REDACTED]"'));
     });
 
     it('should return invalid JSON strings unchanged', () => {
       const invalidJson = '{invalid json}';
       expect(sanitizeObject(invalidJson)).toBe(invalidJson);
+    });
+
+    it.each([
+      ['{"token":"fixture"}', '{"token":"[REDACTED]"}'],
+      ['[{"password":"fixture"}]', '[{"password":"[REDACTED]"}]'],
+    ])('redacts compact and indented JSON %j', (input, expected) => {
+      expect(sanitizeObject(input)).toBe(expected);
+      expect(sanitizeObject(' \t\r\n' + input)).toBe(expected);
+    });
+
+    it.each([' ', '\t', '\n', '\r', ' '.repeat(512)])('redacts padded JSON (case %#)', (pad) => {
+      expect(sanitizeObject(pad + '{"token":"fixture"}' + pad)).toBe('{"token":"[REDACTED]"}');
+    });
+
+    it('preserves text with non-JSON whitespace after the closing brace', () => {
+      const input = ' {"token":"fixture"}\u00a0 ';
+      expect(sanitizeObject(input)).toBe(input);
+    });
+
+    it('applies URL and depth options inside JSON strings', () => {
+      const input = JSON.stringify('["https://demo.test/?token=fixture",{}]');
+      expect(sanitizeObject(input)).toBe(input);
+      expect(sanitizeObject(input, { maxDepth: 0 })).toBe('"[REDACTED]"');
+      expect(sanitizeObject(input, { sanitizeUrls: true, maxDepth: 1 })).toBe(
+        JSON.stringify('["https://demo.test/?token=%5BREDACTED%5D","[...]"]'),
+      );
+    });
+
+    it.each([
+      ['  Plain text.', '  Plain text.'],
+      ['  text  ', '  text  '],
+      ['  ""  ', '""'],
+      ['  "sk-ant-abcdefghijklmno"  ', '"sk-ant-abcdefghijklmno"'],
+      ['  "sk-ant-abcdefghijklmnop"  ', '"[REDACTED]"'],
+      ['  [ 1 ]  ', '[1]'],
+      ['  {}  ', '{}'],
+      ['true\r\n', 'true\r\n'],
+      ['\t"api_key=fixture"', '"api_key=%5BREDACTED%5D"'],
+      ['1=' + 'A'.repeat(64), '1=%5BREDACTED%5D'],
+      ['false=ok&password=fixture&flag=null', 'false=ok&password=%5BREDACTED%5D&flag=null'],
+      ['AKIA' + 'A'.repeat(16), '[REDACTED]'],
+      ['az://demo/path?sig=fixture&x=1', 'az://demo/path?sig=%5BREDACTED%5D&x=1'],
+      ['Az://demo/path?%73ig=fixture&x=1', 'Az://demo/path?%73ig=%5BREDACTED%5D&x=1'],
+      ['true'.padEnd(63, 'A') + '=', '[REDACTED]'],
+      ['0'.repeat(64), '[REDACTED]'],
+    ])('sanitizes string input %j', (input, expected) => {
+      expect(sanitizeObject(input, { throwOnError: true })).toBe(expected);
+    });
+
+    it('redacts a long numeric string only in the object field', () => {
+      const id = '1'.repeat(64);
+      expect(sanitizeObject([id, { id }])).toEqual([id, { id: '[REDACTED]' }]);
+    });
+
+    it.each(['0e', ...'123456789', '-'])('preserves long JSON numbers (%s)', (prefix) => {
+      const number = prefix.padEnd(64, '1');
+      expect(sanitizeObject(number)).toBe(number);
     });
   });
 
