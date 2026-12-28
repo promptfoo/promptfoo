@@ -9,20 +9,26 @@ from urllib.request import urlopen
 INSTRUCTION = "Describe the image in detail."
 
 
+def chat_messages(image: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"role": "system", "content": INSTRUCTION},
+        {"role": "user", "content": [image]},
+    ]
+
+
 def format_image_prompt(context: dict[str, Any]) -> list[dict[str, Any]]:
     """Format an image URL or inline image for the selected provider."""
     provider = context["provider"]["id"]
     url = context["vars"]["image_url"]
-    if urlsplit(url).scheme not in {"http", "https"}:
-        raise ValueError("Expected an HTTP(S) image URL")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+    ):
+        raise ValueError("Expected an HTTP(S) image URL without credentials")
     if provider.startswith("openai:"):
-        return [
-            {"role": "system", "content": INSTRUCTION},
-            {
-                "role": "user",
-                "content": [{"type": "image_url", "image_url": {"url": url}}],
-            },
-        ]
+        return chat_messages({"type": "image_url", "image_url": {"url": url}})
     gemini = provider.startswith("google:gemini")
     if not gemini and not re.match(
         r"anthropic:|bedrock:(?:[\w-]+\.)?anthropic\.", provider
@@ -37,7 +43,4 @@ def format_image_prompt(context: dict[str, Any]) -> list[dict[str, Any]]:
         image = {"inline_data": {"mime_type": media_type, "data": data}}
         return [{"parts": [image, {"text": INSTRUCTION}]}]
     source = {"type": "base64", "media_type": media_type, "data": data}
-    return [
-        {"role": "system", "content": INSTRUCTION},
-        {"role": "user", "content": [{"type": "image", "source": source}]},
-    ]
+    return chat_messages({"type": "image", "source": source})

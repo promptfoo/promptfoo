@@ -1,14 +1,17 @@
 const instruction = 'Describe the image in detail.';
 
+const chatMessages = (image) => [
+  { role: 'system', content: instruction },
+  { role: 'user', content: [image] },
+];
+
 async function formatImagePrompt({ provider: { id }, vars: { image_url: url } }) {
-  if (!['http:', 'https:'].includes(new URL(url).protocol)) {
-    throw new Error('Expected an HTTP(S) image URL');
+  const { protocol, username, password } = new URL(url);
+  if (!['http:', 'https:'].includes(protocol) || username || password) {
+    throw new Error('Expected an HTTP(S) image URL without credentials');
   }
   if (id.startsWith('openai:')) {
-    return [
-      { role: 'system', content: instruction },
-      { role: 'user', content: [{ type: 'image_url', image_url: { url } }] },
-    ];
+    return chatMessages({ type: 'image_url', image_url: { url } });
   }
   const gemini = id.startsWith('google:gemini');
   if (!gemini && !/^(?:anthropic:|bedrock:(?:[\w-]+\.)?anthropic\.)/.test(id)) {
@@ -26,10 +29,7 @@ async function formatImagePrompt({ provider: { id }, vars: { image_url: url } })
     return [{ parts: [{ inline_data: { mime_type: mediaType, data } }, { text: instruction }] }];
   }
   const source = { type: 'base64', media_type: mediaType, data };
-  return [
-    { role: 'system', content: instruction },
-    { role: 'user', content: [{ type: 'image', source }] },
-  ];
+  return chatMessages({ type: 'image', source });
 }
 
 module.exports = { formatImagePrompt };
