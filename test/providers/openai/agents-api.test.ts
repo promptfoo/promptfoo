@@ -1233,13 +1233,253 @@ describe('OpenAiAgentsApiProvider', () => {
     });
   });
 
-  describe('usage and pricing', () => {
-    function stall({ signal }: Request) {
-      return new Promise<never>((_, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  function stall({ signal }: Request) {
+    return new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  }
+
+  describe('published artifacts', () => {
+    const path = '/workspace/outputs/report.bin';
+    const artifact = {
+      id: 'art_test',
+      session_id: session.id,
+      turn_id: turn.id,
+      path,
+      size_bytes: 7,
+    };
+    const endpoint = '/artifacts/art_test/content';
+    const config = { artifactPaths: [path] };
+    const contentReads = () => requests().filter(({ url }) => url.endsWith('/content'));
+
+    function artifactApi(routes: Record<string, Reply> = {}) {
+      respond = sessionApi({
+        'GET /artifacts': () => page([artifact]),
+        ['GET ' + endpoint]: () => new Response('example'),
+        ...routes,
       });
     }
 
+    async function checkStatus(status: string) {
+      const result = await provider(config).callApi('hi');
+      expect(result.error).toBeUndefined();
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: { sessionDeleted: true, artifacts: [{ path, status }] },
+      });
+      expect(JSON.stringify(result)).not.toContain('sensitive backend detail');
+    }
+
+    it.each([
+      { paths: [path, path] },
+      { paths: ['/workspace/outputs/../secret'] },
+      { paths: ['relative.bin'] },
+      { paths: Array.from({ length: 9 }, (_, i) => `/workspace/outputs/${i}.bin`) },
+    ])('rejects invalid artifact paths: $paths', ({ paths }) => {
+      expect(() => provider({ artifactPaths: paths })).toThrow('artifactPaths');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { paths: ['{{unknown}}'] },
+      { paths: ['/workspace/outputs/{{unknown}}.bin'] },
+      { paths: ['{{traversal}}'] },
+      { paths: ['{{first}}', '{{second}}'] },
+    ])('rejects invalid rendered paths: $paths', async ({ paths }) => {
+      const result = await provider(config).callApi(
+        'hi',
+        promptContext(
+          { artifactPaths: paths },
+          { traversal: '/workspace/outputs/../secret', first: path, second: path },
+        ),
+      );
+      expect(result.error).toContain('artifactPaths');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('does not collect artifacts unless configured', async () => {
+      const result = await provider().callApi('hi');
+      expect(result.metadata).not.toHaveProperty('artifacts');
+      expect(requests().some(({ url }) => url.includes('/artifacts'))).toBe(false);
+    });
+
+    it('hashes only requested root-turn bytes and follows implicit artifact cursors', async () => {
+      const missing = '/workspace/outputs/missing.bin';
+      const bytes = Uint8Array.from([0, 128, 255, 97, 114, 116, 10]);
+      const cursors: (string | null)[] = [];
+      artifactApi({
+        'GET /artifacts': ({ url }) => {
+          const after = new URL(url).searchParams.get('after');
+          cursors.push(after);
+          return after
+            ? page([
+                artifact,
+                { ...artifact, id: 'art_other', path: missing, turn_id: 'turn_child' },
+              ])
+            : {
+                data: [
+                  { ...artifact, id: 'art_foreign', session_id: 'sess_other' },
+                  { ...artifact, id: 'art_child', turn_id: 'turn_child' },
+                ],
+                has_more: true,
+              };
+        },
+        ['GET ' + endpoint]: () => new Response(bytes),
+      });
+      const agent = new OpenAiAgentsApiProvider('', {
+        env: { OPENAI_API_KEY: 'provider-scoped-key' },
+        config: {
+          apiBaseUrl: 'https://gateway.example/v1',
+          artifactPaths: ['{{outputPath}}', missing],
+        },
+      });
+      const result = await agent.callApi('hi', promptContext({}, { outputPath: path }));
+      expect(result.error).toBeUndefined();
+      expect(result.metadata?.artifacts).toEqual([
+        {
+          path,
+          status: 'available',
+          sizeBytes: bytes.length,
+          sha256: '7b16924509e220adba59ed291ae37641a335bb3ae7e619afc868c1e65f72cb6e',
+        },
+        { path: missing, status: 'missing' },
+      ]);
+      expect(cursors).toEqual([null, 'art_child']);
+      expect(contentReads()).toHaveLength(1);
+      expectHeaders({ authorization: 'Bearer provider-scoped-key' }, 'gateway.example');
+      expect(requests().at(-1)?.method).toBe('DELETE');
+      expect(result.metadata?.sessionDeleted).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('provider-scoped-key');
+    });
+
+    it('starts downloads before optional history and accounting consume the session deadline', async () => {
+      const id = 'artifact.release-1/β?rev=2';
+      const uri = '/artifacts/' + encodeURIComponent(id) + '/content';
+      artifactApi({
+        ...missingUsage,
+        'GET /items': () =>
+          page([message, { id: 'child', type: 'create_subagent_call', turn_id: turn.id }]),
+        'GET /subagents': () => page([{ id: 'child' }]),
+        'GET /subagents/:id/items': stall,
+        'GET /artifacts': () => page([{ ...artifact, id }]),
+        ['GET ' + uri]: () => new Response('example'),
+      });
+      const result = await runFor(25, { ...config, timeoutMs: 25 });
+      expect(result).toMatchObject({
+        output: '42',
+        metadata: {
+          sessionDeleted: true,
+          subagentToolCallsUnavailable: true,
+          usageUnavailable: true,
+          artifacts: [
+            {
+              path,
+              status: 'available',
+              sizeBytes: 7,
+              sha256: '50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c',
+            },
+          ],
+        },
+      });
+      const paths = requests().map(({ url }) => new URL(url).pathname);
+      expect(paths.findIndex((p) => p.endsWith('/artifacts'))).toBeLessThan(
+        paths.findIndex((p) => p.endsWith('/turns/turn_test')),
+      );
+      expect(contentReads()[0]).toMatchObject({
+        url: expect.stringContaining(uri),
+        redirect: 'manual',
+      });
+      expect(requests().at(-1)?.method).toBe('DELETE');
+    });
+
+    it('keeps the answer when the session deadline interrupts a download', async () => {
+      artifactApi({ ['GET ' + endpoint]: stall });
+      expect(await runFor(25, { ...config, timeoutMs: 25 })).toMatchObject({
+        output: '42',
+        metadata: { sessionDeleted: true, artifacts: [{ path, status: 'unavailable' }] },
+      });
+    });
+
+    it.each([
+      { data: [] },
+      { data: [], has_more: true, last_id: 123 },
+      { data: [], has_more: true },
+      { data: [{ ...artifact, id: ' ' }], has_more: true },
+      { data: [{ ...artifact, id: undefined }], has_more: true, last_id: 'art_other' },
+      { data: [artifact], has_more: true, last_id: ' ' },
+      { data: [artifact], has_more: true, last_id: 'art_other' },
+      page([null]),
+      page([{ ...artifact, id: '..' }]),
+      page([{ ...artifact, size_bytes: 1024 * 1024 + 1 }]),
+      page([{ ...artifact, session_id: undefined }]),
+      page([{ ...artifact, path: undefined }]),
+      page([{ ...artifact, turn_id: undefined }]),
+      page([{ ...artifact, path: 'other' }]),
+      page([artifact, { ...artifact, id: 'duplicate_path' }]),
+      page([artifact, { ...artifact, session_id: undefined }]),
+      page([artifact, { ...artifact, path: '/workspace/outputs/other' }]),
+    ])('rejects malformed or ambiguous listings before download: %j', async (listing) => {
+      const list = vi.fn(() => listing);
+      artifactApi({ 'GET /artifacts': list });
+      await checkStatus('unavailable');
+      expect(list).toHaveBeenCalledOnce();
+      expect(contentReads()).toHaveLength(0);
+    });
+
+    it.each([
+      { path: '/workspace/outputs/other', session_id: undefined },
+      { path: undefined, session_id: 'sess_other' },
+    ])('ignores evidence that belongs elsewhere: %j', async (foreign) => {
+      artifactApi({ 'GET /artifacts': () => page([{ ...artifact, ...foreign }]) });
+      await checkStatus('missing');
+      expect(contentReads()).toHaveLength(0);
+    });
+
+    it.each(['cursor', 'id'])('rejects a repeated %s across pages', async (field) => {
+      const cursors: (string | null)[] = [];
+      artifactApi({
+        'GET /artifacts': ({ url }) => {
+          const after = new URL(url).searchParams.get('after');
+          cursors.push(after);
+          return field === 'id' && after
+            ? page([{ ...artifact, path: '/workspace/outputs/other' }])
+            : { data: [artifact], has_more: true };
+        },
+      });
+      await checkStatus('unavailable');
+      expect(cursors).toEqual([null, artifact.id]);
+      expect(contentReads()).toHaveLength(0);
+    });
+
+    it.each(['/artifacts', endpoint])('redacts errors from %s', async (route) => {
+      artifactApi({ ['GET ' + route]: () => apiError(403, 'sensitive backend detail') });
+      await checkStatus('unavailable');
+    });
+
+    it.each([
+      () => new Response('short'),
+      () => new Response('example', { status: 206, headers: { 'Content-Range': 'bytes 0-6/42' } }),
+      () => new Response(null, { status: 302, headers: { Location: '/artifacts/other/content' } }),
+    ])('rejects incomplete or redirected files', async (response) => {
+      artifactApi({ ['GET ' + endpoint]: response });
+      await checkStatus('unavailable');
+    });
+
+    it('cancels downloads larger than the published file', async () => {
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(256 * 1024));
+        },
+        cancel,
+      });
+      artifactApi({ ['GET ' + endpoint]: () => new Response(body) });
+      await checkStatus('unavailable');
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('usage and pricing', () => {
     it.each([0, 25])(
       'accepts totals after %i ms and cancels one stalled fallback',
       async (delay) => {
