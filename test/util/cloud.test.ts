@@ -367,8 +367,8 @@ describe('cloud utils', () => {
       );
     });
 
-    it.each(['saved-key', ''])(
-      'preserves the named HTTP credential, including a mask (%j)',
+    it.each(['saved-key', '', undefined])(
+      'isolates named HTTP credentials from the host, including blank and absent values (%j)',
       async (key) => {
         mockFetchWithProxy.mockResolvedValueOnce(
           Response.json({

@@ -50,15 +50,11 @@ function parseCloudProvider(id: string, config: unknown): ProviderOptions & { id
   invariant(provider.id, `Provider ${id} has no id`);
   // Keep a saved credential selected by name without admitting unrelated HTTP env keys.
   const name = provider.config?.apiKeyEnvar;
-  if (
-    typeof name === 'string' &&
-    name &&
-    isRecord(config) &&
-    isRecord(config.env) &&
-    Object.prototype.hasOwnProperty.call(config.env, name) &&
-    config.env[name] !== undefined
-  ) {
-    const value = config.env[name];
+  if (typeof name === 'string' && name) {
+    invariant(/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(name), 'Invalid saved credential name');
+    const env = isRecord(config) && isRecord(config.env) ? config.env : {};
+    // A missing saved key must mask host credentials just like an explicitly blank key.
+    const value = Object.prototype.hasOwnProperty.call(env, name) ? env[name] : '';
     invariant(typeof value === 'string', 'Invalid saved provider credential');
     // Custom HTTP names such as PATH must never enter a subprocess or template environment.
     savedProviderKeys.set((provider.env ??= {}), { name, value });
