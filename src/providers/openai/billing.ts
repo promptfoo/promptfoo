@@ -1001,7 +1001,7 @@ function getBedrockTextRates(
     standardTier,
     unpricedCacheWrite,
     profile,
-    govCloud: BEDROCK_GOVCLOUD_REGION.test(region ?? ''),
+    govCloud: region ? BEDROCK_GOVCLOUD_REGION.test(region) : profile === 'us-gov',
   };
   const geoRates = getBedrockGeoRates(billingModelName, usage, route);
   if (geoRates !== undefined) {

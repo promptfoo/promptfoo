@@ -10,7 +10,6 @@ import {
   isClaudeSonnet55Model,
 } from '../anthropic/util';
 import { calculateOpenAIUsageCost, getBedrockGptInferenceProfile } from '../openai/billing';
-import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
@@ -541,10 +540,8 @@ export function calculateBedrockCost(
   }
 
   const normalizedModelId = modelId.toLowerCase();
-  // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
-  // list of priced variants and returns no cost for the others.
   const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
-  if (gptProfile?.model.startsWith('gpt-6')) {
+  if (gptProfile?.scope === 'us-gov' || gptProfile?.model.startsWith('gpt-6')) {
     const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
     if (
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
@@ -573,29 +570,6 @@ export function calculateBedrockCost(
         bedrockProfile: gptProfile.scope,
         serviceTier: serviceTier?.type,
       },
-    );
-  }
-  const govCloudProfile =
-    /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna))$/.exec(
-      normalizedModelId,
-    );
-  if (govCloudProfile) {
-    if (
-      (region && !/^us-gov-(?:east|west)-1$/.test(region)) ||
-      (serviceTier?.type && serviceTier.type !== 'default') ||
-      cacheWrite1hTokens > 0
-    ) {
-      return undefined;
-    }
-    const rates = getBedrockGovCloudTextRates(
-      govCloudProfile[1],
-      promptTokens + cacheReadTokens + cacheWriteTokens,
-    )!;
-    return (
-      promptTokens * rates.input +
-      cacheReadTokens * rates.cachedInput +
-      cacheWriteTokens * rates.cacheWriteInput +
-      completionTokens * rates.output
     );
   }
   const isGlobalEndpoint =

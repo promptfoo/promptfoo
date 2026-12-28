@@ -112,6 +112,13 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
 });
 
 describe('Bedrock GovCloud OpenAI inference profiles', () => {
+  it('requires the source region to match an inference profile ARN', () => {
+    const id = 'us-gov.openai.gpt-5.6-terra';
+    const arn = `arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/${id}`;
+    expect(calculateBedrockCost(id, 1000, 0)).toBeCloseTo(0.0027, 8);
+    expect(calculateBedrockCost(arn, 1000, 0, 0, 0, 'us-gov-west-1')).toBeUndefined();
+  });
+
   it.each([
     ['us-gov.openai.gpt-5.6-terra', 2.7, 16.2],
     [
@@ -127,7 +134,7 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-east-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );
