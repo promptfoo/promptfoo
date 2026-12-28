@@ -41,7 +41,7 @@ it('prefers the primary severity and resolves absolute guidance paths', () => {
 it('applies explicit false and normalizes the preferred CLI severity over YAML', () => {
   writeFileSync(file, 'diffsOnly: true\nminSeverity: low');
   const options = { diffsOnly: false, minSeverity: ' HIGH ', minimumSeverity: 'critical' };
-  expect(loadScanConfig({ config: file, ...options })).toMatchObject({
+  expect(loadScanConfig({ config: file, ...options })).toEqual({
     diffsOnly: false,
     minimumSeverity: 'high',
   });

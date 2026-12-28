@@ -84,15 +84,14 @@ export interface ScanConfigOptions {
 
 /** Validate the entire file before applying CLI overrides. */
 export function loadScanConfig(options: ScanConfigOptions): Config {
-  const configPath = options.config;
-  const config = configPath ? loadConfig(configPath) : ConfigSchema.parse({});
+  const config = options.config ? loadConfig(options.config) : ConfigSchema.parse({});
 
   if (options.diffsOnly !== undefined) {
     config.diffsOnly = options.diffsOnly;
   }
 
-  if (options.minSeverity || options.minimumSeverity) {
-    const cliSeverity = (options.minSeverity || options.minimumSeverity) as string;
+  const cliSeverity = options.minSeverity || options.minimumSeverity;
+  if (cliSeverity) {
     config.minimumSeverity = validateSeverity(cliSeverity);
   }
 
