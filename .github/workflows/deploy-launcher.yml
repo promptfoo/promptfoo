@@ -3,48 +3,83 @@ on:
   push:
     branches: ['main']
     paths:
-      - 'src/app/**' # Only trigger on changes to frontend code
+      - 'src/app/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
+      - '.github/workflows/deploy-launcher.yml'
 
 permissions:
   contents: read
 
-jobs:
-  deploy:
-    name: Deploy to Cloudflare Pages
-    timeout-minutes: 5
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      deployments: write
-    env:
-      VITE_PROMPTFOO_LAUNCHER: true
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+concurrency:
+  group: deploy-launcher
+  cancel-in-progress: false
 
-      - name: Use Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+jobs:
+  build:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
-
-      # Node 24 ships with npm 11.6.2 which has a lockfile compatibility bug (npm/cli#8669).
-      # Pinned exact (not @latest): npm 12.0.0 blocks postinstall scripts not covered by
-      # allowScripts, which silently skips e.g. the Playwright browser download.
-      - name: Upgrade npm
-        run: npm install -g npm@11.18.0
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Build
-        run: npm run build:app
-
-      - name: Deploy to Cloudflare
-        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+      - run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
+      - run: npm run build:app
+        env:
+          VITE_PROMPTFOO_LAUNCHER: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         with:
-          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist/src/app/ --project-name=promptfoo-launcher
+          name: launcher
+          path: dist/src/app/
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy to Cloudflare Pages
+    needs: build
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # No checkout, project configuration, or build processes on this runner.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Install Wrangler
+        env:
+          # renovate: datasource=npm depName=wrangler
+          WRANGLER_VERSION: '4.169.0'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/wrangler" --ignore-scripts --min-release-age=10 \
+            --registry=https://registry.npmjs.org/ "wrangler@$WRANGLER_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id || 'missing' }}
+          path: ${{ runner.temp }}/launcher
+      - name: Require a static launcher
+        working-directory: ${{ runner.temp }}/launcher
+        run: |
+          test -s index.html
+          # Pages treats these files as server-side code or deployment instructions.
+          for file in _worker.js _routes.json _headers _redirects functions wrangler.*; do
+            if [[ -e "$file" ]]; then
+              echo '::error::Unexpected Pages configuration or worker in launcher'
+              exit 1
+            fi
+          done
+      - name: Deploy to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          "$RUNNER_TEMP/wrangler/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/launcher" \
+            --project-name=promptfoo-launcher --branch main --commit-hash "$GITHUB_SHA"

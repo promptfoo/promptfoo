@@ -88,14 +88,24 @@ export function isLegacyMediaPath(value: unknown): boolean {
     // Library endpoints are ordinary API links, not blob byte references.
     return !/^\/api\/blobs\/library(?:\/evals)?\/?(?:[?#]|$)/i.test(value);
   }
-  // Dot segments can expose a media route after browser normalization.
-  if (value.startsWith('/api/')) {
-    const path = value.split(/[?#]/, 1)[0].replace(/[\t\r\n]/g, '');
-    if (/[/\\](?:\.|%2e){1,2}(?:[/\\]|$)/i.test(path)) {
+  if (hasEncodedMediaNamespace(value)) {
+    return true;
+  }
+
+  // Browsers remove dot segments before fetching. Classify that destination
+  // too, so an alias cannot bypass the resolver's original-prefix check.
+  const path = value.split(/[?#]/, 1)[0];
+  if (/[.\t\r\n]|%2e/i.test(path) && /^[/\\](?![/\\])/.test(path.trimStart())) {
+    const normalized = new URL('https://example.invalid/' + path.trimStart().slice(1)).pathname;
+    if (path.startsWith('/api/') && !normalized.startsWith('/api/')) {
       return true;
     }
+    return normalized !== path && hasEncodedMediaNamespace(normalized);
   }
-  let prefix = value;
+  return false;
+}
+
+function hasEncodedMediaNamespace(prefix: string): boolean {
   for (let decodePass = 0; decodePass <= 5; decodePass++) {
     // Inspect just the namespace. The remaining path may contain an inline base64 payload.
     prefix = (PATH_NAMESPACE.exec(prefix)?.[0] ?? '')
@@ -163,23 +173,13 @@ function withApiBase(apiPath: string): string {
  * Returns the resolved URL or undefined if unrecognized.
  */
 function resolveMediaUrl(url?: string | null): string | undefined {
-  if (!url) {
-    return undefined;
-  }
-
-  const resolved = resolveBlobUri(url);
-  if (resolved) {
-    return url.startsWith('/api/') || LEGACY_MEDIA_PREFIX.test(url)
-      ? withApiBase(resolved)
-      : resolved;
-  }
-
-  // External URLs and data URIs pass through
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
+  if (url?.startsWith('http://') || url?.startsWith('https://')) {
     return url;
   }
-
-  return undefined;
+  const resolved = resolveBlobUri(url);
+  // Explicit API paths are relative to the server. Blob and storage
+  // references already include the base when resolved.
+  return resolved && url?.startsWith('/') ? withApiBase(resolved) : resolved;
 }
 
 function hasPrefix(value: string, prefix: string): boolean {

@@ -63,10 +63,6 @@ export class NovitaChatCompletionProvider extends OpenAiChatCompletionProvider {
     return getNovitaApiKey(this.config, this.env);
   }
 
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return this.config.apiBaseUrl ?? NOVITA_API_BASE_URL;
   }
@@ -90,10 +86,6 @@ export class NovitaCompletionProvider extends OpenAiCompletionProvider {
 
   override getApiKey(): string | undefined {
     return getNovitaApiKey(this.config, this.env);
-  }
-
-  override getOrganization(): undefined {
-    return undefined;
   }
 
   override getApiUrl(): string {
@@ -121,10 +113,6 @@ export class NovitaEmbeddingProvider extends OpenAiEmbeddingProvider {
 
   override getApiKey(): string | undefined {
     return getNovitaApiKey(this.config, this.env);
-  }
-
-  override getOrganization(): undefined {
-    return undefined;
   }
 
   override getApiUrl(): string {
