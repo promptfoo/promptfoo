@@ -16,7 +16,6 @@ function named<T>(value: z.ZodType<T>) {
 }
 
 const probability = z.number().min(0).max(1);
-const jsonObject = z.record(z.string(), z.json());
 // Check native JSON without rebuilding it. Nested keys in state are part of the input.
 function isJson(value: unknown, depth = 0): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
@@ -36,6 +35,10 @@ const content = z.custom<string | Record<string, unknown> | unknown[]>(
   (value) =>
     typeof value === 'string' || (value !== null && typeof value === 'object' && isJson(value)),
   'Expected a string, JSON object, or JSON array nested at most 64 levels',
+);
+const jsonObject = z.custom<Record<string, unknown>>(
+  (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && isJson(value),
+  'Expected a JSON object nested at most 64 levels',
 );
 const instructions = content.nullish();
 const stringTypes = ['extract_text', 'extract_time', 'extract_datetime'] as const;
@@ -202,27 +205,31 @@ type Questions = z.infer<typeof requestSchema>['questions'];
 
 export function parseAnswers(questions: Questions, data: unknown) {
   const parsed = answersSchema.safeParse(data);
-  if (
-    parsed.success &&
-    sameKeys(questions, parsed.data) &&
-    Object.entries(questions).every(([key, q]) => matches(q, parsed.data[key]))
-  ) {
-    return parsed.data;
+  if (!parsed.success || !sameKeys(questions, parsed.data)) {
+    return undefined;
   }
-  return undefined;
+  return Object.entries(questions).every(([key, q]) => matches(q, parsed.data[key]))
+    ? parsed.data
+    : undefined;
 }
 
-const tokenCount = z.number().int().nonnegative();
+const tokenCount = z.int().nonnegative();
 const responseSchema = z.object({
   model: z.string().min(1),
-  usage: z.object({
-    cost: z.unknown().optional(),
-    cost_details: z.unknown().optional(),
-    is_byok: z.boolean().optional(),
-    input_tokens: tokenCount,
-    output_tokens: tokenCount,
-    input_tokens_details: z.object({ cached_tokens: tokenCount.optional() }).optional(),
-  }),
+  usage: z
+    .object({
+      cost: z.unknown().optional(),
+      cost_details: z.unknown().optional(),
+      is_byok: z.boolean().optional(),
+      input_tokens: tokenCount,
+      output_tokens: tokenCount,
+      input_tokens_details: z.object({ cached_tokens: tokenCount.optional() }).optional(),
+    })
+    .refine(
+      ({ input_tokens, output_tokens, input_tokens_details }) =>
+        Number.isSafeInteger(input_tokens + output_tokens) &&
+        (input_tokens_details?.cached_tokens ?? 0) <= input_tokens,
+    ),
   truncated: z.boolean().optional(),
   answers: z.unknown().optional(),
 });

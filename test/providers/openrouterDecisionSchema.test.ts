@@ -65,7 +65,9 @@ describe('OpenRouter Decisions schemas', () => {
     const answers = {
       [key]: { type: 'choice', choice: key, probabilities: { [key]: 1, constructor: 0 } },
     };
-    expect(requestSchema.parse({ model, questions, state: criteria }).state).toEqual(criteria);
+    const request = requestSchema.parse({ model, questions, state: criteria, trace: criteria });
+    expect(request.state).toEqual(criteria);
+    expect(request.trace).toEqual(criteria);
     const parsed = parse(questions, answers);
     expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
     expect(parsed?.[key]).toEqual(answers[key]);
