@@ -7,3 +7,9 @@ export function escapeCsvFormula(value: string): string {
     /^[=@＝＋－＠]/.test(text) || (/^[+-]/.test(text) && !Number.isFinite(Number(text)));
   return formula ? `'${value}` : value;
 }
+
+// A bare carriage return can start a new row in spreadsheet readers.
+export const csvCellOptions = (escapeFormulas = true) => ({
+  quoted_match: /\r/,
+  cast: { boolean: String, string: escapeFormulas ? escapeCsvFormula : String },
+});

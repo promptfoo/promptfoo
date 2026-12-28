@@ -1,5 +1,5 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
-import { escapeCsvFormula } from '../../presentation/csv';
+import { csvCellOptions } from '../../presentation/csv';
 import { ResultFailureReason } from '../../types/index';
 
 import type Eval from '../../models/eval';
@@ -12,7 +12,7 @@ import type {
   Prompt,
 } from '../../types/index';
 
-export { escapeCsvFormula };
+export { escapeCsvFormula } from '../../presentation/csv';
 
 /**
  * Type representing the table page result from eval.getTablePage().
@@ -441,10 +441,7 @@ function csvOptions(env?: EnvOverrides) {
   const configuredValue =
     env?.PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING ??
     process.env.PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING;
-  const disableEscaping = ['1', 'true', 'yes', 'yup', 'yeppers'].includes(
-    configuredValue?.toLowerCase() ?? '',
-  );
-  return { cast: { boolean: String, string: disableEscaping ? String : escapeCsvFormula } };
+  return csvCellOptions(!/^(?:1|true|yes|yup|yeppers)$/i.test(configuredValue ?? ''));
 }
 
 /**
