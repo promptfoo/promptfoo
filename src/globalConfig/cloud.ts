@@ -243,6 +243,8 @@ export class CloudConfig {
       headers: {
         [authHeaderName || this.getAuthHeaderName()]: `Bearer ${token}`,
       },
+      // A cross-origin redirect can drop Authorization and return an unrelated identity.
+      restrictCloudAuthRedirects: true,
       skipCloudAuthInjection: true,
     });
 
