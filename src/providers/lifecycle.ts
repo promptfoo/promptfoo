@@ -8,7 +8,7 @@ import type { ApiProvider } from '../types/providers';
 interface ProviderScope {
   owned: Set<ApiProvider>;
   cleaned: WeakMap<ApiProvider, Promise<void>>;
-  closed: boolean;
+  cleanup?: Promise<void>;
 }
 
 const providerScope = new AsyncLocalStorage<ProviderScope>();
@@ -32,28 +32,27 @@ export function createProviderCleanupScope() {
   const scope: ProviderScope = {
     owned: new Set(),
     cleaned: new WeakMap(),
-    closed: false,
   };
-  let cleanup: Promise<void> | undefined;
   return {
     async run<T>(operation: () => Promise<T>): Promise<T> {
-      if (scope.closed) {
+      if (scope.cleanup) {
         throw new Error('Provider cleanup scope is closed');
       }
       const result = await providerScope.run(scope, operation);
-      if (scope.closed) {
+      if (scope.cleanup) {
         throw new Error('Provider cleanup scope is closed');
       }
       return result;
     },
     cleanup(): Promise<void> {
-      scope.closed = true;
-      return (cleanup ??= providerScope.run(scope, async () => {
+      return (scope.cleanup ??= providerScope.run(scope, async () => {
+        // Publish the terminal promise before invoking any provider callbacks.
+        await Promise.resolve();
         const owned = [...scope.owned];
         scope.owned.clear();
         const results = await Promise.allSettled(owned.map(cleanupProvider));
         const failure = results.find((result) => result.status === 'rejected');
-        if (failure?.status === 'rejected') {
+        if (failure) {
           throw failure.reason;
         }
       }));
@@ -83,7 +82,7 @@ function logCleanupFailure(error: unknown) {
 
 export function trackProvider<T extends ApiProvider>(provider: T): T {
   const scope = providerScope.getStore();
-  if (scope?.closed) {
+  if (scope?.cleanup) {
     // A sibling may finish loading after a failed Promise.all.
     void cleanupProvider(provider).catch(logCleanupFailure);
   } else {
