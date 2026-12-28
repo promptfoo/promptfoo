@@ -1458,6 +1458,7 @@ describe('OpenAiAgentsApiProvider', () => {
 
     it.each([
       () => new Response('short'),
+      () => new Response('example', { headers: { 'Content-Range': 'bytes 0-6/42' } }),
       () => new Response('example', { status: 206, headers: { 'Content-Range': 'bytes 0-6/42' } }),
       () => new Response(null, { status: 302, headers: { Location: '/artifacts/other/content' } }),
     ])('rejects incomplete or redirected files', async (response) => {
@@ -1466,7 +1467,7 @@ describe('OpenAiAgentsApiProvider', () => {
     });
 
     it('cancels downloads larger than the published file', async () => {
-      const cancel = vi.fn();
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
           controller.enqueue(new Uint8Array(256 * 1024));

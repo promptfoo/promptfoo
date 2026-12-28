@@ -125,28 +125,36 @@ const MIN_TOKEN_CREDENTIAL_LENGTH = 2;
 const CREDENTIAL_NAME =
   /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password|(?:^|[-_])key$)/i;
 
-async function digestArtifact(response: Response | undefined, expectedSize: number) {
-  if (!response?.body || response.status !== 200 || response.redirected) {
-    void response?.body?.cancel().catch(() => {});
-    throw new Error('Expected a complete, direct artifact response');
-  }
-  const reader = response.body.getReader();
+async function digestArtifact(
+  response: Response | undefined,
+  expectedSize: number,
+  signal: AbortSignal,
+) {
   const hash = createHash('sha256');
   let sizeBytes = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      sizeBytes += value.byteLength;
-      if (sizeBytes > expectedSize) {
-        throw new Error('Artifact exceeded its published size');
-      }
-      hash.update(value);
+    if (
+      !response?.body ||
+      response.status !== 200 ||
+      response.redirected ||
+      response.headers.has('content-range')
+    ) {
+      throw new Error('Expected a complete, direct artifact response');
     }
-  } finally {
-    await reader.cancel();
+    const sink = new WritableStream<Uint8Array>({
+      write(chunk) {
+        sizeBytes += chunk.byteLength;
+        if (sizeBytes > expectedSize) {
+          throw new Error('Artifact exceeded its published size');
+        }
+        hash.update(chunk);
+      },
+    });
+    await response.body.pipeTo(sink, { signal, preventCancel: true });
+  } catch (error) {
+    // A stalled source must not hold up grading while it processes cancellation.
+    void response?.body?.cancel().catch(() => {});
+    throw error;
   }
   if (sizeBytes !== expectedSize) {
     throw new Error('Artifact content was incomplete');
@@ -504,25 +512,22 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       options,
     );
     this.modelOverride = modelName;
-    for (const key of ['timeoutMs', 'pollIntervalMs', 'cleanupTimeoutMs'] as const) {
+    for (const key of [
+      'timeoutMs',
+      'pollIntervalMs',
+      'cleanupTimeoutMs',
+      'usageTimeoutMs',
+    ] as const) {
       const value = config[key];
+      const minimum = key === 'usageTimeoutMs' ? 0 : 1;
       if (
         value !== undefined &&
-        (!Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_MS)
+        (!Number.isSafeInteger(value) || value < minimum || value > MAX_TIMER_MS)
       ) {
         throw new Error(
-          `Agents API ${key} must be a positive integer no greater than ${MAX_TIMER_MS}`,
+          `Agents API ${key} must be a ${minimum ? 'positive' : 'non-negative'} integer no greater than ${MAX_TIMER_MS}`,
         );
       }
-    }
-    const { usageTimeoutMs } = config;
-    if (
-      usageTimeoutMs !== undefined &&
-      (!Number.isSafeInteger(usageTimeoutMs) || usageTimeoutMs < 0 || usageTimeoutMs > MAX_TIMER_MS)
-    ) {
-      throw new Error(
-        `Agents API usageTimeoutMs must be a non-negative integer no greater than ${MAX_TIMER_MS}`,
-      );
     }
     if (config.environment && !['none', 'openai_hosted'].includes(config.environment.type)) {
       throw new Error('Agents API environment.type must be "none" or "openai_hosted"');
@@ -1095,6 +1100,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
       const subagentUsageMetadata = hasSubagents
         ? await this.getSubagentUsageMetadata(endpoint, headers, signal, options?.abortSignal)
         : {};
+      options?.abortSignal?.throwIfAborted();
       const model = agent?.model ?? completedSession.agent.model;
       result.output = output;
       result.tokenUsage = usage ? toTokenUsage(usage) : undefined;
@@ -1196,7 +1202,7 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
           return {
             ...unavailable,
             status: 'available',
-            ...(await digestArtifact(response, artifact.size_bytes)),
+            ...(await digestArtifact(response, artifact.size_bytes, artifactSignal)),
           };
         } catch {
           // A download or transport error must not disclose its raw body or discard the answer.
