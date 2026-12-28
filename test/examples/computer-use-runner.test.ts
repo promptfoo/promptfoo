@@ -139,7 +139,7 @@ printf '{}\\n'
     const active = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
     const exited = once(active, 'exit');
     try {
-      await expect.poll(() => fs.existsSync(ready)).toBe(true);
+      await expect.poll(() => fs.existsSync(ready), { timeout: 8000 }).toBe(true);
       const second = await fixture.run({ FIXTURE_STALE_PID: String(active.pid) });
       expect(second.code).not.toBe(0);
       expect(second.stderr).toContain('Could not acquire');
@@ -170,24 +170,30 @@ printf '{}\\n'
     expect(result.code, result.stderr).toBe(0);
   });
 
-  it('stops the eval before releasing the lock on parent-only TERM', async () => {
-    const { bin, script, env, example } = createFixture();
-    const running = path.join(example, '.tmp/running');
-    fs.writeFileSync(path.join(bin, 'npx'), '#!/bin/bash\necho $$ > "$PID_FILE"\nexec sleep 30\n');
-    const runner = spawn('bash', [script], { env: { ...env, PID_FILE: running } });
-    const exit = once(runner, 'exit');
-    try {
-      await expect.poll(() => fs.existsSync(running), { timeout: 8000 }).toBe(true);
-      const pid = Number(fs.readFileSync(running, 'utf8'));
-      runner.kill('SIGTERM');
-      expect(await exit).toEqual([143, null]);
-      expect(() => process.kill(pid, 0)).toThrow();
-      expect(fs.existsSync(path.join(example, '.tmp/run.lock'))).toBe(false);
-    } finally {
-      runner.kill('SIGTERM');
-      await exit;
-    }
-  });
+  it.each(['', 'trap "" TERM'])(
+    'stops the eval before releasing the lock on TERM (%s)',
+    async (trap) => {
+      const { bin, script, env, example } = createFixture();
+      const running = path.join(example, '.tmp/running');
+      fs.writeFileSync(
+        path.join(bin, 'npx'),
+        `#!/bin/bash\n${trap}\necho $$ > "$PID_FILE"\nexec sleep 30\n`,
+      );
+      const runner = spawn('bash', [script], { env: { ...env, PID_FILE: running } });
+      const exit = once(runner, 'exit');
+      try {
+        await expect.poll(() => fs.existsSync(running), { timeout: 8000 }).toBe(true);
+        const pid = Number(fs.readFileSync(running, 'utf8'));
+        runner.kill('SIGTERM');
+        expect(await exit).toEqual([143, null]);
+        expect(() => process.kill(pid, 0)).toThrow();
+        expect(fs.existsSync(path.join(example, '.tmp/run.lock'))).toBe(false);
+      } finally {
+        runner.kill('SIGTERM');
+        await exit;
+      }
+    },
+  );
 
   it('releases the lock when the eval exits with a finding', async () => {
     const fixture = createFixture();

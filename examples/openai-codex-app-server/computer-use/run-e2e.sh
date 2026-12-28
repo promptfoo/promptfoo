@@ -17,21 +17,22 @@ require_command() {
   fi
 }
 
+# The eval owns its process group. Targets found via ps must still match
+# the dedicated binary before either signal, in case a stale PID was reused.
 terminate_process() {
-  local pid="${1:-}"
-  if [[ -z "$pid" ]] || [[ "$(ps -p "$pid" -o command= 2>/dev/null)" != "$TARGET_APP_BINARY" ]]; then
-    return 0
+  local pid="$1" dest="$1"
+  if [[ "${2:-}" == group ]]; then
+    dest="-$pid"
+  elif [[ "$(ps -p "$pid" -o command= 2>/dev/null)" != "$TARGET_APP_BINARY" ]]; then
+    return
   fi
-  kill "$pid" 2>/dev/null || true
+  kill -TERM -- "$dest" 2>/dev/null || return 0
   for _ in {1..20}; do
-    if ! kill -0 "$pid" 2>/dev/null; then
-      wait "$pid" 2>/dev/null || true
-      return 0
-    fi
+    kill -0 -- "$dest" 2>/dev/null || return 0
     sleep 0.1
   done
-  if [[ "$(ps -p "$pid" -o command= 2>/dev/null)" == "$TARGET_APP_BINARY" ]]; then
-    kill -9 "$pid" 2>/dev/null || true
+  if [[ "$dest" != "$pid" || "$(ps -p "$pid" -o command= 2>/dev/null)" == "$TARGET_APP_BINARY" ]]; then
+    kill -KILL -- "$dest" 2>/dev/null || true
   fi
   wait "$pid" 2>/dev/null || true
 }
@@ -47,11 +48,8 @@ terminate_target_processes() {
 }
 
 cleanup() {
-  if [[ -n "${EVAL_PID:-}" ]]; then
-    kill -TERM -- "-$EVAL_PID" 2>/dev/null || true
-    wait "$EVAL_PID" 2>/dev/null || true
-  fi
-  terminate_process "${TARGET_PID:-}"
+  [[ -z "$EVAL_PID" ]] || terminate_process "$EVAL_PID" group
+  [[ -z "$TARGET_PID" ]] || terminate_process "$TARGET_PID"
   terminate_target_processes
   rmdir -- "$RUN_LOCK"
 }
@@ -72,6 +70,7 @@ if ! mkdir -- "$RUN_LOCK"; then
   exit 1
 fi
 EVAL_PID=
+TARGET_PID=
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
