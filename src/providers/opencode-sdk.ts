@@ -890,11 +890,8 @@ function validateLaunchArguments({ hostname, port, log_level }: OpenCodeSDKConfi
 
 // Provider config templates render as strings. Never silently drop a requested key check.
 function resolveApiKeyRequired(value: unknown = false): boolean {
-  if (value === true || value === 'true') {
-    return true;
-  }
-  if (value === false || value === 'false') {
-    return false;
+  if (typeof value === 'boolean' || value === 'true' || value === 'false') {
+    return value === true || value === 'true';
   }
   throw new Error('OpenCode apiKeyRequired must be true or false');
 }
@@ -953,14 +950,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
    * Get API key based on provider_id or common environment variables
    */
   getApiKey(config: OpenCodeSDKConfig = this.config): string | undefined {
-    if (config?.apiKey) {
-      return config.apiKey;
+    if (config.apiKey) {
+      return config.apiKey.trim() ? config.apiKey : undefined;
     }
 
     const { serverEnv, envKey } = this.getServerEnvironment();
     return credentialNames(config)
       .map((name) => serverEnv[envKey(name)])
-      .find(Boolean);
+      .find((value) => value?.trim());
   }
 
   private getCredentialCacheScope(config: OpenCodeSDKConfig): string | undefined {

@@ -900,6 +900,7 @@ describe('environment and credential selection', () => {
       new Map([['ANTHROPIC_API_KEY', ['opencode:sdk']]]),
     );
     expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: 'key' })]).size).toBe(0);
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: ' ' })]).size).toBe(1);
   });
 
   it.each([
