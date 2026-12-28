@@ -77,6 +77,7 @@ it.each([true, false])(
       .getTracer('test')
       .startSpan('call', { attributes: { [SPAN_ROLE_ATTRIBUTE]: 'target' } });
     markEvaluatorSpan(span, 'target', 'call');
+    span.updateName('resolved call');
     span.setAttribute('cached', false);
     span.end();
     await provider.forceFlush();
@@ -85,7 +86,13 @@ it.each([true, false])(
     expect(saved.attributes).toEqual({ [SPAN_ROLE_ATTRIBUTE]: 'target', cached: false });
     if (external) {
       const [sent] = wire.getFinishedSpans();
-      expect(sent.attributes[SPAN_ORIGIN_ATTRIBUTE]).toMatch(/^[a-f0-9]{64}$/);
+      const { traceId, spanId } = sent.spanContext();
+      const attributes = { ...sent.attributes };
+      setReceivedSpanOwnership({
+        traceId,
+        span: { spanId, name: sent.name, startTime: 0, attributes },
+      });
+      expect(attributes).toEqual(saved.attributes);
     }
     await provider.shutdown();
   },

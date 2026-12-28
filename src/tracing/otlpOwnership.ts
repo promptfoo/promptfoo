@@ -25,23 +25,33 @@ function origin(
 
 // Reserve SDK attribute capacity for telemetry. Add the signature only to the
 // copy sent to the collector. Host-owned SDKs require an ordinary attribute.
-const origins = new WeakMap<object, string | null>();
+const origins = new WeakMap<object, PromptfooSpanRole | null>();
 
 export function withSpanOrigins(collector?: SpanProcessor): SpanProcessor {
   return {
     onStart(span, context) {
-      origins.set(span, collector ? '' : null);
+      origins.set(span, null);
       collector?.onStart(span, context);
     },
     onEnd(span) {
-      const signature = origins.get(span);
+      const role = origins.get(span);
       origins.delete(span);
-      collector?.onEnd(
-        signature
-          ? Object.assign(Object.create(span), {
-              attributes: { ...span.attributes, [SPAN_ORIGIN_ATTRIBUTE]: signature },
-            })
-          : span,
+      if (!collector || !role) {
+        return collector?.onEnd(span);
+      }
+      // Authenticate the final SDK identity, including child spans renamed after creation.
+      const { traceId, spanId } = span.spanContext();
+      const signature = origin(
+        traceId,
+        spanId,
+        span.parentSpanContext?.spanId,
+        span.name,
+        role,
+      ).toString('hex');
+      collector.onEnd(
+        Object.assign(Object.create(span), {
+          attributes: { ...span.attributes, [SPAN_ORIGIN_ATTRIBUTE]: signature },
+        }),
       );
     },
     forceFlush: async () => collector?.forceFlush(),
@@ -55,16 +65,18 @@ export function markEvaluatorSpan(
   name: string,
   parentId?: string,
 ): void {
-  if (!role || origins.get(span) === null || !span.isRecording()) {
+  if (!role || !span.isRecording()) {
+    return;
+  }
+  if (origins.has(span)) {
+    origins.set(span, role);
     return;
   }
   const { traceId, spanId } = span.spanContext();
-  const signature = origin(traceId, spanId, parentId, name, role).toString('hex');
-  if (origins.has(span)) {
-    origins.set(span, signature);
-  } else {
-    span.setAttribute(SPAN_ORIGIN_ATTRIBUTE, signature);
-  }
+  span.setAttribute(
+    SPAN_ORIGIN_ATTRIBUTE,
+    origin(traceId, spanId, parentId, name, role).toString('hex'),
+  );
 }
 
 // Verify the original wire tuple. Only remove fields from the destination so
