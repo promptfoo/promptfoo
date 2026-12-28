@@ -27,7 +27,7 @@ import { getNunjucksEngine } from '../../util/templates';
 import { resolveCallback } from '../functionCallbackExecutor';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToGoogle } from '../mcp/transform';
-import { getRequestTimeoutMs } from '../shared';
+import { getRequestTimeoutMs, waitForPromiseWithAbort } from '../shared';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
 import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
@@ -40,6 +40,7 @@ import type {
   AtomicTestCase,
   CallApiContextParams,
   ProviderResponse,
+  TokenUsage,
 } from '../../types/index';
 import type { MCPClient } from '../mcp/client';
 import type {
@@ -564,9 +565,9 @@ export abstract class GoogleGenericProvider implements ApiProvider {
    */
   protected async getAllTools(
     context?: CallApiContextParams,
-    options: { skipExecutableToolFiles?: boolean } = {},
+    options: { skipExecutableToolFiles?: boolean; abortSignal?: AbortSignal } = {},
   ): Promise<Tool[]> {
-    await this.initializeMCP();
+    await this.initializeMCP(options.abortSignal);
     // Get MCP tools if client is available
     const mcpTools = this.mcpClient ? transformMCPToolsToGoogle(this.mcpClient.getAllTools()) : [];
 
@@ -574,12 +575,11 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     // This allows per-prompt tool overrides in test cases
     const promptConfig = context?.prompt?.config as CompletionOptions | undefined;
     const configTools = promptConfig?.tools ?? this.config.tools;
-    const normalizedTools = await loadGoogleTools(configTools, context?.vars, options);
-
-    // Combine all tools
-    const allTools = [...mcpTools, ...normalizedTools];
-
-    return allTools;
+    const normalizedTools = await waitForPromiseWithAbort(
+      loadGoogleTools(configTools, context?.vars, options),
+      options.abortSignal,
+    );
+    return [...mcpTools, ...normalizedTools];
   }
 
   /**
@@ -802,3 +802,5 @@ export abstract class GoogleGenericProvider implements ApiProvider {
 /**
  * Default exports for the base module.
  */
+
+export type { CallApiContextParams, ProviderResponse, TokenUsage };

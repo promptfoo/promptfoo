@@ -1548,7 +1548,7 @@ export function formatCandidateContents(candidate: Candidate) {
       return candidate.content.parts;
     }
   } else {
-    throw new Error(`No output found in response: ${JSON.stringify(candidate)}`);
+    throw new Error('No output found in response');
   }
 }
 

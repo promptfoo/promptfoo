@@ -345,7 +345,7 @@ describe('AI Studio responses', () => {
 
   it.each([
     ['empty candidates', { candidates: [] }, /No candidates returned.*Got response:/s],
-    ['null parts', { candidates: [{ content: { parts: null } }] }, /No output found.*"parts":null/],
+    ['null parts', { candidates: [{ content: { parts: null } }] }, /No output found/],
     ['usage only', [{ usageMetadata: { totalTokenCount: 3 } }], /No output found/],
     [
       'empty text at MAX_TOKENS',

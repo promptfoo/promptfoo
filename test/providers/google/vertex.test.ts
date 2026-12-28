@@ -1455,7 +1455,7 @@ describe('Vertex Gemini', () => {
 
         const response = await provider.callApi('test prompt');
 
-        expect(response.error).toBe(`No output found in response: ${JSON.stringify(responseData)}`);
+        expect(response.error).toBe('No output found in response');
         expect(response.output).toBeUndefined();
       },
     );
