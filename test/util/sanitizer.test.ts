@@ -824,6 +824,8 @@ describe('sanitizeUrl', () => {
       expect(isCredentialHeader('Proxy-Authorization', 'opaque')).toBe(true);
       expect(isCredentialHeader('Authentication', 'opaque')).toBe(true);
       expect(isCredentialHeader('OAuth', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Auth-Origin', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Auth-Org', 'opaque')).toBe(true);
     });
 
     it('detects Basic credentials without Node Buffer globals', () => {

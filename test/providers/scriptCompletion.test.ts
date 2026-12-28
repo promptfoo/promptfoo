@@ -139,7 +139,10 @@ it.each<CallApiContextParams['vars']>([
   { request: 'Basic dTpwYXNz' },
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque' },
   { request: 'X-Honeycomb-Team: opaque' },
+  { request: 'X_Honeycomb_Team: opaque' },
+  { request: 'Auth-Origin: opaque' },
   { request: 'X-Custom-Auth: opaque' },
+  { request: 'Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for this request' },
   {
     request:
       'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',

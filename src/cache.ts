@@ -41,6 +41,8 @@ import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
 
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const JWT_SHAPE_RE =
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/;
 
 function isUuidShape(value: string): boolean {
   return UUID_SHAPE_RE.test(value);
@@ -470,6 +472,7 @@ function hasSensitiveCacheText(
   }
   if (
     looksLikeSecret(text) ||
+    JWT_SHAPE_RE.test(text) ||
     text.includes('PRIVATE KEY-----') ||
     /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
   ) {
@@ -496,9 +499,12 @@ function hasSensitiveCacheText(
   // instead of consuming leading whitespace first, and reads the value in a
   // lookahead so subsequent headers on the same line are still inspected.
   for (const [, name, value] of text.matchAll(
-    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
+    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
   )) {
-    if (isCredentialHeader(name, value) || (name.includes('-') && !isNonCredentialHeader(name))) {
+    if (
+      isCredentialHeader(name, value) ||
+      ((name.includes('-') || name.includes('_')) && !isNonCredentialHeader(name))
+    ) {
       return true;
     }
   }

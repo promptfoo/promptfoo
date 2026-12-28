@@ -544,8 +544,10 @@ export function isCredentialHeader(name: string, value: string): boolean {
       normalizedName,
     );
   // `author`/`authority` are ordinary labels, but keep `Authorization`,
-  // `Authentication`, and prefixed headers such as `X-Auth-Origin`/`X-Author`.
-  const isAuthHeader = /auth/.test(normalizedName) && !/^author(?!i[sz])/.test(normalizedName);
+  // `Authentication`, and headers such as `Auth-Origin`, `X-Auth-Origin`,
+  // or `X-Author`. Only exact ordinary labels are exempt.
+  const isAuthHeader =
+    /auth/.test(normalizedName) && !/^(?:authors?|authorit(?:y|ies))$/.test(normalizedName);
   return (
     isSecretField(normalizedName) ||
     (!publicKeyRole && normalizedName.endsWith('key')) ||
