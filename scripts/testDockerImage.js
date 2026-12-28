@@ -24,6 +24,10 @@ const env = {
   NO_COLOR: '1',
 };
 
+function assertReadOnly(file) {
+  assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: 'EACCES' });
+}
+
 function run(command, args, expectedStatus = 0) {
   const result = spawnSync(command, args, {
     cwd: app,
@@ -56,7 +60,7 @@ let modelAuditStub;
 try {
   assert.notEqual(process.getuid(), 0, 'The final image must run as its non-root user');
   for (const file of ['.', 'dist', 'dist/src/entrypoint.js', 'node_modules', 'package.json']) {
-    assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: 'EACCES' });
+    assertReadOnly(file);
   }
   const expectedNode = process.env.PROMPTFOO_TEST_NODE_VERSION;
   if (expectedNode) {
@@ -83,7 +87,8 @@ try {
     // Resolve from the SDK so a nested unpatched copy can't hide behind a hoisted one.
     const override = manifest.overrides['@opencode-ai/sdk']['cross-spawn'];
     assert(require('semver').satisfies(sdk('cross-spawn/package.json').version, override));
-    assert.throws(() => fs.accessSync(openCodePath, fs.constants.W_OK), { code: 'EACCES' });
+    assertReadOnly(openCodePath);
+    assertReadOnly(new URL(import.meta.resolve('@opencode-ai/sdk/v2/client')));
     // Exercise Promptfoo's client entry point without a CLI or an external service.
     const { createOpencodeClient } = await import('@opencode-ai/sdk/v2/client');
     const client = createOpencodeClient({
@@ -153,7 +158,7 @@ try {
   for (const file of ['package.json', 'index.cjs', 'setup.cjs', 'LICENSE', 'README.md']) {
     const shipped = path.join(shippedShim, file);
     assert(fs.lstatSync(shipped).isFile());
-    assert.throws(() => fs.accessSync(shipped, fs.constants.W_OK), { code: 'EACCES' });
+    assertReadOnly(shipped);
     assert.deepEqual(
       fs.readFileSync(path.join(browserProject, 'vendor/rimraf-compat', file)),
       fs.readFileSync(shipped),
