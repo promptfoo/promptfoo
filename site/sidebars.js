@@ -326,6 +326,7 @@ const sidebars = {
       doc('enterprise/teams'),
       doc('enterprise/red-teams'),
       doc('enterprise/findings'),
+      doc('enterprise/media-storage'),
       doc('enterprise/guardrails'),
       doc('enterprise/remediation-reports'),
       doc('enterprise/webhooks'),
