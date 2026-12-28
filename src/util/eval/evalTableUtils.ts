@@ -1,7 +1,10 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
-import { formatOutputText, sessionFromMetadata } from '../../presentation/evalTableCells';
+import {
+  buildTableRows,
+  formatOutputText,
+  sessionFromMetadata,
+} from '../../presentation/evalTableCells';
 import { ResultFailureReason } from '../../types/index';
-import { buildTableRows } from '../exportToFile';
 
 import type Eval from '../../models/eval';
 import type {
@@ -247,24 +250,9 @@ export function tableRowToCsvValues(
 
   // Add redteam metadata once per row (using first output's metadata)
   if (options.isRedteam) {
-    const redteamKeys = Object.keys(REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES);
-    const firstOutputMetadata = row.outputs.find(Boolean)?.metadata;
-    for (const key of redteamKeys) {
-      let value = firstOutputMetadata?.[key];
-      if (key === 'strategyId' && (value === null || value === undefined)) {
-        value = 'basic';
-      }
-      if (value === null || value === undefined) {
-        rowValues.push('');
-      } else if (
-        typeof value === 'string' ||
-        typeof value === 'number' ||
-        typeof value === 'boolean'
-      ) {
-        rowValues.push(value.toString());
-      } else {
-        rowValues.push(JSON.stringify(value));
-      }
+    const metadata = row.outputs.find(Boolean)?.metadata;
+    for (const key of Object.keys(REDTEAM_METADATA_KEYS_TO_CSV_COLUMN_NAMES)) {
+      rowValues.push(formatOutputText(metadata?.[key] ?? (key === 'strategyId' ? 'basic' : '')));
     }
   }
 

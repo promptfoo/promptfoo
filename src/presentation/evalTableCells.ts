@@ -53,9 +53,7 @@ function getTableCellMedia(result: Pick<EvaluateResult, 'response'>) {
   };
 }
 
-export function tableCell(
-  result: Omit<EvaluateResult, 'vars' | 'description'>,
-): EvaluateTableOutput {
+function tableCell(result: Omit<EvaluateResult, 'vars' | 'description'>): EvaluateTableOutput {
   return {
     ...result,
     id: result.id || `${result.testIdx}-${result.promptIdx}`,
@@ -76,7 +74,7 @@ export function sessionFromMetadata(cell?: { metadata?: Record<string, unknown> 
   return multiple || formatOutputText(cell?.metadata?.sessionId);
 }
 
-export function tableVariables(
+function tableVariables(
   row: EvaluateTableRow,
   names: string[],
   vars: Vars | undefined = row.test.vars,
@@ -95,4 +93,38 @@ export function tableVariables(
     }
     return typeof value === 'string' ? value : JSON.stringify(value, null, indent);
   });
+}
+
+export function buildTableRows(
+  results: (Omit<EvaluateResult, 'vars' | 'description'> & { description?: string | null })[],
+  vars: string[],
+  promptCount: number,
+  display?: Map<number, Vars>,
+): Map<number, EvaluateTableRow> {
+  const rows = new Map<number, EvaluateTableRow>();
+  for (const result of results) {
+    let row = rows.get(result.testIdx);
+    if (!row) {
+      row = {
+        description: result.description || undefined,
+        outputs: new Array(promptCount),
+        vars: [],
+        test: result.testCase,
+        testIdx: result.testIdx,
+      };
+      rows.set(result.testIdx, row);
+    }
+    if (
+      !Number.isInteger(result.promptIdx) ||
+      result.promptIdx < 0 ||
+      result.promptIdx >= promptCount
+    ) {
+      throw new Error(`Invalid prompt index ${result.promptIdx} for ${promptCount} columns`);
+    }
+    row.outputs[result.promptIdx] = tableCell(result);
+  }
+  for (const row of rows.values()) {
+    row.vars = tableVariables(row, vars, display?.get(row.testIdx), display ? 2 : undefined);
+  }
+  return rows;
 }

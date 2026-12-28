@@ -1,15 +1,9 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { getActualPrompt } from '../util/providerResponse';
-import { sessionFromMetadata, tableCell, tableVariables } from './evalTableCells';
+import { buildTableRows, sessionFromMetadata } from './evalTableCells';
 
-import type {
-  EvaluateResult,
-  EvaluateTable,
-  EvaluateTableRow,
-  ResultsFile,
-  Vars,
-} from '../types/index';
+import type { EvaluateResult, EvaluateTable, ResultsFile, Vars } from '../types/index';
 
 function displayVariables(result: EvaluateResult) {
   const vars: Vars = Object.assign(Object.create(null), result.vars);
@@ -53,47 +47,34 @@ export function convertResultsToTable(eval_: ResultsFile): EvaluateTable {
   }
   const varsForHeader = new Set<string>(Array.isArray(rawPersistedVars) ? rawPersistedVars : []);
   const persistedVars = Array.from(varsForHeader);
-  const varValuesForRow: Record<number, Vars> = Object.create(null);
+  const varValuesForRow = new Map<number, Vars>();
 
-  const rowMap: Record<number, EvaluateTableRow> = Object.create(null);
   for (const result of results.results) {
     const vars = displayVariables(result);
     for (const varName of Object.keys(vars)) {
       varsForHeader.add(varName);
     }
 
-    // row.vars is reassigned later from `orderedVars`; initialize empty.
-    const row = rowMap[result.testIdx] || {
-      description: result.description || undefined,
-      outputs: new Array(eval_.prompts.length),
-      testIdx: result.testIdx,
-      vars: [],
-      test: result.testCase,
-    };
-
     if (sessionFromMetadata(result)) {
       varsForHeader.add('sessionId');
     }
 
     invariant(result.promptId, 'Prompt ID is required');
-    // Each display dictionary belongs to this projection, never to the persisted test.
-    if (varValuesForRow[result.testIdx]) {
-      Object.assign(varValuesForRow[result.testIdx], vars);
+    const existing = varValuesForRow.get(result.testIdx);
+    if (existing) {
+      Object.assign(existing, vars);
     } else {
-      varValuesForRow[result.testIdx] = vars;
+      varValuesForRow.set(result.testIdx, vars);
     }
-    row.outputs[result.promptIdx] = tableCell(result);
-    rowMap[result.testIdx] = row;
   }
 
-  const rows = Object.values(rowMap);
   // Set insertion order keeps the persisted prefix before runtime/display-only columns.
   // Legacy result payloads do not have a persisted prefix, so all columns are sorted.
   const additionalVars = [...varsForHeader].slice(persistedVars.length).sort();
   const orderedVars = [...persistedVars, ...additionalVars];
-  for (const row of rows) {
-    row.vars = tableVariables(row, orderedVars, varValuesForRow[row.testIdx], 2);
-  }
-
-  return { head: { prompts: eval_.prompts, vars: orderedVars }, body: rows };
+  const rows = buildTableRows(results.results, orderedVars, eval_.prompts.length, varValuesForRow);
+  return {
+    head: { prompts: eval_.prompts, vars: orderedVars },
+    body: [...rows.values()].sort((left, right) => left.testIdx - right.testIdx),
+  };
 }

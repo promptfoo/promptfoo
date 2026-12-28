@@ -132,3 +132,7 @@ it('keeps stripped input cells private when response metadata contains a final p
   ]);
   expect(table.body[0].vars).toEqual(['[prompt stripped]']);
 });
+
+it.each([-1, 0.5, 1000000000])('rejects an output outside the prompt columns (%s)', (promptIdx) => {
+  expect(() => convert([{ promptIdx }])).toThrow('Invalid prompt index');
+});
