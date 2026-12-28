@@ -17,6 +17,9 @@ import {
   checkEmailStatusAndMaybeExit,
   EmailValidationError,
   getAuthor,
+  getUserEmail,
+  getUserEmailNeedsValidation,
+  getUserEmailValidated,
   promptForEmailUnverified,
 } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
@@ -31,7 +34,16 @@ import telemetry from '../telemetry';
 import { flushOtel, shutdownOtel } from '../tracing/otelSdk';
 import { EMAIL_OK_STATUS } from '../types/email';
 import { isCliEventSource } from '../types/eventSource';
-import { CommandLineOptionsSchema, MAX_SUGGESTIONS_COUNT, TestSuiteSchema } from '../types/index';
+import {
+  type CommandLineOptions,
+  CommandLineOptionsSchema,
+  type EnvOverrides,
+  type EvalRuntimeOptions,
+  MAX_SUGGESTIONS_COUNT,
+  type TestSuite,
+  TestSuiteSchema,
+  type UnifiedConfig,
+} from '../types/index';
 import { checkCloudPermissions, getEvalConfigFromCloud, getOrgContext } from '../util/cloud';
 import { loadDefaultConfig } from '../util/config/default';
 import { DEFAULT_CONFIG_EXTENSIONS } from '../util/config/extensions';
@@ -63,18 +75,12 @@ import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
+import { applyTestSelection, restoreEvalSelection } from './evalSelection';
 import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
 
-import type {
-  CommandLineOptions,
-  EnvOverrides,
-  EvalRuntimeOptions,
-  TestSuite,
-  UnifiedConfig,
-} from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 import type { FilterOptions } from '../util/eval/filterTests';
 
@@ -146,6 +152,7 @@ async function resolveReplayConfigs(
   // provider set matches the original even when an instantiated id or label diverges
   // from its raw config reference.
   configs.testSuite.providers = filterProviders(configs.testSuite.providers, providerFilter);
+  configs.testSuite = restoreEvalSelection(configs.testSuite, evalRecord.runtimeOptions);
   return configs;
 }
 
@@ -305,11 +312,18 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+type DoEvalCommandOptions = Partial<CommandLineOptions & Command> &
+  Pick<InternalEvaluateOptions, 'timeoutMs'>;
+
+type InvocationOptions = InternalEvaluateOptions & {
+  prepareTestSuite?: (testSuite: TestSuite) => TestSuite;
+};
+
 export async function doEval(
-  cmdObj: Partial<CommandLineOptions & Command>,
+  cmdObj: DoEvalCommandOptions,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  evaluateOptions: InvocationOptions,
   useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
@@ -327,14 +341,15 @@ export async function doEval(
 }
 
 async function doEvalWithEnv(
-  cmdObj: Partial<CommandLineOptions & Command>,
+  cmdObj: DoEvalCommandOptions,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  { prepareTestSuite, ...evaluateOptions }: InvocationOptions,
   envFileOverrides: EnvOverrides | undefined,
   useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
+  const isMcpInvocation = evaluateOptions.eventSource === 'mcp';
   const inputCommand = cmdObj;
   const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
 
@@ -379,7 +394,7 @@ async function doEvalWithEnv(
   const runEvaluationWithEnv = async (
     runEnv: EnvOverrides,
     envFileOverrides: EnvOverrides | undefined,
-    cmdObj: Partial<CommandLineOptions & Command>,
+    cmdObj: DoEvalCommandOptions,
     defaultConfig: Partial<UnifiedConfig>,
     evaluateOptions: InternalEvaluateOptions,
     initialization?: boolean,
@@ -389,6 +404,7 @@ async function doEvalWithEnv(
     let testSuite: TestSuite;
     let _basePath: string | undefined;
     let commandLineOptions: Record<string, any> | undefined;
+    let providerSourceIndices: number[] | undefined;
     let testSources: Awaited<ReturnType<typeof resolveConfigs>>['testSources'];
     telemetry.record('command_used', {
       name: 'eval - started',
@@ -555,6 +571,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
+        providerSourceIndices,
       } = await resolveConfigs(cmdObj, defaultConfig));
     }
 
@@ -571,6 +588,19 @@ async function doEvalWithEnv(
     cliState.basePath = _basePath;
     if (commandLineOptions?.safeMode) {
       cliState.safeMode = true;
+    }
+
+    // Application callers can select resolved inputs inside the evaluation's env scope.
+    // Keep this callback separate from options loaded from user configuration.
+    let selection: EvalRuntimeOptions['selection'];
+    let permissionProviders: UnifiedConfig['providers'] | undefined;
+    if (prepareTestSuite) {
+      ({ testSuite, config, selection, permissionProviders } = applyTestSelection(
+        testSuite,
+        config,
+        prepareTestSuite,
+        providerSourceIndices,
+      ));
     }
 
     const describeReplayAction = (isRetryErrors: boolean | undefined) =>
@@ -669,7 +699,9 @@ async function doEvalWithEnv(
 
     if (cache === false) {
       logger.info('Cache is disabled.');
-      disableCache();
+      if (!isMcpInvocation) {
+        disableCache();
+      }
     }
 
     // Propagate maxConcurrency to cliState for providers (e.g., Python worker pool)
@@ -711,10 +743,15 @@ async function doEvalWithEnv(
         `Ignoring --filter-range ${cmdObj.filterRange}: resuming ${resumeEval.id} with stored range ${resumeFilterRange ?? '(none)'} to preserve test indices.`,
       );
     }
-    const filterRange = resumeEval
-      ? resumeFilterRange
-      : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
-    const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
+    // Application selection owns the resolved inputs; do not reindex them with config filters.
+    const filterRange = prepareTestSuite
+      ? undefined
+      : resumeEval
+        ? resumeFilterRange
+        : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
+    const filterFirstN = prepareTestSuite
+      ? undefined
+      : (cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN);
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -729,8 +766,8 @@ async function doEvalWithEnv(
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
 
-    // Apply filtering only when not resuming, to preserve test indices
-    if (!resumeEval) {
+    // Preserve indices for replay and application-selected inputs.
+    if (!resumeEval && !prepareTestSuite) {
       if (shouldApplyFiltersToImplicitDefaultTest) {
         const defaultMetadata =
           typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
@@ -764,11 +801,23 @@ async function doEvalWithEnv(
       testSuite.tests &&
       testSuite.tests.length > 0
     ) {
+      if (isMcpInvocation && !isCI() && !getUserEmail()) {
+        throw new Error(
+          'Redteam evals require email verification. Run this evaluation in an interactive terminal to configure your work email, then retry.',
+        );
+      }
       let hasValidEmail = false;
       while (!hasValidEmail) {
-        const { emailNeedsValidation } = await promptForEmailUnverified();
+        const emailNeedsValidation = isMcpInvocation
+          ? getUserEmailNeedsValidation() && !getUserEmailValidated()
+          : (await promptForEmailUnverified()).emailNeedsValidation;
         const res = await checkEmailStatusAndMaybeExit({ validate: emailNeedsValidation });
         hasValidEmail = res === EMAIL_OK_STATUS;
+        if (isMcpInvocation && !hasValidEmail) {
+          throw new Error(
+            'Redteam evals require a valid work email. Update your email before retrying.',
+          );
+        }
       }
     }
 
@@ -779,8 +828,12 @@ async function doEvalWithEnv(
       );
     }
 
-    // Check for missing API keys after provider filtering
-    const missingApiKeys = checkProviderApiKeys(testSuite.providers, { useDescriptions: true });
+    // Filtered MCP runs historically validate authentication in the providers they
+    // execute, including test-level selection and request-specific header credentials.
+    const missingApiKeys =
+      isMcpInvocation && prepareTestSuite
+        ? new Map<string, string[]>()
+        : checkProviderApiKeys(testSuite.providers, { useDescriptions: true });
 
     if (missingApiKeys.size > 0) {
       const missingKeysMessage = `Missing required API keys: ${Array.from(missingApiKeys.entries())
@@ -801,7 +854,9 @@ async function doEvalWithEnv(
       });
     }
 
-    await checkCloudPermissions(config as UnifiedConfig);
+    await checkCloudPermissions(
+      permissionProviders ? { ...config, providers: permissionProviders } : config,
+    );
 
     const providerFilter = resumeEval ? persistedProviderFilter : cliProviderFilter;
 
@@ -814,6 +869,7 @@ async function doEvalWithEnv(
     } = evaluateOptions as InternalEvaluateOptions & { providerFilter?: unknown };
     const options: InternalEvaluateOptions = {
       ...safeEvaluateOptions,
+      timeoutMs: cmdObj.timeoutMs ?? evaluateOptions.timeoutMs,
       showProgressBar:
         getLogLevel() === 'debug'
           ? false
@@ -871,6 +927,11 @@ async function doEvalWithEnv(
     if (!resumeEval) {
       Object.assign(options, resolveSuggestionOptions(cmdObj, commandLineOptions, options));
     }
+    if (isMcpInvocation && !resumeEval && options.generateSuggestions) {
+      throw new Error(
+        'Interactive prompt suggestions are not supported over MCP. Disable generateSuggestions or run this evaluation in an interactive terminal.',
+      );
+    }
 
     const testSuiteSchema = TestSuiteSchema.safeParse(testSuite);
     if (!testSuiteSchema.success) {
@@ -889,6 +950,8 @@ async function doEvalWithEnv(
       filterFirstN,
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
+      ...(selection ? { selection } : {}),
+
       providerSelectorMode: 'runtime-first',
     };
 
@@ -973,7 +1036,6 @@ async function doEvalWithEnv(
       process.on('SIGINT', sigintHandler);
     }
 
-    // Run the evaluation!!!!!!
     let ret;
     if (resumeEval) {
       cliState.resume = true;
@@ -1066,7 +1128,10 @@ async function doEvalWithEnv(
     let sharePromise: Promise<string | null> | null = null;
     if (willShare) {
       // Start the share operation in background with silent mode (no progress bar)
-      sharePromise = createShareableUrl(evalRecord, { silent: true });
+      sharePromise = createShareableUrl(evalRecord, {
+        silent: true,
+        ...(isMcpInvocation ? { interactive: false } : {}),
+      });
     }
 
     const { successes, failures, errors, cacheHits, tokenUsage } = evalRecord.getStats();
@@ -1087,12 +1152,6 @@ async function doEvalWithEnv(
         const rowsLeft = table.body.length - 25;
         logger.info(`... ${rowsLeft} more row${rowsLeft === 1 ? '' : 's'} not shown ...\n`);
       }
-    } else if (failures !== 0) {
-      logger.debug(
-        `At least one evaluation failure occurred. This might be caused by the underlying call to the provider, or a test failure. Context: \n${JSON.stringify(
-          evalRecord.prompts,
-        )}`,
-      );
     }
 
     if (totalTests >= 500) {
@@ -1156,41 +1215,32 @@ async function doEvalWithEnv(
         ? ` to ${orgContext.organizationName}${orgContext.teamName ? ` > ${orgContext.teamName}` : ''}`
         : '';
 
-      // Only show spinner in TTY (not CI)
-      if (process.stdout.isTTY && !isCI()) {
-        const spinner = ora({
-          text: `Sharing${orgSuffix}...`,
-          prefixText: chalk.dim('»'),
-          spinner: 'dots',
-        }).start();
-
-        try {
-          shareableUrl = await sharePromise;
-          if (shareableUrl) {
-            evalRecord.shared = true;
-            spinner.succeed(shareableUrl);
-          } else {
-            spinner.fail(chalk.red('Share failed'));
-          }
-        } catch (error) {
-          spinner.fail(chalk.red('Share failed'));
-          logger.debug(`Share error: ${error}`);
+      const spinner =
+        process.stdout.isTTY && !isCI()
+          ? ora({
+              text: `Sharing${orgSuffix}...`,
+              prefixText: chalk.dim('»'),
+              spinner: 'dots',
+            }).start()
+          : undefined;
+      try {
+        shareableUrl = await sharePromise;
+      } catch (error) {
+        logger.debug(`Share error: ${error}`);
+      }
+      if (shareableUrl) {
+        evalRecord.shared = true;
+        if (spinner) {
+          spinner.succeed(shareableUrl);
+        } else {
+          logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
         }
       } else {
-        // CI mode - just await and log result
-        try {
-          shareableUrl = await sharePromise;
-          if (shareableUrl) {
-            evalRecord.shared = true;
-            logger.info(`${chalk.dim('»')} ${chalk.green('✓')} ${shareableUrl}`);
-          }
-        } catch (error) {
-          logger.debug(`Share error: ${error}`);
-        }
+        spinner?.fail(chalk.red('Share failed'));
       }
     }
 
-    logger.debug(`Shareable URL: ${shareableUrl}`);
+    ret.shareableUrl = shareableUrl ?? undefined;
 
     // Write outputs after share completes (so we can include shareableUrl)
     warnOnDegradedJsonlRecovery(evalRecord, paths);

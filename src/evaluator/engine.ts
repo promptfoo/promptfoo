@@ -73,13 +73,18 @@ import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
 import {
   buildConfiguredProviderMap,
   isProviderTypeMap,
-  resolveConfiguredProviderReference,
+  resolveRuntimeGradingProviderReferences,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
-import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
+import {
+  callableSources,
+  getProviderPromptOverride,
+  isPromptAllowed,
+  promptContentId,
+} from '../util/promptMatching';
 import {
   createTestProviderFilter,
   getProviderIdentifier,
@@ -966,45 +971,6 @@ function buildCompletedPrompts(
   }
 
   return { prompts, columnsByProvider };
-}
-
-function resolveAssertionProviderReferences(
-  assertion: AssertionOrSet,
-  providerMap: Record<string, ApiProvider>,
-): AssertionOrSet {
-  if (assertion.type === 'assert-set') {
-    const resolvedAssertions = assertion.assert.map(
-      (child) => resolveAssertionProviderReferences(child, providerMap) as Assertion,
-    );
-    if (resolvedAssertions.every((child, index) => child === assertion.assert[index])) {
-      return assertion;
-    }
-    return { ...assertion, assert: resolvedAssertions };
-  }
-
-  const provider = resolveConfiguredProviderReference(assertion.provider, providerMap);
-  return provider === assertion.provider ? assertion : { ...assertion, provider };
-}
-
-function resolveRuntimeGradingProviderReferences(
-  testCase: AtomicTestCase,
-  providerMap: Record<string, ApiProvider>,
-): void {
-  if (testCase.options?.provider) {
-    const provider = resolveConfiguredProviderReference(testCase.options.provider, providerMap);
-    if (provider !== testCase.options.provider) {
-      testCase.options = { ...testCase.options, provider };
-    }
-  }
-
-  if (testCase.assert) {
-    const assertions = testCase.assert.map((assertion) =>
-      resolveAssertionProviderReferences(assertion, providerMap),
-    );
-    if (assertions.some((assertion, index) => assertion !== testCase.assert?.[index])) {
-      testCase.assert = assertions;
-    }
-  }
 }
 
 function getDefaultTest(testSuite: TestSuite) {
@@ -3964,6 +3930,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return this.store.evaluation;
     }
 
+    // Keep the original selection indices for replay, but share the prompts
+    // that actually ran, including rewrites by beforeAll extensions.
+    const selection = this.store.evaluation.runtimeOptions?.selection;
+    if (selection?.promptIndices && !restorePromptColumns) {
+      selection.promptContentIds = testSuite.prompts.map(promptContentId);
+      selection.callableSources = testSuite.prompts.map(
+        (p) => (p.function && callableSources.get(p.function)) ?? null,
+      );
+    }
     let tests = buildTestsFromSuite(testSuite);
     tests = filterByRange(tests, options.filterRange, warnEmptyFilterRange);
     // Unversioned saved runs predate declared-path matching. Error-only retries

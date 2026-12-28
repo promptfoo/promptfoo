@@ -3,7 +3,7 @@ import { excludedProviderIdentities } from './eval/filterProviders';
 import { providerDeclarations } from './gradingProvider';
 import { createReferenceMatcher } from './promptMatching';
 import { canonicalizeProviderId, normalizeProviderRef } from './providerRef';
-import { sanitizeUrl } from './sanitizer';
+import { sanitizeUrlForLogging } from './sanitizer';
 
 import type { ApiProvider } from '../types/providers';
 
@@ -64,14 +64,19 @@ export function getProviderDescription(provider: ApiProvider): string {
 }
 
 export function sanitizeProviderIdForLog(providerId: string): string {
-  const descriptionMatch = providerId.match(/^(\S+)(\s+\(.+\))$/);
+  // Commands and webhook paths can embed arbitrary credentials.
+  const transport = /^(webhook|exec):/i.exec(providerId.trim());
+  if (transport) {
+    return transport[1].toLowerCase();
+  }
+  const descriptionMatch = providerId.match(/^(.+?)\s+\(([^()]+)\)$/);
   if (descriptionMatch) {
     const [, id, description] = descriptionMatch;
-    return `${sanitizeProviderIdForLog(id)}${description}`;
+    return `${sanitizeProviderIdForLog(id)} (${sanitizeProviderIdForLog(description)})`;
   }
 
   return providerId.includes('://') || providerId.startsWith('/')
-    ? sanitizeUrl(providerId)
+    ? sanitizeUrlForLogging(providerId)
     : providerId;
 }
 

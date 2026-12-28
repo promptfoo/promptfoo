@@ -384,8 +384,8 @@ describe('cloud config sources', () => {
     ]);
   });
 
-  it('blocks target dispatch when the project is denied', async () => {
-    const metadata = { project: 'restricted' };
+  it('sends only routing metadata and blocks dispatch when access is denied', async () => {
+    const metadata = { configId: uuid, secret: '{{ env.PROMPTFOO_API_KEY }}' };
     const local = file('config.yaml', { ...base, providers: [targetProvider], metadata });
     http.mockImplementation(async () =>
       Response.json({ error: 'Missing license' }, { status: 403 }),
@@ -394,8 +394,8 @@ describe('cloud config sources', () => {
     await expect(denied).rejects.toBeInstanceOf(cloud.ConfigPermissionError);
     await expect(denied).rejects.toThrow('Missing license');
     const request = http.mock.calls.find(([req]) => req.url === permissions)?.[0];
-    expect(await request?.json()).toMatchObject({
-      config: { metadata, providers: [{ id: targetProvider.id }] },
+    expect(await request?.json()).toEqual({
+      config: { metadata: { configId: uuid }, providers: [{ id: targetProvider.id }] },
     });
     expect(dispatch()).toBeUndefined();
   });

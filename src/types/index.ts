@@ -334,6 +334,14 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
+  /** @internal Indices into resolved prompts and saved providers for application-selected runs. */
+  selection?: {
+    promptIndices?: number[];
+    promptContentIds?: string[];
+    callableSources?: ({ index: number; file?: string } | null)[];
+    generationProviderIndices?: number[];
+  };
+
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
 };

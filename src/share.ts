@@ -16,6 +16,7 @@ import {
   projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
+import { normalizeInput } from './prompts/utils';
 import {
   checkCloudPermissions,
   getOrgContext,
@@ -23,6 +24,7 @@ import {
 } from './util/cloud';
 import { fetchWithProxy } from './util/fetch/index';
 import { createBlobInlineCache, inlineBlobRefsForShare } from './util/inlineBlobsForShare';
+import { doesPromptRefMatch, promptContentId } from './util/promptMatching';
 import { sanitizeConfigForOutput } from './util/sanitizer';
 
 import type Eval from './models/eval';
@@ -37,6 +39,8 @@ interface ShareDomainResult {
 export interface ShareOptions {
   /** Suppress progress bar and "Sharing to:" messages for async background sharing */
   silent?: boolean;
+  /** Allow prompting for a missing share author email. Defaults to true. */
+  interactive?: boolean;
   /** Show authentication info in the URL */
   showAuth?: boolean;
 }
@@ -245,6 +249,42 @@ async function sendEvalRecord(
     evalRecord.config,
     stripFlags,
   );
+  const { oldResults: _oldResults, ...evalFields } = evalRecord;
+  const selection = evalRecord.runtimeOptions?.selection;
+  const indices = selection?.promptIndices;
+  let sharedPrompts: Prompt[] | undefined;
+  if (indices) {
+    // Local replay needs the full source list. Share only executed prompts.
+    const columns = new Map(evalRecord.prompts.map((p) => [promptContentId(p), p]));
+    const inputs = selection.promptContentIds;
+    evalFields.runtimeOptions = {
+      ...evalRecord.runtimeOptions,
+      selection: { generationProviderIndices: selection.generationProviderIndices },
+    };
+    const sources = redactedConfig.prompts ? normalizeInput(redactedConfig.prompts) : [];
+    sharedPrompts = (inputs ?? [...columns.keys()]).flatMap((id, i) => {
+      const column = columns.get(id);
+      if (!column) {
+        return [];
+      }
+      const { raw, label } = column;
+      const callable = selection.callableSources?.[i];
+      const source = sources[callable?.index ?? indices[i]];
+      // Callable columns can contain source code. Reuse
+      // the sanitized file reference only for a recorded callable selection.
+      const reuse = source && (callable || (source.raw === raw && (source.label ?? raw) === label));
+      const prompt = reuse
+        ? {
+            raw: callable ? stripFilePaths(callable.file ?? source.raw ?? raw) : raw,
+            label,
+            id: source.id,
+            config: source.config,
+          }
+        : { raw, label };
+      return [projectPrompt(prompt, stripFlags.shouldStripPromptText)];
+    });
+    redactedConfig.prompts = sharedPrompts;
+  }
   redactedConfig.providers = stripProviderPaths(redactedConfig.providers);
   if (typeof redactedConfig.prompts === 'string') {
     redactedConfig.prompts = stripFilePaths(redactedConfig.prompts);
@@ -270,13 +310,17 @@ async function sendEvalRecord(
   ];
   for (const test of tests) {
     if (test && typeof test === 'object' && !('path' in test)) {
+      if (sharedPrompts && test.prompts) {
+        test.prompts = test.prompts.filter((ref) =>
+          sharedPrompts.some((prompt) => doesPromptRefMatch(ref, prompt)),
+        );
+      }
       stripTestPaths(test);
     }
   }
 
   // Preserve the verified runtime team on server-issued unified configs. For
   // other configs, use the current CLI team to avoid falling back to default.
-  const { oldResults: _oldResults, ...evalFields } = evalRecord;
   let evalData: Record<string, unknown> = {
     ...evalFields,
     config: redactedConfig,
@@ -754,7 +798,7 @@ export function stripAuthFromUrl(urlString: string): string {
   }
 }
 
-async function handleEmailCollection(evalRecord: Eval): Promise<void> {
+async function handleEmailCollection(evalRecord: Eval, interactive: boolean): Promise<void> {
   // Skip email collection if author is already set
   if (evalRecord.author) {
     logger.debug(`[Share] Skipping email collection because author is already set`, {
@@ -769,6 +813,9 @@ async function handleEmailCollection(evalRecord: Eval): Promise<void> {
 
   let email = getUserEmail();
   if (!email) {
+    if (!interactive) {
+      return;
+    }
     email = await input({
       message: `${chalk.bold('Please enter your work email address')} (for managing shared URLs):`,
       validate: (value) => value.includes('@') || 'Please enter a valid email address',
@@ -839,7 +886,7 @@ export async function createShareableUrl(
   evalRecord: Eval,
   options: ShareOptions = {},
 ): Promise<string | null> {
-  const { silent = false, showAuth = false } = options;
+  const { silent = false, showAuth = false, interactive = true } = options;
 
   // If sharing is explicitly disabled, return null
   if (getEnvBool('PROMPTFOO_DISABLE_SHARING')) {
@@ -859,7 +906,7 @@ export async function createShareableUrl(
   }
 
   // 1. Handle email collection
-  await handleEmailCollection(evalRecord);
+  await handleEmailCollection(evalRecord, interactive);
 
   // 2. Get API configuration
   const { url } = await getApiConfig(evalRecord);

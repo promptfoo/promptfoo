@@ -936,6 +936,7 @@ export async function resolveConfigs(
   basePath: string;
   commandLineOptions?: Partial<CommandLineOptions>;
   selectedProviderConfigs?: TestSuiteConfig['providers'];
+  providerSourceIndices?: number[];
   testSources?: TestSource[];
 }> {
   let fileConfig: Partial<UnifiedConfig> = {};
@@ -1152,7 +1153,11 @@ async function resolveLoadedConfig(
   // 1. Loading per-instance `prompts` filters from external files (#1307)
   // 2. Filtering by resolved provider ids/labels (not just file paths)
   // 3. Avoiding double file I/O (files are read once here, not again in loadApiProviders)
-  const resolvedProviderConfigs = resolveProviderConfigs(config.providers, { basePath });
+  const providerSourceIndices: number[] = [];
+  const resolvedProviderConfigs = resolveProviderConfigs(config.providers, {
+    basePath,
+    sourceIndices: providerSourceIndices,
+  });
 
   // When --providers flag is used, match CLI tokens against resolved providers
   // (after file:// expansion) so that file-based provider configs are also matched.
@@ -1371,5 +1376,6 @@ async function resolveLoadedConfig(
     basePath,
     commandLineOptions,
     selectedProviderConfigs: filteredProviderConfigs,
+    ...(!cmdObj.providers && !filterOption && { providerSourceIndices }),
   };
 }
