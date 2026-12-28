@@ -406,11 +406,15 @@ const config: Config = {
             .filter((entry) => entry.isFile())
             .map((entry) => join(entry.parentPath, entry.name))
             .sort();
-          const docs: string[] = [];
-          for (const file of files) {
-            docs.push(await fsPromises.readFile(file, 'utf8'));
+          async function* documents() {
+            for (const [index, file] of files.entries()) {
+              if (index) {
+                yield '\n\n---\n\n';
+              }
+              yield await fsPromises.readFile(file);
+            }
           }
-          await fsPromises.writeFile(join(outDir, 'llms-full.txt'), docs.join('\n\n---\n\n'));
+          await fsPromises.writeFile(join(outDir, 'llms-full.txt'), documents());
 
           const links = routesPaths
             .filter((route) => route.startsWith('/docs/'))
