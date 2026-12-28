@@ -2503,15 +2503,35 @@ export function sanitizeSchemaForGemini(
       // siblings may legitimately reuse the same definition (e.g. a
       // sibling `properties.child` pointing at the same `$defs` entry),
       // so they keep the incoming stack. Sibling keys still win.
-      return {
-        ...sanitizeSchemaForGemini(
-          referenced,
-          rootSchema,
-          new Set([...seenRefs, seenKey]),
-          expansionBudget,
-        ),
-        ...sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget),
-      };
+      const referencedSchema = sanitizeSchemaForGemini(
+        referenced,
+        rootSchema,
+        new Set([...seenRefs, seenKey]),
+        expansionBudget,
+      );
+      const siblingSchema = sanitizeSchemaForGemini(
+        siblings,
+        rootSchema,
+        seenRefs,
+        expansionBudget,
+      );
+      const merged = { ...referencedSchema, ...siblingSchema };
+      // `properties`/`required` compose rather than replace: a sibling
+      // adding one property must not drop the referenced property map
+      // while keeping its `required` entries (Gemini rejects a required
+      // field with no matching property).
+      if (
+        referencedSchema.properties &&
+        typeof referencedSchema.properties === 'object' &&
+        siblingSchema.properties &&
+        typeof siblingSchema.properties === 'object'
+      ) {
+        merged.properties = { ...referencedSchema.properties, ...siblingSchema.properties };
+      }
+      if (Array.isArray(referencedSchema.required) && Array.isArray(siblingSchema.required)) {
+        merged.required = [...new Set([...referencedSchema.required, ...siblingSchema.required])];
+      }
+      return merged;
     }
     return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget);
   }

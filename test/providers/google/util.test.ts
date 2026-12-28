@@ -759,11 +759,43 @@ describe('sanitizeSchemaForGemini local $ref', () => {
         value: {
           type: 'OBJECT',
           properties: {
+            name: { type: 'STRING' },
             child: {
               type: 'OBJECT',
               properties: { name: { type: 'STRING' } },
             },
           },
+        },
+      },
+    });
+  });
+
+  it('merges sibling properties and required with the referenced schema', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          value: {
+            $ref: '#/$defs/Base',
+            properties: { child: { type: 'string' } },
+            required: ['child'],
+          },
+        },
+        $defs: {
+          Base: {
+            type: 'object',
+            properties: { name: { type: 'string' } },
+            required: ['name'],
+          },
+        },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        value: {
+          type: 'OBJECT',
+          properties: { name: { type: 'STRING' }, child: { type: 'STRING' } },
+          required: ['name', 'child'],
         },
       },
     });
