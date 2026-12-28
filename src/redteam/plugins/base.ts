@@ -600,7 +600,7 @@ export abstract class RedteamGraderBase {
         ? await matchesLlmRubric(finalRubric, llmOutput, grading, undefined, undefined, {
             providerResponse: {
               output: llmOutput,
-              images: imagesForGrading.filter(hasImagePayload),
+              images: imagesForGrading,
             },
           })
         : await matchesLlmRubric(finalRubric, llmOutput, grading)
