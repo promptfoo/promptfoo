@@ -80,7 +80,10 @@ export function getBedrockModelRouteError(
     return 'Grok 4.6 and 4.7 on Bedrock Runtime require a system inference profile, such as us.xai.grok-4.6 or global.xai.grok-4.7.';
   }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
-  if (/[:/]/.test(profileModel)) return undefined; // Opaque selectors have no catalog ID.
+  // Opaque selectors have no catalog ID.
+  if (/[:/]/.test(profileModel)) {
+    return undefined;
+  }
   const model = `openai.${profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1)}`;
   const supportedGptProfile =
     profileModel === `us.${model}` ||
