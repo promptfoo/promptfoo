@@ -155,10 +155,9 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
     editCollection('');
     const reader = new FileReader();
     pendingUpload.current = reader;
-    reader.onload = (e) => {
-      const text = e.target?.result as string;
-      setPostmanJson(text);
-      handlePostmanParse(text);
+    reader.onload = () => {
+      pendingUpload.current = null;
+      handlePostmanParse(reader.result as string);
     };
     reader.onerror = () => {
       setPostmanError('Failed to read file');
@@ -197,9 +196,7 @@ const PostmanImportDialog = ({ open, onClose, onImport }: PostmanImportDialogPro
   };
 
   const handlePostmanParse = (text: string) => {
-    setPostmanError('');
-    setPostmanRequests([]);
-    setSelectedRequestIndex(null);
+    editCollection(text);
 
     try {
       const parsed = JSON.parse(text) as PostmanCollectionItem;

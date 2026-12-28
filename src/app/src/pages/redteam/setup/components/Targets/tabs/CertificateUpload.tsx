@@ -30,15 +30,18 @@ export function CertificateUpload({
           return;
         }
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onloadend = () => {
           if (!input.isConnected || input.files?.[0] !== file) {
             return;
           }
           input.value = '';
-          const result = String(reader.result);
+          const result = reader.result;
+          if (typeof result !== 'string') {
+            showToast('Failed to read certificate file', 'error');
+            return;
+          }
           latest.current(binary ? result.slice(result.indexOf(',') + 1) : result, file.name);
         };
-        reader.onerror = () => showToast('Failed to read certificate file', 'error');
         if (binary) {
           reader.readAsDataURL(file);
         } else {
