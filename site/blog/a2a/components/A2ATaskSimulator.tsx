@@ -6,10 +6,7 @@ import styles from './A2ATaskSimulator.module.css';
 interface TaskArtifact {
   name: string;
   description: string;
-  parts: {
-    content: string;
-    type: string;
-  }[];
+  parts: { content: string; type: string }[];
   index: number;
   append: boolean;
   lastChunk: boolean;
@@ -24,11 +21,7 @@ interface Task {
     timestamp: string;
   };
   artifacts: TaskArtifact[];
-  history: {
-    state: Task['status']['state'];
-    message: string;
-    timestamp: string;
-  }[];
+  history: { state: Task['status']['state']; message: string; timestamp: string }[];
   metadata: Record<string, unknown>;
 }
 
@@ -46,10 +39,7 @@ const sampleTasks: Record<TaskKey, Task> = {
     },
     artifacts: [],
     history: [],
-    metadata: {
-      priority: 'high',
-      source: 'sales-pipeline',
-    },
+    metadata: { priority: 'high', source: 'sales-pipeline' },
   },
   'content-moderation': {
     id: 'task-002',
@@ -61,11 +51,7 @@ const sampleTasks: Record<TaskKey, Task> = {
     },
     artifacts: [],
     history: [],
-    metadata: {
-      priority: 'high',
-      contentType: 'social-post',
-      platform: 'community-forum',
-    },
+    metadata: { priority: 'high', contentType: 'social-post', platform: 'community-forum' },
   },
 };
 
@@ -137,24 +123,18 @@ export default function A2ATaskSimulator() {
     setSelectedTask(resetTask(taskKey));
   };
 
-  const addHistoryEntry = (task: Task, newState: TaskState, message: string) => {
-    return {
-      ...task,
-      history: [
-        {
-          state: task.status.state,
-          message: task.status.message,
-          timestamp: task.status.timestamp,
-        },
-        ...task.history,
-      ],
-      status: {
-        state: newState,
-        message,
-        timestamp: new Date().toISOString(),
-      },
-    };
-  };
+  const addHistoryEntry = (task: Task, newState: TaskState, message: string) => ({
+    ...task,
+    history: [
+      { state: task.status.state, message: task.status.message, timestamp: task.status.timestamp },
+      ...task.history,
+    ],
+    status: {
+      state: newState,
+      message,
+      timestamp: new Date().toISOString(),
+    },
+  });
 
   const generateArtifact = (task: Task) => {
     if (task.status.state !== 'completed') {
@@ -178,21 +158,13 @@ export default function A2ATaskSimulator() {
     const newArtifact: TaskArtifact = {
       name: artifactContent.name,
       description: artifactContent.description,
-      parts: [
-        {
-          content: artifactContent.content,
-          type: 'text/plain',
-        },
-      ],
+      parts: [{ content: artifactContent.content, type: 'text/plain' }],
       index: task.artifacts.length,
       append: false,
       lastChunk: true,
     };
 
-    return {
-      ...task,
-      artifacts: [...task.artifacts, newArtifact],
-    };
+    return { ...task, artifacts: [...task.artifacts, newArtifact] };
   };
 
   const startTaskAnimation = async () => {
@@ -254,11 +226,7 @@ export default function A2ATaskSimulator() {
                 className={`${styles.state} ${
                   selectedTask.status.state === state ? styles.active : ''
                 }`}
-                style={
-                  {
-                    '--state-color': stateColors[state],
-                  } as React.CSSProperties
-                }
+                style={{ '--state-color': stateColors[state] } as React.CSSProperties}
               >
                 <div className={styles.stateHeader}>
                   <span className={styles.stateDot} />

@@ -360,28 +360,21 @@ complete examples.
 
 ### Fresh facts with search-rubric
 
-Use [`search-rubric`](/docs/configuration/expected-outputs/model-graded/search-rubric) when the
-judge needs web search to verify a claim:
+Use `search-rubric` when the judge needs current sources. Here `echo` supplies a fixed claim, and the OpenAI grader can check it with the `web_search` tool. Set `OPENAI_API_KEY` and run `promptfoo eval --no-cache` to get a fresh verdict. [Search grader selection](/docs/configuration/expected-outputs/model-graded/search-rubric#grading-providers)
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
-  - 'The Eiffel Tower is in Paris, France.'
-
-providers:
-  - echo
-
-defaultTest:
-  options:
-    provider:
-      id: openai:responses:gpt-5.4
-      config:
-        tools:
-          - type: web_search_preview
-
+  - 'Node.js 22 is a supported LTS release.'
+providers: [echo]
 tests:
   - assert:
       - type: search-rubric
-        value: 'Uses web search if needed and confirms the output correctly says the Eiffel Tower is in Paris, France.'
+        value: 'The release is in Active LTS or Maintenance LTS according to the Node.js release schedule.'
+        provider:
+          id: openai:responses:gpt-6-sol
+          config:
+            tools:
+              - type: web_search
 ```
 
 ### Comparing outputs

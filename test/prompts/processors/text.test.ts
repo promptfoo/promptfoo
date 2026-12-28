@@ -1,175 +1,72 @@
-import * as fs from 'fs';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
-import { processTxtFile } from '../../../src/prompts/processors/text';
-import { mockProcessEnv } from '../../util/utils';
+import { readPrompts } from '../../../src/prompts';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-vi.mock('fs');
+let directory: string;
+beforeEach(() => {
+  directory = createTempDir();
+});
+afterEach(() => {
+  removeTempDir(directory);
+  vi.unstubAllEnvs();
+});
 
-describe('processTxtFile', () => {
-  const mockReadFileSync = vi.mocked(fs.readFileSync);
-  let originalConfig: typeof cliState.config;
-  let restoreEnv: () => void;
+it('assigns a stable ID and relative label to each nonempty chunk across files', async () => {
+  writeFileSync(
+    path.join(directory, 'chunks.txt'),
+    '---\r\n First\r\n----\r\nline\r\n --- \r\n\r\n---\r\n Second\r\n---',
+  );
+  writeFileSync(path.join(directory, 'single.txt'), ' Only ');
+  const config = { temperature: 0, literal: '{{env.KEY}} {% if true %}text{% endif %}' };
+  const prompts = await readPrompts(
+    [{ id: 'file://*.txt', label: 'Group', config }],
+    directory,
+    '',
+  );
+  prompts.sort((left, right) => left.id!.localeCompare(right.id!));
+  expect(prompts).toEqual([
+    {
+      id: 'file://*.txt:chunks.txt:1',
+      raw: 'First\n----\nline',
+      label: 'Group: chunks.txt: First\n----\nline',
+      config,
+    },
+    { id: 'file://*.txt:chunks.txt:2', raw: 'Second', label: 'Group: chunks.txt: Second', config },
+    { id: 'file://*.txt:single.txt', raw: 'Only', label: 'Group: single.txt: Only', config },
+  ]);
+});
 
-  beforeEach(() => {
-    mockReadFileSync.mockReset();
-    originalConfig = cliState.config;
-    cliState.config = undefined;
-    restoreEnv = mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: undefined });
-  });
+const separator = 'PROMPTFOO_PROMPT_SEPARATOR';
+async function chunks() {
+  return (await readPrompts('input.txt', directory)).map((prompt) => prompt.raw);
+}
 
-  afterEach(() => {
-    cliState.config = originalConfig;
-    restoreEnv();
-  });
-
-  it('should process a text file with single prompt and no label', () => {
-    const filePath = 'file.txt';
-    const fileContent = 'This is a prompt';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, {})).toEqual([
-      {
-        raw: 'This is a prompt',
-        label: 'file.txt: This is a prompt',
-      },
-    ]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  it('should process a text file with single prompt and a label', () => {
-    const filePath = 'file.txt';
-    const fileContent = 'This is a prompt';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, { label: 'prompt 1' })).toEqual([
-      {
-        raw: 'This is a prompt',
-        label: 'prompt 1: file.txt: This is a prompt',
-      },
-    ]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  it('should process a text file with multiple prompts and a label', () => {
-    const fileContent = 'Prompt 1\n---\nPrompt 2\n---\nPrompt 3';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile('file.txt', { label: 'Label' })).toEqual([
-      {
-        raw: 'Prompt 1',
-        label: `Label: file.txt: Prompt 1`,
-      },
-      {
-        raw: 'Prompt 2',
-        label: `Label: file.txt: Prompt 2`,
-      },
-      {
-        raw: 'Prompt 3',
-        label: `Label: file.txt: Prompt 3`,
-      },
-    ]);
-    expect(mockReadFileSync).toHaveBeenCalledWith('file.txt', 'utf-8');
-  });
-
-  it('should handle text file with leading and trailing delimiters', () => {
-    const filePath = 'file.txt';
-    const fileContent = '---\nPrompt 1\n---\nPrompt 2\n---';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, {})).toEqual([
-      {
-        raw: 'Prompt 1',
-        label: `${filePath}: Prompt 1`,
-      },
-      {
-        raw: 'Prompt 2',
-        label: `${filePath}: Prompt 2`,
-      },
-    ]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  it('should return an empty array for a file with only delimiters', () => {
-    const filePath = 'file.txt';
-    const fileContent = '---\n---';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, {})).toEqual([]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  it('should return an empty array for an empty file', () => {
-    const filePath = 'file.txt';
-    const fileContent = '';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, {})).toEqual([]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  it('should not split on lines that contain repeated hyphens', () => {
-    const filePath = 'file.txt';
-    const fileContent = 'Line 1\n-----------------------------------\nLine 2';
-    mockReadFileSync.mockReturnValue(fileContent);
-    expect(processTxtFile(filePath, {})).toEqual([
-      {
-        raw: 'Line 1\n-----------------------------------\nLine 2',
-        label: `${filePath}: Line 1\n-----------------------------------\nLine 2`,
-      },
-    ]);
-    expect(mockReadFileSync).toHaveBeenCalledWith(filePath, 'utf-8');
-  });
-
-  const rawPrompts = (fileContent: string) => {
-    mockReadFileSync.mockReturnValue(fileContent);
-    return processTxtFile('file.txt', {}).map((prompt) => prompt.raw);
-  };
-
-  it('splits on a separator set after the module is imported', () => {
-    mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: '%%%' });
-
-    expect(rawPrompts('Prompt 1\n%%%\nPrompt 2')).toEqual(['Prompt 1', 'Prompt 2']);
-  });
-
-  it('splits on a separator from the config env block', () => {
-    cliState.config = { env: { PROMPTFOO_PROMPT_SEPARATOR: '%%%' } };
-
-    expect(rawPrompts('Prompt 1\n%%%\nPrompt 2')).toEqual(['Prompt 1', 'Prompt 2']);
-  });
-
-  it('keeps the default separator inside a prompt once a custom one is set', () => {
-    mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: '%%%' });
-
-    expect(rawPrompts('Front matter\n---\nBody')).toEqual(['Front matter\n---\nBody']);
-  });
-
-  it.each(['process', 'config'])('uses the default separator for an empty %s value', (source) => {
-    if (source === 'process') {
-      mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: '' });
-    } else {
-      mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: '%%%' });
-      cliState.config = { env: { PROMPTFOO_PROMPT_SEPARATOR: '' } };
-    }
-
-    expect(rawPrompts('Prompt 1\n---\nPrompt 2')).toEqual(['Prompt 1', 'Prompt 2']);
-  });
-
-  it('isolates concurrent suite and file separators and restores the outer value', async () => {
-    mockProcessEnv({ PROMPTFOO_PROMPT_SEPARATOR: '---' });
-    const content = 'Prompt 1\n%%%\nPrompt 2';
-
-    await cliState.withEnvFileOverrides({ PROMPTFOO_PROMPT_SEPARATOR: '%%%' }, async () => {
-      const results = await Promise.all([
-        cliState.withEnv({ PROMPTFOO_PROMPT_SEPARATOR: '---' }, async () => {
-          await Promise.resolve();
-          return rawPrompts(content);
-        }),
-        cliState.withEnv({}, async () => {
-          await Promise.resolve();
-          return rawPrompts(content);
-        }),
-      ]);
-
-      expect(results).toEqual([[content], ['Prompt 1', 'Prompt 2']]);
-      expect(rawPrompts(content)).toEqual(['Prompt 1', 'Prompt 2']);
+it('resolves separators at read time across process, env-file and concurrent suite scopes', async () => {
+  writeFileSync(path.join(directory, 'input.txt'), 'A\r\n---\r\nB\r\n===\r\nC\r\n%%%\r\nD');
+  vi.stubEnv(separator, '%%%');
+  const processChunks = ['A\n---\nB\n===\nC', 'D'];
+  const fileChunks = ['A\n---\nB', 'C\n%%%\nD'];
+  const defaultChunks = ['A', 'B\n===\nC\n%%%\nD'];
+  const scoped = (env: Record<string, string>) =>
+    cliState.withEnv(env, async () => {
+      await Promise.resolve();
+      return chunks();
     });
-
-    expect(rawPrompts(content)).toEqual([content]);
+  await cliState.withEnvFileOverrides({ [separator]: '===' }, async () => {
+    const results = await Promise.all([
+      scoped({ [separator]: '' }),
+      scoped({ [separator]: '%%%' }),
+      scoped({}),
+    ]);
+    expect(results).toEqual([defaultChunks, processChunks, fileChunks]);
+    expect(await chunks()).toEqual(fileChunks);
   });
+  expect(await chunks()).toEqual(processChunks);
+  expect(await cliState.withConfig({ env: { [separator]: '' } }, chunks)).toEqual(defaultChunks);
+  vi.stubEnv(separator, '');
+  expect(await chunks()).toEqual(defaultChunks);
 });
