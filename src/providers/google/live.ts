@@ -1743,7 +1743,10 @@ export class GoogleLiveProvider implements ApiProvider {
                   try {
                     if (
                       config.functionToolCallbacks &&
-                      Object.hasOwn(config.functionToolCallbacks, functionName)
+                      Object.prototype.hasOwnProperty.call(
+                        config.functionToolCallbacks,
+                        functionName,
+                      )
                     ) {
                       callbackResponse = await this.executeFunctionCallback(
                         functionName,

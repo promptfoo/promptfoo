@@ -269,7 +269,7 @@ it.each(['before', 'create', 'poll', 'delay', 'callback', 'submit', 'steps', 'me
         expect(request.signal.aborted).toBe(true);
         throw reason;
       });
-    const lookup = vi.fn(() => {
+    const lookup = vi.fn(async () => {
       if (stage === 'callback') {
         abort();
         return new Promise<string>(() => {});

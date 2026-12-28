@@ -315,7 +315,9 @@ export class OpenAiAssistantProvider extends OpenAiGenericProvider {
           }
           const callbacks = this.assistantConfig.functionToolCallbacks ?? {};
           const functionCallsWithCallbacks = action.submit_tool_outputs.tool_calls.filter(
-            (call) => call.type === 'function' && Object.hasOwn(callbacks, call.function.name),
+            (call) =>
+              call.type === 'function' &&
+              Object.prototype.hasOwnProperty.call(callbacks, call.function.name),
           );
           if (!functionCallsWithCallbacks.length) {
             break;
