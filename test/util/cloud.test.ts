@@ -709,6 +709,7 @@ describe('config permissions', () => {
     };
     const config = {
       ...visible,
+      metadata: { ...visible.metadata, token: 'private' },
       prompts: ['private'],
       providers: [
         providerUrl,

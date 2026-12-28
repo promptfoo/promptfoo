@@ -5,6 +5,7 @@ import {
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import {
+  callableSources,
   getProviderPromptOverride,
   isPromptAllowed,
   promptContentId,
@@ -181,6 +182,9 @@ export function applyTestSelection(
           promptIndices,
           generationProviderIndices,
           promptContentIds: promptIndices && testSuite.prompts.map(promptContentId),
+          callableSources:
+            promptIndices &&
+            testSuite.prompts.map((p) => (p.function && callableSources.get(p.function)) ?? null),
         }
       : undefined;
   // Authorize only executed providers and graders. Keep file-expanded secrets local.

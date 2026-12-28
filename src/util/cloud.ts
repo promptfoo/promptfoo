@@ -754,7 +754,11 @@ export async function checkCloudPermissions(config: Partial<UnifiedConfig>): Pro
       providers: Array.isArray(config.providers)
         ? config.providers.map(permissionCheckProvider)
         : permissionCheckProvider(config.providers),
-      metadata: config.metadata,
+      metadata: config.metadata && {
+        configId:
+          typeof config.metadata.configId === 'string' ? config.metadata.configId : undefined,
+        teamId: typeof config.metadata.teamId === 'string' ? config.metadata.teamId : undefined,
+      },
       ...(config.redteam ? { redteam: {} } : {}),
     };
 

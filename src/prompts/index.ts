@@ -6,6 +6,7 @@ import logger from '../logger';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parsePathOrGlob, relativeFilePath } from '../util/index';
 import invariant from '../util/invariant';
+import { callableSources } from '../util/promptMatching';
 import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
 import { processExecutableFile } from './processors/executable';
@@ -91,6 +92,7 @@ async function processPrompt(
   basePath: string = '',
   maxRecursionDepth: number = 1,
   labelBasePath?: string,
+  sourceIndex = 0,
 ): Promise<Prompt[]> {
   invariant(
     typeof prompt.raw === 'string',
@@ -115,11 +117,7 @@ async function processPrompt(
     filePath,
     labelPath = filePath,
   } = parsePathOrGlob(basePath, reference, labelBasePath);
-  if (executable) {
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
-  }
-
-  if (isPathPattern && maxRecursionDepth > 0) {
+  if (!executable && isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
       windowsPathsNoEscape: true,
     });
@@ -147,6 +145,7 @@ async function processPrompt(
         basePath,
         maxRecursionDepth - 1,
         labelBasePath,
+        sourceIndex,
       );
       const expandedId = prompt.id && `${prompt.id}:${relativePath}`;
       processedPrompts.forEach((processedPrompt, index) => {
@@ -165,7 +164,19 @@ async function processPrompt(
     return processString(prompt);
   }
 
-  return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+  const processed = executable
+    ? await processExecutableFile(filePath, prompt, functionName, labelPath)
+    : await processPromptFile(filePath, prompt, extension, functionName, labelPath);
+  for (const result of processed) {
+    if (result.function) {
+      callableSources.set(result.function, {
+        index: sourceIndex,
+        // Never export a glob that could run excluded sibling files.
+        ...(maxRecursionDepth === 0 && { file: 'file://' + path.basename(prompt.raw) }),
+      });
+    }
+  }
+  return processed;
 }
 
 /**
@@ -195,6 +206,7 @@ export async function readPrompts(
       sourceBasePath === undefined
         ? labelBasePath
         : relativeFilePath(process.cwd(), sourceBasePath),
+      index,
     );
     if (promptBatch.length === 0) {
       throw new Error(`There are no prompts in ${JSON.stringify(prompt.raw)}`);

@@ -428,6 +428,8 @@ describe('MCP evaluation execution contract', () => {
         throw new Error('Expected TCP address');
       }
       const localUrl = `http://127.0.0.1:${address.port}`;
+      await writeFile(path.join(directory, 'more.txt'), 'first\n---\nsecond');
+      await writeFile(path.join(directory, 'greeting.js'), 'module.exports = () => "Hello";');
       await writeConfig({
         providers: [
           { id: 'echo', label: 'One' },
@@ -437,18 +439,20 @@ describe('MCP evaluation execution contract', () => {
           ? [
               { raw: 'Hello', label: 'Greeting', id: 'greet', config: { temperature: 0.2 } },
               { raw: 'private-canary', label: 'skip' },
+              'file://more.txt',
+              { raw: 'file://greeting.js', label: 'callable' },
             ]
           : ['Hello'],
         tests: [
           {
-            prompts: filtered ? ['greet', 'skip'] : ['Hello'],
+            prompts: filtered ? ['greet', 'skip', 'callable'] : ['Hello'],
             assert: [{ type: 'equals', value: 'Hello' }],
           },
         ],
         sharing: { apiBaseUrl: localUrl, appBaseUrl: localUrl },
       });
       const response = await run({
-        ...(filtered ? { promptFilter: ['0', '0'] } : {}),
+        ...(filtered ? { promptFilter: ['0', '0', '4'] } : {}),
         share: true,
         write: false,
       });
@@ -460,9 +464,10 @@ describe('MCP evaluation execution contract', () => {
       expect(uploaded).not.toContain('private-canary');
       expect(uploaded).not.toContain('promptContentIds');
       const prompts = JSON.parse(initial!.body).config.prompts;
-      expect(prompts).toHaveLength(filtered ? 2 : 1);
+      expect(prompts).toHaveLength(filtered ? 3 : 1);
       if (filtered) {
-        expect(JSON.parse(initial!.body).config.tests[0].prompts).toEqual(['greet']);
+        expect(JSON.parse(initial!.body).config.tests[0].prompts).toEqual(['greet', 'callable']);
+        expect(prompts[2]).toMatchObject({ raw: 'file://greeting.js', label: 'callable' });
         expect(prompts[0]).toMatchObject({ id: 'greet', config: { temperature: 0.2 } });
       }
       expect(response.data.eval).toMatchObject({ shared: true, shareableUrl: expect.any(String) });

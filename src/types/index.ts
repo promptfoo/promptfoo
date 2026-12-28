@@ -338,6 +338,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   selection?: {
     promptIndices?: number[];
     promptContentIds?: string[];
+    callableSources?: ({ index: number; file?: string } | null)[];
     generationProviderIndices?: number[];
   };
 

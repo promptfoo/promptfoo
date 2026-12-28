@@ -39,6 +39,13 @@ export function isPromptAllowed(prompt: Prompt, allowedPrompts: string[] | undef
   );
 }
 
+// File prompts expand before selection. Match their callable identity without
+// embedding executable paths or live functions in serialized evaluation results.
+export const callableSources = new WeakMap<
+  NonNullable<Prompt['function']>,
+  { index: number; file?: string }
+>();
+
 /** Identify a shared input across providers, even when different prompts reuse a label. */
 export function promptContentId({ raw, label }: Pick<Prompt, 'raw' | 'label'>): string {
   return sha256(JSON.stringify([raw, label]));

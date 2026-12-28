@@ -16,6 +16,7 @@ import {
   projectTracesForOutput,
   sanitizeResultForJsonlArtifact,
 } from './models/evalResult';
+import { normalizeInput } from './prompts/utils';
 import {
   checkCloudPermissions,
   getOrgContext,
@@ -260,23 +261,26 @@ async function sendEvalRecord(
       ...evalRecord.runtimeOptions,
       selection: { generationProviderIndices: selection.generationProviderIndices },
     };
-    const sources = Array.isArray(redactedConfig.prompts) ? redactedConfig.prompts : [];
+    const sources = redactedConfig.prompts ? normalizeInput(redactedConfig.prompts) : [];
     sharedPrompts = (inputs ?? [...columns.keys()]).flatMap((id, i) => {
       const column = columns.get(id);
       if (!column) {
         return [];
       }
       const { raw, label } = column;
-      const source = sources[indices[i]];
-      // Column IDs are hashes. Only reuse authored settings from the same sanitized input.
-      const prompt =
-        source &&
-        typeof source === 'object' &&
-        'raw' in source &&
-        source.raw === raw &&
-        (source.label ?? raw) === label
-          ? { raw, label, id: source.id, config: 'config' in source ? source.config : undefined }
-          : { raw, label };
+      const callable = selection.callableSources?.[i];
+      const source = sources[callable?.index ?? indices[i]];
+      // Callable columns can contain source code. Reuse
+      // the sanitized file reference only for a recorded callable selection.
+      const reuse = source && (callable || (source.raw === raw && (source.label ?? raw) === label));
+      const prompt = reuse
+        ? {
+            raw: callable ? stripFilePaths(callable.file ?? source.raw ?? raw) : raw,
+            label,
+            id: source.id,
+            config: source.config,
+          }
+        : { raw, label };
       return [projectPrompt(prompt, stripFlags.shouldStripPromptText)];
     });
     redactedConfig.prompts = sharedPrompts;
