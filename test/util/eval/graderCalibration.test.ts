@@ -5770,6 +5770,68 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5070681776 retains genuine repeat roles across a no-op scoring pass', async () => {
+      // The inner scorer returns the group and the incorrect
+      // sibling beside two wrappers holding only the flattened
+      // copy: the first wrapper child is the redundant copy and
+      // the second is a genuine addition, three at 2 / 3. A
+      // second aggregation whose scorer changes no lists must
+      // preserve those per occurrence roles instead of marking
+      // both received wrapper lists as whole list repeats.
+      const buildInner = () =>
+        aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const copy = received[1];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[0],
+                received[2],
+                { pass: true, score: 1, reason: 'first wrapper ok', componentResults: [copy] },
+                { pass: true, score: 1, reason: 'second wrapper ok', componentResults: [copy] },
+              ],
+            };
+          },
+        );
+      const inner = await buildInner();
+      for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      for (const serialized of [false, true]) {
+        const outer = await aggregate([await buildInner()], async (_scores, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          ...(serialized
+            ? {
+                componentResults: JSON.parse(
+                  JSON.stringify(context!.componentResults),
+                ) as GradingResult[],
+              }
+            : {}),
+        }));
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+      }
+    });
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {

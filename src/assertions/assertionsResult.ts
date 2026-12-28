@@ -3814,7 +3814,12 @@ function stampComponentProvenance(
   // scorer runs: a scorer that edits a received array in place
   // must not turn fresh lists matching the mutated contents into
   // whole-list repeats of a list it never received.
-  const receivedListSignatures = new Set<string>();
+  const receivedListSignatures = new Map<string, number>();
+  const recordSignature = (signature: string | undefined): void => {
+    if (signature !== undefined) {
+      receivedListSignatures.set(signature, (receivedListSignatures.get(signature) ?? 0) + 1);
+    }
+  };
   const signatureOf = (
     list: GradingResult[],
     idOf: (entry: GradingResult) => string | undefined,
@@ -3835,16 +3840,12 @@ function stampComponentProvenance(
     }
     return ids.join('\n');
   };
-  const rootSignature = signatureOf(roots, (entry) => stamped.get(entry)?.id);
-  if (rootSignature !== undefined) {
-    receivedListSignatures.add(rootSignature);
-  }
+  recordSignature(signatureOf(roots, (entry) => stamped.get(entry)?.id));
+  const receivedListsByOwner = new Map<GradingResult, GradingResult[]>();
   for (const node of stamped.keys()) {
     if (Array.isArray(node.componentResults)) {
-      const signature = signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id);
-      if (signature !== undefined) {
-        receivedListSignatures.add(signature);
-      }
+      receivedListsByOwner.set(node, node.componentResults);
+      recordSignature(signatureOf(node.componentResults, (entry) => stamped.get(entry)?.id));
     }
   }
   return {
@@ -3912,8 +3913,28 @@ function stampComponentProvenance(
         if (!Array.isArray(node.componentResults)) {
           continue;
         }
+        // A received entry still holding the list it was received
+        // with is not repeating that list: its per occurrence
+        // roles were settled when the list was emitted, and two
+        // received lists with the same signature can carry
+        // different roles, as when the second wrapper around a
+        // standalone copy holds the genuine added occurrence.
+        // Marking both as repeats rewrites the genuine role to
+        // skipped in a later no-op aggregation.
+        if (receivedListsByOwner.get(node) === node.componentResults) {
+          continue;
+        }
+        // A signature shared by two received lists cannot tell
+        // which occurrence a returned list repeats, and those
+        // occurrences can carry different roles. A one entry
+        // list is a standalone entry, whose repeat is a genuine
+        // addition the allowance already reads. Neither earns
+        // the repeat exemption by signature alone.
+        if (node.componentResults.length < 2) {
+          continue;
+        }
         const signature = signatureOf(node.componentResults, (entry) => provenanceId(entry));
-        if (signature !== undefined && receivedListSignatures.has(signature)) {
+        if (signature !== undefined && receivedListSignatures.get(signature) === 1) {
           wholeListRepeatLists.set(node.componentResults, [...node.componentResults]);
           for (const entry of node.componentResults) {
             wholeListRepeatEntries.add(entry);
