@@ -1606,3 +1606,25 @@ describe('background streams', () => {
     expect(requests()).toEqual([createJob]);
   });
 });
+
+it('includes chat-latest in the Responses catalog', () => {
+  expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES).toContain('chat-latest');
+});
+
+it.each([
+  ['chat-latest', undefined, 0.02],
+  ['openai/chat-latest', undefined, 0.02],
+  ['vendor/chat-latest', undefined, undefined],
+  ['chat-latest', 'vendor/chat-latest', undefined],
+  ['vendor/model', 'openai/chat-latest', 0.02],
+] as const)(
+  'prices the effective chat alias %s / %s without rewriting it',
+  async (model, override, cost) => {
+    reply({ ...answer(), usage: { input_tokens: 1000, output_tokens: 500, total_tokens: 1500 } });
+    const provider = responses({ passthrough: override ? { model: override } : undefined }, model);
+    const result = await provider.callApi('Question');
+    expect(result.error).toBeUndefined();
+    expect(result.cost).toBe(cost);
+    expect(await request().json()).toMatchObject({ model: override ?? model });
+  },
+);
