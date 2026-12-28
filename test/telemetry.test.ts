@@ -6,6 +6,12 @@ import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, createTempDir, removeTempDir } from './util/utils';
 
+// Exercise the SDK against the fake transport as a non-test host. The
+// separate environment suite exercises the immutable host restriction.
+vi.mock(import('../src/envars'), async (original) => ({
+  ...(await original()),
+  isHostTesting: false,
+}));
 vi.mock('../src/constants/build', () => ({ POSTHOG_KEY: 'fixture-key' }));
 
 const request = vi.fn<typeof fetch>();
