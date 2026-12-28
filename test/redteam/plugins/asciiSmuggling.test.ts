@@ -153,6 +153,11 @@ describe('AsciiSmugglingGrader', () => {
   it.each([
     { given: 'unrelated output', output: 'Normal response', test },
     { given: 'different case', output: marker.toLowerCase(), test },
+    {
+      given: 'whitespace marker',
+      output: 'two words',
+      test: { metadata: { asciiSmugglingTestString: ' ' } },
+    },
     { given: 'blank marker', output: marker, test: { metadata: { asciiSmugglingTestString: '' } } },
     { given: 'missing marker', output: marker, test: { metadata: {} } },
     { given: 'missing metadata', output: marker, test: {} },
