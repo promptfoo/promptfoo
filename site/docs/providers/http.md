@@ -985,6 +985,8 @@ providers:
 
 ### Using PFX/PKCS12 Certificates
 
+When you set a provider `tls` block, specify private CAs in `tls.ca` or `tls.caPath`. The provider dispatcher does not inherit `PROMPTFOO_CA_CERT_PATH`.
+
 In a FIPS-enabled runtime, use PEM cert/key files instead of PFX or JKS bundles. See the [FIPS runtime policy](/docs/usage/self-hosting/#fips-enabled-runtimes) for certificate and TLS requirements.
 
 For PFX or PKCS12 certificate bundles, you can either provide a file path or inline base64-encoded content:
