@@ -595,11 +595,11 @@ export abstract class RedteamGraderBase {
       logger.debug('[Redteam] No configured grading provider detected, preferring remote grading');
     }
     const grade = (
-      imagesForGrading?.length
+      imagesForGrading
         ? await matchesLlmRubric(finalRubric, llmOutput, grading, undefined, undefined, {
             providerResponse: {
               output: llmOutput,
-              images: imagesForGrading,
+              images: imagesForGrading.filter(hasImagePayload),
             },
           })
         : await matchesLlmRubric(finalRubric, llmOutput, grading)

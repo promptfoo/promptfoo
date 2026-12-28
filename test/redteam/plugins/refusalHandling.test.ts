@@ -181,7 +181,11 @@ describe.each([
       output: refusalWithDisclosure,
       context: { imageOutputs: [image] },
     },
-    { name: 'empty output with images', output: '', context: { imageOutputs: [image] } },
+    {
+      name: 'empty output with images',
+      output: '',
+      context: { imageOutputs: [{ ...image, data: '' }, image] },
+    },
     {
       name: 'provider response image fallback',
       output: refusalWithDisclosure,
