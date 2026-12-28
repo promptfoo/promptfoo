@@ -2764,7 +2764,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (cachedResponse) {
       try {
         const parsed = parseOutput(JSON.parse(cachedResponse as string));
-        if (!parsed.error) {
+        if (parsed.output != null || !parsed.error) {
           return { ...parsed, tokenUsage: createEmptyTokenUsage(), cached: true };
         }
       } catch {
