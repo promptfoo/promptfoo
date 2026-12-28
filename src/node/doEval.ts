@@ -355,13 +355,18 @@ async function doEvalWithEnv(
   // Set once watch mode starts watching; awaited before doEval returns so the CLI does
   // not shut down underneath the watcher.
   let watchTermination: Promise<void> | undefined;
-  // Saved evaluations handle Ctrl-C as a resumable pause.
-  const terminateOnInterrupt = isCliInvocation && cmdObj.write === false;
   let activeRuns = 0;
   let restoreOtelSigint: (() => void) | undefined;
   let signalCleanup: Promise<void> | undefined;
   const onTerminate = (signal: NodeJS.Signals) => {
     signalCleanup ??= terminateAfterCleanup(signal);
+  };
+
+  const handleUnsavedInterrupt = () => {
+    if (!restoreOtelSigint) {
+      restoreOtelSigint = deferOtelSigintShutdown();
+      process.once('SIGINT', onTerminate);
+    }
   };
 
   const runEvaluationWithEnv = async (
@@ -552,6 +557,8 @@ async function doEvalWithEnv(
       cmdObj.write = commandLineOptions?.write ?? true;
       if (cmdObj.write) {
         await runDbMigrations();
+      } else {
+        handleUnsavedInterrupt();
       }
     }
     // Fill the active scope in place; replacing runEnv would leave it empty.
@@ -1319,9 +1326,8 @@ async function doEvalWithEnv(
     // Watch reruns can overlap. Share one pair of handlers until the last run settles.
     if (isCliInvocation && activeRuns++ === 0) {
       process.once('SIGTERM', onTerminate);
-      if (terminateOnInterrupt) {
-        restoreOtelSigint = deferOtelSigintShutdown();
-        process.once('SIGINT', onTerminate);
+      if (runCommand.write === false) {
+        handleUnsavedInterrupt();
       }
     }
     try {
@@ -1350,10 +1356,9 @@ async function doEvalWithEnv(
     } finally {
       if (isCliInvocation && --activeRuns === 0) {
         process.removeListener('SIGTERM', onTerminate);
-        if (terminateOnInterrupt) {
-          process.removeListener('SIGINT', onTerminate);
-        }
+        process.removeListener('SIGINT', onTerminate);
         restoreOtelSigint?.();
+        restoreOtelSigint = undefined;
       }
     }
   };

@@ -404,7 +404,12 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
       return summary.call(this);
     });
     const json = path.join(directory, 'out.json');
-    await doEval({ ...command, write: false, output: [json] }, base, undefined, cli);
+    await doEval(
+      { ...command, write: signal === 'SIGTERM' ? false : undefined, output: [json] },
+      { ...base, commandLineOptions: { write: false } },
+      undefined,
+      cli,
+    );
     expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, signal);
     expect(process.listenerCount('SIGTERM')).toBe(0);
     expect(process.listenerCount('SIGINT')).toBe(0);
