@@ -1,10 +1,4 @@
-import {
-  getCache,
-  getCacheClearGeneration,
-  getCacheTtlMs,
-  getScopedCacheKey,
-  isCacheEnabled,
-} from '../../cache';
+import { getCacheTtlMs, getCacheWriteContext, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
@@ -109,20 +103,13 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
 
     logger.debug('Calling Anthropic API', { params: getCompletionRequestMetadata(params) });
 
-    const cache = await getCache();
     const cacheKey = `anthropic:completion:${this.modelName}:${this.getCacheIdentityHash()}:${this.getCacheNamespace()}:${hashAnthropicCacheValue(params)}`;
-    const ephemeralCacheKey = getScopedCacheKey(cacheKey);
-    const cacheClearGeneration = getCacheClearGeneration();
+    const cacheContext = getCacheWriteContext();
     const shouldUseResponseCache = isCacheEnabled() && !this.hasCustomHeaders();
 
     if (shouldUseResponseCache) {
       // Try to get the cached response
-      const cachedResponse = await this.getCachedResponse(
-        cache,
-        cacheKey,
-        ephemeralCacheKey,
-        cacheClearGeneration,
-      );
+      const cachedResponse = await this.getCachedResponse(cacheKey, cacheContext);
       if (cachedResponse) {
         logger.debug('Returning cached Anthropic completion response', { model: this.modelName });
         return {
@@ -148,10 +135,8 @@ export class AnthropicCompletionProvider extends AnthropicGenericProvider {
     if (shouldUseResponseCache) {
       try {
         await this.setCachedResponse(
-          cache,
           cacheKey,
-          ephemeralCacheKey,
-          cacheClearGeneration,
+          cacheContext,
           getCacheTtlMs(),
           JSON.stringify(response.completion),
         );
