@@ -1,4 +1,3 @@
-import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
@@ -180,43 +179,29 @@ export const HYPERBOLIC_REASONING_MODELS = [
  */
 export function calculateHyperbolicCost(
   modelName: string,
-  config: any,
+  config: OpenAiBillingConfig,
   promptTokens?: number,
   completionTokens?: number,
-  reasoningTokens?: number,
+  _reasoningTokens?: number,
 ): number | undefined {
+  const model = HYPERBOLIC_CHAT_MODELS.find(
+    ({ id, aliases }) => id === modelName || aliases.includes(modelName),
+  );
+  if (!model || promptTokens == null || completionTokens == null) {
+    return undefined;
+  }
+  const input = config.inputCost ?? config.cost ?? model.cost.input;
+  const output = config.outputCost ?? config.cost ?? model.cost.output;
   if (
-    typeof promptTokens !== 'number' ||
-    !Number.isFinite(promptTokens) ||
-    promptTokens < 0 ||
-    typeof completionTokens !== 'number' ||
-    !Number.isFinite(completionTokens) ||
-    completionTokens < 0
+    ![promptTokens, completionTokens, input, output].every(
+      (value) => Number.isFinite(value) && value >= 0,
+    )
   ) {
     return undefined;
   }
-
-  const model = HYPERBOLIC_CHAT_MODELS.find(
-    (m) => m.id === modelName || (m.aliases && m.aliases.includes(modelName)),
-  );
-  if (!model || !model.cost) {
-    return undefined;
-  }
-
-  const inputCost = config.inputCost ?? config.cost ?? model.cost.input;
-  const outputCost = config.outputCost ?? config.cost ?? model.cost.output;
-
-  const inputCostTotal = inputCost * promptTokens;
-  const outputCostTotal = outputCost * completionTokens;
-
-  logger.debug(
-    `Hyperbolic cost calculation for ${modelName}: ` +
-      `promptTokens=${promptTokens}, completionTokens=${completionTokens}, ` +
-      `reasoningTokens=${reasoningTokens || 'N/A'}, ` +
-      `inputCost=${inputCostTotal}, outputCost=${outputCostTotal}`,
-  );
-
-  return inputCostTotal + outputCostTotal;
+  // Completion tokens already include reasoning tokens.
+  const total = input * promptTokens + output * completionTokens;
+  return Number.isFinite(total) ? total : undefined;
 }
 
 export class HyperbolicProvider extends OpenAiChatCompletionProvider {
@@ -289,7 +274,6 @@ export class HyperbolicProvider extends OpenAiChatCompletionProvider {
       config,
       usage?.prompt_tokens,
       usage?.completion_tokens,
-      usage?.completion_tokens_details?.reasoning_tokens,
     );
   }
 }

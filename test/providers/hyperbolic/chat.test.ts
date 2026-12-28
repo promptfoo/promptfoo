@@ -258,6 +258,10 @@ describe('calculateHyperbolicCost', () => {
     expect(cost).toBeUndefined();
   });
 
+  it.each([-1, Infinity, NaN, Number.MAX_VALUE])('omits invalid or overflowing cost %s', (cost) => {
+    expect(calculateHyperbolicCost('DeepSeek-R1', { cost }, 2, 1)).toBeUndefined();
+  });
+
   it('should use custom cost from config if provided', () => {
     const config = {
       cost: 0.001,
