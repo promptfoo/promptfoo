@@ -283,16 +283,20 @@ describe('fetchMetadataKeys', () => {
     expect(state()).toMatchObject({ metadataKeysError: true, metadataKeysLoading: false });
   });
 
-  it('aborts a stalled request after 30 seconds without displaying an error', async () => {
+  it('aborts a stalled response body after 30 seconds without displaying an error', async () => {
     const timers = useTestTimers();
     try {
       send.mockImplementationOnce(
-        (_url, options) =>
-          new Promise((_resolve, reject) => {
-            options?.signal?.addEventListener('abort', () =>
-              reject(new DOMException('', 'AbortError')),
-            );
-          }),
+        async (_url, options) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                options?.signal?.addEventListener('abort', () =>
+                  controller.error(new DOMException('', 'AbortError')),
+                );
+              },
+            }),
+          ),
       );
 
       const pending = state().fetchMetadataKeys('eval');

@@ -800,89 +800,52 @@ export const useTableStore = create<TableState>()(
     metadataValuesError: {},
     currentMetadataValuesRequests: {},
 
-    fetchMetadataKeys: async (id: string) => {
-      // Cancel any existing request to prevent race conditions
-      const currentState = get();
-      if (currentState.currentMetadataKeysRequest) {
-        currentState.currentMetadataKeysRequest.abort();
-      }
-
-      const abortController = new AbortController();
-
-      // Add timeout to prevent hanging requests
-      const timeoutId = setTimeout(() => {
-        abortController.abort();
-      }, 30000); // 30 second timeout
-
+    fetchMetadataKeys: async (id) => {
+      get().currentMetadataKeysRequest?.abort();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30_000);
       set({
-        currentMetadataKeysRequest: abortController,
+        currentMetadataKeysRequest: controller,
         metadataKeysLoading: true,
         metadataKeysError: false,
       });
 
       try {
-        // Get comparison eval IDs from settings store
-        const { comparisonEvalIds } = useResultsViewSettingsStore.getState();
-
-        // Build URL with comparison eval IDs as query params
-        const url = new URL(`/eval/${id}/metadata-keys`, window.location.origin);
-        comparisonEvalIds.forEach((compId) => {
-          url.searchParams.append('comparisonEvalIds', compId);
-        });
-
-        const resp = await callApi(url.toString().replace(window.location.origin, ''), {
-          signal: abortController.signal,
-        });
-
-        // Clear timeout on successful response
-        clearTimeout(timeoutId);
-
-        if (resp.ok) {
-          const data = await resp.json();
-          const filteredKeys = data.keys.filter(
-            (key: string) => !HIDDEN_METADATA_KEYS.includes(key),
-          );
-
-          // Check if this request is still current before updating state
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeys: filteredKeys,
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
-          }
-          return filteredKeys;
-        } else {
+        const params = new URLSearchParams();
+        for (const comparison of useResultsViewSettingsStore.getState().comparisonEvalIds) {
+          params.append('comparisonEvalIds', comparison);
+        }
+        const suffix = params.toString();
+        const resp = await callApi(
+          `/eval/${encodeURIComponent(id)}/metadata-keys${suffix ? '?' + suffix : ''}`,
+          { signal: controller.signal },
+        );
+        if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
         }
-      } catch (error) {
-        // Always clear timeout
-        clearTimeout(timeoutId);
-
-        if ((error as Error).name === 'AbortError') {
-          // Request was aborted - clean up state but don't show error
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
-          }
-        } else {
-          // Actual error occurred - only update if this is still the current request
-          console.error('Error fetching metadata keys:', error);
-          const latestState = get();
-          if (latestState.currentMetadataKeysRequest === abortController) {
-            set({
-              metadataKeysError: true,
-              metadataKeysLoading: false,
-              currentMetadataKeysRequest: null,
-            });
-          }
+        const data = await resp.json();
+        controller.signal.throwIfAborted();
+        const keys = data.keys.filter((key: string) => !HIDDEN_METADATA_KEYS.includes(key));
+        if (get().currentMetadataKeysRequest === controller) {
+          set({ metadataKeys: keys, currentMetadataKeysRequest: null, metadataKeysLoading: false });
         }
+        return keys;
+      } catch (error) {
+        const failed = (error as Error)?.name !== 'AbortError';
+        if (failed) {
+          console.error('Error fetching metadata keys:', error);
+        }
+        if (get().currentMetadataKeysRequest === controller) {
+          set({
+            metadataKeysError: failed,
+            currentMetadataKeysRequest: null,
+            metadataKeysLoading: false,
+          });
+        }
+        return [];
+      } finally {
+        clearTimeout(timeout);
       }
-      return [];
     },
 
     fetchMetadataValues: async (evalId: string, key: string) => {
