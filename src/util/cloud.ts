@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import dedent from 'dedent';
 import { CLOUD_PROVIDER_PREFIX } from '../constants';
+import { savedProviderKeys } from '../envOverrides';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import { type UnifiedConfig, UnifiedConfigSchema } from '../types/index';
@@ -59,7 +60,8 @@ function parseCloudProvider(id: string, config: unknown): ProviderOptions & { id
   ) {
     const value = config.env[name];
     invariant(typeof value === 'string', 'Invalid saved provider credential');
-    provider.env = { ...provider.env, [name]: value };
+    // Custom HTTP names such as PATH must never enter a subprocess or template environment.
+    savedProviderKeys.set((provider.env ??= {}), { name, value });
   }
   return { ...provider, id: provider.id };
 }

@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 describe('cloud provider loader configuration', () => {
+  const ok = { cached: false, status: 200, statusText: 'OK' };
   describe.each([
     'google:image:imagen-3.0-generate-001',
     'google:gemini-2.5-flash-image',
@@ -88,9 +89,7 @@ describe('cloud provider loader configuration', () => {
   it('forwards Cloudera domain config while preserving the deployed endpoint and model', async () => {
     vi.mocked(fetchWithCache).mockResolvedValue({
       data: { choices: [{ message: { content: 'hello' } }] },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
+      ...ok,
     });
     const provider = await loadApiProvider('cloudera:customer:model', {
       options: {
@@ -109,71 +108,53 @@ describe('cloud provider loader configuration', () => {
     expect(JSON.parse(init?.body as string)).toMatchObject({ model: 'customer:model' });
   });
 
-  it('forwards Voyage config, full model ID, custom label and cached response', async () => {
-    vi.mocked(fetchWithCache).mockResolvedValue({
-      data: { data: [{ embedding: [0.1, 0.2] }], usage: { total_tokens: 2 } },
-      cached: true,
-      status: 200,
-      statusText: 'OK',
-      latencyMs: 12,
-    });
-    const provider = (await loadApiProvider('voyage:private:embedding', {
-      options: {
-        id: 'retrieval',
-        config: {
-          apiKey: 'fixture-explicit',
-          apiBaseUrl: 'https://voyage.example.test/v1',
-          headers: { 'X-Fixture': 'yes' },
-        },
-      },
-    })) as unknown as ApiEmbeddingProvider;
-    expect(provider.id()).toBe('retrieval');
-    expect(await provider.callEmbeddingApi('hello')).toMatchObject({
-      embedding: [0.1, 0.2],
-      cached: true,
-      latencyMs: 12,
-    });
-    const [url, init] = vi.mocked(fetchWithCache).mock.calls[0];
-    expect(url).toBe('https://voyage.example.test/v1/embeddings');
-    expect(init?.headers).toMatchObject({
-      Authorization: 'Bearer fixture-explicit',
-      'X-Fixture': 'yes',
-    });
-    expect(JSON.parse(init?.body as string)).toEqual({
-      input: ['hello'],
-      model: 'private:embedding',
-    });
-  });
-
   it.each([
-    { apiKey: undefined, scopedKey: 'fixture-scoped', expected: 'fixture-scoped' },
-    { apiKey: 'fixture-explicit', scopedKey: 'fixture-scoped', expected: 'fixture-explicit' },
-    { apiKey: undefined, scopedKey: undefined, expected: 'fixture-process' },
+    ['explicit', 'scoped', 'explicit'],
+    [undefined, 'scoped', 'scoped'],
+    [undefined, undefined, 'process'],
   ])(
-    'pairs the Voyage destination with its selected key: $expected',
-    async ({ apiKey, scopedKey, expected }) => {
-      vi.stubEnv('PRIVATE_VOYAGE_KEY', 'fixture-process');
-      vi.stubEnv('VOYAGE_API_KEY', 'fixture-default');
+    'forwards the full Voyage model, destination and credential (%s, %s)',
+    async (apiKey, scopedKey, expected) => {
+      vi.stubEnv('PRIVATE_VOYAGE_KEY', 'process');
+      vi.stubEnv('VOYAGE_API_KEY', 'default');
+      const url = 'https://voyage.example.test/v1';
+      const headers = { 'X-Fixture': 'yes' };
+      const embedding = [0.1, 0.2];
       vi.mocked(fetchWithCache).mockResolvedValue({
-        data: { data: [{ embedding: [0.1, 0.2] }] },
-        cached: false,
+        data: { data: [{ embedding }], usage: { total_tokens: 2 } },
         status: 200,
         statusText: 'OK',
+        cached: true,
+        latencyMs: 12,
       });
       const provider = (await loadApiProvider('voyage:private:embedding', {
         options: {
-          config: { apiKey, apiKeyEnvar: 'PRIVATE_VOYAGE_KEY' },
+          id: 'retrieval',
+          config: {
+            apiKey,
+            apiKeyEnvar: 'PRIVATE_VOYAGE_KEY',
+            headers,
+            apiBaseUrl: apiKey ? url : undefined,
+          },
           env: {
             PRIVATE_VOYAGE_KEY: scopedKey,
-            VOYAGE_API_BASE_URL: 'https://scoped-voyage.example.test/v1',
+            VOYAGE_API_BASE_URL: apiKey ? 'https://ignored.invalid' : url,
           },
         },
       })) as ApiEmbeddingProvider;
-
-      await provider.callEmbeddingApi('hello');
-      const [url, init] = vi.mocked(fetchWithCache).mock.calls[0];
-      expect(url).toBe('https://scoped-voyage.example.test/v1/embeddings');
-      expect(init?.headers).toMatchObject({ Authorization: `Bearer ${expected}` });
+      expect(provider.id()).toBe('retrieval');
+      expect(await provider.callEmbeddingApi('hello')).toMatchObject({
+        embedding,
+        cached: true,
+        latencyMs: 12,
+      });
+      const [destination, init] = vi.mocked(fetchWithCache).mock.calls[0];
+      expect(destination).toBe(`${url}/embeddings`);
+      expect(init?.headers).toMatchObject({ ...headers, Authorization: `Bearer ${expected}` });
+      expect(JSON.parse(init?.body as string)).toEqual({
+        input: ['hello'],
+        model: 'private:embedding',
+      });
     },
   );
 
@@ -253,11 +234,10 @@ describe('cloud provider loader configuration', () => {
         choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
       },
-      cached: false,
-      status: 200,
-      statusText: 'OK',
+      ...ok,
     });
     const provider = await loadApiProvider('snowflake:private:model', {
+      env: { SNOWFLAKE_ACCOUNT_IDENTIFIER: 'suite-account' },
       options: {
         id: 'warehouse',
         config: {
@@ -284,18 +264,6 @@ describe('cloud provider loader configuration', () => {
     });
   });
 
-  it('uses explicit Snowflake account config ahead of process env', async () => {
-    const provider = await loadApiProvider('snowflake:mistral-large2', {
-      env: { SNOWFLAKE_ACCOUNT_IDENTIFIER: 'suite-account' },
-      options: {
-        config: { accountIdentifier: 'configured-account', apiKey: 'fixture-key' },
-      },
-    });
-    expect((provider as unknown as { getApiUrl(): string }).getApiUrl()).toBe(
-      'https://configured-account.snowflakecomputing.com',
-    );
-  });
-
   it.each([
     ['cloudera:customer:model', 'CDP_DOMAIN', 'CDP_TOKEN', 'deployment.example.test', 'domain'],
     [
@@ -311,9 +279,7 @@ describe('cloud provider loader configuration', () => {
       vi.stubEnv(tokenKey, '');
       vi.mocked(fetchWithCache).mockResolvedValue({
         data: { choices: [{ message: { content: 'hello' } }] },
-        cached: false,
-        status: 200,
-        statusText: 'OK',
+        ...ok,
       });
       const env = { [locationKey]: location, [tokenKey]: 'fixture-provider' };
       const options = ProviderOptionsSchema.parse({

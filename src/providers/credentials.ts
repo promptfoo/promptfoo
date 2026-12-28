@@ -1,5 +1,5 @@
 import { type EnvVarKey, getEnvString, getProviderEnvString } from '../envars';
-import { resolveProviderEnv } from './env';
+import { getSavedApiKey, resolveProviderEnv } from './env';
 
 interface CredentialOptions {
   apiKey?: string;
@@ -15,6 +15,10 @@ export function resolveProviderApiKey(
 ): string | undefined {
   if (config?.apiKey) {
     return config.apiKey;
+  }
+  const saved = getSavedApiKey(env, config?.apiKeyEnvar);
+  if (saved !== undefined) {
+    return saved || undefined;
   }
   const envars = config?.apiKeyEnvar ? [config.apiKeyEnvar] : defaultEnvars;
   return resolveProviderEnv(env, envars, config?.apiKeyEnvar ? envars : ambientEnvars)?.value;
@@ -43,6 +47,8 @@ export function resolveConfiguredApiKey(provider: {
   }
   const apiKeyEnvar = provider.config.apiKeyEnvar as EnvVarKey | undefined;
   return apiKeyEnvar
-    ? (getProviderEnvString(provider.env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar))
+    ? (getSavedApiKey(provider.env, apiKeyEnvar) ??
+        getProviderEnvString(provider.env, apiKeyEnvar) ??
+        getEnvString(apiKeyEnvar))
     : undefined;
 }

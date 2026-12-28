@@ -4,6 +4,7 @@ type ProviderEnv = Readonly<Record<string, string | undefined>>;
 
 // Keep the loader's explicit overrides separate without adding registered secrets
 // to the environment used by templates or subprocesses.
+export const savedProviderKeys = new WeakMap<ProviderEnv, { name: string; value: string }>();
 const explicitProviderEnvs = new WeakMap<ProviderEnv, ProviderEnv | undefined>();
 
 export function setExplicitProviderEnv(

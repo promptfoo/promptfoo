@@ -295,8 +295,9 @@ export class GeminiImageProvider implements ApiProvider {
     const selectedKey = this.config.apiKey !== undefined || this.config.apiKeyEnvar !== undefined;
     const explicitlyRequestedExpress =
       this.config.expressMode === true ||
-      selectedKey ||
-      (Boolean(this.env?.VERTEX_API_KEY || this.env?.GOOGLE_API_KEY) &&
+      (selectedKey && Boolean((this.config.apiKey ?? this.config.apiKeyEnvar)?.trim())) ||
+      (!selectedKey &&
+        Boolean(this.env?.VERTEX_API_KEY || this.env?.GOOGLE_API_KEY) &&
         !hasProviderScopedOAuthConfig);
     const effectiveRegion =
       this.config.region ||

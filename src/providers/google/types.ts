@@ -185,6 +185,8 @@ export interface CompletionOptions
     GoogleAiStudioConfigInput,
     'temperature' | 'maxOutputTokens' | 'topP' | 'topK' | 'stopSequences'
   > {
+  /** Named credential used by the Gemini image, Imagen, and Live adapters. */
+  apiKeyEnvar?: string;
   apiKey?: string;
   apiKeyRequired?: boolean;
   apiHost?: string;
@@ -511,9 +513,6 @@ export interface CompletionOptions
  * { vertexai: true, apiKey: 'your-key' }
  */
 export interface GoogleProviderConfig extends CompletionOptions {
-  /** Named credential used by the Gemini image, Imagen, and Live adapters. */
-  apiKeyEnvar?: string;
-
   /** Text embedding task for models that support task-specific vectors. */
   taskType?: string;
   /** Document title for RETRIEVAL_DOCUMENT embeddings. */

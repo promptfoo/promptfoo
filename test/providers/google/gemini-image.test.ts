@@ -1264,35 +1264,38 @@ describe('GeminiImageProvider', () => {
       },
     );
 
-    it('uses global for Flash-Lite Image with a regional environment default', async () => {
-      const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
-        config: { projectId: 'test-project' },
-        env: { GOOGLE_CLOUD_LOCATION: 'us-central1' },
-      });
+    it.each([undefined, ''])(
+      'uses Vertex ADC with a regional default and key %j',
+      async (apiKey) => {
+        const provider = new GeminiImageProvider('gemini-3.1-flash-lite-image', {
+          config: { projectId: 'test-project', apiKey },
+          env: { GOOGLE_CLOUD_LOCATION: 'us-central1' },
+        });
 
-      const mockClient = createMockVertexClient();
+        const mockClient = createMockVertexClient();
 
-      mockGetGoogleClient.mockResolvedValue({
-        client: mockClient as any,
-        projectId: 'test-project',
-      });
+        mockGetGoogleClient.mockResolvedValue({
+          client: mockClient as any,
+          projectId: 'test-project',
+        });
 
-      await provider.callApi('Test prompt');
+        await provider.callApi('Test prompt');
 
-      // Nano Banana 2 Lite is a Gemini 3.x model and uses the global endpoint
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining('https://aiplatform.googleapis.com/v1/'),
-        }),
-      );
-      expect(mockClient.request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: expect.stringContaining(
-            '/publishers/google/models/gemini-3.1-flash-lite-image:generateContent',
-          ),
-        }),
-      );
-    });
+        // Nano Banana 2 Lite is a Gemini 3.x model and uses the global endpoint
+        expect(mockClient.request).toHaveBeenCalledWith(
+          expect.objectContaining({
+            url: expect.stringContaining('https://aiplatform.googleapis.com/v1/'),
+          }),
+        );
+        expect(mockClient.request).toHaveBeenCalledWith(
+          expect.objectContaining({
+            url: expect.stringContaining(
+              '/publishers/google/models/gemini-3.1-flash-lite-image:generateContent',
+            ),
+          }),
+        );
+      },
+    );
   });
 
   describe('Image configuration', () => {

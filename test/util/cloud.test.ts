@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import { cloudConfig } from '../../src/globalConfig/cloud';
 import * as globalConfigModule from '../../src/globalConfig/globalConfig';
 import logger, { winstonLogger } from '../../src/logger';
+import { resolveSelectedApiKey } from '../../src/providers/credentials';
+import { mergeProviderEnv } from '../../src/providers/registry';
 import * as cloudModule from '../../src/util/cloud';
 import {
   ConfigPermissionError,
@@ -372,12 +374,17 @@ describe('cloud utils', () => {
           Response.json({
             config: {
               id: 'voyage:voyage-4',
-              config: { apiKeyEnvar: 'PRIVATE_VOYAGE_KEY' },
-              env: { PRIVATE_VOYAGE_KEY: key, UNRELATED_KEY: 'ignored' },
+              config: { apiKeyEnvar: 'PATH' },
+              env: { PATH: key, UNRELATED_KEY: 'ignored' },
             },
           }),
         );
-        expect((await getProviderFromCloud('saved')).env).toEqual({ PRIVATE_VOYAGE_KEY: key });
+        const saved = await getProviderFromCloud('saved');
+        const env = mergeProviderEnv('opencode:sdk', { PATH: 'trusted' }, saved.env);
+        expect(env).toEqual({ PATH: 'trusted' });
+        expect(resolveSelectedApiKey({ apiKeyEnvar: 'PATH' }, env, [])).toBe(key || undefined);
+        const local = mergeProviderEnv('voyage', env, { PATH: 'local' });
+        expect(resolveSelectedApiKey({ apiKeyEnvar: 'PATH' }, local, [])).toBe('local');
       },
     );
 
