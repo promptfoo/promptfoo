@@ -114,39 +114,42 @@ export function getRootProjectFiles(repositoryRoot = repoRoot): Set<string> {
 }
 
 export function findMissingRootTypeScriptFiles(repositoryRoot = repoRoot): string[] {
+  repositoryRoot = fs.realpathSync(repositoryRoot);
   const rootConfigPath = path.join(repositoryRoot, 'tsconfig.json');
   const rootConfig = readProjectConfig(rootConfigPath, repositoryRoot);
   const projectFiles = getProjectFiles(rootConfig, rootConfigPath, repositoryRoot);
-  const productProjectFiles = new Map<string, Set<string>>();
+  const productProjectFiles = new Map([['', new Set(projectFiles)]]);
   const configuredRoots = getConfiguredRoots(repositoryRoot);
   const visited = new Set([rootConfigPath]);
 
   function visitReferences(config: ProjectConfig, configPath: string): void {
     for (const reference of config.references ?? []) {
       const referencePath = path.resolve(path.dirname(configPath), reference.path);
-      const referencedConfigPath = fs.statSync(referencePath).isDirectory()
-        ? path.join(referencePath, 'tsconfig.json')
-        : referencePath;
-      if (visited.has(referencedConfigPath)) {
+      // Canonicalize ownership so a symlink can't reassign an external project's files.
+      const referencedConfigPath = fs.realpathSync(
+        fs.statSync(referencePath).isDirectory()
+          ? path.join(referencePath, 'tsconfig.json')
+          : referencePath,
+      );
+      const projectDir = normalizePath(
+        path.relative(repositoryRoot, path.dirname(referencedConfigPath)),
+      );
+      if (
+        visited.has(referencedConfigPath) ||
+        projectDir === '..' ||
+        projectDir.startsWith('../') ||
+        path.isAbsolute(projectDir)
+      ) {
         continue;
       }
       visited.add(referencedConfigPath);
       const referencedConfig = readProjectConfig(referencedConfigPath, repositoryRoot);
-      const projectDir = normalizePath(
-        path.relative(repositoryRoot, path.dirname(referencedConfigPath)),
-      );
-      if (projectDir !== '..' && !projectDir.startsWith('../') && !path.isAbsolute(projectDir)) {
-        const projectPrefix = projectDir ? `${projectDir}/` : '';
-        const ownedFiles = productProjectFiles.get(projectPrefix) ?? new Set<string>();
-        for (const filePath of getProjectFiles(
-          referencedConfig,
-          referencedConfigPath,
-          repositoryRoot,
-        )) {
-          ownedFiles.add(filePath);
-        }
-        productProjectFiles.set(projectPrefix, ownedFiles);
+      const prefix = projectDir && projectDir + '/';
+      const ownedFiles = productProjectFiles.get(prefix) ?? new Set<string>();
+      for (const file of getProjectFiles(referencedConfig, referencedConfigPath, repositoryRoot)) {
+        ownedFiles.add(file);
       }
+      productProjectFiles.set(prefix, ownedFiles);
       visitReferences(referencedConfig, referencedConfigPath);
     }
   }
@@ -154,17 +157,12 @@ export function findMissingRootTypeScriptFiles(repositoryRoot = repoRoot): strin
   visitReferences(rootConfig, rootConfigPath);
   // A root-level reference can supplement the root project. A nearer project
   // owns its subtree, so parent membership cannot mask a missing file there.
-  const rootProductFiles = productProjectFiles.get('');
-  productProjectFiles.delete('');
-  const productProjects = [...productProjectFiles].sort(([a], [b]) => b.length - a.length);
-  return getTrackedTypeScriptFiles(repositoryRoot, configuredRoots).filter((filePath) => {
-    if (!isProductFile(filePath, configuredRoots)) {
-      return !projectFiles.has(filePath);
-    }
-    const owner = productProjects.find(([prefix]) => filePath.startsWith(prefix));
-    return owner
-      ? !owner[1].has(filePath)
-      : !projectFiles.has(filePath) && !rootProductFiles?.has(filePath);
+  const projects = [...productProjectFiles].sort(([a], [b]) => b.length - a.length);
+  return getTrackedTypeScriptFiles(repositoryRoot, configuredRoots).filter((file) => {
+    const owner = isProductFile(file, configuredRoots)
+      ? projects.find(([prefix]) => file.startsWith(prefix))![1]
+      : projectFiles;
+    return !owner.has(file);
   });
 }
 

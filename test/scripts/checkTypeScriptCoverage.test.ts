@@ -308,21 +308,27 @@ describe('package TypeScript coverage', () => {
     ]);
   });
 
-  it('does not use an external project reference to exempt package files', () => {
-    write('packages/contracts/src/index.ts', 'export {};');
-    write('src/app/tsconfig.json', {
-      compilerOptions: { composite: true, rootDir: '../..' },
-      include: ['../../packages'],
-    });
-    write('tsconfig.json', {
-      include: ['src/index.ts'],
-      references: [{ path: './src/app' }],
-    });
+  it.each(process.platform === 'win32' ? [false] : [false, true])(
+    'does not use an external project reference to exempt package files (symlink %s)',
+    (link) => {
+      write('packages/contracts/src/index.ts', 'export {};');
+      write('src/app/tsconfig.json', {
+        compilerOptions: { composite: true, rootDir: '../..' },
+        files: [path.join(repositoryRoot, 'packages/contracts/src/index.ts')],
+      });
+      if (link) {
+        fs.symlinkSync('src/app/tsconfig.json', path.join(repositoryRoot, 'tsconfig.app.json'));
+      }
+      write('tsconfig.json', {
+        include: ['src/index.ts'],
+        references: [{ path: link ? './tsconfig.app.json' : './src/app' }],
+      });
 
-    expect(findMissingRootTypeScriptFiles(repositoryRoot)).toEqual([
-      'packages/contracts/src/index.ts',
-    ]);
-  });
+      expect(findMissingRootTypeScriptFiles(repositoryRoot)).toEqual([
+        'packages/contracts/src/index.ts',
+      ]);
+    },
+  );
 
   it('fails closed when a referenced package config is missing', () => {
     write('packages/contracts/src/index.ts', 'export {};');
