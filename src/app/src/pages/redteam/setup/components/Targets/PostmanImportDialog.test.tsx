@@ -41,13 +41,14 @@ it.each(['malformed JSON', 'multiple requests'])(
         { key: 'input', value: '{{prompt}}' },
       ],
     };
-    await upload(JSON.stringify({ request: { url } }));
+    const body = { mode: 'raw', raw: '{{message}} and {{message}}' };
+    await upload(JSON.stringify({ request: { url, body } }));
     await user.click(submit()!);
     expect(onImport).toHaveBeenCalledExactlyOnceWith({
       url: 'https://next.test:8443/v1/chat?input={{prompt}}',
       method: 'POST',
       headers: {},
-      body: '',
+      body: '{{prompt}} and {{prompt}}',
     });
   },
 );
