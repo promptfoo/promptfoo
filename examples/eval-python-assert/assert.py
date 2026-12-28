@@ -3,7 +3,10 @@ import re
 
 def get_assert(output: str, context: dict) -> dict:
     words = set(re.findall(r"\w+", output.lower()))
-    scores = {"banana": int("banana" in words or "bananas" in words), "yellow": int("yellow" in words)}
+    scores = {
+        "banana": int("banana" in words or "bananas" in words),
+        "yellow": int("yellow" in words),
+    }
     return {
         "pass_": all(scores.values()),
         "score": sum(scores.values()) / len(scores),
