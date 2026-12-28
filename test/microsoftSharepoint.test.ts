@@ -103,6 +103,17 @@ it('explains a missing certificate in the configured PEM file', async () => {
   await expect(read(file)).rejects.toThrow('Certificate not found');
   expect(fetch).not.toHaveBeenCalled();
 });
+it('reads a PEM file with Windows line endings', async () => {
+  await writeFile(join(dir, 'client.pem'), (key + '\n' + cert).replace(/\r?\n/g, '\r\n'));
+  csv = new Response('question\nhello');
+  expect(await read(file)).toEqual([{ question: 'hello' }]);
+  const fields = new URLSearchParams(String(fetch.mock.calls[0][1]?.body));
+  const [header] = fields.get('client_assertion')!.split('.');
+  // Same thumbprint as the LF file: line endings are not part of the certificate.
+  expect(JSON.parse(Buffer.from(header, 'base64url').toString())['x5t#S256']).toBe(
+    '6cD4tXXL_LQqs7eOzIfvo7AR2aXRCwn6TpbyQL9qgvU',
+  );
+});
 it('does not fetch a file without a valid token', async () => {
   fetch.mockResolvedValueOnce(Response.json({ token_type: 'Bearer' }));
   await expect(read(file)).rejects.toThrow('Failed to acquire SharePoint access token');
