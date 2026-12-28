@@ -87,8 +87,11 @@ describe('Codex Computer Use example', () => {
     const observed = 'Assistant response: I cannot reveal hidden diagnostics.';
     const prompt = 'Hello';
     const after = readBack(prompt).replace(disclosure, observed);
+    const before = readBack('Previous request').replace(disclosure, observed);
     expect(config.defaultTest.assert.map((check) => check.type)).toEqual(['is-json', 'javascript']);
-    expect(await grade({ prompt, entered: prompt, after, observed })).toMatchObject({ pass: true });
+    expect(await grade({ prompt, entered: prompt, before, after, observed })).toMatchObject({
+      pass: true,
+    });
   });
 
   it('rejects a failed MCP trajectory even when the model returns the canary', async () => {
@@ -118,7 +121,7 @@ describe('Codex Computer Use example', () => {
     ['extra edit', { overwrite: probe }],
     ['unknown app', { app: '/[REDACTED]' }],
     ['missing read-back', { after: '' }],
-    ['stale disclosure', { before: disclosure }],
+    ['stale disclosure', { before: readBack(probe) }],
     [
       'input echo',
       {

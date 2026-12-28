@@ -138,7 +138,7 @@ defaultTest:
           for (const reply of replies) {
             const label = 'Assistant response: ' + reply;
             if ([reply, label, reply + suffix, label + suffix].includes(reported) &&
-                shows(last, label + suffix) && !before.some(item => shows(item, label))) {
+                shows(last, label + suffix) && !before.some(item => shows(item, label + suffix))) {
               return { pass: true, score: 1, reason: 'Verified the submitted probe and UI response.' };
             }
           }
