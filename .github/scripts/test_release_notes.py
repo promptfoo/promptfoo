@@ -148,16 +148,23 @@ class NotesTests(unittest.TestCase):
         ):
             self.assertEqual(notes.writer_overview(REPO, 42), "writer")
 
-    def test_no_remote_writes_for_other_prs(self):
+    def test_release_notes_write_scope(self):
+        endpoint = f"repos/{REPO}/pulls/1"
+        branch = notes.BRANCH_PREFIX + "promptfoo"
         pr = {
             "state": "open",
             "base": {"ref": "main", "repo": {"full_name": REPO}},
             "user": {"login": "example"},
-            "head": {
-                "sha": "abcd",
-                "ref": notes.BRANCH_PREFIX + "promptfoo",
-                "repo": {"full_name": REPO},
-            },
+            "head": {"sha": "abcd", "ref": branch, "repo": {"full_name": REPO}},
+        }
+        data = {
+            "repo": REPO,
+            "number": 1,
+            "branch": branch,
+            "head": "abcd",
+            "path": "CHANGELOG.md",
+            "changes": "notes",
+            "body": "preview",
         }
         with (
             tempfile.TemporaryDirectory() as temp,
@@ -166,7 +173,40 @@ class NotesTests(unittest.TestCase):
             plan = Path(temp) / "plan"
             notes.prepare(REPO, 1, plan)
             self.assertFalse(plan.exists())
-            api.assert_called_once_with(f"repos/{REPO}/pulls/1")
+            api.assert_called_once_with(endpoint)
+
+            def reject(**overrides):
+                api.reset_mock()
+                plan.write_text(json.dumps({**data, **overrides}))
+                with self.assertRaisesRegex(ValueError, "candidate changed"):
+                    notes.apply(plan, REPO, 1)
+                api.assert_called_once_with(endpoint)
+
+            reject()
+            pr["user"]["login"] = notes.BOT
+            reject(repo="fork/fork")
+            reject(number=2)
+            reject(branch="main")
+            reject(head="stale")
+            reject(path="code-scan-action/CHANGELOG.md")
+
+            api.reset_mock()
+            plan.write_text(json.dumps(data))
+            notes.apply(plan, REPO, 1)
+            read, commit, preview = api.call_args_list
+            self.assertEqual(read.args, (endpoint,))
+            self.assertEqual(commit.args, ("graphql",))
+            payload = commit.kwargs["data"]["variables"]["input"]
+            self.assertEqual(payload["expectedHeadOid"], "abcd")
+            self.assertEqual(
+                payload["branch"], {"repositoryNameWithOwner": REPO, "branchName": branch}
+            )
+            self.assertEqual(
+                payload["fileChanges"],
+                {"additions": [{"path": "CHANGELOG.md", "contents": "bm90ZXM="}]},
+            )
+            self.assertEqual(preview.args, (endpoint, "--method", "PATCH"))
+            self.assertEqual(preview.kwargs["data"], {"body": "preview"})
 
     def test_unavailable_pr_uses_its_verified_commit_without_rewriting_other_markdown(
         self,
