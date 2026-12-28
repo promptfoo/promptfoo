@@ -1,12 +1,13 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import { promisify } from 'util';
 
 import { getCache, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
-import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { requireLocalCommand } from '../util/scriptExecution';
 import { sanitizeScriptContext } from './scriptContext';
 
 import type {
@@ -16,19 +17,21 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
+const execFileAsync = promisify(execFile);
 const ANSI_ESCAPE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 
-export function stripText(text: string) {
-  return text.replace(ANSI_ESCAPE, '');
+function stripText(text: string | Buffer) {
+  return text.toString().trim().replace(ANSI_ESCAPE, '');
 }
 
 export function parseScriptParts(scriptPath: string): string[] {
+  requireLocalCommand(scriptPath);
   const scriptPartsRegex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
   let match;
   const scriptParts = [];
 
   while ((match = scriptPartsRegex.exec(scriptPath)) !== null) {
-    scriptParts.push(match[1] || match[2] || match[0]);
+    scriptParts.push(match[1] ?? match[2] ?? match[0]);
   }
 
   return scriptParts;
@@ -50,22 +53,58 @@ export function getFileHashes(scriptParts: string[]): string[] {
   return fileHashes;
 }
 
+/** Capture the executable, fixed argv and working directory before accepting runtime data. */
+export function prepareScript(scriptPath: string, cwd?: string, timeout?: number) {
+  const parts = parseScriptParts(scriptPath);
+  const [command, ...args] = parts;
+  requireLocalCommand(command);
+  return Object.freeze({
+    scriptPath,
+    command,
+    getFileHashes() {
+      requireLocalCommand(command);
+      return getFileHashes(parts);
+    },
+    async run(inputs: string[]): Promise<string> {
+      requireLocalCommand(command);
+      const execution = execFileAsync(command, [...args, ...inputs], {
+        cwd,
+        timeout,
+        env: getProcessEnv(),
+        shell: false,
+      });
+      // Scripts receive input through argv and may wait for EOF on stdin.
+      execution.child.stdin?.end();
+      const { stdout, stderr } = await execution;
+      const output = stripText(stdout);
+      const error = stripText(stderr);
+      if (error && !output) {
+        throw new Error(error);
+      }
+      return output;
+    },
+  });
+}
+
 export class ScriptCompletionProvider implements ApiProvider {
+  readonly #script: ReturnType<typeof prepareScript>;
+
   constructor(
-    private scriptPath: string,
+    scriptPath: string,
     private options?: ProviderOptions,
-  ) {}
+  ) {
+    this.#script = prepareScript(scriptPath, options?.config?.basePath);
+  }
 
   id() {
-    return `exec:${this.scriptPath}`;
+    return `exec:${this.#script.scriptPath}`;
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const scriptParts = parseScriptParts(this.scriptPath);
-    const fileHashes = getFileHashes(scriptParts);
+    const fileHashes = this.#script.getFileHashes();
 
     if (fileHashes.length === 0) {
-      logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
+      logger.warn(`Could not find any valid files in the command: ${this.#script.scriptPath}`);
     }
 
     const { value, usesCustomSerialization } = sanitizeScriptContext(
@@ -73,66 +112,26 @@ export class ScriptCompletionProvider implements ApiProvider {
       context,
       '',
     );
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
+    const inputs = [
+      prompt,
+      safeJsonStringify(this.options ?? {}) as string,
+      safeJsonStringify(value === undefined ? {} : value) as string,
+    ];
+    const cache =
+      fileHashes.length && !usesCustomSerialization && isCacheEnabled()
+        ? await getCache()
         : undefined;
-
-    let cachedResult;
-    if (cacheKey !== undefined && isCacheEnabled()) {
-      const cache = await getCache();
-      cachedResult = await cache.get(cacheKey);
-
-      if (cachedResult) {
-        logger.debug(`Returning cached result for script ${this.scriptPath}: ${cachedResult}`);
-        return { ...JSON.parse(cachedResult as string), cached: true };
-      }
-    } else if (fileHashes.length === 0 && isCacheEnabled()) {
-      logger.warn(
-        `Could not hash any files for command ${this.scriptPath}, caching will not be used`,
-      );
+    const cacheKey = cache
+      ? `exec:${crypto.hash('sha256', JSON.stringify([this.#script.scriptPath, fileHashes, inputs]))}`
+      : '';
+    const cachedResult = await cache?.get(cacheKey);
+    if (cachedResult) {
+      return { ...JSON.parse(cachedResult as string), cached: true };
     }
 
-    return new Promise<ProviderResponse>((resolve, reject) => {
-      const command = scriptParts.shift();
-      invariant(command, 'No command found in script path');
-      const scriptArgs = scriptParts.concat([
-        prompt,
-        safeJsonStringify(this.options || {}) as string,
-        safeJsonStringify(value === undefined ? {} : value) as string,
-      ]);
-      const options = {
-        ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
-        env: getProcessEnv(),
-      };
-
-      const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
-        if (error) {
-          logger.debug(`Error running script ${this.scriptPath}: ${error.message}`);
-          reject(error);
-          return;
-        }
-        const standardOutput = stripText(Buffer.from(stdout).toString('utf8').trim());
-        const errorOutput = stripText(Buffer.from(stderr).toString('utf8').trim());
-        if (errorOutput) {
-          logger.debug(`Error output from script ${this.scriptPath}: ${errorOutput}`);
-          if (!standardOutput) {
-            reject(new Error(errorOutput));
-            return;
-          }
-        }
-        logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
-        const result = { output: standardOutput };
-        if (cacheKey !== undefined && isCacheEnabled()) {
-          const cache = await getCache();
-          await cache.set(cacheKey, JSON.stringify(result));
-        }
-        resolve(result);
-      });
-      // Close stdin immediately so child processes that read stdin don't hang.
-      // execFile pipes stdin by default but never writes to it, causing tools
-      // like opencode to block forever waiting for input.
-      child.stdin?.end();
-    });
+    const output = await this.#script.run(inputs);
+    const result = { output };
+    await cache?.set(cacheKey, JSON.stringify(result));
+    return result;
   }
 }

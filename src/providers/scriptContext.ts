@@ -1,8 +1,21 @@
 import { types } from 'node:util';
 
 import logger from '../logger';
+import { requireLocalScriptProvider, withCloudScriptPolicy } from '../util/scriptExecution';
 
 import type { CallApiContextParams } from '../types/index';
+import type { MCPConfig } from './mcp/types';
+
+export { requireLocalScriptProvider, withCloudScriptPolicy };
+
+/** Check all transports before an MCP provider starts any of its servers. */
+export function requireAllowedMcpTransports(config: MCPConfig): void {
+  if (
+    [config.server, ...(config.servers ?? [])].some((server) => server?.command || server?.path)
+  ) {
+    requireLocalScriptProvider();
+  }
+}
 
 /**
  * Fields omitted from subprocess contexts because they contain functions or

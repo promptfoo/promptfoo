@@ -9,6 +9,7 @@ import type { ApiProvider, ProviderOptions } from '../types/providers';
  */
 export interface ProviderFactory {
   test: (providerPath: string) => boolean;
+  usesLocalScript?: boolean;
   create: (
     providerPath: string,
     providerOptions: ProviderOptions,

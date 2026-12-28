@@ -100,6 +100,9 @@ it('reuses identical calls and invalidates cache after either script or file arg
   expect(target.id()).toBe('exec:' + script + ' "' + data + '"');
   expect(await target.callApi(prompt)).toEqual({ output: 'one' });
   expect(await target.callApi(prompt)).toEqual({ output: 'one', cached: true });
+  expect(
+    await target.callApi(prompt, { prompt: { raw: prompt, label: 'test' }, vars: { row: 2 } }),
+  ).toEqual({ output: 'one' });
   fs.writeFileSync(data, 'two');
   expect(await target.callApi(prompt)).toEqual({ output: 'two' });
   write(source + ";console.log('changed')");

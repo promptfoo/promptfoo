@@ -12,7 +12,7 @@ export function parseProviderScript(basePath: string, reference: string) {
 }
 
 /**
- * Creates a factory for script-based providers (exec, golang, python)
+ * Creates a factory for script-based providers (exec, golang, python, ruby)
  * @param prefix The provider prefix to match (e.g. 'exec:')
  * @param fileExtension Optional file extension to match when using file:// format
  * @param providerConstructor The provider class constructor
@@ -24,6 +24,7 @@ export function createScriptBasedProviderFactory(
   providerConstructor: new (scriptPath: string, options: ProviderOptions) => ApiProvider,
 ) {
   return {
+    usesLocalScript: true,
     test: (providerPath: string) => {
       // Test if path matches the prefix or file extension pattern
       if (providerPath.startsWith(`${prefix}:`)) {
