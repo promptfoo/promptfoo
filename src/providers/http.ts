@@ -1885,23 +1885,19 @@ export class HttpProvider implements ApiProvider {
       return cached;
     }
 
-    // The owner sees its error. Waiters share the next attempt after the lock is released.
-    let pending = this.tokenRefreshLocks.get(cacheKey);
-    while (pending) {
-      try {
-        return await pending;
-      } catch {
-        pending = this.tokenRefreshLocks.get(cacheKey);
-      }
-    }
-
-    const refresh = Promise.resolve()
-      .then(refreshToken)
-      .finally(() => {
-        this.tokenRefreshLocks.delete(cacheKey);
-      });
-    this.tokenRefreshLocks.set(cacheKey, refresh);
-    return refresh;
+    const start = () => {
+      const refresh = Promise.resolve()
+        .then(refreshToken)
+        .finally(() => {
+          this.tokenRefreshLocks.delete(cacheKey);
+        });
+      this.tokenRefreshLocks.set(cacheKey, refresh);
+      return refresh;
+    };
+    // Waiters get one shared retry. A persistent failure must not cause one
+    // authentication request per waiting evaluation.
+    const pending = this.tokenRefreshLocks.get(cacheKey);
+    return pending ? pending.catch(() => this.tokenRefreshLocks.get(cacheKey) ?? start()) : start();
   }
 
   private async refreshFileTokenIfNeeded(

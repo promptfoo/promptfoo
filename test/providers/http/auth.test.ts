@@ -115,21 +115,22 @@ describe('token cache', () => {
       expect(cache.size).toBe(1);
     });
 
-    it('fails the originating call and shares a single retry among its waiters', async () => {
+    it.each(['retry-token', null])('limits waiters to one retry returning %s', async (token) => {
       const first = createDeferred<string | null>();
-      const issue = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue('retry-token');
+      const issue = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(token);
       const { send, failure } = setup(kind, issue);
       const origin = send('alice');
       await vi.waitFor(() => expect(issue).toHaveBeenCalledOnce());
-      const waiters = [send('alice'), send('alice')];
+      const waiters = Promise.allSettled([send('alice'), send('alice')]);
       first.resolve(null);
       await expect(origin).rejects.toThrow(failure);
-      await expect(Promise.all(waiters)).resolves.toEqual([
-        'Bearer retry-token',
-        'Bearer retry-token',
-      ]);
+      for (const result of await waiters) {
+        expect(result).toMatchObject(
+          token ? { status: 'fulfilled', value: 'Bearer retry-token' } : { status: 'rejected' },
+        );
+      }
       expect(issue).toHaveBeenCalledTimes(2);
-      expect(http).toHaveBeenCalledTimes(4);
+      expect(http).toHaveBeenCalledTimes(token ? 4 : 2);
     });
 
     it('returns each refreshed token to its caller even when the 256-entry cache evicts it', async () => {
