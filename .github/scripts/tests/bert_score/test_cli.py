@@ -1,7 +1,6 @@
 """Run both example configs with a tiny local model and the real BERTScore scorer."""
 
 import json
-import math
 import os
 import re
 import shutil
@@ -160,27 +159,25 @@ class BertscoreCliTest(unittest.TestCase):
                 output_path = root / f"results-{index}.json"
                 run_cli(config_path, output_path, env)
                 results = json.loads(output_path.read_text())["results"]["results"]
-                if sorted(result["testIdx"] for result in results) != list(
-                    range(len(config["tests"]))
-                ):
-                    raise AssertionError("Expected one evaluation result per test case")
+                self.assertCountEqual(
+                    [r["testIdx"] for r in results], range(len(config["tests"]))
+                )
                 for result in results:
                     expected = config["tests"][result["testIdx"]]["vars"]
-                    if result["vars"]["reference"] != expected["reference"]:
-                        raise AssertionError(
-                            "Reference values changed during config evaluation"
-                        )
-                    if (
-                        not result["success"]
-                        or not math.isclose(result["score"], 1, abs_tol=1e-5)
-                        or result.get("error")
-                        or result["response"].get("error")
-                    ):
-                        raise AssertionError(
-                            f"Real BERTScore assertion failed: {result}"
-                        )
-                    if result["response"].get("output") != expected["smokeOutput"]:
-                        raise AssertionError("Unexpected provider output")
+                    self.assertEqual(result["vars"]["reference"], expected["reference"])
+                    response = result["response"]
+                    self.assertEqual(response["output"], expected["smokeOutput"])
+                    self.assertTrue(result["success"], result)
+                    self.assertFalse(result.get("error") or response.get("error"))
+                    self.assertAlmostEqual(result["score"], 1, delta=1e-5)
+
+                    # Echo also scores 1 if the assertion was accidentally removed.
+                    (grade,) = result["gradingResult"]["componentResults"]
+                    assertion = grade["assertion"]
+                    self.assertEqual(assertion["type"], "python")
+                    self.assertEqual(assertion["value"], "file://bertscore_check.py")
+                    self.assertTrue(grade["pass"], grade)
+                    self.assertAlmostEqual(grade["score"], 1, delta=1e-5)
 
 
 if __name__ == "__main__":
