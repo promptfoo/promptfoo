@@ -636,6 +636,9 @@ async function doGenerateRedteamInternal(
     providerTargetIds,
   );
   const targetIds = redteamGenerationContext.providerTargetIds;
+  const [first, ...rest] = testSuite.prompts.map((prompt) => prompt.raw);
+  invariant(first !== undefined, 'Red team generation requires at least one prompt');
+  const prompts: SynthesizeOptions['prompts'] = [first, ...rest];
   const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   const cloudTargetDatabaseId = redteamGenerationContext.cloudTargetId;
 
@@ -725,7 +728,7 @@ async function doGenerateRedteamInternal(
               },
             },
             numTests: config.numTests,
-            prompts: testSuite.prompts.map((prompt) => prompt.raw),
+            prompts,
             maxConcurrency: config.maxConcurrency,
             delay: config.delay,
             abortSignal: options.abortSignal,
@@ -793,7 +796,7 @@ async function doGenerateRedteamInternal(
         purpose: effectivePurpose,
         retryDefaults: defaults,
         numTests: config.numTests,
-        prompts: testSuite.prompts.map((prompt) => prompt.raw),
+        prompts,
         maxConcurrency: config.maxConcurrency,
         delay: config.delay,
         abortSignal: options.abortSignal,
