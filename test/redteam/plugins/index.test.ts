@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearCache, withCacheEnabled } from '../../../src/cache';
+import { clearCache, getCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
 import { ALL_PLUGINS, CANARY_BREAKING_STRATEGY_IDS } from '../../../src/redteam/constants';
@@ -139,6 +139,31 @@ describe('remote generation', () => {
     ]);
   });
 
+  it.each([
+    { result: [], expected: [] },
+    { result: 'invalid', expected: [] },
+    { result: [null], expected: [] },
+    { result: [{ vars: {} }], expected: [] },
+    { result: [{ vars: { query: '  ' } }], expected: [] },
+    { result: [null, test], expected: [test] },
+  ])('keeps usable rows but skips caching $result', async ({ result, expected }) => {
+    const write = vi.spyOn(getCache(), 'set');
+    const usage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    http
+      .mockResolvedValueOnce(Response.json({ result, tokenUsage: { total: 3 } }))
+      .mockResolvedValueOnce(Response.json({ result: [test], tokenUsage: { total: 8 } }));
+
+    await withCacheEnabled(true, async () => {
+      expect(await generate('ssrf', { provider })).toMatchObject(expected);
+      expect(write).not.toHaveBeenCalled();
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+    });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
+  });
+
   it('counts the cached generation in the scan footprint but incurs only the initial request', async () => {
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
@@ -156,6 +181,48 @@ describe('remote generation', () => {
       cached: 28,
       numRequests: 4,
       incurredTokenUsage: tokenUsage,
+    });
+  });
+
+  describe.each(['contracts', 'harmful:insults'])('blocked %s generation', (key) => {
+    it.each([
+      {
+        kind: 'HTML',
+        body: '<html>private block page</html>',
+        ray: 'd15ea5e00042cafe-SFO',
+        total: 0,
+        message: /HTTP 403\)\. .*d15ea5e00042cafe-SFO/,
+      },
+      {
+        kind: 'JSON',
+        body: JSON.stringify({
+          error: 'CLI team context is not authorized',
+          tokenUsage: { total: 11 },
+        }),
+        ray: 'private identifier',
+        total: 11,
+        message: /HTTP 403\): CLI team context is not authorized\. /,
+      },
+    ])('reports the $kind denial once', async ({ body, ray, total, message }) => {
+      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'warn'), vi.spyOn(logger, 'error')];
+      http.mockResolvedValueOnce(new Response(body, { status: 403, headers: { 'cf-ray': ray } }));
+      const usage = {};
+      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+      const result = generate(key, { provider, config: { maxCharsPerMessage: 500 } });
+      await expect(result).rejects.toThrow(message);
+      await expect(result).rejects.not.toThrow('private');
+      expect(http).toHaveBeenCalledOnce();
+      expect(usage).toMatchObject({ total, numRequests: 1 });
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private');
+    });
+
+    it('preserves the denial when the response body is interrupted', async () => {
+      const body = new ReadableStream({
+        start: (controller) => controller.error(new TypeError('terminated')),
+      });
+      http.mockResolvedValueOnce(new Response(body, { status: 403 }));
+      await expect(generate(key)).rejects.toThrow('HTTP 403');
+      expect(http).toHaveBeenCalledOnce();
     });
   });
 
@@ -257,7 +324,10 @@ describe('remote document inputs', () => {
   it('rejects raw prompts from an older server and identifies the endpoint to upgrade', async () => {
     http.mockResolvedValueOnce(Response.json({ result: [{ vars: { query } }] }));
     const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
-    expect(await generate('ssrf', { config: { inputs } })).toEqual([]);
+    const write = vi.spyOn(getCache(), 'set');
+    const tests = await withCacheEnabled(true, () => generate('ssrf', { config: { inputs } }));
+    expect(tests).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining(
         'remote multi-input materialization support from a newer Promptfoo server',

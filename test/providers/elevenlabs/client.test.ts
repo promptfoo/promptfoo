@@ -1,3 +1,5 @@
+import { STATUS_CODES } from 'node:http';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { ElevenLabsClient } from '../../../src/providers/elevenlabs/client';
@@ -189,10 +191,13 @@ describe('ElevenLabs HTTP client', () => {
     [401, ElevenLabsAuthError],
     [429, ElevenLabsRateLimitError],
     [500, ElevenLabsAPIError],
+    [503, ElevenLabsAPIError],
   ] as const)(
     'returns the typed diagnostic for HTTP %s without replaying the request',
     async (status, category) => {
-      send.mockResolvedValueOnce(new Response('diagnostic', { status }));
+      send.mockResolvedValueOnce(
+        new Response('diagnostic', { status, statusText: STATUS_CODES[status] }),
+      );
       const response = client.post('/create', {}, { allowRetriesForNonIdempotent: status === 401 });
       await expect(response).rejects.toThrow(category);
       await expect(response).rejects.toThrow('diagnostic');

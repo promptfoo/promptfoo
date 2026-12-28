@@ -69,16 +69,16 @@ const allowedSkippedTests: AllowedSkip[] = [
     reason: 'Symlink and filesystem FIFO protection exercises the POSIX credential writer',
   },
   {
+    file: 'providers/claude-agent-sdk.test.ts',
+    kind: 'skipIf',
+    linePattern: /^describe\.skipIf\(process\.platform === 'win32'\)\('bundled Bash permissions'/,
+    reason: 'The bundled CLI runs Bash commands with /bin/bash and an isolated Unix PATH',
+  },
+  {
     file: 'providers/openai-codex-sdk.e2e.test.ts',
     kind: 'skip',
     linePattern: /hasApiKey && hasSdk \? describe : describe\.skip/,
     reason: 'E2E coverage requires an API key and optional Codex SDK dependency',
-  },
-  {
-    file: 'providers/opencode-sdk.spawn-env.test.ts',
-    kind: 'skip',
-    linePattern: /hasSdk && canSpawnStub \? describe : describe\.skip/,
-    reason: 'Real-SDK spawn contract needs the optional OpenCode SDK and a POSIX stub CLI on PATH',
   },
   {
     file: 'smoke/regression-0120.test.ts',

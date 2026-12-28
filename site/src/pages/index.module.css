@@ -653,16 +653,13 @@ html {
   transition: filter 0.3s ease;
 }
 
-[data-theme='dark'] .asSeenOnLogoInline {
+[data-theme='dark'] .asSeenOnLogoInline,
+[data-theme='dark'] .asSeenOnCard:hover .asSeenOnLogoInline {
   filter: invert(100%);
 }
 
 .asSeenOnCard:hover .asSeenOnLogoInline {
   filter: grayscale(0%);
-}
-
-[data-theme='dark'] .asSeenOnCard:hover .asSeenOnLogoInline {
-  filter: invert(100%);
 }
 
 .asSeenOnContent p {
@@ -1494,7 +1491,8 @@ html {
   margin: 0 auto 2.5rem;
 }
 
-[data-theme='dark'] .finalCTASubtitle {
+[data-theme='dark'] .finalCTASubtitle,
+[data-theme='dark'] .finalCTATrust {
   color: #e0e0e0;
 }
 
@@ -1510,10 +1508,6 @@ html {
   font-size: 1rem;
   color: var(--pf-dark-base);
   opacity: 0.75;
-}
-
-[data-theme='dark'] .finalCTATrust {
-  color: #e0e0e0;
 }
 
 @media screen and (max-width: 768px) {
