@@ -1,15 +1,19 @@
 exports.customFunction = (output) => {
-  const words = output.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
-  const banana = words.includes('banana') || words.includes('bananas');
-  const yellow = words.includes('yellow');
+  const words = new Set(output.toLowerCase().match(/[\p{L}\p{N}_]+/gu));
+  const namedScores = {
+    banana: Number(words.has('banana') || words.has('bananas')),
+    yellow: Number(words.has('yellow')),
+  };
+  const score = (namedScores.banana + namedScores.yellow) / 2;
   return {
-    pass: banana && yellow,
-    score: (Number(banana) + Number(yellow)) / 2,
+    pass: score === 1,
+    score,
     reason: 'Expected banana and yellow',
-    namedScores: { banana: Number(banana), yellow: Number(yellow) },
-    componentResults: [
-      { pass: banana, score: Number(banana), reason: 'Expected banana' },
-      { pass: yellow, score: Number(yellow), reason: 'Expected yellow' },
-    ],
+    namedScores,
+    componentResults: Object.entries(namedScores).map(([word, score]) => ({
+      pass: Boolean(score),
+      score,
+      reason: `Expected ${word}`,
+    })),
   };
 };

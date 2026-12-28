@@ -2,16 +2,15 @@ import re
 
 
 def get_assert(output: str, context: dict) -> dict:
-    words = set(re.findall(r"\w+", output.casefold()))
-    banana = bool(words & {"banana", "bananas"})
-    yellow = "yellow" in words
+    words = set(re.findall(r"\w+", output.lower()))
+    scores = {"banana": int("banana" in words or "bananas" in words), "yellow": int("yellow" in words)}
     return {
-        "pass_": banana and yellow,
-        "score": (int(banana) + int(yellow)) / 2,
+        "pass_": all(scores.values()),
+        "score": sum(scores.values()) / len(scores),
         "reason": "Expected banana and yellow",
-        "named_scores": {"banana": int(banana), "yellow": int(yellow)},
+        "named_scores": scores,
         "component_results": [
-            {"pass_": banana, "score": int(banana), "reason": "Expected banana"},
-            {"pass_": yellow, "score": int(yellow), "reason": "Expected yellow"},
+            {"pass_": bool(score), "score": score, "reason": f"Expected {word}"}
+            for word, score in scores.items()
         ],
     }

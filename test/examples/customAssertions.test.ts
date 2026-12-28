@@ -19,6 +19,7 @@ describe.each([
     ['yellow', false, 0.5, 0, 1],
     ['yellowish', false, 0, 0, 0],
     ['yellow bananébanana', false, 0.5, 0, 1],
+    ['yellow bananaſ', false, 0.5, 0, 1],
   ] as const)('grades both components of %s', async (output, pass, score, banana, yellow) => {
     const result = await runAssertion({
       providerResponse: { output },
