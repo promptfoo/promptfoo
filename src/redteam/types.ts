@@ -5,6 +5,13 @@ import { isValidPolicyId } from './plugins/policy/validators';
 
 import type { EventSource } from '../types/eventSource';
 import type { ApiProvider, ProviderOptions, RemoteGenerationContext } from '../types/providers';
+import type { RedteamStrategyObject } from './strategyConfig';
+
+export {
+  type RedteamStrategyObject,
+  type StrategyConfig,
+  StrategyConfigSchema,
+} from './strategyConfig';
 
 // Re-export Inputs from shared to maintain backwards compatibility
 export { type Inputs, InputsSchema };
@@ -166,19 +173,6 @@ export const PluginConfigSchema = z.object({
 
 export type PluginConfig = z.infer<typeof PluginConfigSchema>;
 
-export const StrategyConfigSchema = z
-  .object({
-    enabled: z.boolean().optional(),
-    plugins: z.array(z.string()).optional(),
-    numTests: z.number().int().min(0).finite().optional(),
-    // Allow arbitrary extra fields for strategy configs
-    // Use .catchall to accept any additional unknown properties
-    // See: https://github.com/colinhacks/zod#catchall
-  })
-  .catchall(z.unknown());
-
-export type StrategyConfig = z.infer<typeof StrategyConfigSchema>;
-
 export const ConversationMessageSchema = z.object({
   role: z.enum(['assistant', 'user']),
   content: z.string(),
@@ -211,10 +205,6 @@ export type RedteamPluginObject = ConfigurableObject &
   };
 export type RedteamPlugin = string | RedteamPluginObject;
 
-export type RedteamStrategyObject = {
-  id: string;
-  config?: StrategyConfig;
-};
 export type RedteamStrategy = string | RedteamStrategyObject;
 
 export interface PluginActionParams {

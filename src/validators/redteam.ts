@@ -30,7 +30,7 @@ import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../redteam/cons
 import {
   isCustomStrategy,
   isStrategyCollection,
-  matchesStrategyPluginScope,
+  matchesStrategy,
 } from '../redteam/constants/strategies';
 import { isJavascriptFile } from '../validation/fileExtensions';
 import { ProviderSchema } from '../validators/providers';
@@ -188,6 +188,7 @@ export const RedteamStrategySchema = z.union([
   strategyIdSchema,
   z.object({
     id: strategyIdSchema,
+    exactTargets: z.boolean().optional(),
     config: z
       .record(z.string(), z.unknown())
       .optional()
@@ -280,15 +281,12 @@ export function getFrameworkStrategyDefaults(
     }
     const remaining = pluginIds.filter(
       (pluginId) =>
-        !overrides.some((strategy) =>
-          matchesStrategyPluginScope(
-            pluginId,
-            typeof strategy === 'string' ? undefined : strategy.config?.plugins,
-          ),
+        !overrides.some(
+          (strategy) => typeof strategy === 'string' || matchesStrategy(strategy, pluginId),
         ),
     );
     if (remaining.length > 0) {
-      defaults.push({ id, config: { plugins: remaining } });
+      defaults.push({ id, exactTargets: true, config: { plugins: remaining } });
     }
   }
   return defaults;

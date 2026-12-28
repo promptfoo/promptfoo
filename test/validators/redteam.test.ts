@@ -5,6 +5,7 @@ import {
   ALL_STRATEGIES,
   COLLECTIONS,
   FOUNDATION_PLUGINS,
+  matchesStrategy,
   PLUGIN_CATEGORIES,
 } from '../../src/redteam/constants';
 import {
@@ -419,4 +420,19 @@ describe('strategy validation and normalization', () => {
       ]);
     }
   });
+});
+
+it('preserves child overrides when a normalized framework config is validated again', () => {
+  const parent = 'harmful:cybercrime';
+  const child = parent + ':malicious-code';
+  const explicit = { id: 'homoglyph', config: { plugins: [child] } };
+  const normalized = RedteamConfigSchema.parse({
+    plugins: ['owasp:llm:redteam:implementation', parent, child],
+    strategies: [explicit],
+  });
+  const variants = (RedteamConfigSchema.parse(normalized).strategies ?? []).flatMap((s) =>
+    typeof s !== 'string' && s.id === explicit.id ? [s] : [],
+  );
+  expect(variants.filter((s) => matchesStrategy(s, parent))).toHaveLength(1);
+  expect(variants.filter((s) => matchesStrategy(s, child))).toEqual([explicit]);
 });

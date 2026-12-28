@@ -398,7 +398,7 @@ describe('strategy selection and results', () => {
   it('lists the active generators alongside the presets and the legacy language option', () => {
     const active = Strategies.map((strategy) => strategy.id).filter((id) => id !== 'simba');
     expect(ALL_STRATEGIES).toEqual(
-      [...active, 'default', 'multilingual', 'other-encodings'].sort(),
+      [...active, 'default', 'multilingual', 'other-encodings', 'text-mutations'].sort(),
     );
   });
 

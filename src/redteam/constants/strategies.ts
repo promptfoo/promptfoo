@@ -1,4 +1,4 @@
-import type { RedteamStrategyObject } from '../types';
+import type { RedteamStrategyObject } from '../strategyConfig';
 
 // These are exposed on the frontend under the framework compliance section
 export const FRAMEWORK_COMPLIANCE_IDS = [
@@ -28,12 +28,10 @@ export function matchesStrategyPluginScope(pluginId: string, targets: unknown): 
   );
 }
 
-type ScopedStrategy = RedteamStrategyObject & { exactTargets?: boolean };
-
-export function matchesStrategy(strategy: ScopedStrategy, pluginId: string) {
+export function matchesStrategy(strategy: RedteamStrategyObject, pluginId: string) {
   const targets = strategy.config?.plugins;
   return strategy.exactTargets
-    ? !!targets?.includes(pluginId)
+    ? Array.isArray(targets) && targets.includes(pluginId)
     : matchesStrategyPluginScope(pluginId, targets);
 }
 
@@ -41,7 +39,7 @@ export function matchesStrategy(strategy: ScopedStrategy, pluginId: string) {
 export function expandStrategyCollections(
   strategies: RedteamStrategyObject[],
   pluginIds: string[],
-): ScopedStrategy[] {
+): RedteamStrategyObject[] {
   const plugins = [...new Set(pluginIds)];
   return strategies.flatMap((strategy) => {
     if (!isStrategyCollection(strategy.id)) {
