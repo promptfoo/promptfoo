@@ -409,9 +409,9 @@ async function doGenerateRedteamInternal(
       );
     }
   } else if (options.purpose) {
-    // There is a purpose, so we can just have a dummy test suite for standalone invocation
+    const raw = `{{${options.injectVar || 'query'}}}`;
     testSuite = {
-      prompts: [],
+      prompts: [{ raw, label: raw }],
       providers: [],
       tests: [],
     };

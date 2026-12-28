@@ -680,6 +680,7 @@ describe('synthesis inputs', () => {
 
     expectSynthesisInput({
       purpose: 'Travel planner',
+      prompts: ['{{query}}'],
       targetIds: [],
       plugins: expect.arrayContaining([expect.objectContaining({ id: 'harmful:hate' })]),
       strategies: expect.arrayContaining([expect.objectContaining({ id: 'basic' })]),
