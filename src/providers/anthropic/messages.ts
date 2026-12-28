@@ -123,10 +123,8 @@ function initialThrottle(err: APIError, error: string): ProviderResponse {
       return { error, metadata: { rateLimitRetryable: false } };
     }
   }
-  return {
-    error,
-    metadata: { rateLimitKind: /quota exceeded:/i.test(error) ? 'quota' : 'rate_limit' },
-  };
+  const quota = /\bquota exceeded\b/i.test(error);
+  return { error, metadata: { rateLimitKind: quota ? 'quota' : 'rate_limit' } };
 }
 
 /** The request parameters as sent, which can differ from the config (defaults, dropped params). */
@@ -1349,7 +1347,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       let error = `API call error: ${message}`;
       const lastResponse = responses[responses.length - 1];
       const api = err instanceof APIError ? err : undefined;
-      const veto = api?.headers?.get('x-should-retry') === 'false';
+      const veto = api?.headers?.get('x-should-retry')?.toLowerCase() === 'false';
       if (api?.type && typeof api.apiMessage === 'string' && api.apiMessage.trim()) {
         const status = api.status ? `, status ${api.status}` : '';
         error = `API call error: ${api.apiMessage}${status}, type ${api.type}`;
