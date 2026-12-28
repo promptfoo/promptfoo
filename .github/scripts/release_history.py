@@ -5,6 +5,7 @@ import os
 import re
 import sys
 
+from release_note_links import parse_markdown
 from release_notes import COMPONENTS, extract, gh, run
 
 RELEASE_TYPES = {"feat", "feature", "fix", "perf", "revert"}
@@ -53,22 +54,19 @@ def changes_since(tag, base, component):
 
 
 def references(notes, repo):
-    # Count bare references and link destinations. A foreign PR with a local-looking
+    # Count visible text and link destinations. A foreign PR with a local-looking
     # label or a SHA in a hidden comment must not satisfy the release inventory.
-    notes = re.sub(r"<!--.*?(?:-->|\Z)|\[[^\]\n]*\]", "", notes, flags=re.S)
+    parsed = parse_markdown(notes)
     local = re.compile(
         re.escape(f"https://github.com/{repo}/")
         + r"(?:commit/([a-f\d]{7,40})|(?:pull|issues)/(\d+))/?(?:[?#].*)?",
         re.I,
     )
 
-    def local_reference(url):
-        ref = local.fullmatch(url[0])
-        if not ref:
-            return " "
-        return ref[1] or f"#{ref[2]}"
-
-    notes = re.sub(r"https?://[^\s)>\]]+", local_reference, notes, flags=re.I)
+    notes = parsed["text"]
+    for url in parsed["urls"]:
+        if ref := local.fullmatch(url):
+            notes += " " + (ref[1] or f"#{ref[2]}")
     shas = tuple(re.findall(r"\b[a-f\d]{7,40}\b", notes.lower()))
     pulls = set(re.findall(r"(?<![\w/])#(\d+)\b", notes))
     return shas, pulls

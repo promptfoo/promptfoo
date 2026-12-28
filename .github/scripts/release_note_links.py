@@ -31,13 +31,13 @@ class Page(HTMLParser):
         )
 
 
-def rendered_links(markdown):
+def parse_markdown(markdown):
     # Actions installs a fixed, protected copy outside the checkout. The parser
     # reads Markdown on stdin without loading project config or any credentials.
     tools = (
         Path(os.environ["RUNNER_TEMP"]) / "prettier-install"
         if "RUNNER_TEMP" in os.environ
-        else Path.cwd()
+        else Path(__file__).resolve().parents[2]
     )
     result = subprocess.check_output(
         ["node", Path(__file__).with_name("release_note_markdown.mjs"), tools],
@@ -46,7 +46,11 @@ def rendered_links(markdown):
         timeout=45,
         env={"PATH": os.environ["PATH"]},
     )
-    parsed = json.loads(result)
+    return json.loads(result)
+
+
+def rendered_links(markdown):
+    parsed = parse_markdown(markdown)
     links = Page("\n".join(parsed["html"])).links
     links.update(quote(url, safe=":/?#[]@!$&'()*+,;=%") for url in parsed["urls"])
     return links

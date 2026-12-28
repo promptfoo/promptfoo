@@ -66,7 +66,7 @@ describe('release-please automation', () => {
       { input: markdown, encoding: 'utf8' },
     );
     expect(parsed.status, parsed.stderr).toBe(0);
-    expect(JSON.parse(parsed.stdout)).toEqual({
+    expect(JSON.parse(parsed.stdout)).toMatchObject({
       urls: ['https://example.org/path(a)', 'https://example.org/guide#upgrade'],
       html: ['<img src="https://example.org/logo.png" data-canonical-src="ignored">'],
     });

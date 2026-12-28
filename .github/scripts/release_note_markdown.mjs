@@ -8,20 +8,25 @@ const { parsers } = await import(pathToFileURL(plugin));
 const root = await parsers.markdown.parse(readFileSync(0, 'utf8'));
 const urls = [];
 const html = [];
+const text = [];
 const used = new Set();
 const definitions = new Map();
 
-function visit(node) {
+function visit(node, inLink = false) {
   if (node.type === 'link' || node.type === 'image') {
     urls.push(node.url);
+    inLink = true;
   } else if (node.type === 'linkReference' || node.type === 'imageReference') {
     used.add(node.identifier);
+    inLink = true;
   } else if (node.type === 'definition' && !definitions.has(node.identifier)) {
     definitions.set(node.identifier, node.url);
   } else if (node.type === 'html') {
     html.push(node.value);
+  } else if (node.type === 'text' && !inLink) {
+    text.push(node.value);
   }
-  node.children?.forEach(visit);
+  node.children?.forEach((child) => visit(child, inLink));
 }
 
 visit(root);
@@ -30,4 +35,4 @@ for (const id of used) {
     urls.push(definitions.get(id));
   }
 }
-process.stdout.write(JSON.stringify({ urls, html }));
+process.stdout.write(JSON.stringify({ urls, html, text: text.join('\n') }));

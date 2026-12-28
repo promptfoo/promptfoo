@@ -528,6 +528,9 @@ jobs:
           # shellcheck disable=SC2046
           "$RUNNER_TEMP/promptfoo-ci-tools/node_modules/.bin/madge" $(git ls-files '*.ts') --circular
 
+      - name: Test release tooling with the installed parser
+        run: env -u RUNNER_TEMP python -m unittest discover -s .github/scripts -p 'test_release*.py'
+
       - name: Check architecture boundaries
         run: |
           npm run architecture:check
@@ -655,7 +658,6 @@ jobs:
       - name: Run Tests
         run: |
           python -m unittest discover -s src/python -p '*_test.py'
-          python -m unittest discover -s .github/scripts -p 'test_release*.py'
 
   docs:
     name: Build Docs

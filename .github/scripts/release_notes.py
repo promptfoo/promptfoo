@@ -20,6 +20,7 @@ COMPONENTS = {
         "code-scan-action-",
     ),
 }
+BOT = "promptfoobot[bot]"
 BRANCH_PREFIX = "release-please--branches--main--components--"
 HEADER = re.compile(r"^## \[(\d+\.\d+\.\d+)\](?:\([^\n]+\))?[^\n]*$", re.M)
 DISCLOSURE = "<details>\n<summary>All changes</summary>"
@@ -197,18 +198,19 @@ def version_at(head, path):
     return version
 
 
-def component_for(pr, repo):
-    branch = pr["head"]["ref"]
-    component = branch.removeprefix(BRANCH_PREFIX)
+def component_for(pr, repo, *, merged=False):
+    """Recognize only release-bot branches in this repository."""
+    eligible = pr["merged_at"] if merged else pr["state"] == "open"
     if (
-        pr["state"] == "open"
+        eligible
+        and pr["user"]["login"] == BOT
         and pr["base"]["ref"] == "main"
-        and pr["head"]["repo"]["full_name"] == repo
-        and pr["user"]["login"] == "promptfoobot[bot]"
-        and branch == BRANCH_PREFIX + component
-        and component in COMPONENTS
+        and pr["base"]["repo"]["full_name"] == repo
+        and (pr["head"]["repo"] or {}).get("full_name") == repo
     ):
-        return component
+        for name in COMPONENTS:
+            if pr["head"]["ref"] == BRANCH_PREFIX + name:
+                return name
     return None
 
 

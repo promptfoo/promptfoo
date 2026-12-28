@@ -11,28 +11,12 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from release_notes import gh, gh_rows
+from release_notes import BOT, BRANCH_PREFIX, component_for, gh, gh_rows
 
 SOURCE = "promptfoo/promptfoo"
 MIRROR = "promptfoo/code-scan-action"
-BRANCH = "release-please--branches--main--components--"
-BOT = "promptfoobot[bot]"
 MARKER = "<!-- promptfoo-release-publication -->"
 PENDING = "Publication verification is incomplete"
-
-
-def component(pr):
-    if (
-        pr["merged_at"]
-        and pr["user"]["login"] == BOT
-        and pr["base"]["ref"] == "main"
-        and pr["base"]["repo"]["full_name"] == SOURCE
-        and (pr["head"]["repo"] or {}).get("full_name") == SOURCE
-    ):
-        for name in ("promptfoo", "code-scan-action"):
-            if pr["head"]["ref"] == BRANCH + name:
-                return name
-    return None
 
 
 def status_comment(number):
@@ -51,13 +35,13 @@ def candidates(number, sha):
         return [
             pr["number"]
             for pr in gh(f"repos/{SOURCE}/commits/{sha}/pulls")
-            if pr["merge_commit_sha"] == sha and component(pr)
+            if pr["merge_commit_sha"] == sha and component_for(pr, SOURCE, merged=True)
         ]
 
     # Recover recent releases missing their first report and older open mirrors.
     since = datetime.now(timezone.utc).date() - timedelta(days=7)
     query = (
-        f"repo:{SOURCE} is:pr is:merged author:app/promptfoobot head:{BRANCH} "
+        f"repo:{SOURCE} is:pr is:merged author:app/promptfoobot head:{BRANCH_PREFIX} "
         f'(merged:>={since} OR in:comments "{PENDING}")'
     )
     params = urlencode({"q": query, "advanced_search": "true", "per_page": 100})
@@ -258,7 +242,7 @@ def report(name, sha):
 
 def prepare(number, directory, *, pending_only=False):
     pr = gh(f"repos/{SOURCE}/pulls/{number}")
-    name = component(pr)
+    name = component_for(pr, SOURCE, merged=True)
     if not name:
         raise ValueError(
             "Expected a merged release-please PR from the source repository"

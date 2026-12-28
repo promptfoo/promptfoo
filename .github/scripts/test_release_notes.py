@@ -151,7 +151,7 @@ class NotesTests(unittest.TestCase):
     def test_no_remote_writes_for_other_prs(self):
         pr = {
             "state": "open",
-            "base": {"ref": "main"},
+            "base": {"ref": "main", "repo": {"full_name": REPO}},
             "user": {"login": "example"},
             "head": {
                 "sha": "abcd",

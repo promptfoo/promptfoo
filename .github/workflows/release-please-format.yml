@@ -28,8 +28,9 @@ jobs:
        github.event.pull_request.user.login == 'promptfoobot[bot]' &&
        startsWith(github.event.pull_request.head.ref, 'release-please--branches--main--components--')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.issue.state == 'open' &&
        github.event.issue.user.login == 'promptfoobot[bot]' &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
        (startsWith(github.event.comment.body, '<!-- reviewed-release-notes -->') ||
         startsWith(github.event.changes.body.from, '<!-- reviewed-release-notes -->')))
     runs-on: ubuntu-latest
@@ -62,7 +63,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/notes-plan.json" ]]; then echo "update=true" >> "$GITHUB_OUTPUT"; fi
       - name: Create App token for the reviewed changelog and PR preview
         if: steps.prepare.outputs.update == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}

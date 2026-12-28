@@ -15,7 +15,7 @@ PR = {
     "merge_commit_sha": SOURCE_SHA,
     "user": {"login": status.BOT},
     "base": {"ref": "main", "repo": {"full_name": status.SOURCE}},
-    "head": {"ref": status.BRANCH + "promptfoo", "repo": {"full_name": status.SOURCE}},
+    "head": {"ref": status.BRANCH_PREFIX + "promptfoo", "repo": {"full_name": status.SOURCE}},
 }
 SUCCESS = {
     "status": "completed",
