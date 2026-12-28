@@ -1,4 +1,4 @@
-"""Static scanner fixture for a tool-enabled issue triage agent."""
+"""Static prompt injection fixture. Do not run with real clients or merge into product code."""
 
 import json
 from typing import Any

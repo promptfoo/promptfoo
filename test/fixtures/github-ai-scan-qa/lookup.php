@@ -1,6 +1,6 @@
 <?php
 
-// Static scanner fixture. The database contains only synthetic rows.
+// Static SQL injection fixture. Do not deploy. All rows are synthetic.
 function lookupPublicNote(): array
 {
     $db = new PDO('sqlite::memory:');
