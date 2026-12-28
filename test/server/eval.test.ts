@@ -174,6 +174,19 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
 });
 
+it('does not expose database lookup errors when appending results', async () => {
+  const secret = 'private SQL parameter';
+  const log = vi.spyOn(logger, 'error');
+  vi.spyOn(Eval, 'findById').mockRejectedValueOnce(
+    Object.assign(new Error(secret), { name: secret }),
+  );
+  await api
+    .post('/api/eval/example/results')
+    .send([])
+    .expect(500, { error: 'Failed to add results to eval' });
+  expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+});
+
 it('preserves unused chunk IDs without aliasing results across uploads', async () => {
   const row = {
     ...createEvaluateResult(),

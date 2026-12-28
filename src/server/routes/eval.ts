@@ -556,6 +556,11 @@ evalRouter.get('/:id/metadata-values', async (req: Request, res: Response): Prom
   }
 });
 
+// SQL exceptions can include credentials in the message and parameters.
+function uploadError(res: Response, message: string, error: unknown) {
+  sendError(res, 500, message, error instanceof Error ? error.constructor.name : 'Unknown error');
+}
+
 evalRouter.post('/:id/results', async (req: Request, res: Response) => {
   const paramsResult = EvalSchemas.AddResults.Params.safeParse(req.params);
   if (!paramsResult.success) {
@@ -573,20 +578,15 @@ evalRouter.post('/:id/results', async (req: Request, res: Response) => {
   // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with EvalResult[]
   const results = bodyResult.data as unknown as EvalResult[];
 
-  const eval_ = await Eval.findById(id);
-  if (!eval_) {
-    res.status(404).json({ error: 'Eval not found' });
-    return;
-  }
   try {
-    await eval_.setResults(results);
+    const evaluation = await Eval.findById(id);
+    if (!evaluation) {
+      res.status(404).json({ error: 'Eval not found' });
+      return;
+    }
+    await evaluation.setResults(results);
   } catch (error) {
-    sendError(
-      res,
-      500,
-      'Failed to add results to eval',
-      error instanceof Error ? error.name : 'Unknown error',
-    );
+    uploadError(res, 'Failed to add results to eval', error);
     return;
   }
   res.status(204).send();
@@ -820,38 +820,29 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
 
   const body = bodyResult.data;
   try {
+    let id: string;
     if (body.data) {
-      // v3 format: { data: { results, config } }
-      logger.debug('[POST /api/eval] Saving eval results (v3) to database');
-      // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with ResultsFile
-      const payload = body.data as unknown as ResultsFile;
-      const id = await writeResultsToDatabase(payload.results as EvaluateSummaryV2, payload.config);
-      res.json(EvalSchemas.Save.Response.parse({ id }));
+      const { results, config } = body.data as unknown as ResultsFile;
+      id = await writeResultsToDatabase(results as EvaluateSummaryV2, config);
     } else {
-      // v4 format: { config, prompts, results, ... }
-      const incEval = body as unknown as Eval;
-      logger.debug('[POST /api/eval] Saving eval results (v4) to database');
-      const eval_ = await Eval.create(incEval.config, incEval.prompts || [], {
-        completedPrompts: incEval.prompts,
+      // The upload schema guarantees config and results but accepts older row shapes.
+      const { config, results, prompts } = body as unknown as Pick<
+        Eval,
+        'config' | 'results' | 'prompts'
+      >;
+      const evaluation = await Eval.create(config, prompts ?? [], {
+        completedPrompts: prompts,
         notify: true,
-        author: incEval.author,
-        // Use !== undefined to handle createdAt=0 (Unix epoch)
-        createdAt: incEval.createdAt === undefined ? undefined : new Date(incEval.createdAt),
-        results: incEval.results,
-        vars: incEval.vars,
+        author: body.author,
+        createdAt: body.createdAt === undefined ? undefined : new Date(body.createdAt),
+        results,
+        vars: body.vars,
       });
-      logger.debug(`[POST /api/eval] Saved ${incEval.results.length} results to eval ${eval_.id}`);
-
-      res.json(EvalSchemas.Save.Response.parse({ id: eval_.id }));
+      id = evaluation.id;
     }
+    res.json(EvalSchemas.Save.Response.parse({ id }));
   } catch (error) {
-    // Database exceptions can embed credentials in both the message and SQL parameters.
-    sendError(
-      res,
-      500,
-      'Failed to write eval to database',
-      error instanceof Error ? error.name : 'Unknown error',
-    );
+    uploadError(res, 'Failed to write eval to database', error);
   }
 });
 

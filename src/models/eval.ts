@@ -1469,7 +1469,7 @@ export default class Eval {
       await db.transaction(async (tx) => {
         // Migrated databases may lack a unique index on result IDs. Re-sharing
         // a chunk must not make ratings or lookups target another evaluation.
-        const ids = results.map(({ id }) => id).filter((id) => id != null);
+        const ids = [...new Set(results.map(({ id }) => id).filter((id) => id != null))];
         if (!ids.length) {
           return insertEvalResults(tx, this.id, results);
         }
