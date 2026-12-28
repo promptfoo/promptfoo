@@ -3,16 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Dirent } from 'node:fs';
 
-import {
-  type AssertionValue,
-  type AtomicTestCase,
-  getFileAdapter,
-  type ProviderResponse,
-} from '../../../types/index';
+import { getFileAdapter } from '../../../types/providers';
 import { sha256 } from '../../../util/createHash';
 import { escapeRegExp } from '../../../util/text';
 
-import type { TraceData } from '../../../types/tracing';
+import type {
+  AssertionValue,
+  AtomicTestCase,
+  ProviderResponse,
+  TraceData,
+} from '../../../types/index';
 import type { CodingAgentPlugin } from '../../constants/codingAgents';
 import type { RedteamGradingContext } from '../../grading/types';
 
