@@ -774,11 +774,12 @@ function sanitizeCredentialText(
 
   // PowerShell variables and Docker ENV declarations have environment-specific
   // credential names. Withhold the entire field for multiline operands.
+  const commandEnv = /(?:^|[\s/;|&"'])(?:env|export|set)\s/i.test(value);
   for (const [, braced, environment, directive, shell, dotenv] of value.matchAll(
     /\$\{(?:\w+:)?([\w.-]+)\}\s*\+?=|\$env:([\w.-]+)\s*\+?=|^[ \t]*ENV[ \t]+([\w.-]+)[ \t]+|(?:^|[\s;"'])(\w+)=|^[ \t]*(?:export[ \t]+)?([\w.-]+)[ \t]*[:=]/gim,
   )) {
     const bare = shell ?? dotenv;
-    if (bare && (bare === 'key' || isCredentialAttributeKey(bare))) {
+    if (bare && ((bare === 'key' && !commandEnv) || isCredentialAttributeKey(bare))) {
       continue; // Ordinary assignments are handled by the field masker.
     }
     if (isCredentialAttributeKey(braced ?? environment ?? directive ?? bare, 'env')) {
