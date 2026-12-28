@@ -12,6 +12,7 @@ import {
 import { calculateOpenAIUsageCost } from '../openai/billing';
 import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
 import { isBedrockErgoProfile } from './routing';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -152,7 +153,7 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // Mistral
   'mistral.mistral-7b': { input: 0.15, output: 0.2 },
   'mistral.mixtral-8x7b': { input: 0.45, output: 0.7 },
-  'mistral.mistral-large': { input: 4, output: 12 },
+  'mistral.mistral-large-24': { input: 4, output: 12 },
   'mistral.mistral-small': { input: 1, output: 3 },
   'mistral.pixtral-large': { input: 2, output: 6 },
   // AI21 Jamba
@@ -518,6 +519,8 @@ export function isBedrockGrokRuntimeProfile(modelId: string): boolean {
   return /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.[67]$/.test(modelId.toLowerCase());
 }
 
+const invalidTokenCount = (count: number) => !Number.isSafeInteger(count) || count < 0;
+
 /**
  * Calculate cost based on model and token usage
  */
@@ -559,7 +562,7 @@ export function calculateBedrockCost(
       (arnRegion && region && arnRegion !== region) ||
       !sourceRegionPattern.test(sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
+        invalidTokenCount,
       ) ||
       cacheWrite1hTokens !== 0
     ) {
@@ -633,9 +636,7 @@ export function calculateBedrockCost(
     if (
       (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
       cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(invalidTokenCount)
     ) {
       return undefined;
     }
@@ -682,6 +683,24 @@ export function calculateBedrockCost(
     return (
       (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
     );
+  }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      cacheWrite1hTokens !== 0 ||
+      [promptTokens, completionTokens, promptTokens + completionTokens].some(invalidTokenCount)
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
@@ -754,6 +773,7 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
     !isClaudeFableOrMythos5Model(normalizedModelId) &&
