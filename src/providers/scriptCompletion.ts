@@ -101,37 +101,41 @@ export class ScriptCompletionProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const fileHashes = this.#script.getFileHashes();
-
-    if (fileHashes.length === 0) {
-      logger.warn(`Could not find any valid files in the command: ${this.#script.scriptPath}`);
-    }
-
+    requireLocalCommand(this.#script.command);
     const { value, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
-    const inputs = [
-      prompt,
-      safeJsonStringify(this.options ?? {}) as string,
-      safeJsonStringify(value === undefined ? {} : value) as string,
-    ];
-    const cache =
-      fileHashes.length && !usesCustomSerialization && isCacheEnabled()
-        ? await getCache()
-        : undefined;
-    const cacheKey = cache
-      ? `exec:${crypto.hash('sha256', JSON.stringify([this.#script.scriptPath, fileHashes, inputs]))}`
-      : '';
-    const cachedResult = await cache?.get(cacheKey);
+    const optionsJson = safeJsonStringify(this.options ?? {}) as string;
+    const contextJson = safeJsonStringify(value === undefined ? {} : value) as string;
+    // Scripts can treat any option or context field as a credential. Omitting
+    // those fields from a shared key could reuse another caller's response.
+    const run = async () => ({
+      output: await this.#script.run([prompt, optionsJson, contextJson]),
+    });
+    if (
+      optionsJson !== '{}' ||
+      contextJson !== '{}' ||
+      usesCustomSerialization ||
+      !isCacheEnabled()
+    ) {
+      return run();
+    }
+    const fileHashes = this.#script.getFileHashes();
+    if (!fileHashes.length) {
+      logger.warn('Cannot cache an exec provider without a hashable file.');
+      return run();
+    }
+    const cache = await getCache();
+    const cacheKey = `exec:${crypto.hash('sha256', JSON.stringify([this.#script.scriptPath, fileHashes, prompt]))}`;
+    const cachedResult = await cache.get(cacheKey);
     if (cachedResult) {
       return { ...JSON.parse(cachedResult as string), cached: true };
     }
 
-    const output = await this.#script.run(inputs);
-    const result = { output };
-    await cache?.set(cacheKey, JSON.stringify(result));
+    const result = await run();
+    await cache.set(cacheKey, JSON.stringify(result));
     return result;
   }
 }

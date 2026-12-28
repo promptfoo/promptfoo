@@ -162,3 +162,24 @@ it('does not replay a cached result instead of a custom context projection', asy
   }
   expect(cache.size).toBe(0);
 });
+
+it('bypasses the persistent cache for private inputs and never reuses another credential', async () => {
+  write('console.log(JSON.parse(process.argv.at(-1)).vars?.tenant ?? "from options")');
+  const cache = enableCache();
+  const target = new ScriptCompletionProvider(script);
+  for (const tenant of ['alpha', 'beta', 'alpha']) {
+    const context = {
+      prompt: { raw: prompt, label: 'test' },
+      vars: { tenant },
+      test: { metadata: { authorization: tenant } },
+    };
+    expect(await target.callApi(prompt, context)).toEqual({ output: tenant });
+  }
+  const configured = new ScriptCompletionProvider(script, {
+    id: 'exec',
+    config: { apiKey: 'private' },
+  });
+  await configured.callApi(prompt);
+  expect(cache.size).toBe(0);
+  expect(getCache).not.toHaveBeenCalled();
+});

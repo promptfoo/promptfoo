@@ -33,6 +33,8 @@ Your script receives three arguments:
 2. **options** - JSON string with provider configuration
 3. **context** - JSON string with test case variables, metadata, and evaluation info (see [Python provider context](/docs/providers/python#the-context-parameter) for the full structure)
 
+Ordinary evaluations pass context, so `exec:` runs the script on each call. Options and context can contain credentials, even in custom fields. With caching enabled, only calls with empty options, empty context, and a hashable script or file argument can reuse a response. Keep credentials out of the command and prompt.
+
 Here is an example of how to use a script provider:
 
 ```yaml
