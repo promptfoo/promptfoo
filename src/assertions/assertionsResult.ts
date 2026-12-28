@@ -131,7 +131,10 @@ const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 // and support from the surviving group occurrence settles only
 // the copy originating there; the copy from a dropped group is
 // the surviving occurrence of that alias.
-const flattenedCopyOriginParents = new WeakMap<GradingResult, GradingResult>();
+const flattenedCopyOriginParents = new WeakMap<
+  GradingResult,
+  { parent: GradingResult; childIndex: number }
+>();
 
 // Returned lists a scorer repeated as a whole received list, entry
 // for entry in order, marked while provenance stamps resolve. Only
@@ -754,8 +757,10 @@ function snapshotSavedNestedCopyOriginals(
           }
           const existing = ownDeeper.get(savedPath);
           if (existing) {
+            const known = new Set(existing.indexes);
             for (const index of indexes) {
-              if (!existing.indexes.includes(index)) {
+              if (!known.has(index)) {
+                known.add(index);
                 existing.indexes.push(index);
               }
             }
@@ -961,7 +966,8 @@ function recordedCopyProvenance(
       canonical,
       assertionKey,
       legacy,
-      originParent: flattenedCopyOriginParents.get(resolvedCopy),
+      originParent: flattenedCopyOriginParents.get(resolvedCopy)?.parent,
+      originChildIndex: flattenedCopyOriginParents.get(resolvedCopy)?.childIndex,
       originOriginal: flattenedCopyOriginals.get(resolvedCopy),
     });
     if (!legacy) {
@@ -1076,30 +1082,10 @@ function recordedCopyProvenance(
   const originPaths = new Map<CopyRecord, number[]>();
   {
     const neededParents = new Map<GradingResult, CopyRecord[]>();
-    // Child indexes by originating parent, built once per parent:
-    // searching the parent list per copy is quadratic on a wide
-    // component list with a copy per child.
-    const childIndexesByParent = new Map<GradingResult, Map<GradingResult, number>>();
     for (const record of records) {
       if (record.legacy || !record.originParent || !record.originOriginal) {
         continue;
       }
-      let childIndexes = childIndexesByParent.get(record.originParent);
-      if (!childIndexes) {
-        childIndexes = new Map();
-        const siblings = record.originParent.componentResults ?? [];
-        for (let index = 0; index < siblings.length; index++) {
-          if (!childIndexes.has(siblings[index])) {
-            childIndexes.set(siblings[index], index);
-          }
-        }
-        childIndexesByParent.set(record.originParent, childIndexes);
-      }
-      const childIndex = childIndexes.get(record.originOriginal);
-      if (childIndex === undefined) {
-        continue;
-      }
-      record.originChildIndex = childIndex;
       const parentKey = resolveIdentity(record.originParent);
       let list = neededParents.get(parentKey);
       if (!list) {
@@ -1169,8 +1155,46 @@ function recordedCopyProvenance(
             current = current.parent;
           }
           parentPath.reverse();
+          // Locate each origin child in the returned parent list,
+          // not the pre-callback snapshot: a serialized scorer can
+          // reorder the children, and the recorded index must name
+          // the returned occurrence. Copies of a child shared
+          // across sibling slots take the returned occurrence
+          // positions in originating slot order, so each copy
+          // keeps its own sibling path.
+          const positionsByIdentity = new Map<GradingResult, number[]>();
+          const returnedChildren = Array.isArray(node.componentResults)
+            ? node.componentResults
+            : [];
+          for (let index = 0; index < returnedChildren.length; index++) {
+            const child = returnedChildren[index];
+            if (!child || typeof child !== 'object') {
+              continue;
+            }
+            const identity = resolveIdentity(child);
+            let positions = positionsByIdentity.get(identity);
+            if (!positions) {
+              positions = [];
+              positionsByIdentity.set(identity, positions);
+            }
+            positions.push(index);
+          }
+          const waitingByIdentity = new Map<GradingResult, CopyRecord[]>();
           for (const record of waiting) {
-            originPaths.set(record, [...parentPath, record.originChildIndex!]);
+            const identity = resolveIdentity(record.originOriginal!);
+            let group = waitingByIdentity.get(identity);
+            if (!group) {
+              group = [];
+              waitingByIdentity.set(identity, group);
+            }
+            group.push(record);
+          }
+          for (const [identity, group] of waitingByIdentity) {
+            const positions = positionsByIdentity.get(identity) ?? [];
+            group.sort((a, b) => (a.originChildIndex ?? 0) - (b.originChildIndex ?? 0));
+            for (let rank = 0; rank < group.length && rank < positions.length; rank++) {
+              originPaths.set(group[rank], [...parentPath, positions[rank]]);
+            }
           }
           neededParents.delete(resolveIdentity(node));
           if (neededParents.size === 0) {
@@ -2209,7 +2233,7 @@ function retainedCopyEntryIndexes(
   }
   const identityOrigins = new Map<OccurrenceIdentity, Set<GradingResult>>();
   for (const index of candidateIndexes) {
-    const origin = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
+    const origin = flattenedCopyOriginParents.get(resolveIdentity(components[index]))?.parent;
     if (origin === undefined) {
       continue;
     }
@@ -2245,7 +2269,7 @@ function retainedCopyEntryIndexes(
       canonicalOf(components[index]),
       occurrenceAssertionKey(components[index], undefined),
     );
-    const originParent = flattenedCopyOriginParents.get(resolveIdentity(components[index]));
+    const originParent = flattenedCopyOriginParents.get(resolveIdentity(components[index]))?.parent;
     const sharedIdentity =
       originParent !== undefined && (identityOrigins.get(identity)?.size ?? 0) > 1;
     const cached = sharedIdentity
@@ -4164,6 +4188,7 @@ function stampComponentProvenance(
       // reordered is not a whole-list repeat and its clones claim
       // the allowance as usual.
       const wholeListRepeatEntries = new Set<GradingResult>();
+      const seenReceivedOwners = new Set<GradingResult>();
       for (const node of returned) {
         if (!Array.isArray(node.componentResults)) {
           continue;
@@ -4178,6 +4203,26 @@ function stampComponentProvenance(
         // skipped in a later no-op aggregation.
         if (receivedListsByOwner.get(node) === node.componentResults) {
           continue;
+        }
+        // A serialized owner clone still holds the list it was
+        // received with, entry for entry by stamp. It is the
+        // received occurrence, not a repeat of it, so it keeps
+        // its per occurrence roles. Only the first clone of an
+        // owner earns this: a second clone is a repeat.
+        const ownerId = provenanceId(node);
+        const issuedOwner = ownerId === undefined ? undefined : issued.get(ownerId);
+        if (issuedOwner && !seenReceivedOwners.has(issuedOwner)) {
+          const receivedList = receivedListsByOwner.get(issuedOwner);
+          if (receivedList) {
+            const receivedSignature = signatureOf(receivedList, (entry) => stamped.get(entry)?.id);
+            const returnedSignature = signatureOf(node.componentResults, (entry) =>
+              provenanceId(entry),
+            );
+            if (receivedSignature !== undefined && receivedSignature === returnedSignature) {
+              seenReceivedOwners.add(issuedOwner);
+              continue;
+            }
+          }
         }
         // A signature shared by two received lists cannot tell
         // which occurrence a returned list repeats, and those
@@ -4624,14 +4669,14 @@ export class AssertionsResult {
       if (result.componentResults) {
         return [
           result,
-          ...result.componentResults.map((subResult) => {
+          ...result.componentResults.map((subResult, childIndex) => {
             const copy = {
               ...subResult,
               assertion: subResult.assertion || result.assertion,
             };
             flattenedCopyOrigins.set(copy, { parent: result, original: subResult });
             flattenedCopyOriginals.set(copy, subResult);
-            flattenedCopyOriginParents.set(copy, result);
+            flattenedCopyOriginParents.set(copy, { parent: result, childIndex });
             return copy;
           }),
         ];

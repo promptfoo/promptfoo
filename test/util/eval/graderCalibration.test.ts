@@ -5990,6 +5990,173 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5071063354 locates origin children in the returned parent', async () => {
+      // A serialized scorer reverses a retained group children.
+      // Each copy records its original at the returned index, so
+      // removing the original correct child after a reload leaves
+      // its copy as the genuine occurrence, three at 1 / 3.
+      const inner = await aggregate(
+        [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group ok',
+            componentResults: [classifier('cat'), classifier('dog')],
+          },
+          classifier('dog'),
+        ],
+        async (_scores, context) => {
+          const returned = JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[];
+          returned[0].componentResults!.reverse();
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: returned,
+          };
+        },
+      );
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 1] },
+        { copyPath: [2], originalPath: [0, 0] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        embedded[0].componentResults!.splice(1, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(1 / 3);
+      }
+    });
+
+    it('5071261645 preserves sibling occurrence indexes for shared children', async () => {
+      // One group holds the same child in two slots, so flattening
+      // emits two copies originating at different sibling indexes.
+      // Removing only the first original after a reload leaves one
+      // copy genuine beside the surviving original and the
+      // incorrect sibling, three at 2 / 3.
+      const shared = classifier('cat');
+      const inner = await aggregate([
+        { pass: true, score: 1, reason: 'group ok', componentResults: [shared, shared] },
+        classifier('dog'),
+      ]);
+      expect(inner.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [1], originalPath: [0, 0] },
+        { copyPath: [2], originalPath: [0, 1] },
+      ]);
+      const reloaded: GradingResult = JSON.parse(JSON.stringify(inner));
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const embedded = context!.componentResults![0].componentResults!;
+        embedded[0].componentResults!.splice(0, 1);
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5071261652 recognizes serialized owners before repeat exemptions', async () => {
+      // Two wrapper levels hold the flattened copy beside its
+      // group, with another copy and an incorrect sibling at the
+      // root: three observations at 2 / 3. A scorer that only
+      // JSON round trips the received list must not mark the
+      // cloned wrapper list as a whole list repeat and rewrite
+      // the genuine nested role to skipped.
+      const buildInner = () =>
+        aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const group = received[0];
+            const copy = received[1];
+            const bad = received[2];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'outer wrapper ok',
+                  componentResults: [
+                    {
+                      pass: true,
+                      score: 1,
+                      reason: 'inner wrapper ok',
+                      componentResults: [copy, group],
+                    },
+                  ],
+                },
+                copy,
+                bad,
+              ],
+            };
+          },
+        );
+      const inner = await buildInner();
+      for (const candidate of [inner, JSON.parse(JSON.stringify(inner))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const outer = await aggregate([await buildInner()], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[],
+      }));
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5071261658 merges saved nested copy indexes with keyed membership', () => {
+      // A saved aggregate with many copies in one nested list
+      // restores roles without scanning the recorded index array
+      // once per saved index.
+      const count = 40_000;
+      const copies: GradingResult[] = Array.from({ length: count }, () => classifier('cat'));
+      const saved: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'aggregate ok',
+        componentResults: [
+          { pass: true, score: 1, reason: 'wrapper ok', componentResults: copies },
+          classifier('dog'),
+        ],
+        metadata: {
+          componentResultCopyProvenance: copies.map((_copy, index) => ({
+            copyPath: [0, index],
+            originalPath: null,
+          })),
+          componentResultsNestedCopyEntries: {
+            '0': copies.map((_copy, index) => index),
+          },
+        },
+      };
+      const started = Date.now();
+      const summary = calculateGraderCalibration([{ gradingResult: saved }]);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(summary!.scoredAssertions).toBe(1);
+    });
+
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
         {
