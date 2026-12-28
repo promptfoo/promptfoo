@@ -8,6 +8,7 @@ import {
   accumulateTokenUsage,
   createEmptyAssertions,
   createEmptyTokenUsage,
+  getErrorTokenUsage,
   normalizeTokenUsage,
 } from '../../src/util/tokenUsageUtils';
 
@@ -375,4 +376,11 @@ describe('tokenUsageUtils', () => {
       assertions: { total: 0 },
     });
   });
+});
+
+it('rejects excessive token counts in error breakdowns before billing', () => {
+  const tokenUsage = { total: 5, completionDetails: { reasoning: Number.MAX_SAFE_INTEGER } };
+  expect(getErrorTokenUsage({ tokenUsage })).toBeUndefined();
+  tokenUsage.completionDetails.reasoning = 2;
+  expect(getErrorTokenUsage({ tokenUsage })).toEqual(tokenUsage);
 });

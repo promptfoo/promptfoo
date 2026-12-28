@@ -6,6 +6,7 @@ import {
   type TokenUsage,
 } from '../types/shared';
 import { isHttpRateLimitError } from './fetch/errors';
+import { isSafeTokenCount } from './numeric';
 
 /**
  * Safely extract token usage carried by a thrown value.
@@ -24,7 +25,7 @@ export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
     let reported = false;
     for (const value of values) {
       if (typeof value === 'number') {
-        if (!Number.isSafeInteger(value) || value < 0) {
+        if (!isSafeTokenCount(value)) {
           return undefined;
         }
         reported = true;
