@@ -36,7 +36,7 @@ export function getProxyForUrl(url: string, captured?: Record<string, string>): 
     return '';
   }
   const protocol = parsed.protocol.slice(0, -1);
-  if (!Object.hasOwn(DEFAULT_PORTS, protocol)) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_PORTS, protocol)) {
     return '';
   }
   const env = captured ?? getProxyEnvironment([protocol]);
