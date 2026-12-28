@@ -274,15 +274,12 @@ it.each(['1', '2'])(
       withGraderSpan: vi.fn(),
       withProviderSpan: vi.fn(),
     }));
+    const options = {
+      providerConfig: { id: 'tempo' as const, endpoint: providerConfig.endpoint },
+      maxRetries: 2,
+    };
     const results = await Promise.all(
-      contexts.map((context) =>
-        withProviderCallTracingContext(context, () =>
-          query({
-            providerConfig: { id: 'tempo', endpoint: providerConfig.endpoint },
-            maxRetries: 2,
-          }),
-        ),
-      ),
+      contexts.map((context) => withProviderCallTracingContext(context, () => query(options))),
     );
     expect(http).toHaveBeenCalledOnce();
     expect(response.body?.locked).toBe(false);
