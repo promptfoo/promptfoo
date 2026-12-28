@@ -227,34 +227,23 @@ describe('provider config files', () => {
 });
 
 describe('cloud providers', () => {
-  it('calls the named Python entry point with merged config and preserves local metadata', async () => {
-    const basePath = directory({
-      'service.py': `
-def predict(prompt, options, context):
-    config = options["config"]
-    return {"output": [prompt, config["temperature"], config["max_tokens"]]}
-`,
-    });
-    onTestFinished(() => providerRegistry.shutdownAll());
-    const id = 'file://service.py:predict';
+  it('merges cloud config and preserves local metadata for a permitted provider', async () => {
     const defaults = { label: 'cloud', delay: 500, transform: 'output.cloud' };
     const local = { label: 'local', delay: 0, transform: 'output.local' };
     const lookup = vi.spyOn(cloud, 'getProviderFromCloud').mockResolvedValue({
-      id,
-      config: { temperature: 0.7, max_tokens: 1200 },
+      id: 'openai:chat:gpt-4.1',
+      config: { temperature: 0.7, seed: 1200 },
       ...defaults,
     });
     const target = await loadApiProvider(cloudRef, {
-      basePath,
       options: { config: { temperature: 0 }, ...local },
     });
     expect(lookup.mock.calls[0][0]).toBe('target-123');
-    expect(target.id()).toBe(id);
     expect(target).toMatchObject(local);
-    expect((await target.callApi(prompt)).output).toEqual(['Question', 0, 1200]);
-    const original = await loadApiProvider(cloudRef, { basePath, options: { config: {} } });
+    expect((await send(target, chat)).body).toMatchObject({ temperature: 0, seed: 1200 });
+    const original = await loadApiProvider(cloudRef);
     expect(original).toMatchObject(defaults);
-    expect((await original.callApi(prompt)).output).toEqual(['Question', 0.7, 1200]);
+    expect((await send(original, chat)).body).toMatchObject({ temperature: 0.7, seed: 1200 });
   });
 
   it('layers suite, cloud and local variables in the actual request', async () => {
