@@ -556,7 +556,13 @@ export interface GraderCalibrationSummary {
   excludedAssertions: number;
   /** Sorted union of expected and predicted labels over scored assertions. */
   labels: string[];
-  /** confusionMatrix[expected][predicted] = count, filled with zeros over `labels`. */
+  /**
+   * confusionMatrix[expected][predicted] = count. Filled with zeros over
+   * `labels` up to 128 labels; past that the matrix is sparse, holding
+   * only observed cells, so a missing cell or row reads as zero. A dense
+   * matrix is quadratic in the label count and would let a large label
+   * set expand a small eval's summary without bound.
+   */
   confusionMatrix: Record<string, Record<string, number>>;
   perClass: GraderCalibrationClassStats[];
   /** Top label accuracy over scored assertions. */

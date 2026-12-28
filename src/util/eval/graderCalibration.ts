@@ -19,6 +19,15 @@
 
 export const GRADER_CALIBRATION_BIN_COUNT = 10;
 
+// The confusion matrix is materialized dense, filled with zeros over
+// every label, only up to this many labels. Past it the matrix is
+// sparse, holding only observed cells with a missing cell reading
+// as zero: a dense matrix is quadratic in the label count, so an
+// eval with thousands of distinct singleton labels would expand a
+// small result set into a summary orders of magnitude larger, and
+// the summary is computed on ordinary export paths.
+const GRADER_CALIBRATION_DENSE_LABEL_LIMIT = 128;
+
 // A retained score map is treated as a probability distribution only when
 // its scores sum to 1 within this tolerance: the same bound the OpenAI
 // decisions provider applies before accepting a score map as a
@@ -952,18 +961,11 @@ export class GraderCalibrationCalculator {
     }
     const labels = Array.from(labelSet).sort();
 
-    // Labels are provider defined strings, so the matrix is built with
-    // Object.fromEntries: a plain assignment such as
-    // `confusionMatrix['__proto__'] = {}` would set the object's
-    // prototype instead of creating the label's row, and the row would
-    // silently vanish from the summary. Object.fromEntries creates an
-    // own property for every label, including '__proto__'.
-    const confusionMatrix: Record<string, Record<string, number>> = Object.fromEntries(
-      labels.map((label) => [
-        label,
-        Object.fromEntries(labels.map((predictedLabel) => [predictedLabel, 0])),
-      ]),
-    );
+    // Observed cells are counted in a map first, so allocation
+    // stays in line with the observation count however many labels
+    // there are. The matrix is then materialized dense up to the
+    // label bound above and sparse past it.
+    const observedCells = new Map<string, Map<string, number>>();
     const classStats = new Map<
       string,
       { support: number; predicted: number; truePositives: number }
@@ -979,7 +981,12 @@ export class GraderCalibrationCalculator {
     let brierTotal = 0;
 
     for (const item of this.scored) {
-      confusionMatrix[item.expected][item.predicted]++;
+      let row = observedCells.get(item.expected);
+      if (!row) {
+        row = new Map();
+        observedCells.set(item.expected, row);
+      }
+      row.set(item.predicted, (row.get(item.predicted) ?? 0) + 1);
       const expectedStats = classStats.get(item.expected)!;
       expectedStats.support++;
       const predictedStats = classStats.get(item.predicted)!;
@@ -1002,6 +1009,34 @@ export class GraderCalibrationCalculator {
         binCorrect[binIndex]++;
       }
     }
+
+    // Labels are provider defined strings, so the matrix is built with
+    // Object.fromEntries: a plain assignment such as
+    // `confusionMatrix['__proto__'] = {}` would set the object's
+    // prototype instead of creating the label's row, and the row would
+    // silently vanish from the summary. Object.fromEntries creates an
+    // own property for every label, including '__proto__'. Dense rows
+    // carry every label; sparse rows carry only the observed cells
+    // for labels that were expected at least once.
+    const dense = labels.length <= GRADER_CALIBRATION_DENSE_LABEL_LIMIT;
+    const confusionMatrix: Record<string, Record<string, number>> = Object.fromEntries(
+      labels.flatMap((label) => {
+        const row = observedCells.get(label);
+        if (!dense && !row) {
+          return [];
+        }
+        return [
+          [
+            label,
+            dense
+              ? Object.fromEntries(
+                  labels.map((predictedLabel) => [predictedLabel, row?.get(predictedLabel) ?? 0]),
+                )
+              : Object.fromEntries(row!),
+          ],
+        ];
+      }),
+    );
 
     const perClass: GraderCalibrationClassStats[] = labels.map((label) => {
       const stats = classStats.get(label)!;

@@ -126,6 +126,15 @@ function cloneAssertionTokenUsage(
 // retaining results.
 const flattenedCopyOriginals = new WeakMap<GradingResult, GradingResult>();
 
+// Returned lists a scorer repeated as a whole received list, entry
+// for entry in order, marked while provenance stamps resolve. Only
+// those lists share one copy allowance across their repeats: two
+// fresh lists that merely hold the same entries, such as wrappers
+// a scorer built around one standalone copy, were never received
+// from aggregation, and the copy in the second is a genuine
+// addition. Weak keys keep the registry from retaining lists.
+const wholeListRepeatLists = new WeakSet<GradingResult[]>();
+
 // Maps an entry in the list a scoring function leaves behind to the
 // entry it stands for. Identity for most entries; the legacy result
 // conversion clones a component that omits a field and its ancestors,
@@ -1277,6 +1286,101 @@ function refreshPromotedSelections(
     exit?: boolean;
   }[] = [];
   const rootCopies = new Set(copyEntryIndexes ?? []);
+  // Occurrences in the final tree by canonical entry and effective
+  // assertion, in document order, indexed once and shared by every
+  // promoted owner whose selection is not found in its own list.
+  // Searching the whole tree separately per owner made refreshing
+  // many promoted aggregates quadratic in the tree size. The index
+  // follows the same reading as that search: root copies and
+  // recorded nested copies are skipped with their subtrees, and a
+  // cycle back to an ancestor is not descended into again. Built
+  // lazily on first need, so a refresh where every selection is
+  // found in its owner's list pays nothing for it.
+  let outsideIndex: Map<GradingResult, Map<string, string[]>> | undefined;
+  const survivesOutside = (selection: PromotedSelection, ownerPath: string): string | undefined => {
+    if (!outsideIndex) {
+      outsideIndex = new Map();
+      const indexAncestors = new Set<GradingResult>();
+      const indexStack: {
+        node: GradingResult;
+        path: string;
+        inheritedAssertion: GradingResult['assertion'];
+        exit?: boolean;
+      }[] = [];
+      for (let rootIndex = finalComponents.length - 1; rootIndex >= 0; rootIndex--) {
+        if (!rootCopies.has(rootIndex)) {
+          indexStack.push({
+            node: finalComponents[rootIndex],
+            path: `${rootIndex}`,
+            inheritedAssertion: undefined,
+          });
+        }
+      }
+      while (indexStack.length > 0) {
+        const frame = indexStack.pop()!;
+        const node = frame.node;
+        if (!node || typeof node !== 'object') {
+          continue;
+        }
+        if (frame.exit) {
+          indexAncestors.delete(node);
+          continue;
+        }
+        if (indexAncestors.has(node)) {
+          continue;
+        }
+        const canonical = canonicalWithSaved(node, resolveIdentity, savedCopyOriginals);
+        let byAssertion = outsideIndex.get(canonical);
+        if (!byAssertion) {
+          byAssertion = new Map();
+          outsideIndex.set(canonical, byAssertion);
+        }
+        const assertionKey = occurrenceAssertionKey(node, frame.inheritedAssertion);
+        let paths = byAssertion.get(assertionKey);
+        if (!paths) {
+          paths = [];
+          byAssertion.set(assertionKey, paths);
+        }
+        paths.push(frame.path);
+        indexAncestors.add(node);
+        indexStack.push({ ...frame, exit: true });
+        if (Array.isArray(node.componentResults)) {
+          const skippedIndexes = new Set(nestedCopyEntries[frame.path] ?? []);
+          const childInherited = node.assertion ?? frame.inheritedAssertion;
+          for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
+            if (!skippedIndexes.has(childIndex)) {
+              indexStack.push({
+                node: node.componentResults[childIndex],
+                path: `${frame.path}.${childIndex}`,
+                inheritedAssertion: childInherited,
+              });
+            }
+          }
+        }
+      }
+    }
+    const paths = outsideIndex.get(selection.canonical)?.get(selection.assertionKey) ?? [];
+    return paths.find(
+      (candidate) => candidate !== ownerPath && !candidate.startsWith(`${ownerPath}.`),
+    );
+  };
+  // Recorded nested paths grouped by every ancestor path, so an
+  // owner reads only the records under its own path instead of
+  // scanning every recorded path in the tree per owner.
+  const recordedPathsByAncestor = new Map<string, string[]>();
+  for (const recordedPath of Object.keys(nestedCopyEntries)) {
+    let prefix = recordedPath;
+    while (prefix) {
+      let recorded = recordedPathsByAncestor.get(prefix);
+      if (!recorded) {
+        recorded = [];
+        recordedPathsByAncestor.set(prefix, recorded);
+      }
+      recorded.push(recordedPath);
+      const dot = prefix.lastIndexOf('.');
+      prefix = dot >= 0 ? prefix.slice(0, dot) : '';
+    }
+  }
   for (let index = finalComponents.length - 1; index >= 0; index--) {
     if (!rootCopies.has(index)) {
       stack.push({
@@ -1328,10 +1432,8 @@ function refreshPromotedSelections(
           prefix = dot >= 0 ? prefix.slice(0, dot) : '';
         }
       };
-      for (const recordedPath of Object.keys(nestedCopyEntries)) {
-        if (recordedPath === path || recordedPath.startsWith(`${path}.`)) {
-          addSkippedPaths(recordedPath);
-        }
+      for (const recordedPath of recordedPathsByAncestor.get(path) ?? []) {
+        addSkippedPaths(recordedPath);
       }
       const ownerNested = owner.metadata?.componentResultsNestedCopyEntries;
       if (ownerNested && typeof ownerNested === 'object' && !Array.isArray(ownerNested)) {
@@ -1361,61 +1463,7 @@ function refreshPromotedSelections(
       // repeat of the same entry under the same assertion
       // elsewhere reads the same way and also keeps the flag:
       // the two shapes are not told apart here.
-      let survivesOutsidePath: string | undefined;
-      if (!found) {
-        const outsideAncestors = new Set<GradingResult>();
-        const outsideStack: {
-          node: GradingResult;
-          path: string;
-          inheritedAssertion: GradingResult['assertion'];
-          exit?: boolean;
-        }[] = [];
-        for (let rootIndex = finalComponents.length - 1; rootIndex >= 0; rootIndex--) {
-          if (!rootCopies.has(rootIndex)) {
-            outsideStack.push({
-              node: finalComponents[rootIndex],
-              path: `${rootIndex}`,
-              inheritedAssertion: undefined,
-            });
-          }
-        }
-        while (outsideStack.length > 0 && survivesOutsidePath === undefined) {
-          const frame = outsideStack.pop()!;
-          const node = frame.node;
-          if (!node || typeof node !== 'object' || frame.path === path) {
-            continue;
-          }
-          if (frame.exit) {
-            outsideAncestors.delete(node);
-            continue;
-          }
-          if (outsideAncestors.has(node)) {
-            continue;
-          }
-          if (
-            canonicalWithSaved(node, resolveIdentity, savedCopyOriginals) === selection.canonical &&
-            occurrenceAssertionKey(node, frame.inheritedAssertion) === selection.assertionKey
-          ) {
-            survivesOutsidePath = frame.path;
-            break;
-          }
-          outsideAncestors.add(node);
-          outsideStack.push({ ...frame, exit: true });
-          if (Array.isArray(node.componentResults)) {
-            const skippedIndexes = new Set(nestedCopyEntries[frame.path] ?? []);
-            const childInherited = node.assertion ?? frame.inheritedAssertion;
-            for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
-              if (!skippedIndexes.has(childIndex)) {
-                outsideStack.push({
-                  node: node.componentResults[childIndex],
-                  path: `${frame.path}.${childIndex}`,
-                  inheritedAssertion: childInherited,
-                });
-              }
-            }
-          }
-        }
-      }
+      const survivesOutsidePath = found ? undefined : survivesOutside(selection, path);
       const metadata = { ...owner.metadata };
       if (found) {
         metadata.promotedComponentResult = true;
@@ -2768,12 +2816,13 @@ function nestedCopyEntryIndexes(
     // descend into. The same list retained at two paths is one
     // list occurrence expanded by persistence, so its copies keep
     // their roles at each path instead of becoming repeats. A
-    // serialized repeat of a whole list is distinct objects
-    // resolving to the same entries in the same order, so list
-    // identity here is that resolved sequence, not the array
-    // object: the copy at the same index of a repeated whole list
-    // keeps its role, while the same copy in any other list is a
-    // genuine repeat.
+    // serialized repeat of a whole received list is distinct
+    // objects resolving to the same entries in the same order, so
+    // for lists marked as whole-list repeats of a received list,
+    // list identity here is that resolved sequence, not the array
+    // object: the copy at the same index keeps its role. Fresh
+    // lists that merely hold the same entries were never received
+    // as a list, so the copy in the second is a genuine repeat.
     const resolvedEntryIds = new Map<GradingResult, number>();
     const listSignatures = new Map<GradingResult[], string>();
     const listSignature = (list: GradingResult[]): string => {
@@ -2900,7 +2949,13 @@ function nestedCopyEntryIndexes(
             const signature = listSignature(components);
             const repeat =
               seen !== undefined &&
-              (seen.index !== index || (seen.list !== components && seen.signature !== signature));
+              (seen.index !== index ||
+                (seen.list !== components &&
+                  !(
+                    wholeListRepeatLists.has(seen.list) &&
+                    wholeListRepeatLists.has(components) &&
+                    seen.signature === signature
+                  )));
             if (!seen) {
               seenCopies.set(resolved, { list: components, index, signature });
             }
@@ -3673,6 +3728,7 @@ function stampComponentProvenance(roots: GradingResult[]): ComponentProvenance {
         }
         const signature = signatureOf(node.componentResults, (entry) => provenanceId(entry));
         if (signature !== undefined && receivedListSignatures.has(signature)) {
+          wholeListRepeatLists.add(node.componentResults);
           for (const entry of node.componentResults) {
             wholeListRepeatEntries.add(entry);
           }

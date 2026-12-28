@@ -127,6 +127,29 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.bins[0]).toEqual({ index: 0, lower: 0, upper: 0.1, count: 0 });
   });
 
+  it('5070186771 bounds dense confusion matrix allocation for large label sets', () => {
+    // Many distinct singleton labels: a dense matrix would hold
+    // one cell per label pair, quadratic in the label count for a
+    // summary whose observation count is only linear. Above the
+    // dense bound the matrix is sparse, holding only the observed
+    // cells, with a missing cell reading as zero.
+    const results = Array.from({ length: 300 }, (_, index) =>
+      resultWith([classifierComponent(`label-${index}`, { [`label-${index}`]: 1 })]),
+    );
+    const summary = calculateGraderCalibration(results);
+    expect(summary!.scoredAssertions).toBe(300);
+    expect(summary!.labels).toHaveLength(300);
+    expect(summary!.accuracy).toBe(1);
+    const cells = Object.values(summary!.confusionMatrix).reduce(
+      (total, row) => total + Object.keys(row).length,
+      0,
+    );
+    expect(cells).toBeLessThanOrEqual(300);
+    expect(summary!.confusionMatrix['label-7']['label-7']).toBe(1);
+    expect(summary!.confusionMatrix['label-7']['label-8']).toBeUndefined();
+    expect(summary!.perClass).toHaveLength(300);
+  });
+
   it('counts classifier assertions it cannot score as excluded', () => {
     const summary = calculateGraderCalibration([
       resultWith([
@@ -5299,6 +5322,73 @@ describe('calculateGraderCalibration', () => {
         }
       }
     });
+
+    it('5070186762 counts a repeated standalone copy in fresh wrappers as genuine', async () => {
+      // Two fresh wrappers each holding only the flattened copy
+      // are not repeats of a received list: the first copy is the
+      // redundant occurrence and the second is a genuine addition,
+      // so the grouped correct classifier, the incorrect sibling,
+      // and the repeated copy score three at 2 / 3. The serialized
+      // form of the same return already reads that way.
+      for (const serialized of [false, true]) {
+        const result = await aggregate(
+          [
+            {
+              pass: true,
+              score: 1,
+              reason: 'group ok',
+              componentResults: [classifier('cat')],
+            },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const copy = () =>
+              serialized ? (JSON.parse(JSON.stringify(received[1])) as GradingResult) : received[1];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[0],
+                received[2],
+                { pass: true, score: 1, reason: 'first wrapper ok', componentResults: [copy()] },
+                { pass: true, score: 1, reason: 'second wrapper ok', componentResults: [copy()] },
+              ],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
+        }
+      }
+    });
+
+    it('5070186778 refreshes many promoted selections without rescanning the tree', async () => {
+      // Many embedded aggregates with promoted selections whose
+      // selected child an outer scorer removes: refreshing each
+      // selection must not rebuild and search the whole final
+      // tree per owner, which made this shape quadratic.
+      const inners: GradingResult[] = [];
+      for (let index = 0; index < 2000; index++) {
+        inners.push(await promotedAggregate([classifier('cat'), classifier('dog')]));
+      }
+      const started = Date.now();
+      const result = await aggregate(inners, async (_scores, context) => {
+        for (const entry of context!.componentResults!) {
+          if (entry.metadata?.promotedComponentResult === true) {
+            entry.componentResults!.splice(0, 1);
+          }
+        }
+        return { pass: true, score: 1, reason: 'custom scoring' };
+      });
+      expect(Date.now() - started).toBeLessThan(2000);
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary!.scoredAssertions).toBe(4000);
+      expect(summary!.accuracy).toBeCloseTo(0.5);
+    }, 30000);
 
     async function refreshedAggregate(): Promise<GradingResult> {
       const inner = await aggregate([
