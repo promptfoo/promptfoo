@@ -365,21 +365,21 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
   );
   return {
     test: (path) => path.startsWith(`${gateway}:`),
-    create: async (path, { config, env, id }, context) => {
+    create: async (path, { config = {}, env, id }, context) => {
       const [, type, ...parts] = path.split(':');
       const Provider = routes.get(type);
       const model = Provider ? parts.join(':') : path.slice(gateway.length + 1);
-      if (!model.trim()) {
-        throw new Error(
-          `Use ${gateway}:${type || 'chat'}:<model> with a model ID from the catalog.`,
-        );
+      if (!model.trim() || model.startsWith(':')) {
+        throw new Error(`Use a model ID from the ${gateway} catalog.`);
       }
-      const apiBaseUrl = config?.apiBaseUrl || `${origin}/v1`;
-      const endpoint = resolveOpenAiApiUrl({ apiHost: config?.apiHost, apiBaseUrl });
+      const apiBaseUrl = resolveOpenAiApiUrl({
+        apiHost: config.apiHost,
+        apiBaseUrl: config.apiBaseUrl || `${origin}/v1`,
+      });
       // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
       const apiKeyEnvar =
-        config?.apiKeyEnvar || (URL.parse(endpoint)?.origin === origin ? key : undefined);
-      if (!apiKeyEnvar && !config?.apiKey && config?.apiKeyRequired !== false) {
+        config.apiKeyEnvar || (URL.parse(apiBaseUrl)?.origin === origin ? key : undefined);
+      if (!apiKeyEnvar && !config.apiKey && config.apiKeyRequired !== false) {
         throw new Error(
           `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,
         );
@@ -393,7 +393,7 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
           apiKeyEnvar,
           useDefaultApiKey: false,
           // Do not send an unrelated OPENAI_ORGANIZATION to a gateway.
-          organization: config?.organization ?? '',
+          organization: config.organization ?? '',
         },
       });
     },

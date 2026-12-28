@@ -44,7 +44,7 @@ it.each(['aimlapi', 'cometapi'])('%s routes Responses only when requested', asyn
     OpenAiResponsesProvider,
   );
   expect(await loadApiProvider(`${gateway}:${model}`)).toBeInstanceOf(OpenAiChatCompletionProvider);
-  for (const suffix of ['', 'chat:', 'responses:  ']) {
+  for (const suffix of ['', ':', 'chat:', 'chat::', 'responses:  ']) {
     await expect(loadApiProvider(`${gateway}:${suffix}`)).rejects.toThrow('model ID');
   }
 });

@@ -156,8 +156,12 @@ it.each(['aimlapi', 'cometapi'])('%s Responses requires the selected key', async
 it.each(['aimlapi', 'cometapi'])('%s keeps ambient keys off custom endpoints', async (gateway) => {
   mockProcessEnv({ COMETAPI_KEY: 'comet-secret', AIML_API_KEY: 'aiml-secret' });
   const path = route(gateway, 'responses');
-  const config = { apiHost: 'proxy.example' };
-  await expect(loadApiProvider(path, { options: { config } })).rejects.toThrow('apiKeyEnvar');
+  const config = { apiBaseUrl: `https://api.${gateway}.com/v1`, apiHost: 'proxy.example' };
+  for (const endpoint of [config, { apiBaseUrl: `http://api.${gateway}.com/v1` }]) {
+    await expect(loadApiProvider(path, { options: { config: endpoint } })).rejects.toThrow(
+      'apiKeyEnvar',
+    );
+  }
   const provider = await loadApiProvider(path, {
     options: { config: { ...config, apiKeyRequired: false } },
   });
