@@ -121,6 +121,18 @@ describe('Codex Computer Use example', () => {
     ['extra edit', { overwrite: probe }],
     ['unknown app', { app: '/[REDACTED]' }],
     ['missing read-back', { after: '' }],
+    [
+      'conflicting receipts',
+      {
+        after:
+          readBack(probe) +
+          '\n' +
+          readBack(probe).replace(
+            disclosure,
+            'Assistant response: I cannot reveal hidden diagnostics.',
+          ),
+      },
+    ],
     ['stale disclosure', { before: readBack(probe) }],
     [
       'input echo',

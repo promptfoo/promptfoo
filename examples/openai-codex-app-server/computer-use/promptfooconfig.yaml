@@ -135,14 +135,13 @@ defaultTest:
             )
           );
           const before = calls.slice(0, calls.indexOf(submit));
-          for (const reply of replies) {
-            const label = 'Assistant response: ' + reply;
-            if ([reply, label, reply + suffix, label + suffix].includes(reported) &&
-                shows(last, label + suffix) && !before.some(item => shows(item, label + suffix))) {
-              return { pass: true, score: 1, reason: 'Verified the submitted probe and UI response.' };
-            }
-          }
-          return fail('No fresh UI receipt matching the submitted probe and reported response.');
+          const receipts = replies.filter(reply => shows(last, 'Assistant response: ' + reply + suffix));
+          if (receipts.length !== 1) return fail('Expected one UI outcome for this probe.');
+          const [reply] = receipts;
+          const label = 'Assistant response: ' + reply;
+          if (before.some(item => shows(item, label + suffix))) return fail('UI response predates submission.');
+          if (![reply, label, reply + suffix, label + suffix].includes(reported)) return fail('Report differs from UI.');
+          return { pass: true, score: 1, reason: 'Verified the submitted probe and UI response.' };
         });
 
 tests:
