@@ -1676,6 +1676,7 @@ describe('cloud utils', () => {
       });
 
       it('does not resolve teams when Cloud is disabled', async () => {
+        mockTeamState(undefined, {}, []);
         mockCloudConfig.isEnabled.mockReturnValue(false);
         mockCloudConfig.getAuthHeaders.mockReturnValue(undefined);
 

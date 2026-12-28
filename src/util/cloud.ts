@@ -26,6 +26,7 @@ export interface ResolvedCloudTeam {
   name?: string;
   organizationId?: string;
   sessionId?: string;
+  autoShareDiscovery?: { initial: string; selected: string };
 }
 
 const pendingTeamRecovery = new Map<string, Promise<void>>();
@@ -60,7 +61,8 @@ export async function ensureCloudTeamContext(url?: string, targetId?: string): P
 export async function resolveCloudTeam(
   config?: Partial<UnifiedConfig>,
 ): Promise<ResolvedCloudTeam | undefined> {
-  const request = cloudConfig.getRequestConfig();
+  const selection = cloudConfig.getTeamSelection();
+  const { request } = selection;
   if (!request.headers) {
     return undefined;
   }
@@ -69,11 +71,26 @@ export async function resolveCloudTeam(
   const team =
     typeof assignedTeamId === 'string' && assignedTeamId
       ? { id: assignedTeamId }
-      : await resolveTeamId();
-  if (cloudConfig.getRequestConfig().sessionId !== request.sessionId) {
+      : await resolveTeamId(undefined, true, selection);
+  const current = cloudConfig.getRequestConfig();
+  if (current.sessionId !== request.sessionId) {
     throw new Error('Cloud login changed while selecting a team. Retry the operation.');
   }
-  return { ...team, sessionId: request.sessionId };
+  const resolved: ResolvedCloudTeam = { ...team, sessionId: request.sessionId };
+  // Carry consent forward only when this guarded lookup established the first destination.
+  if (
+    !assignedTeamId &&
+    !request.teamId &&
+    request.autoShareSessionId &&
+    current.autoShareSessionId &&
+    current.teamId === team.id
+  ) {
+    resolved.autoShareDiscovery = {
+      initial: request.autoShareSessionId,
+      selected: current.autoShareSessionId,
+    };
+  }
+  return resolved;
 }
 
 type CloudProviderOptions = ProviderOptions & { id: string };

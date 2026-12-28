@@ -371,6 +371,17 @@ describe('team resolution with persisted preferences and environment credentials
     }
   });
 
+  it('binds first-run sharing to the team discovered for an environment credential', async () => {
+    const initial = cloudConfig.getAutoShareSessionId();
+    const team = await resolveCloudTeam();
+    const selected = cloudConfig.getAutoShareSessionId();
+    expect(selected).not.toBe(initial);
+    expect(team?.autoShareDiscovery).toEqual({ initial, selected });
+    cloudConfig.setCurrentTeamId('selected-a', 'org-a');
+    expect(cloudConfig.getAutoShareSessionId()).not.toBe(selected);
+    expect((await resolveCloudTeam())?.autoShareDiscovery).toBeUndefined();
+  });
+
   it('follows A → B → A token rotation and remembers each organization’s selected team', async () => {
     await expect(resolveCloudTeam()).resolves.toMatchObject({ id: 'oldest-a' });
     cloudConfig.setCurrentTeamId('selected-a', 'org-a');

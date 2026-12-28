@@ -3111,31 +3111,26 @@ describe('evalCommand', () => {
     expectSilentShare();
   });
 
-  it('should auto-share when connected to cloud even if sharing is not explicitly enabled', async () => {
-    const cmdObj = {};
-    const config = {} as UnifiedConfig; // No sharing config
-    const evalRecord = new Eval(config);
-
-    // Mock cloud config as enabled
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
-
-    vi.mocked(resolveConfigs).mockResolvedValue({
-      config,
-      testSuite: {
-        prompts: [],
-        providers: [],
-      },
-      basePath: path.resolve('/'),
-    });
-
-    vi.mocked(evaluate).mockResolvedValue(evalRecord);
-    vi.mocked(isSharingEnabled).mockReturnValue(true);
-    vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
-
-    await doEval(cmdObj, config, defaultConfigPath, {});
-
-    expectSilentShare();
-  });
+  it.each([undefined, true])(
+    'binds a first-run share to the discovered team (share=%s)',
+    async (share) => {
+      vi.mocked(cloudConfig.isEnabled).mockReturnValue(true);
+      vi.mocked(isSharingEnabled).mockReturnValue(true);
+      const team = {
+        id: 'default',
+        autoShareDiscovery: { initial: 'session', selected: 'selected' },
+      };
+      vi.mocked(resolveCloudTeam).mockResolvedValueOnce(team);
+      vi.mocked(evaluate).mockResolvedValue(new Eval(defaultConfig));
+      vi.mocked(createShareableUrl).mockResolvedValue('http://share.url');
+      await doEval({ share }, defaultConfig, defaultConfigPath, {});
+      expect(createShareableUrl).toHaveBeenCalledWith(expect.any(Eval), {
+        silent: true,
+        cloudTeam: team,
+        expectedSessionId: 'selected',
+      });
+    },
+  );
 
   it('should not auto-share when connected to cloud if share is explicitly set to false', async () => {
     const cmdObj = { share: false };

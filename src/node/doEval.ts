@@ -36,6 +36,7 @@ import {
   checkCloudPermissions,
   getEvalConfigFromCloud,
   getOrgContext,
+  type ResolvedCloudTeam,
   resolveCloudTeam,
 } from '../util/cloud';
 import { loadDefaultConfig } from '../util/config/default';
@@ -1025,14 +1026,20 @@ async function doEvalWithEnv(
       evalRecord.clearResults();
     }
 
-    // Determine sharing using shared utility (DRY - same logic as retry command)
+    // Team discovery may happen in preflight or when sharing a local evaluation.
+    const consentFor = (team?: ResolvedCloudTeam) => {
+      const discovery = team?.autoShareDiscovery;
+      return discovery && discovery.initial === autoShareSessionId
+        ? discovery.selected
+        : autoShareSessionId;
+    };
     const wantsToShare = shouldShareResults({
       cliShare: cmdObj.share,
       cliNoShare: cmdObj.noShare,
       configShare: commandLineOptions?.share,
       configSharing: config.sharing,
       allowAutoShare:
-        !!autoShareSessionId && cloudConfig.getAutoShareSessionId() === autoShareSessionId,
+        !!autoShareSessionId && cloudConfig.getAutoShareSessionId() === consentFor(cloudTeam),
     });
     const hasExplicitDisable =
       cmdObj.share === false || cmdObj.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
@@ -1055,7 +1062,7 @@ async function doEvalWithEnv(
         createShareableUrl(evalRecord, {
           silent: true,
           cloudTeam: team,
-          expectedSessionId: autoShareSessionId,
+          expectedSessionId: consentFor(team),
         }),
       );
       // Handle early failures while rendering results; the original promise is reported below.
