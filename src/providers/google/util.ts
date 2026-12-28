@@ -2433,21 +2433,37 @@ function resolveLocalSchemaRef(
   if (typeof ref !== 'string' || !ref.startsWith('#/')) {
     return undefined;
   }
+  let pointer: string;
+  try {
+    // Decode the whole fragment before splitting: a percent-encoded
+    // separator (%2F) is part of the pointer, not of a single token.
+    pointer = decodeURIComponent(ref.slice(1));
+  } catch {
+    // Malformed URI escape: treat as an unresolvable local reference.
+    return undefined;
+  }
   let node: any = rootSchema;
-  for (const part of ref.slice(2).split('/')) {
-    let key: string;
-    try {
-      key = decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~');
-    } catch {
-      // Malformed URI escape: treat as an unresolvable local reference.
-      return undefined;
-    }
+  for (const part of pointer.slice(1).split('/')) {
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
     if (!node || typeof node !== 'object' || !(key in node)) {
       return undefined;
     }
     node = node[key];
   }
   return node && typeof node === 'object' && !Array.isArray(node) ? node : undefined;
+}
+
+// Identity for a schema-resource root, so the same $ref text under two
+// different $id scopes is not mistaken for a cycle.
+const schemaRootIds = new WeakMap<Record<string, any>, number>();
+let nextSchemaRootId = 0;
+function schemaRootKey(rootSchema: Record<string, any>): number {
+  let id = schemaRootIds.get(rootSchema);
+  if (id === undefined) {
+    id = nextSchemaRootId++;
+    schemaRootIds.set(rootSchema, id);
+  }
+  return id;
 }
 
 export function sanitizeSchemaForGemini(
@@ -2463,14 +2479,21 @@ export function sanitizeSchemaForGemini(
     return schema;
   }
 
+  // An embedded $id starts a new schema resource: fragment references
+  // inside it resolve against this schema, not the outer tool schema.
+  if (typeof schema.$id === 'string' && schema.$id && typeof schema.$ref !== 'string') {
+    rootSchema = schema;
+  }
+
   // Gemini's Schema subset cannot express $ref/$defs, so inline local
   // references (e.g. MCP tool schemas pointing into $defs) instead of
   // dropping the referenced property entirely. Sibling keys win over the
   // referenced schema; unresolvable or cyclic refs fall back to siblings.
   if (typeof schema.$ref === 'string') {
     const { $ref, ...siblings } = schema;
+    const seenKey = `${schemaRootKey(rootSchema)}:${$ref}`;
     const referenced =
-      seenRefs.has($ref) || expansionBudget.remaining <= 0
+      seenRefs.has(seenKey) || expansionBudget.remaining <= 0
         ? undefined
         : resolveLocalSchemaRef($ref, rootSchema);
     if (referenced) {
@@ -2478,7 +2501,7 @@ export function sanitizeSchemaForGemini(
       return sanitizeSchemaForGemini(
         { ...referenced, ...siblings },
         rootSchema,
-        new Set([...seenRefs, $ref]),
+        new Set([...seenRefs, seenKey]),
         expansionBudget,
       );
     }

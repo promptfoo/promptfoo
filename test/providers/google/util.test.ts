@@ -717,4 +717,49 @@ describe('sanitizeSchemaForGemini local $ref', () => {
     // Unbounded inlining would produce 2^12 leaf schemas.
     expect(JSON.stringify(result).length).toBeLessThan(20000);
   });
+
+  it('decodes percent-encoded separators before splitting the pointer', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          value: { $ref: '#/$defs/Model%2Fproperties%2Fvalue' },
+        },
+        $defs: {
+          Model: {
+            type: 'object',
+            properties: { value: { type: 'string' } },
+          },
+          'Model/properties/value': { type: 'number' },
+        },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { value: { type: 'STRING' } } });
+  });
+
+  it('resolves refs against an embedded $id resource, not the outer schema', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          outer: { $ref: '#/$defs/Value' },
+          embedded: {
+            $id: 'embedded',
+            type: 'object',
+            properties: { inner: { $ref: '#/$defs/Value' } },
+            $defs: { Value: { type: 'string' } },
+          },
+        },
+        $defs: { Value: { type: 'number' } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        outer: { type: 'NUMBER' },
+        embedded: {
+          type: 'OBJECT',
+          properties: { inner: { type: 'STRING' } },
+        },
+      },
+    });
+  });
 });
