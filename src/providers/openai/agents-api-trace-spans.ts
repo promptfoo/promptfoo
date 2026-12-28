@@ -754,21 +754,22 @@ function isLiteralPath(value: unknown, policy: ImportPolicy): value is string {
     !/[^\p{L}\p{N}_./-]/u.test(value) &&
     !hasSensitiveOpenAiCachePath(value) &&
     !hasProtectedComponent(value, policy) &&
-    // Short configured credentials may only match as whole values. A suffix
-    // must not disguise a credential-shaped basename in a command operand.
+    // Short credentials can themselves contain dots. Check every contiguous
+    // component range, with a bound on candidate count per path segment.
     value.split('/').every((segment) => {
       const parts = segment.split('.');
-      // Bound repeated prefix checks on filenames with several extensions.
       if (parts.length > 16) {
         return false;
       }
-      const candidates = new Set(parts);
-      for (let count = 2; count <= parts.length; count++) {
-        candidates.add(parts.slice(0, count).join('.'));
+      for (let start = 0; start < parts.length; start++) {
+        for (let end = start + 1; end <= parts.length; end++) {
+          const part = parts.slice(start, end).join('.');
+          if (part && (hasSensitiveOpenAiCachePath(part) || policy.redact(part) !== part)) {
+            return false;
+          }
+        }
       }
-      return [...candidates].every(
-        (part) => !part || (!hasSensitiveOpenAiCachePath(part) && policy.redact(part) === part),
-      );
+      return true;
     })
   );
 }
