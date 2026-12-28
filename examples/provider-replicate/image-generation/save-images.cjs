@@ -5,26 +5,13 @@ const { parseDeliveryUrl } = require('./image-url.cjs');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const TYPES = new Map([
-  [
-    'image/png',
-    {
-      ext: '.png',
-      valid: (b) =>
-        b.length >= 8 && b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
-    },
-  ],
-  [
-    'image/jpeg',
-    { ext: '.jpg', valid: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  ],
+  ['image/png', { ext: '.png', valid: (b) => b.toString('hex', 0, 8) === '89504e470d0a1a0a' }],
+  ['image/jpeg', { ext: '.jpg', valid: (b) => b.toString('hex', 0, 3) === 'ffd8ff' }],
   [
     'image/webp',
     {
       ext: '.webp',
-      valid: (b) =>
-        b.length >= 12 &&
-        b.toString('latin1', 0, 4) === 'RIFF' &&
-        b.toString('latin1', 8, 12) === 'WEBP',
+      valid: (b) => b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP',
     },
   ],
 ]);
@@ -36,17 +23,21 @@ async function downloadImage(
   const url = parseDeliveryUrl(output);
   if (!url) throw new Error('invalid image destination');
   const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
-  if (response.status !== 200) throw new Error('image download failed');
+  async function rejectResponse(message) {
+    await response.body?.cancel();
+    throw new Error(message);
+  }
+  if (response.status !== 200) return rejectResponse('image download failed');
   const type = TYPES.get(
     (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase(),
   );
-  if (!type || !response.body) throw new Error('unsupported image response');
+  if (!type || !response.body) return rejectResponse('unsupported image response');
   const declaredLength = response.headers.get('content-length');
   if (
     declaredLength !== null &&
     (!/^\d+$/.test(declaredLength) || Number(declaredLength) > MAX_BYTES)
   )
-    throw new Error('image larger than limit');
+    return rejectResponse('image larger than limit');
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {

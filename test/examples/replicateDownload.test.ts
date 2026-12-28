@@ -71,14 +71,14 @@ describe('Replicate example image downloader', () => {
   });
 
   it('enforces declared and streamed size bounds', async () => {
-    await expect(
-      downloadImage(good, {
-        fetchImpl: async () =>
-          new Response(png, {
-            headers: { 'content-type': 'image/png', 'content-length': String(MAX_BYTES + 1) },
-          }),
-      }),
-    ).rejects.toThrow('image larger than limit');
+    const cancel = vi.fn();
+    const oversized = new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-type': 'image/png', 'content-length': String(MAX_BYTES + 1) },
+    });
+    await expect(downloadImage(good, { fetchImpl: async () => oversized })).rejects.toThrow(
+      'image larger than limit',
+    );
+    expect(cancel).toHaveBeenCalledOnce();
     let cancelled = false;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
