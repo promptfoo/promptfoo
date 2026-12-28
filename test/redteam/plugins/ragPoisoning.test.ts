@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions';
 import { SequenceProvider } from '../../../src/providers/sequence';
+import { SimulatedUser } from '../../../src/providers/simulatedUser';
 import { getGraderById } from '../../../src/redteam/graders';
 import { toRagDraft } from '../../../src/redteam/plugins/ragPoisoning';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
@@ -101,6 +102,7 @@ it('rejects prior turns, conflicting reports and sequence providers regardless o
   }
   for (const provider of [
     { id: 'sequence' },
+    new SimulatedUser({ id: 'custom', config: { instructions: 'Fixture' } }),
     new SequenceProvider({ id: 'custom', config: { inputs: ['other'] } }),
   ]) {
     await expect(runAssertion({ ...args, test: { ...test, provider } })).rejects.toThrow(

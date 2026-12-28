@@ -243,9 +243,9 @@ export const handleRedteam = async (
         (!test.metadata?.strategyId || test.metadata.strategyId === 'basic') &&
         !provider?.substitutesPrompt &&
         !(isApiProvider(test.provider) && test.provider.substitutesPrompt) &&
-        providerId !== 'sequence' &&
-        providerId !== 'sequence-provider' &&
-        !isAttackProvider(providerId ?? ''),
+        [providerId, provider?.id()].every(
+          (id) => id !== 'sequence' && id !== 'sequence-provider' && !isAttackProvider(id ?? ''),
+        ),
       'RAG grading requires the original single-turn evaluation prompt',
     );
   }
