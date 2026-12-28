@@ -53,6 +53,11 @@ describe('trajectory:tool-set', () => {
     expect(result.reason).not.toContain('ordinary fixture text');
     expect(check(['lookup'], spans, true).pass).toBe(true);
   });
+  it.each([false, true])('rejects redacted tool evidence (inverse=%s)', (inverse) => {
+    expect(() => check(['lookup'], [span('tool', { 'tool.name': '[REDACTED]' })], inverse)).toThrow(
+      /redacted tool/,
+    );
+  });
   it('accepts an empty set only when no attributed tools are present', () => {
     expect(check([], [span('llm.completion')]).pass).toBe(true);
     expect(check([], spans).pass).toBe(false);

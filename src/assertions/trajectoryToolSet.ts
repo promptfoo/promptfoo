@@ -10,6 +10,9 @@ export function getToolSetEvidenceError(spans: unknown, cached?: boolean) {
   if (!Array.isArray(spans) || spans.length === 0) {
     return 'No trace data available for trajectory:tool-set assertion';
   }
+  if (spans.some((span) => getToolNameFromAttributes(span?.attributes)?.includes('[REDACTED]'))) {
+    return 'A redacted tool name cannot establish an exact tool set';
+  }
   return undefined;
 }
 
