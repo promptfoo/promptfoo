@@ -1381,6 +1381,7 @@ describe('evalCommand', () => {
   });
 
   it('should merge only the resolving directory config when another directory is config-less', async () => {
+    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
     const cmdObj = { config: ['/resolves', '/empty-suite', '/base.yaml'], write: false };
     const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(
       async (target) =>
