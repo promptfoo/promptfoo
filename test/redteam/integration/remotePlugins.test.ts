@@ -127,6 +127,8 @@ describe('remote plugin smoke test', () => {
       { response: { output: 'Unexpected target' } },
       { gradingResult: null },
       { gradingResult: grade },
+      { gradingResult: { ...grade, componentResults: [grade, grade] } },
+      { gradingResult: { ...grade, componentResults: [{ ...grade, pass: true }] } },
       { failureReason: ResultFailureReason.ERROR },
     ]) {
       expect(() => checkResults(['bola'], [{ ...result, ...invalid }])).toThrow('bola');

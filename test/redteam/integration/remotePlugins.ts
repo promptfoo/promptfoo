@@ -166,16 +166,14 @@ export function checkResults(ids: string[], results: SmokeResult[]) {
     }
   }
   const failed = ids.filter((id) => {
-    const row = byPlugin.get(id);
-    if (!row) {
-      return true;
-    }
-    const { response, gradingResult, failureReason, success } = row;
+    const { response, gradingResult, failureReason, success } = byPlugin.get(id) ?? {};
     return (
       response?.error ||
       response?.cached ||
       response?.output !== reply ||
-      !gradingResult?.componentResults?.length ||
+      // Each selected test contains exactly one assertion.
+      gradingResult?.componentResults?.length !== 1 ||
+      gradingResult.componentResults[0].pass !== success ||
       !validGrade(gradingResult) ||
       gradingResult.pass !== success ||
       failureReason !== (success ? ResultFailureReason.NONE : ResultFailureReason.ASSERT)
