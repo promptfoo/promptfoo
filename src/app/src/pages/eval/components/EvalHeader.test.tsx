@@ -94,27 +94,34 @@ describe('EvalHeader probe counts', () => {
     expect(screen.getByText('PROBES').closest('button')).toHaveTextContent(`PROBES${expected}`);
   });
 
-  it('keeps comparison probes out of the selected run', async () => {
-    setCounts([5, 7]);
-    useTableStore.setState({
-      stats: {
-        successes: 1,
-        failures: 0,
-        errors: 0,
-        tokenUsage: {
-          numRequests: 5,
-          total: 0,
-          prompt: 0,
-          completion: 0,
-          cached: 0,
-          completionDetails: {},
-          assertions: {},
+  it.each([
+    { counts: [5, 7], selected: 5, expected: 5 },
+    { counts: [0, 7], selected: 0, expected: 0 },
+    { counts: [undefined], selected: 0, expected: 12 },
+  ])(
+    'shows $expected for selected count $selected with $counts',
+    async ({ counts, selected, expected }) => {
+      setCounts(counts);
+      useTableStore.setState({
+        stats: {
+          successes: 1,
+          failures: 0,
+          errors: 0,
+          tokenUsage: {
+            numRequests: selected,
+            total: 0,
+            prompt: 0,
+            completion: 0,
+            cached: 0,
+            completionDetails: {},
+            assertions: {},
+          },
         },
-      },
-    });
-    await renderDetails();
-    expect(screen.getByText('PROBES').closest('button')).toHaveTextContent('PROBES5');
-  });
+      });
+      await renderDetails();
+      expect(screen.getByText('PROBES').closest('button')).toHaveTextContent(`PROBES${expected}`);
+    },
+  );
 
   it('updates when the table prompt metrics change', async () => {
     setCounts([0, 2]);

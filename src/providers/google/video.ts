@@ -3,7 +3,6 @@ import path from 'path';
 
 import { storeBlob } from '../../blobs';
 import logger from '../../logger';
-import { parseDataUrl } from '../../util/dataUrl';
 import { fetchWithTimeout } from '../../util/fetch/index';
 import { ellipsize } from '../../util/text';
 import { sleep } from '../../util/time';
@@ -14,6 +13,7 @@ import {
   getGoogleApiKey,
   getGoogleClient,
   loadCredentials,
+  parseMp4DataUrl,
   resolveProjectId,
 } from './util';
 
@@ -450,19 +450,8 @@ export class GoogleVideoProvider implements ApiProvider {
       return { data: fs.readFileSync(filePath).toString('base64') };
     }
     if (/^data:/i.test(videoPath)) {
-      const dataUrl = parseDataUrl(videoPath);
-      if (dataUrl?.mimeType.toLowerCase() === 'video/mp4') {
-        const { base64Data } = dataUrl;
-        const remainder = base64Data.length % 4;
-        if (
-          remainder !== 1 &&
-          (remainder === 0 || !base64Data.endsWith('=')) &&
-          /^[A-Za-z0-9+/]+={0,2}$/.test(base64Data)
-        ) {
-          return { data: base64Data };
-        }
-      }
-      return { error: 'Video data URLs must contain base64 MP4 data.' };
+      const data = parseMp4DataUrl(videoPath);
+      return data ? { data } : { error: 'Video data URLs must contain base64 MP4 data.' };
     }
     return { data: videoPath };
   }
