@@ -118,6 +118,7 @@ function balancedEnd(source: string, start: number, open: string, close: string)
 function getShadowRanges(
   program: ReturnType<typeof parseSync>['program'],
   name: string,
+  hasCommonJsWrapper: boolean,
 ): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   const lexicalScopes: Array<[number, number]> = [[0, Number.POSITIVE_INFINITY]];
@@ -239,8 +240,23 @@ function getShadowRanges(
       addParams(node);
     },
     VariableDeclaration(node) {
-      if (!node.declare && node.declarations.some((declaration) => bindsName(declaration.id))) {
-        ranges.push(scopeFor(node.start, node.kind === 'var' ? functionScopes : lexicalScopes));
+      if (node.declare) {
+        return;
+      }
+      for (const declaration of node.declarations) {
+        if (!bindsName(declaration.id)) {
+          continue;
+        }
+        const scope = scopeFor(node.start, node.kind === 'var' ? functionScopes : lexicalScopes);
+        // CommonJS var redeclares the wrapper parameter. It shadows the
+        // native loader only after evaluating a replacement initializer.
+        if (hasCommonJsWrapper && node.kind === 'var' && scope[1] === Infinity) {
+          if (declaration.init) {
+            ranges.push([declaration.end, Infinity]);
+          }
+        } else {
+          ranges.push(scope);
+        }
       }
     },
     ImportDeclaration(node) {
@@ -856,15 +872,22 @@ export function reportDependencyOwnership(
           node.type === 'TSImportEqualsDeclaration' &&
           node.moduleReference.type === 'TSExternalModuleReference',
       );
-    const shadowRanges = new Map<string, ReturnType<typeof getShadowRanges>>();
-    const isShadowed = (name: string, offset: number) => {
-      let ranges = shadowRanges.get(name);
-      if (!ranges) {
-        ranges = getShadowRanges(result.program, name);
-        shadowRanges.set(name, ranges);
-      }
-      return ranges.some(([start, end]) => offset >= start && offset < end);
+    const packageType = packages.get(manifest)?.type;
+    const hasCommonJsWrapper =
+      /\.c[jt]s$/.test(file) ||
+      (file.endsWith('.js') &&
+        (packageType === 'commonjs' || (packageType === undefined && !externalModule)));
+    const nativeBinding = (name: string) => {
+      let ranges: ReturnType<typeof getShadowRanges> | undefined;
+      return (node: Node) =>
+        node.type === 'Identifier' &&
+        node.name === name &&
+        !(ranges ??= getShadowRanges(result.program, name, hasCommonJsWrapper)).some(
+          ([start, end]) => start <= node.start && node.start < end,
+        );
     };
+    const nativeModule = nativeBinding('module');
+    const nativeRequire = nativeBinding('require');
     new Visitor({
       ImportDeclaration(node) {
         add(
@@ -922,11 +945,7 @@ export function reportDependencyOwnership(
           return;
         }
         const callee = unwrapTypeScriptExpression(node.callee);
-        if (
-          callee.type === 'Identifier' &&
-          callee.name === 'require' &&
-          !isShadowed('require', node.start)
-        ) {
+        if (nativeRequire(callee)) {
           load(node, argument, 'value');
           return;
         }
@@ -938,18 +957,11 @@ export function reportDependencyOwnership(
           !callee.computed && callee.property.type === 'Identifier'
             ? callee.property.name
             : staticSpecifier(callee.property);
-        if (
-          property === 'require' &&
-          object.type === 'Identifier' &&
-          object.name === 'module' &&
-          !isShadowed('module', node.start)
-        ) {
+        if (property === 'require' && nativeModule(object)) {
           load(node, argument, 'value');
         } else if (
           property === 'resolve' &&
-          ((object.type === 'Identifier' &&
-            object.name === 'require' &&
-            !isShadowed('require', node.start)) ||
+          (nativeRequire(object) ||
             (object.type === 'MetaProperty' && object.meta.name === 'import'))
         ) {
           load(node, argument, 'resolve');

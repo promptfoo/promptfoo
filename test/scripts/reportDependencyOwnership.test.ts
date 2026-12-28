@@ -54,6 +54,16 @@ afterEach(() => {
 });
 
 describe('dependency ownership report', () => {
+  it('sees wrapper loads before a CommonJS var replaces the loader', () => {
+    write(
+      'src/main.cjs',
+      "var module; module.require('module-driver');var require=require('replacement');require('ignored');",
+    );
+    expect(
+      reportDependencyOwnership(root, config).undeclaredUsages.map((row) => row.dependency),
+    ).toEqual(['module-driver', 'replacement']);
+  });
+
   it('attributes declarations and undeclared imports to their own workspace', () => {
     write('src/index.ts', "import 'shared';");
     write('src/app/src/index.tsx', "import 'react'; import 'shared/subpath'; import 'missing';");
