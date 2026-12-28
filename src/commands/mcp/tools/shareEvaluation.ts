@@ -9,6 +9,7 @@ import {
   hasEvalBeenShared,
   isSharingEnabled,
 } from '../../../share';
+import { resolveCloudTeam } from '../../../util/cloud';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -147,29 +148,24 @@ export function registerShareEvaluationTool(server: McpServer) {
           );
         }
 
-        // Check if evaluation has already been shared (only for cloud)
-        let existingUrl: string | null = null;
-        if (cloudConfig.isEnabled() && !overwrite) {
-          const alreadyShared = await hasEvalBeenShared(evalRecord);
-          if (alreadyShared && evalId) {
-            existingUrl = await getShareableUrl(evalRecord, evalId, showAuth);
-            if (existingUrl) {
-              const shareData = {
-                url: existingUrl,
-                evalId,
-                createdAt: evalRecord.createdAt,
-                description: evalRecord.description,
-                isExisting: true,
-                message: 'Evaluation already shared',
-              };
-              return createToolResponse('share_evaluation', true, shareData);
-            }
+        const cloudTeam = overwrite ? undefined : await resolveCloudTeam(evalRecord.config);
+        if (cloudTeam) {
+          const existingUrl = await getShareableUrl(evalRecord, evalRecord.id, showAuth);
+          if (existingUrl && (await hasEvalBeenShared(evalRecord, cloudTeam))) {
+            return createToolResponse('share_evaluation', true, {
+              url: existingUrl,
+              evalId: evalRecord.id,
+              createdAt: evalRecord.createdAt,
+              description: evalRecord.description,
+              isExisting: true,
+              message: 'Evaluation already shared',
+            });
           }
         }
 
         // Create new shareable URL
         logger.debug(`Creating shareable URL for evaluation ${evalRecord.id}`);
-        const shareUrl = await createShareableUrl(evalRecord, { showAuth });
+        const shareUrl = await createShareableUrl(evalRecord, { showAuth, cloudTeam });
 
         if (!shareUrl) {
           return createToolResponse(
@@ -183,15 +179,16 @@ export function registerShareEvaluationTool(server: McpServer) {
         }
 
         // Success response with comprehensive metadata
+        const cloudEnabled = Boolean(cloudTeam) || cloudConfig.isEnabled();
         const shareData = {
           evalId: evalRecord.id,
           shareUrl,
           alreadyShared: false,
           sharing: {
             showAuth,
-            cloudEnabled: cloudConfig.isEnabled(),
+            cloudEnabled,
             domain: new URL(shareUrl).hostname,
-            isPublic: !cloudConfig.isEnabled(),
+            isPublic: !cloudEnabled,
           },
           evaluation: {
             description: evalRecord.config.description || 'No description',

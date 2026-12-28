@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { evalCommand } from '../../src/commands/eval';
+import { cloudConfig } from '../../src/globalConfig/cloud';
 import logger from '../../src/logger';
 import Eval from '../../src/models/eval';
 import { doEval } from '../../src/node/doEval';
@@ -19,6 +20,7 @@ describe('sharing after eval', () => {
   beforeEach(() => {
     vi.spyOn(logger, 'info');
     vi.spyOn(cloud, 'checkCloudPermissions').mockResolvedValue(undefined);
+    vi.spyOn(cloud, 'resolveCloudTeam').mockResolvedValue(undefined);
     vi.spyOn(cloud, 'getOrgContext').mockResolvedValue(null);
     vi.spyOn(share, 'createShareableUrl').mockResolvedValue(url);
   });
@@ -100,6 +102,17 @@ describe('sharing after eval', () => {
           PROMPTFOO_REMOTE_API_BASE_URL: apiUrl,
         }),
       );
+      const team =
+        signedIn && upload
+          ? {
+              id: 'selected-team',
+              autoShareDiscovery: {
+                initial: cloudConfig.getAutoShareSessionId()!,
+                selected: 'selected',
+              },
+            }
+          : undefined;
+      vi.mocked(cloud.resolveCloudTeam).mockResolvedValue(team);
       const evaluation = await doEval(
         { ...options, write: false, table: false },
         { ...config, sharing, commandLineOptions: { share: configShare } },
@@ -115,6 +128,7 @@ describe('sharing after eval', () => {
       if (upload) {
         expect(share.createShareableUrl).toHaveBeenCalledExactlyOnceWith(evaluation, {
           silent: true,
+          ...(team && { cloudTeam: team, expectedSessionId: 'selected' }),
         });
       } else {
         expect(share.createShareableUrl).not.toHaveBeenCalled();

@@ -75,6 +75,22 @@ function useCloud() {
   cloudConfig.setApiKey('token');
   cloudConfig.setAuthHeaderName('X-Auth');
   cloudConfig.setCurrentOrganization('org');
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const request = new Request(url, init);
+    if (request.url === api + '/api/v1/users/me/teams') {
+      expect(request.headers.get(cloudConfig.getAuthHeaderName())).toBe('Bearer token');
+      return Response.json([
+        {
+          id: 'selected',
+          name: 'Selected',
+          slug: 'selected',
+          organizationId: 'org',
+          createdAt: '2025-01-01',
+        },
+      ]);
+    }
+    return send(request);
+  });
 }
 
 function rows(values: object[]) {

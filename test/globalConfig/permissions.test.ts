@@ -29,6 +29,12 @@ describe('global config permissions', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it.skipIf(process.platform === 'win32')('rejects special files before reading', () => {
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.symlinkSync('/dev/null', file);
+    expect(readGlobalConfig).toThrow('regular file');
+  });
+
   it('creates and persists an ID on first read', () => {
     const { id } = readGlobalConfig();
     expect(id).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
@@ -64,6 +70,25 @@ describe('global config permissions', () => {
       );
       expect(fs.readlinkSync(file)).toBe('missing.yaml');
       expect(fs.readdirSync(configDir)).toEqual(['promptfoo.yaml']);
+    });
+
+    it('edits preferences only when a writable file cannot be replaced', () => {
+      writeGlobalConfig({ id: 'original-id' });
+      const deny = () => {
+        throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      };
+      const open = vi.spyOn(fs, 'openSync');
+      syncBuiltinESMExports();
+      try {
+        open.mockImplementationOnce(deny);
+        writeGlobalConfig({ id: 'new' });
+        open.mockImplementationOnce(deny);
+        expect(() => writeGlobalConfig({ cloud: { apiKey: 'secret' } })).toThrow('denied');
+      } finally {
+        open.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(readGlobalConfig()).toEqual({ id: 'new' });
     });
 
     it.each(['writeFileSync', 'renameSync'] as const)(

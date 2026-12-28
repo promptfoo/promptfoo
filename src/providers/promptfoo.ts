@@ -4,13 +4,12 @@ import { getUserEmail } from '../globalConfig/accounts';
 import logger from '../logger';
 import {
   getRemoteGenerationHeaders,
-  getRemoteGenerationUrl,
-  getRemoteGenerationUrlForUnaligned,
   neverGenerateRemote,
   neverGenerateRemoteForRegularEvals,
   providerRemoteGenerationContextPayload,
   RemoteGenerationDeniedError,
 } from '../redteam/remoteGeneration';
+import { resolveRemoteGenerationUrl } from '../redteam/remoteGenerationRequest';
 import { getRemoteMaterializationContextFromVars } from '../redteam/remoteMaterialization';
 import { BaseTokenUsageSchema } from '../types/shared';
 import { fetchWithRetries } from '../util/fetch/index';
@@ -99,9 +98,10 @@ export class PromptfooHarmfulCompletionProvider implements ApiProvider {
     };
 
     try {
+      const url = await resolveRemoteGenerationUrl(body, { unaligned: true });
       // We're using the promptfoo API to avoid having users provide their own unaligned model.
       const response = await fetchWithRetries(
-        getRemoteGenerationUrlForUnaligned(),
+        url,
         {
           method: 'POST',
           headers: getRemoteGenerationHeaders(),
@@ -257,8 +257,9 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
     };
 
     try {
+      const url = await resolveRemoteGenerationUrl(body);
       const response = await fetchWithRetries(
-        getRemoteGenerationUrl(),
+        url,
         {
           method: 'POST',
           headers: getRemoteGenerationHeaders(),
@@ -415,8 +416,9 @@ export class PromptfooSimulatedUserProvider implements ApiProvider {
     };
 
     try {
+      const url = await resolveRemoteGenerationUrl(body);
       const response = await fetchWithRetries(
-        getRemoteGenerationUrl(),
+        url,
         {
           method: 'POST',
           headers: getRemoteGenerationHeaders(),
