@@ -71,6 +71,24 @@ providers:
       apiKeyEnvar: MY_PROXY_KEY # optional: read the Bearer token from $MY_PROXY_KEY
 ```
 
+### Routing Claude requests
+
+Use the exact ID from [OpenRouter's catalog](https://openrouter.ai/models), including any routing suffix. For example, this request can fall back from Sonnet to Opus.
+
+```yaml
+providers:
+  - id: openrouter:anthropic/claude-sonnet-5.6
+    config:
+      models:
+        - anthropic/claude-sonnet-5.6
+        - anthropic/claude-opus-5.6
+      max_tokens: 4096
+      passthrough:
+        reasoning: { effort: low }
+```
+
+The request shares settings across the fallback list. Promptfoo omits `temperature`, `top_p` and `top_k` if any named Claude model rejects them. It warns and omits a forced tool choice only when every named model rejects it. Use `auto` or `none` if a mixed route includes such a model.
+
 ## Cost reporting
 
 By default, promptfoo uses the [reported `usage.cost`](https://openrouter.ai/docs/cookbook/administration/usage-accounting) as the charge to your OpenRouter account. This also applies to the generic OpenAI Chat and Responses providers at `https://openrouter.ai/api/v1`, `https://eu.openrouter.ai/api/v1`, and `https://us.openrouter.ai/api/v1`. Check the regional host's `/api/v1/models` endpoint for model availability. [OpenRouter in-region routing](https://openrouter.ai/blog/announcements/us-in-region-routing/)

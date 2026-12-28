@@ -42,6 +42,8 @@ export const predefinedTargets: RedteamUITarget[] = [
   { value: 'claude-fable-5-2', label: 'Anthropic Claude Fable 5.2' },
   { value: 'claude-mythos-5-2', label: 'Anthropic Claude Mythos 5.2 (limited access)' },
   { value: 'claude-fable-5', label: 'Anthropic Claude Fable 5' },
+  { value: 'claude-opus-5-6', label: 'Anthropic Claude Opus 5.6' },
+  { value: 'claude-sonnet-5-6', label: 'Anthropic Claude Sonnet 5.6' },
   { value: 'claude-opus-5-5', label: 'Anthropic Claude Opus 5.5' },
   { value: 'claude-sonnet-5-5', label: 'Anthropic Claude Sonnet 5.5' },
   { value: 'claude-haiku-5-5', label: 'Anthropic Claude Haiku 5.5' },

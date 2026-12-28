@@ -51,8 +51,7 @@ You can omit the type to default to chat mode:
 aimlapi:<model_name>
 ```
 
-For Claude 5, set `omitDefaults: true` to omit Promptfoo's default `temperature: 0`.
-Leave sampling parameters unset in your config and environment; explicit values still apply.
+For example, use `aimlapi:anthropic/claude-sonnet-5-6` or `aimlapi:anthropic/claude-opus-5-6` if listed for your account. Promptfoo omits unsupported sampling settings and forced tool choices on these IDs. Check the [AI/ML API catalog](https://api.aimlapi.com/v1/models) for exact IDs and supported endpoints.
 
 ## Configuration
 
@@ -114,7 +113,7 @@ providers:
   - aimlapi:chat:openai/gpt-5.6-luna
   - id: aimlapi:chat:anthropic/claude-sonnet-5
     config:
-      omitDefaults: true
+      max_tokens: 4096
 
 prompts:
   - 'Explain {{concept}} in simple terms'

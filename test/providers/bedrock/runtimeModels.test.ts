@@ -31,6 +31,8 @@ describe('Bedrock Runtime model compatibility', () => {
     'anthropic.claude-mythos-5-1',
     'anthropic.claude-fable-5-2',
     'anthropic.claude-mythos-5-2',
+    'anthropic.claude-opus-5-6',
+    'anthropic.claude-sonnet-5-6',
   ])('rejects the bare %s ID on Converse and InvokeModel', async (model) => {
     await expect(factory.create(`bedrock:converse:${model}`, {}, {} as never)).rejects.toThrow(
       `bedrock:global.${model}`,

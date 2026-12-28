@@ -36,7 +36,7 @@ Where `<type>` can be:
 - `embedding` - `/v1/embeddings`
 - `image` - `/v1/images/generations`, returning a completed Images API response
 
-You can also use `cometapi:<model>` which defaults to chat mode.
+The shorthand `cometapi:<model>` selects chat. For example, use `cometapi:claude-sonnet-5-6` or `cometapi:claude-opus-5-6` if your account lists it at `GET /v1/models`. Promptfoo omits unsupported sampling settings and forced tool choices on these IDs.
 
 Choose a model that supports the selected endpoint. CometAPI's [GPT-6 Astra tool-calling guidance](https://apidoc.cometapi.com/api/text/chat) uses the [OpenAI Responses API](https://apidoc.cometapi.com/api/text/responses) at `/v1/responses`, and its [FLUX.2 Pro quickstart](https://apidoc.cometapi.com/quickstarts/image/flux-api) requires task submission and polling. The `cometapi:` modes above do not implement those flows. A [custom provider](/docs/providers/custom-api/) can use their required endpoints and handle polling.
 
@@ -49,7 +49,7 @@ providers:
   - cometapi:chat:gpt-5-mini
   - id: cometapi:chat:claude-sonnet-5
     config:
-      omitDefaults: true # Omit Promptfoo's default temperature for Claude 5
+      max_tokens: 4096
   - cometapi:chat:your-chat-model
   # Or use default chat mode
   - cometapi:gpt-5-mini

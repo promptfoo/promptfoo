@@ -139,8 +139,6 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           ...(providerOptions.config?.transforms && {
             transforms: providerOptions.config.transforms,
           }),
-          ...(providerOptions.config?.models && { models: providerOptions.config.models }),
-          ...(providerOptions.config?.route && { route: providerOptions.config.route }),
           ...(providerOptions.config?.provider && { provider: providerOptions.config.provider }),
           ...(providerOptions.config?.passthrough || {}),
         },

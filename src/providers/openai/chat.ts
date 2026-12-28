@@ -62,6 +62,7 @@ import {
 import { assertChatHasNoResponseHistory } from './routing';
 import {
   appendOpenAiApiPath,
+  applyGatewayRequestRules,
   assertOpenAiApiModel,
   formatOpenAiError,
   getOpenAiChatChoiceError,
@@ -77,7 +78,6 @@ import {
   normalizeOpenAiBillingModelName,
   normalizeOpenAiServiceTierForWire,
   OPENAI_CHAT_MODELS,
-  omitDeprecatedClaudeSamplingParams,
   validateFunctionCall,
 } from './util';
 import type OpenAI from 'openai';
@@ -700,7 +700,8 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
-    omitDeprecatedClaudeSamplingParams(body);
+    const system = this.usesOpenRouter() ? 'openrouter' : this.getGenAISystem();
+    applyGatewayRequestRules(body, system, config, context);
 
     return {
       body,
