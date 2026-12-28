@@ -266,7 +266,7 @@ it('stops on an external failure before the unavailable internal evaluator, pres
 });
 
 it('retries after a grader outage followed by an evaluator error, retaining prior dialogue for grading', async () => {
-  const { provider, context, target, scorer, grader } = await setup();
+  const { provider, context, target, scorer, grader } = await setupConversation('custom', 'pii');
   grader.callApi.mockResolvedValueOnce({ error: '503' });
   scorer.callApi
     .mockResolvedValueOnce(neutral)
