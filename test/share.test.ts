@@ -37,7 +37,17 @@ import type Eval from '../src/models/eval';
 import type EvalResult from '../src/models/evalResult';
 import type ModelAudit from '../src/models/modelAudit';
 
-function buildMockEval(): Partial<Eval> {
+function fetchBatch(rows: unknown[]) {
+  return vi.fn().mockImplementation(async function* () {
+    yield rows;
+  });
+}
+
+function okJson(body: Record<string, unknown> = {}) {
+  return { ok: true, json: async () => body };
+}
+
+function buildMockEval(results = [{ id: '1' }, { id: '2' }] as EvalResult[]): Partial<Eval> {
   return {
     config: {},
     author: 'test@example.com',
@@ -47,34 +57,24 @@ function buildMockEval(): Partial<Eval> {
     ],
     useOldResults: vi.fn().mockReturnValue(false),
     loadResults: vi.fn().mockResolvedValue(undefined),
-    results: [{ id: '1' }, { id: '2' }] as EvalResult[],
+    results,
     save: vi.fn().mockResolvedValue(undefined),
     toEvaluateSummary: vi.fn().mockResolvedValue({}),
     getTable: vi.fn().mockResolvedValue([]),
     getTraces: vi.fn().mockResolvedValue([]),
     id: randomUUID(),
-    getResultsCount: vi.fn().mockResolvedValue(2),
-    getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-    fetchResultsBatched: vi.fn().mockImplementation(() => {
-      const iterator = {
-        called: false,
-        next: async () => {
-          if (!iterator.called) {
-            iterator.called = true;
-            return { done: false, value: [{ id: '1' }, { id: '2' }] as EvalResult[] };
-          }
-          return { done: true, value: undefined };
-        },
-        [Symbol.asyncIterator]() {
-          return this;
-        },
-      };
-      return iterator;
-    }),
+    getResultsCount: vi.fn().mockResolvedValue(results.length),
+    getTotalResultRowCount: vi.fn().mockResolvedValue(results.length),
+    fetchResultsBatched: fetchBatch(results),
   };
 }
 
 const mockFetch = vi.fn();
+
+function mockSingleBatchUpload(id: string | undefined) {
+  mockFetch.mockResolvedValueOnce(okJson({ id })).mockResolvedValueOnce(okJson());
+}
+
 const originalIsTTY = process.stdout.isTTY;
 
 vi.mock('../src/globalConfig/cloud', () => {
@@ -391,10 +391,7 @@ describe('model audit sharing', () => {
   });
 
   it('includes selected team context in share uploads', async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: 'scan-123' }),
-    });
+    mockFetch.mockResolvedValueOnce(okJson({ id: 'scan-123' }));
 
     const result = await createShareableModelAuditUrl(mockAudit);
 
@@ -456,16 +453,7 @@ describe('createShareableUrl', () => {
     const mockEval = buildMockEval();
     mockEval.author = 'original@example.com';
 
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: 'mock-eval-id' }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload('mock-eval-id');
 
     const result = await createShareableUrl(mockEval as Eval);
     expect(result).toBe(`https://app.example.com/eval/mock-eval-id`);
@@ -489,15 +477,7 @@ describe('createShareableUrl', () => {
       },
     };
 
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+    mockSingleBatchUpload('mock-eval-id');
 
     await createShareableUrl(mockEval as Eval);
 
@@ -517,15 +497,7 @@ describe('createShareableUrl', () => {
     vi.mocked(cloudConfig.getCurrentTeamId).mockReturnValue('current-team');
 
     const mockEval = buildMockEval();
-    mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+    mockSingleBatchUpload('mock-eval-id');
 
     await createShareableUrl(mockEval as Eval);
 
@@ -545,30 +517,14 @@ describe('createShareableUrl', () => {
     const mockEval = buildMockEval();
     mockEval.id = originalId;
 
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(newId);
 
     const result = await createShareableUrl(mockEval as Eval);
     expect(result).toBe(`https://app.example.com/eval/${newId}`);
 
     // Verify idempotency
     // Mock the calls again for the second attempt
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(newId);
     const result2 = await createShareableUrl(mockEval as Eval);
     expect(result2).toEqual(result);
   });
@@ -580,30 +536,14 @@ describe('createShareableUrl', () => {
     const mockEval = buildMockEval();
     mockEval.id = originalId;
 
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(newId);
 
     const result = await createShareableUrl(mockEval as Eval);
     expect(result).toBe(`https://promptfoo.app/eval/${newId}`);
 
     // Mock for second call
     const newId2 = randomUUID();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: newId2 }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(newId2);
     const result2 = await createShareableUrl(mockEval as Eval);
     expect(result2).not.toEqual(result);
   });
@@ -617,16 +557,7 @@ describe('createShareableUrl', () => {
     const mockEval = buildMockEval();
     mockEval.author = 'preset-author@example.com';
 
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(mockEval.id);
 
     await createShareableUrl(mockEval as Eval);
 
@@ -646,14 +577,7 @@ describe('createShareableUrl', () => {
     const mockEval = buildMockEval();
     mockEval.author = null as any;
 
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
-    });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(mockEval.id);
 
     await createShareableUrl(mockEval as Eval);
 
@@ -686,17 +610,11 @@ describe('createShareableUrl', () => {
       mockFetch
         .mockImplementationOnce((_url, _options) => {
           // Initial eval data
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ id: 'mock-eval-id' }),
-          });
+          return Promise.resolve(okJson({ id: 'mock-eval-id' }));
         })
         .mockImplementationOnce((_url, _options) => {
           // Chunk of results
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({}),
-          });
+          return Promise.resolve(okJson());
         });
 
       await createShareableUrl(mockEval as Eval);
@@ -731,22 +649,7 @@ describe('createShareableUrl', () => {
         testIdx: 1,
       } as unknown as EvalResult;
       mockEval.config = { sharing: false };
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(() => {
-        const iterator = {
-          called: false,
-          next: async () => {
-            if (!iterator.called) {
-              iterator.called = true;
-              return { done: false, value: [result] };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-        return iterator;
-      });
+      mockEval.fetchResultsBatched = fetchBatch([result]);
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
 
       let releaseUpload: (() => void) | undefined;
@@ -762,15 +665,7 @@ describe('createShareableUrl', () => {
         await uploadGate;
       });
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: 'manual-share-id' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
+      mockSingleBatchUpload('manual-share-id');
 
       const sharePromise = createShareableUrl(mockEval as Eval);
       await uploadStarted;
@@ -797,15 +692,7 @@ describe('createShareableUrl', () => {
     it('sends chunked eval when open source self hosted', async () => {
       vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
+      mockSingleBatchUpload(mockEval.id);
 
       const result = await createShareableUrl(mockEval as Eval);
 
@@ -839,14 +726,8 @@ describe('createShareableUrl', () => {
       ]);
 
       mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 404,
@@ -875,9 +756,9 @@ describe('createShareableUrl', () => {
         },
       ]);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
+        .mockResolvedValueOnce(okJson());
 
       await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -906,9 +787,9 @@ describe('createShareableUrl', () => {
         },
       ]);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
+        .mockResolvedValueOnce(okJson());
 
       await expect(createShareableUrl(mockEval as Eval, { silent: true })).resolves.toBe(
         `https://promptfoo.app/eval/${mockEval.id}`,
@@ -931,14 +812,8 @@ describe('createShareableUrl', () => {
       ]);
 
       mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 404,
@@ -968,14 +843,8 @@ describe('createShareableUrl', () => {
       ]);
 
       mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 400,
@@ -1004,16 +873,16 @@ describe('createShareableUrl', () => {
       }));
       mockEval.getTraces = vi.fn().mockResolvedValue(traces);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 400,
           statusText: 'Bad Request',
           text: () => Promise.resolve('{"error":"bad middle trace"}'),
         })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        .mockResolvedValueOnce(okJson());
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1052,29 +921,27 @@ describe('createShareableUrl', () => {
           metadata: { padding },
           spans: [],
         }));
-        mockEval.getTraces = vi
-          .fn()
-          .mockResolvedValue(
-            single
-              ? [
-                  {
-                    ...traces[0],
-                    spans: [0, 1].map((i) => ({ spanId: String(i), name: 'span', startTime: i })),
-                  },
-                ]
-              : traces,
-          );
+        mockEval.getTraces = vi.fn().mockResolvedValue(
+          single
+            ? [
+                {
+                  ...traces[0],
+                  spans: [0, 1].map((i) => ({ spanId: String(i), name: 'span', startTime: i })),
+                },
+              ]
+            : traces,
+        );
         mockFetch
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+          .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+          .mockResolvedValueOnce(okJson())
           .mockResolvedValueOnce({
             ok: false,
             status: 413,
             statusText: 'Payload Too Large',
             text: () => Promise.resolve('too large'),
           })
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+          .mockResolvedValueOnce(okJson())
+          .mockResolvedValueOnce(okJson());
 
         const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1085,7 +952,9 @@ describe('createShareableUrl', () => {
         expect(traceBodies.map((body) => (single ? body[0].spans.length : body.length))).toEqual([
           2, 1, 1,
         ]);
-        if (single) expect(traceBodies[2][0].metadata).toBeUndefined();
+        if (single) {
+          expect(traceBodies[2][0].metadata).toBeUndefined();
+        }
       },
     );
 
@@ -1100,8 +969,8 @@ describe('createShareableUrl', () => {
       }));
       mockEval.getTraces = vi.fn().mockResolvedValue(traces);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockRejectedValueOnce(new TypeError('fetch failed'));
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
@@ -1124,8 +993,8 @@ describe('createShareableUrl', () => {
       }));
       mockEval.getTraces = vi.fn().mockResolvedValue(traces);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 400,
@@ -1138,7 +1007,7 @@ describe('createShareableUrl', () => {
           statusText: 'Bad Request',
           text: () => Promise.resolve('bad trace remains invalid'),
         })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        .mockResolvedValueOnce(okJson());
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1175,11 +1044,8 @@ describe('createShareableUrl', () => {
         })),
       }));
       mockEval.getTraces = vi.fn().mockResolvedValue(traces);
-      mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: mockEval.id }),
-      });
+      mockFetch.mockResolvedValue(okJson());
+      mockFetch.mockResolvedValueOnce(okJson({ id: mockEval.id }));
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1216,11 +1082,8 @@ describe('createShareableUrl', () => {
         spans: [],
       }));
       mockEval.getTraces = vi.fn().mockResolvedValue([...smallTraces, ...largeTraces]);
-      mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: mockEval.id }),
-      });
+      mockFetch.mockResolvedValue(okJson());
+      mockFetch.mockResolvedValueOnce(okJson({ id: mockEval.id }));
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1252,11 +1115,8 @@ describe('createShareableUrl', () => {
         })),
       };
       mockEval.getTraces = vi.fn().mockResolvedValue([trace]);
-      mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: mockEval.id }),
-      });
+      mockFetch.mockResolvedValue(okJson());
+      mockFetch.mockResolvedValueOnce(okJson({ id: mockEval.id }));
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1283,11 +1143,8 @@ describe('createShareableUrl', () => {
         })),
       };
       mockEval.getTraces = vi.fn().mockResolvedValue([trace]);
-      mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: mockEval.id }),
-      });
+      mockFetch.mockResolvedValue(okJson());
+      mockFetch.mockResolvedValueOnce(okJson({ id: mockEval.id }));
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1317,8 +1174,8 @@ describe('createShareableUrl', () => {
         },
       ]);
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
+        .mockResolvedValueOnce(okJson({ id: mockEval.id }))
+        .mockResolvedValueOnce(okJson())
         .mockResolvedValueOnce({
           ok: false,
           status: 500,
@@ -1345,13 +1202,9 @@ describe('createShareableUrl', () => {
         } as EvalResult;
         mockEval.getTraces = vi.fn().mockResolvedValue([]);
         mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [resultRow];
-        });
+        mockEval.fetchResultsBatched = fetchBatch([resultRow]);
 
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        mockSingleBatchUpload(mockEval.id);
 
         const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1381,12 +1234,8 @@ describe('createShareableUrl', () => {
         testIdx: 0,
       } as EvalResult;
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [resultRow];
-      });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+      mockEval.fetchResultsBatched = fetchBatch([resultRow]);
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1407,13 +1256,9 @@ describe('createShareableUrl', () => {
         response: { output: 'ok', metadata: { evaluationId: mockEval.id } },
       } as unknown as EvalResult;
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [result];
-      });
+      mockEval.fetchResultsBatched = fetchBatch([result]);
       mockEval.getTraces = vi.fn().mockResolvedValue([]);
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: remoteEvalId }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockSingleBatchUpload(remoteEvalId);
       await createShareableUrl(mockEval as Eval, { silent: true });
       const body = JSON.parse(mockFetch.mock.calls[1][1].body)[0];
       expect(body).toMatchObject({
@@ -1452,9 +1297,7 @@ describe('createShareableUrl', () => {
         },
       } as unknown as EvalResult;
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [linkedResult];
-      });
+      mockEval.fetchResultsBatched = fetchBatch([linkedResult]);
       mockEval.getTraces = vi.fn().mockResolvedValue([
         {
           traceId: localTraceId,
@@ -1482,9 +1325,9 @@ describe('createShareableUrl', () => {
       ]);
 
       mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: remoteEvalId }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        .mockResolvedValueOnce(okJson({ id: remoteEvalId }))
+        .mockResolvedValueOnce(okJson())
+        .mockResolvedValueOnce(okJson());
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -1561,9 +1404,10 @@ describe('createShareableUrl', () => {
         testIdx: 2,
         response: { output: `${sharedUri} promptfoo://blob/${resultOnlyHash}` },
       } as EvalResult;
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [row, { ...row, id: 'second-result', promptIdx: 1 }];
-      });
+      mockEval.fetchResultsBatched = fetchBatch([
+        row,
+        { ...row, id: 'second-result', promptIdx: 1 },
+      ]);
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(2);
       mockEval.getTraces = vi.fn().mockResolvedValue(
         [0, 1].map((index) => ({
@@ -1574,7 +1418,7 @@ describe('createShareableUrl', () => {
           spans: [],
         })),
       );
-      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ id: 'shared-inline-eval' }) });
+      mockFetch.mockResolvedValue(okJson({ id: 'shared-inline-eval' }));
       const authorized = vi.spyOn(await import('../src/blobs'), 'getShareAuthorizedBlob');
       authorized.mockImplementation(async (hash) => ({
         data: Buffer.from(hash),
@@ -1668,22 +1512,7 @@ describe('createShareableUrl', () => {
         traceId: 'trace-with-media',
       } as EvalResult;
 
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(() => {
-        const iterator = {
-          called: false,
-          next: async () => {
-            if (!iterator.called) {
-              iterator.called = true;
-              return { done: false, value: [resultRow] };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-        return iterator;
-      });
+      mockEval.fetchResultsBatched = fetchBatch([resultRow]);
       mockEval.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
       mockEval.getTraces = vi.fn().mockResolvedValue([
         {
@@ -1772,18 +1601,9 @@ describe('createShareableUrl', () => {
 
       try {
         mockFetch
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({ id: remoteEvalId }),
-          })
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({}),
-          })
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({}),
-          })
+          .mockResolvedValueOnce(okJson({ id: remoteEvalId }))
+          .mockResolvedValueOnce(okJson())
+          .mockResolvedValueOnce(okJson())
           .mockResolvedValueOnce({
             ok: true,
             json: () =>
@@ -1906,12 +1726,8 @@ describe('createShareableUrl', () => {
           },
         };
         mockEval.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [row];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+        mockEval.fetchResultsBatched = fetchBatch([row]);
+        mockSingleBatchUpload(mockEval.id);
 
         await createShareableUrl(mockEval as Eval);
 
@@ -1965,12 +1781,8 @@ describe('createShareableUrl', () => {
           response: { output: 'private-output', metadata: responseMetadata },
         };
         mockEval.config = { env: { PROMPTFOO_STRIP_RESPONSE_OUTPUT: 'true' } };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [row];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+        mockEval.fetchResultsBatched = fetchBatch([row]);
+        mockSingleBatchUpload(mockEval.id);
 
         await createShareableUrl(mockEval as Eval);
 
@@ -1988,9 +1800,7 @@ describe('createShareableUrl', () => {
     it('omits the duplicate legacy results from the initial share payload', async () => {
       const oldResults = { results: [{ response: { output: 'private-legacy-output' } }] };
       Object.assign(mockEval, { oldResults });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval);
 
@@ -2087,12 +1897,8 @@ describe('createShareableUrl', () => {
           scenarios: [{ config: [row.testCase], tests: [row.testCase] }],
         };
         const resultRow = { ...row, metadata: row.testCase.metadata };
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [resultRow];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+        mockEval.fetchResultsBatched = fetchBatch([resultRow]);
+        mockSingleBatchUpload(mockEval.id);
 
         await createShareableUrl(mockEval as Eval);
 
@@ -2146,9 +1952,7 @@ describe('createShareableUrl', () => {
         provider: 'echo',
       };
       mockEval.prompts = [prompt];
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval);
 
@@ -2173,12 +1977,8 @@ describe('createShareableUrl', () => {
       };
       mockEval.config = { prompts: [prompt] };
       mockEval.prompts = [prompt];
-      mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [{ id: 'row', prompt }];
-      });
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockEval.fetchResultsBatched = fetchBatch([{ id: 'row', prompt }]);
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval);
 
@@ -2247,25 +2047,21 @@ describe('createShareableUrl', () => {
           },
         ]);
         mockEval.prompts = [{ raw: 'private-prompt', label: 'public', provider: 'echo' }];
-        mockEval.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-          yield [
-            {
-              id: 'row',
-              testCase,
-              provider,
-              prompt: { raw: 'Hello', label: 'Greeting', config: { provider: grader } },
-              gradingResult: {
-                pass: true,
-                score: 1,
-                reason: 'ok',
-                assertion: { type: 'equals', value: 'ok', provider: grader },
-              },
+        mockEval.fetchResultsBatched = fetchBatch([
+          {
+            id: 'row',
+            testCase,
+            provider,
+            prompt: { raw: 'Hello', label: 'Greeting', config: { provider: grader } },
+            gradingResult: {
+              pass: true,
+              score: 1,
+              reason: 'ok',
+              assertion: { type: 'equals', value: 'ok', provider: grader },
             },
-          ];
-        });
-        mockFetch
-          .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-          .mockResolvedValue({ ok: true, json: async () => ({}) });
+          },
+        ]);
+        mockFetch.mockResolvedValueOnce(okJson({ id: mockEval.id })).mockResolvedValue(okJson());
         try {
           await createShareableUrl(mockEval as Eval);
           expect(mockFetch).toHaveBeenCalledTimes(cloud ? 2 : 3);
@@ -2306,9 +2102,7 @@ describe('createShareableUrl', () => {
         providers: [{ id: 'openai:chat:test', config: { apiBaseUrl: gateway } }],
         metadata: { documentationUrl: 'HTTPS://Docs.Example?version=2' },
       };
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: async () => ({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockSingleBatchUpload(mockEval.id);
       await createShareableUrl(mockEval as Eval);
       const request = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(JSON.stringify(request.config)).not.toContain('short-private-value');
@@ -2325,15 +2119,7 @@ describe('createShareableUrl', () => {
         tests: 'az://account/container/tests.yaml?sp=r&sig=azure-secret',
       };
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval);
 
@@ -2372,15 +2158,7 @@ describe('createShareableUrl', () => {
             },
           },
         };
-        mockFetch
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({ id: mockEval.id }),
-          })
-          .mockResolvedValueOnce({
-            ok: true,
-            json: () => Promise.resolve({}),
-          });
+        mockSingleBatchUpload(mockEval.id);
 
         await createShareableUrl(mockEval as Eval);
 
@@ -2419,15 +2197,7 @@ describe('createShareableUrl', () => {
         },
       };
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: mockEval.id }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
+      mockSingleBatchUpload(mockEval.id);
 
       await createShareableUrl(mockEval as Eval);
 
@@ -2473,33 +2243,9 @@ describe('createShareableUrl', () => {
       ];
       mockEvalWithTraces.getTraces = vi.fn().mockResolvedValue(mockTraces);
       mockEvalWithTraces.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-      mockEvalWithTraces.fetchResultsBatched = vi.fn().mockImplementation(() => {
-        const iterator = {
-          called: false,
-          next: async () => {
-            if (!iterator.called) {
-              iterator.called = true;
-              return { done: false, value: [resultRow] };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-        return iterator;
-      });
+      mockEvalWithTraces.fetchResultsBatched = fetchBatch([resultRow]);
 
-      // Mock the initial eval send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      });
-      // Mock the chunk send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+      mockSingleBatchUpload('mock-eval-id');
 
       await createShareableUrl(mockEvalWithTraces as Eval);
 
@@ -2589,19 +2335,9 @@ describe('createShareableUrl', () => {
       ];
       mockEvalWithTraces.getTraces = vi.fn().mockResolvedValue(traces);
       mockEvalWithTraces.getTotalResultRowCount = vi.fn().mockResolvedValue(1);
-      mockEvalWithTraces.fetchResultsBatched = vi.fn().mockImplementation(async function* () {
-        yield [resultRow];
-      });
+      mockEvalWithTraces.fetchResultsBatched = fetchBatch([resultRow]);
 
-      mockFetch
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({ id: 'mock-eval-id' }),
-        })
-        .mockResolvedValueOnce({
-          ok: true,
-          json: () => Promise.resolve({}),
-        });
+      mockSingleBatchUpload('mock-eval-id');
 
       await createShareableUrl(mockEvalWithTraces as Eval, { silent: true });
 
@@ -2646,16 +2382,7 @@ describe('createShareableUrl', () => {
       const mockEvalNoTraces = buildMockEval();
       mockEvalNoTraces.getTraces = vi.fn().mockResolvedValue([]);
 
-      // Mock the initial eval send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      });
-      // Mock the chunk send
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+      mockSingleBatchUpload('mock-eval-id');
 
       await createShareableUrl(mockEvalNoTraces as Eval);
 
@@ -2707,9 +2434,7 @@ describe('createShareableUrl', () => {
       vi.mocked(uploadRecordedResultBlobRefsForShare).mockRejectedValueOnce(
         new Error('unexpected planner failure'),
       );
-      mockFetch
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: mockEval.id }) })
-        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+      mockSingleBatchUpload(mockEval.id);
 
       const result = await createShareableUrl(mockEval as Eval, { silent: true });
 
@@ -2731,16 +2456,7 @@ describe('createShareableUrl', () => {
 
     const mockEval = buildMockEval();
 
-    // Mock the initial eval send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({ id: mockEval.id }),
-    });
-    // Mock the chunk send
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: () => Promise.resolve({}),
-    });
+    mockSingleBatchUpload(mockEval.id);
 
     const result = await createShareableUrl(mockEval as Eval);
 
@@ -2777,26 +2493,7 @@ describe('adaptive chunk retry', () => {
   it('splits chunk on 413 Payload Too Large and retries', async () => {
     // Create an eval with 4 results
     const results = [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(4),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
+    mockEval = buildMockEval(results);
 
     // Mock responses:
     // 1. Initial eval send - success
@@ -2804,24 +2501,15 @@ describe('adaptive chunk retry', () => {
     // 3. First half (2 results) - success
     // 4. Second half (2 results) - success
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
+      .mockResolvedValueOnce(okJson({ id: 'mock-eval-id' }))
       .mockResolvedValueOnce({
         ok: false,
         status: 413,
         statusText: 'Payload Too Large',
         text: () => Promise.resolve('Payload too large'),
       })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+      .mockResolvedValueOnce(okJson())
+      .mockResolvedValueOnce(okJson());
 
     const result = await createShareableUrl(mockEval as Eval);
 
@@ -2832,26 +2520,7 @@ describe('adaptive chunk retry', () => {
 
   it('splits chunk on network timeout (fetch failed) and retries', async () => {
     const results = [{ id: '1' }, { id: '2' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
+    mockEval = buildMockEval(results);
 
     // Mock responses:
     // 1. Initial eval send - success
@@ -2859,19 +2528,10 @@ describe('adaptive chunk retry', () => {
     // 3. First half (1 result) - success
     // 4. Second half (1 result) - success
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
+      .mockResolvedValueOnce(okJson({ id: 'mock-eval-id' }))
       .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({}),
-      });
+      .mockResolvedValueOnce(okJson())
+      .mockResolvedValueOnce(okJson());
 
     const result = await createShareableUrl(mockEval as Eval);
 
@@ -2881,33 +2541,11 @@ describe('adaptive chunk retry', () => {
 
   it('fails when single result is too large', async () => {
     const results = [{ id: '1' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(1),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
+    mockEval = buildMockEval(results);
 
     // Initial eval send succeeds, but single result is too large, then rollback
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
+      .mockResolvedValueOnce(okJson({ id: 'mock-eval-id' }))
       .mockResolvedValueOnce({
         ok: false,
         status: 413,
@@ -2927,33 +2565,11 @@ describe('adaptive chunk retry', () => {
 
   it('throws on unknown errors without retry', async () => {
     const results = [{ id: '1' }, { id: '2' }] as EvalResult[];
-    mockEval = {
-      ...buildMockEval(),
-      results,
-      getTotalResultRowCount: vi.fn().mockResolvedValue(2),
-      fetchResultsBatched: vi.fn().mockImplementation(() => {
-        let called = false;
-        return {
-          next: async () => {
-            if (!called) {
-              called = true;
-              return { done: false, value: results };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.asyncIterator]() {
-            return this;
-          },
-        };
-      }),
-    };
+    mockEval = buildMockEval(results);
 
     // Initial success, then server error (not 413), then rollback
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () => Promise.resolve({ id: 'mock-eval-id' }),
-      })
+      .mockResolvedValueOnce(okJson({ id: 'mock-eval-id' }))
       .mockResolvedValueOnce({
         ok: false,
         status: 500,
