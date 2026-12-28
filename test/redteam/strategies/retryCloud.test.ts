@@ -20,7 +20,7 @@ vi.mock('../../../src/database/index', () => ({
 
 vi.mock('../../../src/globalConfig/cloud', () => ({
   cloudConfig: {
-    isEnabled: vi.fn().mockReturnValue(false),
+    isEnabled: vi.fn(),
   },
 }));
 
