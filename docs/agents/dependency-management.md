@@ -53,7 +53,7 @@ For major upgrades, consult the upstream migration guide and test the changed in
 
 ## Packages and Workspaces
 
-The root `mermaid` override selects version 12. The site explicitly uses `layout: dagre` and `look: classic` to preserve its existing diagrams' layout and appearance. Mermaid's browser floor is newer than some site targets, so validate new diagram types against the site's Browserslist targets before adopting them.
+The site declares Mermaid 13 directly, with the matching root override. It uses `layout: dagre`, `flowchart.curve: basis`, and the `classic`/`classic-dark` themes to retain the existing layout and color families. Set `output.cssVariables: false` in the site options to emit static colors without adding relative-color CSS requirements; the theme rerenders diagrams when the color mode changes. Mermaid renders supported formatting such as `<strong>` and `<br>` as SVG text; avoid unsupported HTML tags in diagram labels. Validate new diagram types against the site's Browserslist targets; current Chromium coverage does not establish support for the full browser range.
 
 Keep `storybook`, the `@storybook/*` framework and addons on the same release. Storybook 10.6.2 also requires `@chromatic-com/storybook` 5.5.1 or later for the hardened highlight API. Development servers restrict remote iframe embedding and messaging by default; built Storybooks remain embeddable.
 
