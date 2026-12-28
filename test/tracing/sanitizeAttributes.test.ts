@@ -118,6 +118,11 @@ it('truncates argument aliases when received telemetry claims a hosted owner', (
     'gen_ai.tool.call.arguments': args,
     'tool.arguments': args,
   };
+  const hidden = sanitizeTraceAttributes(
+    { ...attributes, 'otel.span.kind': 'client' },
+    { redactAttributes: ['tool.arguments'] },
+  );
+  expect(hidden['gen_ai.tool.call.arguments']).toBe('[REDACTED]');
   const nested = sanitizeTraceAttributes({ nested: attributes }).nested;
   const legacy = sanitizeTraceAttributes({ ...attributes, 'otel.span.kind': 'client' });
   for (const sanitized of [nested, legacy]) {

@@ -428,7 +428,6 @@ export async function withGenAISpan<T>(
   const role = getActiveSpanRole();
   const spanCallback = async (span: Span): Promise<T> => {
     try {
-      markEvaluatorSpan(span, role, spanName, trace.getSpanContext(parentContext)?.spanId);
       const value = await fn(span);
 
       // Set response attributes if extractor provided
@@ -465,6 +464,10 @@ export async function withGenAISpan<T>(
 
       throw error;
     } finally {
+      // Providers can update the model and span name during the request.
+      // Authenticate the name the SDK will actually export.
+      const name = 'name' in span && typeof span.name === 'string' ? span.name : spanName;
+      markEvaluatorSpan(span, role, name, trace.getSpanContext(parentContext)?.spanId);
       span.end();
     }
   };
