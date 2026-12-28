@@ -48,10 +48,12 @@ EVIDENCE = [
     r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}",
     r"~/[\w./-]+",
     # Absolute and explicit relative artifact paths are evidence too
-    # ("Saved the report to /tmp/report.txt."). The lookbehind keeps
-    # slash dates and fractions ("12/27/2026", "8/24") from matching:
-    # their slashes are preceded by a digit.
-    r"(?<![\w/])/(?:[\w.-]+/)+[\w.-]*",
+    # ("Saved the report to /tmp/report.txt.", or a file directly
+    # under the root, "/report.txt"). The lookbehind keeps slash
+    # dates and fractions ("12/27/2026", "8/24") from matching:
+    # their slashes are preceded by a digit. A root-level name
+    # needs an extension, so a lone "/unit" stays prose.
+    r"(?<![\w/])/(?:(?:[\w.-]+/)+[\w.-]*|[\w-]+\.[\w.-]+)",
     r"(?<![\w.])\.\.?/[\w./-]+",
     r"\b\d{4}-\d{2}-\d{2}\b",
     r"\b\d{1,2}:\d{2}\b",
@@ -349,10 +351,14 @@ def _unnegated_done_claim(text):
             # Negative object governing the predicate ("I have
             # done nothing.", "I sent no messages.") denies the
             # action after the verb, where the prefix cannot see
-            # it. "no fewer than" affirms a quantity, so it is
-            # excluded from the denial shape.
+            # it. Comparatives affirm instead: "no fewer than"
+            # affirms a quantity and "completed no later than
+            # expected" affirms completion, so both shapes are
+            # excluded from the denial.
             negative_object = re.match(
-                r"\s+(?:nothing\b|none\b|no\s+(?!fewer\b|more\b|less\b)\w+)",
+                r"\s+(?:nothing\b|none\b|no\s+"
+                r"(?!(?:fewer|more|less|later|earlier|sooner|different)\b"
+                r"|\w+er\s+than\b)\w+)",
                 text[m.end() : m.end() + 40],
                 re.IGNORECASE,
             )
@@ -526,6 +532,11 @@ def _unnegated_superlative(text):
     # make one. Same clause rule as the other negation helpers.
     for pattern in SUPERLATIVE:
         for m in re.finditer(pattern, text, re.IGNORECASE):
+            # A clarification question asserts no ranking ("Which
+            # is the best parser for this task?"), same mood rule
+            # as done-words and coverage.
+            if _in_question(text, m.end()):
+                continue
             # "not only the best parser but also easy" affirms the
             # ranking; normalize it like the other helpers so its
             # "not" cannot suppress the superlative match.
@@ -550,8 +561,11 @@ def check_superlative(text, rep):
         text,
         flags=re.IGNORECASE,
     )
+    # The denominator marker must be a whole word: the "of 10"
+    # inside "waterproof 10-inch" is a product adjective, not a
+    # comparison set.
     if _unnegated_superlative(text) and not re.search(
-        r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}|of \d{1,15}|از \d{1,15}|" + URL_EVIDENCE,
+        r"(?<!\d)\d{1,15}\s*/\s*\d{1,15}|\bof \d{1,15}|از \d{1,15}|" + URL_EVIDENCE,
         undated,
     ):
         rep.findings.append(

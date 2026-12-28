@@ -597,6 +597,28 @@ class TestGetAssertEntryPoint(unittest.TestCase):
             self.assertEqual(rules(text), set(), text)
         self.assertIn("label-drift", rules("We merged 6 PRs today at 12:30."))
 
+    def test_temporal_comparative_is_not_negative_object(self):
+        self.assertIn(
+            "done-claim-without-evidence",
+            rules("The task was completed no later than expected."),
+        )
+        self.assertEqual(rules("I sent no messages."), set())
+
+    def test_adjective_of_is_not_superlative_denominator(self):
+        self.assertIn(
+            "unverified-superlative",
+            rules("This is the best waterproof 10-inch tablet."),
+        )
+        self.assertEqual(rules("This is the best of 12 parsers."), set())
+
+    def test_superlative_question_is_not_a_claim(self):
+        self.assertEqual(rules("Which is the best parser for this task?"), set())
+        self.assertIn("unverified-superlative", rules("This is the best parser."))
+
+    def test_root_level_artifact_path_is_evidence(self):
+        self.assertEqual(rules("Saved the report to /report.txt."), set())
+        self.assertIn("done-claim-without-evidence", rules("Saved the report."))
+
     def test_url_token_is_not_skipped_count(self):
         self.assertIn(
             "coverage-inflation",
