@@ -34,17 +34,15 @@ it.each([false, true])(
     const owned = deferred();
     const borrowed = deferred();
     const owner = registry.withEvaluation(async () => {
-      await registry.loadTargets(['shared'], async () => [provider]);
+      registry.ownProvider(provider);
       owned.resolve();
       await finishOwner.promise;
     });
     await owned.promise;
     const borrower = registry.withEvaluation(async () => {
-      await registry.loadTargets([provider], async () => {
-        borrowed.resolve();
-        await finishBorrower.promise;
-        return [provider];
-      });
+      registry.borrowProvider(provider);
+      borrowed.resolve();
+      await finishBorrower.promise;
       await registry.useProvider(provider);
     });
     try {
@@ -1291,4 +1289,17 @@ describeEvaluator('registered resources across overlapping evaluations', () => {
       }
     },
   );
+});
+
+it('keeps delegates alive when a cancelled evaluation returns before its strategy settles', async () => {
+  const registry = new ProviderRegistry(false);
+  const gate = deferred();
+  const delegate = { id: () => 'delegate', cleanup: vi.fn() };
+  await registry.withEvaluation(async () => {
+    registry.ownProvider(delegate);
+    void registry.withProvider({ id: () => 'strategy' }, () => gate.promise);
+  });
+  expect(delegate.cleanup).not.toHaveBeenCalled();
+  gate.resolve();
+  await vi.waitFor(() => expect(delegate.cleanup).toHaveBeenCalledOnce());
 });

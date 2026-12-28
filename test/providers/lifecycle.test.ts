@@ -560,9 +560,7 @@ describe('provider cleanup ownership', () => {
       const finishEvaluation = createDeferred<void>();
       const targetsLoaded = createDeferred<void>();
       const evaluation = providerRegistry.withEvaluation(async () => {
-        await providerRegistry.loadTargets([borrowed ? provider : providerPath], async () => [
-          provider,
-        ]);
+        await loadApiProviders([borrowed ? provider : providerPath], { evaluationOwned: true });
         targetsLoaded.resolve();
         await finishEvaluation.promise;
       });

@@ -1,9 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import logger from '../logger';
-import { isApiProvider } from '../types/providers';
-
-import type { ApiProvider, ProvidersConfig } from '../types/providers';
 
 interface CleanupProvider {
   shutdown(): Promise<void>;
@@ -18,6 +15,7 @@ interface IdleCleanupProvider {
 
 interface EvaluationScope {
   active: boolean;
+  calls: Set<Promise<void>>;
   closed: Promise<void>;
   close: () => void;
   providers: Set<ProviderState>;
@@ -85,6 +83,7 @@ export class ProviderRegistry {
     });
     const scope: EvaluationScope = {
       active: true,
+      calls: new Set(),
       closed,
       close,
       providers: new Set(),
@@ -96,7 +95,14 @@ export class ProviderRegistry {
       } finally {
         scope.active = false;
         scope.close();
-        await this.releaseEvaluation(scope);
+        // A cancelled strategy may still be using an evaluation-owned delegate
+        // directly. Release the scope after physical calls settle without
+        // making a hard evaluation deadline wait for a non-cooperative provider.
+        if (scope.calls.size) {
+          void Promise.all(scope.calls).then(() => this.releaseEvaluation(scope));
+        } else {
+          await this.releaseEvaluation(scope);
+        }
       }
     });
   }
@@ -139,6 +145,7 @@ export class ProviderRegistry {
       finish = resolve;
     });
     this.activeCalls.add(finished);
+    scope?.calls.add(finished);
     return this.currentProvider.run({ state, signal }, async () => {
       try {
         if (ready) {
@@ -155,6 +162,7 @@ export class ProviderRegistry {
       } finally {
         state.activeCalls--;
         this.activeCalls.delete(finished);
+        scope?.calls.delete(finished);
         finish();
         this.releaseIfIdle(state);
       }
@@ -171,33 +179,17 @@ export class ProviderRegistry {
     }
   }
 
-  /** Reserve supplied instances before loading and enroll new targets before further setup. */
-  async loadTargets(
-    configured: ProvidersConfig,
-    load: () => Promise<ApiProvider[]>,
-  ): Promise<ApiProvider[]> {
+  /** A caller-supplied singleton takes precedence over factory ownership. */
+  borrowProvider(provider: IdleCleanupProvider) {
     const scope = this.evaluation.getStore();
-    if (!scope) {
-      return load();
+    if (!scope?.active) {
+      return;
     }
-    for (const provider of Array.isArray(configured) ? configured : [configured]) {
-      if (isApiProvider(provider)) {
-        // A factory can return this same instance in another run. Supplying it explicitly
-        // takes precedence over pending evaluation cleanup for the provider identity.
-        const state = this.getProvider(provider);
-        state.callerOwned = true;
-        state.cleanupRequested = false;
-        this.ownedProviders.delete(state);
-        if (scope.active) {
-          void this.claimProvider(scope, state);
-        }
-      }
-    }
-    const providers = await load();
-    for (const provider of providers) {
-      this.ownProvider(provider);
-    }
-    return providers;
+    const state = this.getProvider(provider);
+    state.callerOwned = true;
+    state.cleanupRequested = false;
+    this.ownedProviders.delete(state);
+    void this.claimProvider(scope, state);
   }
 
   hasCleanupOwner(provider: IdleCleanupProvider): boolean {
@@ -221,7 +213,6 @@ export class ProviderRegistry {
     if (this.processShuttingDown) {
       void this.forceProviderCleanup(state);
     } else if (scope.active) {
-      this.ensureShutdownHandlers();
       void this.claimProvider(scope, state);
     } else {
       // A concurrent load may finish after another setup step failed.
@@ -234,6 +225,7 @@ export class ProviderRegistry {
     providers: Iterable<IdleCleanupProvider>,
     signal?: AbortSignal,
   ): Promise<void> {
+    this.ensureShutdownHandlers();
     for (const provider of providers) {
       this.ownProvider(provider);
     }

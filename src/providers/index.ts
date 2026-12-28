@@ -424,9 +424,12 @@ export function resolveProviderConfigs(
   return results;
 }
 
+type ProviderLoad = () => ApiProvider | Promise<ApiProvider>;
+
 async function loadProviderBatch(
-  loads: Promise<ApiProvider | ApiProvider[]>[],
-  callerOwned = new Set<ApiProvider>(),
+  loads: ProviderLoad[],
+  evaluationOwned: boolean,
+  callerOwned: Set<ApiProvider>,
 ): Promise<ApiProvider[]> {
   const created = new Set<ApiProvider>();
   let failed = false;
@@ -441,22 +444,20 @@ async function loadProviderBatch(
     }
   };
   const tracked = loads.map(async (load) => {
-    const value = await load;
-    const providers = Array.isArray(value) ? value : [value];
-    const cleanups: Promise<void>[] = [];
-    for (const provider of providers) {
-      if (!callerOwned.has(provider) && !created.has(provider)) {
-        created.add(provider);
-        if (failed) {
-          cleanups.push(cleanup(provider));
-        }
+    const provider = await load();
+    if (!callerOwned.has(provider) && !created.has(provider)) {
+      created.add(provider);
+      if (evaluationOwned) {
+        providerRegistry.ownProvider(provider);
+      }
+      if (failed) {
+        await cleanup(provider);
       }
     }
-    await Promise.all(cleanups);
-    return providers;
+    return provider;
   });
   try {
-    return (await Promise.all(tracked)).flat();
+    return await Promise.all(tracked);
   } catch (error) {
     failed = true;
     await Promise.all([...created].map(cleanup));
@@ -465,105 +466,72 @@ async function loadProviderBatch(
 }
 
 /**
- * Helper function to load providers from a file path.
- * Uses loadProviderConfigsFromFile to read configs, then instantiates them.
+ * Load targets in parallel. Evaluation-owned batches reserve each target on arrival.
  */
-async function loadProvidersFromFile(
-  filePath: string,
-  options: {
-    basePath?: string;
-    env?: EnvOverrides;
-  } = {},
-): Promise<ApiProvider[]> {
-  const { basePath, env } = options;
-  const configs = loadProviderConfigsFromFile(filePath, basePath);
-  const relativePath = filePath.slice('file://'.length);
-
-  return loadProviderBatch(
-    configs.map(async (config) => {
-      invariant(config.id, `Provider config in ${relativePath} must have an id`);
-      return loadApiProvider(config.id, { options: config, basePath, env });
-    }),
-  );
-}
-
 export async function loadApiProviders(
   providerPaths: ProvidersConfig,
-  options: {
-    basePath?: string;
-    env?: EnvOverrides;
-  } = {},
+  options: { basePath?: string; env?: EnvOverrides; evaluationOwned?: boolean } = {},
 ): Promise<ApiProvider[]> {
   const env = options.env ?? cliState.env;
   const basePath = options.basePath ?? cliState.basePath;
-  return cliState.withBasePath(basePath, () =>
-    cliState.withEnv(env, () => loadApiProvidersWithEnv(providerPaths, basePath, env)),
-  );
-}
-
-async function loadApiProvidersWithEnv(
-  providerPaths: ProvidersConfig,
-  basePath: string | undefined,
-  env: EnvOverrides | undefined,
-): Promise<ApiProvider[]> {
-  if (typeof providerPaths === 'string') {
-    // Check if the string path points to a file
-    if (isProviderConfigFileReference(providerPaths)) {
-      return loadProvidersFromFile(providerPaths, { basePath, env });
-    }
-    return [await loadApiProvider(providerPaths, { basePath, env })];
-  } else if (typeof providerPaths === 'function') {
-    // Reuse `normalizeProviderRef` so a function with `.label = 'foo'` gets a
-    // label-derived id here too, matching the array-element branch below.
-    const descriptor = normalizeProviderRef(providerPaths);
-    return [
-      createProviderFromFunction(providerPaths as ProviderFunctionWithMetadata, descriptor.id, env),
-    ];
-  } else if (isApiProvider(providerPaths)) {
-    return [providerPaths];
-  } else if (Array.isArray(providerPaths)) {
-    return loadProviderBatch(
-      providerPaths.map(async (provider, idx) => {
-        if (isApiProvider(provider)) {
-          return [provider];
-        }
-        const descriptor = normalizeProviderRef(provider, { index: idx });
-        switch (descriptor.kind) {
-          case 'file':
-            return loadProvidersFromFile(descriptor.loadProviderPath, { basePath, env });
-          case 'named':
-            return [await loadApiProvider(descriptor.loadProviderPath, { basePath, env })];
-          case 'function':
-            // Use the descriptor-derived id (which honors `.label`) instead of a
-            // hardcoded `custom-function-${idx}` fallback so this branch stays
-            // symmetric with the single-function branch above and with the
-            // `getProviderIds` array branch below.
-            return [
-              createProviderFromFunction(
-                provider as ProviderFunctionWithMetadata,
-                descriptor.id,
-                env,
-              ),
-            ];
-          case 'options':
-          case 'map':
-            return [
-              await loadApiProvider(descriptor.loadProviderPath, {
-                options: descriptor.loadOptions,
-                basePath,
-                env,
-              }),
-            ];
-          case 'unknown':
-            throw new Error(
-              `Invalid provider at index ${idx}: expected a provider id string, ProviderOptions with an 'id' field, or a ProviderOptionsMap (e.g. { "openai:responses:gpt-5.4": { config: ... } }). Got: ${describeInvalidProvider(provider)}`,
-            );
-        }
-      }),
-      new Set(providerPaths.filter(isApiProvider)),
-    );
+  const owned = options.evaluationOwned === true;
+  const multiple = Array.isArray(providerPaths);
+  if (
+    !multiple &&
+    typeof providerPaths !== 'string' &&
+    typeof providerPaths !== 'function' &&
+    !isApiProvider(providerPaths)
+  ) {
+    throw new Error('Invalid providers list');
   }
-  throw new Error('Invalid providers list');
+  const paths = Array.isArray(providerPaths) ? providerPaths : [providerPaths];
+  const borrowed = new Set(paths.filter(isApiProvider));
+  if (owned) {
+    for (const provider of borrowed) {
+      providerRegistry.borrowProvider(provider);
+    }
+  }
+
+  const prepare = (
+    provider: (typeof paths)[number],
+    index: number,
+  ): ProviderLoad | ProviderLoad[] => {
+    if (isApiProvider(provider)) {
+      return () => provider;
+    }
+    const descriptor = normalizeProviderRef(provider, multiple ? { index } : {});
+    switch (descriptor.kind) {
+      case 'file':
+        return loadProviderConfigsFromFile(descriptor.loadProviderPath, basePath).map(
+          (config) => () => {
+            invariant(
+              config.id,
+              `Provider config in ${descriptor.loadProviderPath.slice(7)} must have an id`,
+            );
+            return loadApiProvider(config.id, { options: config, basePath, env });
+          },
+        );
+      case 'function':
+        return () =>
+          createProviderFromFunction(provider as ProviderFunctionWithMetadata, descriptor.id, env);
+      case 'named':
+      case 'options':
+      case 'map':
+        return () =>
+          loadApiProvider(descriptor.loadProviderPath, {
+            options: descriptor.kind === 'named' ? undefined : descriptor.loadOptions,
+            basePath,
+            env,
+          });
+      case 'unknown':
+        throw new Error(
+          `Invalid provider at index ${index}: expected a provider id string, ProviderOptions with an 'id' field, or a ProviderOptionsMap (e.g. { "openai:responses:gpt-5.4": { config: ... } }). Got: ${describeInvalidProvider(provider)}`,
+        );
+    }
+  };
+  return cliState.withBasePath(basePath, () =>
+    cliState.withEnv(env, () => loadProviderBatch(paths.flatMap(prepare), owned, borrowed)),
+  );
 }
 
 /**
