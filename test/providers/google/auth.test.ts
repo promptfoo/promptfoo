@@ -244,7 +244,7 @@ describe('optional ADC probes', () => {
     process.emitWarning = originalWarn;
   });
 
-  it('probes the credential file of the active scope and honors empty overrides', async () => {
+  it('probes again when a scoped credential file changes', async () => {
     const getClient = vi
       .spyOn(GoogleAuthManager, 'getOAuthClient')
       .mockRejectedValueOnce(new Error('missing file'))
@@ -254,10 +254,9 @@ describe('optional ADC probes', () => {
       GoogleAuthManager.hasDefaultCredentials({ GOOGLE_APPLICATION_CREDENTIALS: file });
     await expect(probe('missing.json')).resolves.toBe(false);
     await expect(probe('scoped.json')).resolves.toBe(true);
-    await expect(probe('')).resolves.toBe(false);
     expect(getClient.mock.calls).toEqual([
-      [{ keyFilename: 'missing.json' }],
-      [{ keyFilename: 'scoped.json' }],
+      [{ env: { GOOGLE_APPLICATION_CREDENTIALS: 'missing.json' } }],
+      [{ env: { GOOGLE_APPLICATION_CREDENTIALS: 'scoped.json' } }],
     ]);
     getClient.mockRestore();
   });

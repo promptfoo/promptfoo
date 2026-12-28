@@ -255,13 +255,16 @@ describe('VertexLiveProvider', () => {
     },
   );
 
-  it('does not fall back to API keys when ADC is unavailable', async () => {
-    mockAuth.mockRejectedValue(new Error('credential details must not be exposed'));
-    await expect(
-      new VertexLiveProvider(model, { config: { apiKey: 'explicit-key' } }).callApi('Hello'),
-    ).rejects.toThrow('Vertex Live requires Google Cloud OAuth credentials');
-    expect(WebSocket).not.toHaveBeenCalled();
-  });
+  it.each([undefined, { GOOGLE_APPLICATION_CREDENTIALS: 'private' }])(
+    'does not expose credentials or fall back to API keys when ADC is unavailable',
+    async (env) => {
+      mockAuth.mockRejectedValue(new Error('credential details must not be exposed'));
+      await expect(
+        new VertexLiveProvider(model, { config: { apiKey: 'explicit-key' }, env }).callApi('Hello'),
+      ).rejects.toThrow('Vertex Live requires Google Cloud OAuth credentials');
+      expect(WebSocket).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires a project ID', async () => {
     mockAuth.mockResolvedValue({ client: { getRequestHeaders }, projectId: undefined });

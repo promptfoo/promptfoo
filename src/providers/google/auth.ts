@@ -12,6 +12,9 @@
  * 5. PALM_API_KEY (legacy)
  */
 
+import fs from 'node:fs';
+
+import cliState from '../../cliState';
 import { getEnvOverrides, getEnvString, getProviderEnvString } from '../../envars';
 import { getExplicitProviderEnv } from '../../envOverrides';
 import logger from '../../logger';
@@ -31,6 +34,42 @@ import type { CompletionOptions, GoogleProviderConfig } from './types';
 // EAI_AGAIN), and a dependency reword of that suffix would otherwise silently defeat suppression.
 // Unrelated warnings and other warning types still surface.
 const EXPECTED_GCP_METADATA_LOOKUP_WARNING_PREFIX = 'received unexpected error = ';
+
+function getHostAdcFilename(): string | undefined {
+  const filename = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  return filename || process.env.google_application_credentials || filename;
+}
+
+function getScopedAdcFilename(env?: EnvOverrides): string | undefined {
+  return (
+    getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
+    getEnvOverrides()?.GOOGLE_APPLICATION_CREDENTIALS ??
+    getEnvOverrides('file')?.GOOGLE_APPLICATION_CREDENTIALS
+  );
+}
+
+async function readAdcCredentials(filename: string): Promise<object> {
+  if (fs.statSync(filename, { throwIfNoEntry: false })?.isFile() === false) {
+    throw new Error('[Google] GOOGLE_APPLICATION_CREDENTIALS must point to a regular file.');
+  }
+  const content = await fs.promises.readFile(filename, {
+    encoding: 'utf8',
+    flag: fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+  });
+  let credentials: unknown;
+  try {
+    credentials = JSON.parse(content);
+  } catch {
+    // The SDK's explicit keyFilename supports PEM, but ADC requires JSON.
+    throw new Error('[Google] GOOGLE_APPLICATION_CREDENTIALS must point to a valid ADC JSON file.');
+  }
+  if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) {
+    throw new Error(
+      '[Google] GOOGLE_APPLICATION_CREDENTIALS must contain an ADC credential JSON object.',
+    );
+  }
+  return credentials;
+}
 
 let activeGcpMetadataLookupWarningSuppressions = 0;
 let restoreEmitWarning: (() => void) | undefined;
@@ -108,6 +147,8 @@ export interface GoogleAuthConfig {
  * Options for creating OAuth client
  */
 export interface OAuthClientOptions {
+  env?: EnvOverrides;
+  projectId?: string;
   /** Service account credentials (JSON string or file:// path) */
   credentials?: string;
   /** Google auth library options passthrough */
@@ -184,15 +225,16 @@ export function usesVertexExpressMode(
  * - Conflict detection and warnings
  */
 export class GoogleAuthManager {
+  private static readonly ambientScope = {};
+  private static credentialProbes = new WeakMap<
+    object,
+    { settings: string; result: Promise<boolean> }
+  >();
+
   /** A scoped empty path masks ambient ADC. Callers decide whether credentials are required. */
   static getAdcFilename(env?: EnvOverrides): string | undefined {
-    return (
-      getProviderEnvString(env, 'GOOGLE_APPLICATION_CREDENTIALS') ??
-      getEnvString('GOOGLE_APPLICATION_CREDENTIALS')
-    );
+    return getScopedAdcFilename(env) ?? getHostAdcFilename();
   }
-
-  private static adcProbe?: { keyFilename?: string; result: Promise<boolean> };
 
   /**
    * Get API key with proper priority order.
@@ -438,11 +480,12 @@ export class GoogleAuthManager {
    */
   static async getOAuthClient(
     options: OAuthClientOptions | string = {},
+    detectProjectId = true,
   ): Promise<{ client: any; projectId: string | undefined }> {
     // Handle backward compatibility: string argument means credentials
     const opts: OAuthClientOptions =
       typeof options === 'string' ? { credentials: options } : options;
-    const { credentials, googleAuthOptions, scopes, keyFilename } = opts;
+    const { credentials, googleAuthOptions, scopes, keyFilename, env } = opts;
 
     // Determine scopes: explicit > googleAuthOptions > default
     const resolvedScopes =
@@ -464,6 +507,69 @@ export class GoogleAuthManager {
     // Handle keyFilename (deprecated but functional)
     if (keyFilename && !authOptions.keyFilename) {
       authOptions.keyFilename = keyFilename;
+    }
+
+    const hasConfiguredCredentialSource = Boolean(
+      credentials || authOptions.credentials || authOptions.keyFilename || authOptions.keyFile,
+    );
+
+    // SDK discovery reads process.env, so forward the effective scoped inputs explicitly.
+    if (
+      !credentials &&
+      !authOptions.credentials &&
+      !authOptions.authClient &&
+      !authOptions.keyFilename &&
+      !authOptions.keyFile &&
+      !authOptions.apiKey &&
+      !authOptions.clientOptions?.apiKey
+    ) {
+      const adcFilename = this.getAdcFilename(env);
+      if (adcFilename === '' && getHostAdcFilename()) {
+        throw new Error(
+          '[Google] Scoped GOOGLE_APPLICATION_CREDENTIALS is empty, but the SDK would restore its host value. Supply explicit credentials or remove the host ADC setting.',
+        );
+      }
+      authOptions.keyFilename = adcFilename;
+      if (adcFilename) {
+        // The constructor's credentials path validates fields without the key-file
+        // loader's PEM fallback, and retains SDK client options and project caching.
+        authOptions.credentials = await readAdcCredentials(adcFilename);
+      }
+    }
+    authOptions.projectId =
+      (opts.projectId || authOptions.projectId) ??
+      env?.GOOGLE_CLOUD_PROJECT ??
+      getEnvString('GOOGLE_CLOUD_PROJECT');
+    const scopedProjectId =
+      env?.GOOGLE_CLOUD_PROJECT ??
+      getEnvOverrides()?.GOOGLE_CLOUD_PROJECT ??
+      getEnvOverrides('file')?.GOOGLE_CLOUD_PROJECT;
+    const masksHostProject =
+      authOptions.projectId === '' &&
+      scopedProjectId === '' &&
+      Boolean(process.env.GOOGLE_CLOUD_PROJECT);
+    if (masksHostProject) {
+      // Retain the SDK's other project aliases when only this variable is cleared.
+      // Case-insensitive environments expose the same variable under both
+      // spellings; a lowercase alias is independent only if both keys exist.
+      const environmentKeys = Object.keys(process.env);
+      const lowercaseProject =
+        environmentKeys.includes('GOOGLE_CLOUD_PROJECT') &&
+        environmentKeys.includes('google_cloud_project')
+          ? process.env.google_cloud_project
+          : undefined;
+      authOptions.projectId =
+        process.env.GCLOUD_PROJECT || process.env.gcloud_project || lowercaseProject || '';
+    }
+    const environmentQuotaProjectId =
+      env?.GOOGLE_CLOUD_QUOTA_PROJECT ?? getEnvString('GOOGLE_CLOUD_QUOTA_PROJECT');
+    // Explicit credential JSON/key files retain the SDK's quota precedence.
+    // For ADC, an empty environment value falls back to the credential's quota.
+    const quotaProjectId = hasConfiguredCredentialSource
+      ? undefined
+      : environmentQuotaProjectId || undefined;
+    if (quotaProjectId !== undefined) {
+      authOptions.clientOptions = { ...authOptions.clientOptions, quotaProjectId };
     }
 
     // Import google-auth-library
@@ -489,9 +595,8 @@ export class GoogleAuthManager {
       let parsedCredentials;
       try {
         parsedCredentials = JSON.parse(processedCredentials);
-      } catch (parseError) {
-        const errorMsg = parseError instanceof Error ? parseError.message : String(parseError);
-        throw new Error(`[Google] Invalid credentials JSON format: ${errorMsg}`);
+      } catch {
+        throw new Error('[Google] Invalid credentials JSON format');
       }
 
       try {
@@ -503,19 +608,46 @@ export class GoogleAuthManager {
             typeof parsedCredentials?.client_email === 'string' &&
             typeof parsedCredentials?.private_key === 'string');
         client = await auth.fromJSON(parsedCredentials, serviceAccount ? clientOptions : undefined);
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        logger.error(`[Google] Could not load credentials: ${errorMsg}`);
-        throw new Error(`[Google] Could not load credentials: ${errorMsg}`);
+      } catch {
+        throw new Error('[Google] Could not load credentials');
       }
     } else {
       client = await auth.getClient();
     }
 
+    // The SDK reapplies the host quota env after client construction. Restore the
+    // resolved scoped value on this client, without changing global environment.
+    // A caller-supplied authClient already owns its identity and quota settings.
+    if (quotaProjectId !== undefined && client !== authOptions.authClient) {
+      client.quotaProjectId = quotaProjectId;
+    } else if (
+      !hasConfiguredCredentialSource &&
+      environmentQuotaProjectId === '' &&
+      client !== authOptions.authClient &&
+      process.env.GOOGLE_CLOUD_QUOTA_PROJECT
+    ) {
+      // SDK discovery may have applied the host quota after loading a well-known
+      // file or constructing a metadata/API-key client. Restore its native
+      // credential or client-option fallback when this invocation clears it.
+      const credentialJson = auth.jsonContent;
+      client.quotaProjectId = credentialJson
+        ? 'quota_project_id' in credentialJson
+          ? credentialJson.quota_project_id
+          : undefined
+        : authOptions.clientOptions?.quotaProjectId;
+    }
+
     // Try to get project ID from Google Auth Library
     let projectId;
     try {
-      projectId = await auth.getProjectId();
+      // Only an actual host mask restricts discovery; harmless empty placeholders
+      // still allow gcloud/metadata discovery. A masked project may come from the
+      // selected credential file when no unmasked SDK alias is available.
+      projectId = detectProjectId
+        ? masksHostProject && authOptions.projectId === ''
+          ? client.projectId || undefined
+          : await auth.getProjectId()
+        : undefined;
     } catch {
       // If Google Auth Library can't detect project ID,
       // let resolveProjectId handle the fallback logic
@@ -564,6 +696,8 @@ export class GoogleAuthManager {
     }
 
     const { projectId: authProjectId } = await this.getOAuthClient({
+      env,
+      projectId: config.projectId,
       credentials: config.credentials,
       googleAuthOptions: config.googleAuthOptions,
       keyFilename: config.keyFilename,
@@ -626,27 +760,36 @@ export class GoogleAuthManager {
    * @returns True if ADC is available
    */
   static async hasDefaultCredentials(env?: EnvOverrides): Promise<boolean> {
-    const keyFilename = this.getAdcFilename(env);
-    if (keyFilename !== undefined && !keyFilename.trim()) {
-      return false;
+    const scope = cliState.envScope ?? this.ambientScope;
+    const resolvedEnv = {
+      scopedAdcFilename: getScopedAdcFilename(env),
+      hostAdcFilename: getHostAdcFilename(),
+      GOOGLE_CLOUD_PROJECT: env?.GOOGLE_CLOUD_PROJECT ?? getEnvString('GOOGLE_CLOUD_PROJECT'),
+      GOOGLE_CLOUD_QUOTA_PROJECT:
+        env?.GOOGLE_CLOUD_QUOTA_PROJECT ?? getEnvString('GOOGLE_CLOUD_QUOTA_PROJECT'),
+    };
+    const settings = JSON.stringify(resolvedEnv);
+    const cached = this.credentialProbes.get(scope);
+    if (cached?.settings === settings) {
+      return cached.result;
     }
-    if (!this.adcProbe || this.adcProbe.keyFilename !== keyFilename) {
-      const result = suppressExpectedGcpMetadataLookupWarning(() =>
-        this.getOAuthClient({ keyFilename }),
-      ).then(
-        () => true,
-        () => false,
-      );
-      this.adcProbe = { keyFilename, result };
-    }
-    return this.adcProbe.result;
+    const result = (async () => {
+      try {
+        await suppressExpectedGcpMetadataLookupWarning(() => this.getOAuthClient({ env }));
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    this.credentialProbes.set(scope, { settings, result });
+    return result;
   }
 
   /**
    * Clear internal auth detection caches (useful for testing).
    */
   static clearCache(): void {
-    this.adcProbe = undefined;
+    this.credentialProbes = new WeakMap();
   }
 }
 

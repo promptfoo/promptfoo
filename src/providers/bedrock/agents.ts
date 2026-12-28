@@ -2,6 +2,8 @@ import { getCache, isCacheEnabled } from '../../cache';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { sha256 } from '../../util/createHash';
+import { getAwsCredentialCacheNamespace } from '../awsCredentials';
+import { createEnvironmentScopedState, destroyScopedClient } from '../scopedState';
 import { AwsBedrockGenericProvider } from './base';
 import { prepareClientForCache } from './cacheIdentity';
 import type {
@@ -178,7 +180,22 @@ interface BedrockAgentsOptions {
  * ```
  */
 export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  protected override get responseCacheNamespace(): string | undefined {
+    return this.getClientState().cacheNamespace;
+  }
+
   private agentRuntimeClient?: BedrockAgentRuntimeClient;
+  private readonly getClientState = createEnvironmentScopedState(
+    () => ({
+      cacheNamespace: getAwsCredentialCacheNamespace(this.getIamCredentialConfig(), this.env),
+      client: undefined as BedrockAgentRuntimeClient | undefined,
+      initialization: undefined as Promise<BedrockAgentRuntimeClient> | undefined,
+    }),
+    (state) =>
+      destroyScopedClient(state.client, state.initialization, (error) =>
+        logger.warn('Error destroying late SDK client', { error }),
+      ),
+  );
   config: BedrockAgentsOptions; // Make public to match base class
 
   constructor(
@@ -220,10 +237,10 @@ export class AwsBedrockAgentsProvider extends AwsBedrockGenericProvider implemen
    */
   async getAgentRuntimeClient(): Promise<BedrockAgentRuntimeClient> {
     this.checkAgentRuntimeCacheIdentity();
-    if (!this.agentRuntimeClient || !this.isCurrentClient(this.agentRuntimeClient)) {
-      this.agentRuntimeClient = await this.createAgentRuntimeClient('agents');
-    }
-    return this.agentRuntimeClient;
+    return (
+      this.agentRuntimeClient ??
+      this.loadClient(this.getClientState(), () => this.createAgentRuntimeClient('agents'))
+    );
   }
 
   /**

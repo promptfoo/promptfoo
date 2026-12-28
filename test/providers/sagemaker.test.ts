@@ -447,7 +447,7 @@ describe('SageMaker completion cache', () => {
   it('keeps concurrent requests and their cached outputs in the regions captured before loading credentials', async () => {
     const provider = completion({ region: 'us-east-1' });
     const started = createDeferred<void>();
-    const credentials = createDeferred<void>();
+    const credentials = createDeferred<undefined>();
     vi.spyOn(provider, 'getCredentials').mockImplementationOnce(async () => {
       started.resolve();
       return credentials.promise;
@@ -459,7 +459,7 @@ describe('SageMaker completion cache', () => {
     await started.promise;
     provider.config.region = 'us-west-2';
     const west = await provider.callApi(prompt);
-    credentials.resolve();
+    credentials.resolve(undefined);
     expect((await east).output).toBe('us-east-1');
     expect(west.output).toBe('us-west-2');
     expect(await provider.callApi(prompt)).toMatchObject({ output: 'us-west-2', cached: true });

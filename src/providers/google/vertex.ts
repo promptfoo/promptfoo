@@ -2,6 +2,7 @@ import { createHmac } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
+import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import {
   extractGenAIResponse,
@@ -33,7 +34,9 @@ import {
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
 import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
+import { getCredentialCacheNamespace } from '../credentialCache';
 import { resolveProviderEnv } from '../env';
+import { getOpaqueCredentialCacheNamespace } from '../opaqueCredentialCache';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -302,9 +305,16 @@ async function getClaudeToolOptions(
   return { ...options, tool_choice: toolChoice };
 }
 
-function getVertexBodyCacheKey(prefix: string, body: unknown, apiHost: string): string {
+function getVertexBodyCacheKey(
+  prefix: string,
+  body: unknown,
+  apiHost: string,
+  cacheNamespace?: string,
+): string {
   const serialized = typeof body === 'string' ? body : JSON.stringify(body);
-  return `${prefix}:${createHmac('sha256', 'promptfoo:vertex:cache-key:v1')
+  return `${prefix}:${createHmac('sha256', 'promptfoo:vertex:cache-key:v2')
+    .update(cacheNamespace ?? '')
+    .update('\0')
     .update(apiHost)
     .update('\0')
     .update(serialized)
@@ -332,12 +342,14 @@ function vertexRequestCancellation(
   };
 }
 
-function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
+function getVertexClientOptions(provider: { config: GoogleProviderConfig; env?: EnvOverrides }) {
   const credentials = loadCredentials(provider.config.credentials);
 
   return {
     credentials,
     googleAuthOptions: provider.config.googleAuthOptions,
+    projectId: provider.config.projectId,
+    env: provider.env,
     scopes: provider.config.scopes,
     keyFilename: provider.config.keyFilename,
   };
@@ -350,6 +362,44 @@ function getVertexClientOptions(provider: { config: GoogleProviderConfig }) {
  * authentication management, and resource cleanup.
  */
 export class VertexChatProvider extends GoogleGenericProvider {
+  private getResponseCacheNamespace(): string | undefined {
+    // Credential objects and injected clients have no reliable public identity.
+    // Custom headers can select other tenants, even outside the Gemini path.
+    if (
+      this.config.credentials ||
+      this.config.keyFilename ||
+      this.config.googleAuthOptions ||
+      Object.keys(this.config.headers ?? {}).some(
+        (name) => name.toLowerCase() !== 'x-vertex-ai-llm-shared-request-type',
+      )
+    ) {
+      return undefined;
+    }
+    const adc = GoogleAuthManager.getAdcFilename(this.env);
+    const project =
+      this.config.projectId ||
+      resolveProviderEnv(this.env, [
+        'VERTEX_PROJECT_ID',
+        'GOOGLE_PROJECT_ID',
+        'GOOGLE_CLOUD_PROJECT',
+      ])?.value ||
+      // ADC also recognizes these native project aliases.
+      process.env.GCLOUD_PROJECT ||
+      process.env.gcloud_project ||
+      process.env.google_cloud_project;
+    const apiKey = this.isExpressMode() ? this.getApiKey() : undefined;
+    return getCredentialCacheNamespace(
+      [
+        project,
+        this.getRegion(),
+        adc,
+        this.env?.GOOGLE_CLOUD_QUOTA_PROJECT ?? getEnvString('GOOGLE_CLOUD_QUOTA_PROJECT'),
+        apiKey ? getOpaqueCredentialCacheNamespace(apiKey) : undefined,
+      ],
+      adc ? [adc] : [],
+    );
+  }
+
   getImageInputFormat(): 'google' | 'anthropic' | 'openai' {
     if (this.modelName.includes('claude')) {
       return 'anthropic';
@@ -645,8 +695,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
       effectiveConfig.showThinking ??
       (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
 
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
-    const cache = useCache ? await getCache() : undefined;
+    const cacheNamespace =
+      isCacheEnabled() && !shouldBustProviderCache(context)
+        ? this.getResponseCacheNamespace()
+        : undefined;
+    const cache = cacheNamespace ? await getCache() : undefined;
     // The cached response carries its computed cost, so custom pricing is part of its identity.
     const { cost, inputCost, outputCost } = effectiveConfig;
     const hasCustomPricing = cost != null || inputCost != null || outputCost != null;
@@ -655,6 +708,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
           hasCustomPricing ? { body, pricing: { cost, inputCost, outputCost } } : body,
           apiHost,
+          cacheNamespace,
         )
       : undefined;
 
@@ -992,15 +1046,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
     // Tier selection moved to a header; retain it in the local cache identity only.
     const cacheBody =
       tierHeader === undefined ? requestBody : { requestBody, serviceTierHeader: tierHeader };
-    // Arbitrary provider headers can select a tenant or contain secrets. Only the
-    // tier header is represented safely in this cache identity.
-    const cache =
-      useCache &&
-      Object.keys(this.config.headers ?? {}).every(
-        (name) => name.toLowerCase() === 'x-vertex-ai-llm-shared-request-type',
-      )
-        ? await getCache()
-        : undefined;
+    const cacheNamespace = useCache ? this.getResponseCacheNamespace() : undefined;
+    const cache = cacheNamespace ? await getCache() : undefined;
     // Model Armor floor settings require non-streaming GenerateContent by default.
     const endpoint = config.streaming === true ? 'streamGenerateContent' : 'generateContent';
     const operation = interaction
@@ -1037,6 +1084,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
                 }
               : cacheBody,
             apiHost,
+            cacheNamespace,
           )
         : undefined;
 
@@ -1395,10 +1443,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
     };
 
     const apiHost = this.getApiHost();
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
-    const cache = useCache ? await getCache() : undefined;
+    const cacheNamespace =
+      isCacheEnabled() && !shouldBustProviderCache(context)
+        ? this.getResponseCacheNamespace()
+        : undefined;
+    const cache = cacheNamespace ? await getCache() : undefined;
     const cacheKey = cache
-      ? getVertexBodyCacheKey(`vertex:palm2:${this.modelName}`, body, apiHost)
+      ? getVertexBodyCacheKey(`vertex:palm2:${this.modelName}`, body, apiHost, cacheNamespace)
       : undefined;
 
     if (cache && cacheKey) {
@@ -1511,10 +1562,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
     };
 
     const apiHost = this.getApiHost();
-    const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
-    const cache = useCache ? await getCache() : undefined;
+    const cacheNamespace =
+      isCacheEnabled() && !shouldBustProviderCache(context)
+        ? this.getResponseCacheNamespace()
+        : undefined;
+    const cache = cacheNamespace ? await getCache() : undefined;
     const cacheKey = cache
-      ? getVertexBodyCacheKey(`vertex:llama:${this.modelName}`, body, apiHost)
+      ? getVertexBodyCacheKey(`vertex:llama:${this.modelName}`, body, apiHost, cacheNamespace)
       : undefined;
     logger.debug('Preparing to call Llama API', {
       model: this.modelName,
