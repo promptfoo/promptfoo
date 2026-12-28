@@ -17,6 +17,29 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const filterValue = z.string().regex(/\S/, 'Filter cannot be blank');
 const filter = z.union([filterValue, z.array(filterValue).min(1)]).optional();
 
+function selectIndices<T>(
+  items: T[],
+  selection: number | number[] | { start: number; end: number },
+  name: string,
+): T[] {
+  const available = items.length
+    ? `Available indices: 0-${items.length - 1}`
+    : `No ${name}s defined.`;
+  if (typeof selection === 'object' && !Array.isArray(selection)) {
+    const { start, end } = selection;
+    if (start < 0 || end > items.length || start >= end) {
+      throw new Error(`Invalid range: start=${start}, end=${end}. ${available}`);
+    }
+    return items.slice(start, end);
+  }
+  const indices = Array.isArray(selection) ? selection : [selection];
+  const invalid = indices.filter((i) => i < 0 || i >= items.length);
+  if (invalid.length) {
+    throw new Error(`Invalid ${name} indices: ${invalid.join(', ')}. ${available}`);
+  }
+  return indices.map((i) => items[i]);
+}
+
 /** Run a config with optional test, prompt, and provider filters. */
 export function registerRunEvaluationTool(server: McpServer) {
   server.tool(
@@ -45,7 +68,7 @@ export function registerRunEvaluationTool(server: McpServer) {
         .describe(
           dedent`
             Specify which test cases to run:
-            - Single zero-based index: 0
+            - Single zero-based index in the top-level tests array: 0 (excludes scenarios)
             - Multiple indices: [0, 2, 5]  
             - Range with inclusive start and exclusive end: {"start": 0, "end": 3}
             If not specified, runs all test cases.
@@ -195,19 +218,7 @@ export function registerRunEvaluationTool(server: McpServer) {
 
           if (promptFilter) {
             if (indices.length) {
-              const prompts = testSuite.prompts || [];
-
-              const invalidIndices = indices.filter((i) => i < 0 || i >= prompts.length);
-              if (invalidIndices.length > 0) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid prompt indices: ${invalidIndices.join(', ')}. Available indices: 0-${prompts.length - 1}`,
-                );
-              }
-
-              filteredTestSuite.prompts = indices.map((i) => prompts[i]);
+              filteredTestSuite.prompts = selectIndices(testSuite.prompts, indices, 'prompt');
             } else {
               const filterPattern = promptFilters.join('|');
 
@@ -233,46 +244,14 @@ export function registerRunEvaluationTool(server: McpServer) {
             }
           }
 
-          if (testCaseIndices !== undefined && filteredTestSuite.tests) {
-            let filteredTests = filteredTestSuite.tests;
-
-            if (typeof testCaseIndices === 'number') {
-              if (testCaseIndices < 0 || testCaseIndices >= filteredTests.length) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Test case index ${testCaseIndices} is out of range. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = [filteredTests[testCaseIndices]];
-            } else if (Array.isArray(testCaseIndices)) {
-              const invalidIndices = testCaseIndices.filter(
-                (i) => i < 0 || i >= filteredTests.length,
-              );
-              if (invalidIndices.length > 0) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid test case indices: ${invalidIndices.join(', ')}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = testCaseIndices.map((i) => filteredTests[i]);
-            } else {
-              const { start, end } = testCaseIndices;
-              if (start < 0 || end > filteredTests.length || start >= end) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid range: start=${start}, end=${end}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = filteredTests.slice(start, end);
-            }
-
-            filteredTestSuite.tests = filteredTests;
+          if (testCaseIndices !== undefined) {
+            filteredTestSuite.tests = selectIndices(
+              testSuite.tests ?? [],
+              testCaseIndices,
+              'test case',
+            );
+            // Scenario expansion would dispatch additional, unselected tests.
+            filteredTestSuite.scenarios = [];
           }
 
           // Use the evaluate function directly instead of doEval for filtered cases

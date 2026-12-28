@@ -157,6 +157,7 @@ describe('running evaluations over MCP', () => {
         { id: 'echo', label: 'model.v1' },
       ],
       prompts: ['unused', 'Hello {{topic}}'],
+      scenarios: [{ config: [{}], tests: [{ vars: { topic: 'unselected' } }] }],
       tests: ['gardening', 'second', 'third'].map((name) => ({ vars: { topic: name } })),
     });
     const { results } = await run({
