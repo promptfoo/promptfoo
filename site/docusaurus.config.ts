@@ -132,10 +132,13 @@ const config: Config = {
   themeConfig: {
     image: 'img/thumbnail.png',
     mermaid: {
+      theme: { light: 'classic', dark: 'classic-dark' },
       options: {
-        // Mermaid 12 defaults to ELK and the neo look.
+        // Preserve the existing layered layout and curved flowchart edges.
         layout: 'dagre',
-        look: 'classic',
+        flowchart: { curve: 'basis' },
+        // Avoid introducing relative-color CSS requirements for existing browser targets.
+        output: { cssVariables: false },
       },
     },
     colorMode: { defaultMode: 'light', disableSwitch: false, respectPrefersColorScheme: true },
