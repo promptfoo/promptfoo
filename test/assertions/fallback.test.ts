@@ -116,13 +116,16 @@ describe('deterministic assertion fallbacks', () => {
     expect(result.componentResults).toHaveLength(1);
   });
 
-  it('does not fall through a source execution error', async () => {
-    const { callApi, assertion } = modelGrade();
-    await expect(
-      grade([{ type: 'contains', value: '{{missing}}', fallback: 'next' }, assertion]),
-    ).rejects.toThrow('must have a string or number');
-    expect(callApi).not.toHaveBeenCalled();
-  });
+  it.each(['contains', 'not-equals'] as const)(
+    'rejects missing template input for %s',
+    async (type) => {
+      const { callApi, assertion } = modelGrade();
+      await expect(
+        grade([{ type, value: '{{missing}}', fallback: 'next' }, assertion]),
+      ).rejects.toThrow('empty comparison value');
+      expect(callApi).not.toHaveBeenCalled();
+    },
+  );
 
   it('preserves terminal provider errors without trying another check', async () => {
     const { callApi, assertion } = modelGrade();

@@ -553,8 +553,10 @@ async function runAssertionInternal({
         );
       }
     } else {
-      // It's a normal string value
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
+      if (assertion.fallback && assertion.value !== '' && renderedValue === '') {
+        throw new Error('Fallback assertion template rendered an empty comparison value');
+      }
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {
     // Process each element in the array

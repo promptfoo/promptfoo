@@ -672,7 +672,7 @@ function loadAssertionEntries(row: unknown): unknown {
   }
   function loadList(source: unknown) {
     const list = typeof source === 'string' ? maybeLoadFromExternalFile(source) : source;
-    return Array.isArray(list) ? list.map((item) => maybeLoadFromExternalFile(item)) : list;
+    return Array.isArray(list) ? maybeLoadFromExternalFile(list) : list;
   }
   const list = loadList(row.assert);
   if (!Array.isArray(list)) {

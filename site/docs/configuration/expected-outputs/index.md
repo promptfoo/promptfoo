@@ -240,7 +240,7 @@ assert:
 
 If the exact match passes, the model grader does not run. Otherwise, the grader decides the result. Only the last reached assertion contributes its score, weight, named metric, and token usage. Earlier mismatches are retained in that result's `metadata.fallbackFailures`; they are not separate failures or scored components.
 
-A chain can have several checks marked `fallback: next`. Each source must be `equals`, `contains`, `icontains`, or `starts-with`, including their `not-` variants. Sources accept literal string or number values (`starts-with` requires a string), ordinary variable templates, and positive weights. They cannot use function values, file or package references, or assertion transforms. Source execution errors stop grading instead of advancing the chain.
+A chain can have several checks marked `fallback: next`. Each source must be `equals`, `contains`, `icontains`, or `starts-with`, including their `not-` variants. Sources accept literal string or number values (`starts-with` requires a string), variable templates that render to a nonempty string, and positive weights. They cannot use function values, file or package references, or assertion transforms. Source execution errors stop grading instead of advancing the chain.
 
 The final assertion can use a normal deterministic or model-graded check. Assertion sets, comparisons (`select-best` and `max-score`), guardrails, and custom redteam checks cannot be fallback targets. A chain must stay within one configured assertion list: it cannot join `defaultTest`, a test, or scenario lists. Chains inside an assertion set are supported. Independent assertions outside the chain keep running normally.
 
