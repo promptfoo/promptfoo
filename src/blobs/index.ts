@@ -8,6 +8,7 @@ import { FilesystemBlobStorageProvider } from './filesystemProvider';
 
 import type { BlobStorageProvider, BlobStoreResult, StoredBlob } from './types';
 
+export { BLOB_HASH_REGEX } from './blobRefs';
 export { BLOB_MAX_SIZE, BLOB_MIN_SIZE, BLOB_SCHEME } from './constants';
 export {
   type BlobRef,
@@ -132,7 +133,11 @@ export async function getBlobByHash(hash: string): Promise<StoredBlob> {
   return asset ? { ...blob, metadata: { ...blob.metadata, mimeType: asset.mimeType } } : blob;
 }
 
-export async function isBlobAllowedForShare(hash: string, evalId: string): Promise<boolean> {
+export async function isBlobAllowedForShare(
+  hash: string,
+  evalId: string,
+  result?: { testIdx: number; promptIdx: number },
+): Promise<boolean> {
   const db = await getDb();
   // Result text may contain copied blob URIs, so only independently classified or imported refs
   // authorize reading local bytes during a share.
@@ -143,6 +148,8 @@ export async function isBlobAllowedForShare(hash: string, evalId: string): Promi
       and(
         eq(blobReferencesTable.blobHash, hash),
         eq(blobReferencesTable.evalId, evalId),
+        result && eq(blobReferencesTable.testIdx, result.testIdx),
+        result && eq(blobReferencesTable.promptIdx, result.promptIdx),
         or(isNotNull(blobReferencesTable.kind), eq(blobReferencesTable.location, 'import')),
       ),
     )
@@ -158,8 +165,9 @@ export async function isBlobAllowedForShare(hash: string, evalId: string): Promi
 export async function getShareAuthorizedBlob(
   hash: string,
   localEvalId: string,
+  result?: { testIdx: number; promptIdx: number },
 ): Promise<StoredBlob | null> {
-  if (!(await isBlobAllowedForShare(hash, localEvalId))) {
+  if (!(await isBlobAllowedForShare(hash, localEvalId, result))) {
     logger.warn('[Share] Skipping blob reference that is not authorized for this eval', {
       evalId: localEvalId,
       hash,

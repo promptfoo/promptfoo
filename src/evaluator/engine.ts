@@ -7,6 +7,7 @@ import Clone from 'rfdc';
 import {
   getAssertionBaseType,
   MODEL_GRADED_ASSERTION_TYPES,
+  runAssertions,
   runCompareAssertion,
 } from '../assertions/index';
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
@@ -16,6 +17,7 @@ import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars'
 import { runExtensionHook } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
+import { getGradingProvider } from '../matchers/providers';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
 import {
   cleanupProgressAfterError,
@@ -30,9 +32,11 @@ import { generateIdFromPrompt } from '../prompts/id';
 import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
 import { isPromptfooSampleTarget } from '../providers/shared';
-import { redteamProviderManager } from '../redteam/providers/shared';
 import { RateLimitRegistry } from '../scheduler';
-import { withProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
+import {
+  runProviderCallWithAbort,
+  withProviderCallExecutionContext,
+} from '../scheduler/providerCallExecutionContext';
 import { type ProviderCallQueue, ProviderGroupedCallQueue } from '../scheduler/providerCallQueue';
 import { generatePrompts } from '../suggestions';
 import telemetry from '../telemetry';
@@ -112,16 +116,24 @@ import { TransformInputType, transform } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError } from './errors';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  PROMPTFOO_METADATA_KEY,
+  redactSensitiveResultFieldsForDb,
+  sanitizeForDb,
+  sanitizeResultForJsonlArtifact,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
+  applyDeferredGradingError,
   applyGradingError,
+  applyGradingResult,
   CONVERSATION_VAR_NAME,
   type CompletedRunWork,
   deferredGradingPromises,
   getRepeatCacheNamespace,
   isGradingAbort,
   promptUsesConversationVariable,
+  resolveInvocationDelay,
   retainTimedOutWork,
   runEvalInternal,
 } from './runEval';
@@ -137,7 +149,7 @@ import type {
   Vars,
   VarValue,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { InternalEvaluateOptions, InternalRunEvalOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
@@ -307,6 +319,77 @@ function synchronizeLegacyTransportHeaders(
     return metadataWithoutHeaders;
   }
   return { ...metadataWithoutHeaders, headers: hookResponseMetadata.headers };
+}
+
+async function applyAfterEachHook(
+  row: EvaluateResult,
+  test: AtomicTestCase,
+  testSuite: TestSuite,
+): Promise<void> {
+  // Apply afterEach before persistence, with separate score and response containers.
+  if (testSuite.extensions?.length) {
+    const gradingMetadata = row.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY];
+    const interrupted = gradingMetadata?.assertionGradingInterrupted;
+    let metadataBeforeHook: unknown;
+    if (interrupted) {
+      try {
+        metadataBeforeHook = structuredClone([row.metadata ?? {}, row.response?.metadata ?? {}]);
+      } catch {
+        // If metadata cannot be compared safely, keep the hook output and require a rerun.
+      }
+    }
+    try {
+      const originalMetadata = row.metadata;
+      const originalResponseMetadata = row.response?.metadata;
+      const afterEachOut = await runExtensionHook(testSuite.extensions, 'afterEach', {
+        test,
+        result: {
+          ...row,
+          namedScores: { ...row.namedScores },
+          metadata: { ...row.metadata },
+          response: row.response
+            ? { ...row.response, metadata: { ...row.response.metadata } }
+            : row.response,
+        },
+      });
+      // runExtensionHook sanitizes namedScores via filterFiniteScores;
+      // re-sanitize here to also catch in-place mutations that bypass the merge.
+      row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
+      // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
+      // from the old transport would otherwise persist as stale credentials. Re-sync it.
+      row.metadata = synchronizeLegacyTransportHeaders(
+        originalMetadata,
+        originalResponseMetadata,
+        afterEachOut.result.metadata,
+        afterEachOut.result.response?.metadata,
+      );
+      if (row.response && afterEachOut.result.response) {
+        row.response.metadata = afterEachOut.result.response.metadata;
+      }
+    } catch (error) {
+      logger.error(`afterEach extension hook failed, persisting row without hook modifications`, {
+        error,
+      });
+    } finally {
+      if (
+        interrupted &&
+        !isDeepStrictEqual(metadataBeforeHook, [row.metadata ?? {}, row.response?.metadata ?? {}])
+      ) {
+        // Never retain a hidden copy of data the hook may have deliberately redacted.
+        gradingMetadata.assertionGradingMetadataChanged = true;
+      }
+    }
+  }
+}
+
+type GradingState = Pick<
+  EvaluationStoreResult,
+  'success' | 'score' | 'failureReason' | 'error' | 'namedScores' | 'gradingResult'
+>;
+
+function getGradingState(result: GradingState): GradingState {
+  const { success, score, failureReason, error, namedScores, gradingResult } = result;
+  return { success, score, failureReason, error, namedScores, gradingResult };
 }
 
 function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
@@ -482,37 +565,45 @@ function mergeSelectBestGradingResult(
   }
 }
 
-function mergeMaxScoreGradingResult(result: EvaluationStoreResult, gradingResult: GradingResult) {
-  const existingComponentResults = result.gradingResult?.componentResults || [];
-  const existingGradingResult = result.gradingResult;
-  const comparisonPassed = gradingResult.pass;
-  const previousPass = existingGradingResult?.pass ?? result.success;
-  const nextPass = previousPass && comparisonPassed;
-  const newScore = comparisonPassed
-    ? (existingGradingResult?.score ?? result.score)
-    : gradingResult.score;
-
+function mergeMaxScoreGradingResult(
+  result: EvaluationStoreResult,
+  gradingResult: GradingResult,
+  metrics: CompletedPrompt['metrics'] | undefined,
+) {
+  const existing = result.gradingResult;
+  const passed = existing?.pass ?? result.success;
+  // A recovered sibling may displace a previous winner. Replace the
+  // comparison and its metric contribution, retaining per-row grades.
+  const components: GradingResult[] = [];
+  for (const grade of existing?.componentResults ?? []) {
+    if (grade.assertion?.type !== 'max-score') {
+      components.push(grade);
+      continue;
+    }
+    if (metrics) {
+      metrics[grade.pass ? 'assertPassCount' : 'assertFailCount']--;
+    }
+    if (!grade.pass && result.error === grade.reason) {
+      result.error = gradingResult.reason;
+    }
+  }
+  result.success = passed && gradingResult.pass;
+  if (!gradingResult.pass) {
+    result.score = gradingResult.score;
+  }
   result.gradingResult = {
-    ...(existingGradingResult || {}),
-    pass: nextPass,
-    score: newScore,
+    ...existing,
+    pass: result.success,
+    score: result.score,
     reason:
-      !comparisonPassed && previousPass
+      !gradingResult.pass && (passed || result.error === gradingResult.reason)
         ? gradingResult.reason
-        : (existingGradingResult?.reason ?? ''),
-    componentResults: [...existingComponentResults, gradingResult],
-    namedScores: {
-      ...(existingGradingResult?.namedScores || {}),
-      ...gradingResult.namedScores,
-    },
-    tokensUsed: existingGradingResult?.tokensUsed || gradingResult.tokensUsed,
+        : (existing?.reason ?? ''),
+    componentResults: [...components, gradingResult],
+    namedScores: { ...existing?.namedScores, ...gradingResult.namedScores },
+    tokensUsed: existing?.tokensUsed || gradingResult.tokensUsed,
     assertion: gradingResult.assertion,
   };
-
-  result.success = nextPass;
-  if (!comparisonPassed) {
-    result.score = newScore;
-  }
 }
 
 async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> {
@@ -1490,9 +1581,10 @@ function createRunEvalOption({
   testIdx: number;
   testSuite: TestSuite;
   vars: Vars | undefined;
-}): RunEvalOptions {
+}): InternalRunEvalOptions {
   return {
-    delay: options.delay || 0,
+    delay: options.delay ?? 0,
+    delayOmitted: options.delay === undefined,
     provider,
     prompt: {
       ...prompt,
@@ -1909,6 +2001,14 @@ interface GroupedRows {
   rows: EvaluateResult[];
 }
 
+interface PromptGradingMetricsContext {
+  derivedMetrics: PreparedDerivedMetrics;
+  evalStep: RunEvalOptions;
+  metrics: PromptMetrics;
+  promptEvalCount: number;
+  row: EvaluateResult;
+}
+
 interface EvalProcessingContext {
   assertionTypes: Set<string>;
   concurrency: number;
@@ -2233,10 +2333,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         current: data.current,
       });
     });
-
-    // Share rate limit registry with redteam provider manager
-    // This ensures redteam internal providers also benefit from rate limiting
-    redteamProviderManager.setRateLimitRegistry(this.rateLimitRegistry);
   }
 
   /**
@@ -2377,19 +2473,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
-  private updatePromptMetricsForRow({
+  private updatePromptGradingMetrics({
     derivedMetrics,
     evalStep,
     metrics,
     promptEvalCount,
     row,
-  }: {
-    derivedMetrics: PreparedDerivedMetrics;
-    evalStep: RunEvalOptions;
-    metrics: PromptMetrics;
-    promptEvalCount: number;
-    row: EvaluateResult;
-  }): void {
+  }: PromptGradingMetricsContext): void {
     metrics.score += row.score;
     for (const [key, value] of Object.entries(row.namedScores)) {
       accumulateNamedMetric(metrics, {
@@ -2409,22 +2499,224 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       row.gradingResult?.componentResults?.filter((r) => r.pass).length || 0;
     metrics.assertFailCount +=
       row.gradingResult?.componentResults?.filter((r) => !r.pass).length || 0;
-    metrics.totalLatencyMs += row.latencyMs || 0;
-    accumulateResponseTokenUsage(metrics.tokenUsage, row.response, {
-      countCachedAsRequest: (row.tokenUsage?.numRequests ?? 0) > 0,
-    });
-
     if (row.gradingResult?.tokensUsed) {
       accumulateGradingTokenUsage(metrics.tokenUsage, row.gradingResult.tokensUsed, {
         cached: row.gradingResult.metadata?.cachedResponse,
       });
     }
+  }
+
+  private updatePromptMetricsForRow(context: PromptGradingMetricsContext): void {
+    this.updatePromptGradingMetrics(context);
+    const { metrics, row } = context;
+    metrics.totalLatencyMs += row.latencyMs || 0;
+    accumulateResponseTokenUsage(metrics.tokenUsage, row.response, {
+      countCachedAsRequest: (row.tokenUsage?.numRequests ?? 0) > 0,
+    });
 
     if (row.incurredCost !== undefined || metrics.incurredCost !== undefined) {
       metrics.incurredCost =
         (metrics.incurredCost ?? metrics.cost) + (row.incurredCost ?? row.cost ?? 0);
     }
     metrics.cost += row.cost || 0;
+  }
+
+  private async resumeInterruptedGrading(
+    runEvalOptions: InternalRunEvalOptions[],
+    prompts: CompletedPrompt[],
+    testSuite: TestSuite,
+    derivedMetrics: PreparedDerivedMetrics,
+  ): Promise<void> {
+    if (!cliState.resume || !this.store.persisted || cliState.retryMode) {
+      return;
+    }
+    const interruptedPairs = await this.store.readCompletedIndexPairs({
+      interruptedGradingOnly: true,
+    });
+    if (interruptedPairs.size === 0) {
+      return;
+    }
+    const steps = new Map<string, InternalRunEvalOptions>();
+    const testIndices = new Set<number>();
+    for (const step of runEvalOptions) {
+      const key = getResultIndexKey(step);
+      if (interruptedPairs.has(key)) {
+        steps.set(key, step);
+        testIndices.add(step.testIdx);
+      }
+    }
+    for (const testIdx of testIndices) {
+      for (const result of await this.store.readResultsByTestIdx(testIdx)) {
+        if (
+          !result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingInterrupted
+        ) {
+          continue;
+        }
+        const step = steps.get(getResultIndexKey(result));
+        if (step?.abortSignal?.aborted) {
+          return;
+        }
+        if (!step || result.response?.output == null) {
+          continue;
+        }
+        await this.resumeGradingRow(
+          result,
+          step,
+          prompts[result.promptIdx]?.metrics,
+          testSuite,
+          derivedMetrics,
+        );
+      }
+    }
+  }
+
+  private async resumeGradingRow(
+    result: TResult,
+    step: InternalRunEvalOptions,
+    metrics: CompletedPrompt['metrics'],
+    testSuite: TestSuite,
+    derivedMetrics: PreparedDerivedMetrics,
+  ): Promise<void> {
+    const row = this.store.toEvaluateResult(result, true);
+    let test = step.test;
+    const previousNamedScores = row.namedScores;
+    const metadataChanged =
+      result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingMetadataChanged;
+    const outputChanged =
+      result.gradingResult?.metadata?.[PROMPTFOO_METADATA_KEY]?.assertionGradingOutputChanged;
+    row.error = undefined;
+    row.failureReason = ResultFailureReason.NONE;
+    row.gradingResult = undefined;
+    const timeoutMs = this.options.timeoutMs ?? getEvalTimeoutMs();
+    const timeoutController = new AbortController();
+    const abortSignal = step.abortSignal
+      ? AbortSignal.any([step.abortSignal, timeoutController.signal])
+      : timeoutController.signal;
+    const timeout =
+      timeoutMs > 0 ? setTimeout(() => timeoutController.abort(), timeoutMs) : undefined;
+    try {
+      // A temporary workspace is removed after grading. A path found on disk
+      // later cannot prove that it still belongs to this result.
+      if (result.response?.metadata?.workingDir) {
+        throw new Error(
+          'Cannot resume assertion grading: the original workspace is unavailable. Rerun the test.',
+        );
+      }
+      if (outputChanged) {
+        throw new Error(
+          'Cannot resume assertion grading: a transform changed the output. Rerun the test to grade the original inputs.',
+        );
+      }
+      if (metadataChanged) {
+        throw new Error(
+          'Cannot resume assertion grading: afterEach changed metadata. Rerun the test to grade the original inputs.',
+        );
+      }
+      const check = await runProviderCallWithAbort(
+        () =>
+          withCacheNamespace(getRepeatCacheNamespace(step.repeatIndex, step.evaluateOptions), () =>
+            withProviderCallExecutionContext(
+              {
+                abortSignal,
+                rateLimitRegistry: this.rateLimitRegistry,
+                providerDelay: {
+                  provider: step.provider,
+                  delay: resolveInvocationDelay(
+                    step.provider,
+                    step.delayOmitted ? undefined : step.delay,
+                    step.evaluateOptions,
+                  ),
+                },
+              },
+              async () => {
+                const inputs = await this.store.resolveGradingInputs?.(
+                  result.response!,
+                  result.testCase,
+                  step.test,
+                  (provider) => getGradingProvider('text', provider, null),
+                  { testIdx: result.testIdx, promptIdx: result.promptIdx },
+                );
+                test = inputs?.test ?? result.testCase;
+                const providerResponse = inputs?.providerResponse ?? result.response!;
+                abortSignal.throwIfAborted();
+                return runAssertions({
+                  prompt: result.prompt.raw,
+                  provider: step.provider,
+                  providerResponse: {
+                    ...providerResponse,
+                    providerTransformedOutput:
+                      providerResponse.providerTransformedOutput ?? providerResponse.output,
+                  },
+                  test,
+                  vars: test.vars ?? {},
+                  latencyMs: row.latencyMs,
+                  assertScoringFunction: test.assertScoringFunction as ScoringFunction,
+                  traceId: row.traceId,
+                });
+              },
+            ),
+          ),
+        abortSignal,
+      );
+      applyGradingResult(row, check);
+    } catch (error) {
+      applyDeferredGradingError(
+        row,
+        error,
+        abortSignal,
+        timeoutController.signal.aborted && !step.abortSignal?.aborted ? timeoutMs : undefined,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (metadataChanged || outputChanged) {
+      row.namedScores = previousNamedScores;
+    } else {
+      await applyAfterEachHook(row, test, testSuite);
+    }
+    // Export flags must not erase private recovery markers when grading stops again.
+    const persisted = {
+      ...row,
+      ...redactSensitiveResultFieldsForDb(
+        sanitizeForDb({
+          metadata: row.metadata,
+          response: row.response,
+          gradingResult: row.gradingResult,
+        }),
+      ),
+    };
+    Object.assign(result, getGradingState(persisted), {
+      metadata: persisted.metadata,
+      response: result.response && {
+        ...result.response,
+        metadata: persisted.response?.metadata,
+      },
+      error: persisted.error ?? null,
+      gradingResult: persisted.gradingResult ?? null,
+    });
+    if (metrics) {
+      metrics.testErrorCount--;
+      // An interrupted grading marker has no assertion contributions. Any named
+      // scores came from afterEach and must be replaced, not counted twice.
+      for (const [name, value] of Object.entries(previousNamedScores)) {
+        metrics.namedScores[name] -= value;
+        metrics.namedScoresCount[name]--;
+        if (metrics.namedScoreWeights) {
+          metrics.namedScoreWeights[name]--;
+        }
+      }
+      this.updatePromptGradingMetrics({
+        derivedMetrics,
+        evalStep: step,
+        metrics,
+        promptEvalCount: metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount + 1,
+        row,
+      });
+    }
+    this.currentResultKeys.add(getResultIndexKey(row));
+    this.trackRowStats(row);
+    this.trackFinalJsonlResult(result);
+    await this.store.saveResult(result);
   }
 
   private async processEvalStep(
@@ -2453,6 +2745,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             providerCallQueue,
             testSuite: context.testSuite,
           }));
+
+        if (rows.length === 0) {
+          // Let interruption handling keep this step unprocessed for resume or timeout results.
+          evalStep.abortSignal?.throwIfAborted();
+        }
 
         if (!deferGrading) {
           await this.processEvalRows(evalStep, index, rows, shouldSkipStaleRows, context);
@@ -2527,44 +2824,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       this.trackCompletedRow(evalStep, row, context);
       context.numComplete++;
 
-      // Apply afterEach hook mutations before persisting. Pass a shallow copy
-      // so in-place mutations don't corrupt the row on hook failure.
-      if (context.testSuite.extensions?.length) {
-        try {
-          const originalMetadata = row.metadata;
-          const originalResponseMetadata = row.response?.metadata;
-          const afterEachOut = await runExtensionHook(context.testSuite.extensions, 'afterEach', {
-            test: evalStep.test,
-            result: {
-              ...row,
-              namedScores: { ...row.namedScores },
-              metadata: { ...row.metadata },
-              response: row.response
-                ? { ...row.response, metadata: { ...row.response.metadata } }
-                : row.response,
-            },
-          });
-          // runExtensionHook sanitizes namedScores via filterFiniteScores;
-          // re-sanitize here to also catch in-place mutations that bypass the merge.
-          row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
-          // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
-          // from the old transport would otherwise persist as stale credentials. Re-sync it.
-          row.metadata = synchronizeLegacyTransportHeaders(
-            originalMetadata,
-            originalResponseMetadata,
-            afterEachOut.result.metadata,
-            afterEachOut.result.response?.metadata,
-          );
-          if (row.response && afterEachOut.result.response) {
-            row.response.metadata = afterEachOut.result.response.metadata;
-          }
-        } catch (error) {
-          logger.error(
-            `afterEach extension hook failed, persisting row without hook modifications`,
-            { error },
-          );
-        }
-      }
+      await applyAfterEachHook(row, evalStep.test, context.testSuite);
 
       await this.persistEvalRow(row);
 
@@ -2638,7 +2898,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
   ) {
     const { deferGrading = false, providerCallQueue } = processOptions;
-    const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
+    const timeoutMs = context.options.timeoutMs ?? getEvalTimeoutMs();
 
     if (timeoutMs <= 0) {
       return await this.processEvalStep(
@@ -2691,6 +2951,17 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     } catch (error) {
       if (!completedWork.deadlineReached) {
         throw error;
+      }
+      const { gradingRow } = completedWork;
+      if (gradingRow) {
+        applyDeferredGradingError(
+          gradingRow,
+          abortController.signal.reason,
+          abortController.signal,
+          timeoutMs,
+        );
+        await this.processEvalRows(evalStep, index, [gradingRow], undefined, context);
+        return;
       }
       await this.addEvalStepTimeoutResult(
         evalStepWithSignal,
@@ -3309,8 +3580,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (!assertion) {
       return;
     }
+    let compareAssertion: Assertion = assertion;
     let gradingResults: GradingResult[];
     try {
+      if (providerAbortSignal?.aborted) {
+        throw new DOMException('Comparison grading cancelled', 'AbortError');
+      }
       const providers = this.comparisonProviders.get(getResultIndexKey(firstResult));
       // Persisted rows retain each column's hook-adjusted criteria and vars. Only grader
       // references and redacted credentials need to come from the current configuration.
@@ -3321,7 +3596,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           provider: undefined,
         },
       };
-      const compareAssertion = {
+      compareAssertion = {
         ...assertion,
         provider: restoreComparisonProvider(
           assertion.provider || savedTest.options?.provider,
@@ -3332,6 +3607,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
       const repeatCacheContext = repeatCacheContextByTestIdx.get(testIdx);
       const outputs = resultsToCompare.map((r) => r.response?.output ?? '');
+      const callApiContext = this.getComparisonCallApiContext(firstResult, repeatCacheContext);
+      const originalProvider = callApiContext.originalProvider;
       gradingResults = await withCacheNamespace(
         repeatCacheContext
           ? getRepeatCacheNamespace(
@@ -3341,14 +3618,22 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           : undefined,
         () =>
           withProviderCallExecutionContext(
-            { abortSignal: providerAbortSignal, rateLimitRegistry: this.rateLimitRegistry },
+            {
+              abortSignal: providerAbortSignal,
+              rateLimitRegistry: this.rateLimitRegistry,
+              providerDelay: originalProvider
+                ? {
+                    provider: originalProvider,
+                    delay: resolveInvocationDelay(
+                      originalProvider,
+                      this.options.delay,
+                      this.options,
+                    ),
+                  }
+                : undefined,
+            },
             () =>
-              runCompareAssertion(
-                comparisonTestCase,
-                compareAssertion,
-                outputs,
-                this.getComparisonCallApiContext(resultsToCompare[0], repeatCacheContext),
-              ),
+              runCompareAssertion(comparisonTestCase, compareAssertion, outputs, callApiContext),
           ),
       );
     } catch (error) {
@@ -3396,7 +3681,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     for (let index = 0; index < gradingResults.length; index++) {
-      await this.applySelectBestGradingResult({
+      await this.applyComparisonGradingResult({
+        type: 'select-best',
         gradingResult: gradingResults[index],
         metrics: prompts[resultsToCompare[index].promptIdx]?.metrics,
         result: resultsToCompare[index],
@@ -3513,7 +3799,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     });
 
     for (let index = 0; index < resultsToCompare.length; index++) {
-      await this.applyMaxScoreGradingResult({
+      await this.applyComparisonGradingResult({
+        type: 'max-score',
         gradingResult: {
           ...maxScoreGradingResults[index],
           assertion: maxScoreAssertion,
@@ -3649,35 +3936,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     return true;
   }
 
-  private async applySelectBestGradingResult({
+  private async applyComparisonGradingResult({
+    type,
     gradingResult,
     metrics,
     result,
   }: {
-    gradingResult: GradingResult;
-    metrics: CompletedPrompt['metrics'] | undefined;
-    result: TResult;
-  }) {
-    if (!this.restoreComparisonResult(result, metrics)) {
-      return;
-    }
-    const wasSuccess = result.success;
-    const wasScore = result.score;
-    mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
-    await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
-  }
-
-  private async applyMaxScoreGradingResult({
-    gradingResult,
-    metrics,
-    result,
-  }: {
+    type: 'select-best' | 'max-score';
     gradingResult: GradingResult;
     metrics: CompletedPrompt['metrics'] | undefined;
     result: TResult;
   }) {
     // A failed select-best grader must remain an error until that grader succeeds.
     if (
+      type === 'max-score' &&
       result.failureReason === ResultFailureReason.ERROR &&
       !result.error?.startsWith(ABORTED_GRADING_PREFIX)
     ) {
@@ -3688,7 +3960,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const wasSuccess = result.success;
     const wasScore = result.score;
-    mergeMaxScoreGradingResult(result, gradingResult);
+    if (type === 'select-best') {
+      mergeSelectBestGradingResult(result, gradingResult, this.stats.tokenUsage);
+    } else {
+      mergeMaxScoreGradingResult(result, gradingResult, metrics);
+    }
     await this.finalizeComparisonGrading({ gradingResult, metrics, result, wasSuccess, wasScore });
   }
 
@@ -4018,6 +4294,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
+    await this.resumeInterruptedGrading(runEvalOptions, prompts, testSuite, derivedMetrics);
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
@@ -4072,7 +4349,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     this.options.progressCallback = (completed, total, index, evalStep, metrics) => {
       if (originalProgressCallback) {
-        originalProgressCallback(completed, total, index, evalStep, metrics);
+        const { delayOmitted: _delayOmitted, ...publicStep } = evalStep as InternalRunEvalOptions;
+        originalProgressCallback(completed, total, index, publicStep, metrics);
       }
 
       if (isWebUI) {
@@ -4110,7 +4388,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         concurrentRunEvalOptions.push(evalOption);
       }
     }
-    const hasEvalStepTimeout = (options.timeoutMs || getEvalTimeoutMs()) > 0;
+    const hasEvalStepTimeout = (options.timeoutMs ?? getEvalTimeoutMs()) > 0;
     const shouldGroupGradingByProvider =
       concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
 
@@ -4231,18 +4509,27 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         ? setTimeout(() => {
             // Preserve the first cause if the caller cancelled while rows were being saved.
             timedOut = !providerAbortSignal?.aborted;
-            timeoutController.abort();
+            timeoutController.abort(
+              new DOMException(
+                `Evaluation exceeded max duration of ${maxEvalTimeMs}ms`,
+                'AbortError',
+              ),
+            );
           }, maxEvalTimeMs)
         : undefined;
       try {
-        return await this.evaluateWithResources({
-          startTime,
-          maxEvalTimeMs,
-          providerAbortSignal,
-          deferredGradingAbortSignal,
-          globalTimeout,
-          isTimedOut: () => timedOut,
-        });
+        return await withProviderCallExecutionContext(
+          { rateLimitRegistry: this.rateLimitRegistry },
+          () =>
+            this.evaluateWithResources({
+              startTime,
+              maxEvalTimeMs,
+              providerAbortSignal,
+              deferredGradingAbortSignal,
+              globalTimeout,
+              isTimedOut: () => timedOut,
+            }),
+        );
       } finally {
         if (globalTimeout) {
           clearTimeout(globalTimeout);
@@ -4362,9 +4649,6 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
         // Clean up rate limit registry resources
         this.rateLimitRegistry?.dispose();
-
-        // Clear registry from redteam provider manager
-        redteamProviderManager.setRateLimitRegistry(undefined);
 
         // Reset cliState.maxConcurrency to prevent stale state between evaluations
         cliState.maxConcurrency = undefined;
