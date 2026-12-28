@@ -1,11 +1,11 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
-import { isHttpRateLimitError } from '../util/fetch/errors';
 import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
   getErrorTokenUsage,
+  getRetryMetadataForUsage,
 } from '../util/tokenUsageUtils';
 import { materializeMcpToolCallRemote } from './extraction/util';
 import { materializeMcpValue } from './mcpMaterialization';
@@ -193,18 +193,10 @@ class RedteamMcpTargetProvider implements ApiProvider {
       } else {
         errorResponse.tokenUsage = { numRequests: 0 };
         materializationUsage ??= { tokenUsage };
-        if (materializationUsage.tokenUsage) {
-          // A retry of the entire target call would hide the materializer's bill.
-          errorResponse.metadata = { rateLimitRetryable: false };
-        } else if (isHttpRateLimitError(cause)) {
-          const delay =
-            cause.retryAfterMs ??
-            (cause.resetAt === undefined ? undefined : Math.max(0, cause.resetAt - Date.now()));
-          errorResponse.metadata = {
-            rateLimitKind: cause.kind,
-            ...(delay !== undefined && { headers: { 'retry-after-ms': String(Math.ceil(delay)) } }),
-          };
-        }
+        errorResponse.metadata = getRetryMetadataForUsage(
+          cause ?? error,
+          materializationUsage.tokenUsage,
+        );
       }
       return mergeMaterializationTokenUsage(errorResponse, materializationUsage, targetWasCalled);
     }

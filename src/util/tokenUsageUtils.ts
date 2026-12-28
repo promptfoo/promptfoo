@@ -8,6 +8,23 @@ import {
 import { isHttpRateLimitError } from './fetch/errors';
 import { isSafeTokenCount } from './numeric';
 
+/** Retrying a failed request must not discard usage already billed for it. */
+export function getRetryMetadataForUsage(error: unknown, usage?: Partial<TokenUsage>) {
+  if (usage) {
+    return { rateLimitRetryable: false };
+  }
+  if (!isHttpRateLimitError(error)) {
+    return undefined;
+  }
+  const delay =
+    error.retryAfterMs ??
+    (error.resetAt === undefined ? undefined : Math.max(0, error.resetAt - Date.now()));
+  return {
+    rateLimitKind: error.kind,
+    ...(delay !== undefined && { headers: { 'retry-after-ms': String(Math.ceil(delay)) } }),
+  };
+}
+
 /**
  * Safely extract token usage carried by a thrown value.
  */
