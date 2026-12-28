@@ -48,8 +48,8 @@ export function buildCodexCliEnv(
   for (const key of inheritProcessEnv ? Object.keys(source) : MINIMAL_CLI_ENV_KEYS) {
     // Never inherit ambient credentials, even under Windows' case-insensitive spellings.
     const value = source[key];
-    if (/^(OPENAI|CODEX)_API_KEY$/i.test(key)) continue;
-    if (value !== undefined && (inheritProcessEnv || value)) {
+    const credential = /^(OPENAI|CODEX)_API_KEY$/i.test(key);
+    if (!credential && value !== undefined && (inheritProcessEnv || value)) {
       env[key] = value;
     }
   }
