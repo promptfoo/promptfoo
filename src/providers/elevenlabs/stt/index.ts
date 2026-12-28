@@ -243,7 +243,7 @@ export class ElevenLabsSTTProvider implements ApiProvider {
         .digest('hex');
       key = `elevenlabs:stt:${hash}`;
       const hit = await this.getCachedTranscript(key);
-      if (hit) {
+      if (typeof hit?.transcription?.text === 'string') {
         return { ...hit, cached: true };
       }
     }
@@ -255,6 +255,9 @@ export class ElevenLabsSTTProvider implements ApiProvider {
       fileName,
       fields,
     );
+    if (typeof transcription?.text !== 'string') {
+      throw new Error('ElevenLabs returned an invalid transcript');
+    }
     const entry = { transcription, latency: Date.now() - start };
     if (key) {
       await this.cacheTranscript(key, entry);

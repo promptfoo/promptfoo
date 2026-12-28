@@ -28,6 +28,16 @@ describe('ElevenLabs transcript cache', () => {
     }).callApi(file);
   }
 
+  it('retries malformed transcripts and caches valid silence', async () => {
+    send
+      .mockResolvedValueOnce(Response.json({ text: null }))
+      .mockResolvedValueOnce(Response.json({ text: '' }));
+    expect((await transcribe()).error).toContain('invalid transcript');
+    expect(await transcribe()).toMatchObject({ output: '', cached: false });
+    expect(await transcribe()).toMatchObject({ output: '', cached: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses one paid transcript across WER settings and references', async () => {
     const ungraded = await transcribe({ referenceText: text });
     expect(ungraded.output).toBe(text);
