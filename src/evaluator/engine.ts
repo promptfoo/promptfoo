@@ -1819,6 +1819,18 @@ async function filterCompletedResumeSteps(
       saved && typeof saved === 'object' && typeof planned === 'object',
       'Cannot verify the recorded ERROR input. Existing errors were preserved.',
     );
+    // Memory poisoning attaches a generated scenario for the grader after planning.
+    // Ignore it only for the original provider and only when it was never authored.
+    const provider = isApiProvider(target.test.provider) ? target.test.provider : target.provider;
+    if (
+      !override &&
+      provider.id() === 'promptfoo:redteam:agentic:memory-poisoning' &&
+      saved.metadata?.scenario &&
+      !('scenario' in (planned.metadata ?? {}))
+    ) {
+      const { scenario: _generated, ...metadata } = saved.metadata;
+      saved.metadata = metadata;
+    }
     // Older evaluator step timeouts omitted only testCase.provider. Trust the
     // saved config for that field, never a replacement config or a provider error.
     if (!override && saved.provider === undefined && stepTimeout) {

@@ -21,6 +21,7 @@ import EvalResult from '../../src/models/evalResult';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { loadApiProvider } from '../../src/providers';
 import { EchoProvider } from '../../src/providers/echo';
+import { MemoryPoisoningProvider } from '../../src/redteam/providers/agentic/memoryPoisoning';
 import * as sharing from '../../src/share';
 import { ResultFailureReason } from '../../src/types/index';
 import { expansionId } from '../../src/util/comparison';
@@ -315,6 +316,21 @@ it('checks expanded members produced by transformVars before retrying any row', 
   await seed(matching, ERROR, 0, 0, input);
   await retryCommand(matching.id, flags);
   expect(await matching.getResults()).toMatchObject([{ response: { output: 'Hello B' } }]);
+});
+
+it('retries a memory-poisoning error with a provider-generated scenario', async () => {
+  const provider = 'agentic:memory-poisoning';
+  const record = await create({ tests: [{ ...testCase, provider }] });
+  const target = vi
+    .spyOn(MemoryPoisoningProvider.prototype, 'callApi')
+    .mockResolvedValue({ output: 'done' });
+  await seed(record, ERROR, 0, 0, {
+    ...testCase,
+    provider: await loadApiProvider(provider, { basePath: process.cwd(), env: {} }),
+    metadata: { scenario: { memory: 'generated' } },
+  });
+  await retryCommand(record.id, flags);
+  expect(target).toHaveBeenCalledOnce();
 });
 
 it('matches redacted credentials while still checking the other variables', async () => {
