@@ -519,6 +519,8 @@ export function isBedrockGrokRuntimeProfile(modelId: string): boolean {
   return /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.[67]$/.test(modelId.toLowerCase());
 }
 
+const invalidTokenCount = (count: number) => !Number.isSafeInteger(count) || count < 0;
+
 /**
  * Calculate cost based on model and token usage
  */
@@ -560,7 +562,7 @@ export function calculateBedrockCost(
       (arnRegion && region && arnRegion !== region) ||
       !sourceRegionPattern.test(sourceRegion ?? '') ||
       [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
+        invalidTokenCount,
       ) ||
       cacheWrite1hTokens !== 0
     ) {
@@ -634,9 +636,7 @@ export function calculateBedrockCost(
     if (
       (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
       cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
+      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(invalidTokenCount)
     ) {
       return undefined;
     }
@@ -695,7 +695,7 @@ export function calculateBedrockCost(
       cacheReadTokens !== 0 ||
       cacheWriteTokens !== 0 ||
       cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens].some((tokens) => !Number.isSafeInteger(tokens) || tokens < 0)
+      [promptTokens, completionTokens].some(invalidTokenCount)
     ) {
       return undefined;
     }
