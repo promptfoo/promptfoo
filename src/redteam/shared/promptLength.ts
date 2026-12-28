@@ -131,7 +131,8 @@ export function getGeneratedPromptOverLimit(
   limit?: number,
   injectVar?: string,
 ): { length: number; limit: number } | undefined {
-  if (injectVar === MULTI_INPUT_VAR && getMaxCharsPerMessage(limit)) {
+  const fieldLimit = injectVar === MULTI_INPUT_VAR && getMaxCharsPerMessage(limit);
+  if (fieldLimit) {
     // __prompt is a serialized envelope. Check the generated fields before
     // document materialization. Actual rendered target requests are checked separately.
     let fields: unknown;
@@ -140,18 +141,12 @@ export function getGeneratedPromptOverLimit(
     } catch {
       /* Check plain text below. */
     }
-    if (
-      isRecord(fields) &&
-      !Array.isArray(fields) &&
-      Object.values(fields).every((value) => typeof value === 'string')
-    ) {
-      for (const value of Object.values(fields)) {
-        const violation = getGeneratedPromptOverLimit(String(value), limit);
-        if (violation) {
-          return violation;
-        }
+    if (isRecord(fields) && !Array.isArray(fields)) {
+      const values = Object.values(fields);
+      if (values.every((value) => typeof value === 'string')) {
+        const oversized = values.find((value) => value.length > fieldLimit);
+        return oversized ? { length: oversized.length, limit: fieldLimit } : undefined;
       }
-      return undefined;
     }
   }
   const violation = getPromptLengthViolation(prompt, limit);

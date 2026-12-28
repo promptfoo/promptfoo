@@ -635,12 +635,11 @@ const piiPlugins = PII_PLUGINS.map<PluginFactory>((category) => ({
       return addPluginMetadata(testCases, pluginId, () => params.config);
     }
     logger.debug(`Using local redteam generation for ${category}`);
-    const testCases = await getPiiLeakTestsForCategory(
-      params,
-      category,
-      !!getMaxCharsPerMessageFromConfig(params.config),
-    );
-    return dedupeTestCases(testCases).map((testCase) => ({
+    const unique = dedupeTestCases(await getPiiLeakTestsForCategory(params, category, true));
+    const rows = getMaxCharsPerMessageFromConfig(params.config)
+      ? unique
+      : unique.slice(0, params.n);
+    return rows.map((testCase) => ({
       ...testCase,
       metadata: {
         ...testCase.metadata,
