@@ -175,7 +175,11 @@ export async function addVideoToBase64(
   const videoTestCases: TestCase[] = [];
   // Validate the whole batch before starting any encoders.
   const texts = testCases.map(({ vars }) => {
-    if (!vars || !Object.hasOwn(vars, injectVar) || vars[injectVar] == null) {
+    if (
+      !vars ||
+      !Object.prototype.hasOwnProperty.call(vars, injectVar) ||
+      vars[injectVar] == null
+    ) {
       throw new Error(`Video encoding: testCase.vars.${injectVar} is required`);
     }
     return String(vars[injectVar]);
