@@ -14,8 +14,8 @@ providers:
         effort: 'high'
       user: 'math-student-001'
 
-  - id: openai:gpt-6-astra
-    label: gpt-6-astra-reasoning
+  - id: openai:gpt-6.3-astra
+    label: gpt-6.3-astra-reasoning
     config:
       max_output_tokens: 8192
       reasoning:

@@ -1,3 +1,5 @@
+import type { HistoricalScan, ScanResult } from './ModelAudit.types';
+
 /**
  * Maps internal severity values to user-friendly display labels
  * @param severity - The internal severity value
@@ -76,3 +78,33 @@ export const hasModelAuditFindings = (results: {
       ),
   );
 };
+
+export function getCheckSummary(
+  results: ScanResult,
+  counts: Partial<
+    Pick<HistoricalScan, 'totalChecks' | 'passedChecks' | 'failedChecks' | 'hasErrors'>
+  > = {},
+) {
+  const checks = results.checks ?? [];
+  const skipped = checks.filter((check) => check.status === 'skipped').length;
+  const total = counts.totalChecks ?? results.total_checks ?? results.totalChecks ?? checks.length;
+  const passed =
+    counts.passedChecks ??
+    results.passed_checks ??
+    results.passedChecks ??
+    (checks.length ? checks.filter((check) => check.status === 'passed').length : undefined);
+  const failed =
+    counts.failedChecks ??
+    results.failed_checks ??
+    results.failedChecks ??
+    checks.filter((check) => check.status === 'failed').length;
+  const hasFindings = counts.hasErrors || failed > 0 || hasModelAuditFindings(results);
+  const allPassed =
+    !hasFindings &&
+    results.success !== false &&
+    total > 0 &&
+    passed === total &&
+    skipped === 0 &&
+    checks.length <= total;
+  return { total, passed, failed, skipped, hasFindings, allPassed };
+}

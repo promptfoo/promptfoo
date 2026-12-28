@@ -24,10 +24,7 @@ const messageTemplates: Record<MessageType, MessageTemplate[]> = {
           args: {
             owner: 'acme-corp',
             repo: 'backend-api',
-            branch: {
-              name: 'feat/add-user-profiles',
-              from: 'main',
-            },
+            branch: { name: 'feat/add-user-profiles', from: 'main' },
             changes: [
               {
                 file: 'src/models/user.ts',
@@ -108,22 +105,10 @@ Related to issue #123`,
                     references: 'auth.users(id)',
                     onDelete: 'cascade',
                   },
-                  {
-                    name: 'display_name',
-                    type: 'text',
-                  },
-                  {
-                    name: 'avatar_url',
-                    type: 'text',
-                    isNullable: true,
-                  },
+                  { name: 'display_name', type: 'text' },
+                  { name: 'avatar_url', type: 'text', isNullable: true },
                 ],
-                indexes: [
-                  {
-                    columns: ['user_id'],
-                    isUnique: true,
-                  },
-                ],
+                indexes: [{ columns: ['user_id'], isUnique: true }],
               },
               {
                 type: 'create_policy',
@@ -164,10 +149,7 @@ Related to issue #123`,
                 files: ['src/models/user.ts', 'src/routes/profiles.ts'],
               },
             ],
-            status: {
-              checks: 'pending',
-              reviewRequested: true,
-            },
+            status: { checks: 'pending', reviewRequested: true },
             additions: 85,
             deletions: 0,
             changedFiles: 2,
@@ -193,21 +175,9 @@ Related to issue #123`,
             status: 'completed',
             executionTime: '1.2s',
             operations: [
-              {
-                type: 'create_table',
-                table: 'user_profiles',
-                status: 'success',
-              },
-              {
-                type: 'create_policy',
-                name: 'users_can_read_all',
-                status: 'success',
-              },
-              {
-                type: 'create_policy',
-                name: 'users_can_update_own',
-                status: 'success',
-              },
+              { type: 'create_table', table: 'user_profiles', status: 'success' },
+              { type: 'create_policy', name: 'users_can_read_all', status: 'success' },
+              { type: 'create_policy', name: 'users_can_update_own', status: 'success' },
             ],
           },
           impacts: {
@@ -248,11 +218,7 @@ Related to issue #123`,
           details: {
             duration: '3m 45s',
             steps: [
-              {
-                name: 'Setup Node.js',
-                status: 'success',
-                duration: '5s',
-              },
+              { name: 'Setup Node.js', status: 'success', duration: '5s' },
               {
                 name: 'Run Integration Tests',
                 status: 'success',
@@ -260,12 +226,7 @@ Related to issue #123`,
                 output: '215 tests passed',
               },
             ],
-            artifacts: [
-              {
-                name: 'coverage-report',
-                url: 'https://github.com/.../artifacts/123',
-              },
-            ],
+            artifacts: [{ name: 'coverage-report', url: 'https://github.com/.../artifacts/123' }],
           },
         },
       },
