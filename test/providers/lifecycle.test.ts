@@ -693,13 +693,7 @@ describe('provider cleanup ownership', () => {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       await expect(
         withProviderCleanup(async () => {
-          trackProvider(
-            makeProvider(
-              vi.fn(() => {
-                throw cleanupError;
-              }),
-            ),
-          );
+          trackProvider(makeProvider(vi.fn().mockRejectedValue(cleanupError)));
           trackProvider(second);
           if (operationThrows) {
             throw operationError;
@@ -714,4 +708,15 @@ describe('provider cleanup ownership', () => {
       }
     },
   );
+
+  it('preserves cancellation when a provider never finishes cleanup', async () => {
+    const provider = makeProvider(vi.fn().mockReturnValue(new Promise(() => {})));
+    await expect(
+      withProviderCleanup(async () => {
+        trackProvider(provider);
+        throw new Error('cancelled');
+      }),
+    ).rejects.toThrow('cancelled');
+    expect(provider.cleanup).toHaveBeenCalledOnce();
+  });
 });

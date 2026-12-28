@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { waitForSettled } from '../util/time';
 import { providerRegistry } from './providerRegistry';
 
 import type { ApiProvider } from '../types/providers';
@@ -54,22 +55,16 @@ export function createProviderCleanupScope() {
 /** Call sites explicitly enroll providers constructed for this operation. */
 export async function withProviderCleanup<T>(operation: () => Promise<T>): Promise<T> {
   const scope = createProviderCleanupScope();
-  let failed = false;
-  try {
-    return await scope.run(operation);
-  } catch (error) {
-    failed = true;
-    throw error;
-  } finally {
-    try {
-      await scope.cleanup();
-    } catch (error) {
-      if (!failed) {
-        throw error;
-      }
+  const result = await scope.run(operation).catch(async (failure) => {
+    // Shutdown can itself wait on a call that ignored cancellation.
+    const cleanup = scope.cleanup().catch((error) => {
       logger.warn('Provider cleanup failed after evaluation error', { error });
-    }
-  }
+    });
+    await waitForSettled([cleanup], 1000);
+    throw failure;
+  });
+  await scope.cleanup();
+  return result;
 }
 
 export function trackProvider<T extends ApiProvider>(provider: T): T {
