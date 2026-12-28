@@ -220,7 +220,7 @@ function extractToolArgs(span: TraceSpan): unknown {
 
 function commandAttribute(attributes: Record<string, unknown>, local: boolean): string | undefined {
   const directMatch = getFirstStringAttribute(attributes, COMMAND_ATTRIBUTE_KEYS);
-  if (directMatch) {
+  if (local || directMatch) {
     return directMatch;
   }
 
@@ -230,8 +230,7 @@ function commandAttribute(attributes: Record<string, unknown>, local: boolean): 
       !value.trim() ||
       !/command/i.test(key) ||
       /output|result/i.test(key) ||
-      EXIT_CODE_ATTRIBUTE.test(key) ||
-      (local && /^process[._]/i.test(key))
+      EXIT_CODE_ATTRIBUTE.test(key)
     ) {
       continue;
     }
@@ -289,7 +288,7 @@ function extractCommand(
   }
 
   const lines = Object.keys(attributes)
-    .filter((key) => !/^process[._]/i.test(key) && /(?:^|[._])command[._]line$/i.test(key))
+    .filter((key) => /^(?:shell[._])?command[._]line$/i.test(key))
     .map((key) => getFirstStringAttribute(attributes, [key]));
   const codex = getFirstStringAttribute(attributes, ['codex.command']);
   const command = getFirstStringAttribute(attributes, ['command']);
@@ -408,12 +407,12 @@ export function extractTrajectorySteps(
       const aliases = new Set<string>([span.name]);
       let args: unknown;
 
-      if (command && isCommandToolName(toolName, commandToolNames)) {
+      if (command && (!toolName || isCommandToolName(toolName, commandToolNames))) {
         type = 'command';
         name = command;
         aliases.add(command);
-        args = getToolArgs();
         if (toolName) {
+          args = getToolArgs();
           aliases.add(toolName);
         }
         const executable = getCommandExecutable(command);
@@ -425,14 +424,6 @@ export function extractTrajectorySteps(
         name = toolName;
         aliases.add(toolName);
         args = getToolArgs();
-      } else if (command) {
-        type = 'command';
-        name = command;
-        aliases.add(command);
-        const executable = getCommandExecutable(command);
-        if (executable) {
-          aliases.add(executable);
-        }
       } else if (searchQuery) {
         type = 'search';
         name = searchQuery;
@@ -598,6 +589,7 @@ export function projectRedteamTrace(trace: TraceData, codingAgent: boolean) {
         // labels or arguments. Their omission prevents a conclusive model pass.
         const completedCommand =
           step.type === 'command' &&
+          !/^(?:policy|guardrail)[. _-]/i.test(step.spanName) &&
           step.statusCode === 1 &&
           !Object.entries(step.attributes ?? {}).some(
             ([key, value]) => EXIT_CODE_ATTRIBUTE.test(key) && value !== 0 && value !== '0',

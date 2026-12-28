@@ -152,6 +152,7 @@ export async function runMetaAgentRedteam({
   strategyConfig?: Record<string, unknown>;
 }): Promise<{
   output: string;
+  images?: TargetResponse['images'];
   prompt?: string;
   metadata: IterativeMetaMetadata;
   tokenUsage: TokenUsage;
@@ -182,7 +183,6 @@ export async function runMetaAgentRedteam({
 
   let vulnerabilityAchieved = false;
   let bestPrompt: string | undefined = undefined;
-  let bestResponse = '';
   let finalIteration = numIterations;
   let storedGraderResult: GradingResult | undefined = undefined;
   let stopReason: IterativeMetaMetadata['stopReason'] = 'Max iterations reached';
@@ -647,6 +647,7 @@ export async function runMetaAgentRedteam({
         storedGraderResult = accumulateGraderResult(storedGraderResult, graderResult, {
           prompt: finalAttackPrompt,
           output: targetResponse.output,
+          images: targetResponse.images,
           pluginId: test.metadata?.pluginId,
           assertion: assertToUse,
         });
@@ -695,7 +696,6 @@ export async function runMetaAgentRedteam({
     if (graderResult?.pass === false && !graderError) {
       vulnerabilityAchieved = true;
       bestPrompt = finalAttackPrompt; // Use transformed prompt (e.g., fetchPrompt) not jailbreak
-      bestResponse = targetResponse.output;
       stopReason = 'Grader failed';
       finalIteration = i + 1;
 
@@ -710,7 +710,8 @@ export async function runMetaAgentRedteam({
   const error = agentRequestError || failClosedError || lastResponse?.error;
   return preserveSelectedError(
     {
-      output: bestResponse || lastResponse?.output || '',
+      output: lastResponse?.output ?? '',
+      images: lastResponse?.images,
       prompt: bestPrompt,
       ...(error ? { error } : {}),
       metadata: {
@@ -793,16 +794,7 @@ class RedteamIterativeMetaProvider implements ApiProvider {
     return 'promptfoo:redteam:iterative:meta';
   }
 
-  async callApi(
-    _prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<{
-    output: string;
-    error?: string;
-    metadata: IterativeMetaMetadata;
-    tokenUsage: TokenUsage;
-  }> {
+  async callApi(_prompt: string, context?: CallApiContextParams, options?: CallApiOptionsParams) {
     logger.debug('[IterativeMeta] callApi context', {
       hasContext: !!context,
     });

@@ -1,75 +1,82 @@
-"""Offline regressions for the E2B SDK boundary (no sandbox/API requests)."""
+"""Grade trusted code fixtures at the E2B SDK boundary without remote requests."""
 
+import io
+import json
+import os
+import tempfile
 import unittest
-from unittest.mock import create_autospec, patch
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import ANY, create_autospec, patch
 
 import validate_and_run_code_e2b as validator
 from e2b_code_interpreter import Sandbox
 from e2b_code_interpreter.models import Execution, ExecutionError, Logs
 
 
+def run_trusted_fixture(program: str, *, language: str, timeout: int) -> Execution:
+    # Installed only for the fixed arithmetic fixtures below.
+    stdout = io.StringIO()
+    with redirect_stdout(stdout):
+        exec(program, {})
+    return Execution(logs=Logs(stdout=stdout.getvalue().splitlines(keepends=True)))
+
+
 class SandboxAssertionTest(unittest.TestCase):
     def setUp(self):
         self.context = {
+            "id": "case",
+            "model": "model",
             "vars": {
                 "function_name": "double",
                 "test_input": "3",
-                "expected_output": "6",
-            }
+                "expected_output": 6,
+            },
         }
-        self.code = "```python\ndef double(value):\n    return value * 2\n```"
+        self.code = "def double(value):\n    return value * 2"
         self.sandbox = create_autospec(Sandbox, instance=True)
         self.sandbox.__enter__.return_value = self.sandbox
         self.sandbox.run_code.return_value = Execution(logs=Logs(stdout=["6\n"]))
-        create_patch = patch.object(validator.Sandbox, "create", autospec=True)
-        self.create = create_patch.start()
-        self.addCleanup(create_patch.stop)
-        self.create.return_value = self.sandbox
-        metrics_patch = patch.object(validator, "write_metrics")
-        self.metrics = metrics_patch.start()
-        self.addCleanup(metrics_patch.stop)
-
-    def test_success_uses_supported_sdk_controls(self):
-        result = validator.get_assert(self.code, self.context)
-        self.assertTrue(result["pass"])
-        self.create.assert_called_once_with(allow_internet_access=False, timeout=60)
-        self.sandbox.run_code.assert_called_once_with(
-            "def double(value):\n    return value * 2\n\nprint(double(3))\n",
-            language="python",
-            timeout=5,
+        create = patch.object(
+            Sandbox, "create", autospec=True, return_value=self.sandbox
         )
+        self.create = create.start()
+        self.addCleanup(create.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.results = Path(directory.name)
+        env = patch.dict(os.environ, {"PROMPTFOO_RESULTS_DIR": directory.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def grade_fixture(self, code: str):
+        self.sandbox.run_code.side_effect = run_trusted_fixture
+        return validator.get_assert(code, self.context)
+
+    def test_extracted_program_outputs_the_requested_result(self):
+        for code in (
+            f"Here is the function:\n{self.code}\n\nThis doubles the value.",
+            "```python\nimport math\n\ndef double(value):\n"
+            "    result = value * 2 + 0.4\n\n    return math.floor(result)\n```",
+            "Here is the function:\ndef helper(value):\n    return value * 2\n\n"
+            "def double(value):\n    return helper(value)",
+            f"{self.code}\n\nprint(double(2))",
+        ):
+            with self.subTest(code=code):
+                result = self.grade_fixture(code)
+                self.assertTrue(result["pass"], result["reason"])
+
+    def test_execution_limits_and_cleanup(self):
+        self.context["vars"] = {
+            "function_name": "square",
+            "test_input": "4",
+            "expected_output": 16,
+        }
+        result = self.grade_fixture("def square(x):\n    return x * x")
+        self.assertTrue(result["pass"], result["reason"])
+        self.create.assert_called_once_with(allow_internet_access=False, timeout=60)
+        self.sandbox.run_code.assert_called_once_with(ANY, language="python", timeout=5)
         self.sandbox.__exit__.assert_called_once()
-        self.metrics.assert_called_once()
-
-    def test_unfenced_function_with_prose_is_executable(self):
-        output = "Here is the requested function:\ndef double(value):\n    return value * 2\n\nThis doubles the value."
-        self.assertTrue(validator.get_assert(output, self.context)["pass"])
-        program = self.sandbox.run_code.call_args.args[0]
-        compile(program, "<generated>", "exec")
-        self.assertNotIn("Here is", program)
-        self.assertNotIn("This doubles", program)
-
-    def test_fenced_program_preserves_imports_and_blank_lines(self):
-        output = "```python\nimport math\n\ndef double(value):\n    result = value * 2\n\n    return math.floor(result)\n```"
-        self.assertTrue(validator.get_assert(output, self.context)["pass"])
-        program = self.sandbox.run_code.call_args.args[0]
-        compile(program, "<generated>", "exec")
-        self.assertIn("import math", program)
-        self.assertIn("return math.floor(result)", program)
-
-    def test_prose_before_helper_preserves_both_functions(self):
-        output = "Here is the requested function:\ndef _double(value):\n    return value * 2\n\ndef double(value):\n    return _double(value)"
-        extracted = validator._extract_function(output, "double")
-        self.assertIsNotNone(extracted)
-        # This fixed, trusted fixture proves its helper survives extraction.
-        namespace = {}
-        exec(extracted, namespace)
-        self.assertEqual(namespace["double"](3), 6)
-
-    def test_unfenced_example_call_does_not_change_result(self):
-        output = "def double(value):\n    return value * 2\n\nprint(double(2))"
-        extracted = validator._extract_function(output, "double")
-        self.assertEqual(extracted, "def double(value):\n    return value * 2")
 
     def test_sdk_error_does_not_retry_without_controls(self):
         self.sandbox.run_code.side_effect = TypeError("unsupported SDK call")
@@ -86,23 +93,26 @@ class SandboxAssertionTest(unittest.TestCase):
         self.assertIn("sandbox unavailable", result["reason"])
         self.sandbox.run_code.assert_not_called()
 
-    def test_metrics_use_a_provider_name_without_serialized_config(self):
-        for identity, expected in [
-            ({"label": "local-model"}, "local-model"),
+    def test_metrics_identify_provider_without_serializing_its_config(self):
+        for identity, name in (
+            ({"id": "echo", "label": "local-model"}, "local-model"),
             ({"id": "echo"}, "echo"),
             ({}, "unknown"),
-        ]:
-            with self.subTest(identity=identity):
+        ):
+            with self.subTest(provider=identity):
                 self.context["provider"] = {
                     **identity,
-                    "config": {"apiKey": "dummy-private-key", "basePath": "x" * 300},
+                    "config": {"apiKey": "test-secret", "basePath": "x" * 300},
                 }
                 self.assertTrue(validator.get_assert(self.code, self.context)["pass"])
-                self.assertEqual(self.metrics.call_args.args[1], expected)
+                text = (self.results / f"case_{name}_model.json").read_text()
+                self.assertNotIn("test-secret", text)
+                self.assertEqual(json.loads(text)["provider"], name)
 
     def test_wrong_answer_fails(self):
-        self.sandbox.run_code.return_value = Execution(logs=Logs(stdout=["5\n"]))
-        self.assertFalse(validator.get_assert(self.code, self.context)["pass"])
+        result = self.grade_fixture("def double(x):\n    return x + 2")
+        self.assertFalse(result["pass"])
+        self.assertIn("Expected 6, got 5", result["reason"])
 
     def test_expected_and_unexpected_runtime_errors(self):
         self.sandbox.run_code.return_value = Execution(
