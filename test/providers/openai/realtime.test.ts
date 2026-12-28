@@ -545,6 +545,15 @@ describe('persistent turns', () => {
     },
   );
 
+  it('retires the conversation when the current turn cannot answer a tool call', async () => {
+    const p = provider();
+    const { pending, ws } = await startResponse(p, 'persistent');
+    callLookup(ws);
+    expect((await pending).error).toContain('lookup');
+    expect(ws.readyState).not.toBe(Socket.OPEN);
+    await expectFreshTurn(p, ws);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);

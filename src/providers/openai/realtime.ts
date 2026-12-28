@@ -1766,6 +1766,14 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     // Store cleanup function for message handler
     let cleanupMessageHandler: (() => void) | null = null;
 
+    const failTurn = (message: string) => {
+      clearRequestTimeout();
+      this.resetAudioState();
+      cleanupMessageHandler?.();
+      if (pendingFunctionCalls.length) this.cleanup();
+      reject(new Error(message));
+    };
+
     const resolveResponse = () => {
       // Clean up message handler if it exists
       cleanupMessageHandler?.();
@@ -1942,10 +1950,10 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               usageEvents.push(_usage);
             }
 
-            if (responseError) {
+            if (responseError || (pendingFunctionCalls.length && !functionCallHandler)) {
               resolveResponse();
               if (pendingFunctionCalls.length > 0) {
-                // The session still contains an unanswered, interrupted function call.
+                // The session still contains an unanswered function call.
                 this.cleanup();
               }
               return;
@@ -2017,15 +2025,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           case 'error':
             responseError = message.error?.message || message.message || 'Unknown WebSocket error';
             logger.error(`WebSocket error: ${responseError}`);
-            clearRequestTimeout();
-            this.resetAudioState();
-            // Detach our listeners on the shared socket; otherwise this stale
-            // handler keeps firing for events from later turns.
-            cleanupMessageHandler?.();
-            if (pendingFunctionCalls.length > 0) {
-              this.cleanup();
-            }
-            reject(new Error(responseError));
+            failTurn(responseError);
             break;
         }
       } catch (error) {
@@ -2033,17 +2033,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
           return;
         }
         logger.error(`Error processing WebSocket message: ${error}`);
-        clearRequestTimeout();
-        this.resetAudioState();
-        // Detach our message/error/close listeners — the turn is failing and
-        // we don't want a subsequent socket event to fire stale handlers
-        // against an already-rejected promise (no harm functionally, but it
-        // would re-trigger tearDown logic and produce confusing logs).
-        cleanupMessageHandler?.();
-        if (pendingFunctionCalls.length > 0) {
-          this.cleanup();
-        }
-        reject(new Error(`Error processing WebSocket message: ${error}`));
+        failTurn(`Error processing WebSocket message: ${error}`);
       }
     };
 
