@@ -252,10 +252,14 @@ function getShadowRanges(
       // An uninitialized var in the CommonJS wrapper redeclares its parameter
       // without replacing the loader. Nested function vars introduce a binding.
       const redeclaresWrapper = hasCommonJsWrapper && node.kind === 'var' && scope === programScope;
-      if (
-        !redeclaresWrapper ||
-        node.declarations.some(({ id, init }) => init !== null && bindsName(id))
-      ) {
+      if (redeclaresWrapper) {
+        const replacement = node.declarations.find(
+          ({ id, init }) => init !== null && bindsName(id),
+        );
+        if (replacement) {
+          ranges.push([replacement.end, scope[1]]);
+        }
+      } else {
         ranges.push(scope);
       }
     },
@@ -415,6 +419,49 @@ function scopeFor(file: string, manifest: string, configuredRoots: string[]): Sc
     configuredSource
     ? 'source'
     : 'build';
+}
+
+function getInlineResolverMatcher(program: ReturnType<typeof parseSync>['program']) {
+  const factories = new Map<string, Array<[number, number]>>();
+  for (const statement of program.body) {
+    if (
+      statement.type !== 'ImportDeclaration' ||
+      statement.importKind === 'type' ||
+      !['module', 'node:module'].includes(statement.source.value)
+    ) {
+      continue;
+    }
+    for (const spec of statement.specifiers) {
+      if (
+        spec.type === 'ImportSpecifier' &&
+        spec.importKind !== 'type' &&
+        spec.imported.type === 'Identifier' &&
+        spec.imported.name === 'createRequire'
+      ) {
+        const ranges = getShadowRanges(program, spec.local.name, false);
+        factories.set(
+          spec.local.name,
+          ranges.filter(([start, end]) => start !== 0 || end !== Infinity),
+        );
+      }
+    }
+  }
+  return (node: Node) => {
+    if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier') {
+      return false;
+    }
+    const shadows = factories.get(node.callee.name);
+    const [url] = node.arguments;
+    return (
+      shadows?.every(([start, end]) => node.start < start || node.start >= end) &&
+      url?.type === 'MemberExpression' &&
+      !url.computed &&
+      url.property.type === 'Identifier' &&
+      url.property.name === 'url' &&
+      url.object.type === 'MetaProperty' &&
+      url.object.meta.name === 'import'
+    );
+  };
 }
 
 /** TypeScript assertions do not change the expression evaluated by a module loader. */
@@ -864,6 +911,7 @@ export function reportDependencyOwnership(
       requireShadowRanges.some(([start, end]) => offset >= start && offset < end);
     const isModuleShadowed = (offset: number) =>
       moduleShadowRanges.some(([start, end]) => offset >= start && offset < end);
+    const isInlineResolver = getInlineResolverMatcher(result.program);
     new Visitor({
       ImportDeclaration(node) {
         add(
@@ -950,7 +998,8 @@ export function reportDependencyOwnership(
           ((object.type === 'Identifier' &&
             object.name === 'require' &&
             !isRequireShadowed(node.start)) ||
-            (object.type === 'MetaProperty' && object.meta.name === 'import'))
+            (object.type === 'MetaProperty' && object.meta.name === 'import') ||
+            isInlineResolver(object))
         ) {
           load(node, argument, 'resolve');
         }

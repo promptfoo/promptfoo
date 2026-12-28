@@ -1047,6 +1047,20 @@ describe('dependency ownership report', () => {
     ).toEqual([expect.objectContaining({ kind: 'type' })]);
   });
 
+  it('recognizes the active CommonJS loader and inline Node resolvers', () => {
+    write('src/main.cjs', "require('before'); var require=()=>{}; require('ignored');");
+    write(
+      'src/loader.mjs',
+      `import {createRequire as load} from 'node:module';
+      load(import.meta.url).resolve('driver');
+      load('/other/file').resolve('ignored');
+      function inner(load) { load(import.meta.url).resolve('ignored'); }`,
+    );
+    expect(
+      reportDependencyOwnership(root, config).undeclaredUsages.map((row) => row.dependency),
+    ).toEqual(['before', 'driver']);
+  });
+
   it('recognizes static computed resolve calls but ignores shadowed require', () => {
     write(
       'src/index.js',

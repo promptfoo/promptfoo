@@ -175,7 +175,7 @@ function normalizeCamelCaseGoogleToolConfig(
     const functionCallingConfig = {
       ...restFunctionCallingConfig,
       ...(mode ? { mode } : {}),
-      ...(allowedFunctionNames?.length ? { allowedFunctionNames } : {}),
+      ...(allowedFunctionNames !== undefined && { allowedFunctionNames }),
     };
     if (Object.keys(functionCallingConfig).length > 0) {
       normalizedToolConfig.functionCallingConfig = functionCallingConfig;
@@ -216,7 +216,7 @@ function normalizeSnakeCaseGoogleToolConfig(
     const mode = normalizeGoogleToolMode(rawMode);
     const functionCallingConfig = {
       ...(mode ? { mode } : {}),
-      ...(allowedFunctionNames?.length ? { allowedFunctionNames } : {}),
+      ...(allowedFunctionNames !== undefined && { allowedFunctionNames }),
       ...(streamFunctionCallArguments === undefined ? {} : { streamFunctionCallArguments }),
     };
     if (Object.keys(functionCallingConfig).length > 0) {
@@ -261,6 +261,13 @@ export function resolveGoogleToolConfig(config: CompletionOptions): {
     ...explicitConfig?.functionCallingConfig,
     ...passthroughConfig?.functionCallingConfig,
   };
+  const names = functionCallingConfig.allowedFunctionNames;
+  if (
+    names !== undefined &&
+    (!Array.isArray(names) || !names.every((name) => typeof name === 'string'))
+  ) {
+    throw new Error('allowedFunctionNames must be an array of strings');
+  }
   if (Object.keys(functionCallingConfig).length > 0) {
     toolConfig.functionCallingConfig = functionCallingConfig;
   }
