@@ -274,6 +274,7 @@ describe.runIf(process.platform !== 'win32')('legacy backfill publication guards
     );
     expect(builds).toHaveLength(3);
     for (const build of builds) {
+      expect(build.with.pull).toBe(build.with['no-cache']);
       expect(build.with['no-cache']).toBe("${{ env.LEGACY_BACKFILL == 'true' }}");
     }
     expect(publish.needs).toEqual(['test']);

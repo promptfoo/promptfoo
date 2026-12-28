@@ -232,6 +232,7 @@ jobs:
       - name: Build official Docker image for testing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
+          pull: ${{ env.LEGACY_BACKFILL == 'true' }}
           no-cache: ${{ env.LEGACY_BACKFILL == 'true' }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
           context: .
@@ -251,6 +252,7 @@ jobs:
         if: env.RUN_CURRENT_IMAGE_CHECKS == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
+          pull: ${{ env.LEGACY_BACKFILL == 'true' }}
           no-cache: ${{ env.LEGACY_BACKFILL == 'true' }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-linux-amd64
           context: .
@@ -462,6 +464,7 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
+          pull: ${{ env.LEGACY_BACKFILL == 'true' }}
           no-cache: ${{ env.LEGACY_BACKFILL == 'true' }}
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-${{ matrix.platforms.digest-suffix }}
           # Historical Dockerfiles may ignore OS_PACKAGE_REFRESH. Rebuild every layer on both architectures.
