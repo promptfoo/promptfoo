@@ -241,10 +241,10 @@ describe('Gemini Live Duplex 1', () => {
       event('start', 'n');
       event('delta', 'n', 'Two.');
       event('delta', 'm', '.');
-      event('stop', 'm');
       if (closed) {
         event('stop', 'n');
       }
+      event('stop', 'm');
       vi.advanceTimersByTime(400);
       peer.event('interaction.completed');
       expect(await pending).toMatchObject(

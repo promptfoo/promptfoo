@@ -125,31 +125,33 @@ function createRequest(config: z.infer<typeof optionsSchema>, context?: CallApiC
 // Duplex has overlapping user/model streams. Never grade an interim or user transcript.
 class Capture {
   private modelStreams = new Map<string, string[]>();
-  private text: string[] = [];
+  private transcripts: string[][] = [];
   private audio: Buffer[] = [];
 
   append(event: Record<string, unknown>) {
-    const { transcript_id: id, source = 'model', transcription_type = 'final', text } = event;
-    if (typeof id === 'string') {
-      const stream = this.modelStreams.get(id);
-      if (event.event_type === 'output.transcript.start') {
+    const { source = 'model', transcription_type = 'final', text } = event;
+    const id = typeof event.transcript_id === 'string' ? event.transcript_id : '';
+    switch (event.event_type) {
+      case 'output.transcript.start':
+        if (!id || this.modelStreams.get(id)?.length) {
+          throw new Error('Invalid transcript start');
+        }
         this.modelStreams.delete(id);
         if (source === 'model') {
-          this.modelStreams.set(id, []);
+          // Capture in speaking order. Overlapping streams can stop out of order.
+          const stream: string[] = [];
+          this.transcripts.push(stream);
+          this.modelStreams.set(id, stream);
         }
-      } else if (event.event_type === 'output.transcript.stop' && stream) {
-        this.text.push(stream.join(''));
+        break;
+      case 'output.transcript.delta':
+        if (source === 'model' && transcription_type === 'final' && typeof text === 'string') {
+          this.modelStreams.get(id)?.push(text);
+        }
+        break;
+      case 'output.transcript.stop':
         this.modelStreams.delete(id);
-      } else if (
-        event.event_type === 'output.transcript.delta' &&
-        source === 'model' &&
-        transcription_type === 'final' &&
-        typeof text === 'string'
-      ) {
-        stream?.push(text);
-      }
-    }
-    switch (event.event_type) {
+        break;
       case 'output.audio.start':
         if (event.mime_type !== undefined && event.mime_type !== 'audio/pcm;rate=24000') {
           throw new Error('Unexpected audio format');
@@ -174,7 +176,11 @@ class Capture {
     if (this.modelStreams.size) {
       return { error: 'Unfinished model transcript. Increase responseWindowMs.' };
     }
-    const text = this.text.join('\n').trim();
+    const text = this.transcripts
+      .map((stream) => stream.join(''))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
     if (!text) {
       return {
         error: 'No final model transcript. Check the recording or increase responseWindowMs.',
