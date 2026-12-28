@@ -23,10 +23,8 @@ beforeEach(() => {
   cacheEnabled = isCacheEnabled();
   disableCache();
   vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', undefined);
-  vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(true);
-  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(endpoint + '/');
-  vi.spyOn(cloudConfig, 'getApiKey').mockReturnValue('test-key');
-  vi.spyOn(cloudConfig, 'getAuthHeaderName').mockReturnValue('Authorization');
+  cloudConfig.setApiHost(endpoint + '/');
+  cloudConfig.setApiKey('test-key');
   send.mockReset().mockImplementation(async () => Response.json(scan));
   vi.stubGlobal('fetch', send);
 });
@@ -35,6 +33,7 @@ afterEach(() => {
   if (cacheEnabled) {
     enableCache();
   }
+  cloudConfig.delete();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -91,15 +90,14 @@ describe('guardrails API', () => {
   });
 
   it('sends only the configured auth header to an on-prem gateway', async () => {
-    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Cloud-Auth');
+    cloudConfig.setAuthHeaderName('X-Cloud-Auth');
     await guardrails.guard('text');
     expect(sent().headers.get('X-Cloud-Auth')).toBe('Bearer test-key');
     expect(sent().headers.has('Authorization')).toBe(false);
   });
 
   it('routes an anonymous request to the public share host', async () => {
-    vi.mocked(cloudConfig.isEnabled).mockReturnValue(false);
-    vi.mocked(cloudConfig.getApiKey).mockReturnValue(undefined);
+    cloudConfig.delete();
     await guardrails.guard('text');
     expect(sent().url).toBe('https://api.promptfoo.app/v1/guard');
     expect(sent().headers.has('Authorization')).toBe(false);
@@ -107,7 +105,7 @@ describe('guardrails API', () => {
 
   it('honors an explicit host override without forwarding the cloud credential', async () => {
     vi.stubEnv('PROMPTFOO_REMOTE_API_BASE_URL', 'https://override.example.test');
-    vi.mocked(cloudConfig.getAuthHeaderName).mockReturnValue('X-Cloud-Auth');
+    cloudConfig.setAuthHeaderName('X-Cloud-Auth');
     await guardrails.guard('text');
     expect(sent().url).toBe('https://override.example.test/v1/guard');
     expect(sent().headers.has('X-Cloud-Auth')).toBe(false);

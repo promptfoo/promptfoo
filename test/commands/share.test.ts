@@ -41,6 +41,20 @@ function uploads() {
 }
 
 async function receive(req: Request) {
+  if (req.url === api + '/api/v1/users/me/teams') {
+    return Response.json(
+      [
+        ['team', 'org'],
+        ['default', 'unscoped'],
+      ].map(([id, organizationId]) => ({
+        id,
+        organizationId,
+        name: id,
+        slug: id,
+        createdAt: '2026-01-01',
+      })),
+    );
+  }
   return req.method === 'POST'
     ? Response.json({ id: 'remote-eval', remoteId: 'remote-scan' })
     : new Response(null, { status: 404 });
@@ -268,15 +282,18 @@ describe('sharing an existing cloud eval', () => {
   });
 
   it.each([200, 404])(
-    'confirms an unscoped overwrite only for an existing eval (HTTP %i)',
+    'resolves an unselected team before confirming an existing eval (HTTP %i)',
     async (status) => {
       cloudConfig.setCurrentOrganization('unscoped');
-      send.mockResolvedValueOnce(new Response(null, { status }));
+      const existing = api + '/api/v1/results/eval-shared?teamId=default';
+      send.mockImplementation(async (req) =>
+        req.url === existing ? new Response(null, { status }) : receive(req),
+      );
       vi.mocked(confirm).mockResolvedValue(true);
       await share();
-      const [request] = send.mock.calls[0];
-      expect(request.method).toBe('GET');
-      expect(request.url).toBe(api + '/api/v1/results/eval-shared');
+      expect(
+        send.mock.calls.some(([request]) => request.method === 'GET' && request.url === existing),
+      ).toBe(true);
       if (status === 200) {
         expect(confirm).toHaveBeenCalledOnce();
         const message = vi.mocked(confirm).mock.calls[0][0].message;
