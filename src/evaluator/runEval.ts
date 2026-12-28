@@ -167,7 +167,15 @@ export const deferredGradingPromises = new WeakMap<EvaluateResult, Promise<void>
 function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
   if (!checkResult.pass) {
     row.error = checkResult.reason;
-    row.failureReason = ResultFailureReason.ASSERT;
+    // Failed children already appear alongside their assertion set. Keep the
+    // set itself when its threshold fails despite all children passing.
+    const failures = checkResult.componentResults?.filter(
+      (result) => !result.pass && !result.componentResults?.some((child) => !child.pass),
+    );
+    const redteamGraderError =
+      failures?.some(({ assertion }) => assertion && isGeneratedRedteamAssertion(assertion)) &&
+      failures.every(({ metadata }) => metadata?.graderError === true);
+    row.failureReason = redteamGraderError ? ResultFailureReason.ERROR : ResultFailureReason.ASSERT;
   }
   row.success = checkResult.pass;
   row.score = checkResult.score;
@@ -451,10 +459,106 @@ function isCliPauseCancellation(
   );
 }
 
+// Keep completed responses by reference so recording each target call does
+// not copy cumulative media.
+export interface CompletedRunWork {
+  response?: ProviderResponse;
+  previousAttempts?: ProviderResponse;
+  attemptTargetStart: number;
+  deadlineReached?: boolean;
+  targets: { prompt: string; response: ProviderResponse }[];
+}
+
+function addReportedCost(total: number | undefined, cost: number | undefined): number | undefined {
+  return typeof cost === 'number' && Number.isFinite(cost) && cost >= 0
+    ? (total ?? 0) + cost
+    : total;
+}
+
+function summarizeResponses(responses: ProviderResponse[]): ProviderResponse {
+  const last = responses[responses.length - 1];
+  const tokenUsage = createEmptyTokenUsage();
+  let cost: number | undefined;
+  let incurredCost: number | undefined;
+  for (const response of responses) {
+    accumulateResponseTokenUsage(tokenUsage, response);
+    cost = addReportedCost(cost, response.cost);
+    incurredCost = addReportedCost(
+      incurredCost,
+      response.incurredCost ?? (response.cached ? 0 : response.cost),
+    );
+  }
+  return {
+    ...last,
+    tokenUsage,
+    cost: Number.isFinite(cost) ? cost : undefined,
+    incurredCost: Number.isFinite(incurredCost) ? incurredCost : undefined,
+    cached: responses.every((response) => response.cached === true),
+  };
+}
+
+function summarizeCompletedWork(work: CompletedRunWork): ProviderResponse | undefined {
+  const targets = work.targets.slice(work.attemptTargetStart);
+  const partial = targets.length
+    ? summarizeResponses(targets.map(({ response }) => response))
+    : undefined;
+  // A finished strategy can report its own totals. Use nested target usage
+  // only as a fallback so those same calls are never counted twice.
+  const current = work.response
+    ? {
+        ...work.response,
+        tokenUsage: work.response.tokenUsage ?? partial?.tokenUsage,
+        cost: work.response.cost ?? partial?.cost,
+        incurredCost: work.response.incurredCost ?? partial?.incurredCost,
+      }
+    : partial;
+  if (work.previousAttempts && current) {
+    return summarizeResponses([work.previousAttempts, current]);
+  }
+  return current ?? work.previousAttempts;
+}
+
+export function retainTimedOutWork(
+  row: EvaluateResult,
+  work: CompletedRunWork,
+  preservePayload: boolean,
+) {
+  const completed = summarizeCompletedWork(work);
+  if (!completed) {
+    return;
+  }
+  const response = normalizeCachedTargetResponse(completed);
+  const completedTargetCount = work.targets.length;
+  // Keep media and output in their normal, strippable fields. A deadline
+  // doesn't authorize copying private prompts or arbitrary strategy metadata.
+  row.response = {
+    ...(preservePayload && {
+      output: response.output,
+      audio: response.audio,
+      images: response.images,
+      video: response.video,
+    }),
+    cached: response.cached,
+    tokenUsage: response.tokenUsage,
+    cost: response.cost,
+    incurredCost: response.incurredCost,
+    ...(completedTargetCount > 0 &&
+      !work.response && {
+        metadata: { interruptedStrategy: true, completedTargetCount },
+      }),
+  };
+  row.cost = row.response.cost;
+  row.incurredCost = row.response.incurredCost;
+  row.tokenUsage = createEmptyTokenUsage();
+  accumulateResponseTokenUsage(row.tokenUsage, row.response);
+}
+
 async function callProviderForRunEval({
   abortSignal,
   pauseSignal,
+  completedWork,
   evalId,
+  evaluationPersisted,
   filters,
   promptForRender,
   provider,
@@ -479,6 +583,8 @@ async function callProviderForRunEval({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
+  completedWork?: CompletedRunWork;
   promptForRender: Prompt;
   renderedPrompt: string;
   testIndex: number;
@@ -502,7 +608,9 @@ async function callProviderForRunEval({
       response = await callActiveProvider({
         abortSignal,
         pauseSignal,
+        completedWork,
         evalId,
+        evaluationPersisted,
         filters,
         onProviderInvoked: () => {
           providerInvoked = true;
@@ -629,7 +737,9 @@ async function collectExternalTraceAfterProviderCall({
 async function callActiveProvider({
   abortSignal,
   pauseSignal,
+  completedWork,
   evalId,
+  evaluationPersisted,
   filters,
   onProviderInvoked,
   promptForRender,
@@ -648,6 +758,8 @@ async function callActiveProvider({
 > & {
   filters: RunEvalOptions['nunjucksFilters'];
   pauseSignal?: AbortSignal;
+  evaluationPersisted?: boolean;
+  completedWork?: CompletedRunWork;
   onProviderInvoked: () => void;
   promptForRender: Prompt;
   renderedPrompt: string;
@@ -674,11 +786,19 @@ async function callActiveProvider({
     traceContext,
     vars,
   });
-  let completedResponse: ProviderResponse | undefined;
-  const completedTargets: { prompt: string; response: ProviderResponse }[] = [];
+  if (evaluationPersisted !== undefined) {
+    callApiContext.evaluationPersisted = evaluationPersisted;
+  }
+  const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
+  const completedTargets = work.targets;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
-    // A previous response belongs only to backoff until the next attempt starts.
-    completedResponse = undefined;
+    if (completedWork) {
+      // Preserve earlier attempts for hard deadlines. CLI pause still uses
+      // the active attempt and keeps its existing resume behavior.
+      work.previousAttempts = summarizeCompletedWork(work);
+      work.attemptTargetStart = completedTargets.length;
+    }
+    work.response = undefined;
     const callApiOptions =
       abortSignal || onResponseHeaders ? { abortSignal, onResponseHeaders } : undefined;
     const invoke = () =>
@@ -698,70 +818,59 @@ async function callActiveProvider({
                 async (context) => activeProvider.callApi(renderedPrompt, context, callApiOptions),
               )
             : await activeProvider.callApi(renderedPrompt, callApiContext, callApiOptions);
-          completedResponse = result;
+          if (!work.deadlineReached) {
+            work.response = result;
+          }
           return result;
         },
         abortSignal,
       );
-    return withProviderCallExecutionContext(
+    return testSuite?.tracing
+      ? cliState.withRequestTracingConfig(testSuite.tracing, invoke)
+      : invoke();
+  };
+  let response: ProviderResponse;
+  try {
+    // Establish the evaluator scope before acquisition so the registry can attach
+    // retry ownership that nested provider calls retain throughout this attempt.
+    response = await withProviderCallExecutionContext(
       {
         abortSignal,
         rateLimitRegistry,
         rateLimitProvider: activeProvider,
         onTargetResponse: (prompt, response) => {
-          completedTargets.push({ prompt, response });
+          if (!work.deadlineReached) {
+            completedTargets.push({ prompt, response });
+          }
         },
       },
       () =>
-        testSuite?.tracing
-          ? cliState.withRequestTracingConfig(testSuite.tracing, invoke)
-          : invoke(),
+        rateLimitRegistry
+          ? rateLimitRegistry.execute(
+              activeProvider,
+              callApi,
+              createProviderRateLimitOptions(abortSignal),
+            )
+          : callApi(),
     );
-  };
-  let response: ProviderResponse;
-  try {
-    response = rateLimitRegistry
-      ? await rateLimitRegistry.execute(
-          activeProvider,
-          callApi,
-          createProviderRateLimitOptions(abortSignal),
-        )
-      : await callApi();
   } catch (error) {
     if (!isCliPauseCancellation(error, abortSignal, pauseSignal)) {
       throw error;
     }
-    if (completedResponse) {
-      response = completedResponse;
+    if (work.response) {
+      response = work.response;
     } else if (completedTargets.length > 0) {
       // A strategy may still be tracing/grading after a billable or stateful
       // target call completes. Persist its partial work as an error, so resume
       // cannot silently replay it. Explicit retry-errors remains available.
-      const last = completedTargets[completedTargets.length - 1].response;
-      const tokenUsage = createEmptyTokenUsage();
-      let cost: number | undefined;
-      let incurredCost: number | undefined;
-      for (const { response: target } of completedTargets) {
-        accumulateResponseTokenUsage(tokenUsage, target);
-        if (target.cost !== undefined) {
-          cost = (cost ?? 0) + target.cost;
-        }
-        const targetIncurredCost = target.incurredCost ?? (target.cached ? 0 : target.cost);
-        if (targetIncurredCost !== undefined) {
-          incurredCost = (incurredCost ?? 0) + targetIncurredCost;
-        }
-      }
+      const partial = summarizeResponses(completedTargets.map(({ response }) => response));
       response = {
-        ...last,
+        ...partial,
         error:
-          last.error ??
+          partial.error ??
           'Evaluation paused before the strategy completed. Completed target responses were retained; use --retry-errors to run this case again.',
-        tokenUsage,
-        cost,
-        incurredCost,
-        cached: completedTargets.every(({ response: target }) => target.cached === true),
         metadata: {
-          ...last.metadata,
+          ...partial.metadata,
           interruptedStrategy: true,
           completedTargetResponses: completedTargets,
         },
@@ -857,7 +966,7 @@ function updateConversationHistory({
   conversations[conversationKey].push({
     prompt: renderedJson || renderedPrompt,
     input: conversationLastInput || renderedJson || renderedPrompt,
-    output: response.conversationOutput ?? (response.output || ''),
+    output: response.conversationOutput ?? response.output ?? '',
     metadata: response.metadata,
   });
 }
@@ -1040,7 +1149,12 @@ async function applyRunEvalResponseOutcome({
     // scans. An intentional empty string still proceeds to the assertions.
     ret.success = false;
     ret.score = 0;
-    ret.error = 'No output';
+    ret.error = response.finishReason
+      ? `No output (finish reason: ${response.finishReason})`
+      : 'No output';
+    if (response.finishReason === 'length') {
+      ret.error += '. Raise the output token limit, shorten the input, or reduce reasoning effort.';
+    }
     ret.failureReason = ResultFailureReason.ERROR;
     return;
   }
@@ -1325,7 +1439,10 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    evaluationPersisted?: boolean;
+    completedWork?: CompletedRunWork;
+  } = {
     abortSignal,
   },
 ): Promise<EvaluateResult[]> {
@@ -1357,6 +1474,9 @@ export async function runEvalInternal(
   let setup = state.setup;
   let latencyMs = 0;
   let providerCallCompleted = false;
+  let providerAccounting:
+    | Pick<EvaluateResult, 'cost' | 'incurredCost' | 'latencyMs' | 'tokenUsage' | 'response'>
+    | undefined;
   let traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>> | undefined;
   // The step's copy_working_dir workspace, removed once its assertions have run.
   let workspace: AgentWorkspace | undefined;
@@ -1404,6 +1524,8 @@ export async function runEvalInternal(
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
+            evaluationPersisted: orchestrationOptions.evaluationPersisted,
+            completedWork: orchestrationOptions.completedWork,
             evalId,
             filters,
             promptForRender: {
@@ -1472,6 +1594,32 @@ export async function runEvalInternal(
           invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
 
           trackProviderUsage(provider, response);
+          if (response.tokenUsage) {
+            accumulateResponseTokenUsage(ret.tokenUsage, response);
+          }
+          // A failed transform can leave sensitive output and metadata unprocessed.
+          const {
+            cached,
+            cost,
+            incurredCost,
+            latencyMs: responseLatency,
+            sessionId,
+            tokenUsage,
+          } = response;
+          providerAccounting = {
+            cost: ret.cost,
+            ...(incurredCost !== undefined && { incurredCost }),
+            latencyMs: ret.latencyMs,
+            tokenUsage: ret.tokenUsage,
+            response: {
+              cached,
+              cost,
+              incurredCost,
+              latencyMs: responseLatency,
+              sessionId,
+              tokenUsage,
+            },
+          };
           await applyRunEvalResponseOutcome({
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
@@ -1493,12 +1641,7 @@ export async function runEvalInternal(
             vars: persistedVars,
           });
 
-          // Update token usage stats
-          if (response.tokenUsage) {
-            accumulateResponseTokenUsage(ret.tokenUsage, response);
-          }
-
-          if (test.options?.storeOutputAs && ret.response?.output && registers) {
+          if (test.options?.storeOutputAs && ret.response?.output != null && registers) {
             // Save the output in a register for later use
             registers[test.options.storeOutputAs] = ret.response.output;
           }
@@ -1564,6 +1707,7 @@ export async function runEvalInternal(
         testCase: test,
         promptId: prompt.id || '',
         metadata,
+        ...providerAccounting,
         ...getTraceLinkage(traceContext, evalId),
       },
     ];

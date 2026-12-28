@@ -16,6 +16,47 @@ interface ComponentStatus {
   tooltip: string;
 }
 
+function fromClient(
+  phase: Message['phase'],
+  type: Message['type'],
+  content: string,
+): Omit<Message, 'id'> {
+  return { type, content, direction: 'client-to-server', phase };
+}
+
+function fromServer(
+  phase: Message['phase'],
+  type: Message['type'],
+  content: string,
+): Omit<Message, 'id'> {
+  return { type, content, direction: 'server-to-client', phase };
+}
+
+const simulationSteps = [
+  fromClient('initialization', 'request', 'initialize {version: "1.0"}'),
+  fromServer('initialization', 'response', 'version_ok {compatible: true}'),
+  fromClient(
+    'initialization',
+    'request',
+    'share_capabilities {tools: ["sampling"], features: ["async"]}',
+  ),
+  fromServer(
+    'initialization',
+    'response',
+    'capabilities {tools: ["file_read", "execute_command"], resources: ["workspace"]}',
+  ),
+  fromClient('initialization', 'notification', 'ready'),
+  fromClient(
+    'operation',
+    'request',
+    'invoke_tool {name: "file_read", params: {path: "example.txt"}}',
+  ),
+  fromServer('operation', 'response', 'tool_result {content: "Hello World"}'),
+  fromServer('operation', 'notification', 'file_changed {path: "example.txt"}'),
+  fromClient('shutdown', 'request', 'shutdown {reason: "work_complete"}'),
+  fromServer('shutdown', 'response', 'shutdown_ok'),
+];
+
 const MCPConnectionSimulator: React.FC = () => {
   const [isConnected, setIsConnected] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -32,155 +73,42 @@ const MCPConnectionSimulator: React.FC = () => {
   });
   const [showTooltip, setShowTooltip] = useState<string | null>(null);
 
-  const simulationSteps: Omit<Message, 'id'>[] = [
-    // Initialization Phase
-    {
-      type: 'request',
-      content: 'initialize {version: "1.0"}',
-      direction: 'client-to-server',
-      phase: 'initialization',
-    },
-    {
-      type: 'response',
-      content: 'version_ok {compatible: true}',
-      direction: 'server-to-client',
-      phase: 'initialization',
-    },
-    {
-      type: 'request',
-      content: 'share_capabilities {tools: ["sampling"], features: ["async"]}',
-      direction: 'client-to-server',
-      phase: 'initialization',
-    },
-    {
-      type: 'response',
-      content: 'capabilities {tools: ["file_read", "execute_command"], resources: ["workspace"]}',
-      direction: 'server-to-client',
-      phase: 'initialization',
-    },
-    {
-      type: 'notification',
-      content: 'ready',
-      direction: 'client-to-server',
-      phase: 'initialization',
-    },
-    // Operation Phase
-    {
-      type: 'request',
-      content: 'invoke_tool {name: "file_read", params: {path: "example.txt"}}',
-      direction: 'client-to-server',
-      phase: 'operation',
-    },
-    {
-      type: 'response',
-      content: 'tool_result {content: "Hello World"}',
-      direction: 'server-to-client',
-      phase: 'operation',
-    },
-    {
-      type: 'notification',
-      content: 'file_changed {path: "example.txt"}',
-      direction: 'server-to-client',
-      phase: 'operation',
-    },
-    // Shutdown Phase
-    {
-      type: 'request',
-      content: 'shutdown {reason: "work_complete"}',
-      direction: 'client-to-server',
-      phase: 'shutdown',
-    },
-    {
-      type: 'response',
-      content: 'shutdown_ok',
-      direction: 'server-to-client',
-      phase: 'shutdown',
-    },
-  ];
+  function setStatus(
+    status: ComponentStatus['status'],
+    clientTooltip: string,
+    serverTooltip = clientTooltip,
+  ) {
+    const connected = status === 'connected';
+    setClientStatus({ connected, status, tooltip: clientTooltip });
+    setServerStatus({ connected, status, tooltip: serverTooltip });
+  }
 
   const handleConnect = () => {
     setIsConnected(true);
     setMessages([]);
     setCurrentStep(0);
-    setClientStatus({
-      connected: false,
-      status: 'connecting',
-      tooltip: 'Initiating connection...',
-    });
-    setServerStatus({
-      connected: false,
-      status: 'connecting',
-      tooltip: 'Receiving connection request...',
-    });
+    setStatus('connecting', 'Initiating connection...', 'Receiving connection request...');
   };
 
   const handleNextStep = () => {
     if (currentStep < simulationSteps.length) {
-      const newMessage: Message = {
-        id: `msg-${currentStep}`,
-        ...simulationSteps[currentStep],
-      };
+      const newMessage: Message = { id: `msg-${currentStep}`, ...simulationSteps[currentStep] };
       setMessages((prev) => [...prev, newMessage]);
       setCurrentStep((prev) => prev + 1);
 
       // Update status based on phase and step
       if (newMessage.phase === 'initialization') {
         if (currentStep < 4) {
-          setClientStatus({
-            connected: false,
-            status: 'connecting',
-            tooltip: 'Initializing connection...',
-          });
-          setServerStatus({
-            connected: false,
-            status: 'connecting',
-            tooltip: 'Processing initialization...',
-          });
+          setStatus('connecting', 'Initializing connection...', 'Processing initialization...');
         } else {
-          setClientStatus({
-            connected: true,
-            status: 'connected',
-            tooltip: 'Connection established',
-          });
-          setServerStatus({
-            connected: true,
-            status: 'connected',
-            tooltip: 'Connection established',
-          });
+          setStatus('connected', 'Connection established');
         }
       } else if (newMessage.phase === 'operation') {
-        setClientStatus({
-          connected: true,
-          status: 'connected',
-          tooltip: 'Actively communicating',
-        });
-        setServerStatus({
-          connected: true,
-          status: 'connected',
-          tooltip: 'Processing requests',
-        });
+        setStatus('connected', 'Actively communicating', 'Processing requests');
       } else if (newMessage.phase === 'shutdown') {
-        setClientStatus({
-          connected: false,
-          status: 'disconnecting',
-          tooltip: 'Shutting down connection',
-        });
-        setServerStatus({
-          connected: false,
-          status: 'disconnecting',
-          tooltip: 'Closing connection',
-        });
+        setStatus('disconnecting', 'Shutting down connection', 'Closing connection');
         if (currentStep === simulationSteps.length - 1) {
-          setClientStatus({
-            connected: false,
-            status: 'idle',
-            tooltip: 'Connection closed',
-          });
-          setServerStatus({
-            connected: false,
-            status: 'idle',
-            tooltip: 'Connection closed',
-          });
+          setStatus('idle', 'Connection closed');
           setIsConnected(false);
         }
       }
@@ -191,16 +119,7 @@ const MCPConnectionSimulator: React.FC = () => {
     setIsConnected(false);
     setMessages([]);
     setCurrentStep(0);
-    setClientStatus({
-      connected: false,
-      status: 'idle',
-      tooltip: 'Ready to initialize connection',
-    });
-    setServerStatus({
-      connected: false,
-      status: 'idle',
-      tooltip: 'Waiting for connection',
-    });
+    setStatus('idle', 'Ready to initialize connection', 'Waiting for connection');
   };
 
   const getStatusIcon = (status: ComponentStatus['status']) => {

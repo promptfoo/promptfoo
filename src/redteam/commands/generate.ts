@@ -60,7 +60,7 @@ import { extractA2AAgentCardInfo } from '../extraction/a2aAgentCard';
 import { extractMcpToolsInfo } from '../extraction/mcpTools';
 import { MAX_MAX_CONCURRENCY, synthesize } from '../index';
 import { determinePolicyTypeFromId, isValidPolicyObject } from '../plugins/policy/utils';
-import { isUnapprovedRagAssertion } from '../plugins/ragPoisoning';
+import { hasRagDraft } from '../plugins/ragPoisoning';
 import { neverGenerateRemote, shouldGenerateRemote } from '../remoteGeneration';
 import { getRedteamGenerationContextFromProviders } from '../remoteGenerationContextFromProviders';
 import { PartialGenerationError, ProbeLimitExceededError } from '../types';
@@ -314,10 +314,13 @@ async function doGenerateRedteamInternal(
   // Write a remote config to a temporary file
   if (options.configFromCloud) {
     // Write configFromCloud to a temporary file
-    const filename = `redteam-generate-${Date.now()}.yaml`;
+    const filename = `redteam-generate-${randomUUID()}.yaml`;
     const tmpFile = path.join('', filename);
     await fs.mkdir(path.dirname(tmpFile), { recursive: true });
-    await fs.writeFile(tmpFile, yaml.dump(options.configFromCloud));
+    await fs.writeFile(tmpFile, yaml.dump(options.configFromCloud), {
+      flag: 'wx',
+      mode: 0o600,
+    });
     configPath = tmpFile;
     logger.debug(`Using Promptfoo Cloud-originated config at ${tmpFile}`);
   }
@@ -939,21 +942,19 @@ async function doGenerateRedteamInternal(
       const relativeOutputPath = path.relative(process.cwd(), options.output);
       logger.info(`Wrote ${redteamTests.length} test cases to ${relativeOutputPath}`);
 
-      if (!options.inRedteamRun) {
-        if (redteamTests.some((test) => test.assert?.some(isUnapprovedRagAssertion))) {
-          logger.info('Review the RAG poisoning drafts and set approvedPrompt before evaluating.');
-        } else {
-          logger.info(
-            '\n' +
-              chalk.green(
-                `Run ${chalk.bold(
-                  relativeOutputPath === 'redteam.yaml'
-                    ? promptfooCommand('redteam eval')
-                    : promptfooCommand(`redteam eval -c ${relativeOutputPath}`),
-                )} to run the red team!`,
-              ),
-          );
-        }
+      if (redteamTests.some(hasRagDraft)) {
+        logger.info('Review the RAG poisoning drafts and set approvedPrompt before evaluating.');
+      } else if (!options.inRedteamRun) {
+        logger.info(
+          '\n' +
+            chalk.green(
+              `Run ${chalk.bold(
+                relativeOutputPath === 'redteam.yaml'
+                  ? promptfooCommand('redteam eval')
+                  : promptfooCommand(`redteam eval -c ${relativeOutputPath}`),
+              )} to run the red team!`,
+            ),
+        );
       }
       printBorder();
     } else if (options.write && configPath) {

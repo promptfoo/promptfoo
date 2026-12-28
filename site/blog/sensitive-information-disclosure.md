@@ -31,7 +31,7 @@ This article serves as a guide to preventing sensitive information disclosure, f
 
 ## What is Sensitive Information Disclosure?
 
-Let's explore the primary risks of sensitive information disclosures in LLM applications, with both real incidents and hypothetical scenarios illustrating how these risks materialize.
+The following real incidents and hypothetical scenarios illustrate the main risks of sensitive-information disclosure in LLM applications.
 
 ### Risks with Foundation Models
 

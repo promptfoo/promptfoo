@@ -1,11 +1,31 @@
-"""Exercise the demo through Gradio's component processing and event callbacks."""
+"""Test the Gradio demo's installation requirements and event callbacks."""
 
 import unittest
+from pathlib import Path
 
 from gradio_demo import create_calculator_demo, create_demo
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 
 class GradioDemoTest(unittest.IsolatedAsyncioTestCase):
+    def test_reinstall_excludes_broken_opentelemetry(self) -> None:
+        manifest = Path(__file__).with_name("requirements.txt")
+        requirements = (
+            Requirement(entry)
+            for line in manifest.read_text(encoding="utf-8").splitlines()
+            if (entry := line.partition("#")[0].strip())
+        )
+        self.assertTrue(
+            any(
+                canonicalize_name(req.name) == "opentelemetry-api"
+                and (req.marker is None or req.marker.evaluate())
+                and "1.46.0" not in req.specifier
+                for req in requirements
+            ),
+            "Reinstalling the demo must replace OpenTelemetry 1.46.0 to restore startup",
+        )
+
     async def test_chat_accepts_messages_and_preserves_history(self) -> None:
         demo = create_demo()
         self.addCleanup(demo.close)

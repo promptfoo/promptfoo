@@ -29,6 +29,7 @@ export {
   writeOutput,
 } from './output';
 export { getJsonlOutputPaths } from './outputFormats';
+export { relativeFilePath } from './pathUtils';
 // Provider utilities
 export { providerToIdentifier } from './provider';
 // Template rendering

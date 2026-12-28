@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, like, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNotNull, isNull, like, or, sql } from 'drizzle-orm';
 import { getDb } from '../database/index';
 import { modelAuditsTable } from '../database/tables';
 import logger from '../logger';
@@ -130,6 +130,7 @@ export default class ModelAudit {
     modelSource?: string;
     sourceLastModified?: number;
     scannerVersion?: string;
+    reuseUnversionedContent?: boolean;
   }): Promise<ModelAudit> {
     const now = Date.now();
     const createdAtDate = new Date(now);
@@ -138,32 +139,56 @@ export default class ModelAudit {
     // Preserve non-clean scan outcomes for callers that still read the legacy hasErrors field.
     const hasFindings = getModelAuditVerdict(params.results).hasFindings;
 
-    const data = {
-      id,
-      createdAt: now,
+    const scanData = {
       updatedAt: now,
-      name: params.name || null,
-      author: params.author || null,
-      modelPath: params.modelPath,
-      modelType: params.modelType || null,
       results: params.results,
       checks: params.results.checks || null,
       issues: params.results.issues || null,
       hasErrors: hasFindings,
-      totalChecks: params.results.total_checks || null,
-      passedChecks: params.results.passed_checks || null,
-      failedChecks: params.results.failed_checks || null,
+      totalChecks: params.results.total_checks ?? null,
+      passedChecks: params.results.passed_checks ?? null,
+      failedChecks: params.results.failed_checks ?? null,
       metadata: params.metadata || null,
-      // Revision tracking
+      scannerVersion: params.scannerVersion || null,
+    };
+    const data = {
+      ...scanData,
+      id,
+      createdAt: now,
+      name: params.name || null,
+      author: params.author || null,
+      modelPath: params.modelPath,
+      modelType: params.modelType || null,
       modelId: params.modelId || null,
       revisionSha: params.revisionSha ?? null,
       contentHash: params.contentHash || null,
       modelSource: params.modelSource || null,
       sourceLastModified: params.sourceLastModified || null,
-      scannerVersion: params.scannerVersion || null,
     };
     const db = await getDb();
-    await db.insert(modelAuditsTable).values(data).run();
+    const insert = db.insert(modelAuditsTable).values(data);
+    if (
+      params.reuseUnversionedContent &&
+      data.revisionSha === null &&
+      data.modelId &&
+      data.contentHash
+    ) {
+      // Match the partial unique index in migration 0021. A concurrent scan can
+      // write this content after our revision lookup, so reuse it atomically.
+      const stored = await insert
+        .onConflictDoUpdate({
+          target: [modelAuditsTable.modelId, modelAuditsTable.contentHash],
+          targetWhere: and(
+            isNull(modelAuditsTable.revisionSha),
+            isNotNull(modelAuditsTable.contentHash),
+          ),
+          set: scanData,
+        })
+        .returning()
+        .get();
+      return new ModelAudit({ ...stored, persisted: true });
+    }
+    await insert.run();
 
     logger.debug(`Created model audit ${id} for ${params.modelPath}`);
 
@@ -232,7 +257,12 @@ export default class ModelAudit {
       .select()
       .from(modelAuditsTable)
       .where(or(...conditions))
-      .orderBy(desc(modelAuditsTable.createdAt))
+      .orderBy(
+        ...(revisionSha
+          ? [desc(sql`coalesce(${eq(modelAuditsTable.revisionSha, revisionSha)}, 0)`)]
+          : []),
+        desc(modelAuditsTable.createdAt),
+      )
       .get();
 
     if (!result) {

@@ -52,6 +52,7 @@ import type { ProviderOptions } from '../../types';
 import type { TestResult } from './TestSection';
 
 interface HttpEndpointConfigurationProps {
+  getParentConfig?: () => object;
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
   bodyError: string | React.ReactNode | null;
@@ -78,6 +79,7 @@ interface GeneratedConfig {
 }
 
 const HttpEndpointConfiguration = ({
+  getParentConfig,
   selectedTarget,
   updateCustomTarget,
   bodyError,
@@ -952,6 +954,7 @@ ${exampleRequest}`;
       />
 
       <HttpAdvancedConfiguration
+        getParentConfig={getParentConfig}
         selectedTarget={selectedTarget}
         updateCustomTarget={updateCustomTarget}
         defaultRequestTransform={selectedTarget.config.transformRequest}

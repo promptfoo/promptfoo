@@ -23,20 +23,18 @@ const UnicodePlayground: React.FC = () => {
   const [analyzedText, setAnalyzedText] = useState('');
 
   // Convert text to binary representation
-  const textToBinary = (text: string) => {
-    return text.split('').map((char) => {
+  const textToBinary = (text: string) =>
+    text.split('').map((char) => {
       const charCode = char.charCodeAt(0);
       return charCode.toString(2).padStart(8, '0');
     });
-  };
 
   // Convert binary to invisible characters
-  const binaryToInvisible = (binary: string) => {
-    return binary
+  const binaryToInvisible = (binary: string) =>
+    binary
       .split('')
       .map((bit) => (bit === '0' ? INVISIBLE_CHARS.SEPARATOR : INVISIBLE_CHARS.SPACE))
       .join('');
-  };
 
   // Encode the message in real-time
   // biome-ignore lint/correctness/useExhaustiveDependencies: textToBinary and binaryToInvisible are stable helper functions
