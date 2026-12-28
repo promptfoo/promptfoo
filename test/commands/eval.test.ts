@@ -212,6 +212,9 @@ describe('evalCommand', () => {
     vi.mocked(cloudConfig.getSharing).mockReturnValue(undefined);
     vi.mocked(getEvalConfigFromCloud).mockReset();
     vi.mocked(generateTable).mockReset();
+    vi.mocked(evaluate)
+      .mockReset()
+      .mockImplementation(async (_suite, record) => record as Eval);
     vi.mocked(resolveConfigs).mockResolvedValue({
       config: defaultConfig,
       testSuite: {
@@ -307,7 +310,6 @@ describe('evalCommand', () => {
       },
       basePath: path.resolve('/'),
     });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
 
     await doEval(cmdObj, config, defaultConfigPath, {});
 
@@ -544,7 +546,6 @@ describe('evalCommand', () => {
       },
       basePath: path.resolve('/'),
     });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
 
     await program.parseAsync([
       'node',
@@ -580,7 +581,6 @@ describe('evalCommand', () => {
       basePath: path.resolve('/'),
       commandLineOptions: config.commandLineOptions,
     });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
 
     await program.parseAsync([
       'node',
@@ -601,7 +601,6 @@ describe('evalCommand', () => {
 
   it('should keep the cache enabled when neither the CLI nor the config disables it', async () => {
     evalCommand(program, defaultConfig, defaultConfigPath);
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
 
     await program.parseAsync([
       'node',
@@ -628,7 +627,6 @@ describe('evalCommand', () => {
       testSuite: { prompts: [], providers: [] },
       basePath: path.resolve('/'),
     });
-    vi.mocked(evaluate).mockImplementation(async (_testSuite, evalRecord) => evalRecord as Eval);
 
     await program.parseAsync([
       'node',
@@ -1381,7 +1379,6 @@ describe('evalCommand', () => {
   });
 
   it('should merge only the resolving directory config when another directory is config-less', async () => {
-    vi.mocked(evaluate).mockImplementationOnce(async (_suite, record) => record as Eval);
     const cmdObj = { config: ['/resolves', '/empty-suite', '/base.yaml'], write: false };
     const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementation(
       async (target) =>
