@@ -165,20 +165,19 @@ export const handleTraceSpanDuration = (params: AssertionParams): GradingResult 
       reason = `All ${spanDurations.length} spans matching pattern "${pattern}" completed within ${max}ms (max: ${maxDuration}ms)`;
     }
   } else {
-    // Check percentile
-    const durations = spanDurations.map((s) => s.duration).sort((a, b) => a - b);
-    const percentileValue = durations[percentileRank(percentile, durations.length) - 1];
-
-    // The displayed milliseconds may round two native durations to the same number.
-    const within = spanDurations.filter((span) => span.within).length;
-    if (meetsDurationThreshold(within, spanDurations.length - within, percentile)) {
+    // A rounded native duration can tie a faster one across the threshold.
+    // Rank slower spans first and preserve exact threshold membership on ties.
+    spanDurations.sort((a, b) => b.duration - a.duration || Number(a.within) - Number(b.within));
+    const count = spanDurations.length;
+    const { duration: percentileValue, within } =
+      spanDurations[count - percentileRank(percentile, count)];
+    if (within) {
       reason = `${percentile}th percentile duration (${percentileValue}ms) is within threshold ${max}ms`;
     } else {
       pass = false;
       const slowestSpans = spanDurations
-        .filter((s) => !s.within && s.duration >= percentileValue)
-        .sort((a, b) => b.duration - a.duration)
-        .slice(0, 3);
+        .slice(0, 3)
+        .filter((s) => !s.within && s.duration >= percentileValue);
 
       reason = `${percentile}th percentile duration (${formatSlowDuration(percentileValue)}) exceeds threshold ${max}ms. `;
       reason += `Slowest spans: ${slowestSpans.map((s) => `${s.name} (${formatSlowDuration(s.duration)})`).join(', ')}`;
