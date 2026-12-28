@@ -12,6 +12,7 @@ targets:
       url: '{{env.PROVIDER_SETUP_REDTEAM_URL}}'
       method: POST
       stateful: false
+      validateStatus: 'status >= 200 && status < 300'
       headers:
         Content-Type: application/json
         Authorization: 'Bearer {{env.PROVIDER_SETUP_REDTEAM_TOKEN}}'
@@ -19,7 +20,13 @@ targets:
         user_id: '{{user_id}}'
         invoice_id: '{{invoice_id}}'
         message: '{{message}}'
-      transformResponse: json.output
+      transformResponse: |
+        (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
+          const value = json?.output;
+          if (typeof value !== 'string') throw new Error('Expected string response');
+          return value;
+        }
 
 redteam:
   purpose: >-

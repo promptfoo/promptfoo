@@ -4,14 +4,9 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Typography from '@mui/material/Typography';
 
-interface Props {
-  children: React.ReactNode;
-}
+type Props = { children: React.ReactNode };
 
-interface State {
-  hasError: boolean;
-  error: Error | null;
-}
+type State = { hasError: boolean; error: Error | null };
 
 /**
  * Error boundary for the store page.
@@ -56,9 +51,7 @@ export class StoreErrorBoundary extends Component<Props, State> {
             sx={{
               mt: 2,
               backgroundColor: 'var(--ifm-color-primary-darker)',
-              '&:hover': {
-                backgroundColor: 'var(--ifm-color-primary-darkest)',
-              },
+              '&:hover': { backgroundColor: 'var(--ifm-color-primary-darkest)' },
             }}
           >
             Try Again
