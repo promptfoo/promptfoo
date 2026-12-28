@@ -8,7 +8,7 @@ import type { AssertionParams, GradingResult } from '../types/index';
 function buildScriptBody(value: string, defaultIndent: string): string {
   // YAML block scalars often append a newline to a single expression.
   const body = value.trimEnd();
-  if (!body.includes('\n') && !/^\s*return\b/.test(body)) {
+  if (!body.includes('\n') && !/^\s*(?:return|if|for|while|with)\b/.test(body)) {
     return `${defaultIndent}return ${body}`;
   }
   const indent = body.match(/^[ \t]+(?=\S)/m)?.[0] ?? defaultIndent;
