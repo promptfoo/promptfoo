@@ -28,7 +28,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "tsdown": "0.23.7",
+    "tsdown": "0.23.10",
     "typescript": "^7.0.0"
   }
 }
