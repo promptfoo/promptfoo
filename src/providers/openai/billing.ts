@@ -735,11 +735,12 @@ export function getBedrockGptInferenceProfile(modelId: string, region?: string) 
     return null;
   }
   const [, partition, arnRegion, scope, model] = match;
-  if (
-    arnRegion &&
-    ((region && arnRegion !== region) || (partition === 'aws-us-gov') !== (scope === 'us-gov'))
-  ) {
-    return null;
+  if (arnRegion) {
+    const gov = scope === 'us-gov';
+    if (region && arnRegion !== region) return null;
+    if ((partition === 'aws-us-gov') !== gov || arnRegion.startsWith('us-gov-') !== gov) {
+      return null;
+    }
   }
   return { scope, model, region: region ?? arnRegion };
 }
