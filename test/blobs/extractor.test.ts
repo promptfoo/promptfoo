@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { getShareAuthorizedBlob, storeBlob } from '../../src/blobs';
-import { extractAndStoreBinaryData } from '../../src/blobs/extractor';
+import { extractAndStoreBinaryData, extractAndStoreResultMedia } from '../../src/blobs/extractor';
 import { getDb } from '../../src/database';
 import { blobReferencesTable } from '../../src/database/tables';
 import { runDbMigrations } from '../../src/migrate';
 import * as http from '../../src/util/fetch/index';
+import { createDeferred } from '../util/utils';
 import { prepareBlobStore } from './localStore';
 
 import type { ProviderResponse } from '../../src/types/providers';
@@ -288,4 +289,126 @@ it('records both audio and image references when their bytes are identical', asy
       kind: 'image',
     }),
   );
+});
+
+it.each([false, true])('shares media between checkpoint copies (inline %s)', async (inline) => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', String(inline));
+  const audio = { data: encoded, format: 'wav' };
+  const metadata = {
+    interruptedStrategy: true,
+    completedTargetResponses: [{ response: { audio } }],
+  };
+  const fields = { response: { audio, metadata }, metadata };
+  const result = await extractAndStoreResultMedia(fields, context);
+  expect(provider.store).toHaveBeenCalledTimes(inline ? 0 : 1);
+  expect(result.response!.metadata).toEqual(result.metadata);
+  expect(result.metadata.completedTargetResponses[0].response.audio).toEqual(
+    result.response!.audio,
+  );
+  if (inline) {
+    expect(result).toEqual(fields);
+  } else {
+    await expectStored(
+      hashOf(result.response!.audio!.blobRef!.uri),
+      bytes,
+      'audio',
+      'response.audio.data',
+      'audio/wav',
+    );
+  }
+});
+it.each([true, false])('resolves a pending media policy once when enabled=%s', async (enabled) => {
+  const first = { data: Buffer.alloc(2048, 81).toString('base64'), format: 'wav' };
+  const second = { data: Buffer.alloc(2048, 82).toString('base64'), format: 'wav' };
+  const metadata = {
+    interruptedStrategy: true,
+    completedTargetResponses: [first, second, first].map((audio) => ({ response: { audio } })),
+  };
+  const fields = { response: { metadata }, metadata };
+  const original = structuredClone(fields);
+  const gate = createDeferred<boolean>();
+  const policy = vi.fn(() => gate.promise);
+  const pending = extractAndStoreResultMedia(fields, context, policy);
+  expect(provider.store).not.toHaveBeenCalled();
+  gate.resolve(enabled);
+  const processed = await pending;
+  expect(policy).toHaveBeenCalledOnce();
+  expect(provider.store).toHaveBeenCalledTimes(enabled ? 2 : 0);
+  for (const copy of [processed.response!.metadata!, processed.metadata]) {
+    expect(Boolean(copy.completedTargetResponses[0].response.audio.blobRef)).toBe(enabled);
+  }
+  expect(fields).toEqual(original);
+});
+
+it('shares policy rejection and resolves a fresh policy on the next extraction', async () => {
+  const metadata = {
+    interruptedStrategy: true,
+    completedTargetResponses: [81, 82, 81].map((byte) => ({
+      response: { audio: { data: Buffer.alloc(2048, byte).toString('base64'), format: 'wav' } },
+    })),
+  };
+  const fields = { response: { metadata }, metadata };
+  const error = new Error('Synthetic media policy failure');
+  const policy = vi.fn<() => Promise<boolean>>().mockRejectedValue(error);
+  await expect(extractAndStoreResultMedia(fields, {}, policy)).rejects.toBe(error);
+  expect(policy).toHaveBeenCalledOnce();
+  expect(provider.store).not.toHaveBeenCalled();
+  policy.mockResolvedValue(true);
+  await extractAndStoreResultMedia(fields, {}, policy);
+  expect(policy).toHaveBeenCalledTimes(2);
+  expect(provider.store).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { output: 'ordinary text' },
+  { audio: { data: Buffer.alloc(8).toString('base64'), format: 'wav' } },
+  {
+    audio: {
+      blobRef: {
+        hash: 'a'.repeat(64),
+        uri: `promptfoo://blob/${'a'.repeat(64)}`,
+        mimeType: 'audio/wav',
+        sizeBytes: 2048,
+        provider: 'filesystem',
+      },
+    },
+  },
+])('does not resolve policy without eligible bytes: %j', async (response) => {
+  const policy = vi.fn().mockResolvedValue(true);
+  const fields = { response, metadata: {} };
+  expect(await extractAndStoreResultMedia(fields, { evalId: 'existing-ref-eval' }, policy)).toEqual(
+    fields,
+  );
+  expect(policy).not.toHaveBeenCalled();
+  expect(provider.store).not.toHaveBeenCalled();
+});
+
+it.each([
+  { output: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>' },
+  { output: JSON.stringify({ data: [{ b64_json: Buffer.alloc(2048).toString('base64') }] }) },
+  { images: [{ data: `data:image/png;base64,${Buffer.alloc(2048).toString('base64')}` }] },
+  { metadata: { preview: `data:image/png;base64,${Buffer.alloc(2048).toString('base64')}` } },
+])('honors lazy disabled policy across media encodings: %#', async (response) => {
+  const policy = vi.fn().mockResolvedValue(false);
+  const fields = { response, metadata: {} };
+  expect(await extractAndStoreResultMedia(fields, {}, policy)).toEqual(fields);
+  expect(policy).toHaveBeenCalledOnce();
+  expect(provider.store).not.toHaveBeenCalled();
+});
+
+it('leaves unmarked and malformed checkpoint metadata unchanged', async () => {
+  const entry = {
+    prompt: 'prompt',
+    response: {
+      audio: { data: Buffer.alloc(2048, 81).toString('base64'), format: 'wav' },
+    },
+  };
+  for (const metadata of [
+    { completedTargetResponses: [entry] },
+    { interruptedStrategy: true, completedTargetResponses: [null, 1, {}, { response: 'text' }] },
+  ]) {
+    const fields = { response: { metadata }, metadata };
+    expect(await extractAndStoreResultMedia(fields, {})).toEqual(fields);
+  }
+  expect(provider.store).not.toHaveBeenCalled();
 });
