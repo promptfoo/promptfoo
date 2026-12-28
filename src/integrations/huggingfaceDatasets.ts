@@ -235,11 +235,12 @@ export async function fetchHuggingFaceDataset(
   }
 
   const dataset = `${owner}/${repo}`;
-  const pageParams = new URLSearchParams(queryParams);
+  // The URI path owns the dataset. Duplicate keys can select a different dataset on the server.
+  queryParams.delete('dataset');
   async function fetchPage(offset: number, length: number) {
-    pageParams.set('offset', offset.toString());
-    pageParams.set('length', length.toString());
-    const url = `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${pageParams.toString()}`;
+    queryParams.set('offset', offset.toString());
+    queryParams.set('length', length.toString());
+    const url = `${baseUrl}?dataset=${encodeURIComponent(dataset)}&${queryParams.toString()}`;
     const response = await fetchDatasetJson<HuggingFaceResponse>(dataset, url, length > 1);
     if (!response) {
       return response;
@@ -317,7 +318,8 @@ export async function fetchHuggingFaceDataset(
         pageSize = adjustPageSize(data, pageSize);
       }
 
-      for (const { row } of data.rows) {
+      for (let i = 0; i < data.rows.length && offset + i < totalNeeded; i++) {
+        const { row } = data.rows[i];
         // Some datasets contain null records. Count them for pagination only.
         if (row === null) {
           continue;
@@ -333,7 +335,7 @@ export async function fetchHuggingFaceDataset(
       await prefetch();
     }
 
-    return userLimit ? tests.slice(0, userLimit) : tests;
+    return tests;
   } finally {
     progressBar.stop();
   }

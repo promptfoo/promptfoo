@@ -250,7 +250,7 @@ it.each([105, 150])(
   },
 );
 
-it('preserves extra parameters while replacing every prefetch offset', async () => {
+it('keeps the URI dataset and paging authoritative during prefetch', async () => {
   fetch.mockImplementation(async (url) => {
     const { offset, length } = query(url);
     return page(400, offset, length);
@@ -264,7 +264,7 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
     [0, 100, 200, 300].map(
       (offset) =>
-        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&dataset=legacy&offset=' +
+        'https://datasets-server.huggingface.co/rows?dataset=test%20owner%2Fdata%2Bset&split=test&config=default&length=100&offset=' +
         offset +
         '&tag=full+set',
     ),
