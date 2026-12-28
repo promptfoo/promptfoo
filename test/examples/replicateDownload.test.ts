@@ -70,30 +70,24 @@ describe('Replicate example image downloader', () => {
     ).rejects.toThrow('image signature mismatch');
   });
 
-  it('enforces declared and streamed size bounds', async () => {
+  it.each(['declared', 'streamed'])('cancels a download over the %s limit', async (limit) => {
     const cancel = vi.fn();
-    const oversized = new Response(new ReadableStream({ cancel }), {
-      headers: { 'content-type': 'image/png', 'content-length': String(MAX_BYTES + 1) },
-    });
-    await expect(downloadImage(good, { fetchImpl: async () => oversized })).rejects.toThrow(
-      'image larger than limit',
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(new Uint8Array(MAX_BYTES + 1));
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
     );
+    const headers = new Headers({ 'content-type': 'image/png' });
+    if (limit === 'declared') {
+      headers.set('content-length', String(MAX_BYTES + 1));
+    }
+    const fetchImpl = async () => new Response(body, { headers });
+    await expect(downloadImage(good, { fetchImpl })).rejects.toThrow('image larger than limit');
     expect(cancel).toHaveBeenCalledOnce();
-    let cancelled = false;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array(MAX_BYTES + 1));
-      },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    await expect(
-      downloadImage(good, {
-        fetchImpl: async () => new Response(body, { headers: { 'content-type': 'image/png' } }),
-      }),
-    ).rejects.toThrow('image larger than limit');
-    expect(cancelled).toBe(true);
   });
 
   it('saves an authored PNG under a random filename', async () => {

@@ -4,9 +4,11 @@ const { randomUUID } = require('node:crypto');
 const { parseDeliveryUrl } = require('./image-url.cjs');
 
 const MAX_BYTES = 10 * 1024 * 1024;
+const startsWith = (bytes, hex) =>
+  bytes.subarray(0, hex.length / 2).equals(Buffer.from(hex, 'hex'));
 const TYPES = new Map([
-  ['image/png', { ext: '.png', valid: (b) => b.toString('hex', 0, 8) === '89504e470d0a1a0a' }],
-  ['image/jpeg', { ext: '.jpg', valid: (b) => b.toString('hex', 0, 3) === 'ffd8ff' }],
+  ['image/png', { ext: '.png', valid: (b) => startsWith(b, '89504e470d0a1a0a') }],
+  ['image/jpeg', { ext: '.jpg', valid: (b) => startsWith(b, 'ffd8ff') }],
   [
     'image/webp',
     {
