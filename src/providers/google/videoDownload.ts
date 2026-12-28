@@ -48,7 +48,7 @@ async function requestVideo(url: URL, { client, headers, timeoutMs, signal }: Vi
       timeout: timeoutMs,
       signal,
       redirect: 'manual',
-      validateStatus: (status) => (status >= 200 && status < 300) || REDIRECTS.has(status),
+      validateStatus: (status) => status === 200 || REDIRECTS.has(status),
     });
   }
   const response = await fetchWithTimeout(
@@ -62,13 +62,13 @@ async function requestVideo(url: URL, { client, headers, timeoutMs, signal }: Vi
     },
     timeoutMs,
   );
-  if (!response.ok) {
+  if (response.status !== 200) {
     await response.body?.cancel();
   }
   return {
     status: response.status,
     headers: response.headers,
-    data: response.ok ? await response.arrayBuffer() : undefined,
+    data: response.status === 200 ? await response.arrayBuffer() : undefined,
   };
 }
 
@@ -89,7 +89,11 @@ export async function downloadGoogleVideo(url: URL, request: VideoRequest, maxRe
       throw new Error(typeof code === 'number' ? `HTTP ${code}` : 'Network error');
     });
     request.signal?.throwIfAborted();
-    if (status >= 200 && status < 300 && data) {
+    // No range was requested. Never store an empty or partial response as a video.
+    if (status === 200) {
+      if (!data?.byteLength) {
+        throw new Error('Empty video');
+      }
       return Buffer.from(data);
     }
     if (!REDIRECTS.has(status)) {

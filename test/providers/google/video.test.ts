@@ -807,19 +807,19 @@ describe('completed and failed operations', () => {
     },
   );
 
-  it.each([native, vertex])(
-    'does not follow a 304 with a Location header for %j',
-    async (config) => {
+  describe.each([native, vertex])('rejects incomplete media for %j', (config) => {
+    it.each([200, 206, 304])('rejects HTTP %i without following Location', async (status) => {
       reply(pending);
       reply(generatedSample(config.vertexai ? uri : `${studio}/files/clip`));
       http.mockResolvedValueOnce(
-        new Response(null, { status: 304, headers: { location: '/media' } }),
+        new Response(status === 206 ? bytes : null, { status, headers: { location: '/media' } }),
       );
-      expect((await generate(config)).error).toBe('Download error: HTTP 304');
+      const reason = status === 200 ? 'Empty video' : `HTTP ${status}`;
+      expect((await generate(config)).error).toBe(`Download error: ${reason}`);
       expect(http).toHaveBeenCalledTimes(3);
       await expectNoAssets();
-    },
-  );
+    });
+  });
 
   it('refuses an untrusted redirect after a trusted hop', async () => {
     reply(pending);
