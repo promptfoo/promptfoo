@@ -2263,7 +2263,7 @@ describe('OpenCodeSDKProvider', () => {
       await provider.callApi('Test prompt', persistent('a'));
       await provider.callApi('Test prompt', persistent('b'));
 
-      await provider.cleanup();
+      await Promise.all([provider.cleanup(), provider.cleanup()]);
 
       expect(mockServerClose).toHaveBeenCalledOnce();
       expect(deletedIds()).toEqual(['s0', 's1']);

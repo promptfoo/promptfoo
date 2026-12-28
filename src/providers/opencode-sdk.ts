@@ -1345,14 +1345,13 @@ export class OpenCodeSDKProvider implements ApiProvider {
       const client = this.client;
       await Promise.all(
         [...this.sessionsForCleanup].map(async (session) => {
-          try {
-            await this.deleteSession(session, client);
-            this.sessionsForCleanup.delete(session);
-          } catch (error) {
-            logger.debug('Failed to delete persistent session', {
-              error: this.formatCallError(error, this.config),
-            });
+          // Share in-flight deletes. Only explicit cleanup retries a previous failure.
+          const pending = session.deletion;
+          await pending;
+          if (pending && this.sessionsForCleanup.has(session) && session.deletion === pending) {
+            session.deletion = undefined;
           }
+          await this.deleteSessionOnce(session, client, this.config);
         }),
       );
     } catch (error) {
@@ -1876,17 +1875,15 @@ export class OpenCodeSDKProvider implements ApiProvider {
   private async deleteSession(
     session: OpenCodeSessionHandle,
     client: OpenCodeClient | undefined,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ): Promise<void> {
     if (!client?.session?.delete) {
       throw new Error('OpenCode SDK does not expose session deletion');
     }
     const parameters = this.buildSessionParameters(session.id, session.query);
-    const result = await (signal
-      ? this.opencodeModule?.apiVersion === 'v2'
-        ? client.session.delete(parameters, { signal })
-        : client.session.delete({ ...parameters, signal })
-      : client.session.delete(parameters));
+    const result = await (this.opencodeModule?.apiVersion === 'v2'
+      ? client.session.delete(parameters, { signal })
+      : client.session.delete({ ...parameters, signal }));
     const envelope = asRecord(result);
     const transport = asRecord(envelope?.response);
     if (
